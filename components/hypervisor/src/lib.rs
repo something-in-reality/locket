@@ -1,21 +1,17 @@
 //! `hypervisor`: creates, changes and deletes a Mac's guests.
 //!
 //! It runs on each Mac and exports `locket:machine/provider`. A guest's account is the Mac it
-//! runs on (its `host`), and its settings are its memory and disk
-//! (`{ memory, disk }`). From these it writes the hypervisor's
-//! own guest file, with the Mac's home directory shared and sound output and input enabled. It
-//! controls the Mac's hypervisor through the guests' directory, which is named by its setting
-//! [`GUESTS`] and writable through its `wasi:filesystem` grant. In that directory a guest consists
-//! of the hypervisor's file, `<host>.toml`, and its directory, `<host>/` ([`guest`]). The Mac's
-//! system runs the hypervisor for each guest whose disk exists.
+//! runs on (its `host`), and its settings are its memory and disk (`{ memory, disk }`). It knows
+//! the Mac's hypervisor only by its command line, run through `locket:proc`: `hypervisor list
+//! --json` lists the guests, `hypervisor apply` creates or changes one, and `hypervisor delete`
+//! deletes one ([`guests`]). Each guest it applies carries the label `locket=<owner text>`, the
+//! locket's [owner](provider::owner) text for the locket's id (the setting `locket-id`); a guest
+//! without it is not the locket's.
 //!
-//! A guest is created from the image in its request. The component creates the guest's
-//! directory, containing the locket's [owner](provider::owner) text for the locket's id (the
-//! setting `locket-id`); the guest's file; and the guest's disk, which is the decompressed image
-//! with its credential written on its ESP ([`provider::disk::Stamp`]). A change to its memory or
-//! disk replaces its file, which the hypervisor applies while the guest is running or at its next
-//! start; a change to its platform recreates it. Deleting a guest deletes its file and its
-//! directory. A guest has no address.
+//! A guest is created from the image in its request: `apply --image -` reads the decompressed
+//! image, with the guest's credential written on its ESP ([`provider::disk::Stamp`]), from its
+//! standard input. A change to its memory or disk applies its definition again, which the
+//! hypervisor applies while the guest runs or at its next start. A guest has no address.
 
 use bindings::exports::locket::machine::provider::Guest;
 use locket::component::types;
@@ -29,9 +25,6 @@ use crate::guests::{Guests, Mac};
 
 mod guest;
 mod guests;
-
-/// The setting that names the guests' directory, configured in `component.toml`.
-const GUESTS: &str = "guests";
 
 /// The component: it exports `locket:machine/provider`.
 struct Component;
@@ -63,12 +56,9 @@ impl Guest for Component {
     }
 }
 
-/// Returns the Mac configured by the settings: its guests' directory and the locket's id.
+/// Returns the Mac's guests for the locket of the setting `locket-id`.
 fn mac() -> Result<Mac> {
-    Mac::new(
-        setting(GUESTS)?,
-        setting(locket::schema::setting::LOCKET_ID)?,
-    )
+    Ok(Mac::new(setting(locket::schema::setting::LOCKET_ID)?))
 }
 
 /// The wit-bindgen bindings for the world in `world.wit`, and the export of [`Component`].
@@ -84,10 +74,7 @@ mod bindings {
             "locket:component/types@1.0.0": ::locket::component::types,
             "locket:provider/types@1.0.0": ::locket::schema::provider,
             "locket:machine/types@1.0.0": ::locket::schema::provider::machine,
-            "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
-            "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
-            "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
-            "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
+            "locket:proc/proc@1.0.0": ::locket::proc::proc,
             "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
         },
     });

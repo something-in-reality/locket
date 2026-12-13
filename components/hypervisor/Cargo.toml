@@ -16,9 +16,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 locket.workspace = true
 provider.workspace = true
-# A guest's file: the hypervisor's TOML, its sizes read as `16GiB`.
-toml.workspace = true
 serde.workspace = true
-futures.workspace = true
+serde_json.workspace = true
+bytesize.workspace = true
 wasip3.workspace = true
 wit-bindgen.workspace = true

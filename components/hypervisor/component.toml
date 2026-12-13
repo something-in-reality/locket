@@ -1,8 +1,5 @@
 memory = "512 MiB"
 runs = ["darwin"]
 
-[settings]
-guests = "/Library/Application Support/hypervisor"
-
 [grants]
-filesystem = { "guests" = "write" }
+proc = ["hypervisor"]

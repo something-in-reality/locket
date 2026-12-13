@@ -2,7 +2,9 @@
 //!
 //! `nix` and `nix-store` are run by [`Nix`](crate::Nix) against the machine's store; the programs
 //! of a switch are run by the machine's [`Machine`](crate::machine::Machine); `sshd -i` with a
-//! configuration echoes its standard input; and, on the machine the command runs on, `sudo`
+//! configuration echoes its standard input; on a Mac, `hypervisor` is run by its
+//! [`Hypervisor`](crate::hypervisor::Hypervisor); and, on the machine
+//! the command runs on, `sudo`
 //! writes the host's credential, sets the Mac's profile and activates its system. Any other
 //! program is not found, and an invocation that a stand-in does not model exits unsuccessfully,
 //! as the real program would reject it.
@@ -13,11 +15,15 @@ use std::sync::Weak;
 
 use identity::{Credential, Host};
 use kernel::{Command, Proc, Process};
+use manifest::Class;
 use schema::Name;
 use schema::nix::StorePath;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::hosts::Hosts;
+
+/// The hypervisor's command line, on a Mac's `PATH`.
+const HYPERVISOR: &str = "hypervisor";
 
 /// The output of a program and its exit status.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -74,7 +80,9 @@ impl Proc for Programs {
             "sudo",
         ];
         let sshd = ssh::sshd().display().to_string();
-        if !known.contains(&command.program.as_str()) && command.program != sshd {
+        let mac = hosts.nix.stated(&self.machine).map(Class::from) == Some(Class::Darwin);
+        let hypervisor = command.program == HYPERVISOR && mac;
+        if !known.contains(&command.program.as_str()) && command.program != sshd && !hypervisor {
             return Err(io::ErrorKind::NotFound.into());
         }
         let (machine, root) = (self.machine.clone(), self.root.clone());
@@ -116,6 +124,13 @@ async fn run(
     match command.program.as_str() {
         "nix" => hosts.nix.nix(machine, &words).await,
         "nix-store" => hosts.nix.nix_store(machine, &words, &stdin),
+        HYPERVISOR => {
+            let (output, created) = hosts.hypervisor(machine).run(&words, stdin);
+            if let Some(guest) = created {
+                hosts.joined(&guest);
+            }
+            output
+        }
         "sudo" => match words.as_slice() {
             ["/bin/sh", "-c", _, file] if *file == Credential::<Host>::DARWIN_PATH => {
                 write(&root.join(file.trim_start_matches('/')), &stdin)

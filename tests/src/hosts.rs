@@ -5,20 +5,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
-use std::time::Duration;
 
 use identity::{Credential, EndpointId, Names, RelayUrl, Root, SecretKey, Seed};
 use kernel::{Directories, Kernel, Room};
-use manifest::Class;
 use net::{Loopback, Network};
 use object_store::memory::InMemory;
 use parking_lot::Mutex;
 use schema::Name;
 use schema::declaration::Declaration;
 use schema::kernel::Status;
-use tokio_util::task::AbortOnDropHandle;
 
 use crate::clock::Paused;
+use crate::hypervisor::Hypervisor;
 use crate::internet::Internet;
 use crate::machine::Machine;
 use crate::nix::Nix;
@@ -32,13 +30,6 @@ const IMAGE: [&str; 5] = [
     "run/secrets",
     "var/log/locket",
 ];
-
-/// The directories a Mac's image contains in addition to [`IMAGE`]: the guests' directory that
-/// the hypervisor's nix-darwin module creates, which `hypervisor` is granted.
-const MAC: [&str; 1] = ["Library/Application Support/hypervisor"];
-
-/// How often a Mac's agent looks for a guest to run.
-const AGENT: Duration = Duration::from_secs(1);
 
 /// The file on a host that contains the id of the current boot.
 const BOOT_ID: &str = "proc/sys/kernel/random/boot_id";
@@ -69,8 +60,8 @@ pub(crate) struct Hosts {
     /// disk. It is in memory, so every read and write is ordered with the simulation's tasks.
     stores: Mutex<BTreeMap<Name, InMemory>>,
     running: Mutex<BTreeMap<Name, Kernel>>,
-    /// The agent of each running Mac, which runs the Mac's guests.
-    agents: Mutex<BTreeMap<Name, AbortOnDropHandle<()>>>,
+    /// The hypervisor of each Mac.
+    hypervisors: Mutex<BTreeMap<Name, Hypervisor>>,
     me: Weak<Hosts>,
 }
 
@@ -118,7 +109,7 @@ impl Hosts {
             machines: Mutex::default(),
             stores: Mutex::default(),
             running: Mutex::default(),
-            agents: Mutex::default(),
+            hypervisors: Mutex::default(),
             me: me.clone(),
         })
     }
@@ -221,11 +212,7 @@ impl Hosts {
             .endpoint(seed.endpoint_key(), EndpointId::from(seed.id()), addresses)
             .await;
         let directories = self.directories(host);
-        let guests = directories.root.join(MAC[0]);
-        let platform = self.nix.stated(host);
-        let darwin = platform.is_some_and(|platform| Class::from(platform) == Class::Darwin);
-        let mac = MAC.iter().filter(|_| darwin);
-        for path in IMAGE.iter().chain(mac) {
+        for path in IMAGE {
             std::fs::create_dir_all(directories.root.join(path)).expect("the image's directory");
         }
         let machine = self.machine(host);
@@ -248,21 +235,20 @@ impl Hosts {
             .await
             .unwrap_or_else(|error| panic!("`{host}` does not start: {error}"));
         self.running.lock().insert(host.clone(), kernel);
-        if darwin && !self.nix.guests(host).is_empty() {
-            self.agent(host, guests);
-        }
     }
 
-    /// Starts the agent ([`agent`]) of the Mac `host`, whose guest directory is `guests`.
-    fn agent(&self, host: &Name, guests: PathBuf) {
-        let agent = AbortOnDropHandle::new(tokio::spawn(agent(self.me.clone(), guests)));
-        self.agents.lock().insert(host.clone(), agent);
+    /// Returns the hypervisor of the Mac `host`, created on first use.
+    pub(crate) fn hypervisor(&self, host: &Name) -> Hypervisor {
+        self.hypervisors
+            .lock()
+            .entry(host.clone())
+            .or_default()
+            .clone()
     }
 
     /// Stops the kernel of `host`, as if its machine were powered off. Returns whether it was
     /// running.
     pub(crate) async fn stop(&self, host: &Name) -> bool {
-        self.agents.lock().remove(host);
         let kernel = self.running.lock().remove(host);
         match kernel {
             Some(kernel) => {
@@ -294,9 +280,18 @@ impl Hosts {
         let directory = self.directory.join("hosts").join(host.as_str());
         std::fs::remove_dir_all(&directory).expect("the host's directory is removed");
         self.machines.lock().remove(host);
+        self.hypervisors.lock().remove(host);
         self.stores.lock().remove(host);
         self.nix.forget(host);
         self.start(host).await;
+    }
+
+    /// Starts `host` in a separate task, as a guest starts once its hypervisor creates it.
+    pub(crate) fn joined(&self, host: &Name) {
+        if let Some(hosts) = self.me.upgrade() {
+            let host = host.clone();
+            tokio::spawn(async move { hosts.join(&host).await });
+        }
     }
 
     /// Starts `host`, a machine created by a provider, if the files declare it and it is not
@@ -305,32 +300,6 @@ impl Hosts {
         if self.nix.stated(host).is_some() && self.kernel(host).is_none() {
             self.start(host).await;
         }
-    }
-}
-
-/// Runs the guests of a Mac whose guest directory is `guests`, as the Mac's agent does on a Mac
-/// for which the files declare a guest. Every [`AGENT`], each guest whose file `<guest>.toml`
-/// and disk `<guest>/disk.raw` exist joins as a host, as when the hypervisor boots it. Returns
-/// once the hosts are dropped.
-async fn agent(hosts: Weak<Hosts>, guests: PathBuf) {
-    loop {
-        let Some(hosts) = hosts.upgrade() else {
-            return;
-        };
-        let entries = std::fs::read_dir(&guests).into_iter().flatten().flatten();
-        let made = entries.filter_map(|entry| {
-            let path = entry.path();
-            let guest = path.file_stem()?.to_str()?.parse::<Name>().ok()?;
-            let file = path
-                .extension()
-                .is_some_and(|extension| extension == "toml");
-            (file && guests.join(guest.as_str()).join("disk.raw").is_file()).then_some(guest)
-        });
-        for guest in made.collect::<Vec<_>>() {
-            hosts.join(&guest).await;
-        }
-        drop(hosts);
-        tokio::time::sleep(AGENT).await;
     }
 }
 
@@ -385,6 +354,12 @@ impl Host {
     #[must_use]
     pub fn machine(&self) -> Machine {
         self.hosts.machine(&self.name)
+    }
+
+    /// Returns the hypervisor of the host, a Mac.
+    #[must_use]
+    pub fn hypervisor(&self) -> Hypervisor {
+        self.hosts.hypervisor(&self.name)
     }
 
     /// Returns the directories in which the host's kernel keeps its files, creating them if

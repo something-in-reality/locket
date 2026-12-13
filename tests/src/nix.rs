@@ -623,24 +623,6 @@ impl Nix {
         })
     }
 
-    /// Returns the hosts that the locket's files declare as guests of the Mac `mac`, that is, the
-    /// hosts whose machine `hypervisor` creates on it.
-    pub(crate) fn guests(&self, mac: &Name) -> Vec<Name> {
-        let printed = lockets(&self.0.lock().files.clone());
-        let hosts = printed.values().flat_map(|read| {
-            let hosts = read.stated["hosts"]
-                .as_object()
-                .cloned()
-                .unwrap_or_default();
-            hosts.into_iter().filter_map(|(host, stated)| {
-                let on = stated["machine"]["host"].as_str();
-                on.filter(|on| *on == mac.as_str())?;
-                host.parse().ok()
-            })
-        });
-        hosts.collect()
-    }
-
     /// Returns the platform of `host` declared in the locket's files.
     fn platform(&self, host: &Name) -> Platform {
         let platform = self.stated(host);

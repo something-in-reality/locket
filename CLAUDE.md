@@ -317,10 +317,11 @@ filesystem, and keeps each bucket's token file current using `locket:identity`.
 returns the changes, computed by one diff of the configured resources against the existing ones;
 `apply` makes one change that a person approved and returns the outcome. `locket:machine`'s
 `apply` receives the platform's image as a stream. A provider is granted only what it needs to
-reach its vendor: an API host and its token, or a directory on the host it runs on. It records
+reach its vendor: an API host and its token, or a program on the host it runs on. It records
 itself as the *owner* of each resource it creates and changes nothing it does not own. A guest
-of a Mac is a machine, and its provider runs on that Mac. A guest is configured with
-`{ host, memory, disk }` and no other key; it shares the Mac's home directory and has sound. A
+of a Mac is a machine, and its provider runs on that Mac and runs the hypervisor's command line
+(`list --json`, `apply`, `delete`), with the owner as a label. A guest is configured with
+`{ host, memory, disk }` and no other key; its home and sound are the hypervisor's defaults. A
 bucket's access is federated where the vendor supports it: the vendor exchanges the host's own
 token, issued by the locket's relay, so no vendor key is stored.
 

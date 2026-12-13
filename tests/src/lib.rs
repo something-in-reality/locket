@@ -26,6 +26,7 @@ pub mod acme;
 mod clock;
 pub mod guests;
 mod hosts;
+pub mod hypervisor;
 mod internet;
 pub mod machine;
 mod nix;

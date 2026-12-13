@@ -17,7 +17,9 @@
 # A host's system is nixpkgs' `nixosSystem` or nix-darwin's `darwinSystem`, by its platform's
 # class, of: locket's module of the class; its name, platform, roles and users as the file states
 # them, its locket's name and relay, and each of its users as an account of its class; on a Mac
-# that a host of its locket is a guest of, the hypervisor's `darwinModules.host`; on a guest of a
+# that a host of its locket is a guest of, the hypervisor's `darwinModules.default` with
+# `services.hypervisor` enabled for the primary user and its `command` on the kernel's PATH, as
+# `hypervisor`, the program the `hypervisor` component runs; on a guest of a
 # Mac, the hypervisor's `nixosModules.guest`; on an edge, the firewall
 # admitting HTTP, HTTPS and each port of every host's `locket.hostnames`; the module
 # of the class of each part its `modules` names, and of each of its users' `users/<user>`, each
@@ -205,10 +207,22 @@ let
             );
           })
         ]
-        ++ lib.optional (
-          class == "darwin"
-          && lib.any (other: (other.machine.host or null) == name) (lib.attrValues (hostsOf locket))
-        ) self.inputs.hypervisor.darwinModules.host
+        ++
+          lib.optionals
+            (
+              class == "darwin"
+              && lib.any (other: (other.machine.host or null) == name) (lib.attrValues (hostsOf locket))
+            )
+            [
+              self.inputs.hypervisor.darwinModules.default
+              (
+                { config, ... }:
+                {
+                  services.hypervisor.enable = true;
+                  launchd.daemons.locket.path = [ (dirOf config.services.hypervisor.command) ];
+                }
+              )
+            ]
         ++ lib.optional (
           class == "nixos" && (host.machine.host or null) != null
         ) self.inputs.hypervisor.nixosModules.guest

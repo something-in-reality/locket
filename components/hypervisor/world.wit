@@ -1,11 +1,10 @@
 package locket:hypervisor-component;
 
-/// Makes, changes and deletes a Mac's guests: exports `locket:machine/provider`, and writes each
-/// guest's file and directory in the Mac's guests' directory through `wasi:filesystem`.
+/// Makes, changes and deletes a Mac's guests: exports `locket:machine/provider`, and runs the
+/// hypervisor's command line through `locket:proc`.
 world hypervisor {
     import wasi:config/store@0.2.0-rc.1;
-    import wasi:filesystem/types@0.3.2;
-    import wasi:filesystem/preopens@0.3.2;
+    import locket:proc/proc@1.0.0;
 
     export locket:machine/provider@1.0.0;
 }
