@@ -92,14 +92,12 @@ fn placed(component: &str, host: Name) -> Placement {
     }
 }
 
-/// Returns the `locket.toml` of the canonical locket with each of `apps`, given as its name, its
-/// flake `github:test/<source>`, and its hosts as TOML.
-fn with_apps(apps: &[(&str, &str, &str)]) -> String {
-    let apps = apps.iter().map(|(name, source, hosts)| {
-        format!(
-            "\n[apps.{name}]\nsource = \"github:test/{source}\"\nhosts = {hosts}\nhostnames = []\n"
-        )
-    });
+/// Returns the `locket.toml` of the canonical locket with each of `apps`, given as its name and
+/// its hosts as TOML.
+fn with_apps(apps: &[(&str, &str)]) -> String {
+    let apps = apps
+        .iter()
+        .map(|(name, hosts)| format!("\n[apps.{name}]\nhosts = {hosts}\nhostnames = []\n"));
     let apps: String = apps.collect();
     format!("{LOCKET}{apps}")
 }
@@ -253,11 +251,7 @@ fn a_batch_is_appended_whole_or_not_at_all() {
 fn a_topic_is_read_and_written_only_as_granted() {
     each_seed(async || {
         let cloud = r#"["cloud"]"#;
-        let apps = [
-            ("reader", "reader", cloud),
-            ("writer", "writer", cloud),
-            ("neither", "neither", cloud),
-        ];
+        let apps = [("reader", cloud), ("writer", cloud), ("neither", cloud)];
         let sim = Sim::builder(&with_apps(&apps))
             .app(
                 "github:test/reader",
@@ -381,7 +375,7 @@ fn offsets_are_one_sequence_across_topics() {
 fn each_event_is_stamped_with_its_author_and_the_logs_time() {
     each_seed(async || {
         let writes = granted(&[(&NOTES, Mode::Write)], STATED);
-        let sim = Sim::builder(&with_apps(&[("writer", "writer", r#"["cloud"]"#)]))
+        let sim = Sim::builder(&with_apps(&[("writer", r#"["cloud"]"#)]))
             .app("github:test/writer", "web", &writes)
             .start()
             .await;
@@ -470,7 +464,7 @@ fn a_fold_resumed_after_any_offset_equals_the_fold_from_the_start() {
                 &[(&NOTES, Mode::Read)],
                 &format!("\n[topics.\"{NOTES}\"]\n{keep}\n"),
             );
-            let sim = Sim::builder(&with_apps(&[("reader", "reader", r#"["guest"]"#)]))
+            let sim = Sim::builder(&with_apps(&[("reader", r#"["guest"]"#)]))
                 .app("github:test/reader", "probe", &reads)
                 .start()
                 .await;
@@ -541,7 +535,7 @@ fn a_subscription_outlasts_the_loss_of_a_log_host_without_a_repeat() {
 fn a_subscription_ends_rejected_once_its_grant_is_withdrawn() {
     each_seed(async || {
         let reads = granted(&[(&NOTES, Mode::Read)], STATED);
-        let sim = Sim::builder(&with_apps(&[("reader", "reader", r#"["cloud"]"#)]))
+        let sim = Sim::builder(&with_apps(&[("reader", r#"["cloud"]"#)]))
             .app("github:test/reader", "probe", &reads)
             .app("github:test/unread", "probe", PLAIN)
             .start()
@@ -551,8 +545,7 @@ fn a_subscription_ends_rejected_once_its_grant_is_withdrawn() {
         let items = items.subscribe(&NOTES, None, Start::All).await;
         let mut items = items.expect("admitted");
         assert_matches!(items.next().await, Some(Ok(Item::Bookmark(_))));
-        let withdrawn = with_apps(&[("reader", "unread", r#"["cloud"]"#)]);
-        sim.write("locket.toml", &withdrawn).await;
+        sim.lock("reader", "github:test/unread");
         sim.deploy().await;
         let author = schema::Principal::Component(reader);
         assert_matches!(
@@ -598,7 +591,7 @@ fn a_value_past_its_limit_is_rejected() {
 /// events with `keep`, either its `retention` or `compact = true`.
 async fn keeping(keep: &str) -> Sim {
     let produces = format!("{PLAIN}\n[topics.\"{NOTES}\"]\n{keep}\n");
-    Sim::builder(&with_apps(&[("notes", "notes", r#"["cloud"]"#)]))
+    Sim::builder(&with_apps(&[("notes", r#"["cloud"]"#)]))
         .app("github:test/notes", "probe", &produces)
         .start()
         .await
@@ -724,7 +717,7 @@ fn the_logs_protocol_is_admitted_from_members_alone() {
 /// on `guest`, and returns the probe's placement on each.
 async fn writer(topics: &[TopicName]) -> (Sim, [Placement; 2]) {
     let topics: Vec<(&TopicName, Mode)> = topics.iter().map(|topic| (topic, Mode::Write)).collect();
-    let sim = Sim::builder(&with_apps(&[("writer", "writer", r#"["cloud", "guest"]"#)]))
+    let sim = Sim::builder(&with_apps(&[("writer", r#"["cloud", "guest"]"#)]))
         .app("github:test/writer", "probe", &granted(&topics, ""))
         .start()
         .await;

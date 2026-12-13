@@ -40,8 +40,7 @@ pub struct Files {
 /// modules  = ["base", "mail-server/stalwart"]
 /// users    = ["dyl"]
 ///
-/// [apps.site]
-/// source    = "github:example/site"
+/// [apps.site]                  # the flake input `site` of the locket's flake
 /// hosts     = ["exeter"]
 /// hostnames = ["example.org"]
 /// ```
@@ -245,13 +244,10 @@ impl fmt::Display for Part {
     }
 }
 
-/// An app as placed by the locket's file.
+/// An app as placed by the locket's file. The app is the flake input of the same name.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct App {
-    /// The app's flake reference. The app follows the reference's branch unless the reference
-    /// pins a revision.
-    pub source: String,
     /// The hosts the app runs on, with one instance on each.
     pub hosts: Vec<Name>,
     /// The hostnames the app serves.

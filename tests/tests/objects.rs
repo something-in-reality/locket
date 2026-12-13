@@ -77,7 +77,6 @@ modules = ["base"]
 users = []
 
 [apps.site]
-source = "github:example/site"
 hosts = ["cloud"]
 hostnames = ["example.org"]
 "#;
@@ -112,9 +111,7 @@ async fn probed(locket: &str, host: Name, mode: Mode) -> (Sim, Placement) {
         Mode::Read => "read",
         Mode::Write => "write",
     };
-    let app = format!(
-        "{locket}\n[apps.probe]\nsource = \"github:test/probe\"\nhosts = [\"{host}\"]\nhostnames = []\n"
-    );
+    let app = format!("{locket}\n[apps.probe]\nhosts = [\"{host}\"]\nhostnames = []\n");
     let component = format!(
         "memory = \"64 MiB\"\n\n[grants]\ncontainers = {{ \"{FILES}\" = \"{mode}\" }}\n\n\
          [topics.\"{FILES}\"]\nretention = \"forever\"\n"

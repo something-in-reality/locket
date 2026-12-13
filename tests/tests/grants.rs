@@ -52,7 +52,7 @@ const UNHELD: &str = "192.0.2.1";
 /// Returns the `locket.toml` of the locket `locket` with the app `probe` on `hosts`, given as
 /// TOML.
 fn probing(locket: &str, hosts: &str) -> String {
-    format!("{locket}\n[apps.probe]\nsource = \"{PROBE}\"\nhosts = {hosts}\nhostnames = []\n")
+    format!("{locket}\n[apps.probe]\nhosts = {hosts}\nhostnames = []\n")
 }
 
 /// Returns the probe's `component.toml`, with `grants` as the lines of its `[grants]` table.

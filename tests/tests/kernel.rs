@@ -37,7 +37,6 @@ const PROVER: &str = "github:test/prover";
 /// The app `prover`, of [`PROVER`], on `guest`.
 const PROVING: &str = r#"
 [apps.prover]
-source = "github:test/prover"
 hosts = ["guest"]
 hostnames = []
 "#;
@@ -162,7 +161,6 @@ async fn running() -> Sim {
     let locket = format!(
         r#"{LOCKET}
 [apps.run]
-source = "github:test/run"
 hosts = ["guest"]
 hostnames = []
 "#
@@ -189,7 +187,6 @@ fn a_sender_is_admitted_only_where_placed_on_its_host() {
     each_seed(async || {
         let verifier = r#"
 [apps.verifier]
-source = "github:test/verifier"
 hosts = ["cloud"]
 hostnames = []
 "#;
@@ -392,9 +389,7 @@ fn a_component_whose_file_has_not_arrived_is_missing_until_it_arrives() {
 fn a_changed_component_is_replaced_once_its_replacement_runs() {
     each_seed(async || {
         let (sim, prover) = started(&[("github:test/web", "web")]).await;
-        let changed = PROVING.replace("github:test/prover", "github:test/web");
-        sim.write("locket.toml", &format!("{LOCKET}{changed}"))
-            .await;
+        sim.lock("prover", "github:test/web");
         sim.nix().hold();
         let operator = sim.operator();
         let replacing = async {
@@ -416,8 +411,7 @@ fn a_changed_component_is_replaced_once_its_replacement_runs() {
 fn a_replacement_that_fails_leaves_the_old_serving() {
     each_seed(async || {
         let (sim, prover) = started(&[("github:test/broken", "broken")]).await;
-        let broken = PROVING.replace("github:test/prover", "github:test/broken");
-        sim.write("locket.toml", &format!("{LOCKET}{broken}")).await;
+        sim.lock("prover", "github:test/broken");
         let operator = sim.operator();
         let failed = async {
             let failed = state(&sim, &prover, |state| {
@@ -584,7 +578,6 @@ fn lines_written_faster_than_the_log_takes_them_are_lost_and_counted_in_the_next
     each_seed(async || {
         let probing = r#"
 [apps.probe]
-source = "github:test/probe"
 hosts = ["guest"]
 hostnames = []
 "#;
@@ -732,7 +725,6 @@ fn a_component_folds_a_topic_as_the_kernel_does() {
     each_seed(async || {
         let probing = r#"
 [apps.probe]
-source = "github:test/probe"
 hosts = ["cloud"]
 hostnames = []
 "#;

@@ -3,7 +3,7 @@
 //! with that name.
 //!
 //! A locket's directory contains a standard flake whose outputs are computed by locket's library
-//! function, a `locket.toml` with the locket's name and an example host as a comment, and a
+//! function, a `locket.toml` with the locket's name and an example host and app as comments, and a
 //! module `base` whose part `state-version` specifies the release that each class's first host is
 //! installed with. Starting a locket creates the key if none exists ([`key::ensure`]). In a
 //! chain, `locket new NAME` adds `chain/NAME.toml`. `locket new chain` converts the single locket
@@ -21,7 +21,9 @@
 //!   `devShells.<platform>.default`, cargo for wasm32-wasip3, whose first build writes the
 //!   `Cargo.lock`.
 //!
-//! A locket's `locket.toml` places the app as `[apps.<name>]`, with its flake as the `source`.
+//! A locket adds the app as two entries: the input `<name>` of its `flake.nix`, whose
+//! `flake.lock` pins the app's revision, and the table `[apps.<name>]` of its file, which places
+//! the app. `locket update` moves the input to the newest revision.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -42,6 +44,8 @@ const CHAIN: &str = "chain";
 /// The `flake.nix` of a locket.
 const LOCKET_FLAKE: &str = r#"{
   inputs.locket.url = "github:something-in-reality/locket";
+  # An app is the input of the same name, placed by its table `[apps.<name>]`.
+  # inputs.site.url = "github:alice/site";
 
   outputs = inputs: inputs.locket.lib.outputs inputs;
 }
@@ -58,7 +62,8 @@ const STATE_VERSION: &str = concat!(
     ";\n}\n",
 );
 
-/// Returns a locket's file: `[locket]`, with `name` if given, and an example host as a comment.
+/// Returns a locket's file: `[locket]`, with `name` if given, and an example host and app as
+/// comments.
 fn template(name: Option<&Name>) -> String {
     let name = name
         .map(|name| format!("name = \"{name}\"\n"))
@@ -67,7 +72,8 @@ fn template(name: Option<&Name>) -> String {
         "[locket]\n{name}# relay = \"relay.example.org\"\n\n\
          # [hosts.server]\n# platform = \"x86_64-linux\"\n\
          # roles    = [\"log\", \"object\", \"builder\", \"edge\"]\n\
-         # modules  = [\"base\"]\n# users    = [\"alice\"]\n"
+         # modules  = [\"base\"]\n# users    = [\"alice\"]\n\n\
+         # [apps.site]\n# hosts     = [\"server\"]\n# hostnames = [\"example.org\"]\n"
     )
 }
 
@@ -342,6 +348,9 @@ pub(crate) fn app(machine: &Machine, name: &Name) -> Result<Exit> {
     }
     let line = Line::status("Created", format!("app {name} in {name}/"));
     writeln!(machine.terminal.err(), "{line}")?;
+    let added =
+        format!("a locket adds the app as the input `{name}` and the table `[apps.{name}]`");
+    writeln!(machine.terminal.err(), "{}", Line::note(added))?;
     Ok(Exit::Converged)
 }
 

@@ -48,31 +48,18 @@ pub struct Declared {
     pub notes: Vec<Note>,
 }
 
-/// An app's flake to evaluate: its flake reference, and the platform it is built on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Source {
-    /// The flake reference.
-    pub reference: String,
-    /// The platform on which a builder builds the app.
-    pub platform: Platform,
-}
-
-/// Returns each app of `locket` to evaluate, keyed by name. Each app's flake is built on the
-/// first platform of a builder, in [`Platform`]'s order.
+/// Returns the platform each app of `locket` is built on, keyed by the app's name: the first
+/// platform of a builder, in [`Platform`]'s order.
 ///
 /// # Errors
 ///
 /// Returns [`Error::NoBuilder`] if the locket has apps but no builder.
-pub fn apps(locket: &Locket) -> Result<BTreeMap<Name, Source>, Error> {
+pub fn apps(locket: &Locket) -> Result<BTreeMap<Name, Platform>, Error> {
     let builders = platforms(locket);
     let mut apps = BTreeMap::new();
-    for (name, app) in &locket.apps {
+    for name in locket.apps.keys() {
         let platform = *builders.first().ok_or(Error::NoBuilder)?;
-        let source = Source {
-            reference: app.source.clone(),
-            platform,
-        };
-        apps.insert(name.clone(), source);
+        apps.insert(name.clone(), platform);
     }
     Ok(apps)
 }
@@ -882,19 +869,10 @@ mod tests {
     #[test]
     fn an_app_is_built_on_the_first_platform_of_a_builder() {
         let mut fixture = Fixture::new();
-        let source = |platform| {
-            let reference = SOURCE.to_owned();
-            Ok(BTreeMap::from([(
-                SITE,
-                Source {
-                    reference,
-                    platform,
-                },
-            )]))
-        };
-        assert_eq!(apps(fixture.locket()), source(Platform::Aarch64Linux));
+        let built = |platform| Ok(BTreeMap::from([(SITE, platform)]));
+        assert_eq!(apps(fixture.locket()), built(Platform::Aarch64Linux));
         fixture.host(&ARM).roles.remove(&Role::Builder);
-        assert_eq!(apps(fixture.locket()), source(Platform::X86_64Linux));
+        assert_eq!(apps(fixture.locket()), built(Platform::X86_64Linux));
     }
 
     #[test]

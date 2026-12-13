@@ -44,12 +44,9 @@ memory = "64 MiB"
 filesystem = { "/data" = "write" }
 "#;
 
-/// Returns the `locket.toml` of the canonical locket with the app `name` of the flake
-/// `github:test/<source>` on `guest`.
-fn with_app(name: &str, source: &str) -> String {
-    format!(
-        "{LOCKET}\n[apps.{name}]\nsource = \"github:test/{source}\"\nhosts = [\"guest\"]\nhostnames = []\n"
-    )
+/// Returns the `locket.toml` of the canonical locket with the app `name` on `guest`.
+fn with_app(name: &str) -> String {
+    format!("{LOCKET}\n[apps.{name}]\nhosts = [\"guest\"]\nhostnames = []\n")
 }
 
 /// Returns the component `component` on `guest`.
@@ -63,7 +60,7 @@ fn placed(component: &str) -> Placement {
 /// Starts the canonical locket with the app `probe` on `guest`, whose `component.toml` is
 /// `component`. Returns the simulation and the probe.
 async fn probed(component: &str) -> (Sim, Placement) {
-    let sim = Sim::builder(&with_app("probe", "probe"))
+    let sim = Sim::builder(&with_app("probe"))
         .app("github:test/probe", "probe", component)
         .start()
         .await;
@@ -171,10 +168,10 @@ fn an_instance_is_bounded_by_its_memory() {
 }
 
 /// Starts the canonical locket with the app `run` on `guest`, from the flake `github:test/run`,
-/// with `github:test/run-again` also configured. Each flake is the guest `run` granted `/data`,
+/// with `github:test/run-again` also declared. Each flake is the guest `run` granted `/data`,
 /// which exists on the host's disk.
 async fn running() -> Sim {
-    let sim = Sim::builder(&with_app("run", "run"))
+    let sim = Sim::builder(&with_app("run"))
         .app("github:test/run", "run", RUNS)
         .app("github:test/run-again", "run", RUNS)
         .undeclared()
@@ -207,8 +204,7 @@ fn a_run_component_runs_again_when_its_statement_changes() {
     each_seed(async || {
         let sim = running().await;
         sim.until(async || runs(&sim)).await;
-        sim.write("locket.toml", &with_app("run", "run-again"))
-            .await;
+        sim.lock("run", "github:test/run-again");
         sim.deploy().await;
         let again = sim.until(async || runs(&sim).filter(|runs| runs != b"run\n"));
         assert_eq!(again.await, b"run\nrun\n");

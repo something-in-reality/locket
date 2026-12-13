@@ -3,8 +3,7 @@
 //! The command uses nix to read what only the locket's files and this machine's store contain:
 //! - the attribute `locket` of the locket's flake, evaluated once ([`Nix::evaluate`]), or only
 //!   the files of its lockets ([`Nix::lockets`]);
-//! - each app's flake, locked, evaluated on the platform it is built on, and read from the store
-//!   ([`Nix::app`]);
+//! - each app's flake input, which that evaluation fetched, read from the store ([`Nix::app`]);
 //! - the derivations a builder is missing, as `nix-store --export` writes their closure
 //!   ([`Nix::requisites`], [`Nix::export`]).
 //!
@@ -20,10 +19,10 @@ use bytes::Bytes;
 use futures::stream::BoxStream;
 use futures::{StreamExt as _, TryStreamExt as _};
 use kernel::{Command, Proc, Process};
-use manifest::{Flake, Printed, Read, Source};
+use manifest::{Flake, Printed, Read};
+use schema::Name;
 use schema::declaration::{Built, Platform, World};
 use schema::nix::{Derivation, Exited, StorePath};
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio_util::io::ReaderStream;
@@ -61,11 +60,19 @@ pub enum Error {
         /// The output it printed.
         printed: String,
     },
+    /// The output of nix has no package of an app for the platform it is built on.
+    #[error("no package of the app `{app}` for {platform} in the output of nix")]
+    Unbuilt {
+        /// The app.
+        app: Name,
+        /// The platform the app is built on.
+        platform: Platform,
+    },
     /// An app's source is not a package with exactly one world.
-    #[error("no world found in the source of `{reference}`")]
+    #[error("no world found in the source of the app `{app}`")]
     World {
-        /// The app's flake reference.
-        reference: String,
+        /// The app.
+        app: Name,
         /// The underlying error.
         #[source]
         source: anyhow::Error,
@@ -104,45 +111,34 @@ impl Nix<'_> {
         self.json(nix(["eval", "--json", flake.as_str()])).await
     }
 
-    /// Returns the app of `source`: its flake locked to the revision its reference currently
-    /// points to, the output and derivation of its package `default` on its platform, and the
-    /// world and `component.toml` of its source in the store.
+    /// Returns the app `name` of the locket `locket` from `printed`: the output and derivation of
+    /// its package `default` on `platform`, and the world and `component.toml` of its flake
+    /// input's source in the store.
     ///
     /// # Errors
     ///
-    /// Returns nix's error, [`Error::Printed`] if its output does not parse, and
-    /// [`Error::World`] if the source does not declare exactly one world.
-    pub(crate) async fn app(self, source: &Source) -> Result<Flake, Error> {
-        /// The part of the output of `nix flake metadata --json` that the command reads.
-        #[derive(Deserialize)]
-        struct Metadata {
-            url: String,
-        }
-        /// The part of the output of `nix flake prefetch --json` that the command reads.
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Prefetched {
-            store_path: String,
-        }
-        let reference = source.reference.as_str();
-        let metadata: Metadata = self
-            .json(nix(["flake", "metadata", "--json", reference]))
-            .await?;
-        let locked = metadata.url;
-        let package = format!("{locked}#packages.{}.default", source.platform);
-        let raw =
-            |attribute: &str| nix(["eval", "--raw", format!("{package}.{attribute}").as_str()]);
-        let derivation = self.path(raw("drvPath")).await?;
-        let path = self.path(raw("outPath")).await?;
-        let prefetched: Prefetched = self
-            .json(nix(["flake", "prefetch", "--json", locked.as_str()]))
-            .await?;
-        let relative = Path::new(&prefetched.store_path);
+    /// Returns [`Error::Unbuilt`] if `printed` has no such package, and [`Error::World`] if the
+    /// source does not declare exactly one world.
+    pub(crate) fn app(
+        self,
+        printed: &Printed,
+        locket: &Name,
+        name: &Name,
+        platform: Platform,
+    ) -> Result<Flake, Error> {
+        let unbuilt = || Error::Unbuilt {
+            app: name.clone(),
+            platform,
+        };
+        let input = (printed.apps.get(locket.as_str())).and_then(|apps| apps.get(name.as_str()));
+        let input = input.ok_or_else(unbuilt)?;
+        let package = input.packages.get(&platform).ok_or_else(unbuilt)?;
+        let relative = Path::new(&input.source.0);
         let directory = &self
             .root
             .join(relative.strip_prefix("/").unwrap_or(relative));
         let world = release::world(directory).map_err(|source| Error::World {
-            reference: reference.to_owned(),
+            app: name.clone(),
             source,
         })?;
         let component = match std::fs::read_to_string(directory.join(manifest::Component::FILE)) {
@@ -156,12 +152,11 @@ impl Nix<'_> {
             }
         };
         Ok(Flake {
-            locked,
             built: Built {
-                path,
+                path: package.path.clone(),
                 derivation: Derivation {
-                    path: derivation,
-                    platform: source.platform,
+                    path: package.derivation.clone(),
+                    platform,
                 },
             },
             world: World {

@@ -94,8 +94,8 @@ pub const WAIT: Duration = Duration::from_secs(20 * 60);
 /// The time a simulation's clocks begin at: 2026-01-01T00:00:00Z.
 pub const EPOCH: Duration = Duration::from_secs(1_767_225_600);
 
-/// The canonical app's flake reference. Its source is `tests/site` and it builds the kernel
-/// guest `web`.
+/// The canonical app's flake, which `flake.lock` locks as the input `site`. Its source is
+/// `tests/site` and it builds the kernel guest `web`.
 const SITE: &str = "github:example/site";
 
 /// The directory a simulation's files are created under. It is the memory filesystem, because a
@@ -306,6 +306,7 @@ pub struct Builder {
     evaluations: Vec<(Name, Edit)>,
     written: Vec<(String, String)>,
     apps: Vec<App>,
+    locks: Vec<(String, String)>,
     acme: First,
     undeclared: bool,
     iroh: bool,
@@ -342,9 +343,9 @@ impl Builder {
         self
     }
 
-    /// Declares the app flake `source`, which `locket.toml` names as an app's `source`. The flake
-    /// builds the kernel guest `guest`, its `world.wit` is the guest's, and its `component.toml`
-    /// contains the text `component`.
+    /// Declares the app flake `source`, of the form `github:<owner>/<repo>`, which `flake.lock`
+    /// locks as the input `<repo>`. The flake builds the kernel guest `guest`, its `world.wit` is
+    /// the guest's, and its `component.toml` contains the text `component`.
     ///
     /// A guest is one of `tests/guests`: `probe`, which tries each import governed by a grant;
     /// `prover` and `site`, which link and stream; `run`, a `wasi:cli/run` of `/data`; `web`, a
@@ -357,6 +358,13 @@ impl Builder {
             guest: guest.to_owned(),
             component: component.to_owned(),
         });
+        self
+    }
+
+    /// Locks the input `input` to the flake `source` in `flake.lock`, after the inputs of each
+    /// flake declared by [`Builder::app`].
+    pub fn lock(mut self, input: &str, source: &str) -> Builder {
+        self.locks.push((input.to_owned(), source.to_owned()));
         self
     }
 
@@ -421,18 +429,20 @@ impl Builder {
         )
         .expect("deps");
         nix.app(SITE, site, guest_wasm("web"));
+        nix::lock(&files, "site", SITE);
         for app in &self.apps {
             flake(directory.path(), &nix, app);
+            let input = app.source.rsplit('/').next().unwrap_or(&app.source);
+            nix::lock(&files, input, &app.source);
+        }
+        for (input, source) in &self.locks {
+            nix::lock(&files, input, source);
         }
         for (host, edit) in self.evaluations {
             nix.evaluate(&host, edit);
         }
-        let printed = nix.printed();
-        let (locket, read) = printed
-            .lockets
-            .iter()
-            .next()
-            .expect("the files state a locket");
+        let lockets = nix.lockets();
+        let (locket, read) = lockets.iter().next().expect("the files state a locket");
         let stated = manifest::Locket::parse(locket, read).expect("the files state a locket");
         let locket = stated.name.clone();
         let mac = (stated.hosts.iter()).find(|(_, host)| host.platform == Platform::Aarch64Darwin);
@@ -704,11 +714,11 @@ impl Command {
         accounts: &BTreeMap<String, String>,
         tokens: &BTreeMap<Name, String>,
     ) -> Kernel {
-        let printed = self.hosts.nix.printed();
+        let lockets = self.hosts.nix.lockets();
         let accounts = accounts
             .iter()
             .map(|(path, text)| (path.as_str(), text.as_str()));
-        let files = manifest::Files::parse(&printed.lockets, accounts, []).expect("the files");
+        let files = manifest::Files::parse(&lockets, accounts, []).expect("the files");
         let release = cli::Release {
             components: self.hosts.release.clone(),
         };
@@ -1014,6 +1024,7 @@ impl Sim {
             evaluations: Vec::new(),
             written: Vec::new(),
             apps: Vec::new(),
+            locks: Vec::new(),
             acme: First::Lasting,
             undeclared: false,
             iroh: false,
@@ -1086,6 +1097,12 @@ impl Sim {
     /// Panics if the file cannot be written.
     pub async fn write(&self, path: &str, contents: &str) {
         self.command.write(path, contents).await;
+    }
+
+    /// Locks the input `input` of the locket's flake to the flake `source` in `flake.lock`, as
+    /// `locket update` does when the input moves.
+    pub fn lock(&self, input: &str, source: &str) {
+        nix::lock(&self.command.files, input, source);
     }
 
     /// Types `line` at the command's terminal, for the next run that asks a question. A run that

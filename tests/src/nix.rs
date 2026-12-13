@@ -2,8 +2,10 @@
 //!
 //! It evaluates the locket's files to the output of `#locket` ([`Printed`], serialized in the
 //! form `manifest` reads). Each host evaluates to the system of its generation, plus anything a
-//! test configures for its modules ([`Nix::evaluate`]). An app's flake is a directory in the tree
-//! that contains its world and a built component. Each machine has a store of paths:
+//! test configures for its modules ([`Nix::evaluate`]). An app is the flake input of its name,
+//! which `flake.lock` locks to a flake of the form `github:<owner>/<repo>` ([`lock`]); a flake is
+//! a directory in the tree that contains its world and a built component. Each machine has a
+//! store of paths:
 //! - an evaluation instantiates derivations in the store of the machine that evaluates;
 //! - a build realises a derivation that is in the store;
 //! - `nix-store --export` and `--import` copy paths between stores, and an import rejects a path
@@ -18,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use manifest::{Evaluation, Printed, Read, System};
+use manifest::{Evaluation, Input, Printed, Read, System};
 use parking_lot::Mutex;
 use schema::Name;
 use schema::declaration::{Built, Platform};
@@ -244,33 +246,86 @@ impl Nix {
         system
     }
 
-    /// Returns the output of `#locket` for the locket's files.
+    /// Returns each locket's file as nix reads it.
     ///
     /// # Panics
     ///
     /// Panics if a file cannot be read or is not valid TOML.
-    pub(crate) fn printed(&self) -> Printed {
+    pub(crate) fn lockets(&self) -> BTreeMap<String, Read> {
+        lockets(&self.0.lock().files.clone())
+    }
+
+    /// Returns the output of `#locket` for the locket's files, or nix's error for an app with no
+    /// flake input or whose input is not a known flake.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a file cannot be read or is not valid TOML, or `flake.lock` is not valid JSON.
+    fn printed(&self) -> Result<Printed, Output> {
         let files = self.0.lock().files.clone();
         let lockets = lockets(&files);
+        let inputs = inputs(&files);
         let mut hosts = BTreeMap::new();
+        let mut apps = BTreeMap::new();
         for (locket, read) in &lockets {
             let table = read.stated["hosts"]
                 .as_object()
                 .cloned()
                 .unwrap_or_default();
             let mut evaluated = BTreeMap::new();
+            let mut builders = BTreeSet::new();
             for (host, table) in table {
                 let name: Name = host.parse().expect("a host's name");
                 let platform = table["platform"].as_str().unwrap_or_default();
                 let platform: Platform = platform.parse().expect("a platform");
+                if table["roles"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|role| role == "builder")
+                {
+                    builders.insert(platform);
+                }
                 let mut state = self.0.lock();
                 let evaluation = evaluation(&mut state, &name, platform).clone();
                 stated(&mut state, &evaluation.system);
                 evaluated.insert(host, evaluation);
             }
             hosts.insert(locket.clone(), evaluated);
+            let table = read.stated["apps"].as_object().cloned().unwrap_or_default();
+            let mut of = BTreeMap::new();
+            for app in table.keys() {
+                let Some(reference) = inputs.get(app) else {
+                    let message = format!("error: no flake input `{app}` for the app `{app}`");
+                    return Err(Output::failed(&message, 1));
+                };
+                let Some(flake) = self.0.lock().apps.get(reference).cloned() else {
+                    return Err(unknown(reference));
+                };
+                let name = reference.rsplit(['/', ':']).next().unwrap_or(reference);
+                let source = path(&format!("source-{name}"));
+                self.0
+                    .lock()
+                    .contents
+                    .insert(source.clone(), Content::Source(flake.source));
+                let packages = builders.iter().map(|platform| {
+                    let built = self.built(reference, *platform);
+                    let system = System {
+                        path: built.path,
+                        derivation: built.derivation.path,
+                    };
+                    (*platform, system)
+                });
+                let packages = packages.collect();
+                of.insert(app.clone(), Input { source, packages });
+            }
+            apps.insert(locket.clone(), of);
         }
-        Printed { lockets, hosts }
+        Ok(Printed {
+            lockets,
+            hosts,
+            apps,
+        })
     }
 
     /// Returns the build of the app of `reference` on `platform`, as an evaluation computes it.
@@ -293,8 +348,7 @@ impl Nix {
     }
 
     /// Runs `nix` with `words` on `machine`. The modelled invocations, each after nix's global
-    /// options, are `eval --json` on the locket's flake, `flake metadata` and `flake prefetch` on
-    /// an app's flake, `eval --raw` on an app's package, and `build --no-link` on a derivation's
+    /// options, are `eval --json` on the locket's flake, and `build --no-link` on a derivation's
     /// outputs or on an image. Any other invocation exits unsuccessfully.
     pub(crate) async fn nix(&self, machine: &Name, words: &[&str]) -> Output {
         let mut words = words;
@@ -308,54 +362,6 @@ impl Nix {
         }
         match words {
             ["eval", "--json", installable] => self.eval(machine, installable),
-            ["flake", "metadata", "--json", reference] => {
-                let known = self.0.lock().apps.contains_key(*reference);
-                match known {
-                    true => Output::ok(json!({ "url": locked(reference) }).to_string()),
-                    false => unknown(reference),
-                }
-            }
-            ["eval", "--raw", installable] => {
-                let Some((locked, attribute)) = installable.split_once('#') else {
-                    return unknown(installable);
-                };
-                let Some(reference) = locked.strip_suffix(LOCKED) else {
-                    return unknown(locked);
-                };
-                let attribute = attribute.split('.').collect::<Vec<_>>();
-                let ["packages", platform, "default", output] = attribute.as_slice() else {
-                    return unprovided(locked, &attribute.join("."));
-                };
-                let Ok(platform) = platform.parse() else {
-                    return unprovided(locked, &attribute.join("."));
-                };
-                let built = self.built(reference, platform);
-                match *output {
-                    "drvPath" => {
-                        self.add(machine, [built.derivation.path.clone()]);
-                        Output::ok(built.derivation.path.to_string())
-                    }
-                    "outPath" => Output::ok(built.path.to_string()),
-                    _ => unprovided(locked, &attribute.join(".")),
-                }
-            }
-            ["flake", "prefetch", "--json", locked] => {
-                let Some(reference) = locked.strip_suffix(LOCKED) else {
-                    return unknown(locked);
-                };
-                let app = self.0.lock().apps.get(reference).cloned();
-                let Some(app) = app else {
-                    return unknown(reference);
-                };
-                let name = reference.rsplit(['/', ':']).next().unwrap_or(reference);
-                let source = path(&format!("source-{name}"));
-                self.0
-                    .lock()
-                    .contents
-                    .insert(source.clone(), Content::Source(app.source));
-                self.add(machine, [source.clone()]);
-                Output::ok(json!({ "storePath": source.to_string() }).to_string())
-            }
             ["build", "--no-link", "--print-out-paths", installable] => {
                 self.realise(machine, installable, true).await
             }
@@ -365,7 +371,8 @@ impl Nix {
     }
 
     /// Evaluates `installable` as `nix eval --json` does. The supported attributes are `locket`
-    /// of the locket's flake and its `lockets`.
+    /// of the locket's flake and its `lockets`. An evaluation fetches each app's source and
+    /// instantiates each derivation into the store of `machine`.
     fn eval(&self, machine: &Name, installable: &str) -> Output {
         let Some((flake, attribute)) = installable.split_once('#') else {
             return unknown(installable);
@@ -373,7 +380,10 @@ impl Nix {
         if self.0.lock().files.as_path() != Path::new(flake) {
             return unknown(flake);
         }
-        let printed = self.printed();
+        let printed = match self.printed() {
+            Ok(printed) => printed,
+            Err(failed) => return failed,
+        };
         let json = match attribute {
             "locket" => serde_json::to_string(&printed),
             "locket.lockets" => serde_json::to_string(&printed.lockets),
@@ -384,7 +394,13 @@ impl Nix {
             .values()
             .flat_map(BTreeMap::values)
             .map(|evaluation| evaluation.system.derivation.clone());
-        self.add(machine, derivations.collect::<Vec<_>>());
+        let inputs = printed.apps.values().flat_map(BTreeMap::values);
+        let fetched = inputs.flat_map(|input| {
+            let packages = input.packages.values();
+            let derivations = packages.map(|package| package.derivation.clone());
+            derivations.chain([input.source.clone()])
+        });
+        self.add(machine, derivations.chain(fetched).collect::<Vec<_>>());
         Output::ok(json.expect("what nix prints is JSON"))
     }
 
@@ -632,9 +648,6 @@ impl Nix {
     }
 }
 
-/// The suffix of a reference's locked form.
-const LOCKED: &str = "/0c7ydlc";
-
 /// Returns nix's error for the flake `reference`, which it cannot find.
 fn unknown(reference: &str) -> Output {
     Output::failed(&format!("error: cannot find flake '{reference}'"), 1)
@@ -644,11 +657,6 @@ fn unknown(reference: &str) -> Output {
 fn unprovided(flake: &str, attribute: &str) -> Output {
     let message = format!("error: flake '{flake}' does not provide attribute '{attribute}'");
     Output::failed(&message, 1)
-}
-
-/// Returns the locked form of `reference`.
-fn locked(reference: &str) -> String {
-    format!("{reference}{LOCKED}")
 }
 
 /// Returns `path` as `nix build` prints it if `printing` is true, and an empty string otherwise.
@@ -754,6 +762,69 @@ pub(crate) fn symlink(target: &Path, link: &Path) -> std::io::Result<()> {
     match std::os::unix::fs::symlink(target, link) {
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         linked => linked,
+    }
+}
+
+/// The lock file of the locket's flake.
+const LOCK: &str = "flake.lock";
+
+/// Returns the flake that `flake.lock` in `files` locks each input of the locket's flake to, as
+/// `github:<owner>/<repo>`, keyed by the input's name.
+///
+/// # Panics
+///
+/// Panics if `flake.lock` exists and is not valid JSON.
+fn inputs(files: &Path) -> BTreeMap<String, String> {
+    let lock = read(files);
+    let nodes = &lock["nodes"];
+    let inputs = nodes["root"]["inputs"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let inputs = inputs.into_iter().filter_map(|(input, node)| {
+        let locked = &nodes[node.as_str()?]["locked"];
+        let reference = format!(
+            "github:{}/{}",
+            locked["owner"].as_str()?,
+            locked["repo"].as_str()?
+        );
+        Some((input, reference))
+    });
+    inputs.collect()
+}
+
+/// Locks the input `input` of the locket's flake in `files` to the flake `reference`, of the form
+/// `github:<owner>/<repo>`, in its `flake.lock`, as `nix flake update` does.
+///
+/// # Panics
+///
+/// Panics if `reference` is not of that form, or `flake.lock` cannot be read or written.
+pub(crate) fn lock(files: &Path, input: &str, reference: &str) {
+    let (owner, repo) = (reference.strip_prefix("github:"))
+        .and_then(|reference| reference.split_once('/'))
+        .unwrap_or_else(|| panic!("`{reference}` is not `github:<owner>/<repo>`"));
+    let mut lock = read(files);
+    lock["version"] = json!(7);
+    lock["root"] = json!("root");
+    lock["nodes"]["root"]["inputs"][input] = json!(input);
+    lock["nodes"][input] = json!({
+        "locked": { "type": "github", "owner": owner, "repo": repo, "rev": "0c7ydlc" },
+        "original": { "type": "github", "owner": owner, "repo": repo },
+    });
+    let text = serde_json::to_string_pretty(&lock).expect("a lock file is JSON");
+    std::fs::write(files.join(LOCK), text).expect("`flake.lock` is written");
+}
+
+/// Returns the JSON of `flake.lock` in `files`, or `null` if it does not exist.
+///
+/// # Panics
+///
+/// Panics if `flake.lock` exists and is not valid JSON.
+fn read(files: &Path) -> serde_json::Value {
+    match std::fs::read_to_string(files.join(LOCK)) {
+        Ok(text) => serde_json::from_str(&text).expect("`flake.lock` is JSON"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::Value::Null,
+        Err(error) => panic!("`flake.lock` does not read: {error}"),
     }
 }
 

@@ -50,9 +50,6 @@ pub(crate) const MAC: Name = Name::from_static("mac");
 /// The app the starter places on exeter, as the canonical locket places `site`.
 pub(crate) const SITE: Name = Name::from_static("site");
 
-/// The flake reference of [`SITE`].
-pub(crate) const SOURCE: &str = "github:alice/site";
-
 /// The hostname [`SITE`] serves.
 pub(crate) const HOSTNAME: Hostname = Hostname::from_static("example.org");
 
@@ -88,14 +85,12 @@ impl Fixture {
         let relay = files::relay(RELAY, "locket.toml", "locket.relay").expect("a relay");
         locket.relay = Some(relay);
         let app = App {
-            source: SOURCE.to_owned(),
             hosts: vec![EXETER],
             hostnames: vec![HOSTNAME],
         };
         locket.apps.insert(SITE, app);
         let mut evaluated = Evaluated::hosts(&printed).expect("the fixture's hosts");
         let flake = Flake {
-            locked: SOURCE.to_owned(),
             built: schema::test::built("site", Platform::Aarch64Linux),
             world: World {
                 imports: Vec::new(),

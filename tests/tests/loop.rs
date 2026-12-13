@@ -59,12 +59,10 @@ fn a_request_answers_the_same_on_this_host_or_another() {
     each_seed(async || {
         let apps = r#"
 [apps.prover]
-source = "github:test/prover"
 hosts = ["guest", "cloud"]
 hostnames = []
 
 [apps.client]
-source = "github:test/client"
 hosts = ["guest"]
 hostnames = []
 "#;

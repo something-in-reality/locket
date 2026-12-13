@@ -49,7 +49,6 @@ modules = ["base"]
 users = []
 
 [apps.site]
-source = "github:example/site"
 hosts = ["cloud"]
 hostnames = ["example.org"]
 "#;
@@ -81,7 +80,6 @@ modules = ["base"]
 users = []
 
 [apps.site]
-source = "github:example/site"
 hosts = ["cloud"]
 hostnames = ["example.org"]
 "#;

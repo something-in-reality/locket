@@ -64,7 +64,7 @@ A locket is a directory that is also a standard flake.
 |---|---|
 | `locket.toml` | The locket's name, hosts and apps |
 | `chain/<name>.toml` | One locket of a *chain* (several lockets under one key), instead of `locket.toml` |
-| `flake.nix`, `flake.lock` | Standard nix files; the outputs are computed by locket from the directory |
+| `flake.nix`, `flake.lock` | Standard nix files; the outputs are computed by locket from the directory, and each app is an input |
 | `modules/<module>/<part>/` | A NixOS or nix-darwin module: `default.nix` (`{ nixos?; darwin?; }`), `secrets/`, `home/` |
 | `users/<user>/` | A user: `default.nix`, `secrets/`, `home/` |
 | `accounts/<vendor>/` | A vendor's accounts: `<account>.toml`, `token.secret` |
@@ -83,8 +83,7 @@ objects = { google-cloud = { account = "…", bucket = "…" } } # omit to use t
 modules = ["base", "mail/server"]
 users = ["alice"]
 
-[apps.site]
-source = "github:alice/site"           # a flake reference
+[apps.site]                            # the flake input `site`
 hosts = ["cloud"]
 hostnames = ["example.org"]
 ```
@@ -127,6 +126,9 @@ A module is plain nix. Everything it tells locket is under `locket.<attr>`:
   locket's flake is over `lib.outputs`, with a `world.wit`, a `src/lib.rs` and an optional
   `component.toml` (settings, grants, memory, topics). A component written only against WASI 0.3
   runs without changes.
+- A locket adds an app as the flake input of the app's name and the table `[apps.<name>]`.
+  `flake.lock` pins the app's revision, and only `locket update` (or `nix flake update`) moves
+  it. Evaluation fails for an app with no input of its name.
 
 ## The declaration
 

@@ -1,10 +1,10 @@
 //! The output of nix for the locket's files: the attribute `locket` of the locket's flake, as
-//! `lib.outputs` returns it, and each app's flake.
+//! `lib.outputs` returns it.
 //!
 //! `nix eval --json <directory>#locket` prints [`Printed`]. It contains each locket's file as nix
-//! read it ([`Read`]), from which [`Files::parse`](crate::Files::parse) reads the rules, and each
-//! host as its configuration evaluates ([`Evaluation`]). An app's flake is evaluated separately
-//! ([`Flake`]).
+//! read it ([`Read`]), from which [`Files::parse`](crate::Files::parse) reads the rules, each
+//! host as its configuration evaluates ([`Evaluation`]), and each app's flake input ([`Input`]),
+//! from which the command reads the app ([`Flake`]).
 
 use std::collections::BTreeMap;
 
@@ -26,6 +26,21 @@ pub struct Printed {
     pub lockets: BTreeMap<String, Read>,
     /// Each host as its configuration evaluates, keyed by the locket's name and then the host's.
     pub hosts: BTreeMap<String, BTreeMap<String, Evaluation>>,
+    /// Each app's flake input, keyed by the locket's name and then the app's.
+    pub apps: BTreeMap<String, BTreeMap<String, Input>>,
+}
+
+/// An app's flake input, as `lib.outputs` evaluates it.
+#[serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Input {
+    /// The input's source in the store, which contains the app's `world.wit` and
+    /// `component.toml`.
+    pub source: StorePath,
+    /// The input's package `default` on each platform of a builder of the locket.
+    #[serde_as(as = "BTreeMap<DisplayFromStr, _>")]
+    pub packages: BTreeMap<Platform, System>,
 }
 
 /// A locket's file as nix read it.
@@ -75,7 +90,7 @@ pub struct Bucket {
     pub directory: String,
 }
 
-/// A system's toplevel: its store path and the derivation that builds it.
+/// A store path and the derivation that builds it: a system's toplevel, or an app's package.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct System {
@@ -151,8 +166,6 @@ impl Evaluation {
 /// An app's flake, as nix evaluates it on the platform it is built on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Flake {
-    /// The app's flake reference, locked to the evaluated revision.
-    pub locked: String,
     /// The output of the app's build, whose `component.wasm` is its WebAssembly, and the
     /// derivation that builds it.
     pub built: Built,

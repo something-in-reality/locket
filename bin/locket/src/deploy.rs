@@ -244,8 +244,9 @@ impl Prepared {
         let printed = nix.evaluate(directory).await.map_err(Refusal::Nix)?;
         let opened = Opened::read(directory, &printed.lockets, locket)?;
         let mut evaluated = Evaluated::hosts(&printed).map_err(Refusal::Manifest)?;
-        for (name, source) in manifest::apps(&opened.locket).map_err(Refusal::Manifest)? {
-            let app = nix.app(&source).await.map_err(Refusal::Nix)?;
+        for (name, platform) in manifest::apps(&opened.locket).map_err(Refusal::Manifest)? {
+            let app =
+                (nix.app(&printed, &opened.locket.name, &name, platform)).map_err(Refusal::Nix)?;
             evaluated.apps.insert(name, app);
         }
         let release = machine.release.clone()?.definitions()?;

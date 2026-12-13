@@ -55,7 +55,6 @@ modules = ["base"]
 users = []
 
 [apps.site]
-source = "github:example/site"
 hosts = ["cloud"]
 hostnames = ["example.org"]
 "#;
@@ -84,7 +83,6 @@ modules = ["base"]
 users = []
 
 [apps.site]
-source = "github:example/site"
 hosts = ["cloud"]
 hostnames = ["example.org"]
 "#;
@@ -113,12 +111,10 @@ modules = ["base"]
 users = []
 
 [apps.site]
-source = "github:example/site"
 hosts = ["cloud"]
 hostnames = ["example.org"]
 
 [apps.mirror]
-source = "github:example/site"
 hosts = ["cloud"]
 hostnames = ["example.org"]
 "#;
@@ -185,7 +181,11 @@ fn nothing_outside_the_locket_changes_before_consent() {
 #[test]
 fn a_refusal_changes_nothing() {
     each_seed(async || {
-        let sim = Sim::builder(TWICE).undeclared().start().await;
+        let sim = Sim::builder(TWICE)
+            .lock("mirror", "github:example/site")
+            .undeclared()
+            .start()
+            .await;
         let ops = HOSTS.map(|host| sim.host(&host).machine().ops());
         let shown = sim.run(deploy(true)).await;
         assert_matches!(

@@ -26,11 +26,17 @@
 # home of each of its users, and of a user's `home/` in that user's, replacing a file already at
 # its path. Every module takes `inputs`, the flake's inputs.
 #
-# `locket` is `{ lockets; hosts; }`: each locket's file as nix reads it, `{ file; stated; }`, by
+# An app is the flake input of the same name, locked by `flake.lock`; a stated app with no such
+# input fails evaluation.
+#
+# `locket` is `{ lockets; hosts; apps; }`: each locket's file as nix reads it, `{ file; stated; }`, by
 # the locket's name, each host's `machine` as machine.nix evaluates it; and each host of each locket as it evaluates, by the locket's name and then
 # the host's: its configuration's name, its system's store path and derivation, its platform,
 # `locket.hostnames`, each sealed file it reads by name with its owner, its `locket.buckets`, and the ports its own
-# firewall admits. The command reads every rule of the files from `stated`.
+# firewall admits; and each app of each locket, by the locket's name and then the app's: its
+# input's source in the store, and the store path and derivation of the input's package `default`
+# on each platform of a builder of its locket. The command reads every rule of the files from
+# `stated`.
 { self, platforms }:
 inputs:
 let
@@ -274,6 +280,31 @@ let
         udp = ports (firewall.allowedUDPPorts or [ ]);
       };
     };
+
+  # The app `name` of the locket `locket` as the command reads it.
+  app =
+    locket: name: _:
+    let
+      input = inputs.${name} or (throw "no flake input `${name}` for the app `${name}`");
+      builders = lib.unique (
+        map (host: host.platform) (
+          lib.filter (host: lib.elem "builder" host.roles) (lib.attrValues (hostsOf locket))
+        )
+      );
+    in
+    {
+      source = input.outPath;
+      packages = lib.genAttrs builders (
+        platform:
+        let
+          package = input.packages.${platform}.default;
+        in
+        {
+          path = package.outPath;
+          derivation = package.drvPath;
+        }
+      );
+    };
 in
 {
   nixosConfigurations = configurations "nixos";
@@ -286,5 +317,6 @@ in
     hosts = lib.mapAttrs (
       locket: _: lib.mapAttrs (host: _: evaluated locket host) (hostsOf locket)
     ) lockets;
+    apps = lib.mapAttrs (locket: of: lib.mapAttrs (app locket) (of.stated.apps or { })) lockets;
   };
 }
