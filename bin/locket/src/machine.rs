@@ -59,7 +59,7 @@ pub struct Machine {
     pub state: Result<PathBuf, Unset>,
     /// The release the command is installed with.
     pub release: Result<Release, Unset>,
-    /// Creates the operator's kernel, which provides its endpoint, wall clock, seed and internet.
+    /// Creates the operator's kernel, which provides its endpoint, wall clock, seed and network.
     pub kernels: Kernels,
     /// The terminal a person runs the command from.
     pub terminal: Arc<dyn Terminal>,

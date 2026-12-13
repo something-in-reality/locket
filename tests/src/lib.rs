@@ -19,8 +19,12 @@
 //! Every key, the faults, the vendors and each component's randomness are derived from the seed;
 //! the clock is tokio's paused clock. A test runs in [`each_seed`], once for each seed in
 //! `LOCKET_SEEDS`, on a runtime whose randomness is drawn from the seed. A wait is [`Sim::until`],
-//! with a deadline of [`WAIT`] in simulated time. A wait on a real socket runs in a blocking task,
-//! so the paused clock does not advance while bytes are in flight.
+//! with a deadline of [`WAIT`] in simulated time.
+//!
+//! The kernels' `wasi:sockets` reach a network in memory, on which each host has its addresses
+//! and its own loopback, and the internet's services answer at [`STANDING`] over TLS from the
+//! ACME directory's CA. A test connects to a host as a client on the internet ([`Sim::connect`],
+//! [`Sim::tcp`]) and listens on a host's loopback as its service ([`Sim::backend`]).
 
 pub mod acme;
 mod clock;
@@ -37,16 +41,14 @@ pub mod vendors;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
-use std::fs::File;
-use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use aws_lc_rs::digest::{SHA256, digest};
 use bytes::Bytes;
-use futures::FutureExt as _;
+use futures::{FutureExt as _, StreamExt as _};
 use http_body_util::Full;
 use identity::{Credential, EndpointId, Names, RelayUrl, Root, Seed};
 use kernel::{Directories, Kernel, Message, Room};
@@ -56,7 +58,6 @@ use parking_lot::{Mutex, MutexGuard};
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use rustls::pki_types::{CertificateDer, ServerName};
-use schema::certificate::Order;
 use schema::declaration::{Declaration, Platform, Signed};
 use schema::kernel::{Diagnostic, State, Status};
 use schema::log::{Record, Subscription};
@@ -64,21 +65,20 @@ use schema::native::{self, Request};
 use schema::nix::{Attempt, Build, Switch};
 use schema::{Event, Name, Placement, Principal, TopicName};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
-use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_util::task::AbortOnDropHandle;
 
 pub use cli::{Exit, Refusal, Verb};
 pub use expect_test::expect;
 pub use hosts::Host;
-pub use internet::{Dns, STANDING};
+pub use internet::{CLIENT, Dns, STANDING};
 pub use machine::{Machine, Op};
 pub use nix::Nix;
 
-use crate::acme::{ACME, Directory, First, Trusted};
+use crate::acme::{Directory, First, Trusted};
 use crate::clock::Paused;
 use crate::hosts::{Hosts, Made};
-use crate::internet::Vendors;
+use crate::internet::{CLIENTS, Internet, Net, Vendors};
 use crate::programs::Programs;
 use crate::terminal::Terminal;
 use crate::vendors::{Cloudflare, Github, Google};
@@ -196,89 +196,6 @@ fn run<T>(seed: u64, run: impl Future<Output = T>) -> T {
         .build()
         .expect("the runtime is built")
         .block_on(run)
-}
-
-/// The loopback TCP ports that a simulation's edge listens on (the HTTPS and HTTP ports of
-/// `reverse-proxy`, and the relay's HTTPS and access ports), and the test's own ports
-/// ([`ports`]).
-#[derive(Debug, Clone, Copy)]
-struct Ports {
-    https: u16,
-    http: u16,
-    relay: u16,
-    access: u16,
-    own: [u16; 4],
-}
-
-impl Ports {
-    /// The first port a test's ports are drawn from.
-    const FIRST: u16 = 10_000;
-
-    /// The number of blocks of four consecutive ports from [`Ports::FIRST`] to 32767, below the
-    /// ports an operating system assigns to outgoing connections.
-    const BLOCKS: u16 = 5_692;
-
-    /// Returns the ports of the simulation run by the test on this thread, and the test's own
-    /// ports. These are two blocks; each is the first block not held by any test, searching from
-    /// the block drawn from the test's name. They are the same for every seed, and for every run
-    /// unless a test with the same draw runs concurrently.
-    ///
-    /// # Panics
-    ///
-    /// Panics if every block is held, or if the lock directory cannot be written.
-    fn running() -> Ports {
-        /// The ports held by each test in this process, with the locks that hold them.
-        static HELD: Mutex<BTreeMap<String, (Ports, [File; 2])>> = Mutex::new(BTreeMap::new());
-        let test = std::thread::current().name().unwrap_or_default().to_owned();
-        let mut held = HELD.lock();
-        if let Some((ports, _)) = held.get(&test) {
-            return *ports;
-        }
-        let drawn = digest(&SHA256, test.as_bytes());
-        let block = |at: usize| {
-            let drawn: [u8; 8] = drawn.as_ref()[at..at + 8]
-                .try_into()
-                .expect("a digest of 32 bytes");
-            let block = u64::from_le_bytes(drawn) % u64::from(Ports::BLOCKS);
-            Ports::hold(u16::try_from(block).expect("a block below `BLOCKS`"))
-        };
-        let ((first, edge), (own, test_own)) = (block(0), block(8));
-        let ports = Ports {
-            https: first,
-            http: first + 1,
-            relay: first + 2,
-            access: first + 3,
-            own: [own, own + 1, own + 2, own + 3],
-        };
-        held.insert(test, (ports, [edge, test_own]));
-        ports
-    }
-
-    /// Returns the first port of the first block, starting at `drawn`, that is not held by a test
-    /// in any process and whose ports have no listener, with the lock that holds the block until
-    /// it is dropped.
-    fn hold(drawn: u16) -> (u16, File) {
-        let locks = std::env::temp_dir().join("locket-test-ports");
-        std::fs::create_dir_all(&locks).expect("the directory of the locks is made");
-        let mut blocks = (0..Ports::BLOCKS).map(|step| (drawn + step) % Ports::BLOCKS);
-        let free = blocks.find_map(|block| {
-            let first = Ports::FIRST + block * 4;
-            let lock = File::create(locks.join(first.to_string())).expect("a lock is opened");
-            lock.try_lock().ok()?;
-            let unheld = |port| TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).is_ok();
-            (first..first + 4).all(unheld).then_some((first, lock))
-        });
-        free.expect("a block of ports is free")
-    }
-}
-
-/// Returns four loopback TCP ports for the test on this thread to use in its declaration, in
-/// addition to those its simulation's edge listens on: for example, a module's public port and
-/// its service's port, or a port named by a grant. The test holds them while its process runs,
-/// and they are the same for every seed.
-#[must_use]
-pub fn ports() -> [u16; 4] {
-    Ports::running().own
 }
 
 /// Returns the directory of the workspace.
@@ -411,7 +328,6 @@ impl Builder {
             &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("locket"),
             &files,
         );
-        let ports = Ports::running();
         let release = directory.path().join("release");
         let nix = Nix::new(files.clone(), self.locket.clone());
         let site = directory.path().join("sources/site");
@@ -454,8 +370,11 @@ impl Builder {
             cloudflare: Mutex::new(Cloudflare::default()),
             google: Mutex::new(Google::default()),
             github: Mutex::new(Github::default()),
-            acme: Arc::new(Directory::new(self.acme, vec![ports.https], seed)),
+            acme: Arc::new(Directory::new(self.acme, seed)),
         });
+        let net = Arc::new(Net::default());
+        net.place(CLIENTS, BTreeSet::from([CLIENT]));
+        net.place(OPERATOR, BTreeSet::from([internet::OPERATOR]));
         let loopback = self.iroh.then(net::Loopback::default);
         let hosts = Hosts::new(Made {
             directory: directory.path().to_owned(),
@@ -468,8 +387,29 @@ impl Builder {
             clock: Paused::new(EPOCH),
             nix: nix.clone(),
             vendors: Arc::clone(&vendors),
+            net: Arc::clone(&net),
             relay: configured.relay_url(),
         });
+        let edges: Vec<Name> = (configured.hosts.iter())
+            .filter(|(_, host)| host.roles.contains(&manifest::Role::Edge))
+            .map(|(name, _)| name.clone())
+            .collect();
+        let validated = Arc::downgrade(&hosts);
+        vendors.acme.validate_with(Arc::new(move || {
+            let Some(hosts) = validated.upgrade() else {
+                return Vec::new();
+            };
+            let addresses = edges.iter().flat_map(|edge| hosts.addresses(edge));
+            addresses
+                .map(|address| SocketAddr::new(address, 443))
+                .collect()
+        }));
+        let internet = Internet {
+            vendors: Arc::clone(&vendors),
+            hosts: Arc::downgrade(&hosts),
+            net,
+        };
+        let serving = internet.serve();
         nix.root(&machine, root.clone());
         let command = Command {
             hosts: Arc::clone(&hosts),
@@ -488,7 +428,7 @@ impl Builder {
                 .await;
         }
         let accounts = accounts(&command.files);
-        released(&release, ports);
+        released(&release, &vendors.acme.ca_pem());
         let operator = command
             .kernel(&locket, configured.relay_url(), &accounts, &tokens)
             .await;
@@ -499,8 +439,8 @@ impl Builder {
             hosts,
             command,
             operator,
-            ports,
             vendors,
+            _internet: serving,
             directory,
         };
         for host in every.iter().filter(|host| !made.contains(*host)) {
@@ -618,7 +558,7 @@ impl Command {
                     .proc(programs)
                     .clock(hosts.clock)
                     .seed(hosts.seed)
-                    .internet(hosts.internet.clone());
+                    .network(hosts.reach(OPERATOR));
                 anyhow::Ok(builder)
             }
             .boxed()
@@ -760,13 +700,13 @@ fn accounts(files: &Path) -> BTreeMap<String, String> {
 }
 
 /// Writes the release to `release`: each release component that `nix/gate` builds into
-/// `target/components`, with `reverse-proxy` listening on the loopback `ports` and ordering
-/// certificates from the ACME directory stand-in.
+/// `target/components`, with `edge` ordering certificates from the ACME directory stand-in and
+/// trusting its CA, `ca`, for the internet.
 ///
 /// # Panics
 ///
 /// Panics if a component is not built.
-fn released(release: &Path, ports: Ports) {
+fn released(release: &Path, ca: &str) {
     let built = workspace().join("target/components");
     std::fs::create_dir_all(release).expect("the release's directory");
     for name in release_components() {
@@ -778,8 +718,8 @@ fn released(release: &Path, ports: Ports) {
         }
         let text = std::fs::read_to_string(from.join(manifest::Component::FILE))
             .unwrap_or_else(|error| panic!("`{name}`'s component.toml: {error}"));
-        let text = if name == "reverse-proxy" {
-            edged(&text, ports)
+        let text = if name == "edge" {
+            edged(&text, ca)
         } else {
             text
         };
@@ -806,43 +746,21 @@ fn release_components() -> Vec<String> {
     names
 }
 
-/// Returns `text`, the `component.toml` of `reverse-proxy`, changed to listen on the loopback
-/// `ports` and to order certificates from the ACME directory stand-in.
-fn edged(text: &str, ports: Ports) -> String {
+/// Returns `text`, the `component.toml` of `edge`, changed to order certificates from the ACME
+/// directory stand-in and to trust `ca` for the internet.
+fn edged(text: &str, ca: &str) -> String {
     use toml::{Table, Value};
-    let mut table: Table = text.parse().expect("reverse-proxy's component.toml");
-    let relay = format!("127.0.0.1:{}", ports.relay);
+    let mut table: Table = text.parse().expect("edge's component.toml");
     let settings = table
         .entry("settings")
         .or_insert_with(|| Value::Table(Table::new()));
     let settings = settings.as_table_mut().expect("a table of settings");
     for (setting, value) in [
-        ("https", ports.https.to_string()),
-        ("http", ports.http.to_string()),
-        ("acme", acme::url("directory")),
-        ("relay-https", relay.clone()),
-        ("relay-access", ports.access.to_string()),
+        ("directory", acme::url("directory")),
+        ("roots", ca.to_owned()),
     ] {
         settings.insert(setting.to_owned(), Value::String(value));
     }
-    let grants = table.get_mut("grants").and_then(Value::as_table_mut);
-    let grants = grants.expect("reverse-proxy's grants");
-    grants.insert(
-        "http".to_owned(),
-        Value::Array(vec![Value::String(ACME.to_owned())]),
-    );
-    let sockets = grants.get_mut("sockets").and_then(Value::as_table_mut);
-    let sockets = sockets.expect("reverse-proxy's sockets");
-    let names = |names: &[&str]| {
-        Value::Array(
-            names
-                .iter()
-                .map(|&name| Value::String(name.to_owned()))
-                .collect(),
-        )
-    };
-    sockets.insert("listen".to_owned(), names(&["http", "https"]));
-    sockets.insert("connect".to_owned(), names(&[&relay]));
     toml::to_string(&table).expect("TOML")
 }
 
@@ -888,9 +806,9 @@ pub struct Sim {
     command: Command,
     /// The operator's kernel, which sends the simulation's requests and reads its log.
     operator: Kernel,
-    /// The loopback ports of the edge.
-    ports: Ports,
     vendors: Arc<Vendors>,
+    /// The internet's services, served until the simulation ends.
+    _internet: AbortOnDropHandle<()>,
     directory: tempfile::TempDir,
 }
 
@@ -1000,12 +918,6 @@ impl Attempted for Switch {
 impl Attempted for Build {
     fn attempt(&self) -> Attempt {
         Build::attempt(self)
-    }
-}
-
-impl Attempted for Order {
-    fn attempt(&self) -> Attempt {
-        Order::attempt(self)
     }
 }
 
@@ -1236,23 +1148,32 @@ impl Sim {
         tls.await.request(request).await
     }
 
-    /// Connects to the edge's public port `port` on loopback once it is listening, and returns
-    /// the connection. Ports 443 and 80 map to the simulation's own ports; any other port is used
-    /// as is. The paused clock does not advance while an attempt waits.
+    /// Connects to port `port` of the first edge of the running declaration, as a client on the
+    /// internet, once it is listening ([`Sim::connect`]).
     ///
     /// # Panics
     ///
-    /// Panics if nothing listens on the port within [`WAIT`].
+    /// Panics if the locket has no edge, or nothing listens on the port within [`WAIT`].
     pub async fn tcp(&self, port: u16) -> Tcp {
-        let port = match port {
-            443 => self.ports.https,
-            80 => self.ports.http,
-            port => port,
-        };
-        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        let connect = async || acme::stopped(TcpStream::connect(address)).await.ok();
-        let stream = self.until(connect).await;
-        Tcp::new(stream, self.trusted())
+        let declaration = self.declaration();
+        let edge = declaration.edges.first().expect("the locket has an edge");
+        let address = self.hosts.addresses(edge).into_iter().next();
+        let address = address.expect("an edge has an address");
+        self.connect(SocketAddr::new(address, port)).await
+    }
+
+    /// Connects to `address` from [`CLIENT`], a client on the internet, once something listens
+    /// there, and returns the connection.
+    ///
+    /// # Panics
+    ///
+    /// Panics if nothing listens at `address` within [`WAIT`].
+    pub async fn connect(&self, address: SocketAddr) -> Tcp {
+        let net = &self.hosts.internet.net;
+        let connected = self
+            .until(async || net.connect(CLIENTS, address).ok())
+            .await;
+        Tcp::new(connected, self.trusted())
     }
 
     /// Returns a verifier for certificates issued by the ACME directory's CA.
@@ -1465,21 +1386,36 @@ impl Sim {
         }
     }
 
-    /// Accepts the next connection on the loopback port `port`, as a module's service on its host
-    /// does, and returns it unread, starting with the PROXY header if the edge wrote one. The
-    /// paused clock does not advance while it waits.
+    /// Connects to port `port` of `host`'s loopback address, as software of the host does, once
+    /// something listens there, and returns the connection.
     ///
     /// # Panics
     ///
-    /// Panics if the port cannot be bound, or no connection arrives within [`WAIT`].
-    pub async fn backend(&self, port: u16) -> Tcp {
-        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await;
-        let listener = listener.expect("the service's port binds");
-        let accepted = acme::stopped(tokio::time::timeout(WAIT, listener.accept())).await;
-        let (stream, _) = accepted
-            .expect("a connection arrives")
-            .expect("it is accepted");
-        Tcp::new(stream, self.trusted())
+    /// Panics if nothing listens on the port within [`WAIT`].
+    pub async fn loopback(&self, host: &Name, port: u16) -> Tcp {
+        let net = &self.hosts.internet.net;
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let connected = self
+            .until(async || net.connect(host.as_str(), address).ok())
+            .await;
+        Tcp::new(connected, self.trusted())
+    }
+
+    /// Listens on port `port` of `host`'s loopback, as a module's service on the host does, and
+    /// returns the next connection unread, starting with the PROXY header if the edge wrote one.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the port is taken, or no connection arrives within [`WAIT`].
+    pub async fn backend(&self, host: &Name, port: u16) -> Tcp {
+        let net = &self.hosts.internet.net;
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let listener = net.listen(host.as_str(), address);
+        let mut listener = listener.expect("the service's port binds");
+        let accepted = tokio::time::timeout(WAIT, listener.accepted.next()).await;
+        let connection = accepted.expect("a connection arrives");
+        let connection = connection.expect("a listener does not end");
+        Tcp::new(connection.expect("it is accepted"), self.trusted())
     }
 
     /// Returns nix, which every host and the command run.
@@ -1536,10 +1472,9 @@ fn shown(exit: anyhow::Result<Exit>, out: &[u8]) -> Shown {
     Shown { exit, text }
 }
 
-/// A loopback TCP connection, either from a client to the edge ([`Sim::tcp`]) or from the edge to
-/// a module's service ([`Sim::backend`]). It runs over TLS once [`Tcp::tls`] opens it. The paused
-/// clock does not advance during any of its waits, so time does not pass while bytes are in
-/// flight.
+/// A connection on the simulation's network, either from a client to the edge ([`Sim::connect`])
+/// or from the edge to a module's service ([`Sim::backend`]). It runs over TLS once [`Tcp::tls`]
+/// opens it.
 pub struct Tcp {
     stream: Box<dyn Stream>,
     local: SocketAddr,
@@ -1565,18 +1500,12 @@ impl fmt::Debug for Tcp {
 }
 
 impl Tcp {
-    /// Returns a connection over `stream` whose TLS trusts the certificates `trusted` verifies.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the socket has no address.
-    fn new(stream: TcpStream, trusted: Arc<Trusted>) -> Tcp {
-        let local = stream.local_addr().expect("a connection's address");
-        let peer = stream.peer_addr().expect("a connection's peer");
+    /// Returns `connection`, whose TLS trusts the certificates `trusted` verifies.
+    fn new(connection: kernel::Connection, trusted: Arc<Trusted>) -> Tcp {
         Tcp {
-            stream: Box::new(stream),
-            local,
-            peer,
+            stream: Box::new(connection.io),
+            local: connection.local,
+            peer: connection.peer,
             presented: None,
             trusted,
         }
@@ -1610,7 +1539,7 @@ impl Tcp {
             Arc::clone(&self.trusted) as _;
         let connector = TlsConnector::from(Arc::new(acme::client(verifier, b"http/1.1")));
         let server = ServerName::try_from(name.to_owned()).expect("a DNS name");
-        let tls = acme::stopped(connector.connect(server, self.stream)).await?;
+        let tls = connector.connect(server, self.stream).await?;
         let presented = tls.get_ref().1.peer_certificates().and_then(<[_]>::first);
         Ok(Tcp {
             presented: presented.map(|certificate| certificate.clone().into_owned()),
@@ -1631,11 +1560,11 @@ impl Tcp {
     ///
     /// Panics if the connection fails.
     pub async fn write(&mut self, bytes: &[u8]) {
-        let written = acme::stopped(async {
-            self.stream.write_all(bytes).await?;
-            self.stream.flush().await
-        });
-        written.await.expect("the bytes are written");
+        self.stream
+            .write_all(bytes)
+            .await
+            .expect("the bytes are written");
+        self.stream.flush().await.expect("the bytes are flushed");
     }
 
     /// Reads the next `length` bytes of the connection.
@@ -1645,7 +1574,7 @@ impl Tcp {
     /// Panics if the connection fails or ends first.
     pub async fn read(&mut self, length: usize) -> Vec<u8> {
         let mut read = vec![0; length];
-        let filled = acme::stopped(self.stream.read_exact(&mut read)).await;
+        let filled = self.stream.read_exact(&mut read).await;
         filled.expect("the bytes are read");
         read
     }

@@ -29,8 +29,8 @@ bytes.workspace = true
 futures.workspace = true
 http.workspace = true
 http-body-util.workspace = true
-# A client of the edge over TLS, and the ACME directory's stand-in.
-hyper = { workspace = true, features = ["client", "http1"] }
+# A client of the edge over TLS, and the internet's services over TLS and HTTP/1.1.
+hyper = { workspace = true, features = ["client", "server", "http1"] }
 hyper-util.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
@@ -46,7 +46,7 @@ quick-xml.workspace = true
 # The certificate the edge presents, as the ACME directory's stand-in validates it.
 x509-parser.workspace = true
 serde_json.workspace = true
-# `reverse-proxy`'s `component.toml` as the simulation releases it.
+# `edge`'s `component.toml` as the simulation releases it.
 toml.workspace = true
 tempfile.workspace = true
 # Each host's store of objects, in memory.

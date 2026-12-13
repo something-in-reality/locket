@@ -9,7 +9,7 @@ use std::time::Duration;
 use futures::StreamExt as _;
 use log::{Put, Start, When};
 use manifest::{Locket, Role};
-use schema::certificate::{Certificate, Order, OrderStage};
+use schema::certificate::Certificate;
 use schema::declaration::{Mode, Platform, Signed};
 use schema::kernel::{Diagnostic, Status};
 use schema::log::{Conflict, Item, Log as _, Subscription, Table};
@@ -786,25 +786,14 @@ fn a_host_that_is_no_builder_cannot_record_a_build() {
 }
 
 #[test]
-fn a_host_that_is_no_edge_cannot_publish_a_certificate_or_its_challenge() {
+fn a_host_that_is_not_the_orderer_cannot_publish_a_certificate() {
     each_seed(async || {
-        let (sim, [cloud, guest]) = writer(&[Certificate::TOPIC, Order::TOPIC]).await;
-        let certificate = |host: Name| {
-            Put::set(&Certificate {
-                host,
-                name: HOSTNAME,
-                chain: String::from("-----BEGIN CERTIFICATE-----"),
-            })
-        };
-        let challenge = Put::set(&Order {
+        let (sim, [cloud, guest]) = writer(&[Certificate::TOPIC]).await;
+        let certificate = Put::set(&Certificate {
             name: HOSTNAME,
-            attempt: 1,
-            stage: OrderStage::Challenged { digest: [1; 32] },
+            chain: String::from("-----BEGIN CERTIFICATE-----"),
         });
-        denied(&sim, &guest, certificate(GUEST)).await;
-        denied(&sim, &guest, certificate(CLOUD)).await;
-        denied(&sim, &guest, challenge.clone()).await;
-        written(&sim, &cloud, certificate(CLOUD)).await;
-        written(&sim, &cloud, challenge).await;
+        denied(&sim, &guest, certificate.clone()).await;
+        written(&sim, &cloud, certificate).await;
     });
 }

@@ -18,7 +18,7 @@ use futures::future::BoxFuture;
 use identity::{Credential, EndpointId, Host, Id, Locket, Seed};
 use parking_lot::Mutex;
 use schema::declaration::{Declaration, Signed, Source};
-use schema::interface::HTTP_HANDLER;
+use schema::interface::{HTTP_CLIENT, HTTP_HANDLER};
 use schema::kernel::{Diagnostic, State, Status};
 use schema::native;
 use schema::{Error, Name, Placement, Principal, Result};
@@ -29,6 +29,7 @@ use crate::clock::Clock;
 use crate::instance::{self, Change, Jobs, Placed, Shown, Slot};
 use crate::link::Target;
 use crate::native::Natives;
+use crate::network::Network;
 use crate::signer::{Objects, Signer};
 use crate::wire::{self, Head};
 use crate::{Builder, Directories, Message, Room, web};
@@ -150,9 +151,8 @@ pub(crate) struct Inner {
     /// Locked while a declaration is compared with the applied one, stored and applied.
     declaring: Mutex<()>,
     slots: Mutex<BTreeMap<Name, Placed>>,
-    /// The sender for each request to the internet: a component's `wasi:http/client` request
-    /// admitted by its grant, and `object`'s requests.
-    pub(crate) internet: Arc<dyn web::Internet>,
+    /// The network that the kernel's `wasi:sockets` reaches.
+    pub(crate) network: Arc<dyn Network>,
     /// Notified at each change to what the kernel runs.
     pub(crate) changed: Arc<Notify>,
     /// Receives each line the components write to standard error, and the reason each of their
@@ -196,7 +196,7 @@ impl Inner {
             clock,
             room,
             seed,
-            internet,
+            network,
         } = builder;
         let state = &directories.state;
         std::fs::create_dir_all(state.join(native::KERNEL)).map_err(crate::Error::State)?;
@@ -214,7 +214,6 @@ impl Inner {
         let objects = Objects {
             inner: made.clone(),
             signer: Signer::of(&identity, &named, clock.clone()),
-            internet: internet.clone(),
         };
         let object = object::Component::open(
             host.clone(),
@@ -257,7 +256,7 @@ impl Inner {
             kept: Mutex::default(),
             declaring: Mutex::default(),
             slots: Mutex::default(),
-            internet,
+            network,
             changed: Arc::default(),
             diagnostics,
             lost: Mutex::default(),
@@ -534,19 +533,28 @@ impl Inner {
         )))
     }
 
-    /// Returns the target of the import `interface` of `sender`, a component of this kernel: the
-    /// component the assignment routes it to, and the host it is delivered on, `None` for this
-    /// kernel.
+    /// Returns the target of the import `interface` of `sender`, a component of this kernel, for
+    /// the request `message`: the component the assignment routes it to, and the host it is
+    /// delivered on, `None` for this kernel. A component that imports an interface it exports
+    /// reaches its own instance on the host that the request's first value, a string, names.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Retry`] if the kernel has no assignment, and [`Error::Reject`] if no
     /// single component serves the import or no host runs it.
-    pub(crate) fn target(&self, sender: &Name, interface: &str) -> Result<(Name, Option<Name>)> {
+    pub(crate) fn target(
+        &self,
+        sender: &Name,
+        interface: &str,
+        message: &Raw,
+    ) -> Result<(Name, Option<Name>)> {
         let assignment = self.assignment().ok_or_else(undeclared)?;
         let route = assignment.route(sender, interface);
         let route = route
             .ok_or_else(|| Error::Reject(format!("no route for `{interface}` from `{sender}`")))?;
+        if route.target == *sender {
+            return Ok((route.target.clone(), Some(self.peer(sender, message)?)));
+        }
         let host = match &route.at {
             At::Here => None,
             At::Host(host) => Some(host.clone()),
@@ -555,6 +563,27 @@ impl Inner {
             }
         };
         Ok((route.target.clone(), host))
+    }
+
+    /// Returns the host named by the first value of `message`, a request of `component` to its
+    /// own instance there.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Reject`] if the first value is not the name of a host that runs
+    /// `component`, and [`Error::Retry`] if the kernel has no declaration.
+    fn peer(&self, component: &Name, message: &Raw) -> Result<Name> {
+        let named = postcard::take_from_bytes::<String>(&message.value).ok();
+        let host = named.and_then(|(host, _)| host.parse::<Name>().ok());
+        let host = host.ok_or_else(|| Error::Reject("the request names no host".into()))?;
+        let declaration = self.declaration().ok_or_else(undeclared)?;
+        let component_runs = declaration.components.get(component);
+        if !component_runs.is_some_and(|placed| placed.runs_on(&host)) {
+            return Err(Error::Reject(format!(
+                "`{component}` does not run on `{host}`"
+            )));
+        }
+        Ok(host)
     }
 
     /// Sends `message` as `request` from its sender, a component of this kernel. The request is
@@ -592,13 +621,7 @@ impl Inner {
         }
         let jobs = self.jobs(&request.target)?;
         if request.interface == HTTP_HANDLER {
-            let declaration = self.declaration();
-            let admits = |name: &str| {
-                declaration
-                    .as_ref()
-                    .is_none_or(|declaration| declaration.admits_name(&principal, name))
-            };
-            return web::serve(&jobs, message, admits).await;
+            return web::serve(&jobs, message).await;
         }
         jobs.export(request.interface, request.function, message)
             .await
@@ -643,6 +666,28 @@ impl Inner {
             sender: sender.clone(),
             interface: interface.to_owned(),
         })
+    }
+
+    /// Sends `request` to the exporter of `wasi:http/client` on this kernel, `edge`, and returns
+    /// its response: the request of a component that its grant admits, or of a native component.
+    pub(crate) async fn fetch(
+        &self,
+        request: web::HttpRequest,
+    ) -> std::result::Result<web::HttpResponse, wasmtime_wasi_http::Error> {
+        let assignment =
+            (self.assignment()).ok_or(wasmtime_wasi_http::Error::DestinationUnavailable)?;
+        let exports = |component: &schema::declaration::Component| {
+            component
+                .world
+                .exports
+                .iter()
+                .any(|export| export == HTTP_CLIENT)
+        };
+        let (client, _) = (assignment.components.iter())
+            .find(|(_, component)| exports(component))
+            .ok_or(wasmtime_wasi_http::Error::DestinationNotFound)?;
+        let jobs = self.jobs(client).map_err(web::unreachable)?;
+        jobs.client(request).await
     }
 
     /// Sends the `wasi:http` request `request` from the component `component` of this kernel to
@@ -696,7 +741,7 @@ impl Target for Routed {
             let inner = inner
                 .upgrade()
                 .ok_or_else(|| Error::Retry("kernel stopped".into()))?;
-            let (target, host) = inner.target(&sender, &interface)?;
+            let (target, host) = inner.target(&sender, &interface, &message)?;
             let head = Head {
                 sender,
                 target,

@@ -47,9 +47,6 @@ const RELAY: Hostname = Hostname::from_static("relay.example.org");
 /// The flake of the guest `probe`.
 const PROBE: &str = "github:test/probe";
 
-/// An address in TEST-NET-1 (RFC 5737), which no host has.
-const UNHELD: &str = "192.0.2.1";
-
 /// Returns `locket` with the app `probe` on `hosts`.
 fn probing(mut locket: Locket, hosts: impl IntoIterator<Item = Name>) -> Locket {
     locket
@@ -201,13 +198,12 @@ fn an_http_request_is_sent_to_the_address_its_host_was_checked_at() {
 #[test]
 fn an_http_request_reaches_its_granted_authority_over_https_alone() {
     each_seed(async || {
-        let [other, ..] = tests::ports();
         let (sim, probe) = started(&github()).await;
         let started = sim.github().requests.clone();
         let operator = sim.operator();
         for url in [
             format!("http://{GITHUB}/orgs/example"),
-            format!("https://{GITHUB}:{other}/orgs/example"),
+            format!("https://{GITHUB}:8443/orgs/example"),
         ] {
             let refused = operator.call(&probe, Fetch { url }).await;
             assert_eq!(refused, Ok(Err(HttpError::HttpRequestDenied)));
@@ -218,103 +214,40 @@ fn an_http_request_reaches_its_granted_authority_over_https_alone() {
 }
 
 #[test]
-fn an_http_grant_of_a_local_address_reaches_that_address() {
+fn an_http_grant_of_a_local_address_reaches_nothing() {
     each_seed(async || {
-        let [other, ..] = tests::ports();
-        let (sim, probe) = started(&format!("http = [\"127.0.0.1:{other}\"]")).await;
+        let (sim, probe) = started("http = [\"127.0.0.1:8443\"]").await;
         let fetch = Fetch {
-            url: format!("https://127.0.0.1:{other}/"),
+            url: "https://127.0.0.1:8443/".to_owned(),
         };
-        let answered = sim.operator().call(&probe, fetch).await;
-        assert_eq!(answered, Ok(Err(HttpError::DestinationNotFound)));
-        let sent = SocketAddr::new(ip("127.0.0.1"), other);
-        assert_eq!(sent_to(&sim, "127.0.0.1"), [sent]);
+        let refused = sim.operator().call(&probe, fetch).await;
+        assert_eq!(refused, Ok(Err(HttpError::DestinationIpProhibited)));
+        assert_eq!(sent_to(&sim, "127.0.0.1"), Vec::new());
     });
 }
 
 #[test]
-fn a_socket_resolves_only_the_names_its_connect_grant_states() {
+fn a_component_without_the_sockets_grant_opens_no_socket() {
     each_seed(async || {
-        let [connect, ..] = tests::ports();
-        let grants = format!("sockets = {{ connect = [\"db.example.org:{connect}\"] }}");
-        let (sim, probe) = started(&grants).await;
-        let names = [
-            ("db.example.org", "192.0.2.7"),
-            ("other.example.org", "192.0.2.8"),
-        ];
-        for (name, address) in names {
-            sim.dns().names.insert(name.to_owned(), vec![ip(address)]);
-        }
-        let resolve = |name: &str| Resolve {
-            name: name.to_owned(),
+        let (sim, probe) = started("").await;
+        let operator = sim.operator();
+        let resolve = Resolve {
+            name: GITHUB.to_owned(),
         };
-        let operator = sim.operator();
-        let granted = operator.call(&probe, resolve("db.example.org")).await;
-        assert_eq!(granted, Ok(Ok(vec!["192.0.2.7".to_owned()])));
-        let refused = operator.call(&probe, resolve("other.example.org")).await;
-        assert_eq!(refused, Ok(Err(LookupError::AccessDenied)));
-    });
-}
-
-#[test]
-fn a_connect_grant_reaches_no_local_address_its_name_resolves_to() {
-    each_seed(async || {
-        let [connect, ..] = tests::ports();
-        let grants = format!("sockets = {{ connect = [\"backend.example.org:{connect}\"] }}");
-        let (sim, probe) = started(&grants).await;
-        let name = "backend.example.org".to_owned();
-        sim.dns().names.insert(name.clone(), vec![ip("127.0.0.1")]);
-        let operator = sim.operator();
-        let resolved = operator.call(&probe, Resolve { name }).await;
+        let resolved = operator.call(&probe, resolve).await;
         assert_eq!(resolved, Ok(Err(LookupError::AccessDenied)));
         let connect = Connect {
-            address: format!("127.0.0.1:{connect}"),
+            address: SocketAddr::new(tests::STANDING, 443).to_string(),
         };
-        let refused = operator.call(&probe, connect).await;
-        assert_eq!(refused, Ok(Err(SocketError::AccessDenied)));
-    });
-}
-
-#[test]
-fn a_socket_listens_only_on_granted_ports() {
-    each_seed(async || {
-        let [listen, loopback, other, _] = tests::ports();
-        let grants = format!("sockets = {{ listen = [{listen}], loopback = [{loopback}] }}");
-        let (sim, probe) = started(&grants).await;
-        let operator = sim.operator();
-        let mut bound = Vec::new();
-        for address in [
-            format!("127.0.0.1:{listen}"),
-            format!("{UNHELD}:{listen}"),
-            format!("127.0.0.1:{loopback}"),
-            format!("{UNHELD}:{loopback}"),
-            format!("127.0.0.1:{other}"),
-        ] {
-            bound.push(operator.call(&probe, Bind { address }).await);
-        }
-        let denied = Ok(Err(SocketError::AccessDenied));
-        let unheld = Ok(Err(SocketError::AddressNotBindable));
+        let connected = operator.call(&probe, connect).await;
+        assert_eq!(connected, Ok(Err(SocketError::AccessDenied)));
+        let bind = Bind {
+            address: "127.0.0.1:8080".to_owned(),
+        };
         assert_eq!(
-            bound,
-            [Ok(Ok(())), unheld, Ok(Ok(())), denied.clone(), denied]
+            operator.call(&probe, bind).await,
+            Ok(Err(SocketError::AccessDenied))
         );
-    });
-}
-
-#[test]
-fn a_socket_connects_only_to_granted_addresses() {
-    each_seed(async || {
-        let [connect, other, ..] = tests::ports();
-        let grants = format!("sockets = {{ connect = [\"127.0.0.1:{connect}\"] }}");
-        let (sim, probe) = started(&grants).await;
-        let operator = sim.operator();
-        let to = |port: u16| Connect {
-            address: format!("127.0.0.1:{port}"),
-        };
-        let (_, connected) = tokio::join!(sim.backend(connect), operator.call(&probe, to(connect)));
-        assert_eq!(connected, Ok(Ok(())));
-        let refused = operator.call(&probe, to(other)).await;
-        assert_eq!(refused, Ok(Err(SocketError::AccessDenied)));
     });
 }
 

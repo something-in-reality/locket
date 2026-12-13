@@ -147,12 +147,11 @@ impl<T> served::HostWithStore<T> for Served {
 }
 
 /// The kernel functions available to `object`: requests to `object` on another host, `object`'s
-/// own tokens, and the kernel's internet sender.
+/// own tokens, and requests to the internet through `edge`.
 pub(crate) struct Objects {
     /// The kernel, once it is created.
     pub(crate) inner: Arc<OnceLock<Weak<Inner>>>,
     pub(crate) signer: Signer,
-    pub(crate) internet: Arc<dyn web::Internet>,
 }
 
 impl object::Kernel for Objects {
@@ -164,7 +163,11 @@ impl object::Kernel for Objects {
         &self,
         request: web::HttpRequest,
     ) -> BoxFuture<'static, Result<web::HttpResponse, wasmtime_wasi_http::Error>> {
-        Box::pin(web::fetch(Arc::clone(&self.internet), request))
+        let inner = self.inner.get().and_then(Weak::upgrade);
+        Box::pin(async move {
+            let inner = inner.ok_or(wasmtime_wasi_http::Error::DestinationUnavailable)?;
+            inner.fetch(request).await
+        })
     }
 
     fn request(

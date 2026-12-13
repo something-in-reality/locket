@@ -32,12 +32,17 @@
 //!
 //! A WebAssembly component is read from the file named by its [`Source`], under the kernel's
 //! release ([`Builder::release`]) or the host's root ([`Directories::root`]), and linked one import
-//! at a time. An import not listed in its world is rejected. Every `wasi:` interface except
-//! `wasi:http/handler` is implemented by the kernel, within the component's grants. An interface
-//! of `log`, `object` or `proc` is linked to that native component, within the component's grants.
-//! Any other interface is linked to the target of its route ([`Declaration::route`]), using only
-//! the component's types. An imported `wasi:http/handler` reaches the component that owns the
-//! request's name ([`Declaration::named`]).
+//! at a time. An import not listed in its world is rejected. The kernel implements `wasi:cli`,
+//! `wasi:clocks`, `wasi:random`, `wasi:filesystem` and `wasi:config` within the component's
+//! grants, and `wasi:sockets` over its [`Network`] for a component with the `sockets` grant,
+//! which only `edge` has. An interface of `log`, `object` or `proc` is linked to that native
+//! component, within the component's grants. Any other interface is linked to the target of its
+//! route ([`Declaration::route`]), using only the component's types; a component that imports an
+//! interface it exports reaches its own instance on the host that each request's first value
+//! names. `wasi:http` is carried, not sent: an imported `wasi:http/handler` reaches the app that
+//! owns the request's name ([`Declaration::named`]), and an imported `wasi:http/client`, within
+//! the component's `http` grant, reaches the exporter of `wasi:http/client` on its kernel, `edge`.
+//! The kernel has no HTTP client and no TLS.
 //!
 //! # Instances
 //!
@@ -111,20 +116,21 @@ mod link;
 mod message;
 mod names;
 mod native;
+mod network;
 mod pipe;
 mod proc;
-mod send;
 mod setting;
 mod signer;
+mod sockets;
 mod state;
 mod web;
 mod wire;
 
 pub use bindings::proc::proc::Command;
 pub use net::Message;
+pub use network::{Connection, Io, Listener, Network, SystemNetwork};
 pub use object::Room;
 pub use proc::{Proc, Process, SystemProc};
-pub use web::{HttpRequest, HttpResponse, Internet, Io};
 
 use assignment::Assignment;
 use clock::{Clock, SystemWall};
@@ -304,10 +310,8 @@ pub struct Builder {
     /// component's WASI randomness, and `log`'s store ids and Raft node. Taken from the operating
     /// system's randomness if none is given.
     seed: [u8; 32],
-    /// The resolver and sender used for each request to the internet: a component's
-    /// `wasi:http/client` request admitted by its grant, and `object`'s requests. Also used to
-    /// resolve the names listed in a component's `connect` grant.
-    internet: Arc<dyn Internet>,
+    /// The network the kernel's `wasi:sockets` reaches.
+    network: Arc<dyn Network>,
 }
 
 impl fmt::Debug for Builder {
@@ -340,7 +344,7 @@ impl Builder {
             clock: Clock::new(SystemWall),
             room: None,
             seed: system_seed(),
-            internet: Arc::new(send::SystemInternet),
+            network: Arc::new(SystemNetwork),
         }
     }
 
@@ -392,14 +396,10 @@ impl Builder {
         }
     }
 
-    /// Resolves names and sends each request to the internet through `internet`, instead of the
-    /// system's resolver and the internet's hosts. This covers a component's `wasi:http/client`
-    /// request, once its grant lists the request's host, `object`'s requests, and the names listed
-    /// in a component's `connect` grant. The kernel decides which resolved address a request or a
-    /// connection reaches.
-    pub fn internet(self, internet: impl Internet) -> Builder {
+    /// Reaches `network` through `wasi:sockets` instead of the host's network.
+    pub fn network(self, network: impl Network) -> Builder {
         Builder {
-            internet: Arc::new(internet),
+            network: Arc::new(network),
             ..self
         }
     }

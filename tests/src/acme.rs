@@ -6,18 +6,18 @@
 //! signed with ES256 by the key it names (a new account's `jwk` or an account's `kid`), for the
 //! URL it is sent to, with a nonce the stand-in issued and no request has used. It accepts a
 //! request for an order only from the account that placed it, and a finalization only if the CSR
-//! requests the order's name and nothing else. It validates TLS-ALPN-01 against the edges' HTTPS
-//! ports as a CA does, retrying for [`VALIDATING`]. It issues certificates from a CA whose
-//! Ed25519 key is derived from the simulation's seed, so a chain depends only on the seed and the
-//! request, and a client trusts it at the test locket's time ([`Trusted`]).
-//!
-//! Each wait on a real socket runs with tokio's paused clock stopped ([`stopped`]).
+//! requests the order's name and nothing else. It validates TLS-ALPN-01 against the edges'
+//! addresses on port 443 as a CA does, connecting from the internet over the simulation's network,
+//! and retrying for [`VALIDATING`]. It issues certificates from a CA whose Ed25519 key is derived
+//! from the simulation's seed, so a chain depends only on the seed and the request, and a client
+//! trusts it at the test locket's time ([`Trusted`]). The same CA issues the certificate of the
+//! internet's services ([`Directory::server`]), which the edge trusts through its setting `roots`.
 
 use std::collections::BTreeSet;
-use std::future::Future;
+use std::fmt;
 use std::io;
-use std::net::Ipv4Addr;
-use std::sync::{Arc, mpsc};
+use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::EPOCH;
@@ -40,35 +40,18 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{
-    CertificateDer, CertificateSigningRequestDer, PrivatePkcs8KeyDer, ServerName, UnixTime,
+    CertificateDer, CertificateSigningRequestDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName,
+    UnixTime,
 };
-use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
+use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, ServerConfig, SignatureScheme};
 use serde_json::{Value, json};
-use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
+use crate::internet::{INTERNET, Net};
+
 /// A response's status, headers and body.
 pub type Answer = (StatusCode, HeaderMap, Bytes);
-
-/// The maximum real time for which a wait on a real socket keeps the paused clock stopped.
-const WIRE: Duration = Duration::from_secs(30);
-
-/// Runs `future`, which waits on a real socket, with tokio's paused clock stopped.
-///
-/// A blocking task runs until `future` completes or [`WIRE`] of real time passes, and tokio does
-/// not advance a paused clock while a blocking task is running. Time passes in a simulation only
-/// while its tasks are waiting on the clock.
-pub(crate) async fn stopped<F: Future>(future: F) -> F::Output {
-    let (ended, ending) = mpsc::channel::<()>();
-    let holding = tokio::task::spawn_blocking(move || {
-        let _ended = ending.recv_timeout(WIRE);
-    });
-    let output = future.await;
-    drop(ended);
-    drop(holding.await);
-    output
-}
 
 /// The host of the ACME directory stand-in.
 pub const ACME: &str = "acme.example.org";
@@ -102,25 +85,23 @@ pub(crate) fn client(verifier: Arc<dyn ServerCertVerifier>, alpn: &[u8]) -> Clie
     config
 }
 
-/// Opens a TLS connection to `port` on loopback for `name`, offering `alpn` and trusting the
-/// certificates `verifier` accepts, with the paused clock stopped.
-pub(crate) async fn tls(
-    port: u16,
+/// Opens a TLS connection from the internet to `address` on `net` for `name`, offering `alpn` and
+/// trusting the certificates `verifier` accepts.
+async fn tls(
+    net: &Net,
+    address: SocketAddr,
     name: &str,
     alpn: &[u8],
     verifier: Arc<dyn ServerCertVerifier>,
-) -> io::Result<TlsStream<TcpStream>> {
+) -> io::Result<TlsStream<Box<dyn kernel::Io>>> {
     let connector = TlsConnector::from(Arc::new(client(verifier, alpn)));
     let name = ServerName::try_from(name.to_owned()).expect("a DNS name");
-    stopped(async {
-        let socket = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?;
-        connector.connect(name, socket).await
-    })
-    .await
+    let connection = net.connect(INTERNET, address)?;
+    connector.connect(name, connection.io).await
 }
 
 /// Returns the first certificate presented by the server of `tls`.
-pub(crate) fn presented(tls: &TlsStream<TcpStream>) -> CertificateDer<'static> {
+fn presented<T>(tls: &TlsStream<T>) -> CertificateDer<'static> {
     let presented = tls.get_ref().1.peer_certificates().and_then(<[_]>::first);
     presented
         .expect("the server presents a certificate")
@@ -128,25 +109,21 @@ pub(crate) fn presented(tls: &TlsStream<TcpStream>) -> CertificateDer<'static> {
         .into_owned()
 }
 
-/// Sends `request` over `io` using HTTP/1.1 and returns the response, with the paused clock
-/// stopped.
+/// Sends `request` over `io` using HTTP/1.1 and returns the response.
 pub(crate) async fn exchange<T>(io: T, request: http::Request<Full<Bytes>>) -> io::Result<Answer>
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    stopped(async {
-        let handshake = hyper::client::conn::http1::handshake(TokioIo::new(io)).await;
-        let (mut sender, connection) = handshake.map_err(io::Error::other)?;
-        tokio::spawn(connection);
-        let response = sender
-            .send_request(request)
-            .await
-            .map_err(io::Error::other)?;
-        let (parts, body) = response.into_parts();
-        let body = body.collect().await.map_err(io::Error::other)?.to_bytes();
-        Ok((parts.status, parts.headers, body))
-    })
-    .await
+    let handshake = hyper::client::conn::http1::handshake(TokioIo::new(io)).await;
+    let (mut sender, connection) = handshake.map_err(io::Error::other)?;
+    tokio::spawn(connection);
+    let response = sender
+        .send_request(request)
+        .await
+        .map_err(io::Error::other)?;
+    let (parts, body) = response.into_parts();
+    let body = body.collect().await.map_err(io::Error::other)?.to_bytes();
+    Ok((parts.status, parts.headers, body))
 }
 
 /// Returns the ClientHello a client sends for `name`.
@@ -325,14 +302,26 @@ enum Signer {
     Account(usize),
 }
 
+/// The addresses a challenge is validated against: the edges' addresses on port 443.
+type Validating = Arc<dyn Fn() -> Vec<SocketAddr> + Send + Sync>;
+
 /// The stand-in for the ACME directory at [`ACME`].
-#[derive(Debug)]
 pub struct Directory {
     ca: CertifiedIssuer<'static, KeyPair>,
+    /// The key of the internet's services, whose certificate the CA issues.
+    served: KeyPair,
     first: First,
-    /// The HTTPS ports of the edges that a challenge is validated against.
-    validating: Mutex<Vec<u16>>,
+    validating: Mutex<Validating>,
     held: Mutex<Held>,
+}
+
+impl fmt::Debug for Directory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Directory")
+            .field("first", &self.first)
+            .field("held", &self.held)
+            .finish_non_exhaustive()
+    }
 }
 
 /// How long the stand-in retries validating a challenge, as a CA does.
@@ -448,11 +437,11 @@ fn requested(csr: &[u8]) -> Option<BTreeSet<String>> {
     names.collect()
 }
 
-/// Returns the CA's key. It is an Ed25519 key, so its signature of a certificate depends only on
-/// the key and the certificate. Its seed is the secret of the P-256 key that the root key of
-/// `seed` derives under the name `acme`.
-fn ca_key(seed: u64) -> KeyPair {
-    let secret = schema::test::root(seed).named_p256_key("acme").to_bytes();
+/// Returns the Ed25519 key named `name`, so its signature of a certificate depends only on the key
+/// and the certificate. Its seed is the secret of the P-256 key that the root key of `seed`
+/// derives under the name: `acme` for the CA.
+fn ed25519_key(seed: u64, name: &str) -> KeyPair {
+    let secret = schema::test::root(seed).named_p256_key(name).to_bytes();
     let pair = Ed25519KeyPair::from_seed_unchecked(&secret[..]).expect("an Ed25519 seed");
     let pkcs8 = pair.to_pkcs8().expect("an Ed25519 key is PKCS #8");
     let pkcs8 = PrivatePkcs8KeyDer::from(pkcs8.as_ref());
@@ -474,8 +463,8 @@ fn thumbprint(jwk: &Value) -> String {
 
 impl Directory {
     /// Creates the stand-in with a CA key derived from `seed`. It validates challenges against
-    /// `ports`.
-    pub fn new(first: First, ports: Vec<u16>, seed: u64) -> Directory {
+    /// no address until it is told the edges' ([`Directory::validate_with`]).
+    pub fn new(first: First, seed: u64) -> Directory {
         let mut params = CertificateParams::new(Vec::<String>::new()).expect("no names");
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         params
@@ -487,18 +476,25 @@ impl Directory {
         ];
         params.not_before = rcgen::date_time_ymd(2025, 1, 1);
         params.not_after = rcgen::date_time_ymd(2027, 1, 1);
-        let ca = CertifiedIssuer::self_signed(params, ca_key(seed)).expect("a CA");
+        let ca = CertifiedIssuer::self_signed(params, ed25519_key(seed, "acme")).expect("a CA");
         Directory {
             ca,
+            served: ed25519_key(seed, "internet"),
             first,
-            validating: Mutex::new(ports),
+            validating: Mutex::new(Arc::new(Vec::new)),
             held: Mutex::new(Held::default()),
         }
     }
 
-    /// Validates each challenge from now on against `ports` only.
-    pub fn validate_at(&self, ports: Vec<u16>) {
-        *self.validating.lock() = ports;
+    /// Validates each challenge from now on against the addresses `addresses` returns at the
+    /// time.
+    pub(crate) fn validate_with(&self, addresses: Validating) {
+        *self.validating.lock() = addresses;
+    }
+
+    /// Validates each challenge from now on against `addresses` only.
+    pub fn validate_at(&self, addresses: Vec<SocketAddr>) {
+        self.validate_with(Arc::new(move || addresses.clone()));
     }
 
     /// Returns the CA's certificate.
@@ -506,13 +502,52 @@ impl Directory {
         self.ca.der().clone()
     }
 
+    /// Returns the CA's certificate as PEM.
+    pub fn ca_pem(&self) -> String {
+        self.ca.pem()
+    }
+
+    /// Returns the TLS configuration of a server of the DNS names `names`, whose certificate the
+    /// CA issues, offering HTTP/1.1.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a name is not a DNS name.
+    pub(crate) fn server(&self, names: &[&str]) -> ServerConfig {
+        let names = names
+            .iter()
+            .map(|&name| name.to_owned())
+            .collect::<Vec<_>>();
+        let mut params = CertificateParams::new(names).expect("DNS names");
+        params.not_before = rcgen::date_time_ymd(2025, 1, 1);
+        params.not_after = rcgen::date_time_ymd(2027, 1, 1);
+        let certificate = params
+            .signed_by(&self.served, &*self.ca)
+            .expect("the CA signs");
+        let chain = vec![certificate.der().clone(), self.ca.der().clone()];
+        let key = PrivateKeyDer::Pkcs8(self.served.serialize_der().into());
+        let mut config = ServerConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .expect("aws-lc-rs supports TLS 1.3 and 1.2")
+            .with_no_client_auth()
+            .with_single_cert(chain, key)
+            .expect("the key is the certificate's");
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        config
+    }
+
     /// Returns the chains issued, in order.
     pub fn issued(&self) -> Vec<String> {
         self.held.lock().issued.clone()
     }
 
-    /// Responds to `request` as the RFC 8555 resources do. Each response carries a new nonce.
-    pub(crate) fn answer(self: Arc<Self>, request: &http::Request<Bytes>) -> http::Response<Bytes> {
+    /// Responds to `request` as the RFC 8555 resources do, validating a challenge over `net`.
+    /// Each response carries a new nonce.
+    pub(crate) fn answer(
+        self: Arc<Self>,
+        request: &http::Request<Bytes>,
+        net: &Arc<Net>,
+    ) -> http::Response<Bytes> {
         let path = request.uri().path().trim_start_matches('/').to_owned();
         let segments: Vec<&str> = path.split('/').collect();
         let mut held = self.held.lock();
@@ -527,7 +562,7 @@ impl Directory {
             }
             (&Method::HEAD | &Method::GET, ["nonce"]) => (StatusCode::OK, None, String::new()),
             (&Method::POST, _) => match verified(&mut held, request.body(), &url(&path)) {
-                Ok((signer, payload)) => self.post(&mut held, &segments, signer, &payload),
+                Ok((signer, payload)) => self.post(&mut held, &segments, signer, &payload, net),
                 Err(refused) => refused,
             },
             _ => (StatusCode::NOT_FOUND, None, String::new()),
@@ -553,6 +588,7 @@ impl Directory {
         segments: &[&str],
         signer: Signer,
         payload: &Value,
+        net: &Arc<Net>,
     ) -> Answered {
         let json = |value: Value| (StatusCode::OK, None, value.to_string());
         let account = match (segments, signer) {
@@ -619,7 +655,7 @@ impl Directory {
             "challenge" => {
                 if held.orders[index].challenge == "pending" {
                     held.orders[index].challenge = "processing";
-                    tokio::spawn(Arc::clone(self).validate(index));
+                    tokio::spawn(Arc::clone(self).validate(index, Arc::clone(net)));
                 }
                 json(challenge_json(&held.orders[index], index))
             }
@@ -705,10 +741,10 @@ impl Directory {
         format!("{}{}", certificate.pem(), self.ca.pem())
     }
 
-    /// Validates the TLS-ALPN-01 challenge of the order `index` against the validation ports,
-    /// retrying for [`VALIDATING`]. The challenge is valid once a port presents a certificate
-    /// whose `acmeIdentifier` contains the digest of the key authorization.
-    async fn validate(self: Arc<Self>, index: usize) {
+    /// Validates the TLS-ALPN-01 challenge of the order `index` against the validation addresses
+    /// on `net`, retrying for [`VALIDATING`]. The challenge is valid once an address presents a
+    /// certificate whose `acmeIdentifier` contains the digest of the key authorization.
+    async fn validate(self: Arc<Self>, index: usize, net: Arc<Net>) {
         let (name, authorization) = {
             let held = self.held.lock();
             let order = &held.orders[index];
@@ -716,12 +752,12 @@ impl Directory {
             (order.name.clone(), format!("{}.{thumbprint}", order.token))
         };
         let expected = digest(&SHA256, authorization.as_bytes());
-        let ports = self.validating.lock().clone();
+        let addresses = (self.validating.lock())();
         let deadline = tokio::time::Instant::now() + VALIDATING;
         let mut valid = false;
         while !valid && tokio::time::Instant::now() < deadline {
-            for &port in &ports {
-                if let Ok(answered) = answered(port, &name).await
+            for &address in &addresses {
+                if let Ok(answered) = answered(&net, address, &name).await
                     && answered == expected.as_ref()
                 {
                     valid = true;
@@ -766,10 +802,10 @@ fn challenge_json(order: &Order, index: usize) -> Value {
     })
 }
 
-/// Returns the digest in the `acmeIdentifier` of the certificate that `port` presents for `name`
-/// when offered `acme-tls/1`, with the paused clock stopped.
-async fn answered(port: u16, name: &str) -> io::Result<Vec<u8>> {
-    let tls = tls(port, name, b"acme-tls/1", Arc::new(Any(provider()))).await?;
+/// Returns the digest in the `acmeIdentifier` of the certificate that `address` presents for
+/// `name` when offered `acme-tls/1`.
+async fn answered(net: &Net, address: SocketAddr, name: &str) -> io::Result<Vec<u8>> {
+    let tls = tls(net, address, name, b"acme-tls/1", Arc::new(Any(provider()))).await?;
     let presented = presented(&tls);
     let (_, certificate) = x509_parser::parse_x509_certificate(&presented)
         .map_err(|error| io::Error::other(error.to_string()))?;

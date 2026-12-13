@@ -6,7 +6,8 @@
 //! The task reads the component's WebAssembly from the file named by its source, compiles and
 //! links it, and runs an instance in a single `run_concurrent` loop that runs each job it
 //! receives concurrently with the others. A job is a call of an export, a request to its
-//! `wasi:http/handler`, or a call of an export by native code with its own bindings. A trap ends
+//! `wasi:http/handler` or its `wasi:http/client`, or a call of an export by native code with its
+//! own bindings. A trap ends
 //! the instance. The jobs in flight are dropped, so their requests fail with [`Error::Retry`],
 //! and a new instance starts after the next wait from [`WAITS`]. A failed load is also retried
 //! after the next wait.
@@ -38,8 +39,10 @@ use tokio_util::task::AbortOnDropHandle;
 use wasmtime::component::types::ComponentItem;
 use wasmtime::component::{Accessor, Func, Instance, InstancePre, Val};
 use wasmtime::{AsContextMut as _, Store, format_err};
-use wasmtime_wasi_http::WasiHttpView as _;
+use wasmtime_wasi_http::Error as HttpError;
+use wasmtime_wasi_http::WasiHttpView;
 use wasmtime_wasi_http::handler::{Prepared, Proxy};
+use wasmtime_wasi_http::p3::Request as HttpRequestResource;
 use wasmtime_wasi_http::p3::bindings::Service;
 
 use crate::Message;
@@ -249,6 +252,23 @@ impl Jobs {
             .await
             .unwrap_or_else(|_| web::status(http::StatusCode::SERVICE_UNAVAILABLE))
     }
+
+    /// Sends `request` through the exported `wasi:http/client` and returns the response.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error the export answers, [`HttpError::DestinationNotFound`] if the instance
+    /// exports no `wasi:http/client`, and [`HttpError::DestinationUnavailable`] if it is not
+    /// running.
+    pub(crate) async fn client(
+        &self,
+        request: HttpRequest,
+    ) -> std::result::Result<HttpResponse, HttpError> {
+        let sent = self.call(move |accessor, exports| {
+            Box::pin(async move { Ok(send(accessor, exports.client.clone(), request).await) })
+        });
+        sent.await.map_err(web::unreachable)?
+    }
 }
 
 /// A component assigned to this kernel, as declared, and its task, which is aborted once the
@@ -389,10 +409,11 @@ impl Shown {
 }
 
 /// An instance's exports: each function of an exported interface, keyed by the interface and
-/// function names, and its `wasi:http/handler`.
+/// function names, its `wasi:http/handler` and its `wasi:http/client`.
 pub(crate) struct Exports {
     funcs: HashMap<(String, String), Func>,
     http: Option<Arc<Proxy>>,
+    client: Option<Arc<web::Exported>>,
 }
 
 /// A linked component, from which each instance is started.
@@ -558,13 +579,16 @@ fn exports(
 ) -> wasmtime::Result<Exports> {
     let engine = component.engine();
     let mut funcs = HashMap::new();
-    let mut http = None;
+    let (mut http, mut client) = (None, None);
     for (interface, export) in component.component_type().exports(engine) {
         let ComponentItem::ComponentInstance(exported) = export.ty else {
             continue;
         };
         if names::is(interface, "wasi:http/handler") {
             http = Some(Arc::new(Proxy::P3(Service::new(&mut *store, &instance)?)));
+        }
+        if names::is(interface, "wasi:http/client") {
+            client = Some(Arc::new(web::Exported::new(&mut *store, &instance)?));
         }
         let index = component
             .get_export_index(None, interface)
@@ -580,7 +604,11 @@ fn exports(
             funcs.insert((interface.to_owned(), function.to_owned()), func);
         }
     }
-    Ok(Exports { funcs, http })
+    Ok(Exports {
+        funcs,
+        http,
+        client,
+    })
 }
 
 /// Calls `wasi:cli/run` once if the instance exports it, and runs each job received from `jobs`
@@ -651,6 +679,36 @@ async fn answer(
         Ok(Err(error)) => web::failed(&error),
         Err(_) => web::status(http::StatusCode::SERVICE_UNAVAILABLE),
     }
+}
+
+/// Sends `request` through `client`, the instance's exported `wasi:http/client`, and returns the
+/// response.
+///
+/// # Errors
+///
+/// Returns the error the export answers, and [`HttpError::DestinationNotFound`] if the instance
+/// exports no `wasi:http/client`.
+async fn send(
+    accessor: &Accessor<State>,
+    client: Option<Arc<web::Exported>>,
+    request: HttpRequest,
+) -> std::result::Result<HttpResponse, HttpError> {
+    let internal = |error: wasmtime::Error| HttpError::InternalError(Some(format!("{error:#}")));
+    let client = client.ok_or(HttpError::DestinationNotFound)?;
+    let pushed = accessor.with(|mut store| {
+        let state = store.get();
+        let (request, io) = HttpRequestResource::from_http(state.http().hooks, request);
+        Ok::<_, wasmtime::Error>((state.table.push(request)?, io))
+    });
+    let (request, io) = pushed.map_err(internal)?;
+    let sent = client.wasi_http_client().call_send(accessor, request).await;
+    let response = sent.map_err(internal)?.map_err(HttpError::from)?;
+    accessor
+        .with(|mut store| {
+            let response = store.get().table.delete(response)?;
+            response.into_http_with_getter(&mut store, io, <State as WasiHttpView>::http)
+        })
+        .map_err(internal)
 }
 
 #[cfg(test)]

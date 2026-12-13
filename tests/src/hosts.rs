@@ -17,7 +17,7 @@ use schema::kernel::Status;
 
 use crate::clock::Paused;
 use crate::hypervisor::Hypervisor;
-use crate::internet::Internet;
+use crate::internet::{Internet, Net, Reach};
 use crate::machine::Machine;
 use crate::nix::Nix;
 use crate::programs::Programs;
@@ -85,6 +85,7 @@ pub(crate) struct Made {
     pub(crate) clock: Paused,
     pub(crate) nix: Nix,
     pub(crate) vendors: Arc<crate::internet::Vendors>,
+    pub(crate) net: Arc<Net>,
     pub(crate) relay: Option<RelayUrl>,
 }
 
@@ -104,6 +105,7 @@ impl Hosts {
             internet: Internet {
                 vendors: made.vendors,
                 hosts: me.clone(),
+                net: made.net,
             },
             relay: made.relay,
             machines: Mutex::default(),
@@ -188,6 +190,15 @@ impl Hosts {
         BTreeSet::from([address])
     }
 
+    /// Returns the network as the place `place` reaches it.
+    pub(crate) fn reach(&self, place: &str) -> Reach {
+        Reach {
+            net: Arc::clone(&self.internet.net),
+            place: place.to_owned(),
+            vendors: Arc::clone(&self.internet.vendors),
+        }
+    }
+
     /// Returns the credential of `host`, derived from the root key, with the locket's relay.
     fn credential(&self, host: &Name) -> Credential<identity::Host> {
         let names = Names {
@@ -208,6 +219,7 @@ impl Hosts {
         let credential = self.credential(host);
         let seed = credential.seed();
         let addresses = self.addresses(host);
+        self.internet.net.place(host.as_str(), addresses.clone());
         let endpoint = self
             .endpoint(seed.endpoint_key(), EndpointId::from(seed.id()), addresses)
             .await;
@@ -230,7 +242,7 @@ impl Hosts {
             .clock(self.clock)
             .seed(self.seed)
             .room(Room::Memory(self.store(host)))
-            .internet(self.internet.clone())
+            .network(self.reach(host.as_str()))
             .start()
             .await
             .unwrap_or_else(|error| panic!("`{host}` does not start: {error}"));
@@ -374,8 +386,21 @@ impl Host {
     /// relative to `path`.
     #[must_use]
     pub fn files(&self, path: &str) -> BTreeMap<PathBuf, Vec<u8>> {
+        self.read(&self.directories().root, path)
+    }
+
+    /// Returns the contents of each file under `path` in the kernel's state directory, keyed by
+    /// its path relative to `path`: a component's state is under its name, as `edge/certificates`.
+    #[must_use]
+    pub fn state(&self, path: &str) -> BTreeMap<PathBuf, Vec<u8>> {
+        self.read(&self.directories().state, path)
+    }
+
+    /// Returns the contents of each file under `path` in `base`, keyed by its path relative to
+    /// `path`.
+    fn read(&self, base: &Path, path: &str) -> BTreeMap<PathBuf, Vec<u8>> {
         let mut files = BTreeMap::new();
-        self.walk(path, |below, path| {
+        Host::walk(&base.join(path.trim_start_matches('/')), |below, path| {
             if path.is_dir() {
                 return true;
             }
@@ -392,7 +417,8 @@ impl Host {
     #[must_use]
     pub fn links(&self, path: &str) -> BTreeMap<PathBuf, PathBuf> {
         let mut links = BTreeMap::new();
-        self.walk(path, |below, path| match std::fs::read_link(path) {
+        let top = self.directories().root.join(path.trim_start_matches('/'));
+        Host::walk(&top, |below, path| match std::fs::read_link(path) {
             Ok(target) => {
                 links.insert(below, target);
                 false
@@ -402,10 +428,10 @@ impl Host {
         links
     }
 
-    /// Calls `each` with each entry under `path` in the host's root and its path relative to
-    /// `path`, and descends into each entry for which `each` returns `true`.
-    fn walk(&self, path: &str, mut each: impl FnMut(PathBuf, &Path) -> bool) {
-        let top = self.directories().root.join(path.trim_start_matches('/'));
+    /// Calls `each` with each entry under `top` and its path relative to `top`, and descends into
+    /// each entry for which `each` returns `true`.
+    fn walk(top: &Path, mut each: impl FnMut(PathBuf, &Path) -> bool) {
+        let top = top.to_owned();
         let mut directories = vec![top.clone()];
         while let Some(directory) = directories.pop() {
             let Ok(entries) = std::fs::read_dir(&directory) else {

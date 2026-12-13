@@ -12,14 +12,14 @@ use identity::EndpointId;
 use kernel::Message;
 use log::Start;
 use manifest::{Locket, Role};
-use schema::certificate::{self, Certificate};
+use schema::certificate::Certificate;
 use schema::declaration::{Declaration, Platform, Signed};
 use schema::kernel::{Declare, Declared, Diagnostic, Ended, State, Status};
 use schema::log::Table;
 use schema::native;
 use schema::nix::{Stage, Switch};
 use schema::test::{CLOUD, GUEST, LAPTOP};
-use schema::{Event as _, Name, Placement, Principal};
+use schema::{Event as _, Hostname, Name, Placement, Principal};
 use tests::guests::test::probe::probe::{Fold, WriteStderr};
 use tests::guests::verify::prover::prover::{Check, Proof, Prove, Workload};
 use tests::{Exit, Sim, Verb, app, each_seed, host, locket};
@@ -724,7 +724,6 @@ fn a_component_folds_a_topic_as_the_kernel_does() {
         let probe = placed("probe", CLOUD);
         let certificates = sim.operator().log().topic::<Certificate>();
         let certificate = |name: &str, chain: &str| Certificate {
-            host: CLOUD,
             name: name.parse().expect("a hostname"),
             chain: chain.to_owned(),
         };
@@ -734,10 +733,7 @@ fn a_component_folds_a_topic_as_the_kernel_does() {
         }
         let replaced = certificate("a.example.org", "two");
         certificates.set(&replaced).await.expect("appended");
-        let removed = certificate::Key {
-            host: CLOUD,
-            name: "b.example.org".parse().expect("a hostname"),
-        };
+        let removed: Hostname = "b.example.org".parse().expect("a hostname");
         let newest = certificates.delete(&removed).await.expect("appended");
         let mut table = Table::<Certificate>::default();
         let native = certificates.subscribe(Start::Newest).await;

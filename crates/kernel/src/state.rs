@@ -2,33 +2,29 @@
 //! grants, with the context of each native component it may import, and the linker for its
 //! imports.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io;
-use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 
-use parking_lot::Mutex;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
-use schema::declaration::{Component, Grants, Mode, Sockets};
+use schema::declaration::{Component, Mode};
 use schema::{Name, native};
 use tokio::io::AsyncWrite;
-use wasmtime::component::{Accessor, HasData, Linker, ResourceTable};
+use wasmtime::component::{Linker, ResourceTable};
 use wasmtime::{ResourceLimiter, bail, format_err};
 use wasmtime_wasi::cli::{IsTerminal, StdoutStream};
-use wasmtime_wasi::p3::bindings::sockets::ip_name_lookup::{self, ErrorCode as LookupError};
-use wasmtime_wasi::p3::bindings::sockets::types::{self as sockets, IpAddress};
-use wasmtime_wasi::sockets::{SocketAddrUse, WasiSockets, WasiSocketsView};
-use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
+use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_config::{WasiConfig, WasiConfigVariables};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
 use crate::assignment::Assignment;
 use crate::inner::Inner;
 use crate::signer::{self, Signer};
+use crate::sockets::{self, Sockets};
 use crate::{engine, link, names, proc, web};
 
 /// The contents of an instance's store: its WASI context, limited by its grants; the table that
@@ -39,7 +35,7 @@ pub(crate) struct State {
     wasi: WasiCtx,
     pub(crate) table: ResourceTable,
     http: WasiHttpCtx,
-    /// The hooks of `wasi:http/client`, which allow the hosts listed in the grant.
+    /// The hooks of `wasi:http/client`, which admit the authorities listed in the grant.
     client: web::Client,
     /// The hooks of an imported `wasi:http/handler`: the kernel, which routes by name.
     router: web::Router,
@@ -53,9 +49,8 @@ pub(crate) struct State {
     pub(crate) identity: Signer,
     /// The context of `proc`: the programs listed in the grant.
     pub(crate) proc: proc::Granted,
-    /// The addresses `wasi:sockets` can connect to: the addresses listed in the `connect` grant,
-    /// and the addresses its names resolved to.
-    connects: Connects,
+    /// What `wasi:sockets` reaches: the kernel's network, if the grant allows sockets.
+    sockets: Sockets,
     pub(crate) memory: Memory,
 }
 
@@ -135,8 +130,6 @@ impl State {
             wasi.preopened_dir(&directory, "/state", FsPerms::ReadWrite)
                 .map_err(|error| Error::State(error.into()))?;
         }
-        let connects = Connects::new(&grants.sockets.connect, Arc::clone(&inner.internet));
-        sockets(&mut wasi, grants, connects.clone(), Arc::downgrade(inner));
         let principal = inner.identity.principal(name);
         let natives = &inner.natives;
         Ok(State {
@@ -145,7 +138,7 @@ impl State {
             http: WasiHttpCtx::new(),
             client: web::Client {
                 granted: grants.http.clone(),
-                internet: Arc::clone(&inner.internet),
+                inner: Arc::downgrade(inner),
             },
             router: web::Router {
                 inner: Arc::downgrade(inner),
@@ -156,7 +149,10 @@ impl State {
             object: natives.object.context(principal, grants.containers.clone()),
             identity: Signer::new(inner, name, Some(grants.audiences.clone())),
             proc: proc::Granted::new(&grants.proc, natives.proc.clone()),
-            connects,
+            sockets: Sockets {
+                granted: grants.sockets,
+                network: Arc::clone(&inner.network),
+            },
             memory: Memory {
                 limit: usize::try_from(component.memory).unwrap_or(usize::MAX),
                 used: 0,
@@ -164,9 +160,12 @@ impl State {
         })
     }
 
-    /// Returns the [`Connects`] that `wasi:sockets/ip-name-lookup` resolves names through.
-    fn connects(&mut self) -> &Connects {
-        &self.connects
+    /// Returns the view of `wasi:sockets`.
+    pub(crate) fn sockets(&mut self) -> sockets::View<'_> {
+        sockets::View {
+            table: &mut self.table,
+            sockets: &self.sockets,
+        }
     }
 
     /// Returns the view of `wasi:http` used by a request through the imported
@@ -213,8 +212,8 @@ const IDENTITY_NAME: &str = "locket:identity/identity";
 /// `inner`'s host. An interface that contains only types is linked as an empty instance. Every
 /// other import must be in the component's world or belong to a package provided without a
 /// grant. A `wasi:` interface other than `wasi:http/handler` is linked to the kernel's
-/// implementation, which for `wasi:sockets/ip-name-lookup` is the kernel's own and resolves the
-/// names listed in a `connect` grant. An interface exported by `log`, `object` or `proc`, or
+/// implementation: `wasi:sockets` over the kernel's network ([`sockets`]), and `wasi:http/client`
+/// to the exporter of `wasi:http/client` on this kernel. An interface exported by `log`, `object` or `proc`, or
 /// `locket:identity`, is linked to that native component. Any other import is linked to its
 /// route.
 ///
@@ -234,8 +233,7 @@ pub(crate) fn linker(
     wasmtime_wasi::p3::clocks::add_to_linker(&mut linker)?;
     wasmtime_wasi::p3::filesystem::add_to_linker(&mut linker)?;
     wasmtime_wasi::p3::random::add_to_linker(&mut linker)?;
-    sockets::add_to_linker::<_, WasiSockets>(&mut linker, <State as WasiSocketsView>::sockets)?;
-    ip_name_lookup::add_to_linker::<_, Lookup>(&mut linker, State::connects)?;
+    sockets::add_to_linker(&mut linker)?;
     wasmtime_wasi_http::p3::add_to_linker(&mut linker)?;
     wasmtime_wasi_config::add_to_linker(&mut linker, State::config)?;
     let stated = assignment
@@ -288,180 +286,6 @@ pub(crate) fn linker(
         proc::add_to_linker(&mut linker)?;
     }
     Ok(linker)
-}
-
-/// Allows `wasi:sockets` to listen on the TCP ports listed in `grants`, on any address or only on
-/// the loopback address, and to connect to the addresses `connects` allows. If `grants` grants
-/// the hosts' `hostnames`, also allows the ports specified by the declaration `inner` applies,
-/// which are read each time a use is checked.
-fn sockets(wasi: &mut WasiCtxBuilder, grants: &Grants, connects: Connects, inner: Weak<Inner>) {
-    let Sockets {
-        listen,
-        loopback,
-        connect,
-        hostnames: network,
-    } = grants.sockets.clone();
-    if listen.is_empty() && loopback.is_empty() && connect.is_empty() && !network {
-        return;
-    }
-    wasi.allow_tcp(true);
-    wasi.socket_addr_check(move |address, using| -> Check {
-        let (public, reached) = if network {
-            networked(&inner)
-        } else {
-            (BTreeSet::new(), BTreeSet::new())
-        };
-        let port = address.port();
-        let listens = listen.contains(&port)
-            || public.contains(&port)
-            || (address.ip().is_loopback() && loopback.contains(&port));
-        let connecting = !connect.is_empty() || !reached.is_empty();
-        let granted = match using {
-            SocketAddrUse::TcpBind => listens || (port == 0 && connecting),
-            SocketAddrUse::TcpListen => listens,
-            SocketAddrUse::TcpAccept => true,
-            SocketAddrUse::TcpConnect if address.ip().is_loopback() && reached.contains(&port) => {
-                true
-            }
-            SocketAddrUse::TcpConnect => connects.reaches(address),
-            SocketAddrUse::UdpBind | SocketAddrUse::UdpSend | SocketAddrUse::UdpReceive => false,
-        };
-        Box::pin(std::future::ready(granted))
-    });
-}
-
-/// Returns the ports that the hosts' `hostnames` grant gives a component on `inner`'s host,
-/// according to the declaration `inner` applies: the public ports it listens on, if the host is
-/// an edge, and the loopback ports it connects to, which its own host's hostnames reach.
-fn networked(inner: &Weak<Inner>) -> (BTreeSet<u16>, BTreeSet<u16>) {
-    let Some(inner) = inner.upgrade() else {
-        return (BTreeSet::new(), BTreeSet::new());
-    };
-    let (Some(declaration), Some(host)) = (inner.declaration(), inner.identity.host()) else {
-        return (BTreeSet::new(), BTreeSet::new());
-    };
-    let public = if declaration.edges.contains(host) {
-        declaration.public()
-    } else {
-        BTreeSet::new()
-    };
-    let reached = declaration
-        .hosts
-        .get(host)
-        .map(schema::declaration::Host::reached)
-        .unwrap_or_default();
-    (public, reached)
-}
-
-/// The result of a socket check: whether the use of an address is granted.
-type Check = Pin<Box<dyn Future<Output = bool> + Send + Sync>>;
-
-/// The destinations a component's `connect` grant allows: each listed host, an address or a DNS
-/// name, with its port, and the addresses each name last resolved to that the name
-/// [`reaches`](web::reaches), as resolved by the component's own lookup. Clones share the
-/// resolved addresses.
-#[derive(Clone)]
-pub(crate) struct Connects {
-    /// Each host and port listed in the grant as `host:port`. An entry without a port is ignored.
-    granted: Arc<[(String, u16)]>,
-    /// For each name in `granted`, the addresses it last resolved to that it reaches.
-    resolved: Arc<Mutex<BTreeMap<String, Vec<IpAddr>>>>,
-    /// The resolver for names.
-    internet: Arc<dyn web::Internet>,
-}
-
-impl Connects {
-    /// Returns the destinations allowed by `connect`, a grant's `host:port` entries, with names
-    /// resolved through `internet`.
-    fn new(connect: &[String], internet: Arc<dyn web::Internet>) -> Connects {
-        let granted = connect.iter().filter_map(|stated| {
-            let (host, port) = stated.rsplit_once(':')?;
-            let host = host.trim_start_matches('[').trim_end_matches(']');
-            Some((host.to_ascii_lowercase(), port.parse().ok()?))
-        });
-        Connects {
-            granted: granted.collect(),
-            resolved: Arc::default(),
-            internet,
-        }
-    }
-
-    /// Returns whether a connection to `address` is granted ([`connects`]).
-    fn reaches(&self, address: SocketAddr) -> bool {
-        connects(&self.granted, &self.resolved.lock(), address)
-    }
-
-    /// Returns the addresses `name` resolves to. An address resolves to itself. A name listed in
-    /// the grant resolves to the addresses the internet returns for it that it
-    /// [`reaches`](web::reaches), and a connection is then allowed to those addresses.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`LookupError::AccessDenied`] if the grant does not list the name or the name
-    /// reaches none of its addresses, and [`LookupError::NameUnresolvable`] if it does not
-    /// resolve.
-    async fn resolve(&self, name: &str) -> Result<Vec<IpAddr>, LookupError> {
-        let bare = name.trim_start_matches('[').trim_end_matches(']');
-        if let Ok(address) = bare.parse::<IpAddr>() {
-            return Ok(vec![address]);
-        }
-        let name = name.to_ascii_lowercase();
-        if !self.granted.iter().any(|(host, _)| *host == name) {
-            return Err(LookupError::AccessDenied);
-        }
-        let resolved = self.internet.resolve(&name).await.map_err(|error| {
-            tracing::debug!("failed to resolve `{name}`: {error}");
-            LookupError::NameUnresolvable
-        })?;
-        let reached: Vec<IpAddr> = resolved
-            .into_iter()
-            .map(|address| address.to_canonical())
-            .filter(|address| web::reaches(&name, *address))
-            .collect();
-        self.resolved.lock().insert(name, reached.clone());
-        if reached.is_empty() {
-            return Err(LookupError::AccessDenied);
-        }
-        Ok(reached)
-    }
-}
-
-/// Returns whether a connection to `address` is allowed by `granted`, the hosts and ports listed
-/// in a `connect` grant, given that `resolved` contains, for each name, the addresses it last
-/// resolved to that it reaches. A connection is allowed if an entry has `address`'s port and
-/// either its host is `address` or it is a name that resolved to `address`.
-fn connects(
-    granted: &[(String, u16)],
-    resolved: &BTreeMap<String, Vec<IpAddr>>,
-    address: SocketAddr,
-) -> bool {
-    let ip = address.ip().to_canonical();
-    granted.iter().any(|(host, port)| {
-        let stated = host.parse::<IpAddr>().map(|stated| stated.to_canonical());
-        let named = resolved.get(host).is_some_and(|named| named.contains(&ip));
-        *port == address.port() && (stated == Ok(ip) || named)
-    })
-}
-
-/// The kernel's implementation of `wasi:sockets/ip-name-lookup`, backed by an instance's
-/// [`Connects`].
-struct Lookup;
-
-impl HasData for Lookup {
-    type Data<'a> = &'a Connects;
-}
-
-impl ip_name_lookup::Host for &Connects {}
-
-impl<T> ip_name_lookup::HostWithStore<T> for Lookup {
-    async fn resolve_addresses(
-        accessor: &Accessor<T, Self>,
-        name: String,
-    ) -> wasmtime::Result<Result<Vec<IpAddress>, LookupError>> {
-        let connects = accessor.with(|mut access| access.get().clone());
-        let resolved = connects.resolve(&name).await;
-        Ok(resolved.map(|addresses| addresses.into_iter().map(IpAddress::from).collect()))
-    }
 }
 
 /// Returns the randomness seed of the `generation`th instance of `name` on `host`, derived from
@@ -600,52 +424,9 @@ impl AsyncWrite for Lines {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-    use std::net::{IpAddr, SocketAddr};
-
     use wasmtime::ResourceLimiter as _;
 
-    use super::{ELEMENT, Memory, connects};
-
-    /// Returns `text` as a socket address.
-    fn at(text: &str) -> SocketAddr {
-        text.parse().expect("a socket address")
-    }
-
-    /// The entries of a grant of the address `127.0.0.1:7843` and the name
-    /// `db.example.org:5432`.
-    fn granted() -> Vec<(String, u16)> {
-        vec![
-            ("127.0.0.1".to_owned(), 7843),
-            ("db.example.org".to_owned(), 5432),
-        ]
-    }
-
-    #[test]
-    fn a_connect_grant_of_an_address_reaches_that_address_at_its_port() {
-        let resolved = BTreeMap::new();
-        assert!(connects(&granted(), &resolved, at("127.0.0.1:7843")));
-        assert!(connects(
-            &granted(),
-            &resolved,
-            at("[::ffff:127.0.0.1]:7843")
-        ));
-        assert!(!connects(&granted(), &resolved, at("127.0.0.1:7844")));
-    }
-
-    #[test]
-    fn a_connect_grant_of_a_name_reaches_only_what_the_name_resolved_to() {
-        let address: IpAddr = "192.0.2.7".parse().expect("an address");
-        assert!(!connects(
-            &granted(),
-            &BTreeMap::new(),
-            at("192.0.2.7:5432")
-        ));
-        let resolved = BTreeMap::from([("db.example.org".to_owned(), vec![address])]);
-        assert!(connects(&granted(), &resolved, at("192.0.2.7:5432")));
-        assert!(!connects(&granted(), &resolved, at("192.0.2.7:5433")));
-        assert!(!connects(&granted(), &resolved, at("192.0.2.8:5432")));
-    }
+    use super::{ELEMENT, Memory};
 
     #[test]
     fn tables_and_memories_share_the_declared_memory() {
