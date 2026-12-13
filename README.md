@@ -42,8 +42,9 @@ derived from it.
 ## Layout
 
 The design is in `CLAUDE.md`. The interfaces are the WIT files under `crates/locket/wit`. The
-reference documentation is the rustdoc of `schema` (what is signed, logged or sent) and `locket`
-(the API a component is written against).
+reference documentation is `nix build .#options` (the options of `locket.nix` and of a host's
+modules) and the rustdoc of `schema` (what is signed, logged or sent) and `locket` (the API a
+component is written against).
 
 | Path | Contents |
 |---|---|
@@ -58,4 +59,4 @@ reference documentation is the rustdoc of `schema` (what is signed, logged or se
 | `components/` | The WebAssembly components |
 | `examples/` | Example apps: a site, an API, and a verification tool split into two components |
 | `tests/` | A complete locket in one process |
-| `nix/` | The package, the image and the NixOS modules |
+| `nix/` | The package, the image, the NixOS modules and the options of `locket.nix` |

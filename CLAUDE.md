@@ -62,53 +62,37 @@ A locket is a directory that is also a standard flake.
 
 | Path | Contents |
 |---|---|
-| `locket.toml` | The locket's name, hosts and apps |
-| `chain/<name>.toml` | One locket of a *chain* (several lockets under one key), instead of `locket.toml` |
+| `locket.nix` | The locket's name, hosts and apps |
+| `chain/<name>.nix` | One locket of a *chain* (several lockets under one key), instead of `locket.nix` |
 | `flake.nix`, `flake.lock` | Standard nix files; the outputs are computed by locket from the directory, and each app is an input |
 | `modules/<module>/<part>/` | A NixOS or nix-darwin module: `default.nix` (`{ nixos?; darwin?; }`), `secrets/`, `home/` |
 | `users/<user>/` | A user: `default.nix`, `secrets/`, `home/` |
 | `accounts/<vendor>/` | A vendor's accounts: `<account>.toml`, `token.secret` |
 
-```toml
-[locket]
-name = "example"
-relay = "relay.example.org"            # optional
-
-[hosts.cloud]
-platform = "aarch64-linux"
-machine = { google-cloud = { account = "…", zone = "…" } }   # omit for a machine you install yourself
-# or a guest of a host: machine = { hypervisor = { host = "laptop", memory = "12GiB", disk = "100GiB" } }
-roles = ["log", "object", "edge"]
-objects = { google-cloud = { account = "…", bucket = "…" } } # omit to use the host's disk
-modules = ["base", "mail/server"]
-users = ["alice"]
-
-[apps.site]                            # the flake input `site`
-hosts = ["cloud"]
-hostnames = ["example.org"]
+```nix
+{
+  name = "example";
+  relay = "relay.example.org";                     # optional
+  hosts.cloud = {
+    platform = "aarch64-linux";
+    machine.google-cloud = { account = "…"; zone = "…"; machine-type = "…"; };   # omit for a machine you install
+    # or a guest of a Mac: machine.hypervisor = { host = "laptop"; memory = "12GiB"; disk = "100GiB"; };
+    roles = [ "log" "object" "edge" ];
+    objects.google-cloud = { account = "…"; bucket = "…"; };                       # omit for the host's disk
+    modules = [ "base" "mail/server" ];
+    users = [ "alice" ];
+  };
+  apps.site = { hosts = [ "cloud" ]; hostnames = [ "example.org" ]; };          # the flake input `site`
+}
 ```
 
-A *role* determines which of locket's own components run on a host:
-
-| Role | The host |
-|---|---|
-| `log` | Is a member of the log's replication group |
-| `object` | Stores the objects the log refers to |
-| `builder` | Builds for its platform; if a platform has several builders, the first by name is used |
-| `edge` | Is reachable from the internet and serves the hostnames |
-
-A module is plain nix. Everything it tells locket is under `locket.<attr>`:
-
-| Option | Meaning |
-|---|---|
-| `locket.hostnames."<hostname>"` | `{ ports = { "<port>" = <port on its host>; }; records = [ { type; value; } ]; }`: the edge forwards each port, and the DNS name gets the records |
-| `locket.secrets.<name>` | `{ owner ? null; restartUnits ? [ ]; }`, with a read-only `path` to a sealed file. A unit reads it with its own `LoadCredential`; each unit in `restartUnits` (a launchd daemon's name on a Mac) is restarted each time the file is written |
-| `locket.buckets.<name>` | `{ vendor; account; }`, with a read-only `directory` containing the bucket's URL and credential |
-| `locket.users` | The host's users, set from the file |
-
-- A host's `machine` is a nix option (`nix/machine.nix`): one vendor, `google-cloud` or
-  `hypervisor`, with that vendor's keys. Any other vendor or key fails `nix eval`, which names
-  the option's path.
+- `locket.nix` is a nix module, evaluated with locket's options (`nix/options/`); each vendor
+  declares its own options beside its component (`components/<vendor>/machine.nix`,
+  `bucket.nix`). An unknown key or vendor, or a value of the wrong type, fails `nix eval`, which
+  names the option's path. A chain's file is named by its file name.
+- `nix build .#options` renders the reference of `locket.nix`, including what each *role* runs,
+  and of the `locket.<attr>` options through which a module tells locket everything: its
+  hostnames, sealed files, buckets and users.
 - A secret is a file encrypted under the key by `locket seal PATH` and stored next to its owner
   (`modules/<module>/<part>/secrets/`, `users/<user>/secrets/`, `accounts/<vendor>/`). There is
   no other kind of secret. Each deploy encrypts it again for each host that reads it.
@@ -117,8 +101,8 @@ A module is plain nix. Everything it tells locket is under `locket.<attr>`:
   classify or back up state; a module backs up to its bucket with its own tool.
 - A hostname is served by exactly one thing: an app, or the ports of one module. Each setting is
   configured in the file of the thing it belongs to, and nothing has a default.
-- The flake output `locket` contains the files as nix read them and, for each host, its system,
-  platform, hostnames, secrets, buckets and firewall. The command reads only this output. The
+- The flake output `locket` contains each locket's file as nix evaluates it and, for each host,
+  its system, platform, hostnames, secrets, buckets and firewall. The command reads only this output. The
   other outputs are nix's standard `nixosConfigurations` and `darwinConfigurations`, and each
   platform's image as `packages.<platform>.image`, which nix's own tools can build without
   locket.
@@ -126,9 +110,9 @@ A module is plain nix. Everything it tells locket is under `locket.<attr>`:
   locket's flake is over `lib.outputs`, with a `world.wit`, a `src/lib.rs` and an optional
   `component.toml` (settings, grants, memory, topics). A component written only against WASI 0.3
   runs without changes.
-- A locket adds an app as the flake input of the app's name and the table `[apps.<name>]`.
-  `flake.lock` pins the app's revision, and only `locket update` (or `nix flake update`) moves
-  it. Evaluation fails for an app with no input of its name.
+- A locket adds an app as the flake input of the app's name and `apps.<name>`. `flake.lock`
+  pins the app's revision, and only `locket update` (or `nix flake update`) moves it.
+  Evaluation fails for an app with no input of its name.
 
 ## The declaration
 
@@ -407,8 +391,8 @@ checks cargo's dependency graph against it.
   handles it differently, and the cause as `#[source]`. A failure is classified as transient once,
   where its cause is detected, and read through `is_transient()`; retries use backon. An outcome
   the log records is a typed value. Only the command uses `anyhow`.
-- Configuration is TOML; the wire format and the store use postcard; JSON is used only where nix
-  or a vendor requires it.
+- The locket's file is nix; other configuration is TOML; the wire format and the store use
+  postcard; JSON is used only where nix or a vendor requires it.
 - No `unsafe` except in generated bindings. No `unwrap` outside tests; use `expect` with the
   invariant it relies on.
 
@@ -437,14 +421,16 @@ diagnostics, and the standard library's documentation.
   | `` `{0}`'s platform has no builder `` | `` no builder for the platform of `{0}` `` |
 
 **Tests.**
-- Tests run in-process only. `tests::Sim` is a locket in one process: a test writes its locket
-  as `locket.toml`, and the `Sim` starts with the command's own deploy. Nix, each machine, the
+- Tests run in-process only. `tests::Sim` is a locket in one process: a test gives it the locket
+  as nix evaluates `locket.nix`, a typed value (the canonical one is `manifest::test::locket`),
+  as it gives a host's evaluation, and the `Sim` starts with the command's own deploy. Nix, each machine, the
   internet, each vendor and ACME are typed stand-ins that are always present; a test changes
   their state and inspects what they did.
 - Time is the kernel's clock over tokio's paused clock, and every key, address, fault and delay
   is derived from one seed. A test sleeps to let time pass and never advances the clock
   directly. Each test runs with several seeds, and a failure reports the seed that reproduces it.
-- A test changes things the way a person does: by editing a file, then deploying. A test signs a
+- A test changes things the way a person does: by changing that value or a file, then
+  deploying. A test signs a
   declaration that no files produce only when its name explains what the files cannot express. A
   stand-in rejects what the real system would reject: a call it does not model, or a token or
   signature that does not verify.
