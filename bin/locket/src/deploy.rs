@@ -242,8 +242,11 @@ impl Prepared {
         let directory = &within.files()?;
         let nix = machine.nix();
         let printed = nix.evaluate(directory).await.map_err(Refusal::Nix)?;
-        let opened = Opened::read(directory, &printed.lockets, locket)?;
-        let mut evaluated = Evaluated::hosts(&printed).map_err(Refusal::Manifest)?;
+        let opened = Opened::read(directory, printed.lockets.clone(), locket)?;
+        let mut evaluated = Evaluated {
+            hosts: printed.hosts.clone(),
+            apps: BTreeMap::new(),
+        };
         for (name, platform) in manifest::apps(&opened.locket).map_err(Refusal::Manifest)? {
             let app =
                 (nix.app(&printed, &opened.locket.name, &name, platform)).map_err(Refusal::Nix)?;
@@ -858,7 +861,7 @@ fn credentials(
             locket: locket.name.clone(),
             host: host.clone(),
         };
-        Credential::new(root, names, locket.relay.clone())
+        Credential::new(root, names, locket.relay_url())
     };
     let hosts = locket.hosts.keys();
     hosts.map(|host| (host.clone(), credential(host))).collect()

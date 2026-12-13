@@ -3,12 +3,12 @@
 //! with that name.
 //!
 //! A locket's directory contains a standard flake whose outputs are computed by locket's library
-//! function, a `locket.toml` with the locket's name and an example host and app as comments, and a
+//! function, a `locket.nix` with the locket's name and an example host and app as comments, and a
 //! module `base` whose part `state-version` specifies the release that each class's first host is
 //! installed with. Starting a locket creates the key if none exists ([`key::ensure`]). In a
-//! chain, `locket new NAME` adds `chain/NAME.toml`. `locket new chain` converts the single locket
-//! in the directory into a chain: its file is moved to `chain/<name>.toml` with the name removed,
-//! because a chain's file is named by its stem.
+//! chain, `locket new NAME` adds `chain/NAME.nix`. `locket new chain` converts the single locket
+//! in the directory into a chain: its file is moved to `chain/<name>.nix`, whose file name is the
+//! name it already has.
 //!
 //! An app consists of:
 //! - a `world.wit` that imports `wasi:config/store` and exports `wasi:http/handler`;
@@ -22,8 +22,7 @@
 //!   `Cargo.lock`.
 //!
 //! A locket adds the app as two entries: the input `<name>` of its `flake.nix`, whose
-//! `flake.lock` pins the app's revision, and the table `[apps.<name>]` of its file, which places
-//! the app. `locket update` moves the input to the newest revision.
+//! `flake.lock` pins the app's revision, and `apps.<name>` of its file, which places the app. `locket update` moves the input to the newest revision.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -44,7 +43,7 @@ const CHAIN: &str = "chain";
 /// The `flake.nix` of a locket.
 const LOCKET_FLAKE: &str = r#"{
   inputs.locket.url = "github:something-in-reality/locket";
-  # An app is the input of the same name, placed by its table `[apps.<name>]`.
+  # An app is the input of the same name, placed by `apps.<name>` of `locket.nix`.
   # inputs.site.url = "github:alice/site";
 
   outputs = inputs: inputs.locket.lib.outputs inputs;
@@ -62,18 +61,31 @@ const STATE_VERSION: &str = concat!(
     ";\n}\n",
 );
 
-/// Returns a locket's file: `[locket]`, with `name` if given, and an example host and app as
-/// comments.
+/// The rest of a locket's file after its name: an example host and app, as comments.
+const TEMPLATE: &str = r#"  # relay = "relay.example.org";
+
+  # hosts.server = {
+  #   platform = "x86_64-linux";
+  #   roles = [ "log" "object" "builder" "edge" ];
+  #   modules = [ "base" ];
+  #   users = [ "alice" ];
+  # };
+
+  # apps.site = {
+  #   hosts = [ "server" ];
+  #   hostnames = [ "example.org" ];
+  # };
+}
+"#;
+
+/// Returns a locket's file, with `name` if given (a chain's file is named by its file name), and
+/// an example host and app as comments. The options are locket's `packages.<system>.options`.
 fn template(name: Option<&Name>) -> String {
     let name = name
-        .map(|name| format!("name = \"{name}\"\n"))
+        .map(|name| format!("  name = \"{name}\";\n\n"))
         .unwrap_or_default();
     format!(
-        "[locket]\n{name}# relay = \"relay.example.org\"\n\n\
-         # [hosts.server]\n# platform = \"x86_64-linux\"\n\
-         # roles    = [\"log\", \"object\", \"builder\", \"edge\"]\n\
-         # modules  = [\"base\"]\n# users    = [\"alice\"]\n\n\
-         # [apps.site]\n# hosts     = [\"server\"]\n# hostnames = [\"example.org\"]\n"
+        "# The options: `nix build github:something-in-reality/locket#options`.\n{{\n{name}{TEMPLATE}"
     )
 }
 
@@ -82,9 +94,9 @@ fn template(name: Option<&Name>) -> String {
 pub(crate) enum New {
     /// Writes a locket with the given name.
     Single(Name),
-    /// Writes `chain/<name>.toml`.
+    /// Writes `chain/<name>.nix`.
     Chained(Name),
-    /// Moves the single locket's `locket.toml` into `chain/`.
+    /// Moves the single locket's `locket.nix` into `chain/`.
     Chain,
 }
 
@@ -169,51 +181,37 @@ async fn make(directory: &Path, new: &New, machine: &Machine) -> Result<Line> {
             Ok(Line::status("Created", format!("locket {name}")))
         }
         New::Chained(name) => {
-            let file = format!("{}/{name}.toml", Files::CHAIN);
+            let file = format!("{}/{name}.nix", Files::CHAIN);
             write(&directory.join(&file), &template(None))?;
             key::ensure(machine)?;
             Ok(Line::status("Created", format!("locket {name} in {file}")))
         }
         New::Chain => {
             let from = directory.join(Files::LOCKET);
-            let text = std::fs::read_to_string(&from)
-                .with_context(|| format!("failed to read `{}`", from.display()))?;
             let lockets = machine
                 .nix()
                 .lockets(directory)
                 .await
                 .map_err(Refusal::Nix)?;
-            let files = Files::parse(&lockets, [], []).map_err(Refusal::Manifest)?;
-            let name = files.locket(None).map_err(Refusal::Manifest)?.name.clone();
-            let file = format!("{}/{name}.toml", Files::CHAIN);
-            write(&directory.join(&file), &unnamed(&text))?;
-            std::fs::remove_file(&from)
-                .with_context(|| format!("failed to remove `{}`", from.display()))?;
+            let name = lockets
+                .into_keys()
+                .next()
+                .context("no locket in `locket.nix`")?;
+            let file = format!("{}/{name}.nix", Files::CHAIN);
+            let to = directory.join(&file);
+            if to.exists() {
+                bail!("`{}` already exists", to.display());
+            }
+            std::fs::create_dir_all(directory.join(Files::CHAIN))
+                .with_context(|| format!("failed to create `{}`", Files::CHAIN))?;
+            std::fs::rename(&from, &to)
+                .with_context(|| format!("failed to move `{}`", from.display()))?;
             Ok(Line::status(
                 "Moved",
                 format!("{} to {file}", Files::LOCKET),
             ))
         }
     }
-}
-
-/// Returns the text of `locket.toml` with the key `name` removed from its table `[locket]`.
-fn unnamed(text: &str) -> String {
-    let mut table = String::new();
-    let mut kept = String::new();
-    for line in text.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with('[') {
-            table = trimmed.to_owned();
-        }
-        let key = trimmed.split('=').next().unwrap_or_default().trim();
-        if table == "[locket]" && trimmed.contains('=') && key == "name" {
-            continue;
-        }
-        kept.push_str(line);
-        kept.push('\n');
-    }
-    kept
 }
 
 /// Writes `contents` to a new file at `path`, creating its parent directories.

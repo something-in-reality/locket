@@ -12,8 +12,8 @@
 //! A machine is a Compute Engine instance, `<locket>-<host>`, on the locket's network,
 //! `<locket>`, in auto mode with an MTU of 1500, made before the locket's first machine and
 //! deleted after its last, with the static external address `<locket>-<host>` of its region,
-//! reserved before it is made and released after it is deleted. Its settings are its table in
-//! `locket.toml`: `zone`, `machine-type`, `disk` and `snapshots = { every, keep }`. Its boot
+//! reserved before it is made and released after it is deleted. Its settings are its options in
+//! `machine.nix`: `zone`, `machine-type`, `disk` and `snapshots = { every, keep }`. Its boot
 //! disk's snapshot schedule is the resource policy `<locket>-<host>` of its region, made after
 //! the instance, attached to its boot disk, changed in place, and deleted after the instance. A
 //! machine whose zone or platform changes is replaced: its instance is deleted, then made again

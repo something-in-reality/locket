@@ -1,6 +1,6 @@
 //! `locket:declaration@3`: the configuration of the whole system, signed by the locket's key.
 //!
-//! A [`Declaration`] is `locket.toml` and the worlds, evaluated and built: every host, every
+//! A [`Declaration`] is the locket's file and the worlds, evaluated and built: every host, every
 //! component, every topic, and what each component may access. The `locket` command publishes it
 //! as [`Signed`] ([`Signed::sign`]); every kernel applies the latest declaration that is signed by
 //! the locket's key and whose serial is greater than the one it has stored ([`Signed::open`]).
@@ -236,9 +236,9 @@ pub struct Machine {
     /// The account: the stem of a file under `accounts/<provider>/`, or, for a guest, the `host`
     /// it runs on.
     pub account: String,
-    /// The provider's settings for the machine, as a TOML inline table: the table that
-    /// `locket.toml` configures under the provider's name, without its `account` or `host`, and
-    /// which only the provider reads.
+    /// The provider's settings for the machine, as a TOML inline table: the options of
+    /// `hosts.<host>.machine.<provider>` but its `account` or `host`, which only the provider
+    /// reads.
     pub settings: String,
 }
 

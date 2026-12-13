@@ -10,6 +10,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `test`: the canonical locket as nix evaluates it, for tests.
+test-utils = ["schema/test-utils"]
+
 [dependencies]
 identity.workspace = true
 schema.workspace = true
@@ -17,7 +21,7 @@ schema.workspace = true
 p256.workspace = true
 bytesize.workspace = true
 serde.workspace = true
-# The locket's files as nix reads them, and what it evaluates of them.
+# What nix evaluates of the locket's directory.
 serde_json.workspace = true
 serde_path_to_error.workspace = true
 # The contract's words through their `Display` and `FromStr`.

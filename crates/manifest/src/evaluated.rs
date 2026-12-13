@@ -1,10 +1,5 @@
-//! The output of nix for the locket's files: the attribute `locket` of the locket's flake, as
-//! `lib.outputs` returns it.
-//!
-//! `nix eval --json <directory>#locket` prints [`Printed`]. It contains each locket's file as nix
-//! read it ([`Read`]), from which [`Files::parse`](crate::Files::parse) reads the rules, each
-//! host as its configuration evaluates ([`Evaluation`]), and each app's flake input ([`Input`]),
-//! from which the command reads the app ([`Flake`]).
+//! The output of nix for a locket's directory, the flake's `locket`: each locket, each host and
+//! each app as nix evaluates them.
 
 use std::collections::BTreeMap;
 
@@ -16,18 +11,18 @@ use schema::{Hostname, Name};
 use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, serde_as};
 
-use crate::{Error, SecretName, UserName};
+use crate::{Locket, SecretName, UserName};
 
 /// The attribute `locket` of the locket's flake, as `nix eval --json` prints it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Printed {
-    /// Each locket's file as nix read it, by the locket's name.
-    pub lockets: BTreeMap<String, Read>,
+    /// Each locket's file as nix evaluates it, by the locket's name.
+    pub lockets: BTreeMap<Name, Locket>,
     /// Each host as its configuration evaluates, keyed by the locket's name and then the host's.
-    pub hosts: BTreeMap<String, BTreeMap<String, Evaluation>>,
+    pub hosts: BTreeMap<Name, BTreeMap<Name, Evaluation>>,
     /// Each app's flake input, keyed by the locket's name and then the app's.
-    pub apps: BTreeMap<String, BTreeMap<String, Input>>,
+    pub apps: BTreeMap<Name, BTreeMap<Name, Input>>,
 }
 
 /// An app's flake input, as `lib.outputs` evaluates it.
@@ -41,16 +36,6 @@ pub struct Input {
     /// The input's package `default` on each platform of a builder of the locket.
     #[serde_as(as = "BTreeMap<DisplayFromStr, _>")]
     pub packages: BTreeMap<Platform, System>,
-}
-
-/// A locket's file as nix read it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Read {
-    /// The file's path in the locket's directory, either `locket.toml` or `chain/<name>.toml`.
-    pub file: String,
-    /// The file as `builtins.fromTOML` read it.
-    pub stated: serde_json::Value,
 }
 
 /// A host as its configuration evaluates.
@@ -186,30 +171,6 @@ pub struct Evaluated {
 }
 
 impl Evaluated {
-    /// Returns the hosts of `printed`, with no apps.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Grammar`] for a locket or a host whose name is not a valid [`Name`].
-    pub fn hosts(printed: &Printed) -> Result<Evaluated, Error> {
-        let named = |text: &str| {
-            text.parse::<Name>()
-                .map_err(|error| Error::Grammar(error.to_string()))
-        };
-        let mut hosts = BTreeMap::new();
-        for (locket, of) in &printed.hosts {
-            let mut evaluated = BTreeMap::new();
-            for (host, evaluation) in of {
-                evaluated.insert(named(host)?, evaluation.clone());
-            }
-            hosts.insert(named(locket)?, evaluated);
-        }
-        Ok(Evaluated {
-            hosts,
-            apps: BTreeMap::new(),
-        })
-    }
-
     /// Returns the host `host` of the locket `locket` as it evaluates, or `None` if nix did not
     /// output it.
     #[must_use]

@@ -182,8 +182,8 @@ impl Manifest<'_> {
     /// Each host is declared with its system from `evaluated`, as a store path and the derivation
     /// that builds it. A host missing from `evaluated` runs its image, serves no hostname, and reads
     /// no sealed file. A component of the release runs on each host that its `runs` places it on. An
-    /// app runs from its build's output where `locket.toml` places it. Each native component runs on
-    /// every host. A hostname with ports in a module's `locket.hostnames` is one of its host's
+    /// app runs from its build's output where the locket's file places it. Each native component
+    /// runs on every host. A hostname with ports in a module's `locket.hostnames` is one of its host's
     /// [`hostnames`](declaration::Host::hostnames), which the edges serve.
     ///
     /// # Errors
@@ -334,7 +334,7 @@ impl Manifest<'_> {
                     },
                 };
                 let account = locket.account(&files.accounts, name, made)?;
-                let settings = toml::Value::try_from(&made.settings)
+                let settings = toml::Value::try_from(&made.options.settings)
                     .expect("a machine's settings are TOML's values")
                     .to_string();
                 machines
@@ -389,7 +389,10 @@ impl Manifest<'_> {
         notes.sort();
         let objects = (locket.hosts.iter())
             .filter(|(_, host)| host.roles.contains(&Role::Object))
-            .filter_map(|(name, host)| Some((name.clone(), host.objects.as_ref()?.bucket.clone())))
+            .filter_map(|(name, host)| {
+                let objects = host.objects.as_ref()?;
+                Some((name.clone(), objects.options.bucket.clone()))
+            })
             .collect();
         Ok(Declared {
             declaration,
@@ -422,7 +425,7 @@ fn buckets(
     components: &BTreeMap<Name, declaration::Component>,
     keys: &Keys,
 ) -> Result<BTreeMap<Account, Vec<bucket::Bucket>>, Error> {
-    let issuer = locket.relay.as_ref().map(identity::issuer);
+    let issuer = locket.relay_url().as_ref().map(identity::issuer);
     let mut buckets: BTreeMap<Account, Vec<bucket::Bucket>> = BTreeMap::new();
     for (name, host) in &locket.hosts {
         let stated = evaluations.get(name).map(|evaluation| &evaluation.buckets);
@@ -500,18 +503,19 @@ fn buckets(
             }
         }
         if let Some(objects) = objects {
-            let account = provided(&objects.vendor, &objects.account)?;
-            if !named.insert(objects.bucket.clone()) {
+            let account = provided(&objects.vendor, &objects.options.account)?;
+            let bucket = &objects.options.bucket;
+            if !named.insert(bucket.clone()) {
                 return Err(Error::BucketTwice {
                     host: name.clone(),
-                    bucket: objects.bucket.clone(),
+                    bucket: bucket.clone(),
                 });
             }
             let writer = Name::from_static(native::OBJECT);
             buckets
                 .entry(account)
                 .or_default()
-                .push(written(&writer, &objects.bucket, ""));
+                .push(written(&writer, bucket, ""));
         }
     }
     Ok(buckets)
@@ -733,10 +737,8 @@ fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Resu
         return Err(Error::Redirected((*name).clone()));
     }
     if locket.with(Role::Edge).next().is_none() {
-        let relay = locket.relay.as_ref().and_then(|relay| relay.host_str());
-        let relay = relay.and_then(|host| host.parse::<Hostname>().ok());
         let module = modules.first().map(|(name, _)| (*name).clone());
-        if let Some(name) = module.or(relay) {
+        if let Some(name) = module.or_else(|| locket.relay.clone()) {
             return Err(Error::Edgeless(name));
         }
     }
@@ -994,10 +996,12 @@ mod tests {
     fn a_machines_vendor_has_a_provider() {
         let mut fixture = Fixture::new();
         let vendor = Name::from_static("absent");
-        fixture.host(&MAC).machine = Some(Machine {
+        fixture.host(&MAC).machine = Some(Vendored {
             vendor: vendor.clone(),
-            account: Accounted::Host(EXETER),
-            settings: serde_json::Map::new(),
+            options: Machine {
+                account: Accounted::Host(EXETER),
+                settings: serde_json::Map::new(),
+            },
         });
         let unprovided = Error::Unprovided { host: MAC, vendor };
         assert_eq!(fixture.declare(), Err(unprovided));
@@ -1108,10 +1112,12 @@ mod tests {
     #[test]
     fn a_bucket_is_stated_once_per_host() {
         let mut fixture = Fixture::new();
-        fixture.host(&EXETER).objects = Some(Objects {
+        fixture.host(&EXETER).objects = Some(Vendored {
             vendor: GOOGLE_CLOUD,
-            account: "acme".to_owned(),
-            bucket: "backup".to_owned(),
+            options: Objects {
+                account: "acme".to_owned(),
+                bucket: "backup".to_owned(),
+            },
         });
         let twice = Error::BucketTwice {
             host: EXETER,
@@ -1180,10 +1186,12 @@ mod tests {
     #[test]
     fn an_object_hosts_bucket_becomes_its_objects() {
         let mut fixture = Fixture::new();
-        fixture.host(&EXETER).objects = Some(Objects {
+        fixture.host(&EXETER).objects = Some(Vendored {
             vendor: GOOGLE_CLOUD,
-            account: "acme".to_owned(),
-            bucket: "objects".to_owned(),
+            options: Objects {
+                account: "acme".to_owned(),
+                bucket: "objects".to_owned(),
+            },
         });
         let declared = fixture.declare().expect("the fixture's declaration");
         let objects = declaration::Objects {
@@ -1252,10 +1260,12 @@ mod tests {
     fn only_an_edge_admits_ports_from_the_internet() {
         let mut fixture = Fixture::new();
         for host in [ARM, EXETER] {
-            fixture.host(&host).machine = Some(Machine {
+            fixture.host(&host).machine = Some(Vendored {
                 vendor: GOOGLE_CLOUD,
-                account: Accounted::Account("acme".to_owned()),
-                settings: serde_json::Map::new(),
+                options: Machine {
+                    account: Accounted::Account("acme".to_owned()),
+                    settings: serde_json::Map::new(),
+                },
             });
         }
         let declared = fixture.declare().expect("the fixture's declaration");

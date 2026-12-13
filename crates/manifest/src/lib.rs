@@ -1,26 +1,15 @@
-//! Types for a locket's files, and the declaration computed from them.
+//! A locket's directory as types, and the declaration computed from it.
 //!
-//! Nix reads the locket's files once. The attribute `locket` of the locket's flake ([`Printed`])
-//! contains each locket's file as nix read it, and each host as its configuration evaluates. The
-//! files ([`Files`]) consist of those lockets ([`Locket`]), the vendors' accounts under
-//! `accounts/`, and the names of the sealed files ([`SecretFile`]). Each component's
-//! `component.toml` is parsed as a [`Component`]. A vendor's account file is passed to its
-//! provider unchanged, so `manifest` does not know about any vendor. A host's system installs the
-//! [`HostFile`] of its locket, which the command reads on a machine that has none of the files.
+//! Nix evaluates the directory once, into [`Printed`]: each [`Locket`], whose shape locket's
+//! options have checked, and each host and app as they evaluate. [`Files`] adds the vendors'
+//! accounts and the sealed files; [`Manifest`] computes from them, as pure functions that return
+//! an [`Error`] for what spans files or the world:
 //!
-//! The decisions are pure functions of the files and the observed state, and each returns an
-//! [`Error`] on failure:
-//!
-//! - [`apps`]: each app of a locket, built on the first platform of a builder.
-//! - [`command`]: the components that the operator's kernel runs.
-//! - [`Manifest`]: a locket's files as nix evaluated them, with the values computed from them.
-//!   [`secrets`](Manifest::secrets) returns the sealed files each host reads, each as the setting
-//!   of the component on that host that places them; the command seals them to that host.
-//!   [`declare`](Manifest::declare) computes the
-//!   [`Declaration`](schema::declaration::Declaration) once, with each host's system and each app
-//!   as a store path and the derivation that builds it, the machines each vendor must provide,
-//!   and the [`Note`]s of the files. [`records`](Manifest::records) returns the DNS records of
-//!   the hostnames, each assigned to the vendor whose zone contains it.
+//! - [`apps`]: the platform each app is built on.
+//! - [`command`]: the components the operator's kernel runs.
+//! - [`Manifest::secrets`]: the sealed files each host reads.
+//! - [`Manifest::declare`]: the declaration, with the machines and buckets each vendor provides.
+//! - [`Manifest::records`]: the DNS records of the hostnames, each by the vendor of its zone.
 
 use std::collections::BTreeMap;
 
@@ -35,20 +24,24 @@ mod files;
 #[cfg(test)]
 mod fixture;
 mod host_file;
+mod locket;
 mod records;
 mod secret;
 mod secrets;
+#[cfg(feature = "test-utils")]
+pub mod test;
 
 pub use component::{Class, Component, Definition, Place, Port};
 pub use declare::{Declared, Keys, apps, command};
 pub use error::Error;
 pub use evaluated::{
-    Bucket, Evaluated, Evaluation, Flake, HostnameOption, Input, Printed, Read, Record, System,
+    Bucket, Evaluated, Evaluation, Flake, HostnameOption, Input, Printed, Record, System,
 };
-pub use files::{
-    Account, Accounted, App, At, Files, Host, InvalidPart, Locket, Machine, Objects, Part, Role,
-};
+pub use files::{Account, At, Files};
 pub use host_file::HostFile;
+pub use locket::{
+    Accounted, App, Host, InvalidPart, Locket, Machine, Objects, Part, Role, Vendored,
+};
 pub use records::{Addressed, Pending};
 pub use secret::{SecretFile, SecretName, UserName};
 pub use secrets::{Note, Secret};
@@ -83,7 +76,7 @@ impl<'a> Manifest<'a> {
     }
 }
 
-/// Parses `text` as the TOML file `file`.
+/// Parses `text` as the TOML file `file`: a component's `component.toml`, or a host file.
 fn parse<T: DeserializeOwned>(text: &str, file: &str) -> Result<T, Error> {
     let deserializer = toml::Deserializer::parse(text).map_err(|error| {
         let start = error.span().map_or(0, |span| span.start);
@@ -102,12 +95,6 @@ fn parse<T: DeserializeOwned>(text: &str, file: &str) -> Result<T, Error> {
         .map_err(|error| refused(file, error.path(), error.inner().message().to_owned()))
 }
 
-/// Reads `value`, the file `file` as nix read it.
-fn json<T: DeserializeOwned>(value: &serde_json::Value, file: &str) -> Result<T, Error> {
-    serde_path_to_error::deserialize(value.clone())
-        .map_err(|error| refused(file, error.path(), error.inner().to_string()))
-}
-
 /// Returns the error for the key at `path` in the file `file`, with `message`.
 fn refused(file: &str, path: &serde_path_to_error::Path, message: String) -> Error {
     let path = path.to_string();
@@ -122,26 +109,11 @@ fn refused(file: &str, path: &serde_path_to_error::Path, message: String) -> Err
 mod tests {
     use std::assert_matches;
 
-    use serde_json::json;
-
-    use crate::fixture::*;
     use crate::*;
 
     #[test]
     fn invalid_toml_is_refused_at_its_line() {
         let refused = "memory = \"64 MiB\"\n[grants\nproc = []\n".parse::<Component>();
         assert_matches!(refused, Err(Error::Syntax { line: 2, .. }));
-    }
-
-    #[test]
-    fn an_unknown_key_is_refused_with_its_path() {
-        let mut printed = Fixture::new().printed;
-        let fixture = printed.lockets.get_mut("fixture").expect("the fixture");
-        fixture.stated["hosts"]["exeter"]["colour"] = json!("blue");
-        let refused = Files::parse(&printed.lockets, [], []);
-        assert_matches!(
-            refused,
-            Err(Error::Value { file, key, .. }) if file == "locket.toml" && key == "hosts.exeter.colour"
-        );
     }
 }

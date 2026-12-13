@@ -122,27 +122,15 @@ mod tests {
     use std::assert_matches;
     use std::collections::BTreeSet;
 
-    use manifest::{Locket, Read};
     use schema::declaration::Platform;
     use schema::test::LAPTOP;
 
     use super::brought_in;
     use crate::Refusal;
 
-    /// The canonical locket's `locket.toml`, in which `laptop` is a Mac that a person provides.
-    const LOCKET: &str = schema::test::FILE;
-
     #[test]
     fn a_mac_is_brought_in_only_on_its_platform() {
-        let table: toml::Table = LOCKET.parse().expect("the locket's TOML");
-        let mut stated = serde_json::to_value(table).expect("JSON");
-        stated["hosts"]["cloud"]["machine"] =
-            serde_json::json!({ "vendor": "google-cloud", "account": "acme", "settings": {} });
-        let read = Read {
-            file: "locket.toml".into(),
-            stated,
-        };
-        let locket = Locket::parse("test", &read).expect("the locket");
+        let locket = manifest::test::locket();
         let (none, reported) = (BTreeSet::new(), BTreeSet::from([LAPTOP]));
         let (mac, linux) = ("aarch64-darwin", "aarch64-linux");
         assert_matches!(brought_in(&locket, "laptop", mac, &none), Ok(Some(host)) if *host == LAPTOP);

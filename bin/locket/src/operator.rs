@@ -80,8 +80,8 @@ impl Opened {
         root.child(&self.locket.name)
     }
 
-    /// Returns the files of `directory`, whose lockets nix has read as `lockets`, and the locket
-    /// named `locket` in them, or the only one they declare if `locket` is `None`.
+    /// Returns the files of `directory`, whose lockets nix has evaluated as `lockets`, and the
+    /// locket named `locket` in them, or the only one they declare if `locket` is `None`.
     ///
     /// # Errors
     ///
@@ -89,7 +89,7 @@ impl Opened {
     /// declare such a locket.
     pub(crate) fn read(
         directory: &Path,
-        lockets: &BTreeMap<String, manifest::Read>,
+        lockets: BTreeMap<Name, manifest::Locket>,
         locket: Option<&Name>,
     ) -> Result<Opened> {
         let directory = Directory::read(directory, lockets)?;
@@ -146,7 +146,7 @@ impl Within {
             .lockets(&directory)
             .await
             .map_err(Refusal::Nix)?;
-        Opened::read(&directory, &lockets, locket)
+        Opened::read(&directory, lockets, locket)
     }
 
     /// Returns the address `status`, `logs` and `ssh` use to reach the locket `locket`: from the
@@ -195,7 +195,7 @@ impl From<&manifest::Locket> for Address {
     fn from(locket: &manifest::Locket) -> Address {
         Address {
             locket: locket.name.clone(),
-            relay: locket.relay.clone(),
+            relay: locket.relay_url(),
             hosts: locket.hosts.keys().cloned().collect(),
         }
     }

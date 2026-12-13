@@ -1,8 +1,14 @@
-//! A machine's settings: the table under `google-cloud` in `locket.toml` ([`Settings`]), with its
-//! zone ([`Zone`]) and the snapshot schedule of its boot disk ([`Schedule`]).
+//! A machine's settings: its options of `machine.nix` ([`Settings`]), with its zone ([`Zone`])
+//! and the snapshot schedule of its boot disk ([`Schedule`]).
 //!
-//! ```toml
-//! machine = { google-cloud = { zone = "us-central1-a", machine-type = "c4a-standard-1", disk = "50GiB", snapshots = { every = "1d", keep = "14d" } } }
+//! ```nix
+//! machine.google-cloud = {
+//!   account = "acme";
+//!   zone = "us-central1-a";
+//!   machine-type = "c4a-standard-1";
+//!   disk = "50GiB";
+//!   snapshots = { every = "1d"; keep = "14d"; };
+//! };
 //! ```
 
 use std::fmt;

@@ -19,7 +19,7 @@ use bytes::Bytes;
 use futures::stream::BoxStream;
 use futures::{StreamExt as _, TryStreamExt as _};
 use kernel::{Command, Proc, Process};
-use manifest::{Flake, Printed, Read};
+use manifest::{Flake, Locket, Printed};
 use schema::Name;
 use schema::declaration::{Built, Platform, World};
 use schema::nix::{Derivation, Exited, StorePath};
@@ -60,6 +60,15 @@ pub enum Error {
         /// The output it printed.
         printed: String,
     },
+    /// nix printed JSON that is not of the type the command reads.
+    #[error("failed to read the output of `{command}`")]
+    Json {
+        /// The command.
+        command: String,
+        /// Where and why the JSON does not read.
+        #[source]
+        source: serde_json::Error,
+    },
     /// The output of nix has no package of an app for the platform it is built on.
     #[error("no package of the app `{app}` for {platform} in the output of nix")]
     Unbuilt {
@@ -94,19 +103,19 @@ impl Nix<'_> {
     ///
     /// # Errors
     ///
-    /// Returns nix's error, or [`Error::Printed`] if its output does not parse.
+    /// Returns nix's error, or [`Error::Json`] if its output does not read.
     pub(crate) async fn evaluate(self, directory: &Path) -> Result<Printed, Error> {
         let flake = format!("{}#locket", directory.display());
         self.json(nix(["eval", "--json", flake.as_str()])).await
     }
 
-    /// Returns the file of each locket in the flake in `directory`, as nix reads it, without
+    /// Returns each locket of the flake in `directory`, its file as nix evaluates it, without
     /// evaluating any host.
     ///
     /// # Errors
     ///
     /// Same as [`Nix::evaluate`].
-    pub(crate) async fn lockets(self, directory: &Path) -> Result<BTreeMap<String, Read>, Error> {
+    pub(crate) async fn lockets(self, directory: &Path) -> Result<BTreeMap<Name, Locket>, Error> {
         let flake = format!("{}#locket.lockets", directory.display());
         self.json(nix(["eval", "--json", flake.as_str()])).await
     }
@@ -130,7 +139,7 @@ impl Nix<'_> {
             app: name.clone(),
             platform,
         };
-        let input = (printed.apps.get(locket.as_str())).and_then(|apps| apps.get(name.as_str()));
+        let input = (printed.apps.get(locket)).and_then(|apps| apps.get(name));
         let input = input.ok_or_else(unbuilt)?;
         let package = input.packages.get(&platform).ok_or_else(unbuilt)?;
         let relative = Path::new(&input.source.0);
@@ -288,10 +297,9 @@ impl Nix<'_> {
     async fn json<T: DeserializeOwned>(self, command: Command) -> Result<T, Error> {
         let shown = shown(&command);
         let printed = self.run(command, &[]).await?;
-        serde_json::from_slice(&printed).map_err(|_| Error::Printed {
+        serde_json::from_slice(&printed).map_err(|source| Error::Json {
             command: shown,
-            what: "JSON",
-            printed: String::from_utf8_lossy(&printed).into_owned(),
+            source,
         })
     }
 

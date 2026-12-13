@@ -78,7 +78,7 @@ pub(crate) async fn credential(
         locket: locket.name.clone(),
         host: host.host.clone(),
     };
-    let credential = Credential::new(&root, names, locket.relay.clone());
+    let credential = Credential::new(&root, names, locket.relay_url());
     let file = machine.working.join(path);
     let write = || -> io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt as _;

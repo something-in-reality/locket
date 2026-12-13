@@ -72,9 +72,7 @@ impl Manifest<'_> {
             .values()
             .flat_map(|evaluation| evaluation.served())
             .map(|(name, _)| name);
-        let relay = locket.relay.as_ref().and_then(|relay| relay.host_str());
-        let relay = relay.and_then(|host| host.parse::<Hostname>().ok());
-        let names: BTreeSet<&Hostname> = apps.chain(served).chain(&relay).collect();
+        let names: BTreeSet<&Hostname> = apps.chain(served).chain(&locket.relay).collect();
         let zones: Vec<&Account> = (files.accounts.iter())
             .filter(|account| {
                 (release.get(&account.vendor))

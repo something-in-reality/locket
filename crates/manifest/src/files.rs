@@ -1,108 +1,22 @@
-//! Types for the locket's files: `locket.toml` or each `chain/<name>.toml` as nix read it, the
-//! accounts under `accounts/`, and the names of the sealed files.
+//! A locket's directory: its lockets as nix evaluates them, the accounts under `accounts/`, and
+//! the names of the sealed files.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::str::FromStr;
 
-use identity::RelayUrl;
-use schema::declaration::Platform;
-use schema::{Hostname, Name};
-use serde::Deserialize;
-use serde::de::{self, Deserializer};
-use serde_with::{DeserializeFromStr, DisplayFromStr, serde_as};
+use schema::Name;
 
-use crate::{Error, Read, SecretFile, UserName};
+use crate::{Error, Locket, SecretFile};
 
-/// The locket's files: each locket the directory declares, each vendor's accounts, and each
-/// sealed file.
+/// A locket's directory: each locket it declares, each vendor's account, and each sealed file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Files {
-    /// Each locket, keyed by name: the locket of `locket.toml`, or each locket of a chain.
+    /// Each locket, keyed by name: the locket of `locket.nix`, or each locket of a chain.
     pub lockets: BTreeMap<Name, Locket>,
     /// Each vendor's account, with its file.
     pub accounts: BTreeSet<Account>,
     /// Each sealed file.
     pub sealed: BTreeSet<SecretFile>,
-}
-
-/// A locket: `locket.toml`, or a file of a chain.
-///
-/// ```toml
-/// [locket]
-/// name  = "home"               # the locket's name; a chain's file is named by its stem
-/// relay = "relay.example.org"  # optional: the hostname at which the locket's relay is served
-///
-/// [hosts.exeter]
-/// platform = "aarch64-linux"
-/// machine  = { google-cloud = { account = "acme", zone = "australia-southeast1-b", machine-type = "c4a-standard-1" } }
-/// roles    = ["log", "object", "edge"]
-/// modules  = ["base", "mail-server/stalwart"]
-/// users    = ["dyl"]
-///
-/// [apps.site]                  # the flake input `site` of the locket's flake
-/// hosts     = ["exeter"]
-/// hostnames = ["example.org"]
-/// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Locket {
-    /// The locket's name, from which its key is derived.
-    pub name: Name,
-    /// The path of the locket's file in the locket's directory.
-    pub file: String,
-    /// The relay that every host's endpoint uses in addition to iroh's, at the hostname given in
-    /// the file, or `None` to use only iroh's.
-    pub relay: Option<RelayUrl>,
-    /// Each host, keyed by name.
-    pub hosts: BTreeMap<Name, Host>,
-    /// Each app, keyed by name.
-    pub apps: BTreeMap<Name, App>,
-}
-
-/// A host as declared in the locket's file.
-#[serde_as]
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Host {
-    /// The nix system string.
-    #[serde_as(as = "DisplayFromStr")]
-    pub platform: Platform,
-    /// The vendor that creates the host's machine, with the account and the settings, or `None`
-    /// for a machine that a person provides.
-    #[serde(default)]
-    pub machine: Option<Machine>,
-    /// The host's roles.
-    pub roles: BTreeSet<Role>,
-    /// The parts the host is.
-    pub modules: Vec<Part>,
-    /// The host's users, each from `users/<user>/`.
-    pub users: Vec<UserName>,
-    /// Where a host with the role `object` stores objects: a vendor's bucket, as
-    /// `objects = { <vendor> = { account, bucket } }`, or `None` for its disk.
-    #[serde(default, deserialize_with = "objects")]
-    pub objects: Option<Objects>,
-}
-
-/// A host's machine as `nix/machine.nix` evaluates it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct Machine {
-    /// The vendor whose provider creates the machine.
-    pub vendor: Name,
-    /// The account the machine is created in.
-    #[serde(flatten)]
-    pub account: Accounted,
-    /// The vendor's settings.
-    pub settings: serde_json::Map<String, serde_json::Value>,
-}
-
-/// The account a machine is created in, as the locket's file names it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Accounted {
-    /// The vendor's account `accounts/<vendor>/<account>.toml`.
-    Account(String),
-    /// A host of the locket, which runs the vendor's provider.
-    Host(Name),
 }
 
 /// A vendor's account: the vendor, the account's name, and where the vendor's provider runs.
@@ -159,126 +73,9 @@ impl fmt::Display for Account {
     }
 }
 
-/// The bucket in which a host with the role `object` stores its objects.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Objects {
-    /// The vendor whose provider creates the bucket.
-    pub vendor: Name,
-    /// The vendor's account in which the bucket is created.
-    pub account: String,
-    /// The bucket's name on the host.
-    pub bucket: String,
-}
-
-/// The function of a host in the locket.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Role {
-    /// The host stores the log.
-    Log,
-    /// The host stores the objects that the log names.
-    Object,
-    /// The host realises the derivations of its platform.
-    Builder,
-    /// The host is reachable from the internet and serves the locket's hostnames.
-    Edge,
-}
-
-impl fmt::Display for Role {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Role::Log => "log",
-            Role::Object => "object",
-            Role::Builder => "builder",
-            Role::Edge => "edge",
-        })
-    }
-}
-
-/// An entry of a host's `modules`: `<module>/<part>` for one part of `modules/<module>/`, or
-/// `<module>` for every part of it.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, DeserializeFromStr)]
-pub struct Part {
-    /// The module.
-    pub module: Name,
-    /// The part, or `None` for every part of the module.
-    pub part: Option<Name>,
-}
-
-impl Part {
-    /// Returns whether the entry includes the part `part` of the module `module`.
-    #[must_use]
-    pub fn takes(&self, module: &Name, part: &Name) -> bool {
-        &self.module == module && self.part.as_ref().is_none_or(|taken| taken == part)
-    }
-}
-
-/// The error of parsing a [`Part`]: the text is not `<module>` or `<module>/<part>`.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("expected `<module>` or `<module>/<part>`, found `{0}`")]
-pub struct InvalidPart(String);
-
-impl FromStr for Part {
-    type Err = InvalidPart;
-
-    /// Parses `<module>` or `<module>/<part>`.
-    fn from_str(text: &str) -> Result<Part, InvalidPart> {
-        let refused = || InvalidPart(text.to_owned());
-        let (module, part) = match text.split_once('/') {
-            Some((module, part)) => (module, Some(part.parse().map_err(|_| refused())?)),
-            None => (text, None),
-        };
-        Ok(Part {
-            module: module.parse().map_err(|_| refused())?,
-            part,
-        })
-    }
-}
-
-impl fmt::Display for Part {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.part {
-            Some(part) => write!(f, "{}/{part}", self.module),
-            None => write!(f, "{}", self.module),
-        }
-    }
-}
-
-/// An app as placed by the locket's file. The app is the flake input of the same name.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct App {
-    /// The hosts the app runs on, with one instance on each.
-    pub hosts: Vec<Name>,
-    /// The hostnames the app serves.
-    pub hostnames: Vec<Hostname>,
-}
-
-/// A locket's file as written.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct File {
-    #[serde(default)]
-    locket: Table,
-    #[serde(default)]
-    hosts: BTreeMap<Name, Host>,
-    #[serde(default)]
-    apps: BTreeMap<Name, App>,
-}
-
-/// The table `[locket]`.
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Table {
-    #[serde(default)]
-    name: Option<Name>,
-    #[serde(default)]
-    relay: Option<Hostname>,
-}
-
 impl Files {
     /// The file of a locket that is not part of a chain.
-    pub const LOCKET: &'static str = "locket.toml";
+    pub const LOCKET: &'static str = "locket.nix";
 
     /// The directory that contains a chain's lockets.
     pub const CHAIN: &'static str = "chain";
@@ -286,21 +83,18 @@ impl Files {
     /// The directory that contains the vendors' accounts.
     pub const ACCOUNTS: &'static str = "accounts";
 
-    /// Returns the locket's files, parsed from `lockets`, each locket's file as nix read it,
-    /// keyed by the name nix gave it; `accounts`, the text of each account's file, keyed by its
-    /// path in the locket's directory (`accounts/<vendor>/<account>.toml`); and `sealed`, the path
-    /// of each sealed file.
+    /// Returns the files of a locket's directory: `lockets`, as nix evaluates them; `accounts`,
+    /// the text of each account's file by its path in the directory
+    /// (`accounts/<vendor>/<account>.toml`); and `sealed`, the path of each sealed file.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Lockets`] if there is no locket, or if `locket.toml` exists alongside a
-    /// chain; [`Error::Value`] for a file its grammar rejects; [`Error::Named`] for a chain's file
-    /// that sets a name, or a `locket.toml` whose name differs from the one nix gave it;
-    /// [`Error::Unknown`] for a path that is not a file of the locket; [`Error::Unaccounted`] for
-    /// a machine whose account is neither a file under `accounts/<vendor>/` nor a host of its
-    /// locket; and [`Error::Grammar`] for a sealed file at a path where no sealed file belongs.
-    pub fn parse<'a>(
-        lockets: &BTreeMap<String, Read>,
+    /// Returns [`Error::Unknown`] for a path that is not a file of the locket,
+    /// [`Error::Unaccounted`] for a machine whose account is neither a file under
+    /// `accounts/<vendor>/` nor a host of its locket, and [`Error::Grammar`] for a sealed file at
+    /// a path where no sealed file belongs.
+    pub fn new<'a>(
+        lockets: BTreeMap<Name, Locket>,
         accounts: impl IntoIterator<Item = (&'a str, &'a str)>,
         sealed: impl IntoIterator<Item = &'a str>,
     ) -> Result<Files, Error> {
@@ -319,26 +113,19 @@ impl Files {
                 },
             });
         }
-        let single = lockets.values().any(|read| read.file == Files::LOCKET);
-        if lockets.is_empty() || (single && lockets.len() > 1) {
-            return Err(Error::Lockets);
-        }
-        let mut parsed = BTreeMap::new();
-        for (name, read) in lockets {
-            let locket = Locket::parse(name, read)?;
-            for (host, stated) in &locket.hosts {
-                if let Some(machine) = &stated.machine {
+        for locket in lockets.values() {
+            for (host, configured) in &locket.hosts {
+                if let Some(machine) = &configured.machine {
                     locket.account(&accounted, host, machine)?;
                 }
             }
-            parsed.insert(locket.name.clone(), locket);
         }
         let sealed = sealed
             .into_iter()
             .map(str::parse)
             .collect::<Result<_, _>>()?;
         Ok(Files {
-            lockets: parsed,
+            lockets,
             accounts: accounted,
             sealed,
         })
@@ -373,92 +160,6 @@ impl Files {
     }
 }
 
-impl Locket {
-    /// Returns the locket that nix read as `read` and named `name`. A `locket.toml` is named by
-    /// its `[locket] name`, and a chain's file by its stem.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`Files::parse`].
-    pub fn parse(name: &str, read: &Read) -> Result<Locket, Error> {
-        let file = read.file.as_str();
-        let stated: File = crate::json(&read.stated, file)?;
-        let named = || Error::Named(file.to_owned());
-        let name: Name = name.parse().map_err(|_| named())?;
-        let chained = file != Files::LOCKET;
-        match (&stated.locket.name, chained) {
-            (Some(stated), false) if *stated == name => {}
-            (None, true) => {}
-            _ => return Err(named()),
-        }
-        let relay = (stated.locket.relay)
-            .map(|hostname| relay(&hostname, file, "locket.relay"))
-            .transpose()?;
-        Ok(Locket {
-            name,
-            file: file.to_owned(),
-            relay,
-            hosts: stated.hosts,
-            apps: stated.apps,
-        })
-    }
-
-    /// Returns the account in `accounts` that the machine `machine` of the host `host` is created
-    /// in.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Unaccounted`] if the machine names neither an account in `accounts` nor a
-    /// host of the locket.
-    pub(crate) fn account(
-        &self,
-        accounts: &BTreeSet<Account>,
-        host: &Name,
-        machine: &Machine,
-    ) -> Result<Account, Error> {
-        let vendor = &machine.vendor;
-        let account = match &machine.account {
-            Accounted::Account(name) => filed(accounts, vendor, name).cloned(),
-            Accounted::Host(name) => self.hosts.contains_key(name).then(|| Account {
-                vendor: vendor.clone(),
-                name: name.to_string(),
-                at: At::Host(name.clone()),
-            }),
-        };
-        account.ok_or_else(|| Error::Unaccounted {
-            host: host.clone(),
-            vendor: vendor.clone(),
-            account: match &machine.account {
-                Accounted::Account(name) => name.clone(),
-                Accounted::Host(name) => name.to_string(),
-            },
-        })
-    }
-
-    /// Returns the names of the hosts with the role `role`.
-    pub fn with(&self, role: Role) -> impl Iterator<Item = &Name> {
-        let hosts = self.hosts.iter();
-        hosts
-            .filter(move |(_, host)| host.roles.contains(&role))
-            .map(|(name, _)| name)
-    }
-}
-
-/// Returns the relay served at the hostname `name`, given by the key `key` of the file `file`.
-///
-/// # Errors
-///
-/// Returns [`Error::Value`] if `name` is not a hostname.
-pub(crate) fn relay(name: &str, file: &str, key: &str) -> Result<RelayUrl, Error> {
-    format!("https://{name}/")
-        .parse()
-        .map_err(|_| Error::Value {
-            file: file.to_owned(),
-            key: key.to_owned(),
-            message: format!("expected a hostname, found `{name}`"),
-        })
-}
-
 /// Returns the account `name` of `vendor` in `accounts`.
 pub(crate) fn filed<'a>(
     accounts: &'a BTreeSet<Account>,
@@ -468,139 +169,70 @@ pub(crate) fn filed<'a>(
     (accounts.iter()).find(|account| account.vendor == *vendor && account.name == name)
 }
 
-/// Reads a host's `objects`: one vendor, with its account and bucket.
-fn objects<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Objects>, D::Error> {
-    /// A vendor's table of `objects`.
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Bucket {
-        account: String,
-        bucket: String,
-    }
-
-    let stated = BTreeMap::<Name, Bucket>::deserialize(deserializer)?;
-    let mut vendors = stated.into_iter();
-    let (Some((vendor, stated)), None) = (vendors.next(), vendors.next()) else {
-        return Err(de::Error::custom(
-            "expected one vendor, with its `account` and `bucket`",
-        ));
-    };
-    Ok(Some(Objects {
-        vendor,
-        account: stated.account,
-        bucket: stated.bucket,
-    }))
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
     use schema::Name;
-    use serde_json::json;
 
     use crate::fixture::*;
     use crate::*;
 
     #[test]
-    fn locket_toml_or_a_chain_but_not_both() {
-        let read = |name: &str, file: &str, stated| {
-            let read = Read {
-                file: file.to_owned(),
-                stated,
+    fn a_locket_is_named_where_the_files_declare_several() {
+        let locket = |name: Name| {
+            let locket = Locket {
+                name: name.clone(),
+                relay: None,
+                hosts: BTreeMap::new(),
+                apps: BTreeMap::new(),
             };
-            (name.to_owned(), read)
+            (name, locket)
         };
-        let lockets = BTreeMap::from([
-            read(
-                "home",
-                "locket.toml",
-                json!({ "locket": { "name": "home" } }),
-            ),
-            read("work", "chain/work.toml", json!({})),
-        ]);
-        assert_eq!(Files::parse(&lockets, [], []), Err(Error::Lockets));
-        assert_eq!(Files::parse(&BTreeMap::new(), [], []), Err(Error::Lockets));
-    }
-
-    #[test]
-    fn a_chain_file_is_named_by_its_stem_alone() {
-        let read = Read {
-            file: "chain/work.toml".to_owned(),
-            stated: json!({ "locket": { "name": "work" } }),
-        };
-        let lockets = BTreeMap::from([("work".to_owned(), read)]);
-        let named = Error::Named("chain/work.toml".to_owned());
-        assert_eq!(Files::parse(&lockets, [], []), Err(named));
-    }
-
-    #[test]
-    fn a_locket_is_named_where_the_files_state_several() {
-        let read = |name: &str| {
-            let file = format!("chain/{name}.toml");
-            let read = Read {
-                file,
-                stated: json!({}),
-            };
-            (name.to_owned(), read)
-        };
-        let lockets = BTreeMap::from([read("home"), read("work")]);
-        let files = Files::parse(&lockets, [], []).expect("a chain");
-        let several = vec![Name::from_static("home"), Name::from_static("work")];
-        assert_eq!(files.locket(None), Err(Error::Several(several)));
+        let (home, work) = (Name::from_static("home"), Name::from_static("work"));
+        let lockets = BTreeMap::from([locket(home.clone()), locket(work.clone())]);
+        let files = Files::new(lockets, [], []).expect("a chain");
+        assert_eq!(files.locket(None), Err(Error::Several(vec![home, work])));
         let other = Name::from_static("other");
         assert_eq!(files.locket(Some(&other)), Err(Error::NoLocket(other)));
     }
 
     #[test]
     fn a_path_of_no_locket_file_is_refused() {
-        let printed = Fixture::new().printed;
         for path in [
             "accounts/cloudflare/example.org.json",
             "accounts/cloudflare.toml",
         ] {
-            let refused = Files::parse(&printed.lockets, [(path, "")], []);
+            let lockets = Fixture::new().printed.lockets;
+            let refused = Files::new(lockets, [(path, "")], []);
             assert_eq!(refused, Err(Error::Unknown(path.to_owned())));
         }
     }
 
     #[test]
-    fn a_module_entry_takes_one_part_or_every_part() {
-        let (mail, web) = (Name::from_static("mail"), Name::from_static("web"));
-        let (server, dmarc) = (Name::from_static("server"), Name::from_static("dmarc"));
-        let every: Part = "mail".parse().expect("a module");
-        let one: Part = "mail/server".parse().expect("a part");
-        let taken = [
-            every.takes(&mail, &server),
-            every.takes(&mail, &dmarc),
-            one.takes(&mail, &server),
-            one.takes(&mail, &dmarc),
-            one.takes(&web, &server),
-        ];
-        assert_eq!(taken, [true, true, true, false, false]);
-    }
-
-    #[test]
     fn a_machines_account_is_a_file_or_a_host() {
-        let guest = |host: &str| {
-            let mut printed = Fixture::new().printed;
-            let fixture = printed.lockets.get_mut("fixture").expect("the fixture");
-            fixture.stated["hosts"]["mac"]["machine"] = json!({
-                "vendor": "hypervisor",
-                "host": host,
-                "settings": { "memory": "4GiB", "disk": "20GiB" },
+        let guest = |host: Name| {
+            let mut lockets = Fixture::new().printed.lockets;
+            let fixture = lockets.get_mut(&FIXTURE).expect("the fixture");
+            let mac = fixture.hosts.get_mut(&MAC).expect("the Mac");
+            mac.machine = Some(Vendored {
+                vendor: HYPERVISOR,
+                options: Machine {
+                    account: Accounted::Host(host),
+                    settings: serde_json::Map::new(),
+                },
             });
-            Files::parse(&printed.lockets, [], [])
+            Files::new(lockets, [], [])
         };
-        let files = guest("exeter").expect("the files");
+        let files = guest(EXETER).expect("the files");
         let machine = files.lockets[&FIXTURE].hosts[&MAC].machine.clone();
-        let account = machine.map(|machine| machine.account);
+        let account = machine.map(|machine| machine.options.account);
         assert_eq!(account, Some(Accounted::Host(EXETER)));
         let unaccounted = Error::Unaccounted {
             host: MAC,
             vendor: HYPERVISOR,
             account: "studio".to_owned(),
         };
-        assert_eq!(guest("studio"), Err(unaccounted));
+        assert_eq!(guest(Name::from_static("studio")), Err(unaccounted));
     }
 }

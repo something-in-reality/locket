@@ -15,7 +15,7 @@ use std::path::{Component as PathComponent, Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use identity::{Format as _, Host, Locket, Root, Sealed, Seed};
-use manifest::{Files, Read, Secret, SecretFile};
+use manifest::{Files, Secret, SecretFile};
 use schema::Name;
 use schema::declaration::Setting;
 use zeroize::Zeroizing;
@@ -39,7 +39,7 @@ pub(crate) type SealedSettings = BTreeMap<(Name, String), BTreeMap<Name, Vec<u8>
 
 impl Directory {
     /// Returns the nearest of `path` and its ancestors that contains a locket's files
-    /// (`locket.toml` or `chain/`), or `None` if none does.
+    /// (`locket.nix` or `chain/`), or `None` if none does.
     #[must_use]
     pub(crate) fn nearest(path: &Path) -> Option<&Path> {
         path.ancestors().find(|directory| {
@@ -47,7 +47,7 @@ impl Directory {
         })
     }
 
-    /// Reads the locket in `path`, given the lockets' files that nix read as `lockets`. Reads the
+    /// Reads the locket's directory `path`, whose lockets nix has evaluated as `lockets`: the
     /// text of each `accounts/<vendor>/<account>.toml` and the path of each sealed file under
     /// `modules/`, `users/` and `accounts/`.
     ///
@@ -55,7 +55,10 @@ impl Directory {
     ///
     /// Returns an error if a file or directory cannot be read, and [`Refusal::Manifest`] if
     /// `manifest` rejects the files.
-    pub(crate) fn read(path: &Path, lockets: &BTreeMap<String, Read>) -> Result<Directory> {
+    pub(crate) fn read(
+        path: &Path,
+        lockets: BTreeMap<Name, manifest::Locket>,
+    ) -> Result<Directory> {
         let mut toml = Vec::new();
         let mut sealed = Vec::new();
         for (vendor, directory) in entries(&path.join(Files::ACCOUNTS))? {
@@ -86,7 +89,7 @@ impl Directory {
         let toml = toml
             .iter()
             .map(|(path, text)| (path.as_str(), text.as_str()));
-        let files = Files::parse(lockets, toml, sealed.iter().map(String::as_str))
+        let files = Files::new(lockets, toml, sealed.iter().map(String::as_str))
             .map_err(Refusal::Manifest)?;
         Ok(Directory {
             path: path.to_owned(),

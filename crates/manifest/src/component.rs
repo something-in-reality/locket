@@ -47,7 +47,8 @@ pub struct Component {
     /// The maximum memory of an instance, in bytes, written as a size such as `64 MiB`.
     #[serde(deserialize_with = "memory")]
     pub memory: u64,
-    /// Where a component of locket's release runs. Empty for an app, which `locket.toml` places.
+    /// Where a component of locket's release runs. Empty for an app, which the locket's file
+    /// places.
     #[serde(default)]
     pub runs: BTreeSet<Place>,
     /// The component's settings, each with its value.

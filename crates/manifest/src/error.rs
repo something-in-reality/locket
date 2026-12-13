@@ -8,7 +8,7 @@ use crate::{SecretFile, SecretName};
 /// specify cannot be applied.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
-    /// A file is not TOML.
+    /// A TOML file is not TOML.
     #[error("invalid TOML in `{file}` at line {line}: {message}")]
     Syntax {
         /// The file.
@@ -18,7 +18,7 @@ pub enum Error {
         /// The parser's error message.
         message: String,
     },
-    /// A key has a value its grammar rejects, or a file contains an unknown key.
+    /// A key of a TOML file has a value its grammar rejects, or is unknown.
     #[error("invalid `{key}` in `{file}`: {message}")]
     Value {
         /// The file.
@@ -34,12 +34,6 @@ pub enum Error {
     /// A path in the files is not a file of the locket.
     #[error("unexpected file `{0}` in the locket's directory")]
     Unknown(String),
-    /// The directory contains both `locket.toml` and a chain, or neither.
-    #[error("expected either `locket.toml` or `chain/<name>.toml` files")]
-    Lockets,
-    /// `locket.toml` does not set a name, or a chain's file sets one.
-    #[error("`{0}` names its locket incorrectly")]
-    Named(String),
     /// The files declare no locket with the name.
     #[error("no locket `{0}`")]
     NoLocket(Name),
@@ -58,8 +52,8 @@ pub enum Error {
     /// An app has the name of a component of locket's release, or of a native component.
     #[error("app name `{0}` is reserved for a component of locket")]
     Reserved(Name),
-    /// An app's `component.toml` specifies where it runs; for an app, only `locket.toml` may
-    /// specify that.
+    /// An app's `component.toml` specifies where it runs; for an app, only the locket's file
+    /// may specify that.
     #[error("unexpected key `runs` in `component.toml` of app `{0}`")]
     Runs(Name),
     /// A hostname is served twice: by two apps, two hosts' modules, or an app and a module.
@@ -210,10 +204,6 @@ impl Error {
     #[must_use]
     pub fn help(&self) -> Option<String> {
         match self {
-            Error::Named(_) => Some(
-                "`locket.toml` sets `name` under `[locket]`; a chain file is named by its file stem"
-                    .to_owned(),
-            ),
             Error::Several(_) => Some("name the locket on the command line".to_owned()),
             Error::Unsealed { secret, .. } => Some(format!(
                 "run `locket seal modules/<module>/<part>/secrets/{secret}.secret`"
@@ -226,7 +216,9 @@ impl Error {
             } => Some(format!(
                 "add `accounts/{vendor}/{account}.toml`, or name a host of the locket"
             )),
-            Error::Unzoned(_) => Some("add the zone's account under `accounts/<vendor>/`".to_owned()),
+            Error::Unzoned(_) => {
+                Some("add the zone's account under `accounts/<vendor>/`".to_owned())
+            }
             _ => None,
         }
     }

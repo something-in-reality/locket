@@ -7,7 +7,7 @@ use schema::{Hostname, Name};
 use serde::Deserialize;
 
 use crate::Error;
-use crate::files::relay;
+use crate::locket::relay;
 
 /// A host's host file: the locket's name, the host's name, the locket's relay, and the public
 /// half of the host's credential. The host's system installs it at [`HostFile::PATH`], where the
@@ -57,15 +57,12 @@ impl FromStr for HostFile {
         let File {
             locket,
             host,
-            relay: name,
+            relay: hostname,
         } = crate::parse(text, HostFile::PATH)?;
-        let relay = name
-            .map(|name| relay(&name, HostFile::PATH, "relay"))
-            .transpose()?;
         Ok(HostFile {
             locket,
             host,
-            relay,
+            relay: hostname.as_ref().map(relay),
         })
     }
 }

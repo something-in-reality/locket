@@ -31,7 +31,7 @@ pub(crate) const ACCOUNTS: [(&str, &str); 2] = [
     ("accounts/google-cloud/acme.toml", ""),
 ];
 
-/// The fixture locket's name, from `[locket] name` in its `locket.toml`.
+/// The fixture locket's name, from its `locket.nix`.
 pub(crate) const FIXTURE: Name = Name::from_static("fixture");
 
 /// The hostname of the relay that the starter configures for the fixture, which issues its
@@ -80,16 +80,19 @@ impl Fixture {
     /// [`RELAY`], the app [`SITE`] on exeter, and the release of `components/`.
     pub(crate) fn new() -> Fixture {
         let printed: Printed = serde_json::from_str(PRINTED).expect("what nix prints");
-        let mut files = Files::parse(&printed.lockets, ACCOUNTS, SEALED).expect("its files");
+        let lockets = printed.lockets.clone();
+        let mut files = Files::new(lockets, ACCOUNTS, SEALED).expect("its files");
         let locket = files.lockets.get_mut(&FIXTURE).expect("the fixture");
-        let relay = files::relay(RELAY, "locket.toml", "locket.relay").expect("a relay");
-        locket.relay = Some(relay);
+        locket.relay = Some(Hostname::from_static(RELAY));
         let app = App {
             hosts: vec![EXETER],
             hostnames: vec![HOSTNAME],
         };
         locket.apps.insert(SITE, app);
-        let mut evaluated = Evaluated::hosts(&printed).expect("the fixture's hosts");
+        let mut evaluated = Evaluated {
+            hosts: printed.hosts.clone(),
+            apps: BTreeMap::new(),
+        };
         let flake = Flake {
             built: schema::test::built("site", Platform::Aarch64Linux),
             world: World {

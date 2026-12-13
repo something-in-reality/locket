@@ -2,9 +2,9 @@
 //!
 //! The canonical locket has three hosts: `laptop`, a Mac builder; `guest`, a Linux builder; and
 //! `cloud`, which runs the log and the objects and is the edge. The app `site` runs on `cloud` at
-//! `example.org`. [`declaration`] is the declaration computed from its files without the
-//! components of the release, under the root seed of the simulation with seed 0, as pinned by the
-//! crate `tests`.
+//! `example.org`; `manifest`'s `test::locket` is its file as nix evaluates it. [`declaration`] is
+//! the declaration computed from it without the components of the release, under the root seed of
+//! the simulation with seed 0, as pinned by the crate `tests`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,9 +18,6 @@ use crate::{Hostname, Name, native};
 
 /// The canonical locket's name.
 pub const LOCKET: Name = Name::from_static("test");
-
-/// The canonical locket's `locket.toml`, as a person would write it.
-pub const FILE: &str = include_str!("test/locket.toml");
 
 /// The Mac, a builder for its own platform.
 pub const LAPTOP: Name = Name::from_static("laptop");
