@@ -11,7 +11,7 @@
 # starts before its credential is there exits and is started again.
 #
 # A counted boot (disk.nix) is confirmed by the `nixos` component, which starts
-# locket-confirmed.service once the log has acknowledged the host running the system it booted.
+# locket-confirmed.service once the database has recorded the host running the system it booted.
 # locket-boot-check.service, which boot-complete.target requires, waits for it on a counted boot
 # not yet blessed; unconfirmed within the confirm timeout it fails, and the host reboots, so
 # systemd-boot falls back to the entry before.

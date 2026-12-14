@@ -21,9 +21,8 @@ of design.
 3. **One kind of call.** A *request* is a call to one function of an interface, from the component
    that imports it to the component that exports it. A request looks the same whether the handler
    is WebAssembly or native code, and whether it runs on this host or another.
-4. **One log.** Everything that happens is an *event* in one ordered *log*. All state is computed
-   from the log. The only other storage is for content too large for an event, an *object*, which
-   an event refers to.
+4. **One store.** Everything that happens is an *event* in one ordered *database*; an event may
+   carry a *body* of any size. All state is computed from the database. Nothing else persists.
 5. **One key.** A person keeps one secret. Every other key is derived from it with a name and an
    algorithm. No key is generated on a host or copied between hosts.
 
@@ -42,7 +41,7 @@ files ──nix──▶ evaluation ──manifest──▶ declaration ──ke
                                                                ▼
    status ◀── kernel runs components ◀── nixos switches ◀── nix builds
       │                                                        ▲
-      └────────────── events on the log ───────────────────────┘
+      └──────────── events in the database ────────────────────┘
 ```
 
 1. Nix evaluates the files once.
@@ -50,7 +49,7 @@ files ──nix──▶ evaluation ──manifest──▶ declaration ──ke
 3. The command shows what will change and each provider's plan. Nothing outside the locket
    changes until a person approves.
 4. Providers apply their plans: machines, DNS records, buckets.
-5. The command signs the declaration, sends it to each host, and publishes it to the log.
+5. The command signs the declaration, sends it to each host, and publishes it to the database.
 6. The builder of each platform builds what its hosts need. Each host fetches its system and
    switches to it. Each kernel loads the components assigned to its host.
 7. Every step is recorded as an event. The command follows the events until every host runs the
@@ -73,12 +72,12 @@ A locket is a directory that is also a standard flake.
 {
   name = "example";
   relay = "relay.example.org";                     # optional
+  bucket.google-cloud = { account = "…"; bucket = "…"; };   # omit for each database host's disk
   hosts.cloud = {
     platform = "aarch64-linux";
     machine.google-cloud = { account = "…"; zone = "…"; machine-type = "…"; };   # omit for a machine you install
     # or a guest of a Mac: machine.hypervisor = { host = "laptop"; memory = "12GiB"; disk = "100GiB"; };
-    roles = [ "log" "object" "edge" ];
-    objects.google-cloud = { account = "…"; bucket = "…"; };                       # omit for the host's disk
+    roles = [ "database" "edge" ];                 # or `replica`, `builder`
     modules = [ "base" "mail/server" ];
     users = [ "alice" ];
   };
@@ -117,15 +116,15 @@ A locket is a directory that is also a standard flake.
 ## The declaration
 
 `schema::Declaration` contains a serial number; each host with its key, platform, system (a store
-path and its derivation), machine, `objects` and what its modules serve; the `log` hosts, `object` hosts,
-builders and edges; each component with its source, world, hosts, hostnames, settings and grants;
-and each topic with its retention.
+path and its derivation), machine and what its modules serve; the database's hosts and replicas,
+its bucket, the builders and the edges; each component with its source, world, hosts, hostnames,
+settings and grants; and each topic with its retention.
 
 - It is a function of the files and of the resources that exist. A declaration equal to the one
   running is not signed again. A locket's first declaration has serial 1.
 - A host applies the newest declaration signed by the locket's key whose serial is higher than
-  its current one, whether it reads it from the log or receives it from the operator or another
-  member. It stores the declaration on disk and can start without the log.
+  its current one, whether it reads it from the database or receives it from the operator or
+  another member. It stores the declaration on disk and can start without the database.
 - The declaration determines every *route* (which export an import reaches), every admission
   (whether a request from another host is one the declaration allows), and every placement. No
   other code makes these decisions.
@@ -134,9 +133,7 @@ and each topic with its retention.
 ## Components and worlds
 
 A world is WIT, written the way WASI writes it. WASI's interfaces are version 0.3.2 and are used
-unchanged. Where WASI has an interface only as a draft (`blobstore`), locket writes the draft in
-0.3's style under the draft's name, as `locket:blobstore`, and will switch to WASI's version once
-it is published. Where WASI has no interface (`locket:log`), locket defines its own package in the
+unchanged. Where WASI has no interface (`locket:database`), locket defines its own package in the
 same style.
 
 | A world imports | Served by | A *grant* specifies |
@@ -147,8 +144,7 @@ same style.
 | `wasi:http/client` | `edge` | Authorities it calls over `https`, on 443 or a configured port, which the kernel admits each request by; `edge` refuses every local address |
 | `wasi:config/store` | The kernel | Its settings |
 | `locket:identity` | The kernel | Audiences it may request a token for |
-| `locket:log` | `log` | Topics, each for reading or writing |
-| `locket:blobstore` | `object` | Containers |
+| `locket:database` | `database` | Topics, each for reading or writing; reading an event grants reading its body |
 | `locket:proc` | `proc` | Programs |
 | Any other interface | The component that exports it | |
 
@@ -166,8 +162,8 @@ same style.
   topic from `wasi:cli/run`, folds it, waits until it has read every offset it appended before it
   decides again, and records each action as an event. After a restart it folds again from each
   key's newest event.
-- A component is WebAssembly unless the ecosystem's standard solution is native: `log` (fjall,
-  openraft), `object` (`object_store`), `proc`, `ssh` (OpenSSH), and the kernel itself. Callers
+- A component is WebAssembly unless the ecosystem's standard solution is native: `database`
+  (fjall, openraft, `object_store`), `proc`, `ssh` (OpenSSH), and the kernel itself. Callers
   cannot tell the difference.
 
 ## The kernel
@@ -180,13 +176,13 @@ principal that cannot be forged, that a component that fails is restarted, and t
 exactly what the newest signed declaration specifies.
 
 - A principal is a component on a host, or the *operator*. The kernel identifies the principal of
-  every request, and `log` records the principal as the author of every event.
+  every request, and `database` records the principal as the author of every event.
 - The kernel is the WASI host. It has no HTTP client and no TLS: it carries a `wasi:http` request
   between components as a message, a component's `wasi:http/client` to `edge` and `edge`'s
   `wasi:http/handler` to the app that serves the request's name. It serves `wasi:sockets` to `edge`
   alone, over its `Network`. `identity` derives keys and encrypts with RustCrypto's `p256` and
-  `aes-siv`. The host has one clock, and
-  `wasi:clocks`, the log's timestamps and token times all read it.
+  `aes-siv`. The host has one clock, and `wasi:clocks`, the database's timestamps and token times
+  all read it.
 - `locket:identity` answers `token(audience)` with a token signed by the key derived for the
   caller, issued by the locket's relay. It answers `key(name)` and `sign(name, data)` with a key
   derived for the caller and the name; no name yields the token key. A component holds a private
@@ -202,9 +198,10 @@ exactly what the newest signed declaration specifies.
   instances running, as changes to start, replace, cancel or stop.
 - Each kernel has one iroh endpoint, keyed by its host. A request is one QUIC stream carrying the
   sender, target, interface, function and values, encoded with postcard; each `stream` among the
-  values is a separate QUIC stream. The log uses its own protocol alongside this one. A component
-  that imports an interface it also exports reaches its own instance on the host that its
-  request's first value names.
+  values is a separate QUIC stream. The instances of `database` reach each other this way too,
+  with the requests of `locket:database/peer`, Raft's among them. A component that imports an
+  interface it also exports reaches its own instance on the host that its request's first value
+  names.
 - An endpoint is a member if the declaration lists its key or its key is the locket's key. A
   host with no declaration has the locket's key as its only member. Connections are accepted only
   from members, and each member may hold a bounded number of connections. A request is admitted by
@@ -217,37 +214,41 @@ exactly what the newest signed declaration specifies.
 
 ## State
 
-**The log** guarantees one total order, that every acknowledged event is stored on a majority of
-the `log` hosts, and that losing one `log` host loses no data.
+**The database** guarantees one total order, that every acknowledged event and body is stored on
+a majority of its voters (or in its bucket), and that losing a minority of voters loses no data.
 
-- An event belongs to a *topic*, at an offset, with a key, an author and a timestamp from the log.
-  The newest event for a key is the key's value; a removal is also an event.
-- The log has two operations. `append` appends a batch of puts atomically. `subscribe` reads a
-  topic, or one key of it, either from the start or from each key's newest event: first the stored
-  events, then a *bookmark*, then each appended batch followed by its bookmark. A table and a
-  key's value are folds over a subscription, computed by the same `Table` type in a kernel and in
-  a component. When reading from the newest events, a subscription never yields an event that a
-  newer one has replaced.
-- A put can be conditional: it succeeds only if its key is absent or its newest event is the one
-  that was read. Otherwise the append returns a conflict with the key's newest offset.
-- An append returns once, with its failure classified. A rejection names the serial of the
-  declaration the leader used to judge it; a host that has a newer declaration returns `retry`.
-  A read (a subscription, or a key's newest value) waits for the log and resumes on its own; a
-  caller that needs a deadline sets one.
+- An event belongs to a *topic*, at an offset (one sequence from 1; 0 is before every event), with
+  a key, an optional body, an author and the database's time. The newest event for a key is the
+  key's value; a removal is also an event.
+- The database has three operations. `append` appends a batch of puts atomically. `subscribe`
+  reads a topic, or one key of it, from every event or from each key's newest value: first the
+  held events, then a *bookmark*, then each batch followed by its bookmark; the held events
+  include every append acknowledged before it. `read` streams a body by its BLAKE3 hash, verified
+  as it is read, to an author that may read an event naming it. A table and a key's value are
+  folds over a subscription, computed by the same `Table` type in a kernel and in a component.
+- A put can be conditional: it states the offset its key's newest value must have, 0 for no
+  value. Otherwise the append returns a conflict with the key's newest offset.
+- An append returns once, with its failure classified. A refusal names the serial of the
+  declaration that judged it; a host that has a newer declaration returns `retry`. A
+  subscription waits for the database and resumes on its own; a caller that needs a deadline sets
+  one.
 - An event's type defines which host may write a key, as a function of the declaration: a host
-  writes its own status and switch, a platform's builder writes builds, and an edge writes
-  certificates and orders. A put's value must be its topic's event type and its key the event's
-  own key; a removal is admitted by its key. The leader rejects any other put, and any put
+  writes its own status and switch, a platform's builder writes builds, and the first edge
+  writes certificates. A put's value must be its topic's event type and its key the event's
+  own key; a removal is admitted by its key. The leader refuses any other put, and any put
   without a grant.
-- Each topic has a *retention*: forever, a period, or *compaction* (only the newest event per
-  key). When an event that is its key's newest expires, a removal is appended for the key.
-- The store is fjall, replicated with openraft. The declaration's `log` hosts are the
-  membership, and the leader updates the membership whenever it differs from that list. The first
-  `log` host by name initializes the log once every member responds and none already has one. All
-  other hosts are clients.
+- Each topic has a *retention*: forever, a period, or *compaction* (the newest event per key).
+  When an event that is its key's newest value expires, a removal is appended for the key. A body
+  lives while a retained event names it, and a day after.
+- Events are ordered by Raft (openraft) and stored in fjall; bodies are stored through
+  `object_store`, in the declaration's bucket, which `database` reaches through `edge` like any
+  request to the internet, or on each member's disk. The declaration's database hosts are the
+  voters and its replicas the learners; the leader keeps Raft's membership equal to them. The
+  first database host begins the database once every voter answers and none has one. Every other
+  host's `database` is a client of the members.
 - An event's value is the postcard encoding of one type from `schema`. A topic's name includes
   its major version, and a changed shape requires a new name. A test pins the structural hash of
-  each type, along with those of the log's records and of the messages between kernels.
+  each type, along with those of the database's records and of the messages between kernels.
 
 | Topic | Key | Contents | Retention | Producer |
 |---|---|---|---|---|
@@ -258,19 +259,12 @@ the `log` hosts, and that losing one `log` host loses no data.
 | `locket:diagnostic` | none | A line a component wrote to standard error, and the number of lines dropped before it; the host is the author's | A period | `kernel` |
 | `locket:certificate` | A hostname | Its certificate chain | A certificate's lifetime | `edge` on the first edge |
 
-**Objects.** A *container* is a topic, and an object is an event that records its content's hash
-and size. An `object` host stores content by hash, on its disk or in the *bucket* configured as
-its `objects`. It fetches content the log refers to that it does not have, and deletes content
-that no stored event has referred to for seven days. Every other host reads and writes objects
-through an `object` host with requests, and stores nothing. Content that is read in full is
-verified against its hash while it is read.
-
 ## Convergence
 
-A *controller* is a component that subscribes to the log and reconciles toward its fold, over a
-table that includes every event it appended itself. A single rule decides whether work for a
-declaration is attempted again: `due(serial, attempt)`, over the attempt the log records for that
-serial.
+A *controller* is a component that subscribes to the database and reconciles toward its fold,
+over a table that includes every event it appended itself. A single rule decides whether work for
+a declaration is attempted again: `due(serial, attempt)`, over the attempt the database records
+for that serial.
 
 **Building.** Locket has no cache besides nix's own substituters. `nix` on a builder realises
 what the declaration lists for its platform, records each build, and serves `locket:nix/store`
@@ -279,7 +273,7 @@ and trusts what it receives. No component imports `locket:nix/copy` (`import`): 
 operator adds to a builder's store. A builder that is missing an output it recorded builds it
 again.
 
-**Switching.** `nixos` reads the host's current system from the host itself, not from the log;
+**Switching.** `nixos` reads the host's current system from the host itself, not from the database;
 fetches the declared system; and switches under a rollback timer, so that a switch that is not
 confirmed reverts automatically. A system that changes the Linux kernel or a filesystem is booted
 into using systemd's boot counting. `nix-darwin` does the same without rollback. Each stage is
@@ -335,8 +329,8 @@ and 130 when interrupted; `ssh` exits with the remote command's status.
   A failed action stops only the actions that need it: a host whose machine was not created is
   not sent the declaration.
 - A declaration is sent to each host before it is published, because on a first deploy no host
-  has a log until it has a declaration. Each host responds with its addresses, which is how the
-  command learns the address of an edge that a person installed.
+  has a database until it has a declaration. Each host responds with its addresses, which is how
+  the command learns the address of an edge that a person installed.
 - A failed build fails the deploy and changes no host. A deploy ends converged, or unfinished
   when no host has changed for twenty minutes, which is twice the time a switch waits for
   confirmation.
@@ -358,14 +352,13 @@ checks cargo's dependency graph against it.
 | `crates/schema` | Everything signed, logged or sent; each request type, generated from the WIT by its build script | `identity` |
 | `crates/locket` | The API components are written against: the WIT, its bindings, typed topics, settings | `schema` |
 | `crates/net` | An iroh endpoint from a credential; messages and their streams; an in-memory network | `identity`, `schema` |
-| `crates/log` | The log, and `locket:log` on top of it | `schema`, `net` |
-| `crates/object` | Objects, and `locket:blobstore` on top of them | `schema`, `net`, `log` |
+| `crates/database` | The database: events, bodies, Raft between its members | `schema`, `net` |
 | `crates/ssh` | The remote shell: the client, and `sshd` per request | `identity` |
 | `crates/kernel` | The kernel: wasmtime with grants, linking, admission, and the native components | All of the above except `locket` |
 | `crates/manifest` | Nix's output as types, and the declaration computed from it | `identity`, `schema` |
 | `crates/provider`, `crates/nix-store` | Code shared by the provider components; code shared by the nix components | `locket` |
 | `components/*` | One WebAssembly component each: `world.wit`, `component.toml`, `src/lib.rs` | `locket`, `provider`, `nix-store` |
-| `bin/locket` | The command, package `cli` | `identity`, `schema`, `net`, `log`, `ssh`, `kernel`, `manifest` |
+| `bin/locket` | The command, package `cli` | `identity`, `schema`, `net`, `database`, `ssh`, `kernel`, `manifest` |
 | `bin/locketd` | `locketd`, a `main` over `kernel` | `identity`, `schema`, `net`, `kernel` |
 | `tests` | A locket in one process, and the tests that involve more than one component | Any |
 | `tests/guests/*` | The components the tests run, built by `tests/guests/build` | `locket` |
@@ -377,7 +370,7 @@ checks cargo's dependency graph against it.
 - No interface type is written by hand: use `wit-bindgen` in a component, wasmtime's `bindgen!`
   in a native crate, and `schema`'s build script for request types.
 - A type belongs in `schema` only if it is signed, logged, or sent between two crates or hosts,
-  or if it is part of the log's API used by both kernels and components: the two operations, the
+  or if it is part of the database's API used by both kernels and components: the operations, the
   typed topic and subscription built on them, and their fold.
 - No code refers to a specific other component by name. A `match` on a principal decides nothing
   beyond what the declaration and the kernel's admission already decide.
@@ -398,7 +391,7 @@ checks cargo's dependency graph against it.
 - A library returns its crate's `thiserror` enum, with a separate variant only where some caller
   handles it differently, and the cause as `#[source]`. A failure is classified as transient once,
   where its cause is detected, and read through `is_transient()`; retries use backon. An outcome
-  the log records is a typed value. Only the command uses `anyhow`.
+  the database records is a typed value. Only the command uses `anyhow`.
 - The locket's file is nix; other configuration is TOML; the wire format and the store use
   postcard; JSON is used only where nix or a vendor requires it.
 - No `unsafe` except in generated bindings. No `unwrap` outside tests; use `expect` with the

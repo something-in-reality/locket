@@ -14,8 +14,8 @@
 #   wasm    The components and the examples for wasm32-wasip3 as a release builds them, into
 #           target/wasm32-wasip3/release where the tests load them from, and each component laid
 #           out as a release holds it (nix/scripts/component.sh) in target/components/<name>/,
-#           where a `locket` built in the dev shell reads them; then the guests the runtime's, the
-#           log's and the blob store's tests run (tests/guests/build).
+#           where a `locket` built in the dev shell reads them; then the guests the runtime's and the
+#           database's tests run (tests/guests/build).
 #   clippy  Clippy with warnings denied, on the `locket` binary as it is released and on the
 #           workspace.
 #   test    The workspace's tests, with the arguments given to `cargo nextest run`, which reads

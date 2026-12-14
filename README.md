@@ -20,9 +20,10 @@ Components are WebAssembly, written against WASI 0.3; an *app* is a component yo
 on each host, delivers it from the component that imports the interface to the component that
 exports it, on the same host or another, and identifies the caller.
 
-**The log.** Everything that happens is recorded as an *event* in one ordered *log*, replicated
-across the hosts with the role `log`. All state is derived from the log. Content too large for an
-event is stored as an *object*, on disk or in a bucket, by the hosts with the role `object`.
+**The database.** Everything that happens is recorded as an *event* in one ordered *database*,
+replicated across the hosts with the role `database` and copied to those with the role `replica`.
+An event may carry a *body* of any size, kept in the locket's bucket or on those hosts' disks. All
+state is derived from the database.
 
 **The key.** You keep one secret. Every host key, every component key and every sealed file is
 derived from it.
@@ -51,7 +52,7 @@ component is written against).
 | `bin/locket/` | The `locket` command |
 | `bin/locketd/` | `locketd`, the program each host runs |
 | `crates/kernel/` | The kernel that `locketd` runs |
-| `crates/log/`, `crates/object/`, `crates/ssh/` | The components that run as native code in the kernel |
+| `crates/database/`, `crates/ssh/` | The components that run as native code in the kernel |
 | `crates/locket/`, `crates/schema/`, `crates/identity/` | The component API; the shared types; the key |
 | `crates/manifest/` | The locket's files as types, and the declaration derived from them |
 | `crates/net/` | Connections between hosts |
