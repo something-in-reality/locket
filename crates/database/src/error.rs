@@ -1,0 +1,76 @@
+//! [`Error`]: why the database did not perform an operation.
+
+use std::io;
+
+use schema::database::Hash;
+use schema::declaration::Mode;
+use schema::{Principal, TopicName, Transient};
+
+/// Why the database did not perform an operation.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// No instance that could perform it answered in time. An append may still have been made.
+    #[error("database unavailable")]
+    Unavailable(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The author has no grant for the topic, or may not write the key or the value.
+    #[error("permission denied: {author} may not {how} `{topic}`")]
+    Denied {
+        /// The principal refused.
+        author: Principal,
+        /// The topic.
+        topic: TopicName,
+        /// The access refused.
+        how: Mode,
+    },
+    /// A put, a topic, a key or a batch is invalid or past its limit.
+    #[error("invalid request: {0}")]
+    Invalid(String),
+    /// No event the author may read names the body.
+    #[error("no event the author may read names body {0}")]
+    Unnamed(Hash),
+    /// A body ended incomplete, or its bytes do not match its hash.
+    #[error("body incomplete")]
+    Body(#[source] schema::Error),
+    /// The member's store failed.
+    #[error("failed to access the database's store")]
+    Store(#[source] io::Error),
+    /// A typed topic failed on its own side.
+    #[error(transparent)]
+    Topic(#[from] schema::database::Error),
+}
+
+impl Error {
+    /// Returns the error of `source`, which kept the database from answering.
+    pub(crate) fn unavailable(
+        source: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+    ) -> Error {
+        Error::Unavailable(source.into())
+    }
+}
+
+impl Transient for Error {
+    /// An unavailable database, a failed store and a body cut short by a transient failure may
+    /// answer if asked again.
+    fn is_transient(&self) -> bool {
+        match self {
+            Error::Unavailable(_) | Error::Store(_) => true,
+            Error::Body(error) => error.is_transient(),
+            Error::Denied { .. } | Error::Invalid(_) | Error::Unnamed(_) | Error::Topic(_) => false,
+        }
+    }
+}
+
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Error {
+        Error::Store(error)
+    }
+}
+
+impl From<fjall::Error> for Error {
+    fn from(error: fjall::Error) -> Error {
+        Error::Store(io::Error::other(error))
+    }
+}
+
+/// The database's result.
+pub(crate) type Result<T, E = Error> = std::result::Result<T, E>;

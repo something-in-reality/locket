@@ -53,8 +53,7 @@ locket = { path = "crates/locket" }
 manifest = { path = "crates/manifest" }
 net = { path = "crates/net" }
 kernel = { path = "crates/kernel" }
-log = { path = "crates/log" }
-object = { path = "crates/object" }
+database = { path = "crates/database" }
 ssh = { path = "crates/ssh" }
 nix-store = { path = "crates/nix-store" }
 provider = { path = "crates/provider" }
@@ -149,7 +148,7 @@ iroh-base = { version = "1.4.1", features = ["key"] }
 irpc = "1.0"
 # The terminal, the process and the files of the command and of `ssh`.
 rustix = { version = "1", features = ["fs"] }
-# A host's objects: its disk, memory, or a vendor's bucket.
+# The database's bodies: a member's disk, memory, or the locket's bucket.
 # Its requests are sent through the kernel's sender: no HTTP client of its own.
 object_store = { version = "0.14", default-features = false, features = ["fs", "gcp-base"] }
 # `object_store`'s `CredentialProvider`.
@@ -201,11 +200,11 @@ tar = { version = "0.4", default-features = false }
 # The tree's layering test: the patterns of nix/tree.toml.
 glob = "0.3"
 
-# The log's store on a store host: a keyspace per topic, and openraft's log and state machine.
+# The database's store on a member: its events, their indexes, and openraft's log.
 fjall = "3.1.13"
-# The log's replication between store hosts: Raft, on tokio.
+# The database's replication between its members: Raft, on tokio.
 openraft = { version = "0.10.2", default-features = false, features = ["serde", "tokio-rt"] }
-# openraft's tokio runtime, which the log's Raft runs on with seeded randomness.
+# openraft's tokio runtime, which the database's Raft runs on with seeded randomness.
 openraft-rt-tokio = "0.10.2"
 
 # The command.
