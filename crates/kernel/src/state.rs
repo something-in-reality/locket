@@ -40,11 +40,8 @@ pub(crate) struct State {
     /// The hooks of an imported `wasi:http/handler`: the kernel, which routes by name.
     router: web::Router,
     config: WasiConfigVariables,
-    /// The log available to `log`: the log as accessed by the component, which the `log` host
-    /// limits to the component's grant.
-    pub(crate) log: log::Log,
-    /// The context of `object`: the containers listed in the grant.
-    pub(crate) object: object::Context,
+    /// The database as the component accesses it, within its grants.
+    pub(crate) database: database::Client,
     /// The signer of `locket:identity`: the component's key, limited to its grant's audiences.
     pub(crate) identity: Signer,
     /// The context of `proc`: the programs listed in the grant.
@@ -145,8 +142,7 @@ impl State {
                 component: name.clone(),
             },
             config: crate::setting::variables(&inner.identity, name, component)?,
-            log: natives.log.log(principal.clone()),
-            object: natives.object.context(principal, grants.containers.clone()),
+            database: natives.database.client(principal),
             identity: Signer::new(inner, name, Some(grants.audiences.clone())),
             proc: proc::Granted::new(&grants.proc, natives.proc.clone()),
             sockets: Sockets {
@@ -213,9 +209,9 @@ const IDENTITY_NAME: &str = "locket:identity/identity";
 /// other import must be in the component's world or belong to a package provided without a
 /// grant. A `wasi:` interface other than `wasi:http/handler` is linked to the kernel's
 /// implementation: `wasi:sockets` over the kernel's network ([`sockets`]), and `wasi:http/client`
-/// to the exporter of `wasi:http/client` on this kernel. An interface exported by `log`, `object` or `proc`, or
-/// `locket:identity`, is linked to that native component. Any other import is linked to its
-/// route.
+/// to the exporter of `wasi:http/client` on this kernel. An interface exported by `database` or
+/// `proc`, or `locket:identity`, is linked to that native component. Any other import is linked to
+/// its route.
 ///
 /// # Errors
 ///
@@ -262,7 +258,7 @@ pub(crate) fn linker(
             .ok_or_else(|| format_err!("no one component exports `{import}`"))?;
         let target = route.target.as_str();
         match (route.native, target) {
-            (true, native::LOG | native::OBJECT | native::PROC) => {
+            (true, native::DATABASE | native::PROC) => {
                 natives.insert(target);
             }
             (true, native::KERNEL) if names::is(import, IDENTITY_NAME) => {
@@ -271,13 +267,8 @@ pub(crate) fn linker(
             _ => link::link(&mut linker, component, import, inner.route(name, import))?,
         }
     }
-    if natives.contains(native::LOG) {
-        log::add_to_linker(&mut linker, |state: &mut State| log::View::new(&state.log))?;
-    }
-    if natives.contains(native::OBJECT) {
-        object::add_to_linker(&mut linker, |state: &mut State| {
-            object::View::new(&mut state.table, &state.object)
-        })?;
+    if natives.contains(native::DATABASE) {
+        crate::native::database::add_to_linker(&mut linker)?;
     }
     if natives.contains(native::KERNEL) {
         signer::add_to_linker(&mut linker)?;

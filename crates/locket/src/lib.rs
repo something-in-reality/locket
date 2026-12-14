@@ -3,28 +3,26 @@
 //! A component is defined by its world: the interfaces it imports and exports, as typed WIT in
 //! the style of WASI 0.3. Locket's own packages are under `wit/`: `locket:component` (the `error`
 //! that any request may return), `locket:proc`, `locket:identity`, the provider packages
-//! `locket:machine`, `locket:dns` and `locket:bucket`, and the state interfaces, `locket:log` and
-//! `locket:blobstore`, which `log` and `object` serve. The types that a component signs, logs or
-//! sends are defined in [`schema`], which this crate re-exports.
+//! `locket:machine`, `locket:dns` and `locket:bucket`, and `locket:database`, which `database`
+//! serves. The types that a component signs, logs or sends are defined in [`schema`], which this
+//! crate re-exports.
 //!
-//! [`log`], [`blobstore`], [`proc`], [`identity`], [`component`] and [`config`] are the
-//! wit-bindgen bindings of `locket:log`, `locket:blobstore`, `locket:proc`, `locket:identity`,
-//! `locket:component` and `wasi:config`. A component's own bindings refer to them with
-//! wit-bindgen's `with` option, so its exports use their types.
+//! [`database`], [`proc`], [`identity`], [`component`] and [`config`] are the wit-bindgen bindings
+//! of `locket:database`, `locket:proc`, `locket:identity`, `locket:component` and `wasi:config`. A
+//! component's own bindings refer to them with wit-bindgen's `with` option, so its exports use
+//! their types.
 //!
 //! [`setting`] reads and parses a setting from `wasi:config`. [`declarations`] subscribes to the
 //! declarations signed by the locket's key: the latest, then each newer one; [`declaration`]
 //! returns the latest declaration returned by any subscription of the component.
 //!
-//! [`Log`] is `locket:log`, the log's two operations ([`schema::log::Log`]). On top of it, a
-//! [`Topic`] is a topic of one [`Event`](schema::Event) type: its events are appended, and read
-//! as a [`Subscription`], which yields the current state of the topic followed by its changes, and
-//! which a [`Table`](schema::log::Table) folds to the latest event of each key; [`Followed`] is a
-//! subscription together with its table. A component that acts on a topic subscribes to it from
-//! its `wasi:cli/run`. Each event is stored as its postcard encoding.
-//!
-//! A [`Container`] is a container of `locket:blobstore`: objects by name, each written through a
-//! [`Writer`] and read through a [`Reader`], which is a stream of chunks followed by its end.
+//! [`Database`] is `locket:database`, the database's operations ([`schema::database::Database`]).
+//! On top of it, a [`Topic`] is a topic of one [`Event`](schema::Event) type: its events are
+//! appended, and read as a [`Subscription`], which yields the current state of the topic followed
+//! by its changes, and which a [`Table`](schema::database::Table) folds to the newest event of each
+//! key; [`Followed`] is a subscription together with its table. A component that acts on a topic
+//! subscribes to it from its `wasi:cli/run`. Each event is stored as its postcard encoding, and
+//! may carry a body of any size, whose bytes are [`Contents`], written through a [`Writer`].
 //!
 //! A [`Process`] is a program on the host, started through `locket:proc`.
 //!
@@ -40,7 +38,6 @@
 //! logic and glue code can be checked and unit-tested natively.
 
 use std::fmt;
-use std::ops::RangeInclusive;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -48,14 +45,12 @@ use std::time::Duration;
 use backon::{ExponentialBuilder, Retryable as _};
 use futures::StreamExt as _;
 
-use wit_bindgen::{
-    FutureReader, FutureWriter, JoinHandle, StreamReader, StreamResult, StreamWriter,
-};
+use wit_bindgen::{FutureReader, JoinHandle, StreamReader};
 
 pub use schema;
+use schema::database::{Item, Start};
 use schema::declaration::{Declaration, Signed};
 use schema::identity::{Id, Locket};
-use schema::log::{Item, Start};
 use schema::nix::Exited;
 use schema::{Error, Result};
 
@@ -70,8 +65,7 @@ mod bindings {
             package locket:guest;
 
             world guest {
-                import locket:log/log@1.0.0;
-                import locket:blobstore/blobstore@0.2.0;
+                import locket:database/database@1.0.0;
                 import locket:proc/proc@1.0.0;
                 import locket:identity/identity@1.0.0;
                 import wasi:config/store@0.2.0-rc.1;
@@ -80,10 +74,9 @@ mod bindings {
         path: [
             "wit/component.wit",
             "wit/deps/clocks.wit",
-            "wit/log.wit",
+            "wit/database.wit",
             "wit/proc.wit",
             "wit/identity.wit",
-            "wit/blobstore",
             "wit/deps/config",
         ],
         with: { "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock },
@@ -91,7 +84,7 @@ mod bindings {
     });
 }
 
-pub use bindings::locket::{blobstore, component, identity, log, proc};
+pub use bindings::locket::{component, database, identity, proc};
 pub use bindings::wasi::config;
 
 pub mod filesystem;
@@ -101,10 +94,9 @@ pub mod http;
 pub mod tcp;
 mod topic;
 
-pub use topic::{Followed, Items, Log, Subscription, Topic};
+pub use topic::{Contents, Database, End, Followed, Items, Subscription, Topic, Writer};
 
-use bindings::{wit_future, wit_stream};
-use blobstore::blobstore::get_container;
+use bindings::wit_stream;
 
 /// The delay after the first failure of a [`retry`] round. It doubles with each further failure,
 /// up to [`LONGEST`].
@@ -239,7 +231,7 @@ impl Declarations {
         loop {
             let item = self.signed.next().await;
             let Item::Event(event) =
-                item.unwrap_or_else(|| Err(schema::log::Error::Ended.into()))?
+                item.unwrap_or_else(|| Err(schema::database::Error::Ended.into()))?
             else {
                 continue;
             };
@@ -354,239 +346,6 @@ impl Process {
     }
 }
 
-/// The number of bytes that a [`Reader`] requests at a time.
-const CHUNK: usize = 64 * 1024;
-
-/// The end of an object, as carried by `locket:blobstore`: `ok`, or the reason the object is
-/// incomplete.
-pub type End = std::result::Result<(), component::types::Error>;
-
-/// A container of `locket:blobstore`: its objects, by name.
-///
-/// The component's grant names the container and whether the component may write it; the kernel
-/// rejects any access that the grant does not allow. Access to a container without a grant, or
-/// to an object that the container does not have, returns [`Error::Reject`], and a transient
-/// failure returns [`Error::Retry`], as classified by `object`.
-pub struct Container {
-    name: schema::TopicName,
-    container: Arc<blobstore::container::Container>,
-}
-
-impl fmt::Debug for Container {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Container")
-            .field("name", &self.name)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Container {
-    /// Opens the container `name`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Reject`] if the component has no grant for the container. This is the
-    /// only error that `get-container` returns.
-    pub async fn open(name: &schema::TopicName) -> Result<Container> {
-        let container = get_container(name.to_string()).await?;
-        Ok(Container {
-            name: name.clone(),
-            container: Arc::new(container),
-        })
-    }
-
-    /// Writes `content` as the object `object`, replacing any existing object of that name.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`Writer::finish`].
-    pub async fn write(&self, object: &str, content: Vec<u8>) -> Result<()> {
-        let mut writer = self.writer(object);
-        writer.write(content).await?;
-        writer.finish().await
-    }
-
-    /// Returns a writer for the object `object`, which replaces any existing object of that name
-    /// when the writer finishes. Dropping the writer before it finishes leaves the object
-    /// unchanged.
-    pub fn writer(&self, object: &str) -> Writer {
-        let (stream, content) = wit_stream::new::<u8>();
-        let (end, ended) = wit_future::new::<End>(unfinished);
-        let (container, object) = (self.container.clone(), object.to_owned());
-        let written = wit_bindgen::spawn_local(async move {
-            container.write_data(object, (content, ended)).await
-        });
-        Writer {
-            stream,
-            end,
-            written,
-        }
-    }
-
-    /// Returns a reader for the whole object `object`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Reject`] if the container has no such object, and [`Error::Retry`] if it
-    /// cannot be read now.
-    pub async fn read(&self, object: &str) -> Result<Reader> {
-        self.read_range(object, 0..=u64::MAX).await
-    }
-
-    /// Returns a reader for the bytes `range` of the object `object`, ending at the end of the
-    /// object if `range` extends past it.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`read`](Container::read).
-    pub async fn read_range(&self, object: &str, range: RangeInclusive<u64>) -> Result<Reader> {
-        let (start, end) = range.into_inner();
-        let (stream, end) = self
-            .container
-            .get_data(object.to_owned(), start, end)
-            .await?;
-        Ok(Reader { stream, end })
-    }
-
-    /// Removes the object `object`, if the container has it.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Retry`] if the removal cannot be published now.
-    pub async fn delete(&self, object: &str) -> Result<()> {
-        Ok(self.container.delete_object(object.to_owned()).await?)
-    }
-
-    /// Returns whether the container has the object `object`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Retry`] if the container cannot be read now.
-    pub async fn contains(&self, object: &str) -> Result<bool> {
-        Ok(self.container.has_object(object.to_owned()).await?)
-    }
-
-    /// Returns the size of the object `object`, in bytes.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`read`](Container::read).
-    pub async fn size(&self, object: &str) -> Result<u64> {
-        Ok(self.container.object_info(object.to_owned()).await?.size)
-    }
-
-    /// Returns the names of the container's objects.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`contains`](Container::contains), and an error if the list of
-    /// names ends incomplete.
-    pub async fn names(&self) -> Result<Vec<String>> {
-        let (names, end) = self.container.list_objects().await?;
-        let names = names.collect().await;
-        end.await?;
-        Ok(names)
-    }
-}
-
-/// Returns the end of an object whose writer was dropped before it finished.
-fn unfinished() -> End {
-    let reason = "the object's writer was dropped unfinished";
-    Err(component::types::Error::Reject(reason.to_owned()))
-}
-
-/// A writer for one object, which writes its content chunk by chunk, then its end.
-pub struct Writer {
-    stream: StreamWriter<u8>,
-    end: FutureWriter<End>,
-    written: JoinHandle<End>,
-}
-
-impl fmt::Debug for Writer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Writer").finish_non_exhaustive()
-    }
-}
-
-impl Writer {
-    /// Writes `chunk`, and returns once the container has accepted it.
-    ///
-    /// # Errors
-    ///
-    /// Returns the reason the write failed, or [`Error::Retry`] if the container stopped
-    /// accepting data for an unknown reason.
-    pub async fn write(&mut self, chunk: Vec<u8>) -> Result<()> {
-        if self.stream.write_all(chunk).await.is_empty() {
-            return Ok(());
-        }
-        let refused = (&mut self.written).await.and_then(std::result::Result::err);
-        let unknown = || Error::Retry("object was not fully stored".to_owned());
-        Err(refused.map_or_else(unknown, Error::from))
-    }
-
-    /// Ends the object as complete, and returns once the container has stored it.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Reject`] if the component has no grant to write the container, and
-    /// [`Error::Retry`] if the write cannot be published now.
-    pub async fn finish(self) -> Result<()> {
-        let Writer {
-            stream,
-            end,
-            written,
-        } = self;
-        drop(stream);
-        drop(end.write(Ok(())).await);
-        let cancelled = || Error::Retry("write cancelled".to_owned());
-        Ok(written.await.ok_or_else(cancelled)??)
-    }
-}
-
-/// A reader for one object, which reads its content chunk by chunk, then its end.
-pub struct Reader {
-    stream: StreamReader<u8>,
-    end: FutureReader<End>,
-}
-
-impl fmt::Debug for Reader {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Reader").finish_non_exhaustive()
-    }
-}
-
-impl Reader {
-    /// Returns the next chunk of the object, or `None` once its stream has ended. Call
-    /// [`finish`](Reader::finish) to find out whether the object was complete.
-    pub async fn read(&mut self) -> Option<Vec<u8>> {
-        loop {
-            let (result, chunk) = self.stream.read(Vec::with_capacity(CHUNK)).await;
-            if !chunk.is_empty() {
-                return Some(chunk);
-            }
-            if matches!(result, StreamResult::Dropped | StreamResult::Cancelled) {
-                return None;
-            }
-        }
-    }
-
-    /// Returns how the object ended.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error from `object` if the object ended incomplete.
-    pub async fn finish(self) -> Result<()> {
-        drop(self.stream);
-        Ok(self.end.await?)
-    }
-
-    /// Returns the object's stream and the future of its end, to pass to another interface that
-    /// takes a stream, such as the body of a `wasi:http` response.
-    pub fn into_parts(self) -> (StreamReader<u8>, FutureReader<End>) {
-        (self.stream, self.end)
-    }
-}
-
 impl From<config::store::Error> for Error {
     /// Returns a failure of `wasi:config` as [`Error::Retry`], so the request may be sent again.
     fn from(error: config::store::Error) -> Error {
@@ -663,20 +422,6 @@ mod tests {
         id
     }
 
-    /// Locket's packages that implement a WASI draft, which the kernel serves to a component the
-    /// same way it serves `wasi:filesystem`, with the draft's resources.
-    const DRAFTS: [&str; 1] = ["blobstore"];
-
-    /// Returns each interface of locket's packages that is not a WASI draft: an interface that
-    /// one component exports to another.
-    fn between_components(resolve: &Resolve) -> impl Iterator<Item = InterfaceId> {
-        interfaces(resolve).filter(|interface| {
-            let package = resolve.interfaces[*interface].package;
-            let package = package.map(|package| resolve.packages[package].name.name.as_str());
-            !package.is_some_and(|package| DRAFTS.contains(&package))
-        })
-    }
-
     #[test]
     fn every_function_of_locket_returns_a_component_error() {
         let resolve = &resolved();
@@ -708,7 +453,7 @@ mod tests {
     fn no_interface_between_components_passes_a_resource() {
         let resolve = &resolved();
         let mut resources = Vec::new();
-        for interface in between_components(resolve) {
+        for interface in interfaces(resolve) {
             for (name, id) in &resolve.interfaces[interface].types {
                 if matches!(
                     resolve.types[defined(resolve, *id)].kind,
@@ -723,15 +468,14 @@ mod tests {
 
     #[test]
     fn every_handle_is_send_so_a_routers_handler_holds_it_across_an_await() {
-        use super::{Container, Process, Reader, Subscription, Topic, Writer};
+        use super::{Contents, Process, Subscription, Topic, Writer};
         use schema::declaration::Signed;
 
         fn send<T: Send>() {}
         send::<Topic<Signed>>();
         send::<Subscription<Signed>>();
-        send::<Container>();
+        send::<Contents>();
         send::<Writer>();
-        send::<Reader>();
         send::<Process>();
     }
 }

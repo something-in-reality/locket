@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use parking_lot::Mutex;
-use schema::object::Hash;
+use schema::database::Hash;
 use wasmtime::component::Component;
 use wasmtime::{Cache, CacheConfig, Config, Engine, Store, UpdateDeadline};
 

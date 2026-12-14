@@ -64,8 +64,8 @@ const WINDOW: u32 = 64 << 20;
 
 /// The maximum number of streams in each direction a peer can have open on one connection at a
 /// time: QUIC's concurrent stream limit, which iroh sets to 100 by default. A stream opened
-/// beyond the limit waits for another to end. A connection carries each log subscription between
-/// two hosts as a stream that stays open.
+/// beyond the limit waits for another to end. A connection carries each database subscription
+/// between two hosts as a stream that stays open.
 const STREAMS: u32 = 4096;
 
 /// The number of bytes that identify a stream: its message's stream id and its index,

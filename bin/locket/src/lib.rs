@@ -316,7 +316,7 @@ impl From<Exit> for ExitCode {
 
 impl From<&anyhow::Error> for Exit {
     /// Returns the exit of a command that failed with `error`: [`Exit::Usage`] if there was no
-    /// terminal to ask for confirmation, [`Exit::Unfinished`] if the log did not respond, and
+    /// terminal to ask for confirmation, [`Exit::Unfinished`] if the database did not respond, and
     /// [`Exit::Failed`] otherwise.
     fn from(error: &anyhow::Error) -> Exit {
         match error.downcast_ref::<Refusal>() {

@@ -10,7 +10,6 @@ interface probe {
     use wasi:sockets/ip-name-lookup@0.3.2.{error-code as lookup-error};
     use wasi:http/types@0.3.2.{error-code as http-error};
     use wasi:config/store@0.2.0-rc.1.{error as config-error};
-    use locket:blobstore/types@0.2.0.{object-id};
 
     /// `wasi:clocks/system-clock`'s `now`.
     now: async func() -> result<instant, error>;
@@ -62,31 +61,23 @@ interface probe {
     /// status, once its standard output and error end.
     run: async func(program: string, arguments: list<string>) -> result<s32, error>;
 
-    /// `locket:log`'s `append` of one put, `value` as the newest of `key` on `topic`: its offset.
+    /// `locket:database`'s `append` of one put, `value` as the newest of `key` on `topic`: its
+    /// offset.
     append: async func(topic: string, key: string, value: list<u8>) -> result<u64, error>;
 
+    /// `locket:database`'s `append` of one put, `value` as the newest of `key` on `topic`, with
+    /// `body` as its body, whose future is `ok` where `finished` and dropped unwritten otherwise:
+    /// its offset.
+    attach: async func(topic: string, key: string, value: list<u8>, body: list<u8>, finished: bool) -> result<result<u64, error>, error>;
+
+    /// `locket:database`'s `read` of the body `hash`, read to its end: its bytes, or how its
+    /// future ended.
+    read: async func(hash: list<u8>) -> result<result<list<u8>, error>, error>;
+
     /// The table the crate `locket` folds of a `newest` subscription to `locket:certificate`,
-    /// through `locket:log`, once its end is past `offset`: each key that binds a value, the
-    /// offset of its newest event, and the event as postcard.
+    /// through `locket:database`, once its bookmark is at `offset`: each key that binds a value,
+    /// the offset of its newest event, and the event as postcard.
     fold: async func(offset: u64) -> result<list<tuple<string, u64, list<u8>>>, error>;
-
-    /// `locket:blobstore`'s `write-data` of `content` as the object `id`: its stream ends, and
-    /// its future is `ok` where `finished` and dropped unwritten otherwise.
-    write-object: async func(id: object-id, content: list<u8>, finished: bool) -> result<result<_, error>, error>;
-
-    /// `locket:blobstore`'s `get-data` of the bytes `start` to `end` of the object `id`, read to
-    /// their end; where `replacement` is given, the object is written as it once `get-data`
-    /// returns, before its bytes are read.
-    read-object: async func(id: object-id, start: u64, end: u64, replacement: option<list<u8>>) -> result<result<list<u8>, error>, error>;
-
-    /// `locket:blobstore`'s `copy-object`.
-    copy-object: async func(source: object-id, destination: object-id) -> result<result<_, error>, error>;
-
-    /// `locket:blobstore`'s `move-object`.
-    move-object: async func(source: object-id, destination: object-id) -> result<result<_, error>, error>;
-
-    /// `locket:blobstore`'s `delete-object` of the object `id`.
-    delete-object: async func(id: object-id) -> result<result<_, error>, error>;
 }
 
 /// Imports every interface a grant governs, and the ones every component has; exports `probe`.
@@ -101,8 +92,7 @@ world guest {
     import wasi:config/store@0.2.0-rc.1;
     import locket:identity/identity@1.0.0;
     import locket:proc/proc@1.0.0;
-    import locket:log/log@1.0.0;
-    import locket:blobstore/blobstore@0.2.0;
+    import locket:database/database@1.0.0;
 
     export probe;
 }

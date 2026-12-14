@@ -12,16 +12,16 @@
 //! The response to a request is the `ok` value of its function's `result<_, error>`, and the
 //! `error` value is the request's error.
 //!
-//! There are five native components, linked into the kernel: `kernel` itself, which receives
-//! declarations and returns the one it has stored; `log`, whose store is under the kernel's state;
-//! `object`, the host's objects; `proc`, the host's programs ([`Proc`]); and, on a host, `ssh`,
-//! which runs one `sshd -i` per session through `proc`, with the keys derived from the host's seed.
-//! In addition to requests, the endpoint accepts streams of the log's protocol ([`ALPNS`]).
+//! There are four native components, linked into the kernel: `kernel` itself, which receives
+//! declarations and returns the one it has stored; `database`, whose store and bodies are under
+//! the kernel's state ([`database::Database`]); `proc`, the host's programs ([`Proc`]); and, on a
+//! host, `ssh`, which runs one `sshd -i` per session through `proc`, with the keys derived from the
+//! host's seed.
 //!
 //! A kernel has two inputs: what it runs, and its membership. Its membership is the newest signed
 //! declaration it applies, whether passed to it directly or published on `locket:declaration`,
-//! which it stores on disk, so a kernel can start without the log; it decides who the kernel
-//! admits and which hosts store the log and the objects. A host's kernel ([`Kernel::host`]) also
+//! which it stores on disk, so a kernel can start without the database; it decides who the kernel
+//! admits and which hosts are the database's members. A host's kernel ([`Kernel::host`]) also
 //! derives what it runs from that declaration: the components it assigns to the host, each acting
 //! as itself there. It publishes its status and its components' diagnostics. The operator's
 //! kernel ([`Kernel::operator`]) runs the components the command places on the operator and the
@@ -35,7 +35,7 @@
 //! at a time. An import not listed in its world is rejected. The kernel implements `wasi:cli`,
 //! `wasi:clocks`, `wasi:random`, `wasi:filesystem` and `wasi:config` within the component's
 //! grants, and `wasi:sockets` over its [`Network`] for a component with the `sockets` grant,
-//! which only `edge` has. An interface of `log`, `object` or `proc` is linked to that native
+//! which only `edge` has. An interface of `database` or `proc` is linked to that native
 //! component, within the component's grants. Any other interface is linked to the target of its
 //! route ([`Declaration::route`]), using only the component's types; a component that imports an
 //! interface it exports reaches its own instance on the host that each request's first value
@@ -72,7 +72,6 @@
 //! let endpoint = net::Endpoint::builder(credential.seed().endpoint_key())
 //!     .relay(credential.relay().cloned())
 //!     .port(Some(port))
-//!     .alpns(kernel::ALPNS)
 //!     .bind()
 //!     .await?;
 //! let directories = Directories {
@@ -129,16 +128,11 @@ mod wire;
 pub use bindings::proc::proc::Command;
 pub use net::Message;
 pub use network::{Connection, Io, Listener, Network, SystemNetwork};
-pub use object::Room;
 pub use proc::{Proc, Process, SystemProc};
 
 use assignment::Assignment;
 use clock::{Clock, SystemWall};
 use inner::{Identity, Inner};
-
-/// The ALPNs of the protocols a kernel's endpoint accepts in addition to requests: the log's
-/// protocol. The endpoint passed to a kernel must be bound with them ([`net::Builder::alpns`]).
-pub const ALPNS: &[&[u8]] = &[log::ALPN];
 
 /// An error that prevents a kernel from starting.
 #[derive(Debug, thiserror::Error)]
@@ -146,9 +140,9 @@ pub enum Error {
     /// The kernel's state directory cannot be created.
     #[error("failed to create the kernel's state directory")]
     State(#[source] io::Error),
-    /// `object`'s store cannot be opened.
-    #[error("failed to open the object store")]
-    Object(#[source] io::Error),
+    /// The directory of the database's bodies cannot be opened.
+    #[error("failed to open the database's bodies")]
+    Bodies(#[source] object_store::Error),
     /// `ssh`'s files cannot be written.
     #[error("failed to write the ssh server's files")]
     Ssh(#[source] ssh::Error),
@@ -160,8 +154,8 @@ pub struct Directories {
     /// The directory that the paths of a `filesystem` grant are relative to: `/` on a host.
     pub root: PathBuf,
     /// The directory containing each component's `/state`, by component name. The kernel's own
-    /// files, including its declaration, are under `kernel`'s directory, and the files of `log`,
-    /// `object` and `ssh` are under their own directories.
+    /// files, including its declaration, are under `kernel`'s directory, and the files of
+    /// `database` and `ssh` are under their own directories.
     pub state: PathBuf,
 }
 
@@ -170,7 +164,7 @@ pub struct Directories {
 #[derive(Clone)]
 pub struct Kernel {
     inner: Arc<Inner>,
-    /// The kernel's own tasks: handling its endpoint's arrivals and its work with the log. They
+    /// The kernel's own tasks: handling its endpoint's arrivals and its work with the database. They
     /// are aborted once the last clone is dropped.
     _tasks: Arc<[AbortOnDropHandle<()>]>,
 }
@@ -243,15 +237,16 @@ impl Kernel {
         self.inner.status()
     }
 
-    /// Returns the time of the kernel's wall clock, which `log` uses to timestamp events.
+    /// Returns the time of the kernel's wall clock, which `database` uses to timestamp events.
     pub fn now(&self) -> std::time::SystemTime {
         std::time::UNIX_EPOCH + HostWallClock::now(&self.inner.clock)
     }
 
-    /// Returns the log, accessed as the kernel's principal: `kernel` of its host, or the
-    /// operator.
-    pub fn log(&self) -> &log::Log {
-        &self.inner.log
+    /// Returns the database as the component `component` of this kernel accesses it: as itself on
+    /// its host, or as the operator on the operator's kernel.
+    pub fn database(&self, component: &Name) -> database::Client {
+        let principal = self.inner.identity.principal(component);
+        self.inner.natives.database.client(principal)
     }
 
     /// Sends `request` as the component `sender` of this kernel to `target`, on this kernel if
@@ -283,12 +278,12 @@ impl Kernel {
 
     /// Stops the kernel, as if its machine were powered off. Each running instance ends, and its
     /// requests in flight fail with [`schema::Error::Retry`]. The endpoint leaves the network, and
-    /// everything in flight to or from it ends with an error. The log's store is closed. The
+    /// everything in flight to or from it ends with an error. The database's store is closed. The
     /// kernel's directories are kept.
     pub async fn stop(self) {
         self.inner.stop();
         self.inner.endpoint.close().await;
-        self.inner.natives.log.close().await;
+        self.inner.natives.database.close().await;
     }
 }
 
@@ -304,10 +299,10 @@ pub struct Builder {
     proc: Arc<dyn Proc>,
     /// The kernel's single clock.
     clock: Clock,
-    /// Where `object` stores its data, or on disk under the kernel's state if `None`.
-    room: Option<Room>,
+    /// Where `database` keeps bodies, or on disk under the kernel's state if `None`.
+    bodies: Option<Arc<dyn object_store::ObjectStore>>,
     /// The seed that every random value of the kernel and its components is derived from: each
-    /// component's WASI randomness, and `log`'s store ids and Raft node. Taken from the operating
+    /// component's WASI randomness, and `database`'s node ids and Raft timeouts. Taken from the operating
     /// system's randomness if none is given.
     seed: [u8; 32],
     /// The network the kernel's `wasi:sockets` reaches.
@@ -342,7 +337,7 @@ impl Builder {
             release: None,
             proc: Arc::new(SystemProc),
             clock: Clock::new(SystemWall),
-            room: None,
+            bodies: None,
             seed: system_seed(),
             network: Arc::new(SystemNetwork),
         }
@@ -366,7 +361,7 @@ impl Builder {
     }
 
     /// Reads the wall time from `wall` instead of the system's wall clock. The kernel has a single
-    /// clock, which its instances read as `wasi:clocks`, `log` uses to timestamp events, and
+    /// clock, which its instances read as `wasi:clocks`, `database` uses to timestamp events, and
     /// tokens use as their issue time. Its wall time comes from `wall`, and its monotonic time is
     /// tokio's time, which every timer of the kernel and each wait in an instance's `wasi:clocks`
     /// waits on.
@@ -377,18 +372,18 @@ impl Builder {
         }
     }
 
-    /// Stores `object`'s data in `room` instead of on disk under the kernel's state. A kernel
-    /// whose store is in memory takes no lock on disk, so any number of them can run side by side.
-    pub fn room(self, room: Room) -> Builder {
+    /// Keeps the database's bodies in `store` instead of on disk under the kernel's state, where
+    /// the locket has no bucket.
+    pub fn bodies(self, store: Arc<dyn object_store::ObjectStore>) -> Builder {
         Builder {
-            room: Some(room),
+            bodies: Some(store),
             ..self
         }
     }
 
     /// Derives every random value of the kernel and its components from `seed` instead of the
     /// operating system's randomness: each component's WASI randomness, derived from the seed,
-    /// the kernel and the component's name, and `log`'s store ids and Raft node.
+    /// the kernel and the component's name, and `database`'s node ids and Raft timeouts.
     pub fn seed(self, seed: u64) -> Builder {
         Builder {
             seed: blake3::derive_key("locket 2026-12-11 kernel seed", &seed.to_le_bytes()),
@@ -404,7 +399,7 @@ impl Builder {
         }
     }
 
-    /// Starts the kernel: opens `log`, `object`, and on a host `ssh`, starts accepting on its
+    /// Starts the kernel: starts `database`, and on a host `ssh`, starts accepting on its
     /// endpoint, applies its stored declaration, and runs the components the declaration assigns.
     ///
     /// # Errors
@@ -421,7 +416,7 @@ impl Builder {
             tokio::spawn(wire::accept(weak.clone(), inner.endpoint.clone())),
             tokio::spawn(native::own::read(
                 weak.clone(),
-                inner.log.clone(),
+                inner.database.clone(),
                 inner.declarations(),
             )),
         ];
@@ -429,11 +424,11 @@ impl Builder {
             tasks.push(tokio::spawn(native::own::publish_status(
                 weak,
                 inner.changed.clone(),
-                inner.log.clone(),
+                inner.database.clone(),
             )));
             tasks.push(tokio::spawn(native::own::publish_diagnostics(
                 diagnostics,
-                inner.log.clone(),
+                inner.database.clone(),
             )));
         }
         Ok(Kernel {

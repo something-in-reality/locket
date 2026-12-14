@@ -1,6 +1,6 @@
 [package]
 name = "prover"
-description = "Proves a workload: writes its transcript and publishes its proof"
+description = "Proves a workload: publishes its proof, with its transcript as its body"
 version.workspace = true
 license.workspace = true
 edition.workspace = true

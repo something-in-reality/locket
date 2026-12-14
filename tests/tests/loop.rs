@@ -6,8 +6,8 @@ use std::assert_matches;
 use std::cell::RefCell;
 use std::time::Duration;
 
+use schema::database::Record;
 use schema::kernel::Status;
-use schema::log::Record;
 use schema::test::{CLOUD, GUEST, LAPTOP};
 use schema::{Name, Placement, TopicName};
 use tests::guests::verify::prover::prover::{Check, Proof};

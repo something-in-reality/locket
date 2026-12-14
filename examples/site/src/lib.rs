@@ -1,10 +1,10 @@
 //! `site`: the pages of the verification tool.
 //!
-//! `run` folds `verify:proofs@1` into the instance's table of proofs for as long as the instance
+//! `run` folds `verify:proofs@2` into the instance's table of proofs for as long as the instance
 //! runs. `/` lists the proofs in the table. Its form posts to `/prove`, which requests a proof
 //! from `verify:prover` and redirects the person back to `/`. A form from another site is
 //! rejected. `/transcript/<workload>` serves the transcript of the workload's proof, streamed
-//! from `verify:transcripts@1`. A page that reads the table before it has caught up with the
+//! from its body. A page that reads the table before it has caught up with the
 //! topic responds with `503`.
 
 use std::convert::Infallible;
@@ -19,12 +19,12 @@ use http::header::{self, HeaderValue};
 use http::request::Parts;
 use http::{Method, StatusCode};
 use http_body_util::{BodyExt as _, Full, Limited};
-use locket::schema::log::Table;
+use locket::Topic;
+use locket::schema::database::Table;
 use locket::schema::{Error, Result};
-use locket::{Container, Topic};
 use parking_lot::Mutex;
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
-use verify::{Proof, TRANSCRIPTS};
+use verify::Proof;
 use wasip3::http::types::{ErrorCode, Fields, Request, Response};
 use wasip3::http_compat::{IncomingRequestBody, http_from_wasi_request, http_into_wasi_response};
 
@@ -104,13 +104,12 @@ pub fn proofs(proofs: &[Proof]) -> String {
                 body,
                 concat!(
                     "<tr><td>{workload}</td><td>{steps}</td>",
-                    r#"<td><a href="{prefix}{link}">{transcript}</a></td></tr>"#,
+                    r#"<td><a href="{prefix}{link}">transcript</a></td></tr>"#,
                 ),
                 workload = escape(&proof.workload),
                 steps = proof.steps,
                 prefix = TRANSCRIPT,
                 link = link,
-                transcript = escape(&proof.transcript),
             );
         }
         body.push_str("</tbody></table>");
@@ -200,7 +199,7 @@ fn escape(text: &str) -> String {
         })
 }
 
-/// The proofs of `verify:proofs@1`, as `run` last folded them.
+/// The proofs of `verify:proofs@2`, as `run` last folded them.
 static PROOFS: LazyLock<Mutex<Table<Proof>>> = LazyLock::new(Mutex::default);
 
 /// Calls `read` on the table of proofs and returns its result.
@@ -216,7 +215,7 @@ fn folded<T>(read: impl FnOnce(&Table<Proof>) -> T) -> Result<T> {
     Ok(read(&proofs))
 }
 
-/// Folds `verify:proofs@1` from each key's newest event into [`PROOFS`], at each bookmark.
+/// Folds `verify:proofs@2` from each key's newest event into [`PROOFS`], at each bookmark.
 ///
 /// # Errors
 ///
@@ -271,7 +270,7 @@ impl handler::Guest for Site {
     }
 }
 
-/// Returns every proof in `verify:proofs@1`, ordered by workload.
+/// Returns every proof in `verify:proofs@2`, ordered by workload.
 fn listed() -> Result<Vec<Proof>> {
     folded(|table| {
         let proofs = table.iter().filter_map(|(_, proof)| proof.value.clone());
@@ -310,14 +309,13 @@ async fn read(body: IncomingRequestBody) -> Option<Bytes> {
 }
 
 /// Returns a response whose body is the transcript of `workload`'s proof, streamed directly from
-/// its object, or `None` if the workload has no proof.
+/// the proof's body, or `None` if the workload has no proof.
 async fn transcript(workload: String) -> Result<Option<Response>> {
-    let proof = folded(|table| table.get(&workload).and_then(|proof| proof.value.clone()))?;
-    let Some(proof) = proof else {
+    let body = folded(|table| table.get(&workload).and_then(|proof| proof.body))?;
+    let Some(body) = body else {
         return Ok(None);
     };
-    let container = Container::open(&TRANSCRIPTS).await?;
-    let (contents, ended) = container.read(&proof.transcript).await?.into_parts();
+    let (contents, ended) = Topic::<Proof>::new().read(&body).await?.into_parts();
     let headers: [(String, Vec<u8>); 1] =
         [(header::CONTENT_TYPE.as_str().to_owned(), OCTETS.into())];
     let headers = Fields::from_list(&headers).expect("a constant header is valid");
@@ -344,15 +342,12 @@ mod bindings {
         world: "verify:site-component/site",
         with: {
             "locket:component/types@1.0.0": ::locket::component::types,
-            "locket:log/log@1.0.0": ::locket::log::log,
-            "locket:blobstore/types@0.2.0": ::locket::blobstore::types,
-            "locket:blobstore/container@0.2.0": ::locket::blobstore::container,
-            "locket:blobstore/blobstore@0.2.0": ::locket::blobstore::blobstore,
+            "locket:database/database@1.0.0": ::locket::database::database,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:http/types@0.3.2": ::wasip3::http::types,
             "wasi:cli/run@0.3.2": generate,
-            "verify:prover/prover@1.0.0": generate,
+            "verify:prover/prover@2.0.0": generate,
         },
     });
 

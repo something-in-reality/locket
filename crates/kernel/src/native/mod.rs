@@ -1,11 +1,11 @@
-//! The native components a kernel runs, each as its concrete type: `log`, `object`, `proc`,
-//! `ssh` on a host, and `kernel` itself. Also the dispatch of requests to them by target name.
+//! The native components a kernel runs, each as its concrete type: `database`, `proc`, `ssh` on
+//! a host, and `kernel` itself. Also the dispatch of requests to them by target name.
 //!
-//! `log`, `object` and `proc` provide their interfaces to an instance that imports them, linked
-//! into the instance's store ([`State`](crate::state::State)). `kernel` and `ssh` handle
-//! requests: `kernel` receives declarations and returns the one it has stored ([`own`]), and
-//! `ssh` opens a session ([`ssh`]). Any other native component, declared without code, handles
-//! no requests.
+//! `database` and `proc` provide their interfaces to an instance that imports them, linked into
+//! the instance's store ([`State`](crate::state::State)). `kernel`, `database` and `ssh` handle
+//! requests: `kernel` receives declarations and returns the one it has stored ([`own`]),
+//! `database` answers the requests of its instances on other hosts, and `ssh` opens a session
+//! ([`ssh`]). Any other native component, declared without code, handles no requests.
 
 use std::sync::Arc;
 
@@ -16,13 +16,13 @@ use crate::inner::Inner;
 use crate::wire::Head;
 use crate::{Message, Proc};
 
+pub(crate) mod database;
 pub(crate) mod own;
 mod ssh;
 
 /// The native components of a kernel.
 pub(crate) struct Natives {
-    pub(crate) log: log::Component,
-    pub(crate) object: object::Component,
+    pub(crate) database: ::database::Database,
     /// The host's programs, which `proc` and `ssh` run.
     pub(crate) proc: Arc<dyn Proc>,
     /// `ssh`, on a host's kernel.
@@ -30,11 +30,11 @@ pub(crate) struct Natives {
 }
 
 impl Natives {
-    /// Returns the state of the native component `name`. For `log`, this is the state of its
-    /// store. For any other, it is [`State::Running`], since it is linked into the kernel.
+    /// Returns the state of the native component `name`. For `database`, this is the state of
+    /// its member. For any other, it is [`State::Running`], since it is linked into the kernel.
     pub(crate) fn state(&self, name: &str) -> State {
         match name {
-            native::LOG => self.log.state().borrow().clone(),
+            native::DATABASE => self.database.state().borrow().clone(),
             _ => State::Running,
         }
     }
@@ -55,9 +55,9 @@ pub(crate) async fn handle(
     let natives = &inner.natives;
     match request.target.as_str() {
         native::KERNEL => own::handle(inner, request, message),
-        native::OBJECT => {
-            let object = natives.object.clone();
-            object.handle(&request.function, message).await
+        native::DATABASE if request.interface == schema::interface::PEER => {
+            let database = natives.database.clone();
+            database.handle(principal, &request.function, message).await
         }
         native::SSH => match &natives.ssh {
             Some(server) => ssh::open(server, &*natives.proc, principal, request, message),

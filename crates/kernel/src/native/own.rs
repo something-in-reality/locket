@@ -1,5 +1,5 @@
 //! The native component `kernel`: the requests it handles, [`Declare`] and [`Declared`], and its
-//! own work with the log. It applies each newer declaration published on `locket:declaration`,
+//! own work with the database. It applies each newer declaration published on `locket:declaration`,
 //! and on a host it publishes the kernel's status, including its endpoint's addresses, and its
 //! components' diagnostics.
 
@@ -7,12 +7,12 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBuilder};
+use database::Client;
 use futures::StreamExt as _;
-use log::{Log, Offset, Record, Start};
 use schema::Name;
+use schema::database::{Followed, Item, Offset, Record, Start, Table, Topic};
 use schema::declaration::{Declaration, Signed};
 use schema::kernel::{Declare, Declared, Diagnostic, Status};
-use schema::log::{Followed, Item, Table, Topic};
 use schema::native::Request as _;
 use schema::{Error, Result};
 use tokio::sync::{Notify, mpsc, watch};
@@ -63,15 +63,15 @@ pub(crate) fn handle(inner: &Inner, request: &Head, message: Message) -> Result<
 }
 
 /// Applies to `inner` each newer declaration published on `locket:declaration`, as read from
-/// `log`, the kernel's log: first the newest, then each one as it is published. Subscribes again,
-/// with backoff, if the log rejects the subscription, or once the kernel applies another
+/// `database`, the kernel's client: first the newest, then each one as it is published. Subscribes
+/// again, with backoff, if the database refuses the subscription, or once the kernel applies another
 /// declaration, as reported by `declarations`. Returns once the kernel is dropped.
 pub(crate) async fn read(
     inner: Weak<Inner>,
-    log: Log,
+    database: Client,
     mut declarations: watch::Receiver<Option<Arc<Declaration>>>,
 ) {
-    let published = log.topic::<Signed>();
+    let published = Topic::<Signed, Client>::from(database);
     let mut waits = WAITS.build();
     loop {
         let subscribed = tokio::select! {
@@ -130,24 +130,24 @@ fn apply(inner: &Weak<Inner>, event: Record) {
     }
 }
 
-/// Publishes the status of `inner` on `locket:status`, as `log`'s author, whenever the log's
+/// Publishes the status of `inner` on `locket:status`, as the kernel, whenever the database's
 /// latest status for the host differs from the kernel's current status. It checks at start, at
 /// each change to what the kernel runs (signaled through `changed`), at each change to the
-/// endpoint's addresses or to the state of `log`'s store, and at each later event for the host in
-/// the log, which it reads by subscribing to the host's key. While publishing fails, it retries
+/// endpoint's addresses or to the state of `database`, and at each later event for the host in the
+/// database, which it reads by subscribing to the host's key. While publishing fails, it retries
 /// with backoff. It also publishes every [`STATUS`]. Returns once the kernel stops or is dropped.
-pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, log: Log) {
+pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, database: Client) {
     let Some((mut readdressed, mut store)) = inner.upgrade().map(|inner| {
         let readdressed = inner.endpoint.watch_addresses();
-        (readdressed, inner.natives.log.state())
+        (readdressed, inner.natives.database.state())
     }) else {
         return;
     };
     let Some(host) = running(&inner).map(|status| status.host) else {
         return;
     };
-    let statuses = log.topic::<Status>();
-    let mut logged: Option<Followed<Status, Log>> = None;
+    let statuses = Topic::<Status, Client>::from(database);
+    let mut logged: Option<Followed<Status, Client>> = None;
     let mut published: Option<(Offset, Status)> = None;
     let mut every = tokio::time::interval_at(tokio::time::Instant::now() + STATUS, STATUS);
     every.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -205,10 +205,10 @@ fn running(inner: &Weak<Inner>) -> Option<Status> {
 /// `None`, starts from the topic's current state. Cancel safe: a subscription dropped before it
 /// is folded is created again.
 async fn follow(
-    statuses: &Topic<Status, Log>,
+    statuses: &Topic<Status, Client>,
     host: &Name,
-    logged: &mut Option<Followed<Status, Log>>,
-) -> log::Result<()> {
+    logged: &mut Option<Followed<Status, Client>>,
+) -> Result<(), database::Error> {
     match logged {
         Some(logged) => logged.changed().await,
         None => {
@@ -218,7 +218,7 @@ async fn follow(
     }
 }
 
-/// Returns whether the log's latest status for `status`'s host equals `status`. The latest is the
+/// Returns whether the database's newest status for `status`'s host equals `status`. The latest is the
 /// newer, by offset, of the host's event folded in `logged` and the status `published` appended.
 fn holds(
     logged: Option<&Table<Status>>,
@@ -235,9 +235,9 @@ fn holds(
     newest.is_some_and(|(_, newest)| newest == status)
 }
 
-/// Publishes each diagnostic received from `lines` on `locket:diagnostic`, as `log`'s author.
-pub(crate) async fn publish_diagnostics(mut lines: mpsc::Receiver<Diagnostic>, log: Log) {
-    let diagnostics = log.topic::<Diagnostic>();
+/// Publishes each diagnostic received from `lines` on `locket:diagnostic`, as the kernel.
+pub(crate) async fn publish_diagnostics(mut lines: mpsc::Receiver<Diagnostic>, database: Client) {
+    let diagnostics = Topic::<Diagnostic, Client>::from(database);
     while let Some(diagnostic) = lines.recv().await {
         if let Err(error) = diagnostics.publish(&diagnostic).await {
             tracing::debug!("failed to publish a diagnostic: {error}");

@@ -127,7 +127,6 @@ impl Machine {
             async move {
                 let endpoint = net::Endpoint::builder(seed.endpoint_key())
                     .relay(relay)
-                    .alpns(kernel::ALPNS)
                     .bind()
                     .await?;
                 Ok(Kernel::operator(

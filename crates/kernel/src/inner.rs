@@ -29,10 +29,11 @@ use crate::clock::Clock;
 use crate::instance::{self, Change, Jobs, Placed, Shown, Slot};
 use crate::link::Target;
 use crate::native::Natives;
+use crate::native::database::Bridge;
 use crate::network::Network;
-use crate::signer::{Objects, Signer};
+use crate::signer::Signer;
 use crate::wire::{self, Head};
-use crate::{Builder, Directories, Message, Room, web};
+use crate::{Builder, Directories, Message, web};
 
 /// A message whose value is the postcard encoding of the tuple of its values.
 type Raw = Message<Vec<u8>>;
@@ -128,17 +129,17 @@ pub(crate) struct Inner {
     pub(crate) endpoint: net::Endpoint,
     /// The directory of the release's components, if there is one.
     pub(crate) release: Option<PathBuf>,
-    /// The kernel's single clock, read by its instances, `log`, `object` and its tokens.
+    /// The kernel's single clock, read by its instances, `database` and its tokens.
     pub(crate) clock: Clock,
     /// The kernel's seed, from which every random value of the kernel and its components is
     /// derived.
     pub(crate) seed: [u8; 32],
     pub(crate) directories: Directories,
     pub(crate) natives: Natives,
-    /// The log, as accessed by the kernel's principal.
-    pub(crate) log: log::Log,
+    /// The database, as accessed by the kernel's principal.
+    pub(crate) database: database::Client,
     /// The applied declaration, the kernel's membership: who it admits, and which hosts store
-    /// the log and the objects.
+    /// the database's members.
     applied: watch::Sender<Option<Arc<Declaration>>>,
     /// What the kernel runs, and where each import of those components is delivered.
     assignment: Mutex<Option<Arc<Assignment>>>,
@@ -194,34 +195,32 @@ impl Inner {
             release,
             proc,
             clock,
-            room,
+            bodies,
             seed,
             network,
         } = builder;
         let state = &directories.state;
         std::fs::create_dir_all(state.join(native::KERNEL)).map_err(crate::Error::State)?;
         let host = identity.host().cloned();
-        let log = log::Component::new(
-            host.clone(),
-            state.join(native::LOG),
-            endpoint.clone(),
-            Arc::new(clock.clone()),
-            u64::from_le_bytes(seed[..8].try_into().expect("8 bytes")),
-        );
-        let room = room.unwrap_or_else(|| Room::Disk(state.join(native::OBJECT)));
         let made = Arc::new(OnceLock::new());
-        let named = Name::from_static(native::OBJECT);
-        let objects = Objects {
+        let named = Name::from_static(native::DATABASE);
+        let directory = state.join(native::DATABASE);
+        let bodies: Arc<dyn object_store::ObjectStore> = match bodies {
+            Some(bodies) => bodies,
+            None if host.is_none() => Arc::new(object_store::memory::InMemory::new()),
+            None => {
+                let path = directory.join("bodies");
+                std::fs::create_dir_all(&path).map_err(crate::Error::State)?;
+                let disk = object_store::local::LocalFileSystem::new_with_prefix(&path);
+                Arc::new(disk.map_err(crate::Error::Bodies)?)
+            }
+        };
+        let bridge = Bridge {
             inner: made.clone(),
             signer: Signer::of(&identity, &named, clock.clone()),
         };
-        let object = object::Component::open(
-            host.clone(),
-            log.log(identity.principal(&named)),
-            room,
-            objects,
-        )
-        .map_err(crate::Error::Object)?;
+        let randomness = u64::from_le_bytes(seed[..8].try_into().expect("8 bytes"));
+        let database = database::Database::new(host.clone(), directory, bodies, bridge, randomness);
         let ssh = match &identity {
             Identity::Host(credential) => {
                 let keys = ssh::ServerKeys::new(credential.seed(), credential.locket());
@@ -230,10 +229,9 @@ impl Inner {
             }
             Identity::Operator { .. } => None,
         };
-        let own = log.log(identity.principal(&Name::from_static(native::KERNEL)));
+        let own = database.client(identity.principal(&Name::from_static(native::KERNEL)));
         let natives = Natives {
-            log,
-            object,
+            database,
             proc,
             ssh,
         };
@@ -251,7 +249,7 @@ impl Inner {
             seed,
             directories,
             natives,
-            log: own,
+            database: own,
             applied: watch::Sender::new(None),
             kept: Mutex::default(),
             declaring: Mutex::default(),
@@ -363,8 +361,7 @@ impl Inner {
             tracing::warn!("failed to store the declaration: {error}");
         }
         *self.kept.lock() = Some((signed, declaration.clone()));
-        self.natives.log.apply(&declaration);
-        self.natives.object.apply(&declaration);
+        self.natives.database.apply(Arc::clone(&declaration));
         // The slots match the declaration before any request is admitted by it.
         if let Some(host) = &self.derives {
             let assignment = Arc::new(Assignment::of(&declaration, host));
@@ -630,13 +627,7 @@ impl Inner {
     /// Returns whether `target` is a native component: one of the kernel's own, or a component
     /// the assignment declares as native.
     fn native(&self, target: &str) -> bool {
-        let own = [
-            native::KERNEL,
-            native::LOG,
-            native::OBJECT,
-            native::PROC,
-            native::SSH,
-        ];
+        let own = [native::KERNEL, native::DATABASE, native::PROC, native::SSH];
         own.contains(&target)
             || self
                 .assignment()

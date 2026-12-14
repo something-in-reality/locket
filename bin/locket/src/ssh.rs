@@ -1,10 +1,10 @@
 //! `ssh` opens a shell on a host through the host's `ssh` component, which runs `sshd -i` for
 //! each session.
 //!
-//! The operator's kernel runs no components and keeps its blob store in memory. It connects to
-//! the host at the endpoint id derived from the key for the host's name, and reads no log. The
-//! session's keys are derived from the key, so no client file is written. The session attaches
-//! to the terminal of the current process.
+//! The operator's kernel runs no components. It connects to the host at the endpoint id derived
+//! from the key for the host's name, and reads nothing from the database. The session's keys are
+//! derived from the key, so no client file is written. The session attaches to the terminal of
+//! the current process.
 
 use std::collections::BTreeMap;
 use std::io;

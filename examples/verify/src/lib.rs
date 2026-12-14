@@ -1,5 +1,5 @@
-//! The verification tool's contract: the WIT package `verify:prover@1.0.0` under `wit/`, the
-//! proofs on `verify:proofs@1`, and the transcripts in the container `verify:transcripts@1`.
+//! The verification tool's contract: the WIT package `verify:prover@2.0.0` under `wit/`, and the
+//! proofs on `verify:proofs@2`, each with its transcript as its body.
 //!
 //! A workload is proved by its hash chain: BLAKE3 applied `steps` times, starting from the hash
 //! of the workload's name. The proof is the chain's transcript, which contains the state after
@@ -9,26 +9,21 @@
 //! `wit/` also contains the packages used by the tool's worlds, as links to the contract's
 //! packages, so a component's `deps` is `wit/`.
 
-use locket::schema::object::Hash;
+use locket::schema::database::Hash;
 use locket::schema::{Event, Schema, TopicName};
 use serde::{Deserialize, Serialize};
 
-/// The container of transcripts, each stored as the object `<workload>.bin`.
-pub const TRANSCRIPTS: TopicName = TopicName::from_static("verify:transcripts@1");
-
-/// A workload's proof, published by `prover` once the transcript is written.
+/// A workload's proof, published by `prover` with its transcript ([`transcript`]) as its body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Proof {
     /// The workload's name.
     pub workload: String,
     /// The number of steps in its hash chain.
     pub steps: u32,
-    /// The name of the transcript's object in [`TRANSCRIPTS`].
-    pub transcript: String,
 }
 
 impl Event for Proof {
-    const TOPIC: TopicName = TopicName::from_static("verify:proofs@1");
+    const TOPIC: TopicName = TopicName::from_static("verify:proofs@2");
     type Key = String;
 
     fn key(&self) -> String {

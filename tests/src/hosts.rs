@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 use identity::{Credential, EndpointId, Names, RelayUrl, Root, SecretKey, Seed};
-use kernel::{Directories, Kernel, Room};
+use kernel::{Directories, Kernel};
 use net::{Loopback, Network};
 use object_store::memory::InMemory;
 use parking_lot::Mutex;
@@ -56,8 +56,8 @@ pub(crate) struct Hosts {
     pub(crate) nix: Nix,
     pub(crate) internet: Internet,
     machines: Mutex<BTreeMap<Name, Machine>>,
-    /// The store in which each host's `object` component keeps its objects, in place of its
-    /// disk. It is in memory, so every read and write is ordered with the simulation's tasks.
+    /// The store in which each host's `database` keeps bodies, in place of its disk. It is in
+    /// memory, so every read and write is ordered with the simulation's tasks.
     stores: Mutex<BTreeMap<Name, InMemory>>,
     running: Mutex<BTreeMap<Name, Kernel>>,
     /// The hypervisor of each Mac.
@@ -167,7 +167,7 @@ impl Hosts {
         match &self.loopback {
             Some(loopback) => {
                 let endpoint = net::Endpoint::builder(key).loopback(loopback);
-                let endpoint = endpoint.alpns(kernel::ALPNS).bind();
+                let endpoint = endpoint.bind();
                 endpoint.await.expect("the endpoint binds on loopback")
             }
             None => self.network.endpoint(id, addresses),
@@ -241,7 +241,7 @@ impl Hosts {
             .proc(programs)
             .clock(self.clock)
             .seed(self.seed)
-            .room(Room::Memory(self.store(host)))
+            .bodies(Arc::new(self.store(host)))
             .network(self.reach(host.as_str()))
             .start()
             .await
@@ -447,10 +447,9 @@ impl Host {
         }
     }
 
-    /// Returns the store in which the host's `object` component keeps its objects, as stored on
-    /// its disk.
+    /// Returns the store in which the host's `database` keeps bodies, as stored on its disk.
     #[must_use]
-    pub fn objects(&self) -> InMemory {
+    pub fn bodies(&self) -> InMemory {
         self.hosts.store(&self.name)
     }
 

@@ -1,25 +1,20 @@
 //! `locket:identity`: each component's tokens, signed with the P-256 key of its principal, and
 //! its named keys and signatures ([`Signer`]). Each named key is a P-256 key derived from the
 //! component's seed and the name under a separate context, so no name yields the tokens' key.
-//! Also `object`'s tokens for its exchange ([`Objects`]).
 
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::Arc;
 
-use futures::future::BoxFuture;
 use identity::{Claims, Component, Locket, Seed};
-use net::Message;
 use p256::ecdsa::SigningKey;
-use schema::{Error, Name, native};
+use schema::{Error, Name};
 use wasmtime::component::{Accessor, HasData, Linker};
-use wasmtime_wasi::{HostMonotonicClock, HostWallClock};
+use wasmtime_wasi::HostWallClock;
 
 use crate::bindings::component::types::Error as Failed;
 use crate::bindings::identity::identity as served;
 use crate::clock::Clock;
 use crate::inner::{Identity, Inner};
 use crate::state::State;
-use crate::web;
-use crate::wire::Head;
 
 /// The seed a component's named keys are derived from: the component's own seed on a host, and
 /// the locket's seed on the operator's kernel, whose components act as the operator.
@@ -51,7 +46,7 @@ pub(crate) struct Signer {
     /// The audiences listed in the component's grant, or `None` for any audience.
     audiences: Option<Vec<String>>,
     /// The kernel's clock, whose wall time is a token's issue time.
-    clock: Clock,
+    pub(crate) clock: Clock,
 }
 
 impl Signer {
@@ -143,55 +138,5 @@ impl<T> served::HostWithStore<T> for Served {
     async fn sign(accessor: &Accessor<T, Self>, name: String, data: Vec<u8>) -> Answer<Vec<u8>> {
         let named = accessor.with(|mut access| Arc::clone(&access.get().named));
         Ok(Ok(identity::sign(&named.key(&name), &data).to_vec()))
-    }
-}
-
-/// The kernel functions available to `object`: requests to `object` on another host, `object`'s
-/// own tokens, and requests to the internet through `edge`.
-pub(crate) struct Objects {
-    /// The kernel, once it is created.
-    pub(crate) inner: Arc<OnceLock<Weak<Inner>>>,
-    pub(crate) signer: Signer,
-}
-
-impl object::Kernel for Objects {
-    fn now(&self) -> std::time::Duration {
-        std::time::Duration::from_nanos(HostMonotonicClock::now(&self.signer.clock))
-    }
-
-    fn send(
-        &self,
-        request: web::HttpRequest,
-    ) -> BoxFuture<'static, Result<web::HttpResponse, wasmtime_wasi_http::Error>> {
-        let inner = self.inner.get().and_then(Weak::upgrade);
-        Box::pin(async move {
-            let inner = inner.ok_or(wasmtime_wasi_http::Error::DestinationUnavailable)?;
-            inner.fetch(request).await
-        })
-    }
-
-    fn request(
-        &self,
-        host: &Name,
-        function: &'static str,
-        message: Message,
-    ) -> BoxFuture<'static, schema::Result<Message>> {
-        let inner = self.inner.get().and_then(Weak::upgrade);
-        let host = host.clone();
-        Box::pin(async move {
-            let inner = inner.ok_or_else(|| Error::Retry("kernel stopped".into()))?;
-            let object = Name::from_static(native::OBJECT);
-            let head = Head {
-                sender: object.clone(),
-                target: object,
-                interface: schema::object::INTERFACE.to_owned(),
-                function: function.to_owned(),
-            };
-            inner.send(head, Some(&host), message).await
-        })
-    }
-
-    fn token(&self, audience: &str) -> schema::Result<String> {
-        self.signer.token(audience)
     }
 }

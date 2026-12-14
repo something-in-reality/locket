@@ -1,11 +1,7 @@
 memory = "64 MiB"
 
 [grants]
-topics = { "verify:proofs@1" = "write" }
-containers = { "verify:transcripts@1" = "write" }
+topics = { "verify:proofs@2" = "write" }
 
-[topics."verify:proofs@1"]
-compact = true
-
-[topics."verify:transcripts@1"]
+[topics."verify:proofs@2"]
 compact = true

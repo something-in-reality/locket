@@ -1,10 +1,10 @@
 //! The next step a NixOS host takes toward a system, as a pure function of the stage of the
 //! host's switch to that system and of the observed state of the host.
 //!
-//! A switch is tried, confirmed when the log acknowledges `Confirming` while the host is running
-//! the system, and reverted if it is not confirmed. An in-place switch is reverted by a transient
-//! timer; a switch by reboot is reverted by systemd-boot's boot counting, with each entry the
-//! profile installs counted for one boot.
+//! A switch is tried, confirmed when the database acknowledges `Confirming` while the host is
+//! running the system, and reverted if it is not confirmed. An in-place switch is reverted by a
+//! transient timer; a switch by reboot is reverted by systemd-boot's boot counting, with each
+//! entry the profile installs counted for one boot.
 //!
 //! 1. `Fetching`: everything the host needs, including its system, is fetched. If the host is
 //!    then running the system, the switch's success is published. A system that
@@ -29,9 +29,9 @@
 //! started. `locket-boot-check.service` waits for it before `boot-complete.target`, after which
 //! systemd marks the boot as good. If it is not confirmed within its period, the check fails, the
 //! host reboots, and systemd-boot falls back to the previous entry. The boot into a system that a
-//! switch rebooted into is confirmed once the log has acknowledged `Confirming`. Any other counted
-//! boot, such as a host's first boot of a system it switched to in place, is confirmed once a
-//! round has read the log.
+//! switch rebooted into is confirmed once the database has acknowledged `Confirming`. Any other
+//! counted boot, such as a host's first boot of a system it switched to in place, is confirmed
+//! once a round has read the database.
 //!
 //! Each step is computed from the observed state, so a component restarted at any step resumes
 //! there. A switch starts in `Fetching`, because the host fetches what the declaration installs on
@@ -301,7 +301,7 @@ fn switching(target: &StorePath, observed: &Observed, running: bool) -> Step<Act
     }
 }
 
-/// Returns the step of a switch to `target` after the log has acknowledged that the host is
+/// Returns the step of a switch to `target` after the database has acknowledged that the host is
 /// running it.
 fn confirming(target: &StorePath, observed: &Observed, running: bool) -> Step<Act> {
     if let Unit::Failed(why) = &observed.revert {

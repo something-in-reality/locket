@@ -10,7 +10,7 @@
 //!    built to compute the declaration. An error here changes nothing, because the operator's
 //!    kernel has not started.
 //! 2. [`Observed::read`]: the operator's kernel finds the running declaration from the hosts and
-//!    the log, and sends it to each host that does not have it ([`Operator::running`]). It also
+//!    the database, and sends it to each host that does not have it ([`Operator::running`]). It also
 //!    reads each host's status, which shows whether this Mac is installed and the addresses of
 //!    hosts that no provider lists, and whether an attempt at the running declaration's serial
 //!    was rejected. The new declaration gets the serial after the running one.
@@ -31,11 +31,10 @@ use bytes::Bytes;
 use futures::stream::{self, BoxStream, StreamExt as _, TryStreamExt as _};
 use identity::{Credential, Names, Root, Seed};
 use kernel::{Kernel, Message};
-use log::Put;
 use manifest::{Evaluated, Keys, Manifest};
+use schema::database::{Database as _, Put};
 use schema::declaration::{Component, Declaration, Platform, Signed};
 use schema::kernel::Status;
-use schema::log::Log as _;
 use schema::nix::{COPY, Import, Missing, StorePath};
 use schema::provider::{Change, Resources};
 use schema::{Event as _, Name, Transient as _, native};
@@ -70,10 +69,10 @@ pub enum Refusal {
     /// Nix fails to evaluate the files, or an app's flake.
     #[error("failed to evaluate the locket with nix")]
     Nix(#[source] crate::nix::Error),
-    /// The log does not respond, and no other source shows what is running, or a declaration
+    /// The database does not respond, and no other source shows what is running, or a declaration
     /// is being published.
-    #[error("the log is unreachable")]
-    Unreachable(#[source] log::Error),
+    #[error("the database is unreachable")]
+    Unreachable(#[source] database::Error),
     /// Neither any host nor the operator's kernel has a declaration.
     #[error("no declaration has been published")]
     Undeclared,
@@ -135,7 +134,7 @@ impl Refusal {
 /// # Errors
 ///
 /// Returns a [`Refusal`] before anything outside the locket changes, and the errors of the key,
-/// the files, the kernel, the log and `out`.
+/// the files, the kernel, the database and `out`.
 pub(crate) async fn deploy(
     machine: &Machine,
     within: &Within,
@@ -292,28 +291,28 @@ pub(crate) struct Observed {
     pub(crate) running: Option<Running>,
     /// The serial of the declaration each responding host has stored, if any.
     pub(crate) serials: BTreeMap<Name, Option<u64>>,
-    /// Each host's latest status in the log.
+    /// Each host's latest status in the database.
     pub(crate) statuses: BTreeMap<Name, Status>,
-    /// Whether the log records a rejected attempt at the running declaration's serial: a build
+    /// Whether the database records a rejected attempt at the running declaration's serial: a build
     /// of a store path that a host has, or a host's switch.
     pub(crate) rejected: bool,
 }
 
 impl Observed {
-    /// Reads the state through `operator`'s kernel `kernel`: the hosts and the log, and, if a
-    /// declaration is running and the log responded, each status and rejected attempt in the
-    /// log. Before the locket's first deploy there is no log to read.
+    /// Reads the state through `operator`'s kernel `kernel`: the hosts and the database, and, if a
+    /// declaration is running and the database responded, each status and rejected attempt in the
+    /// database. Before the locket's first deploy the database has nothing to read.
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`Operator::running`], and [`Refusal::Unreachable`] if the log
+    /// Returns the errors of [`Operator::running`], and [`Refusal::Unreachable`] if the database
     /// does not respond.
     async fn read(operator: &Operator<'_>, kernel: &Kernel) -> Result<Observed> {
         let (running, serials) = operator.running(kernel).await?;
         let logged = running.as_ref().filter(|running| running.logged.is_some());
         let (statuses, rejected) = match logged {
             Some(running) => {
-                let statuses = reached(watch::statuses(kernel.log()))
+                let statuses = reached(watch::statuses(&operator::database(kernel)))
                     .await
                     .map_err(Refusal::Unreachable)?;
                 (
@@ -400,7 +399,7 @@ impl Deploy<'_> {
     ///
     /// Returns [`Refusal::Cancelled`] and [`Refusal::Unasked`] if the person does not consent,
     /// [`Refusal::Superseded`] if another deploy published first, and the errors of the
-    /// kernel, the log and `out`.
+    /// kernel, the database and `out`.
     async fn run(
         &mut self,
         observed: &Observed,
@@ -806,7 +805,7 @@ async fn applied<S: Resources>(
 }
 
 /// Returns whether a deploy signs the plan's declaration: it differs from the running one, or the
-/// log records a rejected attempt at the running one.
+/// database records a rejected attempt at the running one.
 fn signs(plan: &Plan, observed: &Observed) -> bool {
     plan.declares() || observed.rejected
 }
@@ -868,33 +867,34 @@ fn credentials(
     hosts.map(|host| (host.clone(), credential(host))).collect()
 }
 
-/// Publishes the declaration of `current` to the log, conditional on the log's state when it was
+/// Publishes the declaration of `current` to the database, conditional on the database's state when it was
 /// read, or on its current state if it did not respond then ([`operator::after`]). A declaration
-/// already in the log is not published again. If the log has changed since it was read, it is
+/// already in the database is not published again. If the database has changed since it was read, it is
 /// read again, because an append may have succeeded and its response been lost.
 ///
 /// # Errors
 ///
 /// Returns [`Refusal::Superseded`] if another declaration was published after it,
-/// [`Refusal::Unreachable`] if the log does not respond, and the errors of the log.
+/// [`Refusal::Unreachable`] if the database does not respond, and the errors of the database.
 async fn publish(operator: &Operator<'_>, kernel: &Kernel, current: &Running) -> Result<()> {
     let read = || async { operator::logged(kernel).await.map_err(Refusal::Unreachable) };
     let mut logged = match &current.logged {
         Some(logged) => logged.clone(),
         None => read().await?,
     };
-    let log = kernel.log();
+    let database = operator::database(kernel);
     loop {
-        let Some(when) = operator::after(&operator.seed().id(), current, &logged)? else {
+        let Some(expected) = operator::after(&operator.seed().id(), current, &logged)? else {
             return Ok(());
         };
-        let put = Put {
+        let put = || Put {
             topic: Signed::TOPIC,
             key: String::new(),
             value: Some(schema::encode(&current.signed)),
-            when: Some(when),
+            body: None,
+            expected: Some(expected),
         };
-        match retried(|| log.append(vec![put.clone()])).await {
+        match retried(|| database.append(vec![put()])).await {
             Ok(Ok(_)) => return Ok(()),
             Ok(Err(_)) => logged = read().await?,
             Err(error) if error.is_transient() => return Err(Refusal::Unreachable(error).into()),

@@ -5,11 +5,9 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use bindings::{exports, locket, wasi, wit_future, wit_stream};
 use exports::test::probe::probe::Guest;
-use locket::blobstore::blobstore;
-use locket::blobstore::types::ObjectId;
 use locket::component::types::Error;
+use locket::database::database;
 use locket::identity::identity;
-use locket::log::log;
 use locket::proc::proc::{self, Command};
 use wasi::clocks::system_clock::{self, Instant};
 use wasi::config::store as config;
@@ -94,28 +92,9 @@ async fn drain(mut stream: StreamReader<u8>) -> Vec<u8> {
     }
 }
 
-/// Returns the end result of an object's value whose future was dropped without being written.
+/// Returns the end of a body whose future was dropped without being written.
 fn unfinished() -> Result<(), Error> {
-    Err(Error::Reject("the value is unfinished".to_owned()))
-}
-
-/// Writes `content` as the object `id`. The stream ends, and the future is written `ok` if
-/// `finished` is true, otherwise it is dropped without being written.
-async fn write_object(id: ObjectId, content: Vec<u8>, finished: bool) -> Result<(), Error> {
-    let container = blobstore::get_container(id.container).await?;
-    let (mut stream, value) = wit_stream::new::<u8>();
-    let (end, ended) = wit_future::new::<Result<(), Error>>(unfinished);
-    let write = async move {
-        stream.write_all(content).await;
-        drop(stream);
-        if finished {
-            drop(end.write(Ok(())).await);
-        } else {
-            drop(end);
-        }
-    };
-    let (written, ()) = futures::join!(container.write_data(id.object, (value, ended)), write);
-    written
+    Err(Error::Reject("the body is unfinished".to_owned()))
 }
 
 impl Guest for Probe {
@@ -259,20 +238,61 @@ impl Guest for Probe {
     }
 
     async fn append(topic: String, key: String, value: Vec<u8>) -> Result<u64, Error> {
-        let put = log::Put {
+        let put = database::Put {
             topic,
             key,
             value: Some(value),
-            when: None,
+            body: None,
+            expected: None,
         };
-        let appended = log::append(vec![put]).await?;
+        let appended = database::append(vec![put]).await?;
         appended.map_err(|_| Error::Reject("an unconditional append conflicted".to_owned()))
+    }
+
+    async fn attach(
+        topic: String,
+        key: String,
+        value: Vec<u8>,
+        body: Vec<u8>,
+        finished: bool,
+    ) -> Result<Result<u64, Error>, Error> {
+        let (mut stream, bytes) = wit_stream::new::<u8>();
+        let (end, ended) = wit_future::new::<Result<(), Error>>(unfinished);
+        let put = database::Put {
+            topic,
+            key,
+            value: Some(value),
+            body: Some((bytes, ended)),
+            expected: None,
+        };
+        let write = async move {
+            stream.write_all(body).await;
+            drop(stream);
+            if finished {
+                drop(end.write(Ok(())).await);
+            } else {
+                drop(end);
+            }
+        };
+        let (appended, ()) = futures::join!(database::append(vec![put]), write);
+        let conflicted = |_| Error::Reject("an unconditional append conflicted".to_owned());
+        Ok(appended.and_then(|appended| appended.map_err(conflicted)))
+    }
+
+    async fn read(hash: Vec<u8>) -> Result<Result<Vec<u8>, Error>, Error> {
+        let read = async {
+            let (stream, ended) = database::read(hash).await?;
+            let bytes = drain(stream).await;
+            ended.await?;
+            Ok(bytes)
+        };
+        Ok(read.await)
     }
 
     async fn fold(offset: u64) -> Result<Vec<(String, u64, Vec<u8>)>, Error> {
         use ::locket::Topic;
         use ::locket::schema::certificate::Certificate;
-        use ::locket::schema::log::{Start, Table};
+        use ::locket::schema::database::{Start, Table};
         use ::locket::schema::{self, Error as Refusal};
 
         let refused = |error| match error {
@@ -296,54 +316,5 @@ impl Guest for Probe {
             )
         });
         Ok(rows.collect())
-    }
-
-    async fn write_object(
-        id: ObjectId,
-        content: Vec<u8>,
-        finished: bool,
-    ) -> Result<Result<(), Error>, Error> {
-        Ok(write_object(id, content, finished).await)
-    }
-
-    async fn read_object(
-        id: ObjectId,
-        start: u64,
-        end: u64,
-        replacement: Option<Vec<u8>>,
-    ) -> Result<Result<Vec<u8>, Error>, Error> {
-        let read = async {
-            let container = blobstore::get_container(id.container.clone()).await?;
-            let (stream, ended) = container.get_data(id.object.clone(), start, end).await?;
-            if let Some(replacement) = replacement {
-                write_object(id, replacement, true).await?;
-            }
-            let bytes = drain(stream).await;
-            ended.await?;
-            Ok(bytes)
-        };
-        Ok(read.await)
-    }
-
-    async fn copy_object(
-        source: ObjectId,
-        destination: ObjectId,
-    ) -> Result<Result<(), Error>, Error> {
-        Ok(blobstore::copy_object(source, destination).await)
-    }
-
-    async fn move_object(
-        source: ObjectId,
-        destination: ObjectId,
-    ) -> Result<Result<(), Error>, Error> {
-        Ok(blobstore::move_object(source, destination).await)
-    }
-
-    async fn delete_object(id: ObjectId) -> Result<Result<(), Error>, Error> {
-        let deleted = async {
-            let container = blobstore::get_container(id.container).await?;
-            container.delete_object(id.object).await
-        };
-        Ok(deleted.await)
     }
 }

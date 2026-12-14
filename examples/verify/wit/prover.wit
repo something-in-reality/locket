@@ -1,16 +1,16 @@
-package verify:prover@1.0.0;
+package verify:prover@2.0.0;
 
-/// Proves workloads: a workload's transcript, kept as an object, and its proof, published.
+/// Proves workloads: a workload's proof, published with its transcript as its body.
 interface prover {
     use locket:component/types@1.0.0.{error};
 
     /// A workload proved.
     record proved {
-        /// The transcript's object in the container `verify:transcripts@1`.
+        /// The BLAKE3 hash of the transcript, 64 hexadecimal digits.
         transcript: string,
     }
 
-    /// Proves `workload` in `steps` steps of its hash chain: writes the transcript, then
-    /// publishes the proof on `verify:proofs@1`.
+    /// Proves `workload` in `steps` steps of its hash chain: publishes the proof on
+    /// `verify:proofs@2`, its transcript its body.
     prove: async func(workload: string, steps: u32) -> result<proved, error>;
 }

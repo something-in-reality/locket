@@ -20,7 +20,7 @@ manifest = { workspace = true, features = ["test-utils"] }
 kernel.workspace = true
 # The network in memory, and iroh on loopback.
 net = { workspace = true, features = ["test-utils"] }
-log.workspace = true
+database.workspace = true
 ssh.workspace = true
 # The command in process.
 cli.workspace = true
@@ -49,7 +49,7 @@ serde_json.workspace = true
 # `edge`'s `component.toml` as the simulation releases it.
 toml.workspace = true
 tempfile.workspace = true
-# Each host's store of objects, in memory.
+# Each host's bodies, in memory.
 object_store.workspace = true
 # The schedule of faults, drawn from the seed.
 rand.workspace = true

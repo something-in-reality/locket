@@ -450,7 +450,7 @@ fn a_buckets_access_is_a_federated_credential_with_no_stored_key() {
             file: PROJECT_FILE.into(),
         };
         let backup = bucket::Bucket {
-            host: "cloud".into(),
+            host: Some("cloud".into()),
             name: "backup".into(),
             writer: "component:secrets@cloud".into(),
             key: "{}".into(),
@@ -478,7 +478,7 @@ fn a_buckets_access_is_a_federated_credential_with_no_stored_key() {
             },
         });
         let written = bucket::BucketAccess {
-            host: "cloud".into(),
+            host: Some("cloud".into()),
             name: "backup".into(),
             url: format!("gs://{PROJECT}-test-cloud-backup"),
             audience,

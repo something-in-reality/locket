@@ -1,6 +1,6 @@
 [package]
 name = "verify"
-description = "The verification tool's contract: `verify:prover@1.0.0`, its proofs and its transcripts"
+description = "The verification tool's contract: `verify:prover@2.0.0` and its proofs"
 version.workspace = true
 license.workspace = true
 edition.workspace = true

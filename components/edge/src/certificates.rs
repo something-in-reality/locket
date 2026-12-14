@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use locket::filesystem::failed;
 use locket::schema::certificate::Certificate;
-use locket::schema::log::Table;
+use locket::schema::database::Table;
 use locket::schema::{Error, Hostname, Result};
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};

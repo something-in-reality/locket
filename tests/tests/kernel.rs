@@ -10,12 +10,11 @@ use futures::StreamExt as _;
 use futures::stream;
 use identity::EndpointId;
 use kernel::Message;
-use log::Start;
 use manifest::{Locket, Role};
 use schema::certificate::Certificate;
+use schema::database::{Start, Table};
 use schema::declaration::{Declaration, Platform, Signed};
 use schema::kernel::{Declare, Declared, Diagnostic, Ended, State, Status};
-use schema::log::Table;
 use schema::native;
 use schema::nix::{Stage, Switch};
 use schema::test::{CLOUD, GUEST, LAPTOP};
@@ -144,7 +143,7 @@ async fn state(sim: &Sim, placement: &Placement, holds: impl Fn(&State) -> bool)
     .await
 }
 
-/// Returns each diagnostic in the log, with the host whose kernel published it.
+/// Returns each diagnostic in the database, with the host whose kernel published it.
 async fn diagnostics(sim: &Sim) -> Vec<(Name, Diagnostic)> {
     let records = sim.records(&Diagnostic::TOPIC).await.into_iter();
     let decoded = records.map(|record| record.decode::<Diagnostic>().expect("a diagnostic"));
@@ -489,7 +488,7 @@ fn a_host_applies_a_declaration_published_on_the_log() {
         let sim = Sim::new(locket()).await;
         let serial = sim.declaration().serial + 1;
         let newer = sim.unstated(|declaration| declaration.serial = serial);
-        let declarations = sim.operator().log().topic::<Signed>();
+        let declarations = sim.operator().topic::<Signed>();
         declarations.publish(&newer).await.expect("published");
         for host in HOSTS {
             let host = sim.host(&host);
@@ -615,20 +614,22 @@ fn lines_written_faster_than_the_log_takes_them_are_lost_and_counted_in_the_next
 }
 
 #[test]
-fn a_log_store_that_does_not_open_is_not_running_until_it_opens() {
+fn a_database_store_that_does_not_open_is_not_running_until_it_opens() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let guest = sim.host(&GUEST);
-        let store = guest.directories().state.join(native::LOG);
+        let store = guest.directories().state.join(native::DATABASE);
         drop(std::fs::remove_dir_all(&store));
         std::fs::write(&store, b"").expect("a file where the store's directory is");
         sim.configure(|locket| {
             let guest = locket.hosts.get_mut(&GUEST).expect("guest");
-            guest.roles.insert(Role::Log);
+            guest.roles.insert(Role::Database);
         });
-        let log = placed(native::LOG, GUEST);
+        let database = placed(native::DATABASE, GUEST);
         let opened = async {
-            let failed = state(&sim, &log, |state| matches!(state, State::Restarting(_)));
+            let failed = state(&sim, &database, |state| {
+                matches!(state, State::Restarting(_))
+            });
             let failed = failed.await;
             std::fs::remove_file(&store).expect("the file is removed");
             failed
@@ -636,7 +637,7 @@ fn a_log_store_that_does_not_open_is_not_running_until_it_opens() {
         let (deployed, failed) = tokio::join!(sim.run(deploy()), opened);
         assert_matches!(failed, State::Restarting(Ended::State(_)));
         assert_matches!(deployed.exit, Ok(Exit::Converged | Exit::Failed));
-        state(&sim, &log, |state| *state == State::Running).await;
+        state(&sim, &database, |state| *state == State::Running).await;
     });
 }
 
@@ -722,7 +723,7 @@ fn a_component_folds_a_topic_as_the_kernel_does() {
             .start()
             .await;
         let probe = placed("probe", CLOUD);
-        let certificates = sim.operator().log().topic::<Certificate>();
+        let certificates = sim.operator().topic::<Certificate>();
         let certificate = |name: &str, chain: &str| Certificate {
             name: name.parse().expect("a hostname"),
             chain: chain.to_owned(),
@@ -762,9 +763,9 @@ fn a_component_restarted_refolds_and_acts_on_the_newest_declaration() {
         let linux = |roles: &[Role]| host(Platform::Aarch64Linux, roles.iter().copied());
         let logs = Locket {
             hosts: BTreeMap::from([
-                (GUEST, linux(&[Role::Builder, Role::Log])),
-                (CLOUD, linux(&[Role::Log, Role::Object])),
-                (store.clone(), linux(&[Role::Log])),
+                (GUEST, linux(&[Role::Builder, Role::Database])),
+                (CLOUD, linux(&[Role::Database])),
+                (store.clone(), linux(&[Role::Database])),
             ]),
             apps: BTreeMap::new(),
             ..locket()

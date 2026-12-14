@@ -4,10 +4,6 @@
 //! the [`Head`] and the values, and its streams are the request's streams. The response's value
 //! is the postcard encoding of an [`Answer`], which contains the values or the target's error, and
 //! its streams are the response's streams. Both types are defined in `schema` ([`schema::wire`]).
-//! In addition to requests, the endpoint accepts streams of the log's protocol. A log stream
-//! comes either from `log` on the host that the declaration lists with the peer's key, or from
-//! the operator.
-//!
 //! The endpoint accepts connections only from members ([`Members`]): an endpoint whose key is
 //! listed in the declaration the kernel applies, or the locket's key, which is the only member of
 //! a kernel that has no declaration. A request is handled until it is answered or its sender
@@ -68,9 +64,8 @@ impl net::Members for Members {
 }
 
 /// Passes each request that arrives at `endpoint` to the kernel `inner`, with the peer's
-/// principal, and each stream of the log's protocol to the kernel's `log`. Returns once the
-/// endpoint is closed or the kernel is dropped, and then ends each request and stream it passed
-/// on, so the kernel releases the resources it kept for them as it stops.
+/// principal. Returns once the endpoint is closed or the kernel is dropped, and then ends each
+/// request it passed on, so the kernel releases the resources it kept for them as it stops.
 pub(crate) async fn accept(inner: Weak<Inner>, endpoint: net::Endpoint) {
     let mut handed = JoinSet::new();
     while let Some(incoming) = endpoint.accept().await {
@@ -93,12 +88,6 @@ pub(crate) async fn accept(inner: Weak<Inner>, endpoint: net::Endpoint) {
                         drop(answer.send(answered));
                     }
                 });
-            }
-            Incoming::BiStream { peer, alpn, stream } if alpn == log::ALPN => {
-                if let Some(from) = inner.principal(peer, &Name::from_static(native::LOG)) {
-                    let log = inner.natives.log.clone();
-                    handed.spawn(async move { log.serve(from, stream).await });
-                }
             }
             Incoming::BiStream { .. } => {}
         }

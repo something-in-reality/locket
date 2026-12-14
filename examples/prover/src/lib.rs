@@ -1,16 +1,16 @@
 //! `prover`: proves a workload.
 //!
 //! A request names a workload and the number of steps in its hash chain. The prover checks the
-//! request ([`check`]), writes the chain's transcript ([`verify::transcript`]) as the object
-//! [`object`] in `verify:transcripts@1`, then publishes the proof ([`proof`]) on
-//! `verify:proofs@1`. Proving a workload again replaces the earlier proof, and its object
-//! replaces the earlier transcript.
+//! request ([`check`]), then publishes the proof ([`proof`]) on `verify:proofs@2`, with the chain's
+//! transcript ([`verify::transcript`]) as its body. Proving a workload again replaces the earlier
+//! proof and its transcript.
 
 use bindings::exports::verify::prover::prover::{Guest, Proved};
 use locket::component::types::Error as Failed;
+use locket::schema::database::Hash;
 use locket::schema::{Error, Result};
-use locket::{Container, Topic};
-use verify::{Proof, TRANSCRIPTS};
+use locket::{Contents, Topic};
+use verify::Proof;
 
 /// The maximum number of steps a request may ask for.
 pub const STEPS: u32 = 1 << 20;
@@ -38,19 +38,9 @@ pub fn check(workload: &str, steps: u32) -> Result<()> {
     Ok(())
 }
 
-/// Returns the name of `workload`'s transcript in `verify:transcripts@1`: the workload's name
-/// with the extension `.bin`.
-pub fn object(workload: &str) -> String {
-    format!("{workload}.bin")
-}
-
 /// Returns the proof of `steps` steps of `workload`.
 pub fn proof(workload: String, steps: u32) -> Proof {
-    Proof {
-        transcript: object(&workload),
-        workload,
-        steps,
-    }
+    Proof { workload, steps }
 }
 
 /// The component, which exports `verify:prover/prover`.
@@ -62,18 +52,17 @@ impl Guest for Prover {
     }
 }
 
-/// Proves `workload` in `steps` steps by writing its transcript and then publishing its proof.
+/// Proves `workload` in `steps` steps by publishing its proof with its transcript as its body.
 async fn prove(workload: String, steps: u32) -> Result<Proved> {
     check(&workload, steps)?;
     let proof = proof(workload, steps);
     let transcript = verify::transcript(&proof.workload, proof.steps);
-    Container::open(&TRANSCRIPTS)
-        .await?
-        .write(&proof.transcript, transcript)
+    let hash = Hash::of(&transcript);
+    Topic::<Proof>::new()
+        .set_with(&proof, Contents::bytes(transcript))
         .await?;
-    Topic::<Proof>::new().set(&proof).await?;
     Ok(Proved {
-        transcript: proof.transcript,
+        transcript: hash.to_string(),
     })
 }
 
@@ -88,12 +77,9 @@ mod bindings {
         world: "verify:prover-component/prover",
         with: {
             "locket:component/types@1.0.0": ::locket::component::types,
-            "locket:log/log@1.0.0": ::locket::log::log,
+            "locket:database/database@1.0.0": ::locket::database::database,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
-            "locket:blobstore/types@0.2.0": ::locket::blobstore::types,
-            "locket:blobstore/container@0.2.0": ::locket::blobstore::container,
-            "locket:blobstore/blobstore@0.2.0": ::locket::blobstore::blobstore,
         },
     });
 

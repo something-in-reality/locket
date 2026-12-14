@@ -1,6 +1,6 @@
 //! The command: `deploy` computes the declaration, shows the plan, changes nothing before the
 //! operator consents, and follows every host until it runs the declaration; `status` reads the
-//! hosts from the log.
+//! hosts from the database.
 
 use std::assert_matches;
 use std::collections::BTreeMap;
@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use http::Method;
 use manifest::{Bucket, Locket, Role};
+use schema::database::Record;
 use schema::declaration::{Platform, Signed};
 use schema::kernel::{Declare, Status};
-use schema::log::Record;
 use schema::native;
 use schema::nix::Switch;
 use schema::test::{CLOUD, GUEST, HOSTNAME, LAPTOP};
@@ -54,10 +54,7 @@ fn twice() -> Locket {
 
 /// Returns a locket of a Mac, `laptop`, and its guest, `vm`, which the Mac's hypervisor creates.
 fn guested() -> Locket {
-    let mut vm = host(
-        Platform::Aarch64Linux,
-        [Role::Log, Role::Object, Role::Builder],
-    );
+    let mut vm = host(Platform::Aarch64Linux, [Role::Database, Role::Builder]);
     vm.machine = Some(machine(json!({ "hypervisor": {
         "host": "laptop", "memory": "4GiB", "disk": "20GiB",
     }})));
@@ -83,7 +80,7 @@ fn kernel(host: Name) -> Placement {
 }
 
 /// The state outside the locket that a deploy changes: each vendor's writes, each declaration in
-/// the log, and the operations on each host's machine.
+/// the database, and the operations on each host's machine.
 type Outside = ([Vec<(Method, String)>; 3], Vec<Record>, [Vec<Op>; 3]);
 
 /// Returns what is outside the locket of `sim`.
@@ -194,7 +191,7 @@ fn a_missed_first_hand_is_recovered() {
         let mut logs = locket();
         for builder in [LAPTOP, GUEST] {
             let host = logs.hosts.get_mut(&builder).expect("a builder");
-            host.roles.insert(Role::Log);
+            host.roles.insert(Role::Database);
         }
         let sim = Sim::builder(logs).undeclared().start().await;
         for host in [LAPTOP, GUEST] {
@@ -270,7 +267,7 @@ fn a_deploy_after_another_published_is_superseded() {
             sim.until(async || (sim.declaration().serial > serial).then_some(()))
                 .await;
             let another = sim.unstated(|declaration| declaration.serial += 1);
-            let declarations = sim.operator().log().topic::<Signed>();
+            let declarations = sim.operator().topic::<Signed>();
             declarations.publish(&another).await.expect("published");
             sim.partition(&GUEST, &CLOUD);
             guest.start().await;
@@ -310,29 +307,28 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + host cloud: aarch64-linux on google-cloud acme { machine-type = "c4a-standard-1", zone = "australia-southeast1-b" }
             + host guest: aarch64-linux
             + host laptop: aarch64-darwin
+            + component database: on cloud, guest, laptop
             + component edge: on cloud, guest, laptop
             + component hypervisor: on laptop
             + component kernel: on cloud, guest, laptop
-            + component log: on cloud, guest, laptop
             + component nix: on guest, laptop
             + component nix-darwin: on laptop
             + component nixos: on cloud, guest
-            + component object: on cloud, guest, laptop
             + component proc: on cloud, guest, laptop
             + component secrets: on cloud, guest, laptop
             + component site: on cloud
             + component ssh: on cloud, guest, laptop
             + topic locket:build@2: kept 30 days
             + topic locket:certificate@4: kept 90 days
-            + topic locket:declaration@4: kept forever
+            + topic locket:declaration@5: kept forever
             + topic locket:diagnostic@3: kept 30 days
             + topic locket:status@4: compacted to the newest event per key
             + topic locket:switch@3: kept 30 days
-            + grants edge: state; sockets; topics locket:certificate@4 write, locket:declaration@4 read
+            + grants edge: state; sockets; topics locket:certificate@4 write, locket:declaration@5 read
             + grants hypervisor: proc hypervisor
-            + grants nix: filesystem /nix/var/nix/gcroots write; proc nix, nix-store; topics locket:build@2 write, locket:declaration@4 read
-            + grants nix-darwin: filesystem /nix/var/nix/gcroots write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, launchctl; topics locket:declaration@4 read, locket:switch@3 write
-            + grants nixos: filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, journalctl, systemd-bless-boot; topics locket:declaration@4 read, locket:switch@3 write
+            + grants nix: filesystem /nix/var/nix/gcroots write; proc nix, nix-store; topics locket:build@2 write, locket:declaration@5 read
+            + grants nix-darwin: filesystem /nix/var/nix/gcroots write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, launchctl; topics locket:declaration@5 read, locket:switch@3 write
+            + grants nixos: filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, journalctl, systemd-bless-boot; topics locket:declaration@5 read, locket:switch@3 write
             + grants secrets: filesystem /run/secrets write
             + grants site: none
             + google-cloud acme: machine cloud aarch64-linux { zone = "australia-southeast1-b", machine-type = "c4a-standard-1" }
@@ -363,9 +359,9 @@ fn status_shows_each_hosts_serial_and_components() {
         assert_matches!(shown.exit, Ok(Exit::Converged));
         expect![[r#"
             HOST    VERSION  SERIAL  RUNNING  STATE
-            cloud   1.0.0    1       9/9      running
-            guest   1.0.0    1       9/9      running
-            laptop  1.0.0    1       10/10    running
+            cloud   1.0.0    1       8/8      running
+            guest   1.0.0    1       8/8      running
+            laptop  1.0.0    1       9/9      running
         "#]]
         .assert_eq(&shown.text);
     });

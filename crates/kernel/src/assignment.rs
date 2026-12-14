@@ -1,7 +1,7 @@
 //! [`Assignment`]: what a kernel runs, and where each import of those components is delivered.
 //!
 //! A kernel has two inputs: its assignment, and its membership, the declaration it applies, which
-//! decides who it admits and which hosts store the log and the objects. A host derives both from
+//! decides who it admits and which hosts are the database's members. A host derives both from
 //! the declaration it applies ([`Assignment::of`]). The operator's kernel is given the
 //! components the command places on the operator ([`Assignment::new`]), and its membership is
 //! the running declaration.
@@ -67,7 +67,7 @@ impl Assignment {
     /// except `ssh`, which only a host runs, with each import routed among them and delivered on
     /// this kernel.
     pub(crate) fn new(mut components: BTreeMap<Name, Component>) -> Assignment {
-        let natives = native::components(std::iter::empty());
+        let natives = native::components();
         let natives = natives
             .into_iter()
             .filter(|(name, _, _)| name.as_str() != native::SSH);
@@ -126,7 +126,7 @@ impl Assignment {
 #[cfg(test)]
 mod tests {
     use schema::declaration::World;
-    use schema::interface::LOG;
+    use schema::interface::DATABASE;
     use schema::test::{CLOUD, GUEST, SITE, declaration};
 
     use super::*;
@@ -147,10 +147,10 @@ mod tests {
         }
     }
 
-    /// Returns `caller`, which imports [`CALL`] and `locket:log`, on `hosts`.
+    /// Returns `caller`, which imports [`CALL`] and `locket:database`, on `hosts`.
     fn caller(hosts: &[Name]) -> (Name, Component) {
         let world = World {
-            imports: vec![CALL.to_owned(), LOG.to_owned()],
+            imports: vec![CALL.to_owned(), DATABASE.to_owned()],
             exports: Vec::new(),
         };
         (Name::from_static("caller"), component(world, hosts))
@@ -220,9 +220,14 @@ mod tests {
     fn the_operator_runs_its_components_and_every_native_but_ssh_with_each_import_here() {
         let assignment = Assignment::new(BTreeMap::from([caller(&[]), callee(&[])]));
         let names: Vec<_> = assignment.components.keys().map(Name::as_str).collect();
-        let expected = ["callee", "caller", native::KERNEL, native::LOG];
-        let expected = expected.into_iter().chain([native::OBJECT, native::PROC]);
-        let mut expected: Vec<_> = expected.collect();
+        let expected = [
+            "callee",
+            "caller",
+            native::KERNEL,
+            native::DATABASE,
+            native::PROC,
+        ];
+        let mut expected: Vec<_> = expected.into_iter().collect();
         expected.sort_unstable();
         assert_eq!(names, expected);
         let called = assignment.route(&caller(&[]).0, CALL).expect("a route");
@@ -230,10 +235,10 @@ mod tests {
             (called.target.as_str(), called.native, &called.at),
             ("callee", false, &At::Here)
         );
-        let logged = assignment.route(&caller(&[]).0, LOG).expect("a route");
+        let stored = assignment.route(&caller(&[]).0, DATABASE).expect("a route");
         assert_eq!(
-            (logged.target.as_str(), logged.native, &logged.at),
-            (native::LOG, true, &At::Here)
+            (stored.target.as_str(), stored.native, &stored.at),
+            (native::DATABASE, true, &At::Here)
         );
     }
 }

@@ -140,7 +140,7 @@ pub fn taken(ended: Result<()>) -> Result<Acted> {
 ///
 /// # Errors
 ///
-/// Returns the errors of the setting [`HOST`](locket::schema::setting::HOST), of the log, of
+/// Returns the errors of the setting [`HOST`](locket::schema::setting::HOST), of the database, of
 /// reading the host, and of a step that ends the round.
 pub async fn switch<P: Platform>(mut platform: P, declaration: &Declaration) -> Result<()> {
     let host: Name = setting(locket::schema::setting::HOST)?;
@@ -361,7 +361,7 @@ impl Switches {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Locket`] if the log cannot respond, or the component has no grant to
+    /// Returns [`Error::Locket`] if the database cannot respond, or the component has no grant to
     /// read `locket:switch@3`.
     async fn read(host: &Name) -> Result<Switches> {
         Ok(Switches {
@@ -382,7 +382,7 @@ impl Switches {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Locket`] if the log cannot accept it because a `log` host is unreachable,
+    /// Returns [`Error::Locket`] if the database cannot accept it because no member answers,
     /// or the component has no grant to write `locket:switch@3`.
     async fn publish(&mut self, target: &Target, stage: Stage) -> Result<bool> {
         let switch = Switch {
@@ -391,8 +391,8 @@ impl Switches {
             system: target.system.clone(),
             stage,
         };
-        let when = self.followed.table().when(self.host.as_str());
-        let appended = Topic::<Switch>::new().set_when(&switch, when).await?;
+        let expected = self.followed.table().offset(self.host.as_str());
+        let appended = Topic::<Switch>::new().update(&switch, expected).await?;
         match appended {
             Ok(offset) => self.followed.reach(offset).await?,
             Err(_) => *self = Switches::read(&self.host).await?,

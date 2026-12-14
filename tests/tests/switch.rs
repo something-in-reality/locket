@@ -210,7 +210,7 @@ fn a_host_with_no_system_fetches_its_apps_and_runs_its_image() {
             let host = declaration.hosts.get_mut(&CLOUD).expect("cloud");
             host.system = None;
         });
-        let declarations = sim.operator().log().topic::<Signed>();
+        let declarations = sim.operator().topic::<Signed>();
         declarations.publish(&systemless).await.expect("published");
         let switch = sim.ended::<Switch>(&CLOUD, serial).await;
         assert_eq!((switch.system, switch.stage), (None, Done(Ok(()))));

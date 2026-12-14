@@ -6,7 +6,7 @@ use locket::schema::nix::{BuildError, Exited, SwitchError};
 /// An error from running a program or reading nix's output.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// A request to locket failed: a program did not start, or the log, a container or another
+    /// A request to locket failed: a program did not start, or the database or another
     /// host's store did not respond or rejected the request.
     #[error(transparent)]
     Locket(#[from] schema::Error),

@@ -1,68 +1,80 @@
-//! [`Log`], the log's two operations through `locket:log`, and on top of it [`Topic`],
-//! [`Subscription`] and [`Followed`]: a topic of the log typed by its event, as `schema` defines
-//! them for any [`schema::log::Log`].
+//! [`Database`], the database's operations through `locket:database`, and on top of it [`Topic`],
+//! [`Subscription`] and [`Followed`]: a topic typed by its event, as `schema` defines them for any
+//! [`schema::database::Database`]. Also [`Contents`], a body's bytes, and the [`Writer`] that
+//! writes them.
 
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 
 use futures::Stream;
-use schema::log::{Conflict, Item, Offset, Put, Record, Start, When};
+use schema::database::{Body, Conflict, Hash, Item, Offset, Put, Record, Start};
 use schema::{Error, Placement, Principal, Result, TopicName};
-use wit_bindgen::{FutureReader, StreamReader};
+use wit_bindgen::{
+    FutureReader, FutureWriter, JoinHandle, StreamReader, StreamResult, StreamWriter,
+};
 
+use crate::bindings::{wit_future, wit_stream};
 use crate::component::types::Error as Refusal;
-use crate::log::log as wit;
+use crate::database::database as wit;
 
-/// The topic of `E`, accessed by the component through `locket:log`.
-pub type Topic<E> = schema::log::Topic<E, Log>;
+/// The topic of `E`, accessed by the component through `locket:database`.
+pub type Topic<E> = schema::database::Topic<E, Database>;
 
-/// A subscription to the topic of `E` through `locket:log`.
-pub type Subscription<E> = schema::log::Subscription<E, Log>;
+/// A subscription to the topic of `E` through `locket:database`.
+pub type Subscription<E> = schema::database::Subscription<E, Database>;
 
-/// A subscription to the topic of `E` through `locket:log`, and the table it folds.
-pub type Followed<E> = schema::log::Followed<E, Log>;
+/// A subscription to the topic of `E` through `locket:database`, and the table it folds.
+pub type Followed<E> = schema::database::Followed<E, Database>;
 
-/// The log as accessed by the component: the `append` and `subscribe` of `locket:log`.
+/// How a body's bytes ended: `ok`, or why they are incomplete.
+pub type End = std::result::Result<(), Refusal>;
+
+/// The number of bytes that [`Contents::read`] asks for at a time.
+const CHUNK: usize = 64 * 1024;
+
+/// The database as accessed by the component: `append`, `subscribe` and `read` of
+/// `locket:database`.
 ///
-/// The component's grant names each topic and whether the component may write it; the `log`
-/// host rejects any operation that the grant does not allow. A subscription returns once a `log`
-/// host admits it; if that host is lost, the kernel resumes the subscription without repeating
-/// any item.
+/// The component's grant names each topic and whether the component may write it; the database
+/// refuses any operation that the grant does not allow. A subscription returns once the database
+/// admits it; if the instance serving it is lost, the database resumes it without repeating any
+/// item.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Log;
+pub struct Database;
 
-impl schema::log::Log for Log {
+impl schema::database::Database for Database {
     type Error = Error;
     type Items = Items;
+    type Contents = Contents;
 
-    /// Appends `puts` through `locket:log`.
+    /// Appends `batch` through `locket:database`.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Reject`] if the component has no grant to write a put's topic, may not
-    /// write a put's key, or a put exceeds the log's limits. Returns [`Error::Retry`] if no
-    /// leading `log` host responded, in which case the puts may still have been appended, or if
-    /// the leader rejected them based on an older declaration than the one stored on the
-    /// component's host.
-    async fn append(&self, puts: Vec<Put>) -> Result<std::result::Result<Offset, Conflict>> {
-        let puts = puts.into_iter().map(|put| wit::Put {
+    /// write a put's key, or a put exceeds the database's limits. Returns [`Error::Retry`] if no
+    /// leader answered, in which case the batch may still have been appended, or if the leader
+    /// refused it by an older declaration than the one stored on the component's host.
+    async fn append(
+        &self,
+        batch: Vec<Put<Contents>>,
+    ) -> Result<std::result::Result<Offset, Conflict>> {
+        let batch = batch.into_iter().map(|put| wit::Put {
             topic: put.topic.to_string(),
             key: put.key,
             value: put.value,
-            when: put.when.map(|when| match when {
-                When::Absent => wit::When::Absent,
-                When::At(offset) => wit::When::At(offset.into()),
-            }),
+            body: put.body.map(Contents::into_parts),
+            expected: put.expected.map(u64::from),
         });
-        let appended = wit::append(puts.collect()).await?;
+        let appended = wit::append(batch.collect()).await?;
         Ok(appended.map(Offset::from).map_err(|conflict| Conflict {
             index: conflict.index,
-            newest: conflict.newest.map(Offset::from),
+            newest: Offset::from(conflict.newest),
         }))
     }
 
-    /// Subscribes through `locket:log`.
+    /// Subscribes through `locket:database`.
     ///
     /// # Errors
     ///
@@ -82,14 +94,147 @@ impl schema::log::Log for Log {
         })
     }
 
+    /// Reads a body through `locket:database`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Reject`] if no event the component may read names the body.
+    async fn read(&self, hash: &Hash) -> Result<Contents> {
+        let (stream, end) = wit::read(hash.0.to_vec()).await?;
+        Ok(Contents { stream, end })
+    }
+
     /// Writes a report of the event to standard error.
-    fn undecodable(topic: &TopicName, end: Offset, error: &postcard::Error) {
-        eprintln!("an event of `{topic}` before {end} is not its type: {error}");
+    fn undecodable(topic: &TopicName, bookmark: Offset, error: &postcard::Error) {
+        eprintln!("an event of `{topic}` at or before {bookmark} is not its type: {error}");
     }
 }
 
-/// The items of a subscription through `locket:log`: each [`Item`], then the error that ended
-/// the subscription, if there was one.
+/// A body's bytes: chunks, then how they ended. Written into a put, or read from the database.
+pub struct Contents {
+    stream: StreamReader<u8>,
+    end: FutureReader<End>,
+}
+
+impl std::fmt::Debug for Contents {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Contents").finish_non_exhaustive()
+    }
+}
+
+impl Contents {
+    /// Returns contents whose bytes the returned [`Writer`] writes. The contents are complete only
+    /// once the writer finishes; dropped before it does, they end incomplete.
+    pub fn writer() -> (Contents, Writer) {
+        let (stream, bytes) = wit_stream::new::<u8>();
+        let (end, ended) = wit_future::new::<End>(unfinished);
+        let contents = Contents {
+            stream: bytes,
+            end: ended,
+        };
+        (contents, Writer { stream, end })
+    }
+
+    /// Returns contents of `bytes`, which a task of the component writes.
+    pub fn bytes(bytes: Vec<u8>) -> Contents {
+        let (contents, mut writer) = Contents::writer();
+        let written: JoinHandle<()> = wit_bindgen::spawn_local(async move {
+            if writer.write(bytes).await.is_ok() {
+                writer.finish().await;
+            }
+        });
+        drop(written);
+        contents
+    }
+
+    /// Returns the next chunk, or `None` once the bytes have ended. Call
+    /// [`finish`](Contents::finish) to find out whether they were complete.
+    pub async fn read(&mut self) -> Option<Vec<u8>> {
+        loop {
+            let (result, chunk) = self.stream.read(Vec::with_capacity(CHUNK)).await;
+            if !chunk.is_empty() {
+                return Some(chunk);
+            }
+            if matches!(result, StreamResult::Dropped | StreamResult::Cancelled) {
+                return None;
+            }
+        }
+    }
+
+    /// Returns how the bytes ended.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the writer or the database if they ended incomplete, or do not match
+    /// their hash.
+    pub async fn finish(self) -> Result<()> {
+        drop(self.stream);
+        Ok(self.end.await?)
+    }
+
+    /// Returns every byte, once they have ended.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Contents::finish`].
+    pub async fn collect(mut self) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        while let Some(chunk) = self.read().await {
+            bytes.extend_from_slice(&chunk);
+        }
+        self.finish().await?;
+        Ok(bytes)
+    }
+
+    /// Returns the stream of bytes and the future of their end, to pass to another interface that
+    /// takes a stream, such as the body of a `wasi:http` response.
+    pub fn into_parts(self) -> (StreamReader<u8>, FutureReader<End>) {
+        (self.stream, self.end)
+    }
+}
+
+/// Returns the end of contents whose writer was dropped before it finished.
+fn unfinished() -> End {
+    let reason = "the body's writer was dropped unfinished";
+    Err(Refusal::Reject(reason.to_owned()))
+}
+
+/// The writer of a body's bytes: chunk by chunk, then their end.
+pub struct Writer {
+    stream: StreamWriter<u8>,
+    end: FutureWriter<End>,
+}
+
+impl std::fmt::Debug for Writer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Writer").finish_non_exhaustive()
+    }
+}
+
+impl Writer {
+    /// Writes `chunk`, and returns once the reader has taken it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] if the reader stopped reading.
+    pub async fn write(&mut self, chunk: Vec<u8>) -> Result<()> {
+        if self.stream.write_all(chunk).await.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::Retry("the body's reader stopped reading".to_owned()))
+        }
+    }
+
+    /// Ends the bytes as complete.
+    pub async fn finish(self) {
+        let Writer { stream, end } = self;
+        drop(stream);
+        drop(end.write(Ok(())).await);
+    }
+}
+
+/// The items of a subscription through `locket:database`: each [`Item`], then the error that
+/// ended the subscription, if there was one.
 ///
 /// The read of an item is kept across calls, so a read dropped before it returns loses no item.
 pub struct Items {
@@ -99,9 +244,6 @@ pub struct Items {
     /// How the subscription ended, read once its items have ended.
     end: Option<Pin<Box<<FutureReader<End> as IntoFuture>::IntoFuture>>>,
 }
-
-/// How a subscription ended, as returned by its future.
-type End = std::result::Result<(), Refusal>;
 
 /// The read of a stream's next item, which returns the stream and the item, or `None` at the end
 /// of the stream.
@@ -147,12 +289,12 @@ impl Stream for Items {
     }
 }
 
-/// Converts `item` of `topic` to the log's own type.
+/// Converts `item` of `topic` to the database's own type.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Reject`] for an event whose author is not a valid component and host name,
-/// or whose time is before the Unix epoch or out of range.
+/// whose body's hash is not 32 bytes, or whose time is before the Unix epoch or out of range.
 fn item_of(topic: &TopicName, item: wit::Item) -> Result<Item> {
     let event = match item {
         wit::Item::Bookmark(offset) => return Ok(Item::Bookmark(offset.into())),
@@ -165,6 +307,13 @@ fn item_of(topic: &TopicName, item: wit::Item) -> Result<Item> {
         }),
         wit::Principal::Operator => Principal::Operator,
     };
+    let body = match event.body {
+        Some(body) => Some(Body {
+            hash: Hash::try_from(&body.hash[..])?,
+            size: body.size,
+        }),
+        None => None,
+    };
     let refused = || Error::Reject(format!("invalid event time: {:?}", event.time));
     let seconds = u64::try_from(event.time.seconds).map_err(|_| refused())?;
     let milliseconds = u64::from(event.time.nanoseconds / 1_000_000);
@@ -176,6 +325,7 @@ fn item_of(topic: &TopicName, item: wit::Item) -> Result<Item> {
         offset: event.offset.into(),
         key: event.key,
         value: event.value,
+        body,
         author,
         time,
     }))
@@ -191,12 +341,13 @@ mod tests {
 
     use super::*;
 
-    /// Returns an event by `author` at `seconds`, as yielded by `locket:log`.
-    fn event(author: wit::Principal, seconds: i64) -> wit::Item {
+    /// Returns an event by `author` at `seconds`, as yielded by `locket:database`.
+    fn event(author: wit::Principal, seconds: i64, hash: Vec<u8>) -> wit::Item {
         wit::Item::Event(wit::Event {
             offset: 3,
             key: String::new(),
             value: None,
+            body: Some(wit::Body { hash, size: 1 }),
             author,
             time: Instant {
                 seconds,
@@ -206,25 +357,41 @@ mod tests {
     }
 
     #[test]
-    fn an_event_is_read_with_its_author_and_its_time_in_milliseconds() {
-        let read = item_of(&Status::TOPIC, event(wit::Principal::Operator, 2));
+    fn an_event_is_read_with_its_author_body_and_time_in_milliseconds() {
+        let hash = Hash::of(b"a");
+        let read = item_of(
+            &Status::TOPIC,
+            event(wit::Principal::Operator, 2, hash.0.to_vec()),
+        );
         let read = read.expect("an event");
         let Item::Event(record) = read else {
             panic!("an event: {read:?}");
         };
-        assert_eq!((record.author, record.time), (Principal::Operator, 2250));
+        let body = Some(Body { hash, size: 1 });
+        assert_eq!(
+            (record.author, record.body, record.time),
+            (Principal::Operator, body, 2250)
+        );
     }
 
     #[test]
-    fn an_event_whose_author_or_time_does_not_parse_is_refused() {
+    fn an_event_whose_author_body_or_time_does_not_parse_is_refused() {
         let unnamed = wit::Principal::Component(wit::Placement {
             component: "Not a name".to_owned(),
             host: "cloud".to_owned(),
         });
+        let hash = || Hash::of(b"a").0.to_vec();
         let refused = [
-            item_of(&Status::TOPIC, event(unnamed, 2)),
-            item_of(&Status::TOPIC, event(wit::Principal::Operator, -1)),
-            item_of(&Status::TOPIC, event(wit::Principal::Operator, i64::MAX)),
+            item_of(&Status::TOPIC, event(unnamed, 2, hash())),
+            item_of(
+                &Status::TOPIC,
+                event(wit::Principal::Operator, 2, vec![0; 31]),
+            ),
+            item_of(&Status::TOPIC, event(wit::Principal::Operator, -1, hash())),
+            item_of(
+                &Status::TOPIC,
+                event(wit::Principal::Operator, i64::MAX, hash()),
+            ),
         ];
         for read in refused {
             assert_matches!(read, Err(Error::Reject(_)));

@@ -1,7 +1,7 @@
 //! `nixos`: switches a NixOS host to the system configured in the declaration, with a rollback
 //! that reverts an unconfirmed switch, and confirms each counted boot of the host.
 //!
-//! Its `wasi:cli/run` subscribes to `locket:declaration@4` ([`nix_store::reconcile`]). For each
+//! Its `wasi:cli/run` subscribes to `locket:declaration@5` ([`nix_store::reconcile`]). For each
 //! declaration that becomes the newest, it switches the host with [`system::switch`] on the
 //! platform [`Nixos`]. It observes the host (the systems its links point to, its boot id and the
 //! assessment of its boot, the rollback's units and the unit that confirms a counted boot, and the
@@ -278,7 +278,7 @@ mod bindings {
         world: "locket:nixos-component/nixos",
         with: {
             "locket:component/types@1.0.0": ::locket::component::types,
-            "locket:log/log@1.0.0": ::locket::log::log,
+            "locket:database/database@1.0.0": ::locket::database::database,
             "locket:proc/proc@1.0.0": ::locket::proc::proc,
             "locket:nix/store@2.0.0": ::nix_store::store::nix::store,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,

@@ -51,7 +51,7 @@ async fn switch(sim: &Sim, host: &Name) -> Switch {
     sim.ended::<Switch>(host, sim.declaration().serial).await
 }
 
-/// Returns each build in the log, in order.
+/// Returns each build in the database, in order.
 async fn builds(sim: &Sim) -> Vec<Build> {
     let records = sim.records(&Build::TOPIC).await.into_iter();
     let builds = records.filter_map(|record| record.decode::<Build>().ok()?.value);

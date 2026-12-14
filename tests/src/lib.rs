@@ -13,7 +13,7 @@
 //! a stand-in's state and inspects what was done; it does not install any program.
 //!
 //! A test sends requests as a principal ([`Sim::operator`], [`Sim::component`],
-//! [`Sim::stranger`]), acts on a host as its machine ([`Sim::host`]), and reads the log
+//! [`Sim::stranger`]), acts on a host as its machine ([`Sim::host`]), and reads the database
 //! ([`Sim::records`], [`Sim::table`], [`Sim::ended`]).
 //!
 //! Every key, the faults, the vendors and each component's randomness are derived from the seed;
@@ -51,19 +51,18 @@ use bytes::Bytes;
 use futures::{FutureExt as _, StreamExt as _};
 use http_body_util::Full;
 use identity::{Credential, EndpointId, Names, RelayUrl, Root, Seed};
-use kernel::{Directories, Kernel, Message, Room};
-use log::Start;
+use kernel::{Directories, Kernel, Message};
 use manifest::{Evaluation, Locket, SecretFile};
 use parking_lot::{Mutex, MutexGuard};
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use rustls::pki_types::{CertificateDer, ServerName};
+use schema::database::{Record, Start, Subscription, Topic};
 use schema::declaration::{Declaration, Platform, Signed};
 use schema::kernel::{Diagnostic, State, Status};
-use schema::log::{Record, Subscription};
 use schema::native::{self, Request};
 use schema::nix::{Attempt, Build, Switch};
-use schema::{Event, Name, Placement, Principal, TopicName};
+use schema::{Event, Name, Placement, TopicName};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio_rustls::TlsConnector;
 use tokio_util::task::AbortOnDropHandle;
@@ -607,7 +606,8 @@ impl Command {
             directory: Some(self.files.clone()),
             verb,
         };
-        let exit = cli::run(arguments, &machine).await;
+        // The command's future is boxed, so a test's own future does not hold its whole layout.
+        let exit = Box::pin(cli::run(arguments, &machine)).await;
         shown(exit, &terminal.shown.lock())
     }
 
@@ -639,7 +639,7 @@ impl Command {
     /// its own. The kernel is not a host; it uses the locket's key and the relay `relay`, and runs
     /// the components the command's kernel runs for the accounts `accounts` with the vendors'
     /// tokens `tokens`. Its state is in `operator` under the machine's root, separate from any
-    /// run's state, and its blob store is in memory.
+    /// run's state.
     ///
     /// # Panics
     ///
@@ -671,7 +671,6 @@ impl Command {
         };
         let made = (self.kernels())(locket.clone(), seed, relay, components, directories);
         let builder = made.await.expect("the endpoint binds");
-        let builder = builder.room(Room::Memory(Default::default()));
         builder.start().await.expect("the operator's kernel starts")
     }
 }
@@ -804,7 +803,7 @@ pub struct Sim {
     hosts: Arc<Hosts>,
     /// The command, as a person runs it.
     command: Command,
-    /// The operator's kernel, which sends the simulation's requests and reads its log.
+    /// The operator's kernel, which sends the simulation's requests and reads its database.
     operator: Kernel,
     vendors: Arc<Vendors>,
     /// The internet's services, served until the simulation ends.
@@ -833,7 +832,6 @@ pub struct Client {
     kernel: Kernel,
     /// The component on its kernel that it sends as.
     sender: Name,
-    principal: Principal,
 }
 
 /// The component a request is sent to: one placed on a host, or one run by the sending client's
@@ -896,14 +894,20 @@ impl Client {
         sent.await
     }
 
-    /// Returns the log as the principal accesses it from its kernel.
+    /// Returns the database as the client's component accesses it from its kernel.
     #[must_use]
-    pub fn log(&self) -> log::Log {
-        self.kernel.log().by(self.principal.clone())
+    pub fn database(&self) -> database::Client {
+        self.kernel.database(&self.sender)
+    }
+
+    /// Returns the topic of `E` as the client's component accesses it from its kernel.
+    #[must_use]
+    pub fn topic<E>(&self) -> Topic<E, database::Client> {
+        Topic::from(self.database())
     }
 }
 
-/// A log event that records an attempt at finite work required by a declaration.
+/// An event that records an attempt at finite work required by a declaration.
 pub trait Attempted: Event {
     /// Returns the event as an attempt at its serial.
     fn attempt(&self) -> Attempt;
@@ -1102,7 +1106,6 @@ impl Sim {
         Client {
             kernel: self.operator.clone(),
             sender: Name::from_static(native::KERNEL),
-            principal: Principal::Operator,
         }
     }
 
@@ -1119,7 +1122,6 @@ impl Sim {
                 .kernel(&placement.host)
                 .unwrap_or_else(|| panic!("`{}`'s kernel does not run", placement.host)),
             sender: placement.component.clone(),
-            principal: Principal::Component(placement.clone()),
         }
     }
 
@@ -1197,19 +1199,20 @@ impl Sim {
     ///
     /// # Panics
     ///
-    /// Panics if the log rejects the operator, or if [`WAIT`] passes first.
+    /// Panics if the database refuses the operator, or if [`WAIT`] passes first.
     async fn stood(&self, topic: &TopicName, start: Start) -> Vec<Record> {
         self.introduce();
-        let log = self.operator.log();
+        let database = self.operator.database(&Name::from_static(native::KERNEL));
         let read = async {
-            let subscription = Subscription::<(), log::Log>::new(log, topic, None, start);
+            let subscription =
+                Subscription::<(), database::Client>::new(&database, topic, None, start);
             subscription.await?.stood().await
         };
         let read = tokio::time::timeout(WAIT, read).await;
         let read = read.unwrap_or_else(|_| {
-            panic!("the log held no bookmark within {WAIT:?}\n{self:?}");
+            panic!("the database held no bookmark within {WAIT:?}\n{self:?}");
         });
-        read.expect("the log admits the operator")
+        read.expect("the database admits the operator")
     }
 
     /// Returns the newest event for each key in `E`'s topic.
@@ -1246,7 +1249,7 @@ impl Sim {
     }
 
     /// Waits until each running host has applied the newest declaration, is running each
-    /// component placed on it, and has published that status on the log.
+    /// component placed on it, and has published that status in the database.
     pub async fn settled(&self) {
         self.until(async || {
             let serial = self.declaration().serial;
@@ -1270,7 +1273,8 @@ impl Sim {
         self.introduce();
         let acknowledged: Arc<Mutex<Vec<u64>>> = Arc::default();
         let recorded = Arc::clone(&acknowledged);
-        let topic = self.operator.log().topic::<Diagnostic>();
+        let database = self.operator.database(&Name::from_static(native::KERNEL));
+        let topic = Topic::<Diagnostic, database::Client>::from(database);
         let appending = tokio::spawn(async move {
             for count in 0..u64::MAX {
                 let line = Diagnostic {
@@ -1290,7 +1294,7 @@ impl Sim {
         }
     }
 
-    /// Asserts that every acknowledged line that `ledger` appended appears in the log exactly
+    /// Asserts that every acknowledged line that `ledger` appended appears in the database exactly
     /// once, in order.
     ///
     /// # Panics
@@ -1376,14 +1380,7 @@ impl Sim {
             .declare(self.sign(&self.declaration()))
             .expect("the stranger holds the declaration");
         let sender = Name::from_static(native::KERNEL);
-        Client {
-            kernel,
-            principal: Principal::Component(Placement {
-                component: sender.clone(),
-                host,
-            }),
-            sender,
-        }
+        Client { kernel, sender }
     }
 
     /// Connects to port `port` of `host`'s loopback address, as software of the host does, once

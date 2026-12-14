@@ -1,7 +1,7 @@
 //! `nix`: builds the store paths that the declaration assigns to this builder's platforms, and
 //! serves its store.
 //!
-//! Its `wasi:cli/run` subscribes to `locket:declaration@4` ([`nix_store::reconcile`]). For each
+//! Its `wasi:cli/run` subscribes to `locket:declaration@5` ([`nix_store::reconcile`]). For each
 //! declaration that becomes the newest, it goes through the store paths this builder builds
 //! ([`Declaration::builds`]) that are missing from its store, one at a time, and acts on each as
 //! [`build::next`] decides from the path's newest build on `locket:build@2`. A failed build of the
@@ -27,8 +27,8 @@ use bindings::exports::locket::nix::copy;
 use bindings::exports::locket::nix::store::{self as served, Exported};
 use bindings::exports::wasi::cli::run;
 use locket::component::types::Error;
+use locket::schema::database::Offset;
 use locket::schema::declaration::{Built, Declaration};
-use locket::schema::log::When;
 use locket::schema::nix::{Build, BuildStage, StorePath};
 use locket::schema::{Name, Report, Transient as _};
 use locket::{Topic, setting};
@@ -76,24 +76,22 @@ async fn make(declaration: &Declaration, built: &Built) -> Result<()> {
     let builds = Topic::<Build>::new();
     let derivation = &built.derivation.path;
     let read = builds.get(derivation).await?;
-    let when = read
-        .as_ref()
-        .map_or(When::Absent, |event| When::At(event.offset));
+    let expected = read.as_ref().map_or(Offset::ZERO, |event| event.offset);
     let last = read.as_ref().and_then(|event| event.value.as_ref());
     let publish = |stage| Build {
         derivation: derivation.clone(),
         serial: declaration.serial,
         stage,
     };
-    let when = match build::next(declaration, Some(built), last) {
+    let expected = match build::next(declaration, Some(built), last) {
         Act::Unmade | Act::Failed(_) => return Ok(()),
-        Act::Resume => when,
+        Act::Resume => expected,
         Act::Begin => {
             match builds
-                .set_when(&publish(BuildStage::Building), when)
+                .update(&publish(BuildStage::Building), expected)
                 .await?
             {
-                Ok(offset) => When::At(offset),
+                Ok(offset) => offset,
                 Err(_) => return Ok(()),
             }
         }
@@ -104,7 +102,7 @@ async fn make(declaration: &Declaration, built: &Built) -> Result<()> {
         Ok(()) => Ok(()),
     };
     if builds
-        .set_when(&publish(BuildStage::Done(outcome)), when)
+        .update(&publish(BuildStage::Done(outcome)), expected)
         .await?
         .is_err()
     {
@@ -206,7 +204,7 @@ mod bindings {
         world: "locket:nix-component/nix",
         with: {
             "locket:component/types@1.0.0": ::locket::component::types,
-            "locket:log/log@1.0.0": ::locket::log::log,
+            "locket:database/database@1.0.0": ::locket::database::database,
             "locket:proc/proc@1.0.0": ::locket::proc::proc,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,

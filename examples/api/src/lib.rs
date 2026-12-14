@@ -1,4 +1,4 @@
-//! `api`: serves the proofs of `verify:proofs@1` through an axum [`Router`].
+//! `api`: serves the proofs of `verify:proofs@2` through an axum [`Router`].
 //!
 //! `run` folds the topic into the instance's table of proofs for as long as the instance runs.
 //! `/proof/{workload}` responds with the number of steps in the workload's proof from the table,
@@ -14,7 +14,7 @@ use axum::routing::get;
 use bindings::exports::wasi::cli::run;
 use bindings::exports::wasi::http::handler;
 use locket::Topic;
-use locket::schema::log::Table;
+use locket::schema::database::Table;
 use locket::schema::{Error, Result};
 use parking_lot::Mutex;
 use tower::ServiceExt as _;
@@ -36,7 +36,7 @@ async fn steps(Path(workload): Path<String>) -> std::result::Result<String, Stat
     }
 }
 
-/// The proofs of `verify:proofs@1`, as `run` last folded them.
+/// The proofs of `verify:proofs@2`, as `run` last folded them.
 static PROOFS: LazyLock<Mutex<Table<Proof>>> = LazyLock::new(Mutex::default);
 
 /// Returns `workload`'s proof, if it has one.
@@ -52,7 +52,7 @@ fn proof(workload: &str) -> Result<Option<Proof>> {
     Ok(proofs.get(workload).and_then(|proof| proof.value.clone()))
 }
 
-/// Folds `verify:proofs@1` from each key's newest event into [`PROOFS`], at each bookmark.
+/// Folds `verify:proofs@2` from each key's newest event into [`PROOFS`], at each bookmark.
 ///
 /// # Errors
 ///
@@ -94,7 +94,7 @@ mod bindings {
         world: "verify:api-component/api",
         with: {
             "locket:component/types@1.0.0": ::locket::component::types,
-            "locket:log/log@1.0.0": ::locket::log::log,
+            "locket:database/database@1.0.0": ::locket::database::database,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:http/types@0.3.2": ::wasip3::http::types,

@@ -1,12 +1,12 @@
 //! The operator on a [`Machine`]. [`Within`] finds a locket, [`Address`] reaches it, and
-//! [`Operator`] runs the operator's kernel, which reads the hosts and the log to find the
+//! [`Operator`] runs the operator's kernel, which reads the hosts and the database to find the
 //! [`Running`] declaration ([`running`]). Only [`hand`] sends a declaration to a host.
 //!
 //! A request from the operator's kernel is retried with backoff while the response is `retry`
-//! ([`ask`]), and a log operation is retried while its error is transient ([`retried`]). A read
-//! of the log through its subscriptions has [`REACH`] to complete ([`reached`]).
+//! ([`ask`]), and a database operation is retried while its error is transient ([`retried`]). A read
+//! of the database through its subscriptions has [`REACH`] to complete ([`reached`]).
 //!
-//! The operator's kernel keeps its blob store in memory for every subcommand, so any number of
+//! The operator's kernel is a client of the database and keeps none of it, so any number of
 //! commands can run at once. Only a deploy takes the lock on the locket's state
 //! ([`Operator::lock`]), so one deploy runs at a time.
 
@@ -17,9 +17,9 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow};
 use backon::{ExponentialBuilder, Retryable as _};
 use identity::{Id, Locket, RelayUrl, Root, Seed};
-use kernel::{Directories, Kernel, Message, Room};
-use log::{Offset, When};
+use kernel::{Directories, Kernel, Message};
 use manifest::HostFile;
+use schema::database::{Offset, Topic};
 use schema::declaration::{Component, Declaration, Signed};
 use schema::kernel::{Declare, Declared as Kept};
 use schema::native::{self, Request};
@@ -38,11 +38,11 @@ pub(crate) const HANDED: Duration = Duration::from_secs(10);
 /// How long a request is retried while the response is `retry`.
 pub(crate) const ASK: Duration = Duration::from_secs(120);
 
-/// How long the log has to respond.
+/// How long the database has to respond.
 const REACH: Duration = Duration::from_secs(30);
 
-/// The backoff between attempts of a request whose response is `retry`, and of a log operation
-/// that failed with a transient error.
+/// The backoff between attempts of a request whose response is `retry`, and of a database
+/// operation that failed with a transient error.
 pub(crate) const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_millis(50))
     .with_max_delay(Duration::from_secs(2))
@@ -213,18 +213,18 @@ impl From<HostFile> for Address {
 }
 
 /// The declaration the hosts run: the newest declaration signed by the locket that a host, the
-/// operator's kernel or the log has.
+/// operator's kernel or the database has.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Running {
     /// The signed declaration.
     pub(crate) signed: Signed,
     /// The opened declaration.
     pub(crate) declaration: Declaration,
-    /// The contents of `locket:declaration` in the log when it was read, on which a publish is
-    /// conditional ([`after`]); `None` if the log did not respond.
+    /// The contents of `locket:declaration` in the database when it was read, on which a publish is
+    /// conditional ([`after`]); `None` if the database did not respond.
     pub(crate) logged: Option<Logged>,
-    /// Whether the newest event in the log contains this declaration; `false` if a deploy sent
-    /// it to the hosts without publishing it, or the log did not respond.
+    /// Whether the newest event in the database contains this declaration; `false` if a deploy sent
+    /// it to the hosts without publishing it, or the database did not respond.
     pub(crate) published: bool,
 }
 
@@ -299,9 +299,7 @@ impl<'a> Operator<'a> {
         let relay = self.address.relay.clone();
         let made = (self.machine.kernels)(name, self.seed(), relay, components, directories);
         let builder = made.await.context("failed to bind the endpoint")?;
-        let builder = builder
-            .release(&release.components)
-            .room(Room::Memory(Default::default()));
+        let builder = builder.release(&release.components);
         builder.start().await.context("failed to start the kernel")
     }
 
@@ -339,7 +337,7 @@ impl<'a> Operator<'a> {
     ///
     /// All hosts of the address are asked concurrently for their stored declaration. If the
     /// operator's kernel or a host has one, `kernel` first declares the newest of them so it can
-    /// reach the log's hosts, and then reads the newest event in the log. A log that does not
+    /// reach the database's members, and then reads the newest event in the database. A database that does not
     /// respond, for example because too few of its hosts have a declaration to start it, is
     /// recorded as such. `kernel` then declares the running declaration, which it uses to route
     /// the command's later requests. Returns `None` if no declaration is stored, which is the
@@ -347,7 +345,7 @@ impl<'a> Operator<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`Refusal::Unreachable`] if neither any host nor the log responds, or if the log
+    /// Returns [`Refusal::Unreachable`] if neither any host nor the database responds, or if the database
     /// rejects the read, and the kernel's error if it rejects a declaration.
     pub(crate) async fn running(
         &self,
@@ -393,7 +391,7 @@ impl<'a> Operator<'a> {
     }
 }
 
-/// The newest event of `locket:declaration` in the log.
+/// The newest event of `locket:declaration` in the database.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Logged {
     /// The offset of the newest event; `None` if the topic is empty.
@@ -407,9 +405,9 @@ pub(crate) struct Logged {
 ///
 /// # Errors
 ///
-/// Returns the log's error, which is transient if the log does not respond.
-pub(crate) async fn logged(kernel: &Kernel) -> std::result::Result<Logged, log::Error> {
-    let declarations = kernel.log().topic::<Signed>();
+/// Returns the database's error, which is transient if the database does not respond.
+pub(crate) async fn logged(kernel: &Kernel) -> std::result::Result<Logged, database::Error> {
+    let declarations = Topic::<Signed, database::Client>::from(database(kernel));
     let newest = reached(declarations.newest()).await?;
     Ok(Logged {
         after: newest.as_ref().map(|event| event.offset),
@@ -422,7 +420,7 @@ pub(crate) async fn logged(kernel: &Kernel) -> std::result::Result<Logged, log::
 ///
 /// Only declarations signed by the locket with id `id` are considered, in this order: `held`
 /// (the operator kernel's), each host's in `answers`, then `logged`'s. Each replaces the current
-/// choice if it supersedes it. `logged` is `None` if the log did not respond; the running
+/// choice if it supersedes it. `logged` is `None` if the database did not respond; the running
 /// declaration is then the newest of the others, marked unpublished. Returns `None` if there is
 /// no declaration.
 pub(crate) fn running(
@@ -460,20 +458,20 @@ pub(crate) fn running(
     (running, serials.collect())
 }
 
-/// Returns the condition for publishing `running`, given `logged`, the newest event of
-/// `locket:declaration` read earlier. If `running` supersedes the logged declaration, the
-/// condition is that event's offset, or that the topic is empty. Returns `None` if the log
-/// already contains `running`, which is then published.
+/// Returns the offset `locket:declaration` must have for `running` to be published, given
+/// `logged`, the newest event of the topic read earlier: if `running` supersedes the published
+/// declaration, that event's offset, or [`Offset::ZERO`] for an empty topic. Returns `None` if
+/// the database already holds `running`, which is then published.
 ///
 /// # Errors
 ///
-/// Returns [`Refusal::Superseded`] if the log contains a different declaration that `running`
+/// Returns [`Refusal::Superseded`] if the database holds a different declaration that `running`
 /// does not supersede.
 pub(crate) fn after(
     id: &Id<Locket>,
     running: &Running,
     logged: &Logged,
-) -> std::result::Result<Option<When>, Refusal> {
+) -> std::result::Result<Option<Offset>, Refusal> {
     let held = logged.signed.as_ref().map(|signed| signed.open(id));
     let held = held.and_then(std::result::Result::ok);
     if held.as_ref() == Some(&running.declaration) {
@@ -482,7 +480,7 @@ pub(crate) fn after(
     if !running.declaration.supersedes(held.map(|held| held.serial)) {
         return Err(Refusal::Superseded);
     }
-    Ok(Some(logged.after.map_or(When::Absent, When::At)))
+    Ok(Some(logged.after.unwrap_or(Offset::ZERO)))
 }
 
 /// Declares `running` to `kernel`, which uses it to route the command's requests.
@@ -570,40 +568,47 @@ pub(crate) async fn send<R: Request>(
         .await
 }
 
-/// Returns the result of `read`, a read of the log through its subscriptions, if it completes
+/// Returns the result of `read`, a read of the database through its subscriptions, if it completes
 /// within [`REACH`].
 ///
 /// # Errors
 ///
-/// Returns the error of `read`, or [`log::Error::Unavailable`] whose source is
+/// Returns the error of `read`, or [`database::Error::Unavailable`] whose source is
 /// [`Elapsed`](tokio::time::error::Elapsed) once [`REACH`] has passed.
 pub(crate) async fn reached<T>(
-    read: impl Future<Output = std::result::Result<T, log::Error>>,
-) -> std::result::Result<T, log::Error> {
+    read: impl Future<Output = std::result::Result<T, database::Error>>,
+) -> std::result::Result<T, database::Error> {
     match tokio::time::timeout(REACH, read).await {
         Ok(read) => read,
-        Err(elapsed) => Err(log::Error::Unavailable(Box::new(elapsed))),
+        Err(elapsed) => Err(database::Error::Unavailable(Box::new(elapsed))),
     }
 }
 
 /// Calls `operation`, such as an append, and retries it with [`BACKOFF`] for up to [`REACH`]
-/// while it returns a transient log error. Returns its first other result.
+/// while it returns a transient error of the database. Returns its first other result.
 ///
 /// # Errors
 ///
-/// Returns the first log error that is not transient, or the last error once [`REACH`] has
+/// Returns the first error of the database that is not transient, or the last error once [`REACH`] has
 /// passed.
 pub(crate) async fn retried<T, F>(
     operation: impl FnMut() -> F,
-) -> std::result::Result<T, log::Error>
+) -> std::result::Result<T, database::Error>
 where
-    F: Future<Output = std::result::Result<T, log::Error>>,
+    F: Future<Output = std::result::Result<T, database::Error>>,
 {
     let deadline = tokio::time::Instant::now() + REACH;
     operation
         .retry(BACKOFF)
-        .when(|error: &log::Error| error.is_transient() && tokio::time::Instant::now() < deadline)
+        .when(|error: &database::Error| {
+            error.is_transient() && tokio::time::Instant::now() < deadline
+        })
         .await
+}
+
+/// Returns the database as the command accesses it: as the operator, through `kernel`.
+pub(crate) fn database(kernel: &Kernel) -> database::Client {
+    kernel.database(&Name::from_static(native::KERNEL))
 }
 
 #[cfg(test)]
@@ -612,7 +617,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use identity::{Locket, Seed};
-    use log::When;
+    use schema::database::Offset;
     use schema::declaration::{Declaration, Signed};
     use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET, declaration, root};
 
@@ -634,7 +639,7 @@ mod tests {
         (declaration, signed)
     }
 
-    /// Returns a log whose newest event, at offset 7, contains `signed`.
+    /// Returns a topic whose newest event, at offset 7, contains `signed`.
     fn logged(signed: &Signed) -> Logged {
         Logged {
             after: Some(7.into()),
@@ -657,14 +662,14 @@ mod tests {
         assert_eq!(from_hosts.map(|running| running.declaration), Some(two.0));
         let serials: Vec<Option<u64>> = serials.into_values().collect();
         assert_eq!(serials, [Some(1), Some(2), None]);
-        let (from_log, _) = running(&id, held, &answers, Some(logged(&three.1)));
+        let (from_database, _) = running(&id, held, &answers, Some(logged(&three.1)));
         let published = Running {
             signed: three.1.clone(),
             declaration: three.0,
             logged: Some(logged(&three.1)),
             published: true,
         };
-        assert_eq!(from_log, Some(published));
+        assert_eq!(from_database, Some(published));
         let (from_kernel, _) = running(&id, Some(three.1), &answers, Some(logged(&one.1)));
         assert_eq!(from_kernel.map(|running| running.published), Some(false));
     }
@@ -721,9 +726,9 @@ mod tests {
             published: false,
         };
         let absent = after(&id, &running, &Logged::default());
-        assert_eq!(absent.ok(), Some(Some(When::Absent)));
+        assert_eq!(absent.ok(), Some(Some(Offset::ZERO)));
         let at = after(&id, &running, &logged(&one.1));
-        assert_eq!(at.ok(), Some(Some(When::At(7.into()))));
+        assert_eq!(at.ok(), Some(Some(Offset::from(7))));
         assert_eq!(after(&id, &running, &logged(&two.1)).ok(), Some(None));
         let other = Declaration {
             hosts: BTreeMap::new(),

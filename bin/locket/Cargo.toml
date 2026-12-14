@@ -24,7 +24,7 @@ kernel.workspace = true
 manifest.workspace = true
 # The operator's endpoint, which its kernel is built on.
 net.workspace = true
-log.workspace = true
+database.workspace = true
 ssh.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true

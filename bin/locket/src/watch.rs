@@ -1,4 +1,4 @@
-//! Displays what the hosts publish on the log. [`Standing`] is a host's progress toward the
+//! Displays what the hosts publish on the database. [`Standing`] is a host's progress toward the
 //! declaration, computed from its kernel's status, its switch and its builder's builds. `status`
 //! shows it once or on every change. A deploy's [`follow`] shows each change until every host
 //! has finished. `logs` prints the lines a host's components wrote to standard error.
@@ -10,19 +10,20 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
+use database::Client;
 use futures::StreamExt as _;
 use jiff::{SignedDuration, Timestamp};
 use kernel::Kernel;
 use schema::Name;
+use schema::database::{Database as _, Followed, Item, Record, Start, Topic};
 use schema::declaration::{Built, Declaration};
 use schema::kernel::{Diagnostic, State, Status};
-use schema::log::{Followed, Item, Log as _, Start};
 use schema::nix::{Build, BuildError, BuildStage, Stage, StorePath, Switch, SwitchError};
 use tokio::time::Instant;
 
 use crate::deploy::Refusal;
 use crate::line::Line;
-use crate::operator::{Within, reached};
+use crate::operator::{self, Within, reached};
 use crate::{Exit, Machine, Operator, key};
 
 /// How long a deploy follows the hosts while none of them changes state. This is twice the
@@ -303,20 +304,24 @@ impl Following {
     }
 }
 
-/// Tables of what the hosts publish on the log, kept up to date: each host's status and newest
-/// switch, and each derivation's newest build.
+/// Tables of what the hosts publish in the database, kept up to date: each host's status and
+/// newest switch, and each derivation's newest build.
 #[derive(Debug)]
 struct Tables {
-    statuses: Followed<Status, log::Log>,
-    switches: Followed<Switch, log::Log>,
-    builds: Followed<Build, log::Log>,
+    statuses: Followed<Status, Client>,
+    switches: Followed<Switch, Client>,
+    builds: Followed<Build, Client>,
 }
 
 impl Tables {
-    /// Subscribes to the topics of `log` and folds each up to its first bookmark, which gives
-    /// the tables at the topics' current state.
-    async fn read(log: &log::Log) -> Result<Tables, log::Error> {
-        let topics = (log.topic(), log.topic(), log.topic());
+    /// Subscribes to the topics of `database` and folds each up to its first bookmark, which
+    /// gives the tables at the topics' current state.
+    async fn read(database: &Client) -> Result<Tables, database::Error> {
+        let topics = (
+            Topic::from(database.clone()),
+            Topic::from(database.clone()),
+            Topic::from(database.clone()),
+        );
         let (statuses, switches, builds) =
             tokio::try_join!(topics.0.follow(), topics.1.follow(), topics.2.follow())?;
         Ok(Tables {
@@ -367,13 +372,15 @@ impl Tables {
     }
 }
 
-/// Returns each host's newest status in `log`.
+/// Returns each host's newest status in `database`.
 ///
 /// # Errors
 ///
-/// Returns the log's error.
-pub(crate) async fn statuses(log: &log::Log) -> Result<BTreeMap<Name, Status>, log::Error> {
-    let followed = log.topic::<Status>().follow().await?;
+/// Returns the database's error.
+pub(crate) async fn statuses(database: &Client) -> Result<BTreeMap<Name, Status>, database::Error> {
+    let followed = Topic::<Status, Client>::from(database.clone())
+        .follow()
+        .await?;
     let statuses = followed.table().iter().filter_map(|(_, event)| {
         let status = event.value.clone()?;
         Some((status.host.clone(), status))
@@ -381,26 +388,26 @@ pub(crate) async fn statuses(log: &log::Log) -> Result<BTreeMap<Name, Status>, l
     Ok(statuses.collect())
 }
 
-/// Returns whether the log of `kernel` records a rejected attempt at `declaration`'s serial.
+/// Returns whether the database records a rejected attempt at `declaration`'s serial.
 ///
 /// # Errors
 ///
-/// Returns [`Refusal::Unreachable`] if the log does not respond.
+/// Returns [`Refusal::Unreachable`] if the database does not respond.
 pub(crate) async fn rejected(kernel: &Kernel, declaration: &Declaration) -> Result<bool> {
-    let tables = reached(Tables::read(kernel.log()))
+    let tables = reached(Tables::read(&operator::database(kernel)))
         .await
         .map_err(Refusal::Unreachable)?;
     Ok(tables.rejected(declaration))
 }
 
-/// Follows the hosts of `declaration` on the log of `kernel`, counting each host in `unmade` as
+/// Follows the hosts of `declaration` on the database of `kernel`, counting each host in `unmade` as
 /// failed. Writes each line [`Following::fold`] returns to `out`, until it returns how following
 /// ends. If the tables cannot be read within [`QUIET`] after a host last changed, following ends
 /// unfinished.
 ///
 /// # Errors
 ///
-/// Returns the error of `out`, and [`Refusal::Unreachable`] if the log rejects the read.
+/// Returns the error of `out`, and [`Refusal::Unreachable`] if the database rejects the read.
 pub(crate) async fn follow(
     kernel: &Kernel,
     declaration: &Declaration,
@@ -409,8 +416,9 @@ pub(crate) async fn follow(
 ) -> Result<Exit> {
     let mut following = Following::default();
     let mut moved = Instant::now();
+    let database = operator::database(kernel);
     loop {
-        let read = tokio::time::timeout_at(moved + QUIET, Tables::read(kernel.log()));
+        let read = tokio::time::timeout_at(moved + QUIET, Tables::read(&database));
         let Ok(tables) = read.await else {
             return Ok(Exit::Unfinished);
         };
@@ -444,7 +452,7 @@ pub(crate) async fn follow(
 pub(crate) struct Shown {
     /// Adds a column with each host's system.
     pub(crate) long: bool,
-    /// Shows the hosts again whenever the log changes, until interrupted.
+    /// Shows the hosts again whenever the database changes, until interrupted.
     pub(crate) watch: bool,
 }
 
@@ -544,7 +552,7 @@ fn table(rows: &[Vec<String>]) -> String {
 /// # Errors
 ///
 /// Returns [`Refusal::Undeclared`] if no declaration has been published,
-/// [`Refusal::Unreachable`] if the log does not respond, and the errors of the key, of
+/// [`Refusal::Unreachable`] if the database does not respond, and the errors of the key, of
 /// reaching the locket, of the kernel and of `out`.
 pub(crate) async fn status(
     machine: &Machine,
@@ -557,7 +565,7 @@ pub(crate) async fn status(
     let address = within.address(machine, locket).await?;
     let operator = Operator::new(&root, address, machine);
     let (kernel, declaration) = published(&operator).await?;
-    let mut tables = reached(Tables::read(kernel.log()))
+    let mut tables = reached(Tables::read(&operator::database(&kernel)))
         .await
         .map_err(Refusal::Unreachable)?;
     let mut last = None;
@@ -576,7 +584,7 @@ pub(crate) async fn status(
             return Ok(verdict(progress).unwrap_or(Exit::Unfinished));
         }
         if !tables.changed().await {
-            tables = reached(Tables::read(kernel.log()))
+            tables = reached(Tables::read(&operator::database(&kernel)))
                 .await
                 .map_err(Refusal::Unreachable)?;
         }
@@ -644,13 +652,13 @@ pub(crate) struct Query {
     pub(crate) since: Option<Moment>,
     /// The latest line's time.
     pub(crate) until: Option<Moment>,
-    /// Whether to keep printing lines as the log appends them, until interrupted.
+    /// Whether to keep printing lines as the database appends them, until interrupted.
     pub(crate) follow: bool,
 }
 
 impl Query {
     /// Returns whether the query selects the line `diagnostic`, published by the kernel of
-    /// `host` and appended to the log at `time`, given the current time `now`.
+    /// `host` and appended to the database at `time`, given the current time `now`.
     fn selects(
         &self,
         host: &Name,
@@ -668,7 +676,7 @@ impl Query {
 /// Returns the line for `event` of `locket:diagnostic` if `query` selects it, given the current
 /// time `now`. The line contains its time to the second, its component, the count of the
 /// component's lines dropped before it (if any), and the text. The event's host is its author's.
-fn line(query: &Query, event: &log::Record, now: Timestamp) -> Option<String> {
+fn line(query: &Query, event: &Record, now: Timestamp) -> Option<String> {
     let host = &event.author.placement()?.host;
     let diagnostic = schema::decode::<Diagnostic>(event.value.as_deref()?).ok()?;
     let millisecond = i64::try_from(event.time).ok()?;
@@ -686,8 +694,8 @@ fn line(query: &Query, event: &log::Record, now: Timestamp) -> Option<String> {
     })
 }
 
-/// Writes to `out` each line selected by `query` from the log of the locket `locket` that
-/// `within` finds from `machine`. With [`Query::follow`], then writes each new line as the log
+/// Writes to `out` each line selected by `query` from the database of the locket `locket` that
+/// `within` finds from `machine`. With [`Query::follow`], then writes each new line as the database
 /// appends it, until interrupted.
 ///
 /// # Errors
@@ -705,10 +713,12 @@ pub(crate) async fn logs(
     let address = within.address(machine, locket).await?;
     let operator = Operator::new(&root, address, machine);
     let (kernel, _) = published(&operator).await?;
-    let log = kernel.log();
+    let database = operator::database(&kernel);
     let now = || Timestamp::try_from(kernel.now()).unwrap_or(Timestamp::UNIX_EPOCH);
     let (started, mut live) = (now(), false);
-    let events = log.subscribe(&Diagnostic::TOPIC, None, Start::All).await;
+    let events = database
+        .subscribe(&Diagnostic::TOPIC, None, Start::All)
+        .await;
     let mut events = events.map_err(Refusal::Unreachable)?;
     while let Some(item) = events.next().await {
         match item.map_err(Refusal::Unreachable)? {
