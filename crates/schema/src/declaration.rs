@@ -1,4 +1,4 @@
-//! `locket:declaration@4`: the configuration of the whole system, signed by the locket's key.
+//! `locket:declaration@5`: the configuration of the whole system, signed by the locket's key.
 //!
 //! A [`Declaration`] is the locket's file and the worlds, evaluated and built: every host, every
 //! component, every topic, and what each component may access. The `locket` command publishes it
@@ -24,7 +24,7 @@ use postcard_schema::schema::{DataModelType, NamedType, NamedValue};
 use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, IfIsHumanReadable, serde_as};
 
-use crate::log::Put;
+use crate::database::Put;
 use crate::{
     Event, Hostname, Name, ParseError, Placement, Principal, Result, Retention, TopicName, nix,
 };
@@ -82,7 +82,7 @@ impl Signed {
 }
 
 impl Event for Signed {
-    const TOPIC: TopicName = TopicName::from_static("locket:declaration@4");
+    const TOPIC: TopicName = TopicName::from_static("locket:declaration@5");
     type Key = ();
 
     fn key(&self) {}
@@ -98,12 +98,15 @@ pub struct Declaration {
     pub serial: u64,
     /// Each host, by name.
     pub hosts: BTreeMap<Name, Host>,
-    /// The hosts with the role `log`, which store the log, in the order listed in the locket's
-    /// file. The first one starts the log, and Raft elects the leader.
-    pub logs: Vec<Name>,
-    /// The hosts with the role `object`, which store the objects referenced by the log, in the
-    /// order listed in the locket's file.
-    pub objects: Vec<Name>,
+    /// The hosts with the role `database`, the database's Raft voters, in the order listed in the
+    /// locket's file. The first one starts the database, and Raft elects the leader.
+    pub databases: Vec<Name>,
+    /// The hosts with the role `replica`, the database's Raft learners: each keeps a full copy
+    /// that never blocks a write.
+    pub replicas: Vec<Name>,
+    /// The bucket in which the database keeps bodies, or `None` to keep them on the disk of each
+    /// host with the role `database` or `replica`.
+    pub bucket: Option<Bucket>,
     /// The builders, in the order listed in the locket's file. The first builder for a platform
     /// realises each derivation for that platform ([`Declaration::builds`]).
     pub builders: Vec<Name>,
@@ -113,7 +116,7 @@ pub struct Declaration {
     pub edges: Vec<Name>,
     /// Each component, by name.
     pub components: BTreeMap<Name, Component>,
-    /// Each topic, with its retention. A container is a topic.
+    /// Each topic, with its retention.
     pub topics: BTreeMap<TopicName, Retention>,
 }
 
@@ -130,9 +133,6 @@ pub struct Host {
     pub system: Option<Built>,
     /// The provider that creates the machine, or `None` for an existing machine.
     pub machine: Option<Machine>,
-    /// Where the host stores objects, as a host with the role `object`: a vendor's bucket, or
-    /// `None` for its disk, under the kernel's state.
-    pub objects: Option<Objects>,
     /// The hostnames that the host's modules serve, as `locket.serve` configures them for its
     /// system: each public port of each hostname, on which the edges serve it, with where on this
     /// host and how the edge forwards it.
@@ -198,12 +198,12 @@ impl FromStr for Tls {
     }
 }
 
-/// A vendor's bucket in which a host stores its objects, and how the host accesses it: with a
-/// token of the host's `object` for `audience`, exchanged at the vendor, as returned by its
+/// A vendor's bucket in which the database keeps bodies, and how its instances access it: with a
+/// token of each host's `database` for `audience`, exchanged at the vendor, as returned by its
 /// provider's `access`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct Objects {
-    /// The bucket in the vendor's URL scheme, such as `gs://acme-home-exeter-objects`.
+pub struct Bucket {
+    /// The bucket in the vendor's URL scheme, such as `gs://acme-home-bodies`.
     pub url: String,
     /// The audience of the host's tokens, which the vendor's token exchange accepts.
     pub audience: String,
@@ -342,7 +342,7 @@ pub enum Source {
 }
 
 /// A component's world: the interfaces it imports and exports, each as named in WIT with its
-/// version, such as `wasi:http/handler@0.3.2` or `locket:log/log@1.0.0`.
+/// version, such as `wasi:http/handler@0.3.2` or `locket:database/database@1.0.0`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct World {
     /// The imported interfaces.
@@ -443,12 +443,10 @@ pub struct Grants {
     pub keys: Vec<String>,
     /// `locket:identity`: the audiences that the component requests tokens for.
     pub audiences: Vec<String>,
-    /// `locket:log`: the topics that the component reads or writes.
+    /// `locket:database`: the topics that the component reads or writes. Reading an event grants
+    /// reading its body.
     #[serde_as(as = "BTreeMap<_, IfIsHumanReadable<DisplayFromStr>>")]
     pub topics: BTreeMap<TopicName, Mode>,
-    /// `locket:blobstore`: the containers that the component reads or writes.
-    #[serde_as(as = "BTreeMap<_, IfIsHumanReadable<DisplayFromStr>>")]
-    pub containers: BTreeMap<TopicName, Mode>,
 }
 
 impl Default for Grants {
@@ -463,7 +461,6 @@ impl Default for Grants {
             keys: Vec::new(),
             audiences: Vec::new(),
             topics: BTreeMap::new(),
-            containers: BTreeMap::new(),
         }
     }
 }
@@ -505,26 +502,21 @@ impl Schema for Grants {
                 name: "topics",
                 ty: <BTreeMap<TopicName, Mode>>::SCHEMA,
             },
-            &NamedValue {
-                name: "containers",
-                ty: <BTreeMap<TopicName, Mode>>::SCHEMA,
-            },
         ]),
     };
 }
 
 impl Grants {
     /// Returns whether the grants allow the component to access `topic` with mode `how`. A read
-    /// grant allows reading, and a write grant allows reading and writing. A container is a topic.
+    /// grant allows reading, and a write grant allows reading and writing.
     pub fn uses(&self, topic: &TopicName, how: Mode) -> bool {
-        [self.topics.get(topic), self.containers.get(topic)]
-            .into_iter()
-            .flatten()
-            .any(|granted| matches!((granted, how), (Mode::Write, _) | (Mode::Read, Mode::Read)))
+        (self.topics.get(topic)).is_some_and(|granted| {
+            matches!((granted, how), (Mode::Write, _) | (Mode::Read, Mode::Read))
+        })
     }
 }
 
-/// The access mode of a component to a path, a topic or a container.
+/// The access mode of a component to a path or a topic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum Mode {
     /// Read access.
@@ -684,17 +676,9 @@ impl Declaration {
     /// the event's key, and a removal has no value; the operator may write any key, and a
     /// component only a key that its host may write under the rule of the topic's event
     /// ([`Event::writes`]). A put to any other topic is allowed.
-    pub fn writes(&self, principal: &Principal, put: &Put) -> bool {
+    pub fn writes<B>(&self, principal: &Principal, put: &Put<B>) -> bool {
         let host = principal.placement().map(|placement| &placement.host);
         crate::writes(self, host, put)
-    }
-
-    /// Returns every container that any component has a grant for.
-    pub fn containers(&self) -> BTreeSet<&TopicName> {
-        self.components
-            .values()
-            .flat_map(|component| component.grants.containers.keys())
-            .collect()
     }
 
     /// Returns where a request for the DNS name `name`, sent from the host `from`, is delivered:
@@ -712,16 +696,6 @@ impl Declaration {
             component: component.clone(),
             host: host.parse().ok()?,
         })
-    }
-
-    /// Returns the hosts that store the log, with the first one starting it.
-    pub fn logs(&self) -> Vec<&str> {
-        self.logs.iter().map(Name::as_str).collect()
-    }
-
-    /// Returns the hosts that store the objects referenced by the log.
-    pub fn objects(&self) -> Vec<&str> {
-        self.objects.iter().map(Name::as_str).collect()
     }
 }
 
@@ -782,7 +756,7 @@ mod tests {
     use crate::certificate::Certificate;
     use crate::interface::{self, HTTP_HANDLER};
     use crate::kernel::{Diagnostic, Status};
-    use crate::native::{KERNEL, LOG};
+    use crate::native::{DATABASE, KERNEL};
     use crate::nix::{Build, Switch};
     use crate::test::{CLOUD, GUEST, HOSTNAME, LAPTOP, LOCKET, SITE, built};
 
@@ -806,7 +780,6 @@ mod tests {
             keys: _,
             audiences: _,
             topics: _,
-            containers: _,
         } = Grants::default();
         let DataModelType::Struct(fields) = Grants::SCHEMA.ty else {
             panic!("the grants are a struct");
@@ -821,7 +794,6 @@ mod tests {
             "keys",
             "audiences",
             "topics",
-            "containers",
         ];
         assert_eq!(names, stated);
     }
@@ -887,13 +859,14 @@ mod tests {
     #[test]
     fn a_route_binds_an_import_to_its_one_exporter() {
         let mut declaration = declaration();
-        assert_eq!(declaration.route(KERNEL, interface::LOG), Some(LOG));
-        assert_eq!(declaration.route(&SITE, interface::LOG), None);
-        let log = declaration.components[LOG].clone();
+        let database = interface::DATABASE;
+        assert_eq!(declaration.route(KERNEL, database), Some(DATABASE));
+        assert_eq!(declaration.route(&SITE, database), None);
+        let exporter = declaration.components[DATABASE].clone();
         declaration
             .components
-            .insert(Name::from_static("replica"), log);
-        assert_eq!(declaration.route(KERNEL, interface::LOG), None);
+            .insert(Name::from_static("another"), exporter);
+        assert_eq!(declaration.route(KERNEL, database), None);
     }
 
     #[test]
@@ -1002,12 +975,13 @@ mod tests {
 
     /// Returns the put of `value` as `key` of `topic`, or the removal of `key` if `value` is
     /// `None`.
-    fn put(topic: &TopicName, key: &str, value: Option<Vec<u8>>) -> Put {
+    fn put(topic: &TopicName, key: &str, value: Option<Vec<u8>>) -> Put<()> {
         Put {
             topic: topic.clone(),
             key: key.to_owned(),
             value,
-            when: None,
+            body: None,
+            expected: None,
         }
     }
 
@@ -1022,7 +996,7 @@ mod tests {
         };
         for host in [CLOUD, GUEST, LAPTOP] {
             for key in [CLOUD, GUEST, LAPTOP] {
-                let puts = [
+                let puts: [Put<()>; 4] = [
                     Put::set(&crate::test::status(&declaration, &key)),
                     Put::delete::<Status>(&key),
                     Put::set(&switch(&key)),
@@ -1052,7 +1026,7 @@ mod tests {
                 serial: declaration.serial,
                 stage: nix::BuildStage::Building,
             };
-            declaration.writes(&kernel(host), &Put::set(&build))
+            declaration.writes(&kernel(host), &Put::<()>::set(&build))
         };
         for (host, key, written) in [
             (GUEST, &linux, true),
@@ -1138,13 +1112,8 @@ mod tests {
                 topics: granted(mode),
                 ..Grants::default()
             };
-            let container = Grants {
-                containers: granted(mode),
-                ..Grants::default()
-            };
             let expected = [true, mode == Mode::Write];
             assert_eq!(uses(topic), expected);
-            assert_eq!(uses(container), expected);
         }
         assert_eq!(uses(Grants::default()), [false, false]);
     }
@@ -1171,8 +1140,9 @@ mod tests {
             locket: name("home"),
             serial,
             hosts: BTreeMap::new(),
-            logs: Vec::new(),
-            objects: Vec::new(),
+            databases: Vec::new(),
+            replicas: Vec::new(),
+            bucket: None,
             builders: Vec::new(),
             edges: Vec::new(),
             components: BTreeMap::new(),
@@ -1219,15 +1189,15 @@ mod tests {
     fn schemas() {
         expect![[r#"
             Signed f080ca28107b4521
-            Declaration 4c3651024b7f26c0
-            Host e479765582d4b1f4
+            Declaration b80a698f9a1b5cae
+            Host 779057cc43763476
             Platform 91d79741f9eda383
             Machine b8be30b0b91c6c78
-            Component f84b81c9107ae5f1
+            Component 48b32ad97372b2f2
             Source 34d66e49ac0b9c37
             World 8f906a1f47187c91
             Setting 7abaeaeaa71feb77
-            Grants 5ff53e76f80af2fd
+            Grants 778bc73dcd4383da
             Mode 1d104b3630824737
             Forward 536f9e577be55cad
             Tls 768569c6ee8816d3

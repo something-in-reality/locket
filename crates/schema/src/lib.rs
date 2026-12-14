@@ -1,12 +1,12 @@
 //! The types that locket signs, logs and sends.
 //!
 //! This crate defines the [`Declaration`](declaration::Declaration) and the routes derived from it;
-//! the [`TopicName`]s of the log and the [`Retention`] of each; the [`Principal`] of a request; the
-//! [`Event`]s of locket's topics ([`certificate`], [`kernel`], [`log`], [`nix`], [`object`]); what
-//! the edges serve ([`edge`]); the
-//! requests that native components send each other ([`native`], [`ssh`]), and the messages two
-//! kernels exchange to carry them ([`wire`]); and the values of the provider interfaces
-//! ([`provider`]). Each is encoded as postcard on the wire and at rest, and a test next to each
+//! the [`TopicName`]s of the database and the [`Retention`] of each; the [`Principal`] of a
+//! request; the database's values and its typed topics ([`database`]); the [`Event`]s of locket's
+//! topics ([`certificate`], [`kernel`], [`nix`]); what the edges serve ([`edge`]); the requests
+//! that native components send each other ([`native`], [`ssh`]), and the messages two kernels
+//! exchange to carry them ([`wire`]); and the values of the provider interfaces ([`provider`]).
+//! Each is encoded as postcard on the wire and at rest, and a test next to each
 //! pins its [`schema_hash`].
 //!
 //! The [`Name`]s of lockets, hosts and components, and the ids and seeds that sign the
@@ -43,14 +43,13 @@ macro_rules! schemas {
 }
 
 pub mod certificate;
+pub mod database;
 pub mod declaration;
 pub mod edge;
 mod hostname;
 pub mod kernel;
-pub mod log;
 pub mod native;
 pub mod nix;
-pub mod object;
 pub mod provider;
 mod report;
 pub mod ssh;
@@ -68,14 +67,11 @@ pub mod interface {
     pub const HTTP_CLIENT: &str = "wasi:http/client@0.3.2";
     /// `locket:edge/edge`: the requests between the instances of `edge`.
     pub const EDGE: &str = "locket:edge/edge@1.0.0";
-    /// `locket:log/log`: the log's two operations, `append` and `subscribe`. The log exports it.
-    pub const LOG: &str = "locket:log/log@1.0.0";
-    /// `locket:blobstore/types`: the types of the blobstore interfaces.
-    pub const BLOBSTORE_TYPES: &str = "locket:blobstore/types@0.2.0";
-    /// `locket:blobstore/container`: the objects of a container.
-    pub const BLOBSTORE_CONTAINER: &str = "locket:blobstore/container@0.2.0";
-    /// `locket:blobstore/blobstore`: containers, by name.
-    pub const BLOBSTORE: &str = "locket:blobstore/blobstore@0.2.0";
+    /// `locket:database/database`: the database's operations, `append`, `subscribe` and `read`.
+    /// `database` exports it.
+    pub const DATABASE: &str = crate::database::INTERFACE;
+    /// `locket:database/peer`: the requests between the instances of `database`.
+    pub const PEER: &str = crate::database::PEER;
     /// `locket:component/types`: the `error` that any request may return.
     pub const COMPONENT_TYPES: &str = "locket:component/types@1.0.0";
     /// `locket:proc/proc`: runs a program on the host.
@@ -93,8 +89,6 @@ pub mod interface {
     /// `locket:identity/identity`: the calling component's key, tokens and signatures, served by
     /// the kernel.
     pub const IDENTITY: &str = "locket:identity/identity@1.0.0";
-    /// `locket:object/object`: the store of a host with the role `object`.
-    pub const OBJECT: &str = crate::object::INTERFACE;
     /// `locket:nix/store`: a nix store, read in nix's export format.
     pub const NIX_STORE: &str = crate::nix::STORE;
     /// `locket:nix/copy`: a nix store that takes store objects in nix's export format.
@@ -124,7 +118,7 @@ impl Principal {
 }
 
 impl fmt::Display for Principal {
-    /// Writes the principal, as `component:log@exeter` or `operator`.
+    /// Writes the principal, as `component:database@exeter` or `operator`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Principal::Component(placement) => {
@@ -295,7 +289,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// An event of one of locket's topics, and the type of its key.
 ///
-/// The value of an event in the log is its postcard encoding. A topic's name includes its major
+/// The value of an event in the database is its postcard encoding. A topic's name includes its major
 /// version, so an event with a changed shape is published on a new topic. A test next to each
 /// event pins its [`schema_hash`].
 pub trait Event: Serialize + DeserializeOwned + Schema {
@@ -310,7 +304,7 @@ pub trait Event: Serialize + DeserializeOwned + Schema {
     fn key(&self) -> Self::Key;
 
     /// Returns whether `declaration` allows a component on `host` to write `key`. For locket's
-    /// own topics, the log appends a component's put only if this returns `true`. By default any
+    /// own topics, the database appends a component's put only if this returns `true`. By default any
     /// host may write, and only the grant of the topic decides.
     fn writes(declaration: &Declaration, host: &Name, key: &Self::Key) -> bool {
         let _ = (declaration, host, key);
@@ -393,7 +387,7 @@ pub fn retention() -> [(TopicName, Retention); 6] {
 /// Returns whether `declaration` allows `put` by a component on `host`, or by the operator if
 /// `host` is `None`. For one of locket's own topics, the topic's [`Own::writes`] decides; a put
 /// to any other topic is allowed.
-fn writes(declaration: &Declaration, host: Option<&Name>, put: &log::Put) -> bool {
+fn writes<B>(declaration: &Declaration, host: Option<&Name>, put: &database::Put<B>) -> bool {
     let mut own = own().into_iter();
     own.find(|own| own.topic == put.topic)
         .is_none_or(|own| (own.writes)(declaration, host, &put.key, put.value.as_deref()))

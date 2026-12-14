@@ -14,7 +14,7 @@ use heck::{ToSnakeCase, ToUpperCamelCase};
 use wit_parser::{Docs, Function, InterfaceId, Resolve, Type, TypeDefKind, TypeOwner};
 
 /// The WIT packages of the requests, each listed after the packages it uses.
-const PACKAGES: [&str; 11] = [
+const PACKAGES: [&str; 10] = [
     "component.wit",
     "provider.wit",
     "machine.wit",
@@ -25,7 +25,6 @@ const PACKAGES: [&str; 11] = [
     "kernel.wit",
     "ssh.wit",
     "nix.wit",
-    "object.wit",
 ];
 
 /// The WIT types that `schema` defines itself, by interface and name, with the Rust type of

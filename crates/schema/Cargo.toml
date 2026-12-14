@@ -35,7 +35,7 @@ wit-bindgen.workspace = true
 
 [dev-dependencies]
 expect-test.workspace = true
-# The typed topic's futures, run over a log in memory.
+# The typed topic's futures, run over a database in memory.
 futures = { workspace = true, features = ["executor"] }
 hex.workspace = true
 proptest.workspace = true

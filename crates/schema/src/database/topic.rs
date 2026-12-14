@@ -1,5 +1,5 @@
-//! [`Topic`], [`Subscription`] and [`Followed`]: a topic of the log, typed by its event, on top
-//! of any [`Log`].
+//! [`Topic`], [`Subscription`] and [`Followed`]: a topic of the database, typed by its event, on
+//! top of any [`Database`].
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -9,116 +9,130 @@ use std::task::{Context, Poll};
 use futures::{Stream, StreamExt as _};
 use serde::de::DeserializeOwned;
 
-use super::{Conflict, Error, Item, Log, Offset, Put, Record, Start, Table, When};
+use super::{Body, Conflict, Database, Error, Item, Offset, Put, Record, Start, Table};
 use crate::{Event, TopicName};
 
-/// The topic of `E`, accessed through `L`, with its events read and written as `E`s.
+/// The topic of `E`, accessed through `D`, with its events read and written as `E`s.
 ///
-/// The author's grant names the topic and whether the author may write it; the `log` host
-/// rejects any operation that the grant does not allow.
-pub struct Topic<E, L> {
-    log: L,
+/// The author's grant names the topic and whether the author may write it; the database refuses
+/// any operation that the grant does not allow.
+pub struct Topic<E, D> {
+    database: D,
     event: PhantomData<fn() -> E>,
 }
 
-impl<E: Event, L: fmt::Debug> fmt::Debug for Topic<E, L> {
+impl<E: Event, D: fmt::Debug> fmt::Debug for Topic<E, D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Topic")
             .field("topic", &E::TOPIC)
-            .field("log", &self.log)
+            .field("database", &self.database)
             .finish()
     }
 }
 
-impl<E, L: Clone> Clone for Topic<E, L> {
+impl<E, D: Clone> Clone for Topic<E, D> {
     fn clone(&self) -> Self {
-        Topic::from(self.log.clone())
+        Topic::from(self.database.clone())
     }
 }
 
-impl<E, L: Copy> Copy for Topic<E, L> {}
+impl<E, D: Copy> Copy for Topic<E, D> {}
 
-impl<E, L: Default> Default for Topic<E, L> {
+impl<E, D: Default> Default for Topic<E, D> {
     fn default() -> Self {
-        Topic::from(L::default())
+        Topic::from(D::default())
     }
 }
 
-impl<E, L> From<L> for Topic<E, L> {
-    /// Returns the topic of `E`, accessed through `log`.
-    fn from(log: L) -> Self {
+impl<E, D> From<D> for Topic<E, D> {
+    /// Returns the topic of `E`, accessed through `database`.
+    fn from(database: D) -> Self {
         Topic {
-            log,
+            database,
             event: PhantomData,
         }
     }
 }
 
-impl<E, L: Default> Topic<E, L> {
-    /// Returns the topic of `E`, accessed through the default value of the log `L`.
+impl<E, D: Default> Topic<E, D> {
+    /// Returns the topic of `E`, accessed through the default value of `D`.
     #[must_use]
-    pub fn new() -> Topic<E, L> {
+    pub fn new() -> Topic<E, D> {
         Topic::default()
     }
 }
 
-impl<E: Event, L: Log> Topic<E, L> {
-    /// Returns the latest event of the empty key, if it has a value. This is the latest event of
+impl<E: Event, D: Database> Topic<E, D> {
+    /// Returns the newest event of the empty key, if it has a value. This is the newest event of
     /// a topic whose events have no key.
     ///
     /// # Errors
     ///
     /// Returns the same errors as [`Topic::get`].
-    pub async fn newest(&self) -> Result<Option<Record<E>>, L::Error>
+    pub async fn newest(&self) -> Result<Option<Record<E>>, D::Error>
     where
         E: Event<Key = ()>,
     {
-        self.read("").await
+        self.read_key("").await
     }
 
-    /// Returns the latest event of `key`, if it has a value, by subscribing to the key and
-    /// reading up to the first bookmark. Like every read, it waits for the log.
+    /// Returns the newest event of `key`, if it has a value, by subscribing to the key and
+    /// reading up to the first bookmark. Like every read, it waits for the database.
     ///
     /// # Errors
     ///
-    /// Returns the log's error if it rejects the subscription, and [`Error::Decode`] if the value
-    /// is not a valid `E`.
-    pub async fn get(&self, key: &E::Key) -> Result<Option<Record<E>>, L::Error>
+    /// Returns the database's error if it refuses the subscription, and [`Error::Decode`] if the
+    /// value is not a valid `E`.
+    pub async fn get(&self, key: &E::Key) -> Result<Option<Record<E>>, D::Error>
     where
         E::Key: fmt::Display,
     {
-        self.read(&key.to_string()).await
+        self.read_key(&key.to_string()).await
     }
 
-    /// Publishes `event` as the latest event of its key, and returns its offset.
+    /// Publishes `event` as the newest event of its key, and returns its offset.
     ///
     /// # Errors
     ///
-    /// Returns the log's error if it rejects the append, or if it fails to respond, in which case
-    /// the event may still have been appended.
-    pub async fn set(&self, event: &E) -> Result<Offset, L::Error>
+    /// Returns the database's error if it refuses the append, or if it fails to answer, in which
+    /// case the event may still have been appended.
+    pub async fn set(&self, event: &E) -> Result<Offset, D::Error>
     where
         E::Key: fmt::Display,
     {
         self.put(Put::set(event)).await
     }
 
-    /// Publishes `event` as the latest event of its key if `when` holds for the key's latest
-    /// event, and returns its offset; otherwise returns the conflict, which contains the offset of
-    /// the key's latest event.
+    /// Publishes `event`, with `body` as its body, as the newest event of its key, and returns
+    /// its offset.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Topic::set`], and the body's own error if it ends incomplete.
+    pub async fn set_with(&self, event: &E, body: D::Contents) -> Result<Offset, D::Error>
+    where
+        E::Key: fmt::Display,
+    {
+        self.put(Put::set(event).body(body)).await
+    }
+
+    /// Publishes `event` as the newest event of its key if the key's newest offset is `expected`
+    /// ([`Table::offset`]), and returns its offset; otherwise returns the conflict, which holds
+    /// the key's newest offset.
     ///
     /// # Errors
     ///
     /// Returns the same errors as [`Topic::set`].
-    pub async fn set_when(
+    pub async fn update(
         &self,
         event: &E,
-        when: When,
-    ) -> Result<Result<Offset, Conflict>, L::Error>
+        expected: Offset,
+    ) -> Result<Result<Offset, Conflict>, D::Error>
     where
         E::Key: fmt::Display,
     {
-        self.log.append(vec![Put::set(event).when(when)]).await
+        let put = Put::set(event).expected(expected);
+        self.database.append(vec![put]).await
     }
 
     /// Publishes `event` on a topic whose events have no key, and returns its offset.
@@ -126,7 +140,7 @@ impl<E: Event, L: Log> Topic<E, L> {
     /// # Errors
     ///
     /// Returns the same errors as [`Topic::set`].
-    pub async fn publish(&self, event: &E) -> Result<Offset, L::Error>
+    pub async fn publish(&self, event: &E) -> Result<Offset, D::Error>
     where
         E: Event<Key = ()>,
     {
@@ -138,24 +152,35 @@ impl<E: Event, L: Log> Topic<E, L> {
     /// # Errors
     ///
     /// Returns the same errors as [`Topic::set`].
-    pub async fn delete(&self, key: &E::Key) -> Result<Offset, L::Error>
+    pub async fn delete(&self, key: &E::Key) -> Result<Offset, D::Error>
     where
         E::Key: fmt::Display,
     {
         self.put(Put::delete::<E>(key)).await
     }
 
-    /// Subscribes to the topic from `start`, and returns once a `log` host admits the
+    /// Returns the bytes of `body`, the body of an event of this topic, verified as they are
+    /// read.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database's error if it refuses the read: where no event the author may read
+    /// names the body.
+    pub async fn read(&self, body: &Body) -> Result<D::Contents, D::Error> {
+        self.database.read(&body.hash).await
+    }
+
+    /// Subscribes to the topic from `start`, and returns once the database admits the
     /// subscription.
     ///
     /// # Errors
     ///
-    /// Returns the log's error if it rejects the subscription.
-    pub async fn subscribe(&self, start: Start) -> Result<Subscription<E, L>, L::Error> {
-        Subscription::new(&self.log, &E::TOPIC, None, start).await
+    /// Returns the database's error if it refuses the subscription.
+    pub async fn subscribe(&self, start: Start) -> Result<Subscription<E, D>, D::Error> {
+        Subscription::new(&self.database, &E::TOPIC, None, start).await
     }
 
-    /// Subscribes to only `key` of the topic from `start`, and returns once a `log` host admits
+    /// Subscribes to only `key` of the topic from `start`, and returns once the database admits
     /// the subscription.
     ///
     /// # Errors
@@ -165,11 +190,11 @@ impl<E: Event, L: Log> Topic<E, L> {
         &self,
         key: &E::Key,
         start: Start,
-    ) -> Result<Subscription<E, L>, L::Error>
+    ) -> Result<Subscription<E, D>, D::Error>
     where
         E::Key: fmt::Display,
     {
-        Subscription::new(&self.log, &E::TOPIC, Some(&key.to_string()), start).await
+        Subscription::new(&self.database, &E::TOPIC, Some(&key.to_string()), start).await
     }
 
     /// Subscribes to the topic, and folds its current state.
@@ -177,7 +202,7 @@ impl<E: Event, L: Log> Topic<E, L> {
     /// # Errors
     ///
     /// Returns the errors of [`Topic::subscribe`] and of [`Subscription::changed`].
-    pub async fn follow(&self) -> Result<Followed<E, L>, L::Error> {
+    pub async fn follow(&self) -> Result<Followed<E, D>, D::Error> {
         Followed::new(self.subscribe(Start::Newest).await?).await
     }
 
@@ -186,7 +211,7 @@ impl<E: Event, L: Log> Topic<E, L> {
     /// # Errors
     ///
     /// Returns the same errors as [`Topic::follow`].
-    pub async fn follow_key(&self, key: &E::Key) -> Result<Followed<E, L>, L::Error>
+    pub async fn follow_key(&self, key: &E::Key) -> Result<Followed<E, D>, D::Error>
     where
         E::Key: fmt::Display,
     {
@@ -194,15 +219,15 @@ impl<E: Event, L: Log> Topic<E, L> {
     }
 
     /// Appends `put`, which has no condition, and returns its offset.
-    async fn put(&self, put: Put) -> Result<Offset, L::Error> {
-        let appended = self.log.append(vec![put]).await?;
+    async fn put(&self, put: Put<D::Contents>) -> Result<Offset, D::Error> {
+        let appended = self.database.append(vec![put]).await?;
         appended.map_err(|conflict| Error::Conflict(conflict).into())
     }
 
-    /// Returns the latest event of `key`, if it has a value.
-    async fn read(&self, key: &str) -> Result<Option<Record<E>>, L::Error> {
+    /// Returns the newest event of `key`, if it has a value.
+    async fn read_key(&self, key: &str) -> Result<Option<Record<E>>, D::Error> {
         let topic = E::TOPIC;
-        let newest = Subscription::<E, L>::new(&self.log, &topic, Some(key), Start::Newest);
+        let newest = Subscription::<E, D>::new(&self.database, &topic, Some(key), Start::Newest);
         let Some(event) = newest.await?.stood().await?.pop() else {
             return Ok(None);
         };
@@ -212,18 +237,18 @@ impl<E: Event, L: Log> Topic<E, L> {
 }
 
 /// A subscription to a topic with values of type `V`: a [`Stream`] of its [`Item`]s, which
-/// [`Subscription::changed`] folds into a [`Table`]. If a `log` host is lost, the subscription
-/// resumes without repeating any item; when dropped, it ends.
+/// [`Subscription::changed`] folds into a [`Table`]. If the instance serving it is lost, the
+/// subscription resumes without repeating any item; when dropped, it ends.
 ///
 /// It is cancel safe: the read of an item outlives the call that started it, so a call dropped
 /// before it returns loses no item, and the next call continues with that item.
-pub struct Subscription<V, L: Log> {
+pub struct Subscription<V, D: Database> {
     topic: TopicName,
-    items: L::Items,
+    items: D::Items,
     value: PhantomData<fn() -> V>,
 }
 
-impl<V, L: Log> fmt::Debug for Subscription<V, L> {
+impl<V, D: Database> fmt::Debug for Subscription<V, D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Subscription")
             .field("topic", &self.topic)
@@ -231,30 +256,30 @@ impl<V, L: Log> fmt::Debug for Subscription<V, L> {
     }
 }
 
-impl<V, L: Log> Stream for Subscription<V, L> {
-    type Item = Result<Item, L::Error>;
+impl<V, D: Database> Stream for Subscription<V, D> {
+    type Item = Result<Item, D::Error>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         self.get_mut().items.poll_next_unpin(cx)
     }
 }
 
-impl<V, L: Log> Subscription<V, L> {
-    /// Subscribes to `topic`, or only to its key `key`, from `start`, and returns once a `log`
-    /// host of `log` admits the subscription.
+impl<V, D: Database> Subscription<V, D> {
+    /// Subscribes to `topic`, or only to its key `key`, from `start`, and returns once `database`
+    /// admits the subscription.
     ///
     /// # Errors
     ///
-    /// Returns the log's error if it rejects the subscription.
+    /// Returns the database's error if it refuses the subscription.
     pub async fn new(
-        log: &L,
+        database: &D,
         topic: &TopicName,
         key: Option<&str>,
         start: Start,
-    ) -> Result<Subscription<V, L>, L::Error> {
+    ) -> Result<Subscription<V, D>, D::Error> {
         Ok(Subscription {
             topic: topic.clone(),
-            items: log.subscribe(topic, key, start).await?,
+            items: database.subscribe(topic, key, start).await?,
             value: PhantomData,
         })
     }
@@ -264,7 +289,7 @@ impl<V, L: Log> Subscription<V, L> {
     /// # Errors
     ///
     /// Returns the failure that ends the subscription, and [`Error::Ended`] after it has ended.
-    async fn item(&mut self) -> Result<Item, L::Error> {
+    async fn item(&mut self) -> Result<Item, D::Error> {
         self.items.next().await.unwrap_or(Err(Error::Ended.into()))
     }
 
@@ -275,7 +300,7 @@ impl<V, L: Log> Subscription<V, L> {
     /// # Errors
     ///
     /// Returns the same errors as [`Subscription::changed`].
-    pub async fn stood(&mut self) -> Result<Vec<Record>, L::Error> {
+    pub async fn stood(&mut self) -> Result<Vec<Record>, D::Error> {
         let mut events = Vec::new();
         while let Item::Event(event) = self.item().await? {
             events.push(event);
@@ -284,35 +309,35 @@ impl<V, L: Log> Subscription<V, L> {
     }
 }
 
-impl<V: DeserializeOwned, L: Log> Subscription<V, L> {
+impl<V: DeserializeOwned, D: Database> Subscription<V, D> {
     /// Folds each item into `table` up to the next bookmark, after which `table` contains the
     /// state of the topic at that bookmark. An event whose value is not a valid `V` is folded as
-    /// [`Table::apply`] folds it, and reported with [`Log::undecodable`]. If a call is dropped
-    /// before it returns, `table` keeps the items folded so far, and a later call continues
-    /// folding up to the bookmark.
+    /// [`Table::apply`] folds it, and reported with [`Database::undecodable`]. If a call is
+    /// dropped before it returns, `table` keeps the items folded so far, and a later call
+    /// continues folding up to the bookmark.
     ///
     /// # Errors
     ///
     /// Returns the failure that ends the subscription, and [`Error::Ended`] after it has ended.
-    pub async fn changed(&mut self, table: &mut Table<V>) -> Result<(), L::Error> {
+    pub async fn changed(&mut self, table: &mut Table<V>) -> Result<(), D::Error> {
         loop {
             match table.apply(self.item().await?) {
                 Ok(true) => return Ok(()),
                 Ok(false) => {}
-                Err(error) => L::undecodable(&self.topic, table.end(), &error),
+                Err(error) => D::undecodable(&self.topic, table.bookmark(), &error),
             }
         }
     }
 
-    /// Folds each item into `table` until its end is past `offset`. If the subscription includes
-    /// the key of the event appended at `offset`, `table` then contains that event or a newer
-    /// event of its key.
+    /// Folds each item into `table` until its bookmark is at or past `offset`. If the
+    /// subscription includes the key of the event appended at `offset`, `table` then contains
+    /// that event or a newer event of its key.
     ///
     /// # Errors
     ///
     /// Returns the same errors as [`Subscription::changed`].
-    pub async fn reach(&mut self, table: &mut Table<V>, offset: Offset) -> Result<(), L::Error> {
-        while table.end() <= offset {
+    pub async fn reach(&mut self, table: &mut Table<V>, offset: Offset) -> Result<(), D::Error> {
+        while table.bookmark() < offset || !table.caught_up() {
             self.changed(table).await?;
         }
         Ok(())
@@ -320,28 +345,28 @@ impl<V: DeserializeOwned, L: Log> Subscription<V, L> {
 }
 
 /// A subscription and the [`Table`] it folds: the current state of a topic, kept up to date.
-pub struct Followed<V, L: Log> {
-    subscription: Subscription<V, L>,
+pub struct Followed<V, D: Database> {
+    subscription: Subscription<V, D>,
     table: Table<V>,
 }
 
-impl<V, L: Log> fmt::Debug for Followed<V, L> {
+impl<V, D: Database> fmt::Debug for Followed<V, D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Followed")
             .field("subscription", &self.subscription)
-            .field("end", &self.table.end())
+            .field("bookmark", &self.table.bookmark())
             .finish_non_exhaustive()
     }
 }
 
-impl<V: DeserializeOwned, L: Log> Followed<V, L> {
+impl<V: DeserializeOwned, D: Database> Followed<V, D> {
     /// Folds `subscription` up to its next bookmark, so that the table contains the current
     /// state of the topic.
     ///
     /// # Errors
     ///
     /// Returns the same errors as [`Subscription::changed`].
-    pub async fn new(mut subscription: Subscription<V, L>) -> Result<Followed<V, L>, L::Error> {
+    pub async fn new(mut subscription: Subscription<V, D>) -> Result<Followed<V, D>, D::Error> {
         let mut table = Table::default();
         subscription.changed(&mut table).await?;
         Ok(Followed {
@@ -361,17 +386,17 @@ impl<V: DeserializeOwned, L: Log> Followed<V, L> {
     /// # Errors
     ///
     /// Returns the same errors as [`Subscription::changed`].
-    pub async fn changed(&mut self) -> Result<(), L::Error> {
+    pub async fn changed(&mut self) -> Result<(), D::Error> {
         self.subscription.changed(&mut self.table).await
     }
 
-    /// Folds the subscription into the table until its end is past `offset`, in the same way as
-    /// [`Subscription::reach`].
+    /// Folds the subscription into the table until its bookmark is at or past `offset`, in the
+    /// same way as [`Subscription::reach`].
     ///
     /// # Errors
     ///
     /// Returns the same errors as [`Subscription::changed`].
-    pub async fn reach(&mut self, offset: Offset) -> Result<(), L::Error> {
+    pub async fn reach(&mut self, offset: Offset) -> Result<(), D::Error> {
         self.subscription.reach(&mut self.table, offset).await
     }
 }
@@ -387,33 +412,37 @@ mod tests {
     use futures::stream::{self, BoxStream};
 
     use super::*;
+    use crate::database::Hash;
     use crate::kernel::Status;
     use crate::test::{CLOUD, GUEST, declaration, status};
     use crate::{Principal, encode};
 
-    /// A log in memory: each append is stored, and a subscription yields the current state of
-    /// the topic and a bookmark, and then ends.
+    /// A database in memory without bodies: each append is stored, and a subscription yields the
+    /// current state of the topic and a bookmark, and then ends.
     #[derive(Debug, Default)]
     struct Memory {
         events: Mutex<Vec<Record>>,
     }
 
-    impl Log for Memory {
+    impl Database for Memory {
         type Error = Error;
         type Items = BoxStream<'static, Result<Item, Error>>;
+        type Contents = ();
 
-        async fn append(&self, puts: Vec<Put>) -> Result<Result<Offset, Conflict>, Error> {
+        async fn append(&self, batch: Vec<Put<()>>) -> Result<Result<Offset, Conflict>, Error> {
             let mut events = self.events.lock().expect("unpoisoned");
-            let end =
-                |events: &Vec<Record>| Offset::from(u64::try_from(events.len()).expect("few"));
+            let end = |events: &Vec<Record>| {
+                Offset::from(u64::try_from(events.len()).expect("few")).next()
+            };
             let first = end(&events);
-            for put in puts {
+            for put in batch {
                 let offset = end(&events);
                 events.push(Record {
                     topic: put.topic,
                     offset,
                     key: put.key,
                     value: put.value,
+                    body: None,
                     author: Principal::Operator,
                     time: 0,
                 });
@@ -428,12 +457,19 @@ mod tests {
             _: Start,
         ) -> Result<Self::Items, Error> {
             let events = self.events.lock().expect("unpoisoned").clone();
-            let end = Offset::from(u64::try_from(events.len()).expect("few"));
+            let bookmark = Offset::from(u64::try_from(events.len()).expect("few"));
             let held = events
                 .into_iter()
                 .filter(|event| event.topic == *topic && key.is_none_or(|key| event.key == key));
-            let items: Vec<_> = held.map(Item::Event).chain([Item::Bookmark(end)]).collect();
+            let items: Vec<_> = held
+                .map(Item::Event)
+                .chain([Item::Bookmark(bookmark)])
+                .collect();
             Ok(stream::iter(items.into_iter().map(Ok)).boxed())
+        }
+
+        async fn read(&self, _: &Hash) -> Result<(), Error> {
+            Ok(())
         }
 
         fn undecodable(_: &TopicName, _: Offset, _: &postcard::Error) {}
@@ -446,6 +482,7 @@ mod tests {
             offset: Offset::from(offset),
             key: status.host.to_string(),
             value: Some(encode(status)),
+            body: None,
             author: Principal::Operator,
             time: 0,
         })
@@ -475,9 +512,10 @@ mod tests {
                 topic: Status::TOPIC,
                 key: CLOUD.to_string(),
                 value: Some(vec![0xff]),
-                when: None,
+                body: None,
+                expected: None,
             };
-            let appended = topic.log.append(vec![put]).await.expect("appended");
+            let appended = topic.database.append(vec![put]).await.expect("appended");
             appended.expect("unconditional");
             assert_matches!(topic.get(&CLOUD).await, Err(Error::Decode(_)));
         });
@@ -517,14 +555,14 @@ mod tests {
             value: PhantomData,
         };
         let mut table = Table::default();
-        items.unbounded_send(Ok(event(0, &cloud))).expect("held");
+        items.unbounded_send(Ok(event(1, &cloud))).expect("held");
         let cut = subscription.changed(&mut table).now_or_never();
         assert!(cut.is_none(), "no bookmark is read");
         assert!(table.get(CLOUD.as_str()).is_some());
-        items.unbounded_send(Ok(event(1, &guest))).expect("held");
+        items.unbounded_send(Ok(event(2, &guest))).expect("held");
         let bookmark = Item::Bookmark(Offset::from(2));
         items.unbounded_send(Ok(bookmark)).expect("held");
-        block_on(subscription.reach(&mut table, Offset::from(1))).expect("folded");
+        block_on(subscription.reach(&mut table, Offset::from(2))).expect("folded");
         let keys: Vec<&str> = table.iter().map(|(key, _)| key).collect();
         assert_eq!(keys, [CLOUD.as_str(), GUEST.as_str()]);
         assert!(table.caught_up());

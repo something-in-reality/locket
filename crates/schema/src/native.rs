@@ -12,21 +12,17 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::declaration::{Grants, Mode, Signed, World};
-use crate::interface::{BLOBSTORE, BLOBSTORE_CONTAINER, BLOBSTORE_TYPES, IDENTITY};
+use crate::interface;
 use crate::kernel::{Declare, Diagnostic, Status};
 use crate::ssh::Open;
-use crate::{Event, Name, TopicName};
+use crate::{Event, Name};
 
 /// The kernel, on every host.
 pub const KERNEL: &str = "kernel";
 
-/// The ordered record of events, on every host: a client on every host, and the store on the
-/// store hosts.
-pub const LOG: &str = "log";
-
-/// The objects, on every host: a host with the role `object` stores the content referenced by
-/// the log, and any other host reads and writes content through such a host.
-pub const OBJECT: &str = "object";
+/// The database, on every host: a member of its Raft group on a host with the role `database`
+/// or `replica`, and a client of the members on any other.
+pub const DATABASE: &str = "database";
 
 /// The programs of the host, on every host.
 pub const PROC: &str = "proc";
@@ -51,14 +47,7 @@ pub trait Request: Serialize + DeserializeOwned + Schema + Send + 'static {
 /// Returns the name, world and grants of each native component.
 ///
 /// The kernel reads `locket:declaration` and publishes `locket:status` and `locket:diagnostic`.
-/// `object` reads each of `containers`.
-pub fn components<'a>(
-    containers: impl IntoIterator<Item = &'a TopicName>,
-) -> [(Name, World, Grants); 5] {
-    let read = containers
-        .into_iter()
-        .map(|container| (container.clone(), Mode::Read))
-        .collect();
+pub fn components() -> [(Name, World, Grants); 4] {
     [
         (
             Name::from_static(KERNEL),
@@ -72,15 +61,7 @@ pub fn components<'a>(
                 ..Grants::default()
             },
         ),
-        (Name::from_static(LOG), log(), Grants::default()),
-        (
-            Name::from_static(OBJECT),
-            object(),
-            Grants {
-                containers: read,
-                ..Grants::default()
-            },
-        ),
+        (Name::from_static(DATABASE), database(), Grants::default()),
         (Name::from_static(PROC), proc(), Grants::default()),
         (Name::from_static(SSH), ssh(), Grants::default()),
     ]
@@ -90,33 +71,20 @@ pub fn components<'a>(
 /// `locket:diagnostic`, handles and sends [`Declare`], and serves each component its identity.
 pub fn kernel() -> World {
     world(
-        &[crate::interface::LOG, Declare::INTERFACE],
-        &[Declare::INTERFACE, IDENTITY],
+        &[interface::DATABASE, Declare::INTERFACE],
+        &[Declare::INTERFACE, interface::IDENTITY],
     )
 }
 
-/// Returns the world of `log`: it serves the log's two operations, `append` and `subscribe`.
-pub fn log() -> World {
-    world(&[], &[crate::interface::LOG])
-}
-
-/// Returns the world of `object`: it serves containers, whose objects are events of their
-/// topics, and reads and writes content through `object` on a host with the role `object`.
-pub fn object() -> World {
-    world(
-        &[crate::interface::LOG, crate::object::INTERFACE],
-        &[
-            BLOBSTORE_TYPES,
-            BLOBSTORE_CONTAINER,
-            BLOBSTORE,
-            crate::object::INTERFACE,
-        ],
-    )
+/// Returns the world of `database`: it serves the database's operations, and sends and handles
+/// the requests between its instances.
+pub fn database() -> World {
+    world(&[interface::PEER], &[interface::DATABASE, interface::PEER])
 }
 
 /// Returns the world of `proc`: it runs the programs of the host.
 pub fn proc() -> World {
-    world(&[], &[crate::interface::PROC])
+    world(&[], &[interface::PROC])
 }
 
 /// Returns the world of `ssh`: it handles [`Open`].

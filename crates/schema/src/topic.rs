@@ -13,12 +13,11 @@ use serde_with::{DeserializeFromStr, SerializeDisplay};
 
 use crate::ParseError;
 
-/// The maximum length of a topic, in bytes, so that the topic with its keyspace prefix in the
-/// log's store, `<generation>.topic.`, fits within fjall's limit of 255.
+/// The maximum length of a topic, in bytes.
 const MAX_TOPIC: usize = 228;
 
 /// A topic: a WIT package name, `namespace:name`, with its major version if it has one, such as
-/// `locket:status` or `locket:build@1`, at most 228 bytes. A container is a topic.
+/// `locket:status` or `locket:build@1`, at most 228 bytes.
 ///
 /// The namespace and the name are each a WIT label: words of lowercase letters and digits, each
 /// starting with a letter, joined by `-`. A topic is written and read as its text, and encoded in
@@ -184,7 +183,7 @@ pub enum Retention {
     /// The latest event of each key, and every event of the empty key, is kept: an event is
     /// removed when a newer event with the same key is published.
     Compact,
-    /// The events within the period, in seconds, before the log's current time are kept.
+    /// The events within the period, in seconds, before the database's current time are kept.
     Period(u64),
 }
 

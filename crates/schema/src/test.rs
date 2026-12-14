@@ -1,7 +1,7 @@
 //! The canonical locket as values, for unit tests of pure logic.
 //!
 //! The canonical locket has three hosts: `laptop`, a Mac builder; `guest`, a Linux builder; and
-//! `cloud`, which runs the log and the objects and is the edge. The app `site` runs on `cloud` at
+//! `cloud`, which runs the database and is the edge. The app `site` runs on `cloud` at
 //! `example.org`; `manifest`'s `test::locket` is its file as nix evaluates it. [`declaration`] is
 //! the declaration computed from it without the components of the release, under the root seed of
 //! the simulation with seed 0, as pinned by the crate `tests`.
@@ -25,7 +25,7 @@ pub const LAPTOP: Name = Name::from_static("laptop");
 /// The Linux builder.
 pub const GUEST: Name = Name::from_static("guest");
 
-/// The host that runs the log and the objects, and the edge.
+/// The host that runs the database, and the edge.
 pub const CLOUD: Name = Name::from_static("cloud");
 
 /// The app.
@@ -86,7 +86,6 @@ pub fn declaration() -> Declaration {
             platform,
             system: Some(system),
             machine: None,
-            objects: None,
             serve: BTreeMap::new(),
         };
         (name, host)
@@ -111,7 +110,7 @@ pub fn declaration() -> Declaration {
         memory: MEMORY,
     };
     components.insert(SITE, site);
-    for (name, world, grants) in native::components([]) {
+    for (name, world, grants) in native::components() {
         let native = Component {
             source: Source::Native,
             world,
@@ -127,8 +126,9 @@ pub fn declaration() -> Declaration {
         locket: LOCKET,
         serial: 1,
         hosts,
-        logs: vec![CLOUD],
-        objects: vec![CLOUD],
+        databases: vec![CLOUD],
+        replicas: Vec::new(),
+        bucket: None,
         builders: vec![GUEST, LAPTOP],
         edges: vec![CLOUD],
         components,
