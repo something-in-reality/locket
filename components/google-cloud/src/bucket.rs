@@ -1,8 +1,9 @@
 //! A host's bucket as a Cloud Storage bucket: its name, location and storage class, the existing
 //! bucket in the project, and the request body that creates it.
 //!
-//! The bucket `<name>` of the host `<host>` is `<project>-<locket>-<host>-<name>`, in the
-//! location and with the default storage class configured in the project's file (`buckets`),
+//! The bucket `<name>` of the host `<host>` is `<project>-<locket>-<host>-<name>`, and the
+//! locket's bucket `<name>` is `<project>-<locket>-<name>`, in the location and with the default
+//! storage class configured in the project's file (`buckets`),
 //! both written as Cloud Storage names them. Its location is fixed when it is created. It is
 //! labelled with the locket's id; a staging bucket, which is also labelled with a host, is not one
 //! of the locket's buckets.
@@ -43,13 +44,17 @@ pub(crate) fn stated(
 ) -> Result<Stored> {
     let buckets = buckets.ok_or_else(|| {
         Error::Reject(format!(
-            "no `buckets` in project `{project}` for bucket `{}` of `{}`",
-            bucket.name, bucket.host
+            "no `buckets` in project `{project}` for bucket `{}`",
+            bucket.name
         ))
     })?;
     let class = buckets.storage_class.as_deref().unwrap_or(STANDARD);
+    let name = match &bucket.host {
+        Some(host) => format!("{project}-{}-{host}-{}", locket.name, bucket.name),
+        None => format!("{project}-{}-{}", locket.name, bucket.name),
+    };
     Ok(Stored {
-        name: format!("{project}-{}-{}-{}", locket.name, bucket.host, bucket.name),
+        name,
         location: buckets.location.to_ascii_uppercase(),
         class: class.to_ascii_uppercase(),
     })

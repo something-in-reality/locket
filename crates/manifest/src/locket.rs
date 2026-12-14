@@ -21,6 +21,9 @@ pub struct Locket {
     pub name: Name,
     /// The hostname at which the locket's relay is served, or `None` to use only iroh's.
     pub relay: Option<Hostname>,
+    /// The bucket in which the database keeps bodies, or `None` for the disk of each host with
+    /// the role `database` or `replica`.
+    pub bucket: Option<Vendored<BucketOptions>>,
     /// Each host, by name.
     pub hosts: BTreeMap<Name, Host>,
     /// Each app, by name.
@@ -39,16 +42,14 @@ pub struct Host {
     pub machine: Option<Vendored<Machine>>,
     /// The host's roles.
     pub roles: BTreeSet<Role>,
-    /// The bucket in which a host with the role `object` stores its objects, or `None` for its
-    /// disk.
-    pub objects: Option<Vendored<Objects>>,
     /// The parts the host's system is composed of.
     pub modules: Vec<Part>,
     /// The host's users, each `users/<user>/`.
     pub users: Vec<UserName>,
 }
 
-/// One vendor's options, written `{ <vendor> = { … }; }`: a host's machine or bucket.
+/// One vendor's options, written `{ <vendor> = { … }; }`: a host's machine, or the locket's
+/// bucket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     try_from = "BTreeMap<Name, T>",
@@ -110,10 +111,10 @@ pub enum Accounted {
 /// A bucket's options: the account it is created in, and its name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Objects {
+pub struct BucketOptions {
     /// The vendor's account in which the bucket is created.
     pub account: String,
-    /// The bucket's name on the host.
+    /// The bucket's name in the locket.
     pub bucket: String,
 }
 
@@ -121,10 +122,10 @@ pub struct Objects {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
-    /// The host stores the log.
-    Log,
-    /// The host stores the objects that the log names.
-    Object,
+    /// The host is a voter of the database.
+    Database,
+    /// The host keeps a full copy of the database, which never blocks a write.
+    Replica,
     /// The host realises the derivations of its platform.
     Builder,
     /// The host is reachable from the internet and serves the locket's hostnames.
@@ -134,8 +135,8 @@ pub enum Role {
 impl fmt::Display for Role {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Role::Log => "log",
-            Role::Object => "object",
+            Role::Database => "database",
+            Role::Replica => "replica",
             Role::Builder => "builder",
             Role::Edge => "edge",
         })

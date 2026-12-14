@@ -1,18 +1,20 @@
 package locket:bucket@1.0.0;
 
-/// The values of `provider`: a bucket a host's services write, and what they write it with.
+/// The values of `provider`: a bucket a host's services or the database write, and what they write
+/// it with.
 interface types {
-    /// A bucket a host's module states: `locket.buckets.<name>`.
+    /// A bucket a host's module states, `locket.buckets.<name>`, or the locket's own, `bucket`, with
+    /// one of its writers. The locket's bucket has a record for each writer.
     record bucket {
-        /// The host whose services write it.
-        host: string,
+        /// The host whose services write it, or none for the locket's bucket.
+        host: option<string>,
 
-        /// Its name on the host.
+        /// Its name on the host, or in the locket.
         name: string,
 
-        /// The principal whose tokens write it, its one writer, as the tokens' subject:
-        /// `component:secrets@<host>` for a bucket of the host's services, `component:object@<host>`
-        /// for the bucket a host of the role `object` keeps its objects in.
+        /// The principal whose tokens write it, as the tokens' subject: `component:secrets@<host>`
+        /// for a bucket of the host's services, `component:database@<host>` for each host of the
+        /// role `database` or `replica` for the locket's bucket.
         writer: string,
 
         /// The JWK of the writer's P-256 key, which signs its tokens.
@@ -25,12 +27,13 @@ interface types {
         directory: string,
     }
 
-    /// What a host's services need to write a bucket, through its vendor's token exchange.
+    /// What a host's services, or the database, need to write a bucket, through its vendor's token
+    /// exchange.
     record bucket-access {
-        /// The host whose services write it.
-        host: string,
+        /// The host whose services write it, or none for the locket's bucket.
+        host: option<string>,
 
-        /// Its name on the host.
+        /// Its name on the host, or in the locket.
         name: string,
 
         /// The bucket in its vendor's URL scheme: `gs://acme-home-vm-backup`.

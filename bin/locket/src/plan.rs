@@ -675,8 +675,8 @@ fn changes(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line
         &mut lines,
     );
     let roles = [
-        ("logs", &running.logs, &declaration.logs),
-        ("objects", &running.objects, &declaration.objects),
+        ("databases", &running.databases, &declaration.databases),
+        ("replicas", &running.replicas, &declaration.replicas),
         ("builders", &running.builders, &declaration.builders),
         ("edges", &running.edges, &declaration.edges),
     ];
@@ -687,6 +687,11 @@ fn changes(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line
                 format!("{role}: {}", stated.join(", ")),
             ));
         }
+    }
+    if running.bucket != declaration.bucket {
+        let bucket = declaration.bucket.as_ref();
+        let bucket = bucket.map_or("each member's disk", |bucket| bucket.url.as_str());
+        lines.push(Line::change(Mark::Change, format!("bodies: {bucket}")));
     }
     lines.extend(hostnames(running, declaration));
     for (count, noun) in [
@@ -753,8 +758,9 @@ fn empty(like: &Declaration) -> Declaration {
         locket: like.locket.clone(),
         serial: 0,
         hosts: BTreeMap::new(),
-        logs: like.logs.clone(),
-        objects: like.objects.clone(),
+        databases: like.databases.clone(),
+        replicas: like.replicas.clone(),
+        bucket: like.bucket.clone(),
         builders: like.builders.clone(),
         edges: like.edges.clone(),
         components: BTreeMap::new(),
@@ -916,13 +922,6 @@ fn reached(grants: &Grants) -> String {
             .iter()
             .map(|(topic, how)| format!("{topic} {}", mode(how)));
         parts.push(format!("topics {}", listed(topics.collect())));
-    }
-    if !grants.containers.is_empty() {
-        let containers = grants
-            .containers
-            .iter()
-            .map(|(name, how)| format!("{name} {}", mode(how)));
-        parts.push(format!("containers {}", listed(containers.collect())));
     }
     if parts.is_empty() {
         "none".to_owned()

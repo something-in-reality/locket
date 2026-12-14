@@ -40,7 +40,7 @@ pub use evaluated::{
 pub use files::{Account, At, Files};
 pub use host_file::HostFile;
 pub use locket::{
-    Accounted, App, Host, InvalidPart, Locket, Machine, Objects, Part, Role, Vendored,
+    Accounted, App, BucketOptions, Host, InvalidPart, Locket, Machine, Part, Role, Vendored,
 };
 pub use records::{Addressed, Pending};
 pub use secret::{SecretFile, SecretName, UserName};

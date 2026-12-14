@@ -1,4 +1,4 @@
-# A bucket of Google Cloud, `hosts.<host>.objects.google-cloud`: a bucket in a project of
+# A bucket of Google Cloud, `bucket.google-cloud`: a bucket in a project of
 # `accounts/google-cloud/`.
 { lib, ... }:
 let
@@ -14,8 +14,8 @@ in
 
     bucket = mkOption {
       type = types.str;
-      example = "objects";
-      description = "The bucket's name on the host.";
+      example = "bodies";
+      description = "The bucket's name in the locket.";
     };
   };
 }

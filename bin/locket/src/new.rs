@@ -63,10 +63,11 @@ const STATE_VERSION: &str = concat!(
 
 /// The rest of a locket's file after its name: an example host and app, as comments.
 const TEMPLATE: &str = r#"  # relay = "relay.example.org";
+  # bucket.google-cloud = { account = "acme"; bucket = "bodies"; };
 
   # hosts.server = {
   #   platform = "x86_64-linux";
-  #   roles = [ "log" "object" "builder" "edge" ];
+  #   roles = [ "database" "builder" "edge" ];
   #   modules = [ "base" ];
   #   users = [ "alice" ];
   # };
@@ -242,7 +243,7 @@ crate-type = ["cdylib", "rlib"]
 bytes = "1"
 http = "1"
 http-body-util = "0.1"
-# What a component is written against: `Topic`, `Container`, `setting`.
+# What a component is written against: `Topic`, `Contents`, `setting`.
 locket = { git = "https://github.com/something-in-reality/locket" }
 wasip3 = { version = "0.11", features = ["http-compat"] }
 wit-bindgen = { version = "0.64", default-features = false, features = ["async", "async-spawn", "macros", "realloc", "std"] }

@@ -5,7 +5,7 @@
 
   hosts.exeter = {
     platform = "x86_64-linux";
-    roles = [ "log" ];
+    roles = [ "database" ];
     modules = [ ];
     users = [ ];
   };

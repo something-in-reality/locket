@@ -1,4 +1,4 @@
-# The fixture locket: exeter, the host of the log, the objects and the edge and the builder of
+# The fixture locket: exeter, the host of the database and the edge and the builder of
 # x86_64-linux, serving mail, every part of the module `mail`; arm, the builder of aarch64-linux,
 # serving a site; and a Mac, the builder of aarch64-darwin. exeter and the Mac have the user
 # alice.
@@ -8,8 +8,7 @@
   hosts.exeter = {
     platform = "x86_64-linux";
     roles = [
-      "log"
-      "object"
+      "database"
       "edge"
       "builder"
     ];

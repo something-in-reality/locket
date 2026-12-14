@@ -102,7 +102,7 @@ impl Buckets for Component {
         let (project, stored) = stored(&account, &buckets)?;
         let pools = pool::stated(&buckets, &locket()?)?;
         let bindings = pool::bindings(&buckets, &stored);
-        let mut changes = provider::plan::<project::Buckets>(&project, &stored).await?;
+        let mut changes = provider::plan::<project::Buckets>(&project, &once(&stored)).await?;
         changes.extend(provider::plan::<pool::Pools>(&project, &pools).await?);
         changes.extend(provider::plan::<pool::Bindings>(&project, &bindings).await?);
         Ok(changes)
@@ -123,7 +123,10 @@ impl Buckets for Component {
                 let bindings = pool::bindings(&buckets, &stored);
                 provider::apply::<pool::Bindings>(&project, &bindings, &consented, ()).await?
             }
-            _ => provider::apply::<project::Buckets>(&project, &stored, &consented, ()).await?,
+            _ => {
+                provider::apply::<project::Buckets>(&project, &once(&stored), &consented, ())
+                    .await?
+            }
         };
         Ok(outcome)
     }
@@ -158,6 +161,15 @@ fn locket() -> Result<Locket> {
 fn project(account: &Account) -> Result<Project> {
     let key = auth::key(&setting::<String>(TOKEN)?)?;
     Ok(Project::new(account.name.clone(), key, locket()?))
+}
+
+/// Returns each bucket of `stored` once: the locket's bucket has a record for each writer.
+fn once(stored: &[Stored]) -> Vec<Stored> {
+    let mut seen = std::collections::BTreeSet::new();
+    let unique = stored
+        .iter()
+        .filter(|stored| seen.insert(stored.name.clone()));
+    unique.cloned().collect()
 }
 
 /// Returns the project `account`, and the Cloud Storage bucket in that project for each of

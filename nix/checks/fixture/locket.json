@@ -140,8 +140,7 @@
           ],
           "platform": "x86_64-linux",
           "roles": [
-            "log",
-            "object",
+            "database",
             "edge",
             "builder"
           ],

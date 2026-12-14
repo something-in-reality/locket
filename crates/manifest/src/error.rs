@@ -41,9 +41,9 @@ pub enum Error {
     /// The files declare several lockets, and none was named.
     #[error("multiple lockets: {}", .0.iter().map(Name::as_str).collect::<Vec<_>>().join(", "))]
     Several(Vec<Name>),
-    /// The locket declares no host with the role `log`.
-    #[error("no host has the role `log`")]
-    NoLogs,
+    /// The locket declares no host with the role `database`.
+    #[error("no host has the role `database`")]
+    NoDatabase,
     /// A host's platform has no builder, so its system is not built.
     #[error("no builder for the platform of `{0}`")]
     Unbuildable(Name),
@@ -116,14 +116,6 @@ pub enum Error {
     /// No existing credential belongs to a host.
     #[error("no credential for `{0}`")]
     Unkeyed(Name),
-    /// A host configures a bucket twice, in `locket.buckets` and as its `objects`.
-    #[error("bucket `{bucket}` is configured twice on `{host}`")]
-    BucketTwice {
-        /// The host.
-        host: Name,
-        /// The bucket.
-        bucket: String,
-    },
     /// A host writes to a bucket, but the locket declares no relay to issue tokens to its
     /// writers.
     #[error("`{0}` writes to a bucket, but the locket has no `relay` to issue its tokens")]
@@ -138,10 +130,10 @@ pub enum Error {
         vendor: Name,
     },
     /// A provider returned access to a bucket that the declaration does not configure.
-    #[error("unknown bucket `{bucket}` of `{host}` in the access returned by its provider")]
+    #[error("unknown bucket `{bucket}` in the access returned by its provider")]
     UnknownBucket {
-        /// The host the access names.
-        host: String,
+        /// The host the access names, or none for the locket's bucket.
+        host: Option<String>,
         /// The bucket the access names.
         bucket: String,
     },

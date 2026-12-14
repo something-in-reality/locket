@@ -30,7 +30,6 @@ use crate::{Error, Role, parse};
 /// proc = ["git"]
 /// keys = ["account-key"]                 # kept in memory, for a library that signs no other way
 /// topics = { "verify:proof" = "read", "verify:request" = "write" }
-/// containers = { "verify:proofs" = "read" }
 ///
 /// [topics."verify:request"]               # a topic this component writes
 /// retention = "30 days"                   # a period, or `forever`; or `compact = true`
@@ -92,7 +91,7 @@ impl FromStr for Place {
                 })
                 .map_err(|_| {
                     Error::Grammar(format!(
-                        "expected `nixos`, `darwin`, `log`, `object`, `builder`, `edge`, \
+                        "expected `nixos`, `darwin`, `database`, `replica`, `builder`, `edge`, \
                          `command` or `account`, found `{text}`"
                     ))
                 }),
@@ -230,7 +229,6 @@ impl Component {
             keys: grants.keys.clone(),
             audiences: grants.audiences.clone(),
             topics: grants.topics.clone(),
-            containers: grants.containers.clone(),
         })
     }
 }

@@ -2,26 +2,7 @@
 { lib, platforms, ... }:
 let
   inherit (lib) mkOption types;
-  inherit (import ./types.nix lib) part user;
-
-  # One vendor's options of `kind`, each vendor's as `components/<vendor>/<kind>.nix` declares them.
-  vendor =
-    kind:
-    types.attrTag (
-      lib.mapAttrs
-        (
-          vendor: _:
-          mkOption {
-            type = types.submodule (../../components + "/${vendor}/${kind}.nix");
-            description = "A ${kind} of `${vendor}`, which its provider creates.";
-          }
-        )
-        (
-          lib.filterAttrs (vendor: _: builtins.pathExists (../../components + "/${vendor}/${kind}.nix")) (
-            builtins.readDir ../../components
-          )
-        )
-    );
+  inherit (import ./types.nix lib) part user vendor;
 in
 {
   options = {
@@ -40,21 +21,15 @@ in
     roles = mkOption {
       type = types.listOf (
         types.enum [
-          "log"
-          "object"
+          "database"
+          "replica"
           "builder"
           "edge"
         ]
       );
       default = [ ];
       example = [ "builder" ];
-      description = "The host's roles: `log` keeps the log, `object` the objects it names, `builder` builds for its platform (the first by name, where a platform has several), `edge` is reachable from the internet and serves the hostnames.";
-    };
-
-    objects = mkOption {
-      type = types.nullOr (vendor "bucket");
-      default = null;
-      description = "The bucket a host with the role `object` keeps the objects in; null for its disk.";
+      description = "The host's roles: `database` is a voter of the database, `replica` keeps a full copy of it that never blocks a write, `builder` builds for its platform (the first by name, where a platform has several), `edge` is reachable from the internet and serves the hostnames.";
     };
 
     modules = mkOption {

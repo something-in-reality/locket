@@ -4,7 +4,12 @@
 { lib, platforms, ... }:
 let
   inherit (lib) mkOption types;
-  inherit (import ./types.nix lib) name hostname named;
+  inherit (import ./types.nix lib)
+    name
+    hostname
+    named
+    vendor
+    ;
 in
 {
   options = {
@@ -19,6 +24,18 @@ in
       default = null;
       example = "relay.example.org";
       description = "The hostname the locket's relay is served at, which every host's endpoint uses beside iroh's; null for iroh's alone.";
+    };
+
+    bucket = mkOption {
+      type = types.nullOr (vendor "bucket");
+      default = null;
+      example = {
+        google-cloud = {
+          account = "acme";
+          bucket = "bodies";
+        };
+      };
+      description = "The bucket the database keeps bodies in, which each host with the role `database` or `replica` writes; null to keep them on each such host's disk.";
     };
 
     hosts = mkOption {

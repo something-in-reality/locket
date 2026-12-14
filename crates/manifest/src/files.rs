@@ -184,6 +184,7 @@ mod tests {
             let locket = Locket {
                 name: name.clone(),
                 relay: None,
+                bucket: None,
                 hosts: BTreeMap::new(),
                 apps: BTreeMap::new(),
             };

@@ -19,6 +19,26 @@ in
   # A module, `<module>`, or one of its parts, `<module>/<part>`.
   part = word "${label}(/${label})?" "`<module>` or `<module>/<part>`";
 
+  # One vendor's options of `kind`, as `components/<vendor>/<kind>.nix` declares them for each
+  # vendor that has them: `{ <vendor> = { … }; }`.
+  vendor =
+    kind:
+    types.attrTag (
+      lib.mapAttrs
+        (
+          vendor: _:
+          lib.mkOption {
+            type = types.submodule (../../components + "/${vendor}/${kind}.nix");
+            description = "A ${kind} of `${vendor}`, which its provider creates.";
+          }
+        )
+        (
+          lib.filterAttrs (vendor: _: builtins.pathExists (../../components + "/${vendor}/${kind}.nix")) (
+            builtins.readDir ../../components
+          )
+        )
+    );
+
   # An attribute set of the submodule `module`'s values by name, shown as `<placeholder>`.
   named =
     placeholder: module: specialArgs:

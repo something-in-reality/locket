@@ -38,7 +38,7 @@ pub(crate) const FIXTURE: Name = Name::from_static("fixture");
 /// tokens.
 pub(crate) const RELAY: &str = "relay.example.org";
 
-/// The fixture's host for the log, the objects and the edge.
+/// The fixture's host for the database and the edge.
 pub(crate) const EXETER: Name = Name::from_static("exeter");
 
 /// The fixture's builder.
