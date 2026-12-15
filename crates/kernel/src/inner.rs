@@ -221,11 +221,11 @@ impl Inner {
         };
         let randomness = u64::from_le_bytes(seed[..8].try_into().expect("8 bytes"));
         let database = database::Database::new(host.clone(), directory, bodies, bridge, randomness);
-        let ssh = match &identity {
+        let shell = match &identity {
             Identity::Host(credential) => {
-                let keys = ssh::ServerKeys::new(credential.seed(), credential.locket());
-                let server = ssh::Server::new(state.join(native::SSH), &keys);
-                Some(server.map_err(crate::Error::Ssh)?)
+                let keys = shell::ServerKeys::new(credential.seed(), credential.locket());
+                let server = shell::Server::new(state.join(native::SHELL), &keys);
+                Some(server.map_err(crate::Error::Shell)?)
             }
             Identity::Operator { .. } => None,
         };
@@ -233,7 +233,7 @@ impl Inner {
         let natives = Natives {
             database,
             proc,
-            ssh,
+            shell,
         };
         let (diagnostics, published) = mpsc::channel(DIAGNOSTICS);
         let inner = Arc::new_cyclic(|me: &Weak<Inner>| Inner {
@@ -627,7 +627,12 @@ impl Inner {
     /// Returns whether `target` is a native component: one of the kernel's own, or a component
     /// the assignment declares as native.
     fn native(&self, target: &str) -> bool {
-        let own = [native::KERNEL, native::DATABASE, native::PROC, native::SSH];
+        let own = [
+            native::KERNEL,
+            native::DATABASE,
+            native::PROC,
+            native::SHELL,
+        ];
         own.contains(&target)
             || self
                 .assignment()

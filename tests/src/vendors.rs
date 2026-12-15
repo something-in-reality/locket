@@ -1129,7 +1129,7 @@ pub fn disk() -> Vec<u8> {
 }
 
 /// Returns the bytes of the credential of the FAT volume `volume`, an ESP, where a provider writes
-/// it ([`provider::disk::CREDENTIAL`]).
+/// it ([`infrastructure::disk::CREDENTIAL`]).
 ///
 /// # Panics
 ///
@@ -1138,7 +1138,7 @@ pub fn credential<V: std::io::Read + std::io::Write + std::io::Seek>(volume: V) 
     let fat = fatfs::FileSystem::new(volume, fatfs::FsOptions::new()).expect("a FAT volume");
     let mut file = fat
         .root_dir()
-        .open_file(provider::disk::CREDENTIAL)
+        .open_file(infrastructure::disk::CREDENTIAL)
         .expect("the credential's file");
     let mut held = Vec::new();
     file.read_to_end(&mut held).expect("its bytes");

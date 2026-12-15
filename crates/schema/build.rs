@@ -23,7 +23,7 @@ const PACKAGES: [&str; 10] = [
     "account.wit",
     "cost.wit",
     "kernel.wit",
-    "ssh.wit",
+    "shell.wit",
     "nix.wit",
 ];
 

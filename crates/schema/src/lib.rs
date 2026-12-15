@@ -52,7 +52,7 @@ pub mod native;
 pub mod nix;
 pub mod provider;
 mod report;
-pub mod ssh;
+pub mod shell;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test;
 mod topic;

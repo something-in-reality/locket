@@ -101,7 +101,7 @@ fn records_are_published_marked_as_the_lockets() {
         }
         let locket = schema::test::root(sim.seed()).child(&schema::test::LOCKET);
         let made = json!({ "id": "r1", "zone_id": "z1", "type": "A", "name": ZONE, "content": ADDRESS,
-            "ttl": 1, "comment": provider::owner(&locket.id()) });
+            "ttl": 1, "comment": infrastructure::owner(&locket.id()) });
         let held = json!({ "id": "r2", "zone_id": "z1", "type": "A", "name": "www.example.org",
             "content": "192.0.2.1", "ttl": 1, "comment": null });
         assert_eq!(sim.cloudflare().records, [made, held]);
@@ -339,7 +339,7 @@ fn a_guest_is_applied_with_its_memory_disk_and_owner_and_its_disk_holds_its_cred
         let guests = sim.host(&MAC).hypervisor().guests();
         let guest = &guests[&Name::from_static("vm")];
         let locket = schema::test::root(sim.seed()).child(&schema::test::LOCKET);
-        let owner = BTreeMap::from([("locket".to_owned(), provider::owner(&locket.id()))]);
+        let owner = BTreeMap::from([("locket".to_owned(), infrastructure::owner(&locket.id()))]);
         assert_eq!(
             (&*guest.memory, &*guest.disk, &guest.labels),
             ("4GiB", "20GiB", &owner)

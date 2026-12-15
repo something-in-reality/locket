@@ -21,7 +21,7 @@ kernel.workspace = true
 # The network in memory, and iroh on loopback.
 net = { workspace = true, features = ["test-utils"] }
 database.workspace = true
-ssh.workspace = true
+shell.workspace = true
 # The command in process.
 cli.workspace = true
 anyhow.workspace = true
@@ -64,7 +64,7 @@ anstream.workspace = true
 # A line the command's terminal reads, as the command's `Terminal` returns it.
 zeroize.workspace = true
 # The image a machine is made from, and where its credential is stamped.
-provider.workspace = true
+infrastructure.workspace = true
 gpt.workspace = true
 fatfs.workspace = true
 # The archive a provider stages a credential's volume in.

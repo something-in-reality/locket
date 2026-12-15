@@ -1,0 +1,615 @@
+//! Code shared by locket's providers, which keep a vendor's account in the configured state by
+//! planning changes and then applying them.
+//!
+//! A provider exports a resource interface for a vendor's accounts. Each thing in an account has
+//! a [`Kind`]. The kind lists the things in the account, each as a [`Held`] with whether the
+//! locket owns it, and creates, updates and deletes them. [`plan`] reads the account and returns
+//! the changes needed to reach the configured state, without changing anything. The changes are
+//! the [`diff`] of the configured things and the things the locket owns, each as a [`Resource`]
+//! that a plan displays. Planning returns an error if the account contains a thing with a
+//! configured name that the locket does not own. [`apply`] plans again and applies the one
+//! consented change if the new plan still contains it. A change that creates a thing creates it
+//! from the [`Kind::Content`] carried by the request.
+//!
+//! A provider marks the things it creates as owned by the locket with a label or description
+//! that contains [`owner`], `locket <id>` with the locket's id in z-base-32. [`is_owner`]
+//! distinguishes this locket's owner text, alone or followed by more text, from another's.
+//! A machine's settings are a TOML inline table in the vendor's format: [`table`] parses them as
+//! the vendor's type, and [`written`] serializes that type back to a table.
+//!
+//! A provider sends requests to a vendor's API through [`http`], with a bearer token and JSON
+//! bodies; an error response from the vendor is read as a failure that is transient or not.
+//! [`image`] reads a machine's image, decompressed, from the stream of the request that creates
+//! the machine, and [`disk`] writes a host's credential to the ESP of that disk as the bytes pass
+//! through. [`account`] keeps an account in the state its file configures: each thing in the
+//! file has a JSON state, compared in the form the file uses.
+
+use locket::schema::identity::{Id, Locket};
+use locket::schema::provider::{Change, Outcome, Resource, Update, diff};
+use locket::schema::{Error, Result};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+pub mod account;
+pub mod disk;
+pub mod http;
+pub mod image;
+
+/// The text an owner starts with, before the locket's id.
+const OWNER: &str = "locket ";
+
+/// A kind of thing in a vendor's account, which a provider creates, updates and deletes.
+///
+/// A thing is identified by the kind and name of its [`Resource`]. An existing thing matches the
+/// configured thing of the same name if their resource states are equal after the existing one
+/// is converted to the configured form ([`Kind::as_stated`]).
+#[allow(
+    async_fn_in_trait,
+    reason = "a component's futures stay on its one thread"
+)]
+pub trait Kind {
+    /// The account, as a single request accesses it.
+    type Account;
+
+    /// A thing of this kind, either configured or existing.
+    type Resource: Clone;
+
+    /// The input a thing is created from besides its state, such as a machine's image. The
+    /// request that creates the thing carries it, and [`Kind::create`] and [`Kind::replace`]
+    /// take it. It is `()` for a kind created from its state alone.
+    type Content;
+
+    /// Returns `thing` as a plan displays it, with its kind, name and state.
+    fn resource(thing: &Self::Resource) -> Resource;
+
+    /// Returns `held` in the form used by `stated`, the configured thing of the same name. The
+    /// default returns `held` unchanged.
+    fn as_stated(held: &Self::Resource, _stated: &Self::Resource) -> Self::Resource {
+        held.clone()
+    }
+
+    /// Returns whether changing `from` to `to` recreates the thing. The default returns `false`.
+    fn replaces(_from: &Self::Resource, _to: &Self::Resource) -> bool {
+        false
+    }
+
+    /// Lists the things of this kind in `account` that `stated` may name or that the locket
+    /// created, each with whether it carries the locket's owner text.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Reject`] if `stated` is not a thing the account can contain, or the account
+    /// rejects the read; [`Error::Retry`] if the account cannot respond now.
+    async fn list(
+        account: &Self::Account,
+        stated: &[Self::Resource],
+    ) -> Result<Vec<Held<Self::Resource>>>;
+
+    /// Creates `thing` from `content`, and returns it as it then exists in the account.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Reject`] if the account rejects it, and [`Error::Retry`] if the account cannot
+    /// respond now.
+    async fn create(
+        account: &Self::Account,
+        thing: &Self::Resource,
+        content: Self::Content,
+    ) -> Result<Self::Resource>;
+
+    /// Changes `from`, as it exists in the account, to `to`, and returns it as it then exists in
+    /// the account.
+    ///
+    /// # Errors
+    ///
+    /// As [`Kind::create`].
+    async fn update(
+        account: &Self::Account,
+        from: &Self::Resource,
+        to: &Self::Resource,
+    ) -> Result<Self::Resource>;
+
+    /// Deletes `from`, creates `to` from `content`, and returns it as it then exists in the
+    /// account. The default calls [`Kind::delete`] and then [`Kind::create`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Kind::create`].
+    async fn replace(
+        account: &Self::Account,
+        from: &Self::Resource,
+        to: &Self::Resource,
+        content: Self::Content,
+    ) -> Result<Self::Resource> {
+        Self::delete(account, from).await?;
+        Self::create(account, to, content).await
+    }
+
+    /// Deletes `thing`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Kind::create`].
+    async fn delete(account: &Self::Account, thing: &Self::Resource) -> Result<()>;
+}
+
+/// A thing that exists in an account, and whether the locket owns it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held<T> {
+    /// The thing.
+    pub thing: T,
+    /// Whether it carries the locket's owner text.
+    pub owned: bool,
+}
+
+impl<T> Held<T> {
+    /// Returns `thing`, owned by the locket.
+    pub fn owned(thing: T) -> Held<T> {
+        Held { thing, owned: true }
+    }
+}
+
+/// The configured and existing things a plan compares, each with its resource, and the plan's
+/// changes.
+struct Planned<T> {
+    stated: Vec<(Resource, T)>,
+    held: Vec<(Resource, T)>,
+    changes: Vec<Change>,
+}
+
+/// Returns whether `a` and `b` identify the same thing, that is, whether their kinds and names
+/// are equal.
+fn named(a: &Resource, b: &Resource) -> bool {
+    a.kind == b.kind && a.name == b.name
+}
+
+/// Returns the thing in `things` whose resource is `resource`.
+fn thing<'t, T>(things: &'t [(Resource, T)], resource: &Resource) -> Result<&'t T> {
+    let found = things.iter().find(|(shown, _)| shown == resource);
+    found.map(|(_, thing)| thing).ok_or_else(|| {
+        Error::Reject(format!(
+            "{} `{}` changed since it was planned",
+            resource.kind, resource.name
+        ))
+    })
+}
+
+/// Returns the plan for `stated` in `account`, with the things it compares.
+async fn planned<K: Kind>(
+    account: &K::Account,
+    stated: &[K::Resource],
+) -> Result<Planned<K::Resource>> {
+    let listed = K::list(account, stated).await?;
+    paired::<K>(stated, listed)
+}
+
+/// Returns the plan for `stated` in an account that contains `listed`, with the things it
+/// compares.
+fn paired<K: Kind>(
+    stated: &[K::Resource],
+    listed: Vec<Held<K::Resource>>,
+) -> Result<Planned<K::Resource>> {
+    let stated: Vec<(Resource, K::Resource)> = stated
+        .iter()
+        .map(|thing| (K::resource(thing), thing.clone()))
+        .collect();
+    let unowned = listed.iter().filter(|held| !held.owned);
+    let unowned: Vec<Resource> = unowned.map(|held| K::resource(&held.thing)).collect();
+    let taken = stated.iter().find_map(|(resource, _)| {
+        unowned
+            .iter()
+            .any(|held| named(held, resource))
+            .then_some(resource)
+    });
+    if let Some(resource) = taken {
+        return Err(Error::Reject(format!(
+            "{} `{}` exists and is not owned by this locket",
+            resource.kind, resource.name
+        )));
+    }
+    let held: Vec<(Resource, K::Resource)> = listed
+        .into_iter()
+        .filter(|held| held.owned)
+        .map(|held| {
+            let shown = K::resource(&held.thing);
+            let of = stated.iter().find(|(resource, _)| named(resource, &shown));
+            let thing = match of {
+                Some((_, stated)) => K::as_stated(&held.thing, stated),
+                None => held.thing,
+            };
+            (K::resource(&thing), thing)
+        })
+        .collect();
+    let changes = diff(
+        stated
+            .iter()
+            .map(|(resource, _)| resource.clone())
+            .collect(),
+        held.iter().map(|(resource, _)| resource.clone()).collect(),
+    );
+    let mut replaced = Vec::with_capacity(changes.len());
+    for change in changes {
+        replaced.push(match change {
+            Change::Update(update) => {
+                let (from, to) = (thing(&held, &update.from)?, thing(&stated, &update.to)?);
+                if K::replaces(from, to) {
+                    Change::Replace(update)
+                } else {
+                    Change::Update(update)
+                }
+            }
+            change => change,
+        });
+    }
+    Ok(Planned {
+        stated,
+        held,
+        changes: replaced,
+    })
+}
+
+/// Returns the changes that bring the things of kind `K` in `account` to `stated`. These are the
+/// [`changes`] computed from the result of [`Kind::list`].
+///
+/// # Errors
+///
+/// As [`changes`], and the errors of [`Kind::list`].
+pub async fn plan<K: Kind>(account: &K::Account, stated: &[K::Resource]) -> Result<Vec<Change>> {
+    Ok(planned::<K>(account, stated).await?.changes)
+}
+
+/// Returns the changes that bring an account containing `listed` of kind `K` to `stated`.
+///
+/// The changes are the [`diff`] of the configured things and the things the locket owns. Each
+/// existing thing is first converted to the form of the configured thing of the same name, and
+/// an update that the kind performs by recreating the thing becomes a replacement.
+///
+/// # Errors
+///
+/// [`Error::Reject`] if `listed` contains a thing that the locket does not own with the name of
+/// a configured thing.
+pub fn changes<K: Kind>(
+    stated: &[K::Resource],
+    listed: Vec<Held<K::Resource>>,
+) -> Result<Vec<Change>> {
+    Ok(paired::<K>(stated, listed)?.changes)
+}
+
+/// Plans `stated` in `account` again and applies `consented` if the new plan contains it, and
+/// returns the outcome. A creation or a replacement creates the thing from `content`.
+///
+/// If the new plan no longer contains the change, the outcome is [`Outcome::Left`] and nothing
+/// is changed. If the account rejects the change, or planning is rejected, the outcome is
+/// [`Outcome::Failed`] with the reason. `content` is dropped unread if the change creates
+/// nothing.
+///
+/// # Errors
+///
+/// [`Error::Retry`] if the account cannot respond now; a new plan will contain the change.
+pub async fn apply<K: Kind>(
+    account: &K::Account,
+    stated: &[K::Resource],
+    consented: &Change,
+    content: K::Content,
+) -> Result<Outcome> {
+    let planned = match planned::<K>(account, stated).await {
+        Ok(planned) => planned,
+        Err(Error::Reject(reason)) => return Ok(Outcome::Failed(reason)),
+        Err(retry @ Error::Retry(_)) => return Err(retry),
+    };
+    if !planned.changes.contains(consented) {
+        let resource = consented.resource();
+        return Ok(Outcome::Left(format!(
+            "a plan made now no longer holds {} `{}` as consented",
+            resource.kind, resource.name
+        )));
+    }
+    match make::<K>(account, &planned, consented, content).await {
+        Ok(outcome) => Ok(outcome),
+        Err(Error::Reject(reason)) => Ok(Outcome::Failed(reason)),
+        Err(retry @ Error::Retry(_)) => Err(retry),
+    }
+}
+
+/// Applies `change`, one of the changes in `planned`, to `account`, and returns its outcome. A
+/// creation or a replacement creates the thing from `content`.
+async fn make<K: Kind>(
+    account: &K::Account,
+    planned: &Planned<K::Resource>,
+    change: &Change,
+    content: K::Content,
+) -> Result<Outcome> {
+    let made = |made: K::Resource, stated: &K::Resource| {
+        Outcome::Made(K::resource(&K::as_stated(&made, stated)))
+    };
+    match change {
+        Change::Create(resource) => {
+            let to = thing(&planned.stated, resource)?;
+            Ok(made(K::create(account, to, content).await?, to))
+        }
+        Change::Update(Update { from, to }) => {
+            let (from, to) = (thing(&planned.held, from)?, thing(&planned.stated, to)?);
+            Ok(made(K::update(account, from, to).await?, to))
+        }
+        Change::Replace(Update { from, to }) => {
+            let (from, to) = (thing(&planned.held, from)?, thing(&planned.stated, to)?);
+            Ok(made(K::replace(account, from, to, content).await?, to))
+        }
+        Change::Delete(resource) => {
+            K::delete(account, thing(&planned.held, resource)?).await?;
+            Ok(Outcome::Deleted)
+        }
+    }
+}
+
+/// Parses `table`, the TOML inline table of the settings of `what`, as the vendor's type `T`.
+///
+/// # Errors
+///
+/// [`Error::Reject`], naming `what` and the problem, if the text is not a TOML inline table, has
+/// a field unknown to `T`, or has a value that `T` does not parse.
+///
+/// # Examples
+///
+/// ```
+/// #[derive(serde::Deserialize)]
+/// #[serde(deny_unknown_fields)]
+/// struct Settings {
+///     zone: String,
+/// }
+///
+/// let settings: Settings = infrastructure::table("machine `forge`", r#"{ zone = "us-central1-a" }"#)?;
+/// assert_eq!(settings.zone, "us-central1-a");
+/// let refused = infrastructure::table::<Settings>("machine `forge`", r#"{ zone = "a", cores = 4 }"#);
+/// assert!(refused.is_err());
+/// # Ok::<(), locket::schema::Error>(())
+/// ```
+pub fn table<T: DeserializeOwned>(what: &str, table: &str) -> Result<T> {
+    let refused = |error: toml::de::Error| {
+        Error::Reject(format!("invalid settings for {what}: {}", error.message()))
+    };
+    let value = toml::de::ValueDeserializer::parse(table).map_err(refused)?;
+    T::deserialize(value).map_err(refused)
+}
+
+/// Returns `settings` in the form of a machine's `settings`: a TOML inline table of its fields,
+/// in declaration order.
+///
+/// # Panics
+///
+/// Panics if `T` is not a struct of TOML values. A vendor's settings always are.
+pub fn written<T: Serialize>(settings: &T) -> String {
+    let mut table = String::new();
+    settings
+        .serialize(toml::ser::ValueSerializer::new(&mut table))
+        .expect("a vendor's settings are a struct of TOML's values");
+    table
+}
+
+/// Returns the text that marks `locket` as the owner of the things a provider creates:
+/// `locket <id>`, with the locket's id in z-base-32 ([`Id::to_z32`]).
+///
+/// # Examples
+///
+/// ```
+/// use locket::schema::identity::{Root, Seed};
+///
+/// let locket = Seed::<Root>::generate().child(&"home".parse()?).id();
+/// let owner = infrastructure::owner(&locket);
+/// assert_eq!(owner, format!("locket {}", locket.to_z32()));
+/// assert!(infrastructure::is_owner(&owner, &locket));
+/// # Ok::<(), locket::schema::identity::Error>(())
+/// ```
+pub fn owner(locket: &Id<Locket>) -> String {
+    format!("{OWNER}{}", locket.to_z32())
+}
+
+/// Returns whether `text` marks `locket` as the owner: `locket <id>`, alone or followed by a
+/// space and further text, where the id in z-base-32 is the id of `locket`.
+pub fn is_owner(text: &str, locket: &Id<Locket>) -> bool {
+    let Some(owned) = text.strip_prefix(OWNER) else {
+        return false;
+    };
+    let id = owned.split_once(' ').map_or(owned, |(id, _)| id);
+    Id::<Locket>::from_z32(id).is_ok_and(|id| id == *locket)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+    use std::cell::RefCell;
+
+    use locket::schema::identity::{Root, Seed};
+    use locket::schema::provider::{Change, Outcome, Resource, Update};
+    use locket::schema::{Error, Result};
+    use serde::{Deserialize, Serialize};
+
+    use super::{Held, Kind, apply, changes, is_owner, owner, plan, table, written};
+
+    /// An in-memory account: the things it contains, with whether the locket owns each, and the
+    /// content each created thing was created from.
+    #[derive(Default)]
+    struct Memory {
+        held: RefCell<Vec<Held<Resource>>>,
+        made_from: RefCell<Vec<&'static str>>,
+    }
+
+    /// Things stored as their resources, each created from a text. Any change to a `machine`
+    /// recreates it, and the account rejects creating a thing whose state is `refused`.
+    struct Things;
+
+    impl Kind for Things {
+        type Account = Memory;
+        type Resource = Resource;
+        type Content = &'static str;
+
+        fn resource(thing: &Resource) -> Resource {
+            thing.clone()
+        }
+
+        fn replaces(from: &Resource, _: &Resource) -> bool {
+            from.kind == "machine"
+        }
+
+        async fn list(account: &Memory, _: &[Resource]) -> Result<Vec<Held<Resource>>> {
+            Ok(account.held.borrow().clone())
+        }
+
+        async fn create(
+            account: &Memory,
+            thing: &Resource,
+            content: &'static str,
+        ) -> Result<Resource> {
+            if thing.state == "refused" {
+                return Err(Error::Reject("refused".into()));
+            }
+            account.held.borrow_mut().push(Held::owned(thing.clone()));
+            account.made_from.borrow_mut().push(content);
+            Ok(thing.clone())
+        }
+
+        async fn update(_: &Memory, _: &Resource, to: &Resource) -> Result<Resource> {
+            Ok(to.clone())
+        }
+
+        async fn delete(_: &Memory, _: &Resource) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_plan_refuses_a_stated_name_held_unowned() {
+        let setting = |state: &str| Resource {
+            kind: "setting".into(),
+            name: "ssl".into(),
+            state: state.into(),
+        };
+        let held = vec![Held {
+            thing: setting("full"),
+            owned: false,
+        }];
+        let planned = changes::<Things>(&[setting("strict")], held);
+        assert_matches!(planned, Err(Error::Reject(_)));
+    }
+
+    #[test]
+    fn a_plan_never_deletes_what_the_locket_does_not_own() {
+        let setting = |name: &str| Resource {
+            kind: "setting".into(),
+            name: name.into(),
+            state: "on".into(),
+        };
+        let unowned = Held {
+            thing: setting("ipv6"),
+            owned: false,
+        };
+        let held = vec![unowned, Held::owned(setting("brotli"))];
+        let planned = changes::<Things>(&[], held);
+        assert_eq!(planned, Ok(vec![Change::Delete(setting("brotli"))]));
+    }
+
+    #[test]
+    fn an_update_that_remakes_the_thing_is_a_replace() {
+        let thing = |kind: &str, state: &str| Resource {
+            kind: kind.into(),
+            name: "forge".into(),
+            state: state.into(),
+        };
+        let update = |kind: &str| Update {
+            from: thing(kind, "zone=a"),
+            to: thing(kind, "zone=b"),
+        };
+        let planned = |kind: &str| {
+            changes::<Things>(
+                &[thing(kind, "zone=b")],
+                vec![Held::owned(thing(kind, "zone=a"))],
+            )
+        };
+        assert_eq!(
+            planned("machine"),
+            Ok(vec![Change::Replace(update("machine"))])
+        );
+        assert_eq!(
+            planned("record"),
+            Ok(vec![Change::Update(update("record"))])
+        );
+    }
+
+    #[tokio::test]
+    async fn apply_leaves_a_change_the_new_plan_does_not_hold() {
+        let stated = [Resource {
+            kind: "setting".into(),
+            name: "ssl".into(),
+            state: "strict".into(),
+        }];
+        let account = Memory::default();
+        let planned = plan::<Things>(&account, &stated).await.expect("a plan");
+        account
+            .held
+            .borrow_mut()
+            .push(Held::owned(stated[0].clone()));
+        let outcome = apply::<Things>(&account, &stated, &planned[0], "image").await;
+        assert_matches!(outcome, Ok(Outcome::Left(_)));
+    }
+
+    #[tokio::test]
+    async fn a_change_the_account_refuses_fails_with_its_reason() {
+        let stated = [Resource {
+            kind: "record".into(),
+            name: "a".into(),
+            state: "refused".into(),
+        }];
+        let account = Memory::default();
+        let planned = plan::<Things>(&account, &stated).await.expect("a plan");
+        let outcome = apply::<Things>(&account, &stated, &planned[0], "image").await;
+        assert_eq!(outcome, Ok(Outcome::Failed("refused".into())));
+    }
+
+    #[tokio::test]
+    async fn a_creation_is_made_from_the_content_its_request_carries() {
+        let stated = [Resource {
+            kind: "machine".into(),
+            name: "forge".into(),
+            state: "zone=a".into(),
+        }];
+        let account = Memory::default();
+        let planned = plan::<Things>(&account, &stated).await.expect("a plan");
+        let outcome = apply::<Things>(&account, &stated, &planned[0], "image").await;
+        assert_eq!(outcome, Ok(Outcome::Made(stated[0].clone())));
+        assert_eq!(*account.made_from.borrow(), ["image"]);
+    }
+
+    #[test]
+    fn the_owner_text_names_the_locket_by_its_z32_id() {
+        let root = Seed::<Root>::from_hex(&"11".repeat(32)).expect("64 hex characters");
+        let [ours, theirs] = ["home", "work"].map(|name| {
+            let name = name.parse().expect("a locket's name");
+            root.child(&name).id()
+        });
+        let text = format!("{} cloud", owner(&ours));
+        assert_eq!(
+            (is_owner(&text, &ours), is_owner(&text, &theirs)),
+            (true, false)
+        );
+    }
+
+    #[test]
+    fn machine_settings_round_trip_as_a_toml_inline_table() {
+        /// A vendor's settings for a machine.
+        #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(deny_unknown_fields, rename_all = "kebab-case")]
+        struct Settings {
+            zone: String,
+            machine_type: String,
+        }
+        let settings = Settings {
+            zone: "us-central1-a".into(),
+            machine_type: "c4a-standard-1".into(),
+        };
+        let read = table::<Settings>("machine `forge`", &written(&settings));
+        assert_eq!(read, Ok(settings));
+        let unknown = r#"{ zone = "a", machine-type = "b", cores = 4 }"#;
+        let read = table::<Settings>("machine `forge`", unknown);
+        assert_matches!(read, Err(Error::Reject(_)));
+    }
+}

@@ -79,7 +79,7 @@ impl Proc for Programs {
             "launchctl",
             "sudo",
         ];
-        let sshd = ssh::sshd().display().to_string();
+        let sshd = shell::sshd().display().to_string();
         let mac = hosts.nix.configured(&self.machine).map(Class::from) == Some(Class::Darwin);
         let hypervisor = command.program == HYPERVISOR && mac;
         if !known.contains(&command.program.as_str()) && command.program != sshd && !hypervisor {

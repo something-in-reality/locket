@@ -4,7 +4,10 @@ members = [
   "bin/locket",
   "bin/locketd",
   "crates/*",
-  "components/*",
+  "components/edge",
+  "components/secrets",
+  "components/infrastructure/*",
+  "components/system/*",
   "examples/*",
   "tests",
   "tests/guests/probe",
@@ -54,9 +57,9 @@ manifest = { path = "crates/manifest" }
 net = { path = "crates/net" }
 kernel = { path = "crates/kernel" }
 database = { path = "crates/database" }
-ssh = { path = "crates/ssh" }
-nix-store = { path = "crates/nix-store" }
-provider = { path = "crates/provider" }
+shell = { path = "crates/shell" }
+system = { path = "crates/system" }
+infrastructure = { path = "crates/infrastructure" }
 # The command as a library, which the tests run in process.
 cli = { path = "bin/locket" }
 # The verification tool's contract, whose types the tests share.

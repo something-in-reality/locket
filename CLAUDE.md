@@ -86,9 +86,10 @@ A locket is a directory that is also a standard flake.
 ```
 
 - `locket.nix` is a nix module, evaluated with locket's options (`nix/options/`); each vendor
-  declares its own options beside its component (`components/<vendor>/machine.nix`,
-  `bucket.nix`). An unknown key or vendor, or a value of the wrong type, fails `nix eval`, which
-  names the option's path. A chain's file is named by its file name.
+  declares its own options beside its component
+  (`components/infrastructure/<vendor>/machine.nix`, `bucket.nix`). An unknown key or vendor, or
+  a value of the wrong type, fails `nix eval`, which names the option's path. A chain's file is
+  named by its file name.
 - `nix build .#options` renders the reference of `locket.nix`, including what each *role* runs,
   and of the `locket.<attr>` options through which a module tells locket everything: its
   hostnames, sealed files, buckets and users.
@@ -163,7 +164,7 @@ same style.
   decides again, and records each action as an event. After a restart it folds again from each
   key's newest event.
 - A component is WebAssembly unless the ecosystem's standard solution is native: `database`
-  (fjall, openraft, `object_store`), `proc`, `ssh` (OpenSSH), and the kernel itself. Callers
+  (fjall, openraft, `object_store`), `proc`, `shell` (OpenSSH), and the kernel itself. Callers
   cannot tell the difference.
 
 ## The kernel
@@ -343,9 +344,10 @@ and 130 when interrupted; `ssh` exits with the remote command's status.
 ## The tree
 
 Binaries are in `bin/`; the libraries they link, and the two libraries the components share, are
-in `crates/`; components are in `components/`. Each package is named after its directory.
-`nix/tree.toml` lists every dependency a crate may have within the tree, and `tests/tests/tree.rs`
-checks cargo's dependency graph against it.
+in `crates/`; components are in `components/`, by area where an area has several
+(`components/system/*`, `components/infrastructure/*`). Each package is named after its
+directory. `nix/tree.toml` lists every dependency a crate may have within the tree, and
+`tests/tests/tree.rs` checks cargo's dependency graph against it.
 
 | Crate | Contents | May depend on |
 |---|---|---|
@@ -354,12 +356,12 @@ checks cargo's dependency graph against it.
 | `crates/locket` | The API components are written against: the WIT, its bindings, typed topics, settings | `schema` |
 | `crates/net` | An iroh endpoint from a credential; messages and their streams; an in-memory network | `identity`, `schema` |
 | `crates/database` | The database: events, bodies, Raft between its members | `schema`, `net` |
-| `crates/ssh` | The remote shell: the client, and `sshd` per request | `identity` |
+| `crates/shell` | The remote shell: the client, and `sshd` per request | `identity` |
 | `crates/kernel` | The kernel: wasmtime with grants, linking, admission, and the native components | All of the above except `locket` |
 | `crates/manifest` | Nix's output as types, and the declaration computed from it | `identity`, `schema` |
-| `crates/provider`, `crates/nix-store` | Code shared by the provider components; code shared by the nix components | `locket` |
-| `components/*` | One WebAssembly component each: `world.wit`, `component.toml`, `src/lib.rs` | `locket`, `provider`, `nix-store` |
-| `bin/locket` | The command, package `cli` | `identity`, `schema`, `net`, `database`, `ssh`, `kernel`, `manifest` |
+| `crates/infrastructure`, `crates/system` | Code shared by the infrastructure components; code shared by the system components | `locket` |
+| `components/*` | One WebAssembly component each: `world.wit`, `component.toml`, `src/lib.rs` | `locket`, `infrastructure`, `system` |
+| `bin/locket` | The command, package `cli` | `identity`, `schema`, `net`, `database`, `shell`, `kernel`, `manifest` |
 | `bin/locketd` | `locketd`, a `main` over `kernel` | `identity`, `schema`, `net`, `kernel` |
 | `tests` | A locket in one process, and the tests that involve more than one component | Any |
 | `tests/guests/*` | The components the tests run, built by `tests/guests/build` | `locket` |
@@ -443,7 +445,7 @@ diagnostics, and the standard library's documentation.
 
 **Building.**
 - `nix/check <paths>` prints the shared type-check's diagnostics for the given paths, such as
-  `crates/kernel` or `components/nix`. Nothing else runs cargo while code is being written.
+  `crates/kernel` or `components/system/nix`. Nothing else runs cargo while code is being written.
 - `nix/gate` is the proof: `fmt`, `tree`, `nix`, `wasm`, `clippy`, `test`. `--from <step>`
   resumes at a step, and `--only <step>` runs one step; logs are in `target/gate/<step>.log`.
 - `nix build .#default` builds the package (`locket`, `locketd`, the release). `nix flake check`

@@ -1,4 +1,4 @@
-//! `ssh` opens a shell on a host through the host's `ssh` component, which runs `sshd -i` for
+//! `ssh` opens a shell on a host through the host's `shell` component, which runs `sshd -i` for
 //! each session.
 //!
 //! The operator's kernel runs no components. It connects to the host at the endpoint id derived
@@ -14,7 +14,7 @@ use bytes::Bytes;
 use futures::TryStreamExt as _;
 use futures::stream::BoxStream;
 use kernel::Message;
-use schema::ssh::Open;
+use schema::shell::Open;
 use schema::{Name, native};
 use tokio_util::io::{ReaderStream, StreamReader};
 
@@ -27,7 +27,7 @@ const BUFFER: usize = 64 * 1024;
 /// Opens a shell, or runs `argv`, on the host named by `target` (`[USER@][LOCKET/]HOST`) in the
 /// locket that `within` reaches from `machine`. The session runs as the user named in `target`,
 /// otherwise as the machine's user. Returns the session's exit status. The operator's kernel
-/// sends the request [`Open`] to the host's `ssh`, and SSH runs over the stream in the response.
+/// sends the request [`Open`] to the host's `shell`, and SSH runs over the stream in the response.
 ///
 /// # Errors
 ///
@@ -51,7 +51,7 @@ pub(crate) async fn ssh(
     let address = within.address(machine, host.locket.as_ref()).await?;
     let operator = Operator::new(&root, address, machine);
     let host = host.host;
-    let keys = ::ssh::ClientKeys::new(&operator.seed(), &host);
+    let keys = shell::ClientKeys::new(&operator.seed(), &host);
     let kernel = operator.kernel(BTreeMap::new()).await?;
     let (input, writer) = tokio::io::simplex(BUFFER);
     let input: BoxStream<'static, schema::Result<Bytes>> =
@@ -60,12 +60,12 @@ pub(crate) async fn ssh(
         value: Open,
         streams: vec![input],
     };
-    let (sender, ssh) = (
+    let (sender, shell) = (
         Name::from_static(native::KERNEL),
-        Name::from_static(native::SSH),
+        Name::from_static(native::SHELL),
     );
     let response = kernel
-        .request::<Open>(&sender, Some(&host), &ssh, message)
+        .request::<Open>(&sender, Some(&host), &shell, message)
         .await
         .map_err(|error| anyhow!(error).context(format!("failed to reach `{host}`")))?;
     let output = response
@@ -75,7 +75,7 @@ pub(crate) async fn ssh(
         .context("ssh session returned no output stream")?;
     let output = StreamReader::new(output.map_err(io::Error::other));
     let stream = tokio::io::join(output, writer);
-    let session = ::ssh::Session::connect(stream, &keys, &user).await?;
+    let session = shell::Session::connect(stream, &keys, &user).await?;
     let exit = session.attach(argv).await?;
     session.close().await?;
     kernel.stop().await;

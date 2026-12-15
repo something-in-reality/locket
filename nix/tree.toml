@@ -1,21 +1,21 @@
 # The tree's crates, each by its directory, and the directories of the crates of the tree it may
 # depend on, as a library or to build: `CLAUDE.md`'s "The tree". tests/tests/tree.rs refuses an
 # arrow cargo's metadata holds that this file does not. A directory ending in `/*` states each
-# crate under it. `tests` joins any crate.
+# crate under it, at any depth. `tests` joins any crate.
 
 "crates/identity" = []
 "crates/schema" = ["crates/identity"]
 "crates/locket" = ["crates/schema"]
 "crates/net" = ["crates/identity", "crates/schema"]
 "crates/database" = ["crates/schema", "crates/net"]
-"crates/ssh" = ["crates/identity"]
-"crates/kernel" = ["crates/identity", "crates/schema", "crates/net", "crates/database", "crates/ssh"]
+"crates/shell" = ["crates/identity"]
+"crates/kernel" = ["crates/identity", "crates/schema", "crates/net", "crates/database", "crates/shell"]
 "crates/manifest" = ["crates/identity", "crates/schema"]
-"crates/provider" = ["crates/locket"]
-"crates/nix-store" = ["crates/locket"]
-"components/*" = ["crates/locket", "crates/provider", "crates/nix-store"]
+"crates/infrastructure" = ["crates/locket"]
+"crates/system" = ["crates/locket"]
+"components/*" = ["crates/locket", "crates/infrastructure", "crates/system"]
 "examples/*" = ["crates/locket", "examples/verify"]
-"bin/locket" = ["crates/identity", "crates/schema", "crates/net", "crates/database", "crates/ssh", "crates/kernel", "crates/manifest"]
+"bin/locket" = ["crates/identity", "crates/schema", "crates/net", "crates/database", "crates/shell", "crates/kernel", "crates/manifest"]
 "bin/locketd" = ["crates/identity", "crates/schema", "crates/net", "crates/kernel"]
 tests = ["*"]
 "tests/guests/*" = ["crates/locket"]

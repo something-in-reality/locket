@@ -19,7 +19,7 @@ in
   # A module, `<module>`, or one of its parts, `<module>/<part>`.
   part = word "${label}(/${label})?" "`<module>` or `<module>/<part>`";
 
-  # One vendor's options of `kind`, as `components/<vendor>/<kind>.nix` declares them for each
+  # One vendor's options of `kind`, as `components/infrastructure/<vendor>/<kind>.nix` declares them for each
   # vendor that has them: `{ <vendor> = { … }; }`.
   vendor =
     kind:
@@ -28,14 +28,14 @@ in
         (
           vendor: _:
           lib.mkOption {
-            type = types.submodule (../../components + "/${vendor}/${kind}.nix");
+            type = types.submodule (../../components/infrastructure + "/${vendor}/${kind}.nix");
             description = "A ${kind} of `${vendor}`, which its provider creates.";
           }
         )
         (
-          lib.filterAttrs (vendor: _: builtins.pathExists (../../components + "/${vendor}/${kind}.nix")) (
-            builtins.readDir ../../components
-          )
+          lib.filterAttrs (
+            vendor: _: builtins.pathExists (../../components/infrastructure + "/${vendor}/${kind}.nix")
+          ) (builtins.readDir ../../components/infrastructure)
         )
     );
 

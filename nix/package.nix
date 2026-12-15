@@ -2,7 +2,7 @@
 #
 # - `default`: locket, the one package a machine installs: `bin/locket`, the command, with its
 #   bash, fish and zsh completions; `bin/locketd`, a host's kernel; and the release,
-#   `share/locket/release/<name>/`, each crate under components/ as `component` lays it out, which
+#   `share/locket/release/<name>/`, each component of components/ as `component` lays it out, which
 #   both binaries name at compile time as `LOCKET_COMPONENTS`. Its version is the workspace's.
 # - `iroh-relay`: iroh's relay server, the version the workspace's `iroh` speaks.
 # - `launcher`, on a Mac: the program launchd runs as the daemons `locket` and `locket-activate`.
@@ -29,10 +29,28 @@
 
       inherit ((lib.importTOML ../Cargo.toml).workspace.package) version;
 
-      # The components of the release: each directory under components/.
-      components = lib.attrNames (
-        lib.filterAttrs (_: type: type == "directory") (builtins.readDir ../components)
-      );
+      # The components of the release, each its crate's path by its name: each crate of
+      # components/, alone or in the directory of its area.
+      components =
+        let
+          crates =
+            directory:
+            lib.concatLists (
+              lib.mapAttrsToList (
+                name: type:
+                let
+                  path = "${directory}/${name}";
+                in
+                if type != "directory" then
+                  [ ]
+                else if builtins.pathExists (../. + "/${path}/Cargo.toml") then
+                  [ (lib.nameValuePair name path) ]
+                else
+                  crates path
+              ) (builtins.readDir (../. + "/${directory}"))
+            );
+        in
+        lib.listToAttrs (crates "components");
 
       # The workspace's Cargo sources, its WIT with each link of a package's `deps/`, each
       # `component.toml`, and the lock files the crates include; less the launcher, which is no
@@ -195,7 +213,7 @@
         pname = "locket-release";
         inherit src version extraDummyScript;
         cargoVendorDir = vendor;
-        crates = lib.genAttrs components (name: "components/${name}");
+        crates = components;
         into = name: "$out/${name}";
       };
 

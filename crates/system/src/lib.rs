@@ -1,0 +1,80 @@
+//! Code shared by the system components, `nix`, `nixos` and `nix-darwin`: running nix and
+//! reading its log, moving store paths between hosts in nix's export format, and switching a host
+//! to the declaration.
+//!
+//! - [`store`]: access to the host's store through `nix-store`, used by `locket:nix/store` and
+//!   `locket:nix/copy` to read and add paths; fetching paths through another host's store; and
+//!   the links that act as GC roots for the paths a component keeps.
+//! - [`log`]: nix's command line, and parsing its standard error under
+//!   `--log-format internal-json` for build progress and failures.
+//! - [`host`]: switching a host to the declaration, as one round that combines each
+//!   platform's own observation with a pure `next` function and steps.
+//! - [`reconcile`]: a controller's `wasi:cli/run`, which runs a round of work toward each
+//!   declaration once it becomes the newest.
+//!
+//! # Examples
+//!
+//! Fetch a host's system, first from nix's substituters and then from the host's builder:
+//!
+//! ```no_run
+//! use locket::schema::nix::StorePath;
+//!
+//! # async fn fetched(system: StorePath) -> system::Result<()> {
+//! system::store::fetch(&[system]).await?;
+//! # Ok(())
+//! # }
+//! ```
+
+mod error;
+pub mod host;
+pub mod log;
+pub mod store;
+
+use std::convert::Infallible;
+use std::future::{Future, pending};
+use std::pin::pin;
+use std::sync::Arc;
+
+use futures::future::{Either, select};
+use locket::schema::declaration::Declaration;
+use locket::schema::{Report, Transient as _};
+use locket::{declarations, retry};
+
+pub use error::{Error, Result};
+
+/// Reconciles toward the newest declaration for as long as the component runs.
+///
+/// Calls `round` with each declaration signed by the locket's key once it becomes the newest
+/// ([`declarations`]). After a transient failure, `round` is called again, as with [`retry`];
+/// once it ends, it is not called again for that declaration. A permanent failure is written
+/// to standard error as a failure of `what`. A running round is dropped once a newer
+/// declaration is published.
+///
+/// # Errors
+///
+/// Returns [`Error::Locket`] if the component has no grant to read `locket:declaration`, or a
+/// newer declaration removes that grant.
+pub async fn reconcile<F, Fut>(what: &str, round: F) -> Result<Infallible>
+where
+    F: Fn(Arc<Declaration>) -> Fut,
+    Fut: Future<Output = Result<()>>,
+{
+    let mut declarations = declarations().await?;
+    let mut newest = Arc::new(declarations.next().await?);
+    loop {
+        let newer = {
+            let reconciled = pin!(async {
+                let ended = retry(what, Error::is_transient, || round(newest.clone())).await;
+                if let Err(error) = ended {
+                    eprintln!("{what} failed: {}", Report::new(&error));
+                }
+                pending::<Infallible>().await
+            });
+            match select(pin!(declarations.next()), reconciled).await {
+                Either::Left((newer, _)) => newer?,
+                Either::Right((never, _)) => match never {},
+            }
+        };
+        newest = Arc::new(newer);
+    }
+}

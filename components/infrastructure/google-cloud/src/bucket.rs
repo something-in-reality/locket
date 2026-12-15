@@ -1,0 +1,182 @@
+//! A host's bucket as a Cloud Storage bucket: its name, location and storage class, the existing
+//! bucket in the project, and the request body that creates it.
+//!
+//! The bucket `<name>` of the host `<host>` is `<project>-<locket>-<host>-<name>`, and the
+//! locket's bucket `<name>` is `<project>-<locket>-<name>`, in the location and with the default
+//! storage class configured in the project's file (`buckets`),
+//! both written as Cloud Storage names them. Its location is fixed when it is created. It is
+//! labelled with the locket's id; a staging bucket, which is also labelled with a host, is not one
+//! of the locket's buckets.
+
+use infrastructure::Held;
+use locket::schema::provider::Resource;
+use locket::schema::provider::bucket::{Bucket, BucketAccess, KIND};
+use locket::schema::{Error, Result};
+use serde_json::{Value, json};
+
+use crate::cost::Buckets;
+use crate::machine::{HOST, LOCKET, Locket};
+use crate::wire;
+
+/// The storage class of a bucket if the project's file does not configure one.
+const STANDARD: &str = "STANDARD";
+
+/// A Cloud Storage bucket, as configured or as it exists: its name, location and default storage
+/// class, in upper case as Cloud Storage writes them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Stored {
+    pub(crate) name: String,
+    pub(crate) location: String,
+    pub(crate) class: String,
+}
+
+/// Returns the Cloud Storage bucket for `bucket` in the project `project`, for the locket
+/// `locket`, whose file configures `buckets`.
+///
+/// # Errors
+///
+/// [`Error::Reject`] if the project's file has no `buckets`.
+pub(crate) fn stated(
+    bucket: &Bucket,
+    project: &str,
+    locket: &Locket,
+    buckets: Option<&Buckets>,
+) -> Result<Stored> {
+    let buckets = buckets.ok_or_else(|| {
+        Error::Reject(format!(
+            "no `buckets` in project `{project}` for bucket `{}`",
+            bucket.name
+        ))
+    })?;
+    let class = buckets.storage_class.as_deref().unwrap_or(STANDARD);
+    let name = match &bucket.host {
+        Some(host) => format!("{project}-{}-{host}-{}", locket.name, bucket.name),
+        None => format!("{project}-{}-{}", locket.name, bucket.name),
+    };
+    Ok(Stored {
+        name,
+        location: buckets.location.to_ascii_uppercase(),
+        class: class.to_ascii_uppercase(),
+    })
+}
+
+/// Returns `held`, a bucket that exists in the project, and whether `locket` created it: whether
+/// it is labelled with the locket's id and has no host label, as a staging bucket has.
+pub(crate) fn held(held: &wire::Bucket, locket: &Locket) -> Held<Stored> {
+    Held {
+        thing: Stored {
+            name: held.name.clone(),
+            location: held.location.to_ascii_uppercase(),
+            class: held.storage_class.to_ascii_uppercase(),
+        },
+        owned: locket.labels(&held.labels) && !held.labels.contains_key(HOST),
+    }
+}
+
+/// Returns `bucket` as a plan shows it: the kind `bucket`, its name, its location and its storage
+/// class.
+pub(crate) fn resource(bucket: &Stored) -> Resource {
+    Resource {
+        kind: KIND.to_owned(),
+        name: bucket.name.clone(),
+        state: format!(
+            "location={} storage-class={}",
+            bucket.location, bucket.class
+        ),
+    }
+}
+
+/// Returns the request body that changes the bucket `from`, as it exists in the project, to `to`.
+/// Only the default storage class changes.
+///
+/// # Errors
+///
+/// [`Error::Reject`] if `to` has a different location. A bucket's location is fixed when it is
+/// created.
+pub(crate) fn change(from: &Stored, to: &Stored) -> Result<Value> {
+    if from.location != to.location {
+        return Err(Error::Reject(format!(
+            "cannot change the location of bucket `{}`",
+            to.name
+        )));
+    }
+    Ok(json!({ "storageClass": to.class }))
+}
+
+/// Google's Security Token Service, which exchanges a host's token for an access token.
+const EXCHANGE: &str = "https://sts.googleapis.com/v1/token";
+
+/// Returns the access that the writer of `bucket` needs to write `stored`, the Cloud Storage
+/// bucket for it in the project numbered `number`, for `locket`. This is the bucket's URL, the
+/// audience of the provider in the locket's pool ([`pool`](crate::pool)), and an
+/// `external_account` credential that exchanges the token that `secrets` stores in the bucket's
+/// directory as `token`.
+pub(crate) fn access(
+    bucket: &Bucket,
+    stored: &Stored,
+    number: &str,
+    locket: &Locket,
+) -> BucketAccess {
+    let audience = crate::pool::audience(number, locket);
+    let credential = json!({
+        "type": "external_account",
+        "audience": audience,
+        "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+        "token_url": EXCHANGE,
+        "credential_source": {
+            "file": format!("{}/token", bucket.directory),
+            "format": { "type": "text" },
+        },
+    });
+    BucketAccess {
+        host: bucket.host.clone(),
+        name: bucket.name.clone(),
+        url: format!("gs://{}", stored.name),
+        audience,
+        environment: vec![(
+            "GOOGLE_APPLICATION_CREDENTIALS".to_owned(),
+            format!("{}/credential.json", bucket.directory),
+        )],
+        files: vec![("credential.json".to_owned(), credential.to_string())],
+    }
+}
+
+/// Returns the request body that creates `bucket` in `locket`. The bucket is labelled with the
+/// locket's id, and its objects are accessible only through IAM.
+pub(crate) fn insert(bucket: &Stored, locket: &Locket) -> Value {
+    json!({
+        "name": bucket.name,
+        "location": bucket.location,
+        "storageClass": bucket.class,
+        "labels": { LOCKET: locket.label() },
+        "iamConfiguration": {
+            "uniformBucketLevelAccess": { "enabled": true },
+            "publicAccessPrevention": "enforced",
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+
+    use super::*;
+
+    /// Returns the bucket `backup` of the host `forge` in `location`, of the storage class
+    /// `class`.
+    fn backup(location: &str, class: &str) -> Stored {
+        Stored {
+            name: "acme-test-forge-backup".to_owned(),
+            location: location.to_owned(),
+            class: class.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_bucket_changes_its_storage_class_and_keeps_its_location() {
+        let changed = change(&backup("EU", "STANDARD"), &backup("EU", "NEARLINE"));
+        assert_eq!(changed, Ok(json!({ "storageClass": "NEARLINE" })));
+        let moved = change(&backup("EU", "STANDARD"), &backup("US", "STANDARD"));
+        assert_matches!(moved, Err(Error::Reject(_)));
+    }
+}

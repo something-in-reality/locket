@@ -2,7 +2,7 @@
 //! check their rules against it.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use identity::{Credential, Names};
 use schema::declaration::{Platform, World};
@@ -158,13 +158,25 @@ impl Fixture {
     }
 }
 
-/// Returns the settings of each component in `components/`: its `component.toml` and its world.
+/// Returns the settings of each component in `components/`, alone or in the directory of its
+/// area: its `component.toml` and its world.
 fn release() -> BTreeMap<Name, Definition> {
-    let components = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../components");
-    let directories = std::fs::read_dir(components).expect("the release's components");
+    let entries = |directory: &Path| -> Vec<PathBuf> {
+        let entries = std::fs::read_dir(directory).expect("the release's components");
+        let entries = entries.map(|entry| entry.expect("a component's directory").path());
+        entries.collect()
+    };
+    let crate_of = |path: &PathBuf| path.join(Component::FILE).is_file();
+    let areas = entries(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../components"));
+    let directories = areas.into_iter().flat_map(|path| {
+        if crate_of(&path) {
+            vec![path]
+        } else {
+            entries(&path).into_iter().filter(crate_of).collect()
+        }
+    });
     (directories)
-        .map(|entry| {
-            let directory = entry.expect("a component's directory").path();
+        .map(|directory| {
             let name = directory.file_name().and_then(|name| name.to_str());
             let name = name.expect("a name").parse().expect("a component's name");
             let file = std::fs::read_to_string(directory.join(Component::FILE));

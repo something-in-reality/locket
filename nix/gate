@@ -46,6 +46,11 @@ if [ "${1-}" = --from ] || [ "${1-}" = --only ]; then
   shift 2
 fi
 
+# Prints each component's crate: each crate of components/, alone or in the directory of its area.
+components() {
+  dirname components/*/Cargo.toml components/*/*/Cargo.toml
+}
+
 # Prints a line for each formatted source, its hash and its name.
 formatted() {
   git ls-files -z -- '*.rs' '*.nix' | xargs -0 sha256sum 2>/dev/null
@@ -86,10 +91,10 @@ step_wasm() {
   local crate
   # shellcheck disable=SC2046
   nix/cg build --release --target wasm32-wasip3 --locked \
-    $(bash nix/scripts/component.sh packages components/* examples/*) || return
-  for crate in components/*; do
-    bash nix/scripts/component.sh layout target/wasm32-wasip3/release "${crate#components/}" \
-      "$crate" "target/components/${crate#components/}" || return
+    $(bash nix/scripts/component.sh packages $(components) examples/*) || return
+  for crate in $(components); do
+    bash nix/scripts/component.sh layout target/wasm32-wasip3/release "${crate##*/}" \
+      "$crate" "target/components/${crate##*/}" || return
   done
   tests/guests/build --locked
 }

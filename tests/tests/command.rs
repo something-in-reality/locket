@@ -316,8 +316,8 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + component nixos: on cloud, guest
             + component proc: on cloud, guest, laptop
             + component secrets: on cloud, guest, laptop
+            + component shell: on cloud, guest, laptop
             + component site: on cloud
-            + component ssh: on cloud, guest, laptop
             + topic locket:build@2: kept 30 days
             + topic locket:certificate@4: kept 90 days
             + topic locket:declaration@5: kept forever
@@ -456,7 +456,7 @@ fn a_brought_edge_is_addressed_by_its_hand() {
         let address = sim.host(&CLOUD).addresses().into_iter().next();
         let address = address.expect("an address");
         let record = json!({ "id": "r1", "zone_id": "z1", "type": "A", "name": "example.org",
-            "content": address.to_string(), "ttl": 1, "comment": provider::owner(&locket.id()) });
+            "content": address.to_string(), "ttl": 1, "comment": infrastructure::owner(&locket.id()) });
         assert_eq!(sim.cloudflare().records, [record]);
     });
 }

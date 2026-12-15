@@ -727,20 +727,30 @@ fn released(release: &Path, ca: &str) {
     }
 }
 
-/// Returns the name of each release component, that is, each directory in the tree's
-/// `components/`.
+/// Returns the name of each release component, that is, each crate of the tree's `components/`,
+/// alone or in the directory of its area.
 ///
 /// # Panics
 ///
-/// Panics if `components/` cannot be read.
+/// Panics if a directory of `components/` cannot be read.
 fn release_components() -> Vec<String> {
-    let components = workspace().join("components");
-    let entries = std::fs::read_dir(&components)
-        .unwrap_or_else(|error| panic!("`{}` does not read: {error}", components.display()));
-    let mut names: Vec<String> = entries
-        .flatten()
-        .filter(|entry| entry.path().join("Cargo.toml").is_file())
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+    let entries = |directory: &Path| -> Vec<PathBuf> {
+        let entries = std::fs::read_dir(directory)
+            .unwrap_or_else(|error| panic!("`{}` does not read: {error}", directory.display()));
+        entries.flatten().map(|entry| entry.path()).collect()
+    };
+    let crate_of = |path: &PathBuf| path.join("Cargo.toml").is_file();
+    let areas = entries(&workspace().join("components")).into_iter();
+    let crates = areas.flat_map(|path| {
+        if crate_of(&path) {
+            vec![path]
+        } else {
+            entries(&path).into_iter().filter(crate_of).collect()
+        }
+    });
+    let names = crates.map(|path| path.file_name().expect("a crate's name").to_owned());
+    let mut names: Vec<String> = names
+        .map(|name| name.to_string_lossy().into_owned())
         .collect();
     names.sort();
     names

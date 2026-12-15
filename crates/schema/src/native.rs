@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 use crate::declaration::{Grants, Mode, Signed, World};
 use crate::interface;
 use crate::kernel::{Declare, Diagnostic, Status};
-use crate::ssh::Open;
+use crate::shell::Open;
 use crate::{Event, Name};
 
 /// The kernel, on every host.
@@ -28,7 +28,7 @@ pub const DATABASE: &str = "database";
 pub const PROC: &str = "proc";
 
 /// The remote shell, on every host.
-pub const SSH: &str = "ssh";
+pub const SHELL: &str = "shell";
 
 /// A request that one native component sends another, and the type of its response: a call to
 /// one function of an interface.
@@ -63,7 +63,7 @@ pub fn components() -> [(Name, World, Grants); 4] {
         ),
         (Name::from_static(DATABASE), database(), Grants::default()),
         (Name::from_static(PROC), proc(), Grants::default()),
-        (Name::from_static(SSH), ssh(), Grants::default()),
+        (Name::from_static(SHELL), shell(), Grants::default()),
     ]
 }
 
@@ -87,8 +87,8 @@ pub fn proc() -> World {
     world(&[], &[interface::PROC])
 }
 
-/// Returns the world of `ssh`: it handles [`Open`].
-pub fn ssh() -> World {
+/// Returns the world of `shell`: it handles [`Open`].
+pub fn shell() -> World {
     world(&[], &[Open::INTERFACE])
 }
 

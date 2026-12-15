@@ -47,7 +47,8 @@ let
 
   # The confirm timeout, the `nixos` component's setting: the longest a counted boot waits for its
   # confirmation.
-  confirmTimeout = (lib.importTOML ../../components/nixos/component.toml).settings."confirm-timeout";
+  confirmTimeout =
+    (lib.importTOML ../../components/system/nixos/component.toml).settings."confirm-timeout";
 
   # systemd-bless-boot, which systemd keeps below lib/systemd, as a program of a PATH.
   bless = pkgs.linkFarm "systemd-bless-boot" [

@@ -52,12 +52,12 @@ component is written against).
 | `bin/locket/` | The `locket` command |
 | `bin/locketd/` | `locketd`, the program each host runs |
 | `crates/kernel/` | The kernel that `locketd` runs |
-| `crates/database/`, `crates/ssh/` | The components that run as native code in the kernel |
+| `crates/database/`, `crates/shell/` | The components that run as native code in the kernel |
 | `crates/locket/`, `crates/schema/`, `crates/identity/` | The component API; the shared types; the key |
 | `crates/manifest/` | The locket's files as types, and the declaration derived from them |
 | `crates/net/` | Connections between hosts |
-| `crates/provider/`, `crates/nix-store/` | Code shared by the provider components; code shared by the nix components |
-| `components/` | The WebAssembly components |
+| `crates/infrastructure/`, `crates/system/` | Code shared by the infrastructure components; code shared by the system components |
+| `components/` | The WebAssembly components, by area: `system/`, `infrastructure/` |
 | `examples/` | Example apps: a site, an API, and a verification tool split into two components |
 | `tests/` | A complete locket in one process |
 | `nix/` | The package, the image, the NixOS modules and the options of `locket.nix` |

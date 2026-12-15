@@ -21,7 +21,7 @@ const NIX: Name = Name::from_static("nix");
 /// The prefix of the nix root links that keep a builder's outputs alive: `nix`'s `BUILT`.
 const BUILT: &str = "built";
 
-/// The directory of locket's garbage-collector roots: `nix-store`'s `ROOTS`.
+/// The directory of locket's garbage-collector roots: `system::store::ROOTS`.
 const ROOTS: &str = "/nix/var/nix/gcroots/locket";
 
 /// Returns `locket deploy --yes`.
