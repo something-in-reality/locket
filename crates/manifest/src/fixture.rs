@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use identity::{Credential, Names};
-use schema::declaration::{Platform, World};
+use identity::{Root, Seed};
+use schema::declaration::{Declaration, Platform, World};
 use schema::interface::HTTP_HANDLER;
 use schema::{Hostname, Name};
 use wit_parser::{Resolve, WorldItem, WorldKey};
@@ -71,8 +71,8 @@ pub(crate) struct Fixture {
     pub(crate) release: BTreeMap<Name, Definition>,
     /// The fixture's hosts and app as nix evaluates them.
     pub(crate) evaluated: Evaluated,
-    /// Each host's credential under the root seed of the simulation of seed 0.
-    pub(crate) keys: Keys,
+    /// The root key of the simulation of seed 0.
+    pub(crate) root: Seed<Root>,
 }
 
 impl Fixture {
@@ -102,26 +102,12 @@ impl Fixture {
             component: None,
         };
         evaluated.apps.insert(SITE, flake);
-        let root = schema::test::root(0);
-        let credentials = (locket.hosts.keys())
-            .map(|host| {
-                let names = Names {
-                    locket: FIXTURE,
-                    host: host.clone(),
-                };
-                (host.clone(), Credential::new(&root, names, None))
-            })
-            .collect();
         Fixture {
             printed,
             files,
             release: release(),
             evaluated,
-            keys: Keys {
-                credentials,
-                sealed: BTreeMap::new(),
-                locket: None,
-            },
+            root: schema::test::root(0),
         }
     }
 
@@ -154,7 +140,18 @@ impl Fixture {
 
     /// Returns the declaration computed from the fixture.
     pub(crate) fn declare(&self) -> Result<Declared, Error> {
-        self.manifest().declare(&self.keys)
+        self.manifest().declare(&self.root, &BTreeMap::new())
+    }
+
+    /// Returns the declaration computed from the fixture, with no bucket's access.
+    pub(crate) fn declaration(&self) -> Declaration {
+        let declared = self.declare().expect("the fixture's declaration");
+        (declared.declaration(&self.root, &[])).expect("the declaration")
+    }
+
+    /// Returns the seed of the fixture's host `host`.
+    pub(crate) fn seed(&self, host: &Name) -> Seed<identity::Host> {
+        self.root.child(&FIXTURE).child(host)
     }
 }
 

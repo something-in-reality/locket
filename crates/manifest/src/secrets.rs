@@ -10,8 +10,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use identity::Seed;
 use schema::Name;
+use schema::declaration::Setting;
 use schema::interface::OPENER;
+use zeroize::Zeroizing;
 
 use crate::{Error, Host, Manifest, SecretFile, SecretName, UserName, declare};
 
@@ -215,21 +218,24 @@ fn part(
     }
 }
 
-/// Returns the settings for `secrets`, with the sealed bytes from `sealed`. The result maps each
-/// component and setting to the bytes sealed to each host.
+/// Returns the settings for `secrets`: each secret whose value `opened` contains, sealed to its
+/// host in the locket whose seed is `locket`. The result maps each component and setting to the
+/// bytes sealed to each host.
 pub(crate) fn settings(
+    locket: &Seed<identity::Locket>,
     secrets: &[Secret],
-    sealed: &BTreeMap<(Name, String), BTreeMap<Name, Vec<u8>>>,
+    opened: &BTreeMap<SecretFile, Zeroizing<String>>,
 ) -> BTreeMap<Name, BTreeMap<String, BTreeMap<Name, Vec<u8>>>> {
     let mut settings: BTreeMap<Name, BTreeMap<String, BTreeMap<Name, Vec<u8>>>> = BTreeMap::new();
     for secret in secrets {
-        let key = (secret.component.clone(), secret.setting.clone());
-        let Some(bytes) = sealed.get(&key).and_then(|to| to.get(&secret.host)) else {
+        let Some(value) = opened.get(&secret.file) else {
             continue;
         };
+        let host = locket.child(&secret.host);
+        let bytes = Setting::seal(&host, &secret.component, &secret.setting, value);
         let setting = settings.entry(secret.component.clone()).or_default();
         let to = setting.entry(secret.setting.clone()).or_default();
-        to.insert(secret.host.clone(), bytes.clone());
+        to.insert(secret.host.clone(), bytes);
     }
     settings
 }
@@ -329,8 +335,7 @@ mod tests {
             .iter()
             .filter(|secret| matches!(secret.file, SecretFile::Token { .. }));
         assert_eq!(tokens.count(), 0);
-        let declared = fixture.declare().expect("the fixture's declaration");
-        let declaration = (declared.declaration(&Keys::default(), &[])).expect("the declaration");
+        let declaration = fixture.declaration();
         let mut components = declaration.components.values();
         assert!(components.all(|component| !component.settings.contains_key("token")));
         let tokens = BTreeMap::from([

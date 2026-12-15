@@ -1,9 +1,9 @@
-//! The declaration computed from the files, nix's evaluation and the keys derived from the root
-//! key; the resources each provider must provide; and the components the operator's kernel runs.
+//! The declaration computed from the files, nix's evaluation and the root key; the resources each
+//! provider must provide; and the components the operator's kernel runs.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use identity::{Credential, Seed};
+use identity::{Credential, Names, Root, Seed};
 use p256::pkcs8::{EncodePrivateKey as _, LineEnding};
 use schema::declaration::{self, Declaration, Platform, Setting};
 use schema::edge::{self, Table};
@@ -11,28 +11,13 @@ use schema::interface::OPENER;
 use schema::provider::dns::Kind;
 use schema::provider::{bucket, machine};
 use schema::{Hostname, Name, Retention, TopicName, native, setting};
+use zeroize::Zeroizing;
 
 use crate::secrets::{self, Note};
 use crate::{
     Account, Class, Component, Definition, Error, Evaluated, Evaluation, Files, Locket, Manifest,
-    Place, Role,
+    Place, Role, SecretFile,
 };
-
-/// The keys derived from the root key for a declaration: each host's credential, each sealed
-/// file a host reads ([`secrets`](crate::secrets())), sealed to that host, and the locket's seed,
-/// from which the key of each hostname's certificate and of the ACME account are derived. The
-/// sealed files are keyed by the component that places them and its setting, and contain the
-/// bytes sealed to each host.
-#[derive(Debug, Default)]
-pub struct Keys {
-    /// Each host's credential. The host's id is derived from its seed, and a provider writes the
-    /// credential into the machine it creates.
-    pub credentials: BTreeMap<Name, Credential<identity::Host>>,
-    /// Each sealed file a host reads, sealed to that host.
-    pub sealed: BTreeMap<(Name, String), BTreeMap<Name, Vec<u8>>>,
-    /// The locket's seed, or `None` to seal no certificate's key.
-    pub locket: Option<Seed<identity::Locket>>,
-}
 
 /// The declaration without the buckets' access, with the machines and buckets each vendor must
 /// provide and the notes about the files for a person to read.
@@ -161,9 +146,14 @@ pub(crate) fn placements(
 impl Manifest<'_> {
     /// Returns the declaration of the locket `locket` of `files`, computed with `release` (the
     /// settings of each component of locket's release), `evaluated` (nix's output for the hosts and
-    /// the apps) and `keys`. Also returns the machines each vendor must provide and the notes about
-    /// the files. The declaration's serial is 0; the command replaces it with the serial after the
-    /// running declaration's, which it learns from the hosts.
+    /// the apps), the root key `root` and `opened`, the value of each sealed file. Also returns the
+    /// machines each vendor must provide and the notes about the files. The declaration's serial
+    /// is 0; the command replaces it with the serial after the running declaration's, which it
+    /// learns from the hosts.
+    ///
+    /// Every key is derived from `root` by name: each host's credential, which a provider writes
+    /// into the machine it creates, and each value sealed to a host. Each sealed file a host reads
+    /// ([`secrets`](Manifest::secrets)) whose value `opened` contains is sealed to that host.
     ///
     /// Each host is declared with its system from `evaluated`, as a store path and the derivation
     /// that builds it. A host missing from `evaluated` runs its image, serves no hostname, and reads
@@ -182,10 +172,13 @@ impl Manifest<'_> {
     /// [`Error::Served`] for hostnames that form no port table ([`Table::of`]),
     /// [`Error::StatedTwice`] for a topic declared twice, [`Error::Settled`] for a setting that
     /// locket provides, [`Error::Unset`] for a grant of a setting that has no value, the errors of
-    /// [`secrets`](crate::secrets()), [`Error::Unkeyed`] for a host with no credential in `keys`,
-    /// [`Error::Unprovided`] for a machine whose vendor no component provides, and the errors of
+    /// [`secrets`](Manifest::secrets), [`Error::Unprovided`] for a machine whose vendor no component provides, and the errors of
     /// [`routed`].
-    pub fn declare(&self, keys: &Keys) -> Result<Declared, Error> {
+    pub fn declare(
+        &self,
+        root: &Seed<Root>,
+        opened: &BTreeMap<SecretFile, Zeroizing<String>>,
+    ) -> Result<Declared, Error> {
         let Manifest {
             files,
             locket,
@@ -204,7 +197,8 @@ impl Manifest<'_> {
         }
         let evaluations = evaluations(locket, evaluated);
         let (secrets, mut notes) = self.secrets()?;
-        let mut sealed = secrets::settings(&secrets, &keys.sealed);
+        let seed = root.child(&locket.name);
+        let mut sealed = secrets::settings(&seed, &secrets, opened);
         networks(locket, &evaluations)?;
         let placements = placements(locket, release);
         let mut topics: BTreeMap<TopicName, Retention> = schema::retention().into_iter().collect();
@@ -269,7 +263,7 @@ impl Manifest<'_> {
             components.insert(name.clone(), placed);
         }
         for (name, component) in &mut components {
-            hold(name, component, keys)?;
+            hold(&seed, name, component)?;
         }
         let every: Vec<Name> = locket.hosts.keys().cloned().collect();
         for (name, world, grants) in native::components() {
@@ -287,10 +281,6 @@ impl Manifest<'_> {
         let mut hosts = BTreeMap::new();
         let mut machines: BTreeMap<Account, Vec<machine::Machine>> = BTreeMap::new();
         for (name, host) in &locket.hosts {
-            let credential = keys
-                .credentials
-                .get(name)
-                .ok_or_else(|| Error::Unkeyed(name.clone()))?;
             let evaluation = evaluations.get(name);
             let mut configured = None;
             if let Some(made) = &host.machine {
@@ -329,7 +319,7 @@ impl Manifest<'_> {
                         host: name.to_string(),
                         platform: host.platform.into(),
                         settings: settings.clone(),
-                        credential: credential.to_bytes().to_vec(),
+                        credential: credential(root, locket, name).to_bytes().to_vec(),
                         ports,
                     });
                 configured = Some(declaration::Machine {
@@ -339,7 +329,7 @@ impl Manifest<'_> {
                 });
             }
             let declared = declaration::Host {
-                id: credential.seed().id(),
+                id: seed.child(name).id(),
                 platform: host.platform,
                 system: evaluation.map(|evaluation| evaluation.built()),
                 machine: configured,
@@ -356,7 +346,7 @@ impl Manifest<'_> {
             &placements,
             &evaluations,
             &components,
-            keys,
+            &seed,
         )?;
         let mut declaration = Declaration {
             locket: locket.name.clone(),
@@ -374,7 +364,7 @@ impl Manifest<'_> {
             topics,
         };
         let table = Table::of(&declaration)?;
-        certify(&mut declaration, &table, keys)?;
+        certify(&mut declaration, &table, &seed);
         routed(&declaration)?;
         notes.sort();
         Ok(Declared {
@@ -406,7 +396,7 @@ fn buckets(
     placements: &BTreeMap<Name, Vec<Name>>,
     evaluations: &BTreeMap<&Name, &Evaluation>,
     components: &BTreeMap<Name, declaration::Component>,
-    keys: &Keys,
+    seed: &Seed<identity::Locket>,
 ) -> Result<BTreeMap<Account, Vec<bucket::Bucket>>, Error> {
     let issuer = locket.relay_url().as_ref().map(identity::issuer);
     let provided = |host: &Name, vendor: &Name, account: &str| {
@@ -438,15 +428,11 @@ fn buckets(
         let issuer = issuer
             .clone()
             .ok_or_else(|| Error::Unissued(host.clone()))?;
-        let credential = keys
-            .credentials
-            .get(host)
-            .ok_or_else(|| Error::Unkeyed(host.clone()))?;
         let placement = schema::Placement {
             component: writer.clone(),
             host: host.clone(),
         };
-        let key = credential.seed().component(writer).p256_key();
+        let key = seed.child(host).component(writer).p256_key();
         Ok(bucket::Bucket {
             host: owner.map(Name::to_string),
             name: bucket.to_owned(),
@@ -512,21 +498,21 @@ impl Declared {
     /// Returns the declaration with `accessed`, the access that the buckets' providers returned
     /// for each bucket's writer. The locket's bucket becomes the declaration's
     /// [`bucket`](Declaration::bucket). Every other bucket becomes settings of the component that
-    /// writes it, sealed to its host with `keys`: `buckets/<name>/url`,
+    /// writes it, sealed to its host under the root key `root`: `buckets/<name>/url`,
     /// `buckets/<name>/environment` with one `KEY=value` line per variable, and each file the
     /// vendor names. A line in [`TOKENS`] names the bucket's `token` and its audience, and the
     /// component's grant admits that audience.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::UnknownBucket`] for an access to a bucket that is not declared, and
-    /// [`Error::Unkeyed`] for a host with no credential in `keys`.
+    /// Returns [`Error::UnknownBucket`] for an access to a bucket that is not declared.
     pub fn declaration(
         &self,
-        keys: &Keys,
+        root: &Seed<Root>,
         accessed: &[bucket::BucketAccess],
     ) -> Result<Declaration, Error> {
         let mut declaration = self.declaration.clone();
+        let seed = root.child(&declaration.locket);
         let stated = self.buckets.values().flatten();
         let mut tokens: BTreeMap<(Name, Name), Vec<String>> = BTreeMap::new();
         for access in accessed {
@@ -548,10 +534,7 @@ impl Declared {
                 Ok(schema::Principal::Component(writer)) => writer.component,
                 _ => unreachable!("a declared bucket's writer is a component"),
             };
-            let credential = keys
-                .credentials
-                .get(&host)
-                .ok_or_else(|| Error::Unkeyed(host.clone()))?;
+            let host_seed = seed.child(&host);
             let component = (declaration.components.get_mut(&writer))
                 .expect("a declared bucket's writer is a declared component");
             let directory = format!("buckets/{}", access.name);
@@ -568,7 +551,7 @@ impl Declared {
             .chain(access.files.iter().cloned());
             for (file, value) in files {
                 let setting = format!("{directory}/{file}");
-                let sealed = Setting::seal(credential.seed(), &writer, &setting, &value);
+                let sealed = Setting::seal(&host_seed, &writer, &setting, &value);
                 seal(component, setting, host.clone(), sealed);
             }
             tokens
@@ -580,12 +563,8 @@ impl Declared {
             }
         }
         for ((component, host), lines) in tokens {
-            let credential = keys
-                .credentials
-                .get(&host)
-                .ok_or_else(|| Error::Unkeyed(host.clone()))?;
             let value = lines.join("\n");
-            let sealed = Setting::seal(credential.seed(), &component, TOKENS, &value);
+            let sealed = Setting::seal(&seed.child(&host), &component, TOKENS, &value);
             let component = (declaration.components.get_mut(&component))
                 .expect("a declared bucket's writer is a declared component");
             seal(component, TOKENS.to_owned(), host, sealed);
@@ -612,9 +591,12 @@ fn seal(component: &mut declaration::Component, setting: String, host: Name, sea
 ///
 /// # Errors
 ///
-/// Returns [`Error::Settled`] for a key with the name of a setting the component already sets,
-/// and [`Error::Unkeyed`] for a host with no credential in `keys`.
-fn hold(name: &Name, component: &mut declaration::Component, keys: &Keys) -> Result<(), Error> {
+/// Returns [`Error::Settled`] for a key with the name of a setting the component already sets.
+fn hold(
+    seed: &Seed<identity::Locket>,
+    name: &Name,
+    component: &mut declaration::Component,
+) -> Result<(), Error> {
     for key in component.grants.keys.clone() {
         if component.settings.contains_key(&key) {
             return Err(Error::Settled {
@@ -623,15 +605,12 @@ fn hold(name: &Name, component: &mut declaration::Component, keys: &Keys) -> Res
             });
         }
         for host in component.hosts.clone() {
-            let credential = keys
-                .credentials
-                .get(&host)
-                .ok_or_else(|| Error::Unkeyed(host.clone()))?;
-            let held = credential.seed().component(name).named_p256_key(&key);
+            let host_seed = seed.child(&host);
+            let held = host_seed.component(name).named_p256_key(&key);
             let pem = held
                 .to_pkcs8_pem(LineEnding::LF)
                 .expect("a P-256 key encodes as PKCS #8");
-            let sealed = Setting::seal(credential.seed(), name, &key, &pem);
+            let sealed = Setting::seal(&host_seed, name, &key, &pem);
             seal(component, key.clone(), host, sealed);
         }
     }
@@ -734,15 +713,8 @@ pub(crate) fn certificate_key(name: &Hostname) -> String {
 /// of its [`holders`](edge::holders), as the setting [`certificate_key`], and the ACME account's
 /// key to the [`orderer`](edge::orderer), as the setting [`ACCOUNT_KEY`]. Each key is derived
 /// from the locket's key by its name, `certificate <hostname>` or `acme`, and is encoded as
-/// PKCS #8 in PEM. Seals nothing without the locket's key in `keys`, or without `edge`.
-///
-/// # Errors
-///
-/// Returns [`Error::Unkeyed`] for a holder with no credential in `keys`.
-fn certify(declaration: &mut Declaration, table: &Table, keys: &Keys) -> Result<(), Error> {
-    let Some(locket) = &keys.locket else {
-        return Ok(());
-    };
+/// PKCS #8 in PEM. Seals nothing without `edge`.
+fn certify(declaration: &mut Declaration, table: &Table, locket: &Seed<identity::Locket>) {
     let pem = |key: p256::ecdsa::SigningKey| {
         let pem = key.to_pkcs8_pem(LineEnding::LF);
         pem.expect("a P-256 key encodes as PKCS #8").to_string()
@@ -759,17 +731,22 @@ fn certify(declaration: &mut Declaration, table: &Table, keys: &Keys) -> Result<
         held.push((ACCOUNT_KEY.to_owned(), orderer.clone(), key));
     }
     let Some(component) = declaration.components.get_mut(&EDGE) else {
-        return Ok(());
+        return;
     };
     for (setting, host, key) in held {
-        let credential = keys
-            .credentials
-            .get(&host)
-            .ok_or_else(|| Error::Unkeyed(host.clone()))?;
-        let sealed = Setting::seal(credential.seed(), &EDGE, &setting, &key);
+        let sealed = Setting::seal(&locket.child(&host), &EDGE, &setting, &key);
         seal(component, setting, host, sealed);
     }
-    Ok(())
+}
+
+/// Returns the credential of the host `host` of `locket`, minted from the root key `root`, on
+/// the locket's relay.
+fn credential(root: &Seed<Root>, locket: &Locket, host: &Name) -> Credential<identity::Host> {
+    let names = Names {
+        locket: locket.name.clone(),
+        host: host.clone(),
+    };
+    Credential::new(root, names, locket.relay_url())
 }
 
 /// Checks that each component of `declaration` is placed, routed and granted in a way the kernel
@@ -837,14 +814,13 @@ mod tests {
     #[test]
     fn each_host_is_declared_with_its_key_platform_and_system_and_each_role_names_its_hosts() {
         let fixture = Fixture::new();
-        let declared = fixture.declare().expect("the fixture's declaration");
-        let declaration = (declared.declaration(&fixture.keys, &[])).expect("the declaration");
+        let declaration = fixture.declaration();
         for (name, host) in &declaration.hosts {
             let evaluation = fixture
                 .evaluated
                 .host(&FIXTURE, name)
                 .expect("an evaluated host");
-            assert_eq!(host.id, fixture.keys.credentials[name].seed().id());
+            assert_eq!(host.id, fixture.seed(name).id());
             assert_eq!(host.platform, evaluation.platform);
             assert_eq!(host.system, Some(evaluation.built()));
         }
@@ -1017,13 +993,6 @@ mod tests {
     }
 
     #[test]
-    fn every_host_has_a_credential() {
-        let mut fixture = Fixture::new();
-        fixture.keys.credentials.remove(&MAC);
-        assert_eq!(fixture.declare(), Err(Error::Unkeyed(MAC)));
-    }
-
-    #[test]
     fn a_machines_vendor_has_a_provider() {
         let mut fixture = Fixture::new();
         let vendor = Name::from_static("absent");
@@ -1079,28 +1048,16 @@ mod tests {
 
     #[test]
     fn native_components_run_on_every_host() {
-        let declared = Fixture::new().declare().expect("the fixture's declaration");
+        let declaration = Fixture::new().declaration();
         for (name, ..) in native::components() {
-            assert_eq!(
-                declared
-                    .declaration(&Keys::default(), &[])
-                    .expect("the declaration")
-                    .components[&name]
-                    .hosts,
-                [ARM, EXETER, MAC]
-            );
+            assert_eq!(declaration.components[&name].hosts, [ARM, EXETER, MAC]);
         }
     }
 
     #[test]
     fn release_components_run_where_their_runs_place_them() {
-        let declared = Fixture::new().declare().expect("the fixture's declaration");
-        let released = (declared
-            .declaration(&Keys::default(), &[])
-            .expect("the declaration")
-            .components
-            .into_iter())
-        .filter(|(_, component)| component.source == declaration::Source::Release);
+        let released = (Fixture::new().declaration().components.into_iter())
+            .filter(|(_, component)| component.source == declaration::Source::Release);
         let placed: BTreeMap<Name, Vec<Name>> = released
             .map(|(name, component)| (name, component.hosts))
             .collect();
@@ -1121,21 +1078,14 @@ mod tests {
         let mut fixture = Fixture::new();
         let hosts = fixture.evaluated.hosts.get_mut(&FIXTURE);
         hosts.expect("the fixture's hosts").remove(&MAC);
-        let declared = fixture.declare().expect("the fixture's declaration");
         let image = declaration::Host {
-            id: fixture.keys.credentials[&MAC].seed().id(),
+            id: fixture.seed(&MAC).id(),
             platform: Platform::Aarch64Darwin,
             system: None,
             machine: None,
             serve: BTreeMap::new(),
         };
-        assert_eq!(
-            declared
-                .declaration(&Keys::default(), &[])
-                .expect("the declaration")
-                .hosts[&MAC],
-            image
-        );
+        assert_eq!(fixture.declaration().hosts[&MAC], image);
         let (secrets, _) = fixture.manifest().secrets().expect("the secrets");
         assert!(secrets.iter().all(|secret| secret.host != MAC));
     }
@@ -1159,11 +1109,8 @@ mod tests {
     #[test]
     fn a_granted_key_is_sealed_to_each_host_as_the_key_identity_signs_with_by_its_name() {
         let fixture = keyed();
-        let declared = fixture.declare().expect("the fixture's declaration");
-        let secrets = &declared
-            .declaration(&Keys::default(), &[])
-            .expect("the declaration")
-            .components[&SECRETS];
+        let declaration = fixture.declaration();
+        let secrets = &declaration.components[&SECRETS];
         for key in &secrets.grants.keys {
             let Some(Setting::Sealed(sealed)) = secrets.settings.get(key) else {
                 panic!("`{key}` is no sealed setting");
@@ -1173,8 +1120,8 @@ mod tests {
                 secrets.hosts.iter().collect::<Vec<_>>()
             );
             for (host, bytes) in sealed {
-                let seed = fixture.keys.credentials[host].seed();
-                let opened = Setting::open(seed, SECRETS.as_str(), key, bytes).expect("it opens");
+                let seed = fixture.seed(host);
+                let opened = Setting::open(&seed, SECRETS.as_str(), key, bytes).expect("it opens");
                 let held = p256::ecdsa::SigningKey::from_pkcs8_pem(&opened).expect("a P-256 key");
                 let named = seed.component(&SECRETS).named_p256_key(key);
                 assert_eq!(held.verifying_key(), named.verifying_key());
@@ -1198,13 +1145,6 @@ mod tests {
         assert_eq!(fixture.declare(), Err(settled));
     }
 
-    /// Returns the fixture with the locket's seed, from which the certificates' keys derive.
-    fn certified() -> (Fixture, identity::Seed<identity::Locket>) {
-        let mut fixture = Fixture::new();
-        fixture.keys.locket = Some(schema::test::root(0).child(&FIXTURE));
-        (fixture, schema::test::root(0).child(&FIXTURE))
-    }
-
     /// Returns the setting `setting` of `edge` in `declaration`, sealed to each host.
     fn sealed<'a>(declaration: &'a Declaration, setting: &str) -> &'a BTreeMap<Name, Vec<u8>> {
         match declaration.components[&EDGE].settings.get(setting) {
@@ -1215,11 +1155,9 @@ mod tests {
 
     #[test]
     fn a_certificates_key_is_sealed_to_every_edge_and_the_host_that_serves_its_name() {
-        let (fixture, locket) = certified();
-        let declared = fixture.declare().expect("the fixture's declaration");
-        let declaration = declared
-            .declaration(&Keys::default(), &[])
-            .expect("the declaration");
+        let fixture = Fixture::new();
+        let locket = fixture.root.child(&FIXTURE);
+        let declaration = fixture.declaration();
         let holders = |name: &str| {
             let setting = certificate_key(&name.parse().expect("a hostname"));
             sealed(&declaration, &setting)
@@ -1233,45 +1171,29 @@ mod tests {
         let setting = certificate_key(&Hostname::from_static("site.example.org"));
         let derived = locket.named_p256_key("certificate site.example.org");
         for (host, bytes) in sealed(&declaration, &setting) {
-            let seed = fixture.keys.credentials[host].seed();
-            let opened = Setting::open(seed, EDGE.as_str(), &setting, bytes).expect("it opens");
+            let seed = fixture.seed(host);
+            let opened = Setting::open(&seed, EDGE.as_str(), &setting, bytes).expect("it opens");
             let held = p256::ecdsa::SigningKey::from_pkcs8_pem(&opened).expect("a P-256 key");
             assert_eq!(held.verifying_key(), derived.verifying_key());
-            let other = fixture.keys.credentials[&MAC].seed();
-            assert!(Setting::open(other, EDGE.as_str(), &setting, bytes).is_err());
+            let other = fixture.seed(&MAC);
+            assert!(Setting::open(&other, EDGE.as_str(), &setting, bytes).is_err());
         }
     }
 
     #[test]
     fn the_acme_accounts_key_is_sealed_to_the_orderer_alone() {
-        let (fixture, locket) = certified();
-        let declared = fixture.declare().expect("the fixture's declaration");
-        let declaration = declared
-            .declaration(&Keys::default(), &[])
-            .expect("the declaration");
+        let fixture = Fixture::new();
+        let locket = fixture.root.child(&FIXTURE);
+        let declaration = fixture.declaration();
         let account = sealed(&declaration, ACCOUNT_KEY);
         assert_eq!(account.keys().collect::<Vec<_>>(), [&EXETER]);
-        let seed = fixture.keys.credentials[&EXETER].seed();
-        let opened = Setting::open(seed, EDGE.as_str(), ACCOUNT_KEY, &account[&EXETER]);
+        let seed = fixture.seed(&EXETER);
+        let opened = Setting::open(&seed, EDGE.as_str(), ACCOUNT_KEY, &account[&EXETER]);
         let held = p256::ecdsa::SigningKey::from_pkcs8_pem(&opened.expect("it opens"));
         let derived = locket.named_p256_key("acme");
         assert_eq!(
             held.expect("a P-256 key").verifying_key(),
             derived.verifying_key()
-        );
-    }
-
-    #[test]
-    fn without_the_lockets_seed_no_certificates_key_is_sealed() {
-        let declared = Fixture::new().declare().expect("the fixture's declaration");
-        let declaration = declared
-            .declaration(&Keys::default(), &[])
-            .expect("the declaration");
-        assert!(
-            declaration.components[&EDGE]
-                .settings
-                .values()
-                .all(|setting| matches!(setting, Setting::Value(_)))
         );
     }
 
@@ -1298,7 +1220,7 @@ mod tests {
             host: Some(EXETER.to_string()),
             bucket: "elsewhere".to_owned(),
         };
-        assert_eq!(declared.declaration(&fixture.keys, &[access]), Err(unknown));
+        assert_eq!(declared.declaration(&fixture.root, &[access]), Err(unknown));
     }
 
     #[test]
@@ -1329,7 +1251,7 @@ mod tests {
             environment: Vec::new(),
             files: Vec::new(),
         };
-        let declaration = declared.declaration(&fixture.keys, std::slice::from_ref(&access));
+        let declaration = declared.declaration(&fixture.root, std::slice::from_ref(&access));
         let declaration = declaration.expect("the declaration");
         let bucket = declaration::Bucket {
             url: access.url,
@@ -1399,14 +1321,7 @@ mod tests {
 
     #[test]
     fn the_edge_runs_on_every_host() {
-        let declared = Fixture::new().declare().expect("the fixture's declaration");
-        assert_eq!(
-            declared
-                .declaration(&Keys::default(), &[])
-                .expect("the declaration")
-                .components[&EDGE]
-                .hosts,
-            [ARM, EXETER, MAC]
-        );
+        let edge = &Fixture::new().declaration().components[&EDGE];
+        assert_eq!(edge.hosts, [ARM, EXETER, MAC]);
     }
 }

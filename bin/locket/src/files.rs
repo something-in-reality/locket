@@ -4,20 +4,18 @@
 //! A sealed file ([`SecretFile`]) contains its value sealed under the key, with the file's path in
 //! the directory as associated data. [`write`] writes a sealed file, and [`Directory::open`] opens
 //! it. The lockets of a chain share `modules/`, `users/` and `accounts/`, so a sealed file belongs
-//! to the key, not to one locket. Each deploy opens every sealed file that a host reads and
-//! reseals it to that host only, as the setting of the component that uses it
-//! ([`Directory::sealed`]). The host's kernel opens it in the way [`Setting::seal`] sealed it.
-//! Sealing is deterministic, so an unchanged secret produces the same sealed bytes.
+//! to the key, not to one locket. Each deploy opens every sealed file that a host reads, and the
+//! manifest seals it to that host only, as the setting of the component that uses it
+//! ([`manifest::Manifest::declare`]).
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Component as PathComponent, Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use identity::{Format as _, Host, Locket, Root, Sealed, Seed};
-use manifest::{Files, Secret, SecretFile};
+use identity::{Format as _, Root, Sealed, Seed};
+use manifest::{Files, SecretFile};
 use schema::Name;
-use schema::declaration::Setting;
 use zeroize::Zeroizing;
 
 use crate::line::Line;
@@ -34,10 +32,6 @@ pub(crate) struct Directory {
     /// The locket.
     pub(crate) locket: manifest::Locket,
 }
-
-/// The sealed settings of a declaration: for each component and setting, the bytes sealed to
-/// each host.
-pub(crate) type SealedSettings = BTreeMap<(Name, String), BTreeMap<Name, Vec<u8>>>;
 
 impl Directory {
     /// Returns the nearest of `path` and its ancestors that contains a locket's files
@@ -103,12 +97,6 @@ impl Directory {
         })
     }
 
-    /// Returns the locket's seed, derived from `root` by the locket's name.
-    #[must_use]
-    pub(crate) fn seed(&self, root: &Seed<Root>) -> Seed<Locket> {
-        root.child(&self.locket.name)
-    }
-
     /// Returns the value of the sealed file `file`, opened under `root`.
     ///
     /// # Errors
@@ -141,33 +129,6 @@ impl Directory {
             }
         }
         Ok(tokens)
-    }
-
-    /// Returns `secrets`, the sealed files that hosts read, each opened under `root` and resealed
-    /// to its host in the locket whose seed is `locket`, as the setting of the component that
-    /// uses it.
-    ///
-    /// # Errors
-    ///
-    /// As [`Directory::open`].
-    pub(crate) fn sealed(
-        &self,
-        root: &Seed<Root>,
-        locket: &Seed<Locket>,
-        secrets: &[Secret],
-    ) -> Result<SealedSettings> {
-        let mut sealed = SealedSettings::new();
-        for secret in secrets {
-            let value = self.open(root, &secret.file)?;
-            let host: Seed<Host> = locket.child(&secret.host);
-            let bytes = Setting::seal(&host, &secret.component, &secret.setting, &value);
-            let key = (secret.component.clone(), secret.setting.clone());
-            sealed
-                .entry(key)
-                .or_default()
-                .insert(secret.host.clone(), bytes);
-        }
-        Ok(sealed)
     }
 }
 

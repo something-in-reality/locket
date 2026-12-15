@@ -14,6 +14,7 @@ use std::io::Write;
 use anyhow::Result;
 use bytes::Bytes;
 use futures::stream::BoxStream;
+use identity::{Root, Seed};
 use kernel::{Kernel, Message};
 use manifest::{Account, Class, Note};
 use schema::declaration::{
@@ -267,8 +268,8 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
-    /// Returns the plan for the files `prepared` and the state `observed`, asking each provider
-    /// through `providers`, except those that
+    /// Returns the plan for the files `prepared` and the state `observed`, with the root key
+    /// `root`, asking each provider through `providers`, except those that
     /// are [`Late`]: a machine provider whose host has no declaration, and a zone with a name that
     /// points at an edge whose machine the plan creates or whose addresses are not known.
     ///
@@ -278,6 +279,7 @@ impl Plan {
     /// does not complete the declaration.
     pub(crate) async fn ask(
         providers: Providers<'_>,
+        root: &Seed<Root>,
         observed: &Observed,
         prepared: &Prepared,
     ) -> Result<Plan, manifest::Error> {
@@ -324,7 +326,7 @@ impl Plan {
         let stated = providers.configured(BUCKET, &declared.buckets);
         let (accessed, unaccessed) = providers.access(&stated).await;
         let buckets = providers.plan(stated).await;
-        let mut declaration = declared.declaration(&prepared.keys, &accessed)?;
+        let mut declaration = declared.declaration(root, &accessed)?;
         declaration.serial = (observed.declaration()).map_or(1, |running| running.serial + 1);
         let accounted = accounts(providers.command, providers.accounts, ACCOUNT);
         let accounts = providers

@@ -113,9 +113,6 @@ pub enum Error {
     /// A host reads sealed files, but no component on it places them.
     #[error("`{0}` reads secrets but runs no component that writes them")]
     Unopened(Name),
-    /// No existing credential belongs to a host.
-    #[error("no credential for `{0}`")]
-    Unkeyed(Name),
     /// A host writes to a bucket, but the locket declares no relay to issue tokens to its
     /// writers.
     #[error("`{0}` writes to a bucket, but the locket has no `relay` to issue its tokens")]

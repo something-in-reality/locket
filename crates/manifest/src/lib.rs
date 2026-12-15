@@ -32,7 +32,7 @@ mod secrets;
 pub mod test;
 
 pub use component::{Class, Component, Definition, Place};
-pub use declare::{Declared, Keys, apps, command};
+pub use declare::{Declared, apps, command};
 pub use error::Error;
 pub use evaluated::{
     Bucket, Evaluated, Evaluation, Flake, HostnameOption, Input, Printed, Record, System, TcpOption,

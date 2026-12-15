@@ -28,9 +28,9 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow};
 use bytes::Bytes;
 use futures::stream::{self, BoxStream, StreamExt as _, TryStreamExt as _};
-use identity::{Credential, Names, Root, Seed};
+use identity::{Root, Seed};
 use kernel::{Kernel, Message};
-use manifest::{Evaluated, Keys, Manifest};
+use manifest::{Evaluated, Manifest};
 use schema::database::{Database as _, Put};
 use schema::declaration::{Component, Declaration, Platform, Signed};
 use schema::kernel::Status;
@@ -143,7 +143,7 @@ pub(crate) async fn deploy(
         command: &prepared.command,
         accounts: &prepared.directory.files.accounts,
     };
-    let plan = Plan::ask(providers, &observed, &prepared)
+    let plan = Plan::ask(providers, &root, &observed, &prepared)
         .await
         .map_err(Refusal::Manifest)?;
     write!(out, "{plan}")?;
@@ -192,15 +192,14 @@ pub(crate) async fn deploy(
 }
 
 /// The contents of the files, read before the operator's kernel starts: the locket's files as
-/// evaluated by nix, the release, the components of the operator's kernel, the keys derived for
-/// the hosts, and the declaration without a serial.
+/// evaluated by nix, the release, the components of the operator's kernel, and the declaration
+/// without a serial.
 #[derive(Debug)]
 pub(crate) struct Prepared {
     directory: Directory,
     evaluated: Evaluated,
     release: BTreeMap<Name, manifest::Definition>,
     command: BTreeMap<Name, Component>,
-    pub(crate) keys: Keys,
     pub(crate) declared: manifest::Declared,
 }
 
@@ -237,18 +236,15 @@ impl Prepared {
         let command = manifest::command(files, &release, &tokens).map_err(Refusal::Manifest)?;
         let stated = Manifest::new(files, &directory.locket, &release, &evaluated);
         let (secrets, _) = stated.secrets().map_err(Refusal::Manifest)?;
-        let keys = Keys {
-            credentials: credentials(root, &directory.locket),
-            sealed: directory.sealed(root, &directory.seed(root), &secrets)?,
-            locket: Some(directory.seed(root)),
-        };
-        let declared = stated.declare(&keys).map_err(Refusal::Manifest)?;
+        let opened = (secrets.iter())
+            .map(|secret| Ok((secret.file.clone(), directory.open(root, &secret.file)?)))
+            .collect::<Result<_>>()?;
+        let declared = stated.declare(root, &opened).map_err(Refusal::Manifest)?;
         Ok(Prepared {
             directory,
             evaluated,
             release,
             command,
-            keys,
             declared,
         })
     }
@@ -717,23 +713,6 @@ fn behind<'d>(
     let current = |host: &Name| !declaration.supersedes(kept.get(host).copied().flatten());
     let hosts = declaration.hosts.keys();
     hosts.filter(move |host| !current(host)).cloned()
-}
-
-/// Returns each host's credential for `locket`, derived from the root key `root`, on the
-/// locket's relay.
-fn credentials(
-    root: &Seed<Root>,
-    locket: &manifest::Locket,
-) -> BTreeMap<Name, Credential<identity::Host>> {
-    let credential = |host: &Name| {
-        let names = Names {
-            locket: locket.name.clone(),
-            host: host.clone(),
-        };
-        Credential::new(root, names, locket.relay_url())
-    };
-    let hosts = locket.hosts.keys();
-    hosts.map(|host| (host.clone(), credential(host))).collect()
 }
 
 /// Publishes the declaration of `current` to the database, conditional on the database's state when it was

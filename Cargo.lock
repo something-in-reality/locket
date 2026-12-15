@@ -3309,6 +3309,7 @@ dependencies = [
  "thiserror 2.0.21",
  "toml",
  "wit-parser 0.264.0",
+ "zeroize",
 ]
 
 [[package]]
