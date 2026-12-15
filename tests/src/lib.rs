@@ -569,13 +569,7 @@ impl Command {
     /// and `terminal` as its terminal. The machine is the locket's Mac if the locket declares one,
     /// otherwise a Linux machine that is not a host.
     fn machine(&self, state: &str, terminal: Terminal) -> cli::Machine {
-        let system = match self.machine.as_str() {
-            OPERATOR => "x86_64-linux",
-            _ => "aarch64-darwin",
-        };
         cli::Machine {
-            name: self.machine.to_string(),
-            system: system.to_owned(),
             working: self.root.clone(),
             key: Ok(self.root.join(KEY)),
             user: Ok(USER.to_owned()),

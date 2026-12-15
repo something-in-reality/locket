@@ -371,7 +371,12 @@ and 130 when interrupted; `ssh` exits with the remote command's status.
 - A machine's image is built by nix when a plan creates the machine, and is sent with the change
   that creates it. The image is generic. A host's credential is a systemd credential stored in
   one place, `/loader/credentials/locket.cred` on its ESP. The provider writes it into the disk
-  it creates, and a person who installs the machine themselves installs the same file.
+  it creates.
+- A machine no provider creates, a Mac among them, is one a person installs:
+  `locket key credential <host> <file>` writes its credential, which goes on its ESP or, on a
+  Mac, at `/Library/Application Support/locket/locket`; then its first `nixos-rebuild` or
+  `darwin-rebuild switch --flake .#<host>` installs its system. A deploy then sends it the
+  declaration like any host.
 
 ## The tree
 

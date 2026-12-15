@@ -337,7 +337,6 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + build system for cloud: /nix/store/3j66va3v1jai8v16s7jh0hr3y56ryh5m-system-cloud-1.drv on aarch64-linux
             + build system for guest: /nix/store/3ld4qmacqz88jyindxdp4pz1w3smmhl6-system-guest-1.drv on aarch64-linux
             + build system for laptop: /nix/store/pc38ikzx72b0vzymvh9f7qv9nxpca5q1-system-laptop-1.drv on aarch64-darwin
-            + install laptop on this Mac: build its system here and activate it with sudo
         "#]]
         .assert_eq(&shown.text);
     });
@@ -368,20 +367,7 @@ fn status_shows_each_hosts_serial_and_components() {
 }
 
 #[test]
-fn a_mac_running_deploy_is_brought_in() {
-    each_seed(async || {
-        let sim = Sim::builder(locket()).undeclared().start().await;
-        sim.deploy().await;
-        let declaration = sim.declaration();
-        let system = declaration.hosts[&LAPTOP].system.clone();
-        let system = system.expect("a system").path;
-        let ops = [Op::Profile(system.clone()), Op::Activated(system)];
-        assert_eq!(sim.host(&LAPTOP).machine().ops(), ops);
-    });
-}
-
-#[test]
-fn a_macs_guest_is_made_by_the_deploy_that_brings_the_mac_in() {
+fn a_macs_guest_is_created_once_the_mac_has_the_declaration() {
     each_seed(async || {
         let sim = Sim::builder(guested()).undeclared().start().await;
         let shown = sim.deploy().await;

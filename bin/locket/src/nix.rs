@@ -7,9 +7,8 @@
 //! - the derivations a builder is missing, as `nix-store --export` writes their closure
 //!   ([`Nix::requisites`], [`Nix::export`]).
 //!
-//! It also builds a Mac's system when installing locket on the Mac ([`Nix::build`]), realises
-//! the base image that the flake specifies for a platform when a machine of that platform is
-//! created ([`Nix::image`]), and relocks the flake's inputs ([`Nix::update`]).
+//! It also realises the base image that the flake specifies for a platform when a machine of that
+//! platform is created ([`Nix::image`]), and relocks the flake's inputs ([`Nix::update`]).
 
 use std::collections::BTreeMap;
 use std::io;
@@ -243,17 +242,6 @@ impl Nix<'_> {
         Ok(Box::pin(content.chain(ended)))
     }
 
-    /// Realises the output `out` of `derivation` in this machine's store, and returns it.
-    ///
-    /// # Errors
-    ///
-    /// Returns nix's error, or [`Error::Printed`] if it does not print a store path.
-    pub(crate) async fn build(self, derivation: &Derivation) -> Result<StorePath, Error> {
-        let output = format!("{}^out", derivation.path);
-        let command = nix(["build", "--no-link", "--print-out-paths", output.as_str()]);
-        self.path(command).await
-    }
-
     /// Realises the base image for `platform` specified by the flake in `directory`, its
     /// package `image`, in this machine's store, and returns its directory.
     ///
@@ -323,7 +311,7 @@ impl Nix<'_> {
     ///
     /// Returns [`Error::Run`] if it does not start, and [`Error::Exited`] if it exits
     /// unsuccessfully, with the last lines it wrote to standard error.
-    pub(crate) async fn run(self, command: Command, input: &[u8]) -> Result<Vec<u8>, Error> {
+    async fn run(self, command: Command, input: &[u8]) -> Result<Vec<u8>, Error> {
         run(self.proc, command, input).await
     }
 }
@@ -334,7 +322,7 @@ impl Nix<'_> {
 /// # Errors
 ///
 /// Same as [`Nix::run`].
-pub(crate) async fn run(proc: &dyn Proc, command: Command, input: &[u8]) -> Result<Vec<u8>, Error> {
+async fn run(proc: &dyn Proc, command: Command, input: &[u8]) -> Result<Vec<u8>, Error> {
     let shown = shown(&command);
     let failed = |source: io::Error| Error::Run {
         command: shown.clone(),
@@ -392,7 +380,7 @@ fn nix<'a>(arguments: impl IntoIterator<Item = &'a str>) -> Command {
 }
 
 /// Returns the command that runs `program` with `arguments`.
-pub(crate) fn program(program: &str, arguments: impl IntoIterator<Item = String>) -> Command {
+fn program(program: &str, arguments: impl IntoIterator<Item = String>) -> Command {
     Command {
         program: program.to_owned(),
         arguments: arguments.into_iter().collect(),

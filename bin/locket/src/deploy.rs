@@ -10,10 +10,9 @@
 //!    built to compute the declaration. An error here changes nothing, because the operator's
 //!    kernel has not started.
 //! 2. [`Observed::read`]: the operator's kernel finds the running declaration from the hosts and
-//!    the database, and sends it to each host that does not have it ([`Operator::running`]). It also
-//!    reads each host's status, which shows whether this Mac is installed and the addresses of
-//!    hosts that no provider lists, and whether an attempt at the running declaration's serial
-//!    was rejected. The new declaration gets the serial after the running one.
+//!    the database ([`Operator::running`]). It also reads each host's status, which shows the
+//!    addresses of hosts that no provider lists, and whether an attempt at the running
+//!    declaration's serial was rejected. The new declaration gets the serial after the running one.
 //! 3. [`Plan::ask`]: each provider is asked for its plan, except a machine provider whose host
 //!    has no declaration; that provider is asked after the host receives one. The [`Plan`] is
 //!    shown.
@@ -47,7 +46,7 @@ use crate::operator::Running;
 use crate::operator::{self, ASK, BACKOFF, HANDED, Opened, ask, reached, retried};
 use crate::plan::{self, Awaiting, Inputs, Plan, Planned, Providers};
 use crate::watch::{self, QUIET};
-use crate::{Address, Exit, Machine, Operator, Within, darwin, key};
+use crate::{Address, Exit, Machine, Operator, Within, key};
 
 /// How a person consents to a deploy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,17 +84,6 @@ pub enum Refusal {
     /// Another deploy published a declaration after the one this deploy read.
     #[error("another deploy published a newer declaration")]
     Superseded,
-    /// This machine has the name of a Mac in the files that is to be installed, but has a
-    /// different platform.
-    #[error("this machine is `{host}`, configured as {stated}, but its system is {machine}")]
-    Platform {
-        /// The host.
-        host: Name,
-        /// The host's platform, as configured in the files.
-        stated: Platform,
-        /// This machine's nix system.
-        machine: String,
-    },
     /// This machine is not a host of any locket, and `-C` was not given.
     #[error("this machine is not a host of any locket")]
     Unfound,
@@ -156,7 +144,6 @@ pub(crate) async fn deploy(
         keys: &prepared.keys,
         manifest: &manifest,
         held: observed.addresses(),
-        bring_in: observed.bring_in(&prepared.opened.locket, operator.machine())?,
         holding: observed.holding(),
     };
     let providers = Providers {
@@ -349,18 +336,6 @@ impl Observed {
         });
         held.collect()
     }
-
-    /// Returns the host of `locket` to install on `machine`: a person's Mac with `machine`'s
-    /// name, whose kernel has not published a status.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Refusal::Platform`] if `machine` does not have that host's platform.
-    fn bring_in(&self, locket: &manifest::Locket, machine: &Machine) -> Result<Option<Name>> {
-        let reported: BTreeSet<Name> = self.statuses.keys().cloned().collect();
-        let brought = darwin::brought_in(locket, &machine.name, &machine.system, &reported)?;
-        Ok(brought.cloned())
-    }
 }
 
 /// The state the actions of a deploy act on, and the results they record as they run.
@@ -387,7 +362,7 @@ struct Deploy<'a> {
 
 impl Deploy<'_> {
     /// Applies the plan, given the `observed` state and the person's `consent`: asks the person,
-    /// installs this Mac, builds the images and creates the machines, applies the buckets'
+    /// builds the images and creates the machines, applies the buckets'
     /// changes, plans the records again once each pending hostname's edge has its machine or the
     /// declaration, applies the records' and the accounts' changes, signs the declaration, sends
     /// it to each host that is behind ([`hand_order`]), copies to each builder, publishes, and
@@ -412,12 +387,6 @@ impl Deploy<'_> {
         }
         let mut failed = false;
         let mut lost = BTreeSet::new();
-        if let Some(host) = self.plan.bring_in.clone()
-            && !self.bring_in(&host, out).await?
-        {
-            failed = true;
-            lost.insert(host);
-        }
         failed |= !self.create(0, &mut lost, out).await?;
         failed |= !applied(self.providers, &self.plan.buckets, out).await?;
         let mut handed = BTreeSet::new();
@@ -606,38 +575,6 @@ impl Deploy<'_> {
         self.running
             .as_ref()
             .expect("a declaration runs, or is signed before a step that brings the hosts to it")
-    }
-
-    /// Installs `host` on this Mac, with the system and credential configured for it in the
-    /// files. Writes the outcome to `out` and returns whether the install succeeded.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of `out`, and an error if the files configure no system for `host`.
-    async fn bring_in(&self, host: &Name, out: &mut (dyn Write + Send)) -> Result<bool> {
-        writeln!(
-            out,
-            "{}",
-            Line::status("Building", format!("system for {host}"))
-        )?;
-        let system = (self.plan.declaration.hosts.get(host))
-            .and_then(|stated| stated.system.as_ref())
-            .with_context(|| format!("no system configured for `{host}`"))?;
-        let credential = self.inputs.keys.credentials[host].to_bytes().to_vec();
-        let machine = self.operator.machine();
-        let installed = match machine.nix().build(&system.derivation).await {
-            Ok(system) => {
-                writeln!(
-                    out,
-                    "{}",
-                    Line::status("Activating", format!("{host} with sudo"))
-                )?;
-                (darwin::activate(machine, &system, &credential).await).map(|()| system)
-            }
-            Err(error) => Err(error),
-        };
-        writeln!(out, "{}", darwin::installed(host, &installed))?;
-        Ok(installed.is_ok())
     }
 
     /// Recomputes the hostnames' records from every address now known, preferring a provider's
@@ -1035,7 +972,6 @@ mod tests {
             accounts: Vec::new(),
             unlisted: Vec::new(),
             pending: Vec::new(),
-            bring_in: None,
         }
     }
 

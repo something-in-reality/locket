@@ -12,6 +12,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 use identity::{Credential, Id, Names, Root, Seed};
+use manifest::Class;
 use zeroize::Zeroizing;
 
 use crate::line::Line;
@@ -55,8 +56,9 @@ pub(crate) fn ensure(machine: &Machine) -> Result<()> {
 /// Writes the credential of `host` in the locket found by `within`, derived from the key of
 /// `machine`, to a new file at `path` relative to the machine's working directory. Only the
 /// file's owner can read it. The credential uses the locket's relay, as a provider writes it for
-/// a machine the provider creates. A person installs it at [`Credential::PATH`], on the ESP of a
-/// NixOS host they set up themselves.
+/// a machine the provider creates. Writes a note of where a person installs it on a machine they
+/// set up themselves: at [`Credential::PATH`], on the ESP of a NixOS host, or at
+/// [`Credential::DARWIN_PATH`] on a Mac, followed by the host's first switch.
 ///
 /// # Errors
 ///
@@ -71,9 +73,9 @@ pub(crate) async fn credential(
     let opened = within.opened(machine, host.locket.as_ref()).await?;
     let locket = &opened.locket;
     let root = read(machine)?;
-    if !locket.hosts.contains_key(&host.host) {
+    let Some(configured) = locket.hosts.get(&host.host) else {
         bail!("no host `{}` in locket `{}`", host.host, locket.name);
-    }
+    };
     let names = Names {
         locket: locket.name.clone(),
         host: host.host.clone(),
@@ -96,7 +98,18 @@ pub(crate) async fn credential(
         "Created",
         format!("credential for {host} at {}", path.display()),
     );
-    writeln!(machine.terminal.err(), "{line}")?;
+    let name = &host.host;
+    let installed = match Class::from(configured.platform) {
+        Class::Darwin => format!(
+            "install it on {name} at `{}`, then run `darwin-rebuild switch --flake .#{name}`",
+            Credential::<identity::Host>::DARWIN_PATH,
+        ),
+        Class::Nixos => format!(
+            "install it on {name} at `{}`, on its ESP, then run `nixos-rebuild switch --flake .#{name}`",
+            Credential::<identity::Host>::PATH,
+        ),
+    };
+    writeln!(machine.terminal.err(), "{line}\n{}", Line::note(installed))?;
     Ok(Exit::Converged)
 }
 

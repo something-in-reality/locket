@@ -20,7 +20,6 @@ use manifest::SecretFile;
 use schema::Name;
 
 mod cost;
-mod darwin;
 mod deploy;
 mod files;
 mod key;

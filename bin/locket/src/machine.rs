@@ -39,10 +39,6 @@ pub type Kernels = Arc<
 /// the machine this process runs on; a test sets each field itself.
 #[derive(Clone)]
 pub struct Machine {
-    /// The machine's name: the first label of its node name, in lower case.
-    pub name: String,
-    /// The machine's nix system, such as `aarch64-darwin`.
-    pub system: String,
     /// The directory the command runs in.
     pub working: PathBuf,
     /// The path of the key file.
@@ -109,20 +105,12 @@ pub enum Unset {
 }
 
 impl Machine {
-    /// Returns the machine this process runs on: its node name and system, the working
-    /// directory, `$LOCKET_KEY_FILE` or `~/.config/locket/key`, `$USER`, `/`, `$XDG_STATE_HOME`
+    /// Returns the machine this process runs on: the working directory, `$LOCKET_KEY_FILE` or `~/.config/locket/key`, `$USER`, `/`, `$XDG_STATE_HOME`
     /// or `~/.local/state`, the release named by `LOCKET_COMPONENTS`, the system's programs, a
     /// kernel on iroh, and standard input, output and error. A part that the environment does not
     /// configure is [`Unset`].
     #[must_use]
     pub fn this() -> Machine {
-        let uname = rustix::system::uname();
-        let nodename = uname.nodename().to_string_lossy();
-        let name = nodename.split('.').next().unwrap_or_default();
-        let os = match std::env::consts::OS {
-            "macos" => "darwin",
-            os => os,
-        };
         let kernels: Kernels = Arc::new(|name, seed, relay, components, directories| {
             async move {
                 let endpoint = net::Endpoint::builder(seed.endpoint_key())
@@ -140,8 +128,6 @@ impl Machine {
             .boxed()
         });
         Machine {
-            name: name.to_ascii_lowercase(),
-            system: format!("{}-{os}", std::env::consts::ARCH),
             working: PathBuf::from("."),
             key: key(),
             user: std::env::var("USER").map_err(|_| Unset::User),
@@ -212,8 +198,6 @@ impl Machine {
 impl std::fmt::Debug for Machine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Machine")
-            .field("name", &self.name)
-            .field("system", &self.system)
             .field("working", &self.working)
             .field("key", &self.key)
             .field("user", &self.user)

@@ -769,7 +769,6 @@ dependencies = [
  "manifest",
  "net",
  "rpassword",
- "rustix",
  "schema",
  "serde",
  "serde_json",

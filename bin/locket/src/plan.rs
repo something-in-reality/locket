@@ -3,8 +3,8 @@
 //!
 //! A plan contains the declaration's changes from the one the hosts run, every grant, each
 //! provider's plan for the resources the files configure in its accounts, the hostnames whose
-//! records wait for a machine to be created or a host to receive the declaration, each store
-//! path a builder will build, and the Mac to install. A machine provider whose host has no
+//! records wait for a machine to be created or a host to receive the declaration, and each store
+//! path a builder will build. A machine provider whose host has no
 //! declaration is not asked before consent. Consent covers the machines the declaration
 //! configures in its account, and the account is [`Awaiting`] until its host receives the
 //! declaration. The plan's [`Display`](fmt::Display) output is what the person reads.
@@ -264,8 +264,6 @@ pub(crate) struct Inputs<'a> {
     pub(crate) manifest: &'a Manifest<'a>,
     /// Each host's addresses, from its kernel's status.
     pub(crate) held: BTreeMap<Name, Vec<String>>,
-    /// The Mac this deploy installs.
-    pub(crate) bring_in: Option<Name>,
     /// The hosts that responded with a stored declaration.
     pub(crate) holding: BTreeSet<Name>,
 }
@@ -297,8 +295,6 @@ pub(crate) struct Plan {
     /// The hostnames whose records wait for their edge, either for its machine to be created or
     /// for it to receive the declaration.
     pub(crate) pending: Vec<Pending>,
-    /// The Mac this deploy installs.
-    pub(crate) bring_in: Option<Name>,
 }
 
 impl Plan {
@@ -364,7 +360,6 @@ impl Plan {
             accounts,
             unlisted,
             pending: addressed.pending,
-            bring_in: inputs.bring_in.clone(),
         })
     }
 
@@ -403,8 +398,7 @@ impl Plan {
     }
 
     /// Returns whether the plan changes anything: the declaration, a provider's account, a
-    /// machine waiting for its provider's host, a record waiting for a machine, or the Mac to
-    /// install.
+    /// machine waiting for its provider's host, or a record waiting for a machine.
     #[must_use]
     pub(crate) fn changes(&self) -> bool {
         let planned =
@@ -419,7 +413,6 @@ impl Plan {
             || self.records.iter().any(|planned_| planned(&planned_.plan))
             || self.accounts.iter().any(|planned_| planned(&planned_.plan))
             || !self.pending.is_empty()
-            || self.bring_in.is_some()
     }
 
     /// Returns whether a provider failed to return a plan, a bucket access, or a list of its
@@ -464,8 +457,8 @@ impl Plan {
 impl fmt::Display for Plan {
     /// Writes the plan, one item per line: the notes from the files, the declaration's changes
     /// and every grant, each provider's changes or its error, each machine waiting for its
-    /// provider's host, each record waiting for its edge, each store path a builder will build,
-    /// and the Mac to install.
+    /// provider's host, each record waiting for its edge, and each store path a builder will
+    /// build.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut lines: Vec<Line> = self
             .notes
@@ -509,14 +502,6 @@ impl fmt::Display for Plan {
             )
         }));
         lines.extend(builds(self.running.as_ref(), &self.declaration));
-        lines.extend(self.bring_in.iter().map(|host| {
-            Line::change(
-                Mark::New,
-                format!(
-                    "install {host} on this Mac: build its system here and activate it with sudo"
-                ),
-            )
-        }));
         for line in lines {
             writeln!(f, "{line}")?;
         }
