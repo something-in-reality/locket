@@ -2,15 +2,16 @@
 //! [`Operator`] runs the operator's kernel, which reads the hosts and the database to find the
 //! [`Running`] declaration ([`running`]). Only [`hand`] sends a declaration to a host.
 //!
-//! A request from the operator's kernel is retried with backoff while the response is `retry`
-//! ([`ask`]), and a database operation is retried while its error is transient ([`retried`]). A read
-//! of the database through its subscriptions has [`REACH`] to complete ([`reached`]).
+//! A request from the operator's kernel ([`send`]) and a database operation are retried with
+//! backoff while their error is transient ([`retried`]). A read of the database through its
+//! subscriptions has [`REACH`] to complete ([`reached`]).
 //!
 //! The operator's kernel is a client of the database and keeps none of it, so any number of
 //! commands can run at once. Only a deploy takes the lock on the locket's state
 //! ([`Operator::lock`]), so one deploy runs at a time.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -39,7 +40,7 @@ pub(crate) const HANDED: Duration = Duration::from_secs(10);
 pub(crate) const ASK: Duration = Duration::from_secs(120);
 
 /// How long the database has to respond.
-const REACH: Duration = Duration::from_secs(30);
+pub(crate) const REACH: Duration = Duration::from_secs(30);
 
 /// The backoff between attempts of a request whose response is `retry`, and of a database
 /// operation that failed with a transient error.
@@ -62,43 +63,6 @@ pub(crate) struct Within {
     named: Option<PathBuf>,
     /// The working directory, which a relative `named` is resolved against.
     working: PathBuf,
-}
-
-/// The locket's files, opened, and the locket the command acts on.
-#[derive(Debug, Clone)]
-pub(crate) struct Opened {
-    /// The locket's directory and its files.
-    pub(crate) directory: Directory,
-    /// The locket.
-    pub(crate) locket: manifest::Locket,
-}
-
-impl Opened {
-    /// Returns the locket's seed, derived from `root` by the locket's name.
-    #[must_use]
-    pub(crate) fn seed(&self, root: &Seed<Root>) -> Seed<Locket> {
-        root.child(&self.locket.name)
-    }
-
-    /// Returns the files of `directory`, whose lockets nix has evaluated as `lockets`, and the
-    /// locket named `locket` in them, or the only one they declare if `locket` is `None`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Directory::read`], and [`Refusal::Manifest`] if the files do not
-    /// declare such a locket.
-    pub(crate) fn read(
-        directory: &Path,
-        lockets: BTreeMap<Name, manifest::Locket>,
-        locket: Option<&Name>,
-    ) -> Result<Opened> {
-        let directory = Directory::read(directory, lockets)?;
-        let opened = directory.files.locket(locket).map_err(Refusal::Manifest)?;
-        Ok(Opened {
-            locket: opened.clone(),
-            directory,
-        })
-    }
 }
 
 impl Within {
@@ -138,15 +102,19 @@ impl Within {
     ///
     /// # Errors
     ///
-    /// Returns [`Refusal::Nix`] if nix rejects the files, and the errors of [`Opened::read`].
-    pub(crate) async fn opened(&self, machine: &Machine, locket: Option<&Name>) -> Result<Opened> {
+    /// Returns [`Refusal::Nix`] if nix rejects the files, and the errors of [`Directory::read`].
+    pub(crate) async fn opened(
+        &self,
+        machine: &Machine,
+        locket: Option<&Name>,
+    ) -> Result<Directory> {
         let directory = self.files()?;
         let lockets = machine
             .nix()
             .lockets(&directory)
             .await
             .map_err(Refusal::Nix)?;
-        Opened::read(&directory, lockets, locket)
+        Directory::read(&directory, lockets, locket)
     }
 
     /// Returns the address `status`, `logs` and `ssh` use to reach the locket `locket`: from the
@@ -508,7 +476,8 @@ pub(crate) async fn hand(
     };
     let handed = hosts.iter().map(|host| {
         let within = within(host);
-        let handed = ask(kernel, Some(host), &component, &request, within);
+        let message = || Message::from(request.clone());
+        let handed = send(kernel, Some(host), &component, message, within);
         async move {
             let addresses = tokio::time::timeout(within, handed).await.ok()?.ok()?;
             Some((host.clone(), addresses))
@@ -518,28 +487,9 @@ pub(crate) async fn hand(
     handed.into_iter().flatten().collect()
 }
 
-/// Sends `request` to the component `component` on the kernel of `host`, or on `kernel` itself
-/// if `host` is `None`, and returns the response. The request is retried with [`BACKOFF`] while
-/// the response is `retry`, until `within` has passed.
-///
-/// # Errors
-///
-/// Returns the request's error.
-pub(crate) async fn ask<R: Request + Clone>(
-    kernel: &Kernel,
-    host: Option<&Name>,
-    component: &Name,
-    request: &R,
-    within: Duration,
-) -> schema::Result<R::Response> {
-    let message = || Message::from(request.clone());
-    send(kernel, host, component, message, within).await
-}
-
-/// Sends the request built by `message` to the component `component` on the kernel of `host`,
-/// or on `kernel` itself if `host` is `None`, and returns the response. `message` is called for
-/// each attempt. The request is retried with [`BACKOFF`] while the response is `retry`, until
-/// `within` has passed.
+/// Sends the request that `message` builds for each attempt to the component `component` on
+/// the kernel of `host`, or on `kernel` itself if `host` is `None`, and returns the response,
+/// [`retried`] for up to `within` while it is `retry`.
 ///
 /// # Errors
 ///
@@ -552,20 +502,13 @@ pub(crate) async fn send<R: Request>(
     within: Duration,
 ) -> schema::Result<R::Response> {
     let sender = Name::from_static(native::KERNEL);
-    let deadline = tokio::time::Instant::now() + within;
     let attempt = || async {
         let response = kernel
             .request::<R>(&sender, host, component, message())
             .await?;
         Ok(response.value)
     };
-    attempt
-        .retry(BACKOFF)
-        .when(|error: &schema::Error| {
-            error.is_transient() && tokio::time::Instant::now() < deadline
-        })
-        .notify(|error, _| tracing::debug!("retrying: {error}"))
-        .await
+    retried(within, schema::Error::is_transient, attempt).await
 }
 
 /// Returns the result of `read`, a read of the database through its subscriptions, if it completes
@@ -584,25 +527,25 @@ pub(crate) async fn reached<T>(
     }
 }
 
-/// Calls `operation`, such as an append, and retries it with [`BACKOFF`] for up to [`REACH`]
-/// while it returns a transient error of the database. Returns its first other result.
+/// Calls `operation`, such as a request or an append, and retries it with [`BACKOFF`] while its
+/// error is `transient`, until `within` has passed. Returns its first other result.
 ///
 /// # Errors
 ///
-/// Returns the first error of the database that is not transient, or the last error once [`REACH`] has
-/// passed.
-pub(crate) async fn retried<T, F>(
+/// Returns the first error that is not transient, or the last error once `within` has passed.
+pub(crate) async fn retried<T, E: fmt::Display, F>(
+    within: Duration,
+    transient: impl Fn(&E) -> bool,
     operation: impl FnMut() -> F,
-) -> std::result::Result<T, database::Error>
+) -> std::result::Result<T, E>
 where
-    F: Future<Output = std::result::Result<T, database::Error>>,
+    F: Future<Output = std::result::Result<T, E>>,
 {
-    let deadline = tokio::time::Instant::now() + REACH;
+    let deadline = tokio::time::Instant::now() + within;
     operation
         .retry(BACKOFF)
-        .when(|error: &database::Error| {
-            error.is_transient() && tokio::time::Instant::now() < deadline
-        })
+        .when(|error| transient(error) && tokio::time::Instant::now() < deadline)
+        .notify(|error, _| tracing::debug!("retrying: {error}"))
         .await
 }
 

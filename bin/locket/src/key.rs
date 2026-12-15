@@ -70,8 +70,8 @@ pub(crate) async fn credential(
     host: &HostRef,
     path: &Path,
 ) -> Result<Exit> {
-    let opened = within.opened(machine, host.locket.as_ref()).await?;
-    let locket = &opened.locket;
+    let directory = within.opened(machine, host.locket.as_ref()).await?;
+    let locket = &directory.locket;
     let root = read(machine)?;
     let Some(configured) = locket.hosts.get(&host.host) else {
         bail!("no host `{}` in locket `{}`", host.host, locket.name);

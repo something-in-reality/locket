@@ -361,10 +361,10 @@ fn status_shows_each_hosts_serial_and_components() {
         let shown = sim.run(status).await;
         assert_matches!(shown.exit, Ok(Exit::Converged));
         expect![[r#"
-            HOST    VERSION  SERIAL  RUNNING  STATE
-            cloud   1.0.0    1       8/8      running
-            guest   1.0.0    1       8/8      running
-            laptop  1.0.0    1       9/9      running
+            HOST    VERSION  SERIAL  RUNNING
+            cloud   1.0.0    1       8/8
+            guest   1.0.0    1       8/8
+            laptop  1.0.0    1       9/9
         "#]]
         .assert_eq(&shown.text);
     });

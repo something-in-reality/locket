@@ -17,7 +17,6 @@ use std::path::Path;
 
 use bytes::Bytes;
 use futures::stream::BoxStream;
-use futures::{StreamExt as _, TryStreamExt as _};
 use kernel::{Command, Proc, Process};
 use manifest::{Flake, Locket, Printed};
 use schema::Name;
@@ -25,7 +24,6 @@ use schema::declaration::{Built, Platform, World};
 use schema::nix::{Derivation, Exited, StorePath};
 use serde::de::DeserializeOwned;
 use tokio::io::AsyncReadExt as _;
-use tokio_util::io::ReaderStream;
 
 use crate::release;
 
@@ -216,31 +214,11 @@ impl Nix<'_> {
             arguments.chain(paths.iter().map(ToString::to_string)),
         );
         let shown = shown(&command);
-        let Process {
-            stdout,
-            mut stderr,
-            status,
-            ..
-        } = self.proc.spawn(command).map_err(|source| Error::Run {
-            command: shown.clone(),
+        let process = (self.proc.spawn(command)).map_err(|source| Error::Run {
+            command: shown,
             source,
         })?;
-        let ended = futures::stream::once(async move {
-            let mut written = Vec::new();
-            let _read = stderr.read_to_end(&mut written).await;
-            match status.await {
-                Ok(0) => None,
-                Ok(code) => Some(Err(schema::Error::Reject(format!(
-                    "`{shown}` exited with status {code}: {}",
-                    last(&written)
-                )))),
-                Err(error) => Some(Err(schema::Error::Retry(error.to_string()))),
-            }
-        })
-        .filter_map(std::future::ready);
-        let content =
-            ReaderStream::new(stdout).map_err(|error| schema::Error::Retry(error.to_string()));
-        Ok(Box::pin(content.chain(ended)))
+        Ok(process.output(Box::pin(futures::stream::empty())))
     }
 
     /// Realises the base image for `platform` specified by the flake in `directory`, its
@@ -285,13 +263,9 @@ impl Nix<'_> {
     /// Returns nix's error.
     pub(crate) async fn update(self, directory: &Path, inputs: &[String]) -> Result<String, Error> {
         let flake = directory.display().to_string();
-        let arguments = ["flake", "update"].into_iter().map(str::to_owned);
-        let arguments = arguments.chain(inputs.iter().cloned());
-        let arguments = arguments.chain(["--flake".to_owned(), flake]);
-        let command = program(
-            "nix",
-            FEATURES.into_iter().map(str::to_owned).chain(arguments),
-        );
+        let inputs = inputs.iter().map(String::as_str);
+        let arguments = ["flake", "update"].into_iter().chain(inputs);
+        let command = nix(arguments.chain(["--flake", flake.as_str()]));
         let (_, report) = self.run(command).await?;
         Ok(report)
     }

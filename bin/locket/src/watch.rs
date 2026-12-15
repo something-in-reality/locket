@@ -4,7 +4,6 @@
 //! has finished. `logs` prints the lines a host's components wrote to standard error.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::io::Write;
 use std::str::FromStr;
 use std::time::Duration;
@@ -184,63 +183,22 @@ impl Standing {
             Standing::Applying(None) => {
                 Line::status("Waiting", format!("for {host} (no declaration)"))
             }
-            Standing::Waiting { component, state } => {
-                let on = format!("`{component}` on {host}");
-                match state {
-                    State::Running => Line::status("Running", on),
-                    State::Loading => Line::status("Loading", on),
-                    State::Missing { file } => {
-                        Line::status("Waiting", format!("for `{file}` ({on})"))
-                    }
-                    State::Restarting(ended) => Line::error(format!("{on} is restarting: {ended}")),
-                    State::Replacing(Some(ended)) => {
-                        Line::status("Replacing", format!("{on}: {ended}"))
-                    }
-                    State::Replacing(None) => Line::status("Replacing", on),
-                }
-            }
+            Standing::Waiting { component, state } => serving(host, component, state),
             Standing::Runs => Line::status("Deployed", host.to_string()),
         }
     }
 }
 
-impl fmt::Display for Standing {
-    /// Writes the standing as shown in the `status` table.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Standing::Unbuilt { path, reason } => write!(f, "build of `{path}` failed: {reason}"),
-            Standing::Reverted(reason) => write!(f, "switch failed: {reason}"),
-            Standing::Building(path) => write!(f, "waiting for build of `{path}`"),
-            Standing::Fetching => f.write_str("waiting to fetch store paths"),
-            Standing::Switching(stage) => match stage {
-                Stage::Fetching => f.write_str("fetching store paths"),
-                Stage::Switching => f.write_str("switching"),
-                Stage::Rebooting { .. } => f.write_str("rebooting"),
-                Stage::Confirming => f.write_str("confirming switch"),
-                Stage::Done(_) => f.write_str("switched"),
-            },
-            Standing::Silent => f.write_str("no status"),
-            Standing::Applying(Some(serial)) => write!(f, "at serial {serial}"),
-            Standing::Applying(None) => f.write_str("no declaration"),
-            Standing::Waiting { component, state } => write!(f, "`{component}` {}", Said(state)),
-            Standing::Runs => f.write_str("running"),
-        }
-    }
-}
-
-/// A component's state as shown in the `status` table.
-struct Said<'a>(&'a State);
-
-impl fmt::Display for Said<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            State::Running => f.write_str("running"),
-            State::Loading => f.write_str("loading"),
-            State::Missing { file } => write!(f, "waiting for `{file}`"),
-            State::Restarting(ended) => write!(f, "restarting: {ended}"),
-            State::Replacing(Some(ended)) => write!(f, "being replaced: {ended}"),
-            State::Replacing(None) => f.write_str("being replaced"),
-        }
+/// Returns the line for the component `component` on `host` in the state `state`.
+fn serving(host: &Name, component: &Name, state: &State) -> Line {
+    let on = format!("`{component}` on {host}");
+    match state {
+        State::Running => Line::status("Running", on),
+        State::Loading => Line::status("Loading", on),
+        State::Missing { file } => Line::status("Waiting", format!("for `{file}` ({on})")),
+        State::Restarting(ended) => Line::error(format!("{on} is restarting: {ended}")),
+        State::Replacing(Some(ended)) => Line::status("Replacing", format!("{on}: {ended}")),
+        State::Replacing(None) => Line::status("Replacing", on),
     }
 }
 
@@ -307,7 +265,7 @@ impl Following {
 /// Tables of what the hosts publish in the database, kept up to date: each host's status and
 /// newest switch, and each derivation's newest build.
 #[derive(Debug)]
-struct Tables {
+pub(crate) struct Tables {
     statuses: Followed<Status, Client>,
     switches: Followed<Switch, Client>,
     builds: Followed<Build, Client>,
@@ -316,7 +274,7 @@ struct Tables {
 impl Tables {
     /// Subscribes to the topics of `database` and folds each up to its first bookmark, which
     /// gives the tables at the topics' current state.
-    async fn read(database: &Client) -> Result<Tables, database::Error> {
+    pub(crate) async fn read(database: &Client) -> Result<Tables, database::Error> {
         let topics = (
             Topic::from(database.clone()),
             Topic::from(database.clone()),
@@ -329,6 +287,16 @@ impl Tables {
             switches,
             builds,
         })
+    }
+
+    /// Returns each host's newest status.
+    pub(crate) fn statuses(&self) -> BTreeMap<Name, Status> {
+        let statuses = self.statuses.table().iter();
+        let statuses = statuses.filter_map(|(_, event)| {
+            let status = event.value.clone()?;
+            Some((status.host.clone(), status))
+        });
+        statuses.collect()
     }
 
     /// Returns each host of `declaration` with its standing and its status.
@@ -353,7 +321,7 @@ impl Tables {
 
     /// Returns whether an attempt at `declaration`'s serial was rejected: a build of a store path
     /// that a host has, or a host's switch.
-    fn rejected(&self, declaration: &Declaration) -> bool {
+    pub(crate) fn rejected(&self, declaration: &Declaration) -> bool {
         let standings = self.standings(declaration);
         standings.values().any(|(standing, _)| {
             matches!(standing, Standing::Unbuilt { .. } | Standing::Reverted(_))
@@ -370,34 +338,6 @@ impl Tables {
             changed = self.builds.changed() => changed.is_ok(),
         }
     }
-}
-
-/// Returns each host's newest status in `database`.
-///
-/// # Errors
-///
-/// Returns the database's error.
-pub(crate) async fn statuses(database: &Client) -> Result<BTreeMap<Name, Status>, database::Error> {
-    let followed = Topic::<Status, Client>::from(database.clone())
-        .follow()
-        .await?;
-    let statuses = followed.table().iter().filter_map(|(_, event)| {
-        let status = event.value.clone()?;
-        Some((status.host.clone(), status))
-    });
-    Ok(statuses.collect())
-}
-
-/// Returns whether the database records a rejected attempt at `declaration`'s serial.
-///
-/// # Errors
-///
-/// Returns [`Refusal::Unreachable`] if the database does not respond.
-pub(crate) async fn rejected(kernel: &Kernel, declaration: &Declaration) -> Result<bool> {
-    let tables = reached(Tables::read(&operator::database(kernel)))
-        .await
-        .map_err(Refusal::Unreachable)?;
-    Ok(tables.rejected(declaration))
 }
 
 /// Follows the hosts of `declaration` on the database of `kernel`, counting each host in `unmade` as
@@ -456,20 +396,20 @@ pub(crate) struct Shown {
     pub(crate) watch: bool,
 }
 
-/// Returns the table `status` prints for `standings`: a row per host with its version, serial,
-/// running components and standing, and its system if `long` is set. A second table lists each
-/// component that is not running.
+/// Returns what `status` prints for `standings`: a table with a row per host with its version,
+/// serial and running components, and its system if `long` is set; then the line a deploy
+/// prints for each host that does not run the declaration, and for each component not running.
 fn status_table(
     declaration: &Declaration,
     standings: &BTreeMap<Name, (Standing, Option<Status>)>,
     long: bool,
 ) -> String {
-    let mut header = vec!["HOST", "VERSION", "SERIAL", "RUNNING", "STATE"];
+    let mut header = vec!["HOST", "VERSION", "SERIAL", "RUNNING"];
     if long {
         header.push("SYSTEM");
     }
     let mut hosts = vec![header.into_iter().map(str::to_owned).collect::<Vec<_>>()];
-    let mut components = Vec::new();
+    let mut lines = Vec::new();
     for (name, (standing, status)) in standings {
         let (version, serial, running) = match status {
             Some(status) => {
@@ -486,13 +426,7 @@ fn status_table(
             }
             None => ("-".to_owned(), "-".to_owned(), "-".to_owned()),
         };
-        let mut row = vec![
-            name.to_string(),
-            version,
-            serial,
-            running,
-            standing.to_string(),
-        ];
+        let mut row = vec![name.to_string(), version, serial, running];
         if long {
             let system = (declaration.hosts.get(name)).and_then(|host| host.system.as_ref());
             row.push(system.map_or("-".to_owned(), |system| system.path.to_string()));
@@ -500,22 +434,13 @@ fn status_table(
         hosts.push(row);
         let stopped = (status.iter().flat_map(|status| &status.components))
             .filter(|(_, state)| **state != State::Running);
-        for (component, state) in stopped {
-            let row = [
-                name.to_string(),
-                component.to_string(),
-                Said(state).to_string(),
-            ];
-            components.push(row.to_vec());
+        if !matches!(standing, Standing::Runs | Standing::Waiting { .. }) {
+            lines.push(standing.line(name));
         }
+        lines.extend(stopped.map(|(component, state)| serving(name, component, state)));
     }
     let mut text = table(&hosts);
-    if !components.is_empty() {
-        let header = ["HOST", "COMPONENT", "STATE"].map(str::to_owned).to_vec();
-        components.insert(0, header);
-        text.push('\n');
-        text.push_str(&table(&components));
-    }
+    text.extend(lines.iter().map(|line| format!("{line}\n")));
     text
 }
 

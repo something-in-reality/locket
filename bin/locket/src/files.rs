@@ -24,13 +24,15 @@ use crate::line::Line;
 use crate::operator::Within;
 use crate::{Exit, Machine, Refusal, key};
 
-/// The locket's directory, and its files.
+/// The locket's directory, its files, and the locket of them that the command acts on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Directory {
     /// The path of the directory.
     pub(crate) path: PathBuf,
     /// The files in the directory.
     pub(crate) files: Files,
+    /// The locket.
+    pub(crate) locket: manifest::Locket,
 }
 
 /// The sealed settings of a declaration: for each component and setting, the bytes sealed to
@@ -49,15 +51,17 @@ impl Directory {
 
     /// Reads the locket's directory `path`, whose lockets nix has evaluated as `lockets`: the
     /// text of each `accounts/<vendor>/<account>.toml` and the path of each sealed file under
-    /// `modules/`, `users/` and `accounts/`.
+    /// `modules/`, `users/` and `accounts/`; and the locket named `locket` in them, or the only
+    /// one they declare if `locket` is `None`.
     ///
     /// # Errors
     ///
     /// Returns an error if a file or directory cannot be read, and [`Refusal::Manifest`] if
-    /// `manifest` rejects the files.
+    /// `manifest` rejects the files or they do not declare such a locket.
     pub(crate) fn read(
         path: &Path,
         lockets: BTreeMap<Name, manifest::Locket>,
+        locket: Option<&Name>,
     ) -> Result<Directory> {
         let mut toml = Vec::new();
         let mut sealed = Vec::new();
@@ -91,10 +95,18 @@ impl Directory {
             .map(|(path, text)| (path.as_str(), text.as_str()));
         let files = Files::new(lockets, toml, sealed.iter().map(String::as_str))
             .map_err(Refusal::Manifest)?;
+        let locket = files.locket(locket).map_err(Refusal::Manifest)?.clone();
         Ok(Directory {
             path: path.to_owned(),
             files,
+            locket,
         })
+    }
+
+    /// Returns the locket's seed, derived from `root` by the locket's name.
+    #[must_use]
+    pub(crate) fn seed(&self, root: &Seed<Root>) -> Seed<Locket> {
+        root.child(&self.locket.name)
     }
 
     /// Returns the value of the sealed file `file`, opened under `root`.

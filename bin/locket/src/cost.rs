@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
 use anyhow::Result;
-use kernel::Kernel;
+use kernel::{Kernel, Message};
 use manifest::Account;
 use schema::Name;
 use schema::declaration::Component;
@@ -17,7 +17,7 @@ use schema::interface::COST;
 use schema::provider::cost::{Charge, Cost, Month};
 
 use crate::deploy::Refusal;
-use crate::operator::{ASK, ask};
+use crate::operator::{ASK, send};
 use crate::plan::accounts;
 use crate::{Address, Exit, Machine, Operator, Within, key};
 
@@ -44,12 +44,12 @@ pub(crate) async fn cost(
     out: &mut (dyn Write + Send),
 ) -> Result<Exit> {
     let root = key::read(machine)?;
-    let opened = within.opened(machine, locket).await?;
+    let directory = within.opened(machine, locket).await?;
     let release = machine.release.clone()?.definitions()?;
-    let tokens = opened.directory.tokens(&root)?;
-    let files = &opened.directory.files;
+    let tokens = directory.tokens(&root)?;
+    let files = &directory.files;
     let command = manifest::command(files, &release, &tokens).map_err(Refusal::Manifest)?;
-    let operator = Operator::new(&root, Address::from(&opened.locket), machine);
+    let operator = Operator::new(&root, Address::from(&directory.locket), machine);
     let kernel = operator.kernel(command.clone()).await?;
     let costs = costs(&kernel, &command, &files.accounts).await;
     write!(out, "{}", render(&costs))?;
@@ -73,7 +73,8 @@ async fn costs(
         let request = Cost {
             account: asked.provided(),
         };
-        let answer = ask(kernel, None, &asked.vendor, &request, ASK).await;
+        let message = || Message::from(request.clone());
+        let answer = send(kernel, None, &asked.vendor, message, ASK).await;
         costs.push((asked, answer));
     }
     costs

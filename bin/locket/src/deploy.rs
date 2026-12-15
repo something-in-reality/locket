@@ -26,7 +26,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
-use backon::Retryable as _;
 use bytes::Bytes;
 use futures::stream::{self, BoxStream, StreamExt as _, TryStreamExt as _};
 use identity::{Credential, Names, Root, Seed};
@@ -41,12 +40,13 @@ use schema::{Event as _, Name, Transient as _, native};
 use tokio::time::Instant;
 use tokio_util::io::ReaderStream;
 
+use crate::files::Directory;
 use crate::line::{Line, elapsed};
 use crate::nix::Nix;
 use crate::operator::Running;
-use crate::operator::{self, ASK, BACKOFF, HANDED, Opened, ask, reached, retried};
-use crate::plan::{self, Inputs, Late, Plan, Planned, Providers};
-use crate::watch::{self, QUIET};
+use crate::operator::{self, ASK, HANDED, REACH, reached, retried, send};
+use crate::plan::{self, Late, Plan, Planned, Providers};
+use crate::watch::{self, QUIET, Tables};
 use crate::{Address, Exit, Machine, Operator, Within, key};
 
 /// How a person consents to a deploy.
@@ -134,25 +134,16 @@ pub(crate) async fn deploy(
     let started = Instant::now();
     let root = key::read(machine)?;
     let prepared = Prepared::read(&root, within, locket, machine).await?;
-    let operator = Operator::new(&root, Address::from(&prepared.opened.locket), machine);
+    let operator = Operator::new(&root, Address::from(&prepared.directory.locket), machine);
     let _held = operator.lock()?;
     let kernel = operator.kernel(prepared.command.clone()).await?;
     let observed = Observed::read(&operator, &kernel).await?;
-    let manifest = prepared.manifest();
-    let inputs = Inputs {
-        running: observed.declaration(),
-        declared: &prepared.declared,
-        keys: &prepared.keys,
-        manifest: &manifest,
-        held: observed.addresses(),
-        holding: observed.holding(),
-    };
     let providers = Providers {
         kernel: &kernel,
         command: &prepared.command,
-        accounts: &prepared.opened.directory.files.accounts,
+        accounts: &prepared.directory.files.accounts,
     };
-    let plan = Plan::ask(providers, &inputs)
+    let plan = Plan::ask(providers, &observed, &prepared)
         .await
         .map_err(Refusal::Manifest)?;
     write!(out, "{plan}")?;
@@ -168,10 +159,11 @@ pub(crate) async fn deploy(
         kernel: &kernel,
         operator: &operator,
         plan,
-        inputs: &inputs,
+        observed: &observed,
+        prepared: &prepared,
         providers,
         running: observed.running.clone(),
-        directory: &prepared.opened.directory.path,
+        directory: &prepared.directory.path,
         images: BTreeMap::new(),
         answered: BTreeMap::new(),
     };
@@ -180,7 +172,7 @@ pub(crate) async fn deploy(
     } else if consent == Consent::Diff {
         Exit::Converged
     } else {
-        deploy.run(&observed, consent, out).await?
+        deploy.run(consent, out).await?
     };
     if consent != Consent::Diff {
         let line = match exit {
@@ -203,13 +195,13 @@ pub(crate) async fn deploy(
 /// evaluated by nix, the release, the components of the operator's kernel, the keys derived for
 /// the hosts, and the declaration without a serial.
 #[derive(Debug)]
-struct Prepared {
-    opened: Opened,
+pub(crate) struct Prepared {
+    directory: Directory,
     evaluated: Evaluated,
     release: BTreeMap<Name, manifest::Definition>,
     command: BTreeMap<Name, Component>,
-    keys: Keys,
-    declared: manifest::Declared,
+    pub(crate) keys: Keys,
+    pub(crate) declared: manifest::Declared,
 }
 
 impl Prepared {
@@ -226,35 +218,33 @@ impl Prepared {
         locket: Option<&Name>,
         machine: &Machine,
     ) -> Result<Prepared> {
-        let directory = &within.files()?;
+        let path = &within.files()?;
         let nix = machine.nix();
-        let printed = nix.evaluate(directory).await.map_err(Refusal::Nix)?;
-        let opened = Opened::read(directory, printed.lockets.clone(), locket)?;
+        let printed = nix.evaluate(path).await.map_err(Refusal::Nix)?;
+        let directory = Directory::read(path, printed.lockets.clone(), locket)?;
         let mut evaluated = Evaluated {
             hosts: printed.hosts.clone(),
             apps: BTreeMap::new(),
         };
-        for (name, platform) in manifest::apps(&opened.locket).map_err(Refusal::Manifest)? {
-            let app =
-                (nix.app(&printed, &opened.locket.name, &name, platform)).map_err(Refusal::Nix)?;
+        for (name, platform) in manifest::apps(&directory.locket).map_err(Refusal::Manifest)? {
+            let app = (nix.app(&printed, &directory.locket.name, &name, platform))
+                .map_err(Refusal::Nix)?;
             evaluated.apps.insert(name, app);
         }
         let release = machine.release.clone()?.definitions()?;
-        let tokens = opened.directory.tokens(root)?;
-        let files = &opened.directory.files;
+        let tokens = directory.tokens(root)?;
+        let files = &directory.files;
         let command = manifest::command(files, &release, &tokens).map_err(Refusal::Manifest)?;
-        let stated = Manifest::new(files, &opened.locket, &release, &evaluated);
+        let stated = Manifest::new(files, &directory.locket, &release, &evaluated);
         let (secrets, _) = stated.secrets().map_err(Refusal::Manifest)?;
         let keys = Keys {
-            credentials: credentials(root, &opened.locket),
-            sealed: opened
-                .directory
-                .sealed(root, &opened.seed(root), &secrets)?,
-            locket: Some(opened.seed(root)),
+            credentials: credentials(root, &directory.locket),
+            sealed: directory.sealed(root, &directory.seed(root), &secrets)?,
+            locket: Some(directory.seed(root)),
         };
         let declared = stated.declare(&keys).map_err(Refusal::Manifest)?;
         Ok(Prepared {
-            opened,
+            directory,
             evaluated,
             release,
             command,
@@ -264,9 +254,14 @@ impl Prepared {
     }
 
     /// Returns the manifest of the files.
-    fn manifest(&self) -> Manifest<'_> {
-        let files = &self.opened.directory.files;
-        Manifest::new(files, &self.opened.locket, &self.release, &self.evaluated)
+    pub(crate) fn manifest(&self) -> Manifest<'_> {
+        let files = &self.directory.files;
+        Manifest::new(
+            files,
+            &self.directory.locket,
+            &self.release,
+            &self.evaluated,
+        )
     }
 }
 
@@ -300,13 +295,10 @@ impl Observed {
         let logged = running.as_ref().filter(|running| running.logged.is_some());
         let (statuses, rejected) = match logged {
             Some(running) => {
-                let statuses = reached(watch::statuses(&operator::database(kernel)))
+                let tables = reached(Tables::read(&operator::database(kernel)))
                     .await
                     .map_err(Refusal::Unreachable)?;
-                (
-                    statuses,
-                    watch::rejected(kernel, &running.declaration).await?,
-                )
+                (tables.statuses(), tables.rejected(&running.declaration))
             }
             None => (BTreeMap::new(), false),
         };
@@ -319,18 +311,18 @@ impl Observed {
     }
 
     /// Returns the running declaration.
-    fn declaration(&self) -> Option<&Declaration> {
+    pub(crate) fn declaration(&self) -> Option<&Declaration> {
         self.running.as_ref().map(|running| &running.declaration)
     }
 
     /// Returns the hosts that responded with a stored declaration.
-    fn holding(&self) -> BTreeSet<Name> {
+    pub(crate) fn holding(&self) -> BTreeSet<Name> {
         let holding = self.serials.iter().filter(|(_, serial)| serial.is_some());
         holding.map(|(host, _)| host.clone()).collect()
     }
 
     /// Returns each host's addresses from its kernel's status.
-    fn addresses(&self) -> BTreeMap<Name, Vec<String>> {
+    pub(crate) fn addresses(&self) -> BTreeMap<Name, Vec<String>> {
         let held = self.statuses.iter().map(|(host, status)| {
             let addresses = status.addresses.iter().map(ToString::to_string);
             (host.clone(), addresses.collect())
@@ -347,8 +339,10 @@ struct Deploy<'a> {
     operator: &'a Operator<'a>,
     /// The plan shown, with its records as last planned again, and each late plan.
     plan: Plan,
-    /// The inputs the plan was computed from.
-    inputs: &'a Inputs<'a>,
+    /// The state the plan was computed from.
+    observed: &'a Observed,
+    /// The files the plan was computed from.
+    prepared: &'a Prepared,
     /// The providers the operator's kernel asks.
     providers: Providers<'a>,
     /// The declaration the hosts are moved to: the running one, until the plan's is signed.
@@ -377,12 +371,8 @@ impl Deploy<'_> {
     /// Returns [`Refusal::Cancelled`] and [`Refusal::Unasked`] if the person does not consent,
     /// [`Refusal::Superseded`] if another deploy published first, and the errors of the
     /// kernel, the database and `out`.
-    async fn run(
-        &mut self,
-        observed: &Observed,
-        consent: Consent,
-        out: &mut (dyn Write + Send),
-    ) -> Result<Exit> {
+    async fn run(&mut self, consent: Consent, out: &mut (dyn Write + Send)) -> Result<Exit> {
+        let observed = self.observed;
         let signs = signs(&self.plan, observed);
         if consent == Consent::Ask && (self.plan.changes() || observed.rejected) {
             self.ask().await?;
@@ -401,8 +391,9 @@ impl Deploy<'_> {
         }
         let declaration = self.current().declaration.clone();
         let late = self.plan.late_hosts();
+        let held = observed.addresses();
         let unaddressed = (declaration.hosts.keys())
-            .filter(|host| self.inputs.held.get(*host).is_none_or(Vec::is_empty))
+            .filter(|host| held.get(*host).is_none_or(Vec::is_empty))
             .cloned();
         let hosts: BTreeSet<Name> = behind(&declaration, &observed.serials)
             .chain(unaddressed)
@@ -413,7 +404,7 @@ impl Deploy<'_> {
         self.hand(&hosts, &lost, within, out).await?;
         let mut created = Vec::new();
         for late in self.plan.late_machines.clone() {
-            let stated = (self.inputs.declared.machines.get(&late.asked)).cloned();
+            let stated = (self.prepared.declared.machines.get(&late.asked)).cloned();
             let (planned, consented) = self.late(&late, stated.unwrap_or_default(), out).await?;
             let made = self
                 .create(std::slice::from_ref(&planned), &mut lost, out)
@@ -579,8 +570,13 @@ impl Deploy<'_> {
     async fn records(&self, late: &Late, out: &mut (dyn Write + Send)) -> Result<bool> {
         let machines = self.plan.machines.iter().map(|planned| &planned.asked);
         let (listed, _) = self.providers.listed(machines).await;
-        let addresses = plan::addresses(&self.inputs.held, &self.answered, &listed);
-        let addressed = match self.inputs.manifest.records(&addresses, &BTreeSet::new()) {
+        let held = self.observed.addresses();
+        let addresses = plan::addresses(&held, &self.answered, &listed);
+        let addressed = match self
+            .prepared
+            .manifest()
+            .records(&addresses, &BTreeSet::new())
+        {
             Ok(addressed) => addressed,
             Err(error) => {
                 let line = Line::error(format!("failed to configure DNS records: {error}"));
@@ -767,7 +763,11 @@ async fn publish(operator: &Operator<'_>, kernel: &Kernel, current: &Running) ->
             body: None,
             expected: Some(expected),
         };
-        match retried(|| database.append(vec![put()])).await {
+        match retried(REACH, database::Error::is_transient, || {
+            database.append(vec![put()])
+        })
+        .await
+        {
             Ok(Ok(_)) => return Ok(()),
             Ok(Err(_)) => logged = read().await?,
             Err(error) if error.is_transient() => return Err(Refusal::Unreachable(error).into()),
@@ -780,7 +780,7 @@ async fn publish(operator: &Operator<'_>, kernel: &Kernel, current: &Running) ->
 
 /// Copies to `builder` of `declaration` the part of the closure of `derivations` missing from
 /// its store. While the builder responds `retry`, asks again for the missing paths and sends
-/// them again with [`BACKOFF`], until [`ASK`] has passed.
+/// them again, [`retried`] for up to [`ASK`].
 ///
 /// # Errors
 ///
@@ -803,12 +803,12 @@ async fn copy_to(
     let derivations: Vec<StorePath> = derivations.iter().cloned().collect();
     let requisites = nix.requisites(&derivations).await?;
     let sender = Name::from_static(native::KERNEL);
-    let deadline = Instant::now() + ASK;
     let import = || async {
         let request = Missing {
             paths: requisites.clone(),
         };
-        let missing = ask(kernel, Some(builder), &store, &request, ASK).await?;
+        let message = || Message::from(request.clone());
+        let missing = send(kernel, Some(builder), &store, message, ASK).await?;
         if missing.is_empty() {
             return Ok(());
         }
@@ -821,13 +821,10 @@ async fn copy_to(
             .await?;
         anyhow::Ok(())
     };
-    import
-        .retry(BACKOFF)
-        .when(|error: &anyhow::Error| {
-            let retry = error.downcast_ref::<schema::Error>();
-            retry.is_some_and(schema::Error::is_transient) && Instant::now() < deadline
-        })
-        .await
+    let transient = |error: &anyhow::Error| {
+        (error.downcast_ref::<schema::Error>()).is_some_and(schema::Error::is_transient)
+    };
+    retried(ASK, transient, import).await
 }
 
 /// Builds the image of `platform` declared by the locket's flake in `directory`, with nix on

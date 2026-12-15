@@ -15,7 +15,7 @@ use anyhow::Result;
 use bytes::Bytes;
 use futures::stream::BoxStream;
 use kernel::{Kernel, Message};
-use manifest::{Account, Class, Manifest, Note};
+use manifest::{Account, Class, Note};
 use schema::declaration::{
     Built, Component, Declaration, Forward, Grants, Host, Mode, Platform, Source,
 };
@@ -25,8 +25,9 @@ use schema::provider::{Change, Outcome, Resources, Update, bucket, dns, machine}
 use schema::{Name, Retention};
 use serde::Serialize;
 
+use crate::deploy::{Observed, Prepared};
 use crate::line::{Line, Mark, counted};
-use crate::operator::{ASK, ask, send};
+use crate::operator::{ASK, send};
 
 /// Returns each account in `accounts` whose vendor's component in `command` exports `interface`.
 pub(crate) fn accounts(
@@ -80,7 +81,8 @@ impl Providers<'_> {
         asked: &Account,
         request: &R,
     ) -> schema::Result<R::Response> {
-        ask(self.kernel, asked.host(), &asked.vendor, request, ASK).await
+        let message = || Message::from(request.clone());
+        send(self.kernel, asked.host(), &asked.vendor, message, ASK).await
     }
 
     /// Returns the plan of each account in `stated` for the resources configured in it.
@@ -236,23 +238,6 @@ pub(crate) fn addresses(
     layers.collect()
 }
 
-/// The inputs of a plan other than its providers: the declaration, the files the deploy read,
-/// and the state it read from the hosts.
-pub(crate) struct Inputs<'a> {
-    /// The declaration the hosts run; `None` before the locket's first deploy.
-    pub(crate) running: Option<&'a Declaration>,
-    /// The declaration computed from the files.
-    pub(crate) declared: &'a manifest::Declared,
-    /// The keys derived for the declaration.
-    pub(crate) keys: &'a manifest::Keys,
-    /// The files, which compute the hostnames' records from the hosts' addresses.
-    pub(crate) manifest: &'a Manifest<'a>,
-    /// Each host's addresses, from its kernel's status.
-    pub(crate) held: BTreeMap<Name, Vec<String>>,
-    /// The hosts that responded with a stored declaration.
-    pub(crate) holding: BTreeSet<Name>,
-}
-
 /// The changes a deploy will make, shown to the person before consent.
 #[derive(Debug, Clone)]
 pub(crate) struct Plan {
@@ -282,7 +267,8 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
-    /// Returns the plan for `inputs`, asking each provider through `providers`, except those that
+    /// Returns the plan for the files `prepared` and the state `observed`, asking each provider
+    /// through `providers`, except those that
     /// are [`Late`]: a machine provider whose host has no declaration, and a zone with a name that
     /// points at an edge whose machine the plan creates or whose addresses are not known.
     ///
@@ -292,11 +278,13 @@ impl Plan {
     /// does not complete the declaration.
     pub(crate) async fn ask(
         providers: Providers<'_>,
-        inputs: &Inputs<'_>,
+        observed: &Observed,
+        prepared: &Prepared,
     ) -> Result<Plan, manifest::Error> {
-        let declared = inputs.declared;
+        let declared = &prepared.declared;
+        let holding = observed.holding();
         let waits =
-            |account: &Account| (account.host()).is_some_and(|host| !inputs.holding.contains(host));
+            |account: &Account| (account.host()).is_some_and(|host| !holding.contains(host));
         let (late_machines, asked): (Vec<_>, Vec<_>) = (providers
             .configured(MACHINE, &declared.machines))
         .into_iter()
@@ -309,12 +297,12 @@ impl Plan {
         let (listed, unlisted) = providers
             .listed(machines.iter().map(|planned| &planned.asked))
             .await;
-        let addresses = addresses(&inputs.held, &BTreeMap::new(), &listed);
+        let addresses = addresses(&observed.addresses(), &BTreeMap::new(), &listed);
         let unaddressed = (declared.hosts())
             .filter(|host| addresses.get(*host).is_none_or(Vec::is_empty))
             .cloned();
         let awaited: BTreeSet<Name> = makes(&machines).into_keys().chain(unaddressed).collect();
-        let addressed = inputs.manifest.records(&addresses, &awaited)?;
+        let addressed = prepared.manifest().records(&addresses, &awaited)?;
         let pending = |zone: &Account| -> Vec<String> {
             let pending = addressed.pending.iter();
             let pending = pending
@@ -336,15 +324,15 @@ impl Plan {
         let stated = providers.configured(BUCKET, &declared.buckets);
         let (accessed, unaccessed) = providers.access(&stated).await;
         let buckets = providers.plan(stated).await;
-        let mut declaration = declared.declaration(inputs.keys, &accessed)?;
-        declaration.serial = (inputs.running).map_or(1, |running| running.serial + 1);
+        let mut declaration = declared.declaration(&prepared.keys, &accessed)?;
+        declaration.serial = (observed.declaration()).map_or(1, |running| running.serial + 1);
         let accounted = accounts(providers.command, providers.accounts, ACCOUNT);
         let accounts = providers
             .plan(accounted.into_iter().map(|asked| (asked, ())).collect())
             .await;
         Ok(Plan {
             notes: declared.notes.clone(),
-            running: inputs.running.cloned(),
+            running: observed.declaration().cloned(),
             declaration,
             machines,
             late_machines: late_machines.collect(),
