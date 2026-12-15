@@ -819,6 +819,9 @@ fn reached(grants: &Grants) -> String {
     if !grants.keys.is_empty() {
         parts.push(format!("keys {}", grants.keys.join(", ")));
     }
+    if !grants.audiences.is_empty() {
+        parts.push(format!("audiences {}", grants.audiences.join(", ")));
+    }
     if !grants.topics.is_empty() {
         let topics = grants
             .topics
@@ -835,10 +838,22 @@ fn reached(grants: &Grants) -> String {
 
 #[cfg(test)]
 mod tests {
+    use schema::declaration::Grants;
     use schema::test::{GUEST, LAPTOP};
 
-    use super::changes;
+    use super::{changes, reached};
     use crate::line::{Line, Mark};
+
+    #[test]
+    fn a_plan_shows_the_audiences_of_a_components_tokens() {
+        let grants = Grants {
+            keys: vec!["account-key".to_owned()],
+            audiences: vec!["https://iam.googleapis.com/acme".to_owned()],
+            ..Grants::default()
+        };
+        let shown = "keys account-key; audiences https://iam.googleapis.com/acme";
+        assert_eq!(reached(&grants), shown);
+    }
 
     #[test]
     fn the_declarations_diff_names_each_changed_field_and_part() {
