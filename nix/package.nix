@@ -270,15 +270,18 @@
 
       packages = {
         default = locket;
-        # iroh's relay server, from its crate and the lock file it publishes.
+        # iroh's relay server, from its crate and the lock file it publishes, at the version
+        # Cargo.lock holds.
         iroh-relay = pkgs.rustPlatform.buildRustPackage rec {
           pname = "iroh-relay";
-          version = "1.6.0";
+          inherit (lib.findFirst (crate: crate.name == pname) null (lib.importTOML ../Cargo.lock).package)
+            version
+            ;
           src = pkgs.fetchCrate {
             inherit pname version;
-            hash = "sha256-F7RMXJTjBQJBQeKpeFeREMrLqcyn9J22I9z5HxNWrQE=";
+            hash = "sha256-mqXLSG0EzJpHkMqY4dF78VUIkV+gF53z518+tbGGOxs=";
           };
-          cargoHash = "sha256-QpXglixaL+gJ1D9sQhnEEtnBY2W12DaD6fUXpiPxTGk=";
+          cargoHash = "sha256-sZLtJ1cbURtgtsLKZQnUX6HibevRj+05ttFJpTMVuAo=";
           buildFeatures = [ "server" ];
           cargoBuildFlags = [
             "--bin"
