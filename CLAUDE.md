@@ -424,7 +424,10 @@ checks cargo's dependency graph against it.
 - When a crate needs something from the rest of the system, it defines a trait of its own, and
   `kernel` implements it. `kernel` contains no component logic.
 - No interface type is written by hand: use `wit-bindgen` in a component, wasmtime's `bindgen!`
-  in a native crate, and `schema`'s build script for request types.
+  in a native crate, and `schema`'s build script for request types. Where a native crate's types
+  must derive `postcard_schema::Schema` (a request's), it uses `wit-bindgen` instead, with
+  `additional_derives_ignore` for the types `Schema` cannot cover (`wasi:sockets`' IPv6 address),
+  as `tests` does.
 - A type belongs in `schema` only if it is signed, logged, or sent between two crates or hosts,
   or if it is part of the database's API used by both kernels and components: the operations, the
   typed topic and subscription built on them, and their fold.
@@ -449,7 +452,8 @@ checks cargo's dependency graph against it.
   where its cause is detected, and read through `is_transient()`; retries use backon. An outcome
   the database records is a typed value. Only the command uses `anyhow`.
 - The locket's file is nix; other configuration is TOML; the wire format and the store use
-  postcard; JSON is used only where nix or a vendor requires it.
+  postcard. JSON is used only for what nix or a vendor speaks, never on a wire or in a store; an
+  in-memory `serde_json::Value` that diffs values generically is allowed.
 - No `unsafe` except in generated bindings. No `unwrap` outside tests; use `expect` with the
   invariant it relies on.
 
