@@ -2537,6 +2537,7 @@ dependencies = [
  "fatfs",
  "gpt",
  "http",
+ "http-body-util",
  "locket",
  "ruzstd",
  "serde",
@@ -3123,13 +3124,9 @@ name = "locket"
 version = "1.0.0"
 dependencies = [
  "backon",
- "bytes",
  "futures",
- "http",
- "http-body-util",
  "postcard",
  "schema",
- "tokio",
  "wasip3",
  "wit-bindgen",
  "wit-parser 0.264.0",

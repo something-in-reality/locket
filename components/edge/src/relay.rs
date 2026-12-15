@@ -5,6 +5,7 @@
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
 
+use crate::tcp::Listener;
 use http::{Request, Response, StatusCode};
 use http_body_util::{BodyExt as _, Full};
 use hyper::body::Incoming;
@@ -12,7 +13,6 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use locket::schema::declaration::Declaration;
 use locket::schema::identity::EndpointId;
-use locket::tcp::Listener;
 use wasip3::sockets::types::ErrorCode;
 
 use crate::io::Hyper;

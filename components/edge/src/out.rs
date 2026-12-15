@@ -10,10 +10,10 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use crate::tcp::Tcp;
 use http::uri::Scheme;
 use http::{HeaderValue, Request, Response, header};
 use hyper::body::Incoming;
-use locket::tcp::Tcp;
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, RootCertStore};

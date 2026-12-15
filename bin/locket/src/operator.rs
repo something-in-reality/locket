@@ -23,8 +23,8 @@ use manifest::HostFile;
 use schema::database::{Offset, Topic};
 use schema::declaration::{Component, Declaration, Signed};
 use schema::kernel::{Declare, Declared as Kept};
-use schema::native::{self, Request};
 use schema::{Name, Transient as _};
+use schema::{Request, native};
 
 use crate::Machine;
 use crate::deploy::Refusal;

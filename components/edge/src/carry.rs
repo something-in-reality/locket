@@ -8,8 +8,8 @@
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 
+use crate::tcp::{Duplex, Tcp};
 use locket::schema::{Error, Hostname, Name, Result};
-use locket::tcp::{Duplex, Tcp};
 use proxy_header::{ProxiedAddress, ProxyHeader, SslInfo, Tlv};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 use wit_bindgen::StreamReader;

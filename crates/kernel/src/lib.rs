@@ -98,8 +98,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use identity::{Credential, EndpointId, Host, Locket, Seed};
+use schema::Request;
 use schema::declaration::{Component, Declaration, Signed};
-use schema::native::Request;
 use schema::{Name, Result};
 use tokio_util::task::AbortOnDropHandle;
 use wasmtime_wasi::HostWallClock;

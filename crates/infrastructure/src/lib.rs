@@ -25,7 +25,7 @@
 //! file has a JSON state, compared in the form the file uses.
 
 use locket::schema::identity::{Id, Locket};
-use locket::schema::provider::{Change, Outcome, Resource, Update, diff};
+use locket::schema::provider::{Change, Outcome, Resource, Update};
 use locket::schema::{Error, Result};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -155,6 +155,41 @@ struct Planned<T> {
     stated: Vec<(Resource, T)>,
     held: Vec<(Resource, T)>,
     changes: Vec<Change>,
+}
+
+/// Returns the changes that turn an account whose resources owned by the locket are `held` into
+/// one whose resources are `stated`.
+///
+/// A resource is identified by its kind and name. An existing resource with the name of a
+/// declared one is updated to it, unless their states are equal, and an existing resource whose
+/// name is not declared is deleted. Each declared resource is first paired with an existing
+/// resource of the same name and state, so among several resources with the same name, only
+/// those that differ change. The changes follow the order of `stated`, then of `held`.
+fn diff(stated: Vec<Resource>, held: Vec<Resource>) -> Vec<Change> {
+    let mut held: Vec<Option<Resource>> = held.into_iter().map(Some).collect();
+    let mut unpaired = Vec::new();
+    for stated in stated {
+        let agreeing = held
+            .iter_mut()
+            .find(|held| held.as_ref().is_some_and(|held| *held == stated));
+        match agreeing {
+            Some(held) => *held = None,
+            None => unpaired.push(stated),
+        }
+    }
+    let mut changes = Vec::new();
+    for to in unpaired {
+        let from = held
+            .iter_mut()
+            .find(|held| held.as_ref().is_some_and(|held| named(held, &to)))
+            .and_then(Option::take);
+        changes.push(match from {
+            Some(from) => Change::Update(Update { from, to }),
+            None => Change::Create(to),
+        });
+    }
+    changes.extend(held.into_iter().flatten().map(Change::Delete));
+    changes
 }
 
 /// Returns whether `a` and `b` identify the same thing, that is, whether their kinds and names
@@ -424,7 +459,49 @@ mod tests {
     use locket::schema::{Error, Result};
     use serde::{Deserialize, Serialize};
 
-    use super::{Held, Kind, apply, changes, is_owner, owner, plan, table, written};
+    use super::{Held, Kind, apply, changes, diff, is_owner, owner, plan, table, written};
+
+    /// Returns the resource of kind `kind` named `name` with the state `state`.
+    fn resource(kind: &str, name: &str, state: &str) -> Resource {
+        Resource {
+            kind: kind.into(),
+            name: name.into(),
+            state: state.into(),
+        }
+    }
+
+    #[test]
+    fn diff_creates_updates_and_deletes_by_kind_and_name() {
+        let stated = vec![
+            resource("setting", "ipv6", "on"),
+            resource("setting", "ssl", "strict"),
+        ];
+        let held = vec![
+            resource("setting", "ssl", "full"),
+            resource("record", "ipv6", "on"),
+        ];
+        let changes = [
+            Change::Create(resource("setting", "ipv6", "on")),
+            Change::Update(Update {
+                from: resource("setting", "ssl", "full"),
+                to: resource("setting", "ssl", "strict"),
+            }),
+            Change::Delete(resource("record", "ipv6", "on")),
+        ];
+        assert_eq!(diff(stated, held), changes);
+    }
+
+    #[test]
+    fn diff_changes_only_the_differing_of_one_name() {
+        let record = |address: &str| resource("record", "example.org A", address);
+        let stated = ["192.0.2.1", "192.0.2.2", "192.0.2.3"].map(record).to_vec();
+        let held = ["192.0.2.9", "192.0.2.2", "192.0.2.1"].map(record).to_vec();
+        let update = Update {
+            from: record("192.0.2.9"),
+            to: record("192.0.2.3"),
+        };
+        assert_eq!(diff(stated, held), [Change::Update(update)]);
+    }
 
     /// An in-memory account: the things it contains, with whether the locket owns each, and the
     /// content each created thing was created from.

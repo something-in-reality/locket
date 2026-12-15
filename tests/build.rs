@@ -27,7 +27,7 @@ fn main() {
             .push_dir(&wit)
             .unwrap_or_else(|error| panic!("`{}` does not resolve: {error:#}", wit.display()));
         let types = requests::Types {
-            request: "schema::native::Request",
+            request: "schema::Request",
             bindings: "bindings",
             own: &[("locket:component/types@1.0.0", "error", "schema::Error")],
         };

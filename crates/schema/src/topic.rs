@@ -1,13 +1,11 @@
 //! [`TopicName`], the name an event is published under, and [`Retention`], a topic's retention.
 
-use std::borrow::{Borrow, Cow};
+use std::borrow::Cow;
 use std::fmt;
-use std::ops::Deref;
 use std::str::FromStr;
 
 use jiff::{Span, SpanRelativeTo};
 use postcard_schema::Schema;
-use postcard_schema::schema::NamedType;
 use serde::{Deserialize, Serialize};
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
@@ -36,37 +34,16 @@ const MAX_TOPIC: usize = 228;
 /// }
 /// # Ok::<(), schema::Error>(())
 /// ```
+///
+/// A constant that is not a topic fails to compile:
+///
+/// ```compile_fail,E0080
+/// const TOPIC: schema::TopicName = schema::TopicName::from_static("locket:Status");
+/// ```
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
 )]
 pub struct TopicName(Cow<'static, str>);
-
-impl TopicName {
-    /// Returns the topic `name`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `name` is not a topic. In a constant, this is a compile-time error.
-    ///
-    /// # Examples
-    ///
-    /// A constant that is not a topic fails to compile:
-    ///
-    /// ```compile_fail,E0080
-    /// const TOPIC: schema::TopicName = schema::TopicName::from_static("locket:Status");
-    /// ```
-    #[must_use]
-    pub const fn from_static(name: &'static str) -> TopicName {
-        assert!(is_topic(name.as_bytes()), "a topic is a package's name");
-        TopicName(Cow::Borrowed(name))
-    }
-
-    /// Returns the text of the topic.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
 
 /// Returns whether `bytes` are `namespace:name`, optionally followed by `@` and a major version,
 /// in at most [`MAX_TOPIC`] bytes.
@@ -130,56 +107,13 @@ const fn is_major(bytes: &[u8], start: usize) -> bool {
     true
 }
 
-impl FromStr for TopicName {
-    type Err = ParseError;
-
-    /// Parses a topic.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ParseError`] if the text is not a package name of at most 228 bytes.
-    fn from_str(text: &str) -> Result<TopicName, ParseError> {
-        if is_topic(text.as_bytes()) {
-            Ok(TopicName(Cow::Owned(text.to_owned())))
-        } else {
-            Err(ParseError::new("topic", text))
-        }
-    }
-}
-
-impl Deref for TopicName {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl AsRef<str> for TopicName {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-/// Allows indexing a `BTreeMap<TopicName, _>` by `&str`. `Eq`, `Ord` and `Hash` agree with those
-/// of `str`, as `Borrow` requires.
-impl Borrow<str> for TopicName {
-    fn borrow(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for TopicName {
-    /// Writes the text of the topic.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl Schema for TopicName {
-    /// The schema of a string, because a topic is written as its text.
-    const SCHEMA: &'static NamedType = String::SCHEMA;
-}
+identity::text!(
+    TopicName,
+    is_topic,
+    "a topic is a package's name",
+    ParseError,
+    |text| ParseError::new("topic", text)
+);
 
 /// How long a topic keeps its events, in Kafka's terms: forever, for a retention period, or,
 /// with compaction, the latest event of each key. `component.toml` configures it as

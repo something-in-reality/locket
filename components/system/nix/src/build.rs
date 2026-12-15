@@ -3,7 +3,8 @@
 //! and how a request for that path is answered ([`answer`]).
 
 use locket::schema::declaration::{Built, Declaration};
-use locket::schema::nix::{Build, BuildError, BuildStage, Derivation, Due, StorePath, due};
+use locket::schema::nix::{Build, BuildError, BuildStage, Derivation, StorePath};
+use system::{Due, due};
 
 /// The prefix of the links in [`ROOTS`](system::store::ROOTS) that root a builder's outputs.
 pub(crate) const BUILT: &str = "built";

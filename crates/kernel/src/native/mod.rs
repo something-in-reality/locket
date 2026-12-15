@@ -6,8 +6,8 @@
 
 use std::sync::Arc;
 
+use schema::Request as _;
 use schema::kernel::Declare;
-use schema::native::Request as _;
 use schema::{Principal, Result, interface};
 
 use crate::inner::Inner;

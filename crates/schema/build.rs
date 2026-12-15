@@ -26,7 +26,7 @@ const PACKAGES: [&str; 10] = [
 /// Where the requests find their types: each record, variant, enum and flags is wit-bindgen's,
 /// in `crate::provider::bindings`, except the types `schema` defines itself.
 const TYPES: requests::Types<'static> = requests::Types {
-    request: "crate::native::Request",
+    request: "crate::Request",
     bindings: "crate::provider::bindings",
     own: &[
         (

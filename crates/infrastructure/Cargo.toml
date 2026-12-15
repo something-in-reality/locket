@@ -11,11 +11,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-# Requests through `wasi:http/client`, which `http` builds on.
-locket = { workspace = true, features = ["http"] }
+locket.workspace = true
+# Requests through `wasi:http/client`.
 bytes.workspace = true
 http.workspace = true
-wasip3.workspace = true
+http-body-util.workspace = true
+wasip3 = { workspace = true, features = ["http-compat"] }
 ruzstd.workspace = true
 # A credential written on a disk's ESP as the disk passes.
 fatfs.workspace = true

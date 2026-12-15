@@ -103,19 +103,6 @@ impl<E: Event, D: Database> Topic<E, D> {
         self.put(Put::set(event)).await
     }
 
-    /// Publishes `event`, with `body` as its body, as the newest event of its key, and returns
-    /// its offset.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`Topic::set`], and the body's own error if it ends incomplete.
-    pub async fn set_with(&self, event: &E, body: D::Contents) -> Result<Offset, D::Error>
-    where
-        E::Key: fmt::Display,
-    {
-        self.put(Put::set(event).body(body)).await
-    }
-
     /// Publishes `event` as the newest event of its key if the key's newest offset is `expected`
     /// ([`Table::offset`]), and returns its offset; otherwise returns the conflict, which holds
     /// the key's newest offset.

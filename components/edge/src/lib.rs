@@ -40,6 +40,7 @@ pub mod proxy;
 mod relay;
 mod run;
 mod state;
+pub mod tcp;
 mod web;
 
 /// The wit-bindgen bindings for the world in `world.wit`, and the exports of [`Edge`].

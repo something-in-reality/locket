@@ -11,10 +11,6 @@ publish.workspace = true
 workspace = true
 
 [features]
-# `tcp`: a listener and a connection over `wasi:sockets`, as tokio's I/O traits.
-sockets = ["dep:tokio"]
-# `http`: requests through `wasi:http/client`.
-http = ["dep:http", "dep:http-body-util", "dep:bytes"]
 # `test-utils`: the canonical locket as values (`schema::test`), for unit tests.
 test-utils = ["schema/test-utils"]
 
@@ -28,10 +24,6 @@ backon.workspace = true
 futures.workspace = true
 # The error of an event that is not its topic's type.
 postcard.workspace = true
-tokio = { workspace = true, optional = true }
-http = { workspace = true, optional = true }
-http-body-util = { workspace = true, optional = true }
-bytes = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The WIT under `wit/`, resolved, as the tests read it.

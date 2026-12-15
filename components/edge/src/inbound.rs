@@ -4,10 +4,10 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use crate::tcp::{Listener, Tcp};
 use locket::schema::declaration::Tls;
 use locket::schema::edge::{Forwarded, HTTP, Port, Route};
 use locket::schema::{Error, Hostname, Result};
-use locket::tcp::{Listener, Tcp};
 use rustls::ServerConfig;
 use tokio::io::{AsyncRead, AsyncWrite};
 use wasip3::sockets::types::ErrorCode;

@@ -1,14 +1,24 @@
-//! A vendor's REST API, called with a bearer token and JSON through `locket::http`.
+//! A vendor's REST API, called through `wasi:http/client` with a bearer token and JSON.
+//!
+//! [`send`] sends a request with [`USER_AGENT`] and returns its response with the whole body. If
+//! `wasi:http` does not send a request, the request is rejected if the component has no grant for
+//! its host, and should be sent again otherwise.
 //!
 //! An error response that the host may later resolve, which is a rate limit (429), a server
 //! error (5xx), or an error the response body marks as transient, becomes [`Error::Retry`]. Any
 //! other error response becomes [`Error::Reject`], with the host's reason ([`Answer::success`]).
 
 use bytes::Bytes;
-use http::{HeaderMap, Method, Request, StatusCode, header};
+use http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header};
+use http_body_util::{BodyExt as _, Full};
 use locket::schema::{Error, Result};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use wasip3::http::types::ErrorCode;
+use wasip3::http_compat::{http_from_wasi_response, http_into_wasi_request};
+
+/// The `User-Agent` of every request, which some hosts require.
+pub const USER_AGENT: &str = concat!("locket/", env!("CARGO_PKG_VERSION"));
 
 /// Returns a `method` request to `uri` with `body` and the bearer token `token`.
 ///
@@ -59,20 +69,43 @@ pub struct Reason {
     pub transient: bool,
 }
 
-/// Sends `request` with [`locket::http::send`] and returns the response, with the request's host.
+/// Sends `request` with [`USER_AGENT`], and returns the response with its whole body and the
+/// request's host.
 ///
 /// # Errors
 ///
-/// As [`locket::http::send`].
-pub async fn send(request: Request<Bytes>) -> Result<Answer> {
+/// Returns [`Error::Reject`] if the component has no grant for the request's host or the request
+/// is invalid, and [`Error::Retry`] if the host does not respond.
+pub async fn send(mut request: Request<Bytes>) -> Result<Answer> {
     let host = request.uri().host().unwrap_or_default().to_owned();
-    let (parts, body) = locket::http::send(request).await?.into_parts();
+    request
+        .headers_mut()
+        .insert(header::USER_AGENT, HeaderValue::from_static(USER_AGENT));
+    let failed = |code: ErrorCode| unsent(&host, &code);
+    let request = http_into_wasi_request(request.map(Full::new))
+        .map_err(|code| Error::Reject(format!("invalid request to {host}: {code:?}")))?;
+    let response = wasip3::http::client::send(request).await.map_err(failed)?;
+    let response = http_from_wasi_response(response).map_err(failed)?;
+    let (parts, body) = response.into_parts();
+    let body = body.collect().await.map_err(failed)?.to_bytes();
     Ok(Answer {
         host,
         status: parts.status,
         headers: parts.headers,
         body,
     })
+}
+
+/// Returns the error for a request to `host` that `wasi:http` did not send, or whose response
+/// did not arrive complete: [`Error::Reject`] if the component has no grant for the host, and
+/// [`Error::Retry`] otherwise.
+fn unsent(host: &str, code: &ErrorCode) -> Error {
+    match code {
+        ErrorCode::HttpRequestDenied => {
+            Error::Reject(format!("permission denied: `{host}` is not granted"))
+        }
+        code => Error::Retry(format!("no response from {host}: {code:?}")),
+    }
 }
 
 impl Answer {

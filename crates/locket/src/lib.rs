@@ -29,10 +29,7 @@
 //! [`retry`] runs a round of a component's work again after each transient failure, with
 //! `backon`'s exponential backoff on `wasi:clocks` ([`sleep`]).
 //!
-//! [`filesystem`] accesses the directories that the component has grants for. With the feature
-//! `sockets`, [`tcp`] provides TCP through `wasi:sockets`: a listener, and a connection that
-//! implements tokio's `AsyncRead` and `AsyncWrite`. With the feature `http`, [`http`] sends
-//! requests through `wasi:http/client`.
+//! [`filesystem`] accesses the directories that the component has grants for.
 //!
 //! The bindings compile on every target but call the host only on WebAssembly, so a component's
 //! logic and glue code can be checked and unit-tested natively.
@@ -88,10 +85,6 @@ pub use bindings::locket::{component, database, identity, proc};
 pub use bindings::wasi::config;
 
 pub mod filesystem;
-#[cfg(feature = "http")]
-pub mod http;
-#[cfg(feature = "sockets")]
-pub mod tcp;
 mod topic;
 
 pub use topic::{Contents, Database, End, Followed, Items, Subscription, Topic, Writer};

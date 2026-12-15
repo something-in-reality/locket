@@ -14,7 +14,7 @@ workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-locket = { workspace = true, features = ["sockets"] }
+locket.workspace = true
 wasip3 = { workspace = true, features = ["http-compat"] }
 wit-bindgen.workspace = true
 futures.workspace = true

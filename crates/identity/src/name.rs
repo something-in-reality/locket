@@ -1,15 +1,10 @@
 //! [`Name`], the DNS label that names a locket, a host or a component.
 
-use std::borrow::{Borrow, Cow};
-use std::fmt;
-use std::ops::Deref;
-use std::str::FromStr;
+use std::borrow::Cow;
 
-use postcard_schema::Schema;
-use postcard_schema::schema::NamedType;
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
-use crate::error::{Error, Result};
+use crate::error::Error;
 
 /// The maximum length of a label, as specified by RFC 1035.
 const MAX_LEN: usize = 63;
@@ -38,44 +33,16 @@ const EXPECTED: &str = "a DNS label of lowercase letters, digits and `-`, beginn
 /// assert!("Dev_3".parse::<Name>().is_err());
 /// # Ok::<(), identity::Error>(())
 /// ```
+///
+/// A constant that is not a DNS label fails to compile:
+///
+/// ```compile_fail,E0080
+/// const NAME: identity::Name = identity::Name::from_static("Dev_3");
+/// ```
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
 )]
 pub struct Name(Cow<'static, str>);
-
-impl Name {
-    /// Returns the name `label`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `label` is not a DNS label. In a constant, this is a compile-time error.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::Name;
-    ///
-    /// const LOG: Name = Name::from_static("log");
-    /// assert_eq!(LOG, "log");
-    /// ```
-    ///
-    /// A constant that is not a DNS label fails to compile:
-    ///
-    /// ```compile_fail,E0080
-    /// const NAME: identity::Name = identity::Name::from_static("Dev_3");
-    /// ```
-    #[must_use]
-    pub const fn from_static(label: &'static str) -> Name {
-        assert!(is_label(label.as_bytes()), "a name is a DNS label");
-        Name(Cow::Borrowed(label))
-    }
-
-    /// Returns the label.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
 
 /// Returns whether `bytes` are a DNS label of at most [`MAX_LEN`] bytes.
 const fn is_label(bytes: &[u8]) -> bool {
@@ -100,91 +67,13 @@ const fn alphanumeric(byte: u8) -> bool {
     byte.is_ascii_lowercase() || byte.is_ascii_digit()
 }
 
-impl FromStr for Name {
-    type Err = Error;
-
-    /// Parses a DNS label.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Value`] if the text is not a name.
-    fn from_str(text: &str) -> Result<Name> {
-        Name::try_from(text.to_owned())
+crate::text!(Name, is_label, "a name is a DNS label", Error, |found| {
+    Error::Value {
+        expected: EXPECTED,
+        found,
+        source: None,
     }
-}
-
-impl TryFrom<String> for Name {
-    type Error = Error;
-
-    /// Parses a DNS label, reusing the parsed `String`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Value`] if the text is not a name.
-    fn try_from(text: String) -> Result<Name> {
-        if is_label(text.as_bytes()) {
-            Ok(Name(Cow::Owned(text)))
-        } else {
-            Err(Error::Value {
-                expected: EXPECTED,
-                found: text,
-                source: None,
-            })
-        }
-    }
-}
-
-impl From<Name> for String {
-    fn from(name: Name) -> String {
-        name.0.into_owned()
-    }
-}
-
-impl Deref for Name {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl AsRef<str> for Name {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for Name {
-    /// Writes the label; `pad` applies the formatter's width and alignment.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(&self.0)
-    }
-}
-
-/// Allows indexing a `BTreeMap<Name, _>` or `HashSet<Name>` by `&str`. `Eq`, `Ord` and `Hash`
-/// agree with those of `str`, as `Borrow` requires.
-impl Borrow<str> for Name {
-    fn borrow(&self) -> &str {
-        &self.0
-    }
-}
-
-impl PartialEq<str> for Name {
-    fn eq(&self, other: &str) -> bool {
-        *self.0 == *other
-    }
-}
-
-impl PartialEq<&str> for Name {
-    fn eq(&self, other: &&str) -> bool {
-        *self.0 == **other
-    }
-}
-
-impl Schema for Name {
-    /// The schema of a string, because a name is written as its text.
-    const SCHEMA: &'static NamedType = String::SCHEMA;
-}
+});
 
 #[cfg(test)]
 mod tests {

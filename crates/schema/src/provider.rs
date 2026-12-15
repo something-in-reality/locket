@@ -24,7 +24,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use crate::native::Request;
+use crate::Request;
 use crate::{ParseError, declaration};
 
 /// The wit-bindgen types of the `types` interfaces of `locket:provider`, `locket:machine`,
@@ -347,109 +347,5 @@ impl Change {
             Change::Create(resource) | Change::Delete(resource) => resource,
             Change::Update(update) | Change::Replace(update) => &update.to,
         }
-    }
-}
-
-/// Returns the changes that turn an account whose resources owned by the locket are `held` into
-/// one whose resources are `stated`.
-///
-/// A resource is identified by its kind and name. An existing resource with the name of a
-/// declared one is updated to it, unless their states are equal, and an existing resource whose
-/// name is not declared is deleted. Each declared resource is first paired with an existing
-/// resource of the same name and state, so among several resources with the same name, only
-/// those that differ change. The changes follow the order of `stated`, then of `held`.
-///
-/// # Examples
-///
-/// ```
-/// use schema::provider::{Change, Resource};
-///
-/// let thing = |name: &str, state: &str| Resource {
-///     kind: "setting".into(),
-///     name: name.into(),
-///     state: state.into(),
-/// };
-/// let changes = schema::provider::diff(vec![thing("ssl", "strict")], vec![thing("ipv6", "on")]);
-/// assert_eq!(
-///     changes,
-///     [Change::Create(thing("ssl", "strict")), Change::Delete(thing("ipv6", "on"))]
-/// );
-/// ```
-pub fn diff(stated: Vec<Resource>, held: Vec<Resource>) -> Vec<Change> {
-    let mut held: Vec<Option<Resource>> = held.into_iter().map(Some).collect();
-    let mut unpaired = Vec::new();
-    for stated in stated {
-        let agreeing = held
-            .iter_mut()
-            .find(|held| held.as_ref().is_some_and(|held| *held == stated));
-        match agreeing {
-            Some(held) => *held = None,
-            None => unpaired.push(stated),
-        }
-    }
-    let mut changes = Vec::new();
-    for to in unpaired {
-        let from = held
-            .iter_mut()
-            .find(|held| held.as_ref().is_some_and(|held| named(held, &to)))
-            .and_then(Option::take);
-        changes.push(match from {
-            Some(from) => Change::Update(Update { from, to }),
-            None => Change::Create(to),
-        });
-    }
-    changes.extend(held.into_iter().flatten().map(Change::Delete));
-    changes
-}
-
-/// Returns whether `a` and `b` are the same resource, with the same kind and name.
-fn named(a: &Resource, b: &Resource) -> bool {
-    a.kind == b.kind && a.name == b.name
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Change, Resource, Update, diff};
-
-    #[test]
-    fn diff_creates_updates_and_deletes_by_kind_and_name() {
-        let thing = |kind: &str, name: &str, state: &str| Resource {
-            kind: kind.into(),
-            name: name.into(),
-            state: state.into(),
-        };
-        let stated = vec![
-            thing("setting", "ipv6", "on"),
-            thing("setting", "ssl", "strict"),
-        ];
-        let held = vec![
-            thing("setting", "ssl", "full"),
-            thing("record", "ipv6", "on"),
-        ];
-        let changes = [
-            Change::Create(thing("setting", "ipv6", "on")),
-            Change::Update(Update {
-                from: thing("setting", "ssl", "full"),
-                to: thing("setting", "ssl", "strict"),
-            }),
-            Change::Delete(thing("record", "ipv6", "on")),
-        ];
-        assert_eq!(diff(stated, held), changes);
-    }
-
-    #[test]
-    fn diff_changes_only_the_differing_of_one_name() {
-        let record = |address: &str| Resource {
-            kind: "record".into(),
-            name: "example.org A".into(),
-            state: address.into(),
-        };
-        let stated = ["192.0.2.1", "192.0.2.2", "192.0.2.3"].map(record).to_vec();
-        let held = ["192.0.2.9", "192.0.2.2", "192.0.2.1"].map(record).to_vec();
-        let update = Update {
-            from: record("192.0.2.9"),
-            to: record("192.0.2.3"),
-        };
-        assert_eq!(diff(stated, held), [Change::Update(update)]);
     }
 }

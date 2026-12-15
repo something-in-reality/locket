@@ -7,14 +7,10 @@
 
 use std::collections::BTreeMap;
 
-use postcard_schema::Schema;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
-
 use crate::declaration::{Grants, Mode, Signed, World};
 use crate::interface;
 use crate::kernel::{Declare, Diagnostic, Status};
-use crate::{Event, Name};
+use crate::{Event, Name, Request as _};
 
 /// The kernel, on every host.
 pub const KERNEL: &str = "kernel";
@@ -22,20 +18,6 @@ pub const KERNEL: &str = "kernel";
 /// The database, on every host: a member of its Raft group on a host with the role `database`
 /// or `replica`, and a client of the members on any other.
 pub const DATABASE: &str = "database";
-
-/// A request that one native component sends another, and the type of its response: a call to
-/// one function of an interface.
-///
-/// Its value is sent as postcard; a stream it carries in either direction uses the wire format.
-pub trait Request: Serialize + DeserializeOwned + Schema + Send + 'static {
-    /// The interface whose handler receives the request, as a world names it, such as
-    /// `locket:kernel/kernel@2.0.0`.
-    const INTERFACE: &'static str;
-    /// The function of the interface that the request calls.
-    const FUNCTION: &'static str;
-    /// The handler's response.
-    type Response: Serialize + DeserializeOwned + Schema + Send + 'static;
-}
 
 /// Returns the name, world and grants of each native component.
 ///

@@ -72,8 +72,6 @@ pub mod interface {
     pub const DATABASE: &str = crate::database::INTERFACE;
     /// `locket:database/peer`: the requests between the instances of `database`.
     pub const PEER: &str = crate::database::PEER;
-    /// `locket:component/types`: the `error` that any request may return.
-    pub const COMPONENT_TYPES: &str = "locket:component/types@1.0.0";
     /// `locket:proc/proc`: runs a program on the host.
     pub const PROC: &str = "locket:proc/proc@1.0.0";
     /// `locket:machine/provider`: a provider of machines.
@@ -91,11 +89,22 @@ pub mod interface {
     pub const IDENTITY: &str = "locket:identity/identity@1.0.0";
     /// `locket:nix/store`: a nix store, read in nix's export format.
     pub const NIX_STORE: &str = crate::nix::STORE;
-    /// `locket:nix/copy`: a nix store that takes store objects in nix's export format.
-    pub const NIX_COPY: &str = crate::nix::COPY;
     /// `locket:secrets/opener`: exported by the component that installs its host's secrets,
     /// which it receives as its settings.
     pub const OPENER: &str = "locket:secrets/opener@1.0.0";
+}
+
+/// A call to one function of an interface, and the type of its response.
+///
+/// Its value is sent as postcard; a stream it carries in either direction uses the wire format.
+pub trait Request: Serialize + DeserializeOwned + Schema + Send + 'static {
+    /// The interface whose handler receives the request, as a world names it, such as
+    /// `locket:kernel/kernel@2.0.0`.
+    const INTERFACE: &'static str;
+    /// The function of the interface that the request calls.
+    const FUNCTION: &'static str;
+    /// The handler's response.
+    type Response: Serialize + DeserializeOwned + Schema + Send + 'static;
 }
 
 /// The sender of a request, as verified by the kernel that delivers it.

@@ -17,11 +17,11 @@ use futures::stream::BoxStream;
 use identity::{Root, Seed};
 use kernel::{Kernel, Message};
 use manifest::{Account, Class, Note};
+use schema::Request;
 use schema::declaration::{
     Built, Component, Declaration, Forward, Grants, Host, Mode, Platform, Source,
 };
 use schema::interface::{ACCOUNT, BUCKET, MACHINE};
-use schema::native::Request;
 use schema::provider::{Change, Outcome, Resources, Update, bucket, dns, machine};
 use schema::{Name, Retention};
 use serde::Serialize;

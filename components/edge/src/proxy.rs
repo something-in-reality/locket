@@ -7,8 +7,8 @@
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
+use crate::tcp::{Listener, Tcp};
 use locket::schema::{Error, Result};
-use locket::tcp::{Listener, Tcp};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use wasip3::sockets::types::ErrorCode;
 

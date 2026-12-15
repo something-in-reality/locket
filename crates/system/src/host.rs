@@ -21,12 +21,12 @@ use std::time::Duration;
 
 use locket::proc::proc::Command;
 use locket::schema::declaration::Declaration;
-use locket::schema::nix::{Due, Stage, StorePath, Switch, SwitchError, due};
+use locket::schema::nix::{Stage, StorePath, Switch, SwitchError};
 use locket::schema::{Name, Transient as _};
 use locket::{Followed, Process, Topic, setting, sleep};
 
 use crate::store;
-use crate::{Error, Result};
+use crate::{Due, Error, Result, due};
 
 /// The delay before a round observes a host again while a unit or a job is changing it.
 const POLL: Duration = Duration::from_secs(5);

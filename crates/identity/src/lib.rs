@@ -65,6 +65,7 @@ mod level;
 mod name;
 mod sealed;
 mod seed;
+mod text;
 mod token;
 
 pub use credential::{Credential, Names};

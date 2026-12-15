@@ -255,43 +255,6 @@ pub struct Attempt {
     pub ended: bool,
 }
 
-/// The next step for work specified by a declaration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Due {
-    /// Start a new attempt at the declaration's serial.
-    Begin,
-    /// Resume the attempt at the declaration's serial, which has not ended.
-    Resume,
-    /// Nothing: the attempt at the declaration's serial ended, either successfully or rejected.
-    Done,
-}
-
-/// Returns the next step for work specified by the declaration with `serial`, given the last
-/// attempt.
-///
-/// If there is no attempt or the attempt is for an older serial, a new attempt begins. An attempt
-/// at this serial that has not ended is resumed. An attempt at this serial that has ended is final
-/// until a declaration with a newer serial. A transient failure within an attempt is retried and
-/// never ends the attempt.
-///
-/// # Examples
-///
-/// ```
-/// use schema::nix::{Attempt, Due, due};
-///
-/// assert_eq!(due(2, None), Due::Begin);
-/// assert_eq!(due(2, Some(Attempt { serial: 1, ended: true })), Due::Begin);
-/// assert_eq!(due(2, Some(Attempt { serial: 2, ended: false })), Due::Resume);
-/// assert_eq!(due(2, Some(Attempt { serial: 2, ended: true })), Due::Done);
-/// ```
-pub fn due(serial: u64, attempt: Option<Attempt>) -> Due {
-    match attempt {
-        Some(attempt) if attempt.serial >= serial && attempt.ended => Due::Done,
-        Some(attempt) if attempt.serial >= serial => Due::Resume,
-        Some(_) | None => Due::Begin,
-    }
-}
-
 include!(concat!(env!("OUT_DIR"), "/nix.rs"));
 
 #[cfg(test)]
@@ -299,14 +262,6 @@ mod tests {
     use expect_test::expect;
 
     use super::*;
-
-    #[test]
-    fn due_begins_resumes_or_stands_by_serial() {
-        let attempt = |serial, ended| Some(Attempt { serial, ended });
-        let attempts = [None, attempt(1, true), attempt(2, false), attempt(2, true)];
-        let expected = [Due::Begin, Due::Begin, Due::Resume, Due::Done];
-        assert_eq!(attempts.map(|attempt| due(2, attempt)), expected);
-    }
 
     #[test]
     fn schemas() {
