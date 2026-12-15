@@ -294,48 +294,22 @@ impl Cloudflare {
     }
 }
 
-impl Google {
-    /// Returns each request to Compute Engine's API that is not a read.
-    #[must_use]
-    pub fn writes(&self) -> Vec<(Method, String)> {
-        self.requests
-            .iter()
-            .filter(|(method, _)| method != Method::GET)
-            .cloned()
-            .collect()
-    }
-}
-
 /// A Google Cloud project.
 ///
-/// It contains, by name, the instances, their disks, and the project's resource policies,
-/// networks, firewall rules, addresses, images and buckets; each bucket's IAM policy; the objects
-/// by bucket and name; the uploads in progress and the completed uploads; the workload identity
+/// It contains Compute Engine's resources by collection and name; the buckets, each bucket's IAM
+/// policy, and the objects by bucket and name; the uploads in progress; the workload identity
 /// pools and their providers; and each access token issued. It also records each request to
-/// Compute Engine's API by its path below the project, the rows the billing export returns for a
-/// query, and each query received.
+/// Compute Engine's API by its path below the project, and the rows the billing export returns
+/// for a query.
 #[derive(Debug, Default)]
 pub struct Google {
-    /// Each instance, by name.
-    pub instances: BTreeMap<String, Value>,
-    /// Each disk, by name.
-    pub disks: BTreeMap<String, Value>,
-    /// Each resource policy, by name.
-    pub policies: BTreeMap<String, Value>,
-    /// Each request received, as its method and path.
+    /// Compute Engine's resources: each collection, such as `instances` or `resourcePolicies`,
+    /// with its resources by name.
+    pub compute: BTreeMap<String, BTreeMap<String, Value>>,
+    /// Each request to Compute Engine's API, as its method and path.
     pub requests: Vec<(Method, String)>,
-    /// Each network, by name.
-    pub networks: BTreeMap<String, Value>,
-    /// Each firewall rule, by name.
-    pub firewalls: BTreeMap<String, Value>,
-    /// Each address, by name.
-    pub addresses: BTreeMap<String, Value>,
-    /// The number of addresses reserved.
-    pub reserved: u8,
     /// The number of times Resource Manager was asked for the project's number.
     pub numbered: usize,
-    /// Each image, by name.
-    pub images: BTreeMap<String, Value>,
     /// Each bucket, by name.
     pub buckets: BTreeMap<String, Value>,
     /// Each bucket's IAM policy, if one is set, by the bucket's name.
@@ -344,8 +318,6 @@ pub struct Google {
     pub objects: BTreeMap<(String, String), Vec<u8>>,
     /// Each upload in progress, as its bucket, its name and the bytes received so far.
     pub uploads: BTreeMap<String, (String, String, Vec<u8>)>,
-    /// Each completed upload, as its name and bytes.
-    pub uploaded: Vec<(String, Vec<u8>)>,
     /// The parts of each multipart XML API upload in progress, by upload id and part number.
     pub(crate) parts: BTreeMap<String, BTreeMap<u32, Vec<u8>>>,
     /// Each workload identity pool, by its id.
@@ -357,46 +329,56 @@ pub struct Google {
     pub(crate) tokens: BTreeMap<String, String>,
     /// The rows the billing export returns for a query.
     pub rows: Vec<Value>,
-    /// Each query received by the billing export.
-    pub queries: Vec<(String, Value)>,
+}
+
+/// The link of the project in Compute Engine's API.
+fn project() -> String {
+    format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}")
+}
+
+/// The fields by which a resource of one collection uses a resource of another: the collection,
+/// the JSON pointer of the link, and the collection linked to. Compute Engine refuses a resource
+/// that uses one that does not exist, and the deletion of a resource another uses.
+const USES: [(&str, &str, &str); 2] = [
+    ("instances", "/networkInterfaces/0/network", "networks"),
+    ("firewalls", "/network", "networks"),
+];
+
+/// Returns the name of the resource that `resource` links to at `pointer`, if it links to one.
+fn used<'a>(resource: &'a Value, pointer: &str) -> Option<&'a str> {
+    resource.pointer(pointer)?.as_str().map(last)
+}
+
+/// Applies the JSON merge patch `patch` to `value` (RFC 7396), as a `PATCH` to Compute Engine's
+/// API does.
+fn merge(value: &mut Value, patch: Value) {
+    match (value, patch) {
+        (Value::Object(value), Value::Object(patch)) => {
+            for (key, patch) in patch {
+                match patch {
+                    Value::Null => {
+                        value.remove(&key);
+                    }
+                    patch => merge(value.entry(key).or_insert(Value::Null), patch),
+                }
+            }
+        }
+        (value, patch) => *value = patch,
+    }
 }
 
 /// Returns Compute Engine's response for a completed operation.
 pub(crate) fn done() -> http::Response<Bytes> {
-    let link = format!(
-        "https://compute.googleapis.com/compute/v1/projects/{PROJECT}/global/operations/operation-1"
-    );
+    let link = format!("{}/global/operations/operation-1", project());
     answer(
         StatusCode::OK,
         &json!({ "kind": "compute#operation", "status": "DONE", "selfLink": link }),
     )
 }
 
-/// Returns Compute Engine's aggregated list of `values` as `kind`, each under the scope named by
-/// its link field `scope` (such as `zone`).
-fn aggregated(values: &BTreeMap<String, Value>, scope: &str, kind: &str) -> http::Response<Bytes> {
-    let mut scopes: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    for value in values.values() {
-        let name = last(value[scope].as_str().unwrap_or_default());
-        let held = scopes.entry(format!("{scope}s/{name}")).or_default();
-        held.push(value.clone());
-    }
-    let items: BTreeMap<String, Value> = scopes
-        .into_iter()
-        .map(|(scope, values)| (scope, json!({ kind: values })))
-        .collect();
-    answer(StatusCode::OK, &json!({ "items": items }))
-}
-
 /// Returns the last segment of `link`.
 fn last(link: &str) -> &str {
     link.rsplit('/').next().unwrap_or(link)
-}
-
-/// Returns a resource policy's path below its project, `regions/<region>/resourcePolicies/<name>`,
-/// from a link to the policy.
-fn policy_path(link: &str) -> &str {
-    link.find("regions/").map_or(link, |start| &link[start..])
 }
 
 /// Returns Compute Engine's response for an invalid request, with `message`.
@@ -416,14 +398,38 @@ pub(crate) fn absent(what: &str) -> http::Response<Bytes> {
 }
 
 impl Google {
+    /// Returns each request to Compute Engine's API that is not a read.
+    #[must_use]
+    pub fn writes(&self) -> Vec<(Method, String)> {
+        self.requests
+            .iter()
+            .filter(|(method, _)| method != Method::GET)
+            .cloned()
+            .collect()
+    }
+
+    /// Returns the resource `name` of the collection `collection`, if it exists.
+    #[must_use]
+    pub fn resource(&self, collection: &str, name: &str) -> Option<&Value> {
+        self.compute.get(collection)?.get(name)
+    }
+
+    /// Returns the resources of the collection `collection`.
+    fn resources(&self, collection: &str) -> impl Iterator<Item = &Value> {
+        self.compute
+            .get(collection)
+            .into_iter()
+            .flat_map(BTreeMap::values)
+    }
+
     /// Returns the raw disk that the boot disk of `instance` is created from: the disk in the
     /// archive from which its image was imported. Returns `None` if the instance, its image or
     /// the archive does not exist.
     pub(crate) fn boot(&self, instance: &str) -> Option<Vec<u8>> {
-        let disks = self.instances.get(instance)?["disks"].as_array()?;
+        let disks = self.resource("instances", instance)?["disks"].as_array()?;
         let boot = disks.iter().find(|disk| disk["boot"] == json!(true))?;
         let image = last(boot["initializeParams"]["sourceImage"].as_str()?);
-        let source = self.images.get(image)?["rawDisk"]["source"].as_str()?;
+        let source = self.resource("images", image)?["rawDisk"]["source"].as_str()?;
         let source = source.strip_prefix("https://storage.googleapis.com/")?;
         let (bucket, object) = source.split_once('/')?;
         let archive = self.objects.get(&(bucket.to_owned(), object.to_owned()))?;
@@ -433,7 +439,7 @@ impl Google {
     /// Returns the public address of the instance `instance`, or `None` if it has none.
     #[must_use]
     pub fn address(&self, instance: &str) -> Option<IpAddr> {
-        let instance = self.instances.get(instance)?;
+        let instance = self.resource("instances", instance)?;
         let address = &instance["networkInterfaces"][0]["accessConfigs"][0]["natIP"];
         address.as_str()?.parse().ok()
     }
@@ -502,278 +508,184 @@ impl Google {
         }
     }
 
-    /// Responds to a request to Compute Engine's API for `path`, relative to the project.
+    /// Responds to a request to Compute Engine's API for `path`, relative to the project: a list
+    /// of a collection, of its resources in one scope or aggregated by scope; or an insert, a get,
+    /// a patch or a delete of a resource. Any other request, such as an action on a disk or an
+    /// instance, is not modelled, and is answered that its resource does not exist.
     fn compute(&mut self, method: &Method, path: &str, body: Value) -> http::Response<Bytes> {
         self.requests.push((method.clone(), path.to_owned()));
         let segments: Vec<&str> = path.split('/').collect();
-        let items = |values: &BTreeMap<String, Value>| json!({ "items": values.values().collect::<Vec<_>>() });
-        let link = format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}");
-        match (method.clone(), segments.as_slice()) {
-            (Method::GET, ["aggregated", "instances"]) => {
-                aggregated(&self.instances, "zone", "instances")
+        let (scope, rest) = match segments.as_slice() {
+            ["aggregated", collection] if method == Method::GET => {
+                return self.aggregated(collection);
             }
-            (Method::POST, ["zones", zone, "instances"]) => {
-                let mut instance = body;
-                let name = instance["name"].as_str().unwrap_or_default().to_owned();
-                let network = instance["networkInterfaces"][0]["network"].as_str();
-                let network = last(network.unwrap_or_default()).to_owned();
-                if !self.networks.contains_key(&network) {
-                    return absent(&format!("network {network}"));
-                }
-                instance["zone"] = json!(format!("{link}/zones/{zone}"));
-                instance["machineType"] = json!(format!(
-                    "{link}/{}",
-                    instance["machineType"].as_str().unwrap_or_default()
-                ));
-                let mut made = Vec::new();
-                if let Some(disks) = instance["disks"].as_array_mut() {
-                    for disk in disks {
-                        let size = disk["initializeParams"]["diskSizeGb"].as_str();
-                        let size = size.unwrap_or("10").to_owned();
-                        let named = disk["initializeParams"]["diskName"].as_str();
-                        let named = named.unwrap_or_default().to_owned();
-                        let source = format!("{link}/zones/{zone}/disks/{named}");
-                        disk["diskSizeGb"] = json!(size);
-                        disk["source"] = json!(source);
-                        made.push(json!({
-                            "name": named, "zone": format!("{link}/zones/{zone}"),
-                            "sizeGb": size, "selfLink": source, "resourcePolicies": [],
-                        }));
+            ["global", rest @ ..] => ("global".to_owned(), rest),
+            [kind @ ("zones" | "regions"), name, rest @ ..] => (format!("{kind}/{name}"), rest),
+            _ => return absent(path),
+        };
+        match (method.clone(), rest) {
+            (Method::GET, [collection]) => {
+                let items: Vec<&Value> = self.resources(collection).collect();
+                answer(StatusCode::OK, &json!({ "items": items }))
+            }
+            (Method::POST, [collection]) => self.insert(&scope, collection, body),
+            (Method::GET, [collection, name]) => match self.resource(collection, name) {
+                Some(resource) => answer(StatusCode::OK, resource),
+                None => absent(name),
+            },
+            (Method::PATCH, [collection, name]) => {
+                let resources = self.compute.get_mut(*collection);
+                match resources.and_then(|resources| resources.get_mut(*name)) {
+                    Some(resource) => {
+                        merge(resource, body);
+                        done()
                     }
-                }
-                instance["networkInterfaces"][0]["networkIP"] = json!("10.128.0.2");
-                let access = &mut instance["networkInterfaces"][0]["accessConfigs"][0];
-                if access["natIP"].is_null() {
-                    access["natIP"] = json!(ADDRESS);
-                }
-                let address = access["natIP"].clone();
-                let held = |other: &Value| {
-                    other["networkInterfaces"][0]["accessConfigs"][0]["natIP"] == address
-                };
-                if self.instances.values().any(held) {
-                    let message = format!(
-                        "The IP address {} is already being used by another resource.",
-                        address.as_str().unwrap_or_default()
-                    );
-                    return answer(
-                        StatusCode::BAD_REQUEST,
-                        &json!({ "error": { "code": 400, "message": message } }),
-                    );
-                }
-                self.instances.insert(name, instance);
-                for disk in made {
-                    let named = disk["name"].as_str().unwrap_or_default().to_owned();
-                    self.disks.insert(named, disk);
-                }
-                done()
-            }
-            (Method::GET, ["aggregated", "disks"]) => aggregated(&self.disks, "zone", "disks"),
-            (Method::GET, ["zones", _, "disks", name]) => match self.disks.get(*name) {
-                Some(disk) => answer(StatusCode::OK, disk),
-                None => absent(name),
-            },
-            (Method::POST, ["zones", _, "disks", name, "resize"]) => {
-                let size = body["sizeGb"].clone();
-                let Some(disk) = self.disks.get_mut(*name) else {
-                    return absent(name);
-                };
-                disk["sizeGb"] = size.clone();
-                let source = disk["selfLink"].clone();
-                let attached = self
-                    .instances
-                    .values_mut()
-                    .filter_map(|instance| instance["disks"].as_array_mut())
-                    .flatten()
-                    .filter(|attached| attached["source"] == source);
-                for attached in attached {
-                    attached["diskSizeGb"] = size.clone();
-                }
-                done()
-            }
-            (Method::POST, ["zones", _, "disks", name, change]) => {
-                let Some(disk) = self.disks.get_mut(*name) else {
-                    return absent(name);
-                };
-                let named: Vec<String> = body["resourcePolicies"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|policy| Some(policy_path(policy.as_str()?).to_owned()))
-                    .collect();
-                let held = disk["resourcePolicies"].as_array_mut();
-                let Some(held) = held else {
-                    return absent(name);
-                };
-                match *change {
-                    "addResourcePolicies" => {
-                        held.extend(named.iter().map(|path| json!(format!("{link}/{path}"))));
-                    }
-                    "removeResourcePolicies" => held.retain(|policy| {
-                        let path = policy_path(policy.as_str().unwrap_or_default());
-                        !named.iter().any(|named| named == path)
-                    }),
-                    _ => return absent(change),
-                }
-                done()
-            }
-            (Method::GET, ["aggregated", "resourcePolicies"]) => {
-                aggregated(&self.policies, "region", "resourcePolicies")
-            }
-            (Method::POST, ["regions", region, "resourcePolicies"]) => {
-                let mut policy = body;
-                let name = policy["name"].as_str().unwrap_or_default().to_owned();
-                policy["region"] = json!(format!("{link}/regions/{region}"));
-                policy["selfLink"] =
-                    json!(format!("{link}/regions/{region}/resourcePolicies/{name}"));
-                policy["status"] = json!("READY");
-                self.policies.insert(name, policy);
-                done()
-            }
-            (Method::GET, ["regions", _, "resourcePolicies", name]) => {
-                match self.policies.get(*name) {
-                    Some(policy) => answer(StatusCode::OK, policy),
                     None => absent(name),
                 }
             }
-            (Method::PATCH, ["regions", _, "resourcePolicies", name]) => {
-                let Some(policy) = self.policies.get_mut(*name) else {
-                    return absent(name);
-                };
-                let changed = &body["snapshotSchedulePolicy"];
-                for field in ["schedule", "retentionPolicy"] {
-                    if !changed[field].is_null() {
-                        policy["snapshotSchedulePolicy"][field] = changed[field].clone();
-                    }
-                }
-                done()
-            }
-            (Method::DELETE, ["regions", region, "resourcePolicies", name]) => {
-                let path = format!("regions/{region}/resourcePolicies/{name}");
-                let user = self.disks.values().find(|disk| {
-                    let policies = disk["resourcePolicies"].as_array().into_iter().flatten();
-                    policies
-                        .filter_map(Value::as_str)
-                        .any(|policy| policy_path(policy) == path)
-                });
-                if let Some(user) = user {
-                    let message = format!(
-                        "The resource_policy resource '{path}' is already being used by '{}'",
-                        user["selfLink"].as_str().unwrap_or_default()
-                    );
-                    return answer(
-                        StatusCode::BAD_REQUEST,
-                        &json!({ "error": { "code": 400, "message": message } }),
-                    );
-                }
-                match self.policies.remove(*name) {
-                    Some(_) => done(),
-                    None => absent(name),
-                }
-            }
-            (Method::GET, ["aggregated", "addresses"]) => {
-                aggregated(&self.addresses, "region", "addresses")
-            }
-            (Method::POST, ["regions", region, "addresses"]) => {
-                let mut address = body;
-                let name = address["name"].as_str().unwrap_or_default().to_owned();
-                address["region"] = json!(format!("{link}/regions/{region}"));
-                address["address"] = json!(format!("203.0.113.{}", 7 + self.reserved));
-                address["status"] = json!("RESERVED");
-                self.reserved += 1;
-                self.addresses.insert(name, address);
-                done()
-            }
-            (Method::GET, ["regions", _, "addresses", name]) => match self.addresses.get(*name) {
-                Some(address) => answer(StatusCode::OK, address),
-                None => absent(name),
-            },
-            (Method::DELETE, ["regions", _, "addresses", name]) => {
-                match self.addresses.remove(*name) {
-                    Some(_) => done(),
-                    None => absent(name),
-                }
-            }
-            (Method::GET, ["zones", _, "instances", name]) => match self.instances.get(*name) {
-                Some(instance) => answer(StatusCode::OK, instance),
-                None => absent(name),
-            },
-            (Method::DELETE, ["zones", _, "instances", name]) => {
-                let Some(instance) = self.instances.remove(*name) else {
-                    return absent(name);
-                };
-                let attached = instance["disks"].as_array().cloned().unwrap_or_default();
-                let deleted = attached
-                    .iter()
-                    .filter(|attached| attached["autoDelete"] == json!(true))
-                    .filter_map(|attached| Some(last(attached["source"].as_str()?).to_owned()));
-                for disk in deleted.collect::<Vec<_>>() {
-                    self.disks.remove(&disk);
-                }
-                done()
-            }
-            (Method::GET, ["global", "images"]) => answer(StatusCode::OK, &items(&self.images)),
-            (Method::POST, ["global", "images"]) => {
-                let mut image = body;
-                image["status"] = json!("READY");
-                let name = image["name"].as_str().unwrap_or_default().to_owned();
-                self.images.insert(name, image);
-                done()
-            }
-            (Method::DELETE, ["global", "images", name]) => match self.images.remove(*name) {
-                Some(_) => done(),
-                None => absent(name),
-            },
-            (Method::GET, ["global", "networks"]) => answer(StatusCode::OK, &items(&self.networks)),
-            (Method::GET, ["global", "networks", name]) => match self.networks.get(*name) {
-                Some(network) => answer(StatusCode::OK, network),
-                None => absent(name),
-            },
-            (Method::POST, ["global", "networks"]) => {
-                let name = body["name"].as_str().unwrap_or_default().to_owned();
-                self.networks.insert(name, body);
-                done()
-            }
-            (Method::DELETE, ["global", "networks", name]) => {
-                let on = |network: &Value| last(network.as_str().unwrap_or_default()) == *name;
-                let interface = |instance: &Value| on(&instance["networkInterfaces"][0]["network"]);
-                let used = self.instances.values().any(interface)
-                    || self.firewalls.values().any(|rule| on(&rule["network"]));
-                if used {
-                    return invalid(&format!(
-                        "The network resource 'projects/{PROJECT}/global/networks/{name}' is already being used"
-                    ));
-                }
-                match self.networks.remove(*name) {
-                    Some(_) => done(),
-                    None => absent(name),
-                }
-            }
-            (Method::GET, ["global", "firewalls"]) => {
-                answer(StatusCode::OK, &items(&self.firewalls))
-            }
-            (Method::GET, ["global", "firewalls", name]) => match self.firewalls.get(*name) {
-                Some(rule) => answer(StatusCode::OK, rule),
-                None => absent(name),
-            },
-            (Method::POST, ["global", "firewalls"]) => {
-                let name = body["name"].as_str().unwrap_or_default().to_owned();
-                let network = last(body["network"].as_str().unwrap_or_default()).to_owned();
-                if !self.networks.contains_key(&network) {
-                    return absent(&format!("network {network}"));
-                }
-                self.firewalls.insert(name, body);
-                done()
-            }
-            (Method::PATCH, ["global", "firewalls", name]) => {
-                self.firewalls.insert((*name).to_owned(), body);
-                done()
-            }
-            (Method::DELETE, ["global", "firewalls", name]) => match self.firewalls.remove(*name) {
-                Some(_) => done(),
-                None => absent(name),
-            },
+            (Method::DELETE, [collection, name]) => self.delete(collection, name),
             _ => absent(path),
         }
+    }
+
+    /// Returns the aggregated list of `collection`: its resources grouped by scope, a zone or a
+    /// region.
+    fn aggregated(&self, collection: &str) -> http::Response<Bytes> {
+        let project = format!("{}/", project());
+        let mut scopes: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
+        for resource in self.resources(collection) {
+            let link = resource["zone"].as_str().or(resource["region"].as_str());
+            let link = link.unwrap_or_default();
+            scopes
+                .entry(link.strip_prefix(&project).unwrap_or(link))
+                .or_default()
+                .push(resource);
+        }
+        let items: BTreeMap<String, Value> = (scopes.into_iter())
+            .map(|(scope, resources)| (scope.to_owned(), json!({ collection: resources })))
+            .collect();
+        answer(StatusCode::OK, &json!({ "items": items }))
+    }
+
+    /// Inserts `resource` into `collection` in `scope` (`global`, `zones/<zone>` or
+    /// `regions/<region>`), linked to its scope and to itself. An instance creates each disk its
+    /// `initializeParams` describe and is given the address [`ADDRESS`] unless it names one that
+    /// no other instance has; an address is given the lowest address from 203.0.113.7 that no
+    /// address has.
+    fn insert(
+        &mut self,
+        scope: &str,
+        collection: &str,
+        mut resource: Value,
+    ) -> http::Response<Bytes> {
+        let name = resource["name"].as_str().unwrap_or_default().to_owned();
+        if self.resource(collection, &name).is_some() {
+            return google::conflict(&name);
+        }
+        let uses = USES.iter().filter(|(user, _, _)| *user == collection);
+        for (_, pointer, collection) in uses {
+            let name = used(&resource, pointer);
+            if let Some(name) = name.filter(|name| self.resource(collection, name).is_none()) {
+                return absent(&format!("{collection} {name}"));
+            }
+        }
+        let link = format!("{}/{scope}", project());
+        if let Some((kind, _)) = scope.split_once('/') {
+            resource[kind.trim_end_matches('s')] = json!(link);
+        }
+        resource["selfLink"] = json!(format!("{link}/{collection}/{name}"));
+        resource["status"] = json!(match collection {
+            "addresses" => "RESERVED",
+            "instances" => "RUNNING",
+            _ => "READY",
+        });
+        match collection {
+            "instances" => {
+                if let Err(refused) = self.attach(scope, &mut resource) {
+                    return refused;
+                }
+            }
+            "addresses" => {
+                let held: Vec<&Value> = self
+                    .resources(collection)
+                    .map(|it| &it["address"])
+                    .collect();
+                let mut free = (7..).map(|host| json!(format!("203.0.113.{host}")));
+                let free = free.find(|address| !held.contains(&address));
+                resource["address"] = free.expect("an address is free");
+            }
+            _ => {}
+        }
+        let resources = self.compute.entry(collection.to_owned()).or_default();
+        resources.insert(name, resource);
+        done()
+    }
+
+    /// Completes the instance `instance` in `scope`, a zone, before it is inserted: its machine
+    /// type as a link, its internal address, its public address, and a disk for each attached
+    /// disk its `initializeParams` describe.
+    ///
+    /// # Errors
+    ///
+    /// Returns Compute Engine's response if another instance has its public address.
+    fn attach(&mut self, scope: &str, instance: &mut Value) -> Result<(), http::Response<Bytes>> {
+        let machine_type = instance["machineType"].as_str().unwrap_or_default();
+        instance["machineType"] = json!(format!("{}/{machine_type}", project()));
+        instance["networkInterfaces"][0]["networkIP"] = json!("10.128.0.2");
+        let access = &mut instance["networkInterfaces"][0]["accessConfigs"][0];
+        if access["natIP"].is_null() {
+            access["natIP"] = json!(ADDRESS);
+        }
+        let address = access["natIP"].clone();
+        let public = "/networkInterfaces/0/accessConfigs/0/natIP";
+        if (self.resources("instances")).any(|other| other.pointer(public) == Some(&address)) {
+            let address = address.as_str().unwrap_or_default();
+            return Err(invalid(&format!(
+                "The IP address {address} is already being used by another resource."
+            )));
+        }
+        let attached = instance["disks"].as_array_mut().into_iter().flatten();
+        for disk in attached.filter(|disk| disk["initializeParams"].is_object()) {
+            let created = &disk["initializeParams"];
+            let size = created["diskSizeGb"].as_str().unwrap_or("10").to_owned();
+            let name = created["diskName"].as_str().unwrap_or_default().to_owned();
+            disk["diskSizeGb"] = json!(size);
+            disk["source"] = json!(format!("{}/{scope}/disks/{name}", project()));
+            let disk = json!({ "name": name, "sizeGb": size });
+            let created = self.insert(scope, "disks", disk);
+            if !created.status().is_success() {
+                return Err(created);
+            }
+        }
+        Ok(())
+    }
+
+    /// Deletes the resource `name` of `collection`, unless another resource uses it. An
+    /// instance's disks that are deleted with it are deleted too.
+    fn delete(&mut self, collection: &str, name: &str) -> http::Response<Bytes> {
+        let Some(resource) = self.resource(collection, name) else {
+            return absent(name);
+        };
+        let users = USES.iter().filter(|(_, _, used)| *used == collection);
+        let user = users.into_iter().find_map(|(user, pointer, _)| {
+            (self.resources(user)).find(|other| used(other, pointer) == Some(name))
+        });
+        if let Some(user) = user {
+            return invalid(&format!(
+                "The resource '{}' is already being used by '{}'",
+                resource["selfLink"].as_str().unwrap_or_default(),
+                user["selfLink"].as_str().unwrap_or_default()
+            ));
+        }
+        let resources = self.compute.get_mut(collection);
+        let deleted = resources.and_then(|resources| resources.remove(name));
+        let attached = deleted.as_ref().map(|deleted| &deleted["disks"]);
+        let attached = attached.and_then(Value::as_array).into_iter().flatten();
+        let deleted = attached.filter(|disk| disk["autoDelete"] == json!(true));
+        for disk in deleted.filter_map(|disk| disk["source"].as_str()) {
+            self.delete("disks", last(disk));
+        }
+        done()
     }
 
     /// Responds to a request to BigQuery's API. A query returns a job that is not yet complete;
@@ -783,7 +695,6 @@ impl Google {
         let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
         match (request.method().clone(), segments.as_slice()) {
             (Method::POST, ["bigquery", "v2", "projects", project, "queries"]) => {
-                self.queries.push(((*project).to_owned(), body(request)));
                 let job = json!({ "projectId": project, "jobId": "job_1", "location": "EU" });
                 answer(
                     StatusCode::OK,
@@ -861,7 +772,9 @@ impl Google {
                 }
             }
             (Method::POST, ["upload", "storage", "v1", "b", bucket, "o"]) => {
-                let id = (self.uploads.len() + self.uploaded.len()).to_string();
+                let mut free = (0_u32..).map(|id| id.to_string());
+                let id = free.find(|id| !self.uploads.contains_key(id));
+                let id = id.expect("an upload id is free");
                 let object = query.get("name").cloned().unwrap_or_default();
                 self.uploads
                     .insert(id.clone(), ((*bucket).to_owned(), object, Vec::new()));
@@ -894,7 +807,6 @@ impl Google {
                     );
                     return response;
                 }
-                self.uploaded.push((object.clone(), bytes.clone()));
                 self.objects.insert((bucket, object.clone()), bytes);
                 answer(StatusCode::OK, &json!({ "name": object }))
             }

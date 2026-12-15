@@ -73,7 +73,7 @@ fn foreign(sim: &Sim) -> Foreign {
     let guests = sim.host(&LAPTOP).hypervisor().guests();
     (
         record,
-        google.instances.get("other").cloned(),
+        google.resource("instances", "other").cloned(),
         google.buckets.get("other").cloned(),
         guests.get(&Name::from_static("other")).cloned(),
     )
@@ -108,7 +108,11 @@ fn a_plan_after_a_deploy_is_empty_and_nothing_foreign_changes() {
             "machineType": format!("{link}/zones/australia-southeast1-b/machineTypes/e2-small"),
             "networkInterfaces": [{ "network": format!("{link}/global/networks/default"),
                 "accessConfigs": [{ "natIP": "198.51.100.9" }] }] });
-        sim.google().instances.insert("other".to_owned(), other);
+        sim.google()
+            .compute
+            .entry("instances".to_owned())
+            .or_default()
+            .insert("other".to_owned(), other);
         let other = json!({ "name": "other", "location": "US", "storageClass": "STANDARD" });
         sim.google().buckets.insert("other".to_owned(), other);
         let other = Guest {

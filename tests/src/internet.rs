@@ -380,10 +380,15 @@ impl Internet {
             Vendor::Google => {
                 let hosts = self.hosts.upgrade()?;
                 let mut google = vendors.google.lock();
-                let before: Vec<String> = google.instances.keys().cloned().collect();
+                let instances = |google: &Google| -> Vec<String> {
+                    let instances = google.compute.get("instances").into_iter().flatten();
+                    instances.map(|(name, _)| name.clone()).collect()
+                };
+                let before = instances(&google);
                 let answer = google.answer(request, hosts.clock.now());
                 let prefix = format!("{}-", hosts.locket);
-                let made = (google.instances.keys()).filter(|instance| !before.contains(instance));
+                let after = instances(&google);
+                let made = after.iter().filter(|instance| !before.contains(instance));
                 for instance in made {
                     let host = instance.strip_prefix(&prefix).map(str::parse::<Name>);
                     if let (Some(Ok(host)), Some(disk)) = (host, google.boot(instance)) {

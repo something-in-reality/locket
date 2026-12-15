@@ -94,7 +94,7 @@ fn done(held: &Value) -> http::Response<Bytes> {
 }
 
 /// Returns Google's response for a resource `what` that already exists.
-fn conflict(what: &str) -> http::Response<Bytes> {
+pub(super) fn conflict(what: &str) -> http::Response<Bytes> {
     answer(
         StatusCode::CONFLICT,
         &json!({ "error": { "code": 409, "message": format!("{what} already exists") } }),
@@ -455,7 +455,9 @@ impl Google {
         let key = (bucket.clone(), object.clone());
         match (method, upload) {
             (Method::POST, None) if query.contains_key("uploads") => {
-                let id = format!("upload-{}", self.parts.len() + self.uploaded.len());
+                let mut free = (0_u32..).map(|id| format!("upload-{id}"));
+                let id = free.find(|id| !self.parts.contains_key(id));
+                let id = id.expect("an upload id is free");
                 self.parts.insert(id.clone(), BTreeMap::new());
                 let initiated = Initiated {
                     bucket,
@@ -488,7 +490,6 @@ impl Google {
                     content.extend_from_slice(bytes);
                 }
                 let e_tag = tag(&content);
-                self.uploaded.push((object.clone(), content.clone()));
                 self.objects.insert(key, content);
                 let completed = Completed {
                     bucket,
