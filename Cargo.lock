@@ -2512,7 +2512,6 @@ dependencies = [
  "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.21",
- "trybuild",
  "zeroize",
 ]
 
@@ -5076,7 +5075,6 @@ dependencies = [
  "serde",
  "serde_with",
  "thiserror 2.0.21",
- "trybuild",
  "wit-bindgen",
  "wit-parser 0.264.0",
 ]
@@ -5807,12 +5805,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da"
 
 [[package]]
-name = "target-tuple"
-version = "1.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "876fef147edbcbddc8ac5cbbba92c7b86519e314e86638596c09673b2ed01e7f"
-
-[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6234,21 +6226,6 @@ name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
-
-[[package]]
-name = "trybuild"
-version = "1.0.126"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d932f611d53bd71afb08d2776f4cc9cac7903aabe5263a3dded47198f6a84194"
-dependencies = [
- "glob",
- "serde",
- "serde_derive",
- "serde_json",
- "target-tuple",
- "termcolor",
- "toml",
-]
 
 [[package]]
 name = "twox-hash"

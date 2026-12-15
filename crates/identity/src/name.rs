@@ -58,6 +58,12 @@ impl Name {
     /// const LOG: Name = Name::from_static("log");
     /// assert_eq!(LOG, "log");
     /// ```
+    ///
+    /// A constant that is not a DNS label fails to compile:
+    ///
+    /// ```compile_fail,E0080
+    /// const NAME: identity::Name = identity::Name::from_static("Dev_3");
+    /// ```
     #[must_use]
     pub const fn from_static(label: &'static str) -> Name {
         assert!(is_label(label.as_bytes()), "a name is a DNS label");

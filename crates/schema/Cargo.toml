@@ -39,7 +39,6 @@ expect-test.workspace = true
 futures = { workspace = true, features = ["executor"] }
 hex.workspace = true
 proptest.workspace = true
-trybuild.workspace = true
 
 [build-dependencies]
 # The WIT each request is generated from.

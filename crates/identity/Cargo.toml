@@ -44,5 +44,4 @@ cmac.workspace = true
 # `to_allocvec`: the bare encoding of a value a test compares.
 postcard = { workspace = true, features = ["alloc"] }
 proptest.workspace = true
-trybuild.workspace = true
 tempfile.workspace = true

@@ -47,6 +47,14 @@ impl TopicName {
     /// # Panics
     ///
     /// Panics if `name` is not a topic. In a constant, this is a compile-time error.
+    ///
+    /// # Examples
+    ///
+    /// A constant that is not a topic fails to compile:
+    ///
+    /// ```compile_fail,E0080
+    /// const TOPIC: schema::TopicName = schema::TopicName::from_static("locket:Status");
+    /// ```
     #[must_use]
     pub const fn from_static(name: &'static str) -> TopicName {
         assert!(is_topic(name.as_bytes()), "a topic is a package's name");

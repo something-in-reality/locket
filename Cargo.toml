@@ -103,7 +103,6 @@ zeroize = { version = "1", features = ["serde"] }
 tempfile = "3"
 proptest = "1"
 expect-test = "1"
-trybuild = "1"
 tracing = "0.1"
 # A request answered `retry`, sent again with backoff.
 backon = { version = "1.7", default-features = false, features = ["std"] }
