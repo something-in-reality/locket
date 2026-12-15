@@ -74,7 +74,7 @@ async fn probed(component: &str) -> (Sim, Placement) {
 /// Returns the state of `placement` in its host's status once `holds` returns true for it.
 async fn state(sim: &Sim, placement: &Placement, holds: impl Fn(&State) -> bool) -> State {
     sim.until(async || {
-        let status = sim.host(&placement.host).status();
+        let status = sim.status(&placement.host).await?;
         let state = status.components.get(&placement.component)?;
         holds(state).then(|| state.clone())
     })

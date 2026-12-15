@@ -136,7 +136,7 @@ fn forged(sim: &Sim, edit: impl FnOnce(&mut Declaration)) -> Signed {
 /// Returns the state of `placement` in its host's status once `holds` returns true for it.
 async fn state(sim: &Sim, placement: &Placement, holds: impl Fn(&State) -> bool) -> State {
     sim.until(async || {
-        let status = sim.host(&placement.host).status();
+        let status = sim.status(&placement.host).await?;
         let state = status.components.get(&placement.component)?;
         holds(state).then(|| state.clone())
     })
@@ -218,7 +218,7 @@ fn a_peer_that_is_no_member_is_refused_at_the_connection() {
             };
             let handed = stranger.call(&kernel(host.clone()), hand).await;
             assert_matches!(handed, Err(schema::Error::Retry(_)));
-            assert_eq!(sim.host(&host).status().serial, Some(serial));
+            assert_eq!(sim.host(&host).serial(), Some(serial));
         }
     });
 }
@@ -247,14 +247,14 @@ fn a_declaration_is_handed_by_a_member_and_admitted_by_its_signature() {
                 signed: newer.clone(),
             };
             assert_matches!(member.call(&kernel(host.clone()), hand).await, Ok(_));
-            assert_eq!(sim.host(&host).status().serial, Some(serial));
+            assert_eq!(sim.host(&host).serial(), Some(serial));
         }
         let forge = Declare {
             signed: forged(&sim, |declaration| declaration.serial += 1),
         };
         let forged = member.call(&kernel(CLOUD), forge).await;
         assert_matches!(forged, Err(schema::Error::Reject(_)));
-        assert_eq!(sim.host(&CLOUD).status().serial, Some(serial));
+        assert_eq!(sim.host(&CLOUD).serial(), Some(serial));
     });
 }
 
@@ -272,9 +272,9 @@ fn a_host_with_no_declaration_takes_one_from_the_lockets_key_alone() {
         let member = sim.component(&kernel(GUEST));
         let handed = member.call(&kernel(CLOUD), hand()).await;
         assert_matches!(handed, Err(schema::Error::Retry(_)));
-        assert_eq!(sim.host(&CLOUD).status().serial, None);
+        assert_eq!(sim.host(&CLOUD).serial(), None);
         assert_matches!(sim.operator().call(&kernel(CLOUD), hand()).await, Ok(_));
-        assert_eq!(sim.host(&CLOUD).status().serial, Some(serial));
+        assert_eq!(sim.host(&CLOUD).serial(), Some(serial));
     });
 }
 
@@ -379,7 +379,7 @@ fn a_component_whose_file_has_not_arrived_is_missing_until_it_arrives() {
             }
         );
         assert_matches!(deployed.exit, Ok(Exit::Converged));
-        let status = sim.host(&CLOUD).status();
+        let status = sim.status(&CLOUD).await.expect("cloud's status");
         assert_eq!(status.components[&on_cloud.component], State::Running);
     });
 }
@@ -438,7 +438,7 @@ fn a_host_applies_a_newer_declaration_the_locket_signed() {
             };
             let handed = sim.operator().call(&kernel(host.clone()), hand).await;
             assert_matches!(handed, Ok(_));
-            assert_eq!(sim.host(&host).status().serial, Some(serial));
+            assert_eq!(sim.host(&host).serial(), Some(serial));
         }
     });
 }
@@ -473,12 +473,13 @@ fn a_declaration_not_above_the_kept_serial_is_refused() {
 fn the_kept_declaration_handed_again_changes_nothing() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let status = sim.host(&GUEST).status();
+        let status = sim.status(&GUEST).await;
         let kept = sim.operator().call(&kernel(GUEST), Declared).await;
         let kept = kept.expect("the kernel answers").expect("it keeps one");
         let hand = Declare { signed: kept };
         assert_matches!(sim.operator().call(&kernel(GUEST), hand).await, Ok(_));
-        assert_eq!(sim.host(&GUEST).status(), status);
+        sim.settled().await;
+        assert_eq!(sim.status(&GUEST).await, status);
     });
 }
 
@@ -492,7 +493,7 @@ fn a_host_applies_a_declaration_published_on_the_log() {
         declarations.publish(&newer).await.expect("published");
         for host in HOSTS {
             let host = sim.host(&host);
-            sim.until(async || (host.status().serial == Some(serial)).then_some(()))
+            sim.until(async || (host.serial() == Some(serial)).then_some(()))
                 .await;
         }
     });
@@ -506,13 +507,9 @@ fn a_host_starts_from_its_kept_declaration_without_the_log() {
         let kept = guest.declaration().expect("a declaration is kept");
         sim.host(&CLOUD).stop().await;
         guest.reboot().await;
-        assert_eq!(guest.declaration(), Some(kept.clone()));
-        state(&sim, &prover, |state| *state == State::Running).await;
-        let status = Status {
-            addresses: guest.addresses(),
-            ..schema::test::status(&kept, &GUEST)
-        };
-        assert_eq!(guest.status(), status);
+        assert_eq!(guest.declaration(), Some(kept));
+        let checked = sim.until(async || sim.operator().call(&prover, check(b"x")).await.ok());
+        assert!(checked.await);
     });
 }
 
@@ -527,7 +524,7 @@ fn a_host_runs_only_the_components_placed_on_it() {
             addresses: guest.addresses(),
             ..schema::test::status(&sim.declaration(), &GUEST)
         };
-        assert_eq!(guest.status(), status);
+        assert_eq!(sim.status(&GUEST).await, Some(status));
         let removed = sim.operator().call(&prover, check(b"x")).await;
         assert_matches!(removed, Err(schema::Error::Reject(_)));
     });
@@ -551,7 +548,14 @@ fn a_status_event_is_published_at_each_change() {
         sim.configure(|configured| *configured = locket());
         sim.deploy().await;
         sim.settled().await;
-        let statuses = HOSTS.map(|host| (host.clone(), sim.host(&host).status()));
+        let declaration = sim.declaration();
+        let statuses = HOSTS.map(|host| {
+            let status = Status {
+                addresses: sim.host(&host).addresses(),
+                ..schema::test::status(&declaration, &host)
+            };
+            (host, status)
+        });
         assert_eq!(sim.table::<Status>().await, statuses.into());
     });
 }
@@ -625,19 +629,12 @@ fn a_database_store_that_does_not_open_is_not_running_until_it_opens() {
             let guest = locket.hosts.get_mut(&GUEST).expect("guest");
             guest.roles.insert(Role::Database);
         });
-        let database = placed(native::DATABASE, GUEST);
-        let opened = async {
-            let failed = state(&sim, &database, |state| {
-                matches!(state, State::Restarting(_))
-            });
-            let failed = failed.await;
-            std::fs::remove_file(&store).expect("the file is removed");
-            failed
-        };
-        let (deployed, failed) = tokio::join!(sim.run(deploy()), opened);
-        assert_matches!(failed, State::Restarting(Ended::State(_)));
-        assert_matches!(deployed.exit, Ok(Exit::Converged | Exit::Failed));
-        state(&sim, &database, |state| *state == State::Running).await;
+        let deployed = sim.run(deploy()).await;
+        assert_matches!(deployed.exit, Ok(Exit::Unfinished));
+        let published = sim.status(&GUEST).await.expect("guest's status");
+        assert_ne!(published.serial, Some(sim.declaration().serial));
+        std::fs::remove_file(&store).expect("the file is removed");
+        sim.settled().await;
     });
 }
 

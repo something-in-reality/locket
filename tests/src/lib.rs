@@ -817,12 +817,13 @@ pub struct Sim {
 }
 
 impl fmt::Debug for Sim {
-    /// Writes each running host with its kernel's status and its machine's state, followed by
-    /// nix's builds.
+    /// Writes each running host with the serial of the declaration its kernel applies and its
+    /// machine's state, followed by nix's builds.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "the simulation of seed {}", self.seed)?;
         for (host, kernel) in self.hosts.running() {
-            writeln!(f, "{host}: {:?}", kernel.status())?;
+            let serial = kernel.declaration().map(|declaration| declaration.serial);
+            writeln!(f, "{host}: at serial {serial:?}")?;
             writeln!(f, "  machine: {:?}", self.hosts.machine(&host).state())?;
         }
         writeln!(f, "builds: {:?}", self.hosts.nix.builds())
@@ -1253,19 +1254,24 @@ impl Sim {
         }
     }
 
-    /// Waits until each running host has applied the newest declaration, is running each
-    /// component placed on it, and has published that status in the database.
+    /// Returns the newest status that `host`'s kernel has published in the database, or `None`
+    /// before it has published one.
+    pub async fn status(&self, host: &Name) -> Option<Status> {
+        self.table::<Status>().await.remove(host)
+    }
+
+    /// Waits until each running host has published, in the database, a status that applies the
+    /// newest declaration and runs each component placed on it.
     pub async fn settled(&self) {
         self.until(async || {
             let serial = self.declaration().serial;
-            let running = self.hosts.running();
             let published = self.table::<Status>().await;
-            let settled = running.iter().all(|(host, kernel)| {
-                let status = kernel.status();
-                let runs = status.components.values();
-                status.serial == Some(serial)
-                    && runs.into_iter().all(|state| *state == State::Running)
-                    && published.get(host) == Some(&status)
+            let settled = self.hosts.running().iter().all(|(host, _)| {
+                published.get(host).is_some_and(|status| {
+                    let runs = status.components.values();
+                    status.serial == Some(serial)
+                        && runs.into_iter().all(|state| *state == State::Running)
+                })
             });
             settled.then_some(())
         })

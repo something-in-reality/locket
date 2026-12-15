@@ -33,7 +33,7 @@ fn a_deploy_converges_every_host_on_the_declaration() {
                 addresses: running.addresses(),
                 ..schema::test::status(&declaration, &host)
             };
-            assert_eq!(running.status(), status);
+            assert_eq!(sim.status(&host).await, Some(status));
         }
     });
 }
@@ -108,7 +108,7 @@ fn a_host_made_again_converges_at_the_next_deploy() {
             addresses: guest.addresses(),
             ..schema::test::status(&declaration, &GUEST)
         };
-        assert_eq!(guest.status(), status);
+        assert_eq!(sim.status(&GUEST).await, Some(status));
     });
 }
 

@@ -432,7 +432,7 @@ fn a_change_that_fails_stops_only_what_follows_from_it() {
                 addresses: host.addresses(),
                 ..schema::test::status(&declaration, &name)
             };
-            assert_eq!(host.status(), status);
+            assert_eq!(sim.status(&name).await, Some(status));
         }
     });
 }

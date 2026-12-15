@@ -99,7 +99,6 @@ use std::sync::Arc;
 
 use identity::{Credential, EndpointId, Host, Locket, Seed};
 use schema::declaration::{Component, Declaration, Signed};
-use schema::kernel::Status;
 use schema::native::Request;
 use schema::{Name, Result};
 use tokio_util::task::AbortOnDropHandle;
@@ -228,11 +227,6 @@ impl Kernel {
     /// Returns the declaration the kernel applies, or `None` before it has one.
     pub fn declaration(&self) -> Option<Arc<Declaration>> {
         self.inner.declaration()
-    }
-
-    /// Returns the kernel's status, which describes what it runs.
-    pub fn status(&self) -> Status {
-        self.inner.status()
     }
 
     /// Returns the time of the kernel's wall clock, which `database` uses to timestamp events.

@@ -13,7 +13,6 @@ use object_store::memory::InMemory;
 use parking_lot::Mutex;
 use schema::Name;
 use schema::declaration::Declaration;
-use schema::kernel::Status;
 
 use crate::clock::Paused;
 use crate::hypervisor::Hypervisor;
@@ -453,14 +452,16 @@ impl Host {
         self.hosts.store(&self.name)
     }
 
-    /// Returns the status of the host's kernel.
+    /// Returns the serial of the declaration the host's kernel applies, or `None` if it has none.
     ///
     /// # Panics
     ///
     /// Panics if the kernel is not running.
     #[must_use]
-    pub fn status(&self) -> Status {
-        self.kernel().status()
+    pub fn serial(&self) -> Option<u64> {
+        self.kernel()
+            .declaration()
+            .map(|declaration| declaration.serial)
     }
 
     /// Returns the declaration stored by the host's kernel, or `None` if it has not received one.
