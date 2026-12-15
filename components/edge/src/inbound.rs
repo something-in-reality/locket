@@ -1,6 +1,6 @@
 //! The public ports of an edge: each connection, routed by the table of the declaration served.
 
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -19,15 +19,28 @@ use crate::state;
 /// The longest a connection to a named port takes to send its ClientHello.
 const HELLO: Duration = Duration::from_secs(10);
 
-/// Listens on `port` of every address, and serves each connection it accepts as a task of its
-/// own, for as long as the component runs. A connection beyond the most the edge serves at once
-/// is closed.
+/// Listens on `port` of every address of both families, a socket each, as WASI's IPv6 sockets
+/// are IPv6 alone; a host without IPv6 listens on IPv4 alone. Each connection accepted is served as
+/// a task of its own, for as long as the component runs.
 ///
 /// # Errors
 ///
-/// Returns the error of `wasi:sockets` if the port cannot be listened on.
+/// Returns the error of `wasi:sockets` if the port cannot be listened on over IPv4.
 pub(crate) fn listen(port: u16) -> std::result::Result<(), ErrorCode> {
-    let mut listener = Listener::bind(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)))?;
+    accept(
+        port,
+        Listener::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))?,
+    );
+    match Listener::bind(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port))) {
+        Ok(listener) => accept(port, listener),
+        Err(code) => eprintln!("not listening on port {port} over IPv6: {code}"),
+    }
+    Ok(())
+}
+
+/// Serves each connection `listener` accepts on `port` as a task of its own, for as long as the
+/// component runs. A connection beyond the most the edge serves at once is closed.
+fn accept(port: u16, mut listener: Listener) {
     wit_bindgen::spawn_local(async move {
         while let Some(connection) = listener.accept().await {
             let Some(counted) = Counted::new() else {
@@ -41,7 +54,6 @@ pub(crate) fn listen(port: u16) -> std::result::Result<(), ErrorCode> {
             });
         }
     });
-    Ok(())
 }
 
 /// Serves `connection`, accepted on `port`, as the table of the declaration served routes it.
