@@ -1,35 +1,67 @@
 # locket
 
-Locket runs a set of machines as one system. A person describes all of it in one directory and
-signs it with one key. Every machine runs the same program, which runs exactly what the newest
-signed declaration specifies.
+Locket runs a set of machines as one computer. A person describes all of it once, in nix, and
+signs the *declaration* computed from it with one key. Every machine runs one small program, the
+*kernel*, which runs the components the declaration places on it and connects each component's
+imports to the right exports, on this machine or another. Everything else is a component with one
+job, reached through typed interfaces. State is a fold over one database, and the world is reached
+through one door.
 
 This file is the design. The interfaces are the WIT under `crates/locket/wit`; the types that are
 signed, logged or sent are in the crate `schema`; components are written against the crate
-`locket`. The rustdoc of those crates is the reference.
+`locket`. The rustdoc of those crates, and `nix build .#options`, are the reference.
+
+| Area | Its job | Stands in for | Why locket does it |
+|---|---|---|---|
+| kernel (`locketd`) | Runs the components the declaration places on its host; links each import to an export, here or on another host | systemd units and a service mesh | One runtime that grants a component only its world, and admits a request by its route and principal |
+| key (`identity`) | Derives every identity, credential, certificate key and sealed secret from one secret, by name | a CA, SSH host keys, a secrets manager's master key | Nothing is generated on a host, so any host is recreated from the key alone |
+| files (`manifest`) | Computes the declaration from `locket.nix`: nix checks its shape, a pure function its meaning | Terraform's configuration, Kubernetes manifests | One description of the whole locket, refused before anything changes |
+| database | Topics of keyed events with bodies of any size, replicated by Raft | etcd, Postgres, S3, NATS JetStream | All state is a fold of one log whose events carry their author and are granted per topic |
+| edge | The door: TLS and ACME in, HTTP out, and a CONNECT and SOCKS5 proxy for host software | nginx or Caddy, certbot, an egress proxy | The only component with sockets, so every byte to the internet passes one place; certificate keys derive from the key |
+| secrets | Places sealed files on a host and restarts the units that read them | sops-nix, agenix | Secrets are sealed under the key and delivered with the declaration |
+| system | `nix` builds; `nixos` and `nix-darwin` fetch and switch with rollback | Colmena, deploy-rs, a binary cache | Building and switching follow the signed declaration and are recorded as events |
+| infrastructure | `plan` and `apply` for one vendor account: machines, records, buckets | Terraform's providers | One plan for the whole locket, consented before it applies, changing only what it created |
+| shell | OpenSSH's `sshd -i` per session, over iroh | sshd on an open port, Tailscale SSH | No open port and no `known_hosts`: both keys derive from the key |
+| proc | Runs the programs a component is granted | `std::process` | WASI has no processes; a program is reached only by grant |
+| apps | Yours: `wasi:http/handler`, or any interface | containers | A component written against WASI 0.3 runs unchanged, granted like locket's own |
+| command (`locket`) | Evaluates, plans, asks, signs, hands the declaration to each host, and follows it | kubectl, `terraform apply`, `nixos-rebuild` | One deploy of everything under one key, with one exit code |
 
 ## Principles
 
-The rest of the design follows from these five principles. A change that breaks one is a change
-of design.
+The rest of the design follows from these principles. A change that breaks one is a change of
+design.
 
-1. **One declaration.** The *declaration* lists every host and everything that runs, as one
-   signed value. Nothing runs unless the declaration lists it, and nothing else configures a host.
-2. **One kind of program.** Everything that runs is a *component*: a stateless function behind
-   typed interfaces. Its *world*, the set of interfaces it imports and exports, is the full extent
-   of what it can do.
-3. **One kind of call.** A *request* is a call to one function of an interface, from the component
-   that imports it to the component that exports it. A request looks the same whether the handler
-   is WebAssembly or native code, and whether it runs on this host or another.
-4. **One store.** Everything that happens is an *event* in one ordered *database*; an event may
-   carry a *body* of any size. All state is computed from the database. Nothing else persists.
-5. **One key.** A person keeps one secret. Every other key is derived from it with a name and an
-   algorithm. No key is generated on a host or copied between hosts.
+1. **One key.** Every identity, host credential, certificate key and sealed secret is derived
+   from one secret, by name. Nothing is generated on a host.
+2. **One description.** `locket.nix` is a nix module. Nix's option types check its shape. A pure
+   Rust function (`manifest`) computes the declaration and checks its meaning: rules that span
+   files, and the world as observed. Nothing runs unless the declaration lists it.
+3. **One runtime.** The kernel links components and grants them resources. It knows nothing of
+   HTTP, TLS, nix, vendors, or what a topic means. A *request* is a call to one function of an
+   interface; a caller cannot tell a native component from a WebAssembly one, or this host from
+   another.
+4. **One store.** The database holds topics of keyed *events*; an event may carry a *body* of any
+   size. All state is a fold of it. Nothing else persists.
+5. **One door.** Only `edge` holds sockets. Every byte between the locket and the internet passes
+   through it, in both directions, and it can lead to any machine of the locket.
+6. **Delegate.** Nix builds and switches. OpenSSH serves shells. The hypervisor runs guests.
+   Standard protocols carry everything: ACME, PROXY v2, HTTP CONNECT, SOCKS5. Locket owns only
+   what no existing tool does.
+7. **Observe, decide, act.** A decision is a pure function of what was observed, with typed
+   refusals, unit tested. A controller is a fold of its topic plus a pure `next`. Anything that
+   must survive a restart is appended before it is acted on; memory is only a cache of the fold.
 
 One rule of method also applies: **one way to do each thing.** When two mechanisms do the same
 job, delete one. When a case needs a special branch, the model is wrong; find a model without the
 special case. Derive state instead of storing it. Use the established names of the field; do not
 invent new ones.
+
+The design's nouns are twelve: *key, declaration, host, role, component, grant, event, body,
+edge, module, provider, app*. A component runs under the kernel; an app is a component a person
+writes; a provider is a component that manages one vendor account. A module is plain NixOS or
+nix-darwin configuration of a host's own software (Stalwart, the nix daemon, systemd units), which
+locket serves through narrow interfaces (secrets, `locket.serve`, the egress proxy) and never runs
+inside. Everything else is ordinary English (Voice, below).
 
 ## A deploy, end to end
 
@@ -102,10 +134,10 @@ A locket is a directory that is also a standard flake.
 - A hostname is served by exactly one thing: an app, or the ports of one module. Each setting is
   configured in the file of the thing it belongs to, and nothing has a default.
 - The flake output `locket` contains each locket's file as nix evaluates it and, for each host,
-  its system, platform, what its modules serve, secrets, buckets and firewall. The command reads only this output. The
-  other outputs are nix's standard `nixosConfigurations` and `darwinConfigurations`, and each
-  platform's image as `packages.<platform>.image`, which nix's own tools can build without
-  locket.
+  its system, platform, what its modules serve, secrets, buckets and firewall. The command reads
+  only this output. The other outputs are nix's standard `nixosConfigurations` and
+  `darwinConfigurations`, and each platform's image as `packages.<platform>.image`, which nix's
+  own tools can build without locket.
 - An *app* is a WebAssembly component in its own repository: a flake over `lib.app`, as a
   locket's flake is over `lib.outputs`, with a `world.wit`, a `src/lib.rs` and an optional
   `component.toml` (settings, grants, memory, topics). A component written only against WASI 0.3
@@ -169,7 +201,7 @@ same style.
 
 ## The kernel
 
-`locketd` is the only native program on a host. It does one thing: deliver a request from a
+`locketd` is locket's one program on a host. It does one thing: deliver a request from a
 *principal* to the export that a route binds it to.
 
 It guarantees that a component reaches nothing outside its world, that every request has a
@@ -343,11 +375,20 @@ and 130 when interrupted; `ssh` exits with the remote command's status.
 
 ## The tree
 
+```
+bin/locket  bin/locketd
+crates/{identity, schema, locket, net, kernel, database, manifest, infrastructure, system, shell}
+components/edge  components/secrets
+components/system/{nix, nixos, nix-darwin}
+components/infrastructure/{cloudflare, github, google-cloud, hypervisor}
+tests  tests/guests/*  nix/
+```
+
 Binaries are in `bin/`; the libraries they link, and the two libraries the components share, are
-in `crates/`; components are in `components/`, by area where an area has several
-(`components/system/*`, `components/infrastructure/*`). Each package is named after its
-directory. `nix/tree.toml` lists every dependency a crate may have within the tree, and
-`tests/tests/tree.rs` checks cargo's dependency graph against it.
+in `crates/`; components are in `components/`, by area where an area has several. Each package
+is named after its directory, except the command's, `cli`, beside the SDK `locket`.
+`nix/tree.toml` lists every dependency a crate may have within the tree, and `tests/tests/tree.rs`
+checks cargo's dependency graph against it.
 
 | Crate | Contents | May depend on |
 |---|---|---|
@@ -360,7 +401,8 @@ directory. `nix/tree.toml` lists every dependency a crate may have within the tr
 | `crates/kernel` | The kernel: wasmtime with grants, linking, admission, and the native components | All of the above except `locket` |
 | `crates/manifest` | Nix's output as types, and the declaration computed from it | `identity`, `schema` |
 | `crates/infrastructure`, `crates/system` | Code shared by the infrastructure components; code shared by the system components | `locket` |
-| `components/*` | One WebAssembly component each: `world.wit`, `component.toml`, `src/lib.rs` | `locket`, `infrastructure`, `system` |
+| `components/edge`, `components/secrets` | One WebAssembly component each: `world.wit`, `component.toml`, `src/lib.rs` | `locket` |
+| `components/infrastructure/*`, `components/system/*` | The components of an area | `locket`, and the area's crate |
 | `bin/locket` | The command, package `cli` | `identity`, `schema`, `net`, `database`, `shell`, `kernel`, `manifest` |
 | `bin/locketd` | `locketd`, a `main` over `kernel` | `identity`, `schema`, `net`, `kernel` |
 | `tests` | A locket in one process, and the tests that involve more than one component | Any |
@@ -427,18 +469,18 @@ diagnostics, and the standard library's documentation.
 **Tests.**
 - Tests run in-process only. `tests::Sim` is a locket in one process: a test gives it the locket
   as nix evaluates `locket.nix`, a typed value (the canonical one is `manifest::test::locket`),
-  as it gives a host's evaluation, and the `Sim` starts with the command's own deploy. Nix, each machine, the
-  internet, each vendor and ACME are typed stand-ins that are always present; a test changes
-  their state and inspects what they did.
+  as it gives a host's evaluation, and the `Sim` starts with the command's own deploy. Nix, each
+  machine, the internet, each vendor and ACME are typed stand-ins that are always present; a test
+  changes their state and inspects what they did.
 - Time is the kernel's clock over tokio's paused clock, and every key, address, fault and delay
   is derived from one seed. A test sleeps to let time pass and never advances the clock
   directly. Each test runs with several seeds, and a failure reports the seed that reproduces it.
 - A test changes things the way a person does: by changing that value or a file, then
-  deploying. A test signs a
-  declaration that no files produce only when its name explains what the files cannot express. A
-  stand-in rejects what the real system would reject: a call it does not model, or a token or
-  signature that does not verify.
-- Pure logic is unit tested against the canonical locket's values in `schema::test`.
+  deploying. A test signs a declaration that no files produce only when its name explains what
+  the files cannot express. A stand-in rejects what the real system would reject: a call it does
+  not model, or a token or signature that does not verify.
+- Pure logic is unit tested against the canonical locket's values in `schema::test` and
+  `manifest::test`.
 - Each test checks one rule of the design, and its name states that rule. Tests assert typed
   values and variants. Text is asserted only where a person reads it, or where the text itself is
   the rule.
