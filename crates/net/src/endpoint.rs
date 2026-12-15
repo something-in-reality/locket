@@ -17,14 +17,13 @@ use crate::iroh::Iroh;
 use crate::iroh::Loopback;
 #[cfg(feature = "test-utils")]
 use crate::memory::Port;
-use crate::{BiStream, Message, Result};
+use crate::{Message, Result};
 
 /// An endpoint for communication between kernels: either on iroh with a secret key, or on a
 /// [`Network`](crate::Network) in memory. Clones share the endpoint.
 ///
 /// On iroh, a message is one bidirectional QUIC stream, and each stream the message carries is a
-/// separate unidirectional QUIC stream. A stream of another protocol is a bidirectional QUIC
-/// stream on that protocol's ALPN. Connecting to a peer times out after 30 seconds. The endpoint
+/// separate unidirectional QUIC stream. Connecting to a peer times out after 30 seconds. The endpoint
 /// uses the fastest of its relays, iroh's and the locket's, as its home relay, and resolves a
 /// peer's id through each of them. No address is published.
 ///
@@ -47,44 +46,16 @@ impl fmt::Debug for Endpoint {
     }
 }
 
-/// A message or stream that arrived at an endpoint, with the peer that sent it.
-pub enum Incoming {
-    /// A message, whose response is sent on `answer`. Dropping `answer` ends the peer's call
-    /// with an error.
-    Message {
-        /// The peer that sent the message.
-        peer: EndpointId,
-        /// The message.
-        message: Message,
-        /// Receives the response.
-        answer: oneshot::Sender<Message>,
-    },
-    /// A stream of the protocol `alpn`, which the peer opened.
-    BiStream {
-        /// The peer that opened the stream.
-        peer: EndpointId,
-        /// The protocol's ALPN.
-        alpn: &'static [u8],
-        /// The stream.
-        stream: BiStream,
-    },
-}
-
-impl fmt::Debug for Incoming {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Incoming::Message { peer, message, .. } => f
-                .debug_struct("Message")
-                .field("peer", peer)
-                .field("message", message)
-                .finish_non_exhaustive(),
-            Incoming::BiStream { peer, alpn, .. } => f
-                .debug_struct("BiStream")
-                .field("peer", peer)
-                .field("alpn", &String::from_utf8_lossy(alpn))
-                .finish_non_exhaustive(),
-        }
-    }
+/// A message that arrived at an endpoint, with the peer that sent it and where its response
+/// goes. Dropping `answer` ends the peer's call with an error.
+#[derive(Debug)]
+pub struct Incoming {
+    /// The peer that sent the message.
+    pub peer: EndpointId,
+    /// The message.
+    pub message: Message,
+    /// Receives the response.
+    pub answer: oneshot::Sender<Message>,
 }
 
 /// The peers an endpoint accepts connections from: its members.
@@ -154,7 +125,6 @@ impl Endpoint {
             key,
             relay: None,
             port: None,
-            alpns: &[],
             #[cfg(feature = "test-utils")]
             loopback: None,
         }
@@ -167,7 +137,7 @@ impl Endpoint {
     }
 
     /// Closes the endpoint, like a machine that is powered off: it leaves the network, and every
-    /// message or stream in flight to or from it ends with an error. Its clones are closed too.
+    /// message in flight to or from it ends with an error. Its clones are closed too.
     pub async fn close(&self) {
         match &self.0 {
             Kind::Iroh(iroh) => iroh.close().await,
@@ -187,7 +157,7 @@ impl Endpoint {
     }
 
     /// Accepts connections only from the peers in `members`, replacing the previous members. A
-    /// connection from a peer that is no longer a member is closed at its next message or stream.
+    /// connection from a peer that is no longer a member is closed at its next message.
     pub fn admit(&self, members: impl Members) {
         match &self.0 {
             Kind::Iroh(iroh) => iroh.admit(members),
@@ -241,22 +211,7 @@ impl Endpoint {
         }
     }
 
-    /// Opens a stream of the protocol `alpn` to `peer`. If the peer does not accept the
-    /// protocol, it ends the stream without a response.
-    ///
-    /// # Errors
-    ///
-    /// The same errors as [`Endpoint::call`] if the peer is not reached or the connection is cut.
-    pub async fn open(&self, peer: EndpointId, alpn: &'static [u8]) -> Result<BiStream> {
-        match &self.0 {
-            Kind::Iroh(iroh) => iroh.open(peer, alpn).await,
-            #[cfg(feature = "test-utils")]
-            Kind::Memory(port) => port.open(peer, alpn).await,
-        }
-    }
-
-    /// Returns the next message, or stream of a protocol the endpoint accepts, that arrives from a
-    /// member. Returns `None` once the endpoint is closed. Concurrent callers each receive a
+    /// Returns the next message that arrives from a member. Returns `None` once the endpoint is closed. Concurrent callers each receive a
     /// different arrival. Arrivals wait until a caller takes them.
     pub async fn accept(&self) -> Option<Incoming> {
         match &self.0 {
@@ -273,7 +228,6 @@ pub struct Builder {
     pub(crate) key: SecretKey,
     pub(crate) relay: Option<RelayUrl>,
     pub(crate) port: Option<u16>,
-    pub(crate) alpns: &'static [&'static [u8]],
     #[cfg(feature = "test-utils")]
     pub(crate) loopback: Option<Loopback>,
 }
@@ -284,7 +238,6 @@ impl fmt::Debug for Builder {
             .field("id", &self.key.public())
             .field("relay", &self.relay)
             .field("port", &self.port)
-            .field("alpns", &self.alpns.len())
             .finish_non_exhaustive()
     }
 }
@@ -299,12 +252,6 @@ impl Builder {
     /// firewall opens. If it is `None`, binds any port the system picks.
     pub fn port(self, port: Option<u16>) -> Builder {
         Builder { port, ..self }
-    }
-
-    /// Accepts streams of the protocols `alpns` in addition to messages. If unset, no other
-    /// protocol is accepted.
-    pub fn alpns(self, alpns: &'static [&'static [u8]]) -> Builder {
-        Builder { alpns, ..self }
     }
 
     /// Binds only on loopback, with no relay, and discovers the other endpoints of `loopback`

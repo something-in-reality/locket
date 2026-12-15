@@ -1,5 +1,4 @@
-//! [`Iroh`], an endpoint on iroh: messages and their streams framed on QUIC streams, and the
-//! streams of other protocols.
+//! [`Iroh`], an endpoint on iroh: messages and their streams framed on QUIC streams.
 //!
 //! The endpoint accepts connections only from members ([`Admission`]). iroh's handshake hook
 //! closes any other connection with [`REFUSED`], and a connection whose peer is no longer a
@@ -14,13 +13,11 @@
 //! then a length of zero and how the stream ended. A stream is kept until its message's head is
 //! read, and is then passed to the message's pipe or stopped. When a connection is cut, every
 //! stream on it ends with [`Error::Cut`] converted to a [`schema::Error`], and every message on
-//! it that is waiting for a response fails with [`Error::Cut`]. A stream of another protocol is a
-//! bidirectional QUIC stream on that protocol's ALPN. Arrivals are delivered to the endpoint's
-//! [`Inbox`]. If a message there is not answered, its stream is reset.
+//! it that is waiting for a response fails with [`Error::Cut`]. Arrivals are delivered to the
+//! endpoint's [`Inbox`]. If a message there is not answered, its stream is reset.
 //!
-//! A member can keep at most [`CONNECTIONS`] connections open to the endpoint for each protocol.
-//! Opening one more closes the member's oldest connection of that protocol with [`EVICTED`]
-//! ([`Accepted`]). The resources a member can make the endpoint keep are then bounded by QUIC's
+//! A member can keep at most [`CONNECTIONS`] connections open to the endpoint. Opening one more
+//! closes the member's oldest connection with [`EVICTED`] ([`Accepted`]). The resources a member can make the endpoint keep are then bounded by QUIC's
 //! own limits on each connection: [`STREAMS`] streams in each direction, and [`WINDOW`] bytes of
 //! heads, read or unread. A message's head is kept, and its handler runs, until the message is
 //! answered or the caller stops waiting.
@@ -49,7 +46,7 @@ use schema::wire::{End, MessageHead};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
 use crate::endpoint::{Admission, Builder, Inbox, Incoming, Members};
-use crate::{BiStream, Error, Message, Result};
+use crate::{Error, Message, Result};
 
 /// The ALPN of messages between endpoints.
 const ALPN: &[u8] = schema::wire::ALPN;
@@ -89,7 +86,7 @@ const EVICTED: VarInt = VarInt::from_u32(2);
 /// An endpoint on iroh.
 pub(crate) struct Iroh {
     endpoint: iroh::Endpoint,
-    /// Accepts messages and the streams of the endpoint's protocols until the endpoint is closed.
+    /// Accepts messages until the endpoint is closed.
     router: Mutex<Option<Router>>,
     inbox: Inbox,
     /// The peers the endpoint accepts connections from.
@@ -97,9 +94,6 @@ pub(crate) struct Iroh {
     /// The message connection to each peer, connected or in progress, shared by all messages to
     /// that peer.
     peers: Mutex<HashMap<EndpointId, Connecting<Arc<Peer>>>>,
-    /// The connection of each other protocol to each peer, connected or in progress, shared by
-    /// all streams to that peer.
-    opened: Mutex<HashMap<Peered, Connecting<Connection>>>,
 }
 
 impl fmt::Debug for Iroh {
@@ -257,7 +251,6 @@ impl Iroh {
             key,
             relay,
             port,
-            alpns,
             #[cfg(feature = "test-utils")]
             loopback,
         } = builder;
@@ -284,7 +277,7 @@ impl Iroh {
                 source: Box::new(source),
             })?;
             loopback.lookup.add_endpoint_info(endpoint.addr());
-            return Ok(Iroh::new(endpoint, alpns, admission));
+            return Ok(Iroh::new(endpoint, admission));
         }
         let relays = relays(relay.as_ref());
         let iroh = iroh
@@ -300,40 +293,24 @@ impl Iroh {
             port: port.unwrap_or(0),
             source: Box::new(source),
         })?;
-        Ok(Iroh::new(endpoint, alpns, admission))
+        Ok(Iroh::new(endpoint, admission))
     }
 
-    /// Returns an endpoint on `endpoint` that accepts messages and streams of the protocols
-    /// `alpns` from the members of `admission`.
-    fn new(
-        endpoint: iroh::Endpoint,
-        alpns: &'static [&'static [u8]],
-        admission: Admission,
-    ) -> Iroh {
+    /// Returns an endpoint on `endpoint` that accepts messages from the members of `admission`.
+    fn new(endpoint: iroh::Endpoint, admission: Admission) -> Iroh {
         let (arrived, inbox) = Inbox::new();
-        let accepted = Accepted::default();
         let messages = Messages {
-            arrived: arrived.clone(),
+            arrived,
             admission: admission.clone(),
-            accepted: accepted.clone(),
+            accepted: Accepted::default(),
         };
-        let mut router = Router::builder(endpoint.clone()).accept(ALPN, messages);
-        for &alpn in alpns {
-            let protocol = Protocol {
-                alpn,
-                arrived: arrived.clone(),
-                admission: admission.clone(),
-                accepted: accepted.clone(),
-            };
-            router = router.accept(alpn, protocol);
-        }
+        let router = Router::builder(endpoint.clone()).accept(ALPN, messages);
         Iroh {
             endpoint,
             router: Mutex::new(Some(router.spawn())),
             inbox,
             admission,
             peers: Mutex::default(),
-            opened: Mutex::default(),
         }
     }
 
@@ -379,50 +356,25 @@ impl Iroh {
         connected.call(message).await
     }
 
-    /// Opens a stream of the protocol `alpn` to `peer` on the existing connection of that
-    /// protocol to the peer, or on a new connection if the existing one is closed.
-    pub(crate) async fn open(&self, peer: EndpointId, alpn: &'static [u8]) -> Result<BiStream> {
-        let held = self.opened(peer, alpn).await;
-        let connection = held.map_err(|error| error.error(peer))?;
-        if let Ok((send, recv)) = connection.open_bi().await {
-            return Ok(stream(send, recv));
-        }
-        let anew = self.opened(peer, alpn).await;
-        let connection = anew.map_err(|error| error.error(peer))?;
-        let opened = connection.open_bi().await;
-        let (send, recv) = opened.map_err(|source| closed(&connection, peer, source))?;
-        Ok(stream(send, recv))
-    }
-
-    /// Returns the connection of the protocol `alpn` to `id`: the one that is open or in
-    /// progress, or a new one if none is open or the last attempt failed.
-    fn opened(&self, id: EndpointId, alpn: &'static [u8]) -> Connecting<Connection> {
-        let endpoint = self.endpoint.clone();
-        let open = |connection: &Connection| connection.close_reason().is_none();
-        let connect = async move { connect(&endpoint, id, alpn).await };
-        sharing(&self.opened, (id, alpn), open, connect)
-    }
-
     /// Returns the message connection to `id`: the one that is open or in progress, or a new one
     /// if none is open or the last attempt failed.
     fn peer(&self, id: EndpointId) -> Connecting<Arc<Peer>> {
         let endpoint = self.endpoint.clone();
         let open = |peer: &Arc<Peer>| peer.connection.close_reason().is_none();
         let connect = async move {
-            let connection = connect(&endpoint, id, ALPN).await?;
+            let connection = connect(&endpoint, id).await?;
             Ok(Arc::new(Peer::new(connection)))
         };
         sharing(&self.peers, id, open, connect)
     }
 }
 
-/// Connects `endpoint` to `peer` on `alpn`, waiting at most [`CONNECT`].
+/// Connects `endpoint` to `peer` on [`ALPN`], waiting at most [`CONNECT`].
 async fn connect(
     endpoint: &iroh::Endpoint,
     peer: EndpointId,
-    alpn: &[u8],
 ) -> std::result::Result<Connection, Unconnected> {
-    match tokio::time::timeout(CONNECT, endpoint.connect(peer, alpn)).await {
+    match tokio::time::timeout(CONNECT, endpoint.connect(peer, ALPN)).await {
         Ok(Ok(connection)) => Ok(connection),
         Ok(Err(source)) => Err(Unconnected::Connect(Arc::new(source))),
         Err(_) => Err(Unconnected::TimedOut),
@@ -464,20 +416,17 @@ fn window() -> Arc<Semaphore> {
     Arc::new(Semaphore::new(WINDOW as usize))
 }
 
-/// A member and a protocol of the endpoint.
-type Peered = (EndpointId, &'static [u8]);
-
-/// The connections each member has open to the endpoint for each protocol, oldest first, at
-/// most [`CONNECTIONS`] per member and protocol. Clones share the connections.
+/// The connections each member has open to the endpoint, oldest first, at most [`CONNECTIONS`]
+/// per member. Clones share the connections.
 #[derive(Debug, Clone, Default)]
-struct Accepted(Arc<Mutex<HashMap<Peered, VecDeque<Connection>>>>);
+struct Accepted(Arc<Mutex<HashMap<EndpointId, VecDeque<Connection>>>>);
 
 impl Accepted {
-    /// Adds `connection`, of the protocol `alpn`, to its peer's connections of that protocol, and
-    /// closes the oldest with [`EVICTED`] if there are more than [`CONNECTIONS`]. The connection
-    /// is kept until the returned [`Held`] is dropped.
-    fn hold(&self, alpn: &'static [u8], connection: &Connection) -> Held {
-        let key = (connection.remote_id(), alpn);
+    /// Adds `connection` to its peer's connections, and closes the oldest with [`EVICTED`] if
+    /// there are more than [`CONNECTIONS`]. The connection is kept until the returned [`Held`]
+    /// is dropped.
+    fn hold(&self, connection: &Connection) -> Held {
+        let key = connection.remote_id();
         let evicted = {
             let mut accepted = self.0.lock();
             let held = accepted.entry(key).or_default();
@@ -502,7 +451,7 @@ impl Accepted {
 /// A connection kept by [`Accepted`]. Dropping it removes the connection.
 struct Held {
     accepted: Accepted,
-    key: Peered,
+    key: EndpointId,
     /// The connection's [`Connection::stable_id`].
     id: usize,
 }
@@ -536,7 +485,7 @@ impl fmt::Debug for Messages {
 impl ProtocolHandler for Messages {
     async fn accept(&self, connection: Connection) -> std::result::Result<(), AcceptError> {
         let peer = connection.remote_id();
-        let _held = self.accepted.hold(ALPN, &connection);
+        let _held = self.accepted.hold(&connection);
         let streams = Streams::accept(connection.clone());
         let window = window();
         while let Ok((send, recv)) = connection.accept_bi().await {
@@ -554,45 +503,6 @@ impl ProtocolHandler for Messages {
                 recv,
             );
             tokio::spawn(answering);
-        }
-        Ok(())
-    }
-}
-
-/// The handler for another protocol, which delivers each stream on a member's connection to the
-/// endpoint's inbox.
-struct Protocol {
-    alpn: &'static [u8],
-    arrived: mpsc::Sender<Incoming>,
-    admission: Admission,
-    accepted: Accepted,
-}
-
-impl fmt::Debug for Protocol {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Protocol")
-            .field("alpn", &String::from_utf8_lossy(self.alpn))
-            .finish_non_exhaustive()
-    }
-}
-
-impl ProtocolHandler for Protocol {
-    async fn accept(&self, connection: Connection) -> std::result::Result<(), AcceptError> {
-        let peer = connection.remote_id();
-        let _held = self.accepted.hold(self.alpn, &connection);
-        while let Ok((send, recv)) = connection.accept_bi().await {
-            if !self.admission.contains(peer) {
-                refuse(&connection);
-                break;
-            }
-            let incoming = Incoming::BiStream {
-                peer,
-                alpn: self.alpn,
-                stream: stream(send, recv),
-            };
-            if self.arrived.send(incoming).await.is_err() {
-                break;
-            }
         }
         Ok(())
     }
@@ -621,7 +531,7 @@ async fn answer(
         streams: streams.read(id, head.streams),
     };
     let (answer, answered) = oneshot::channel();
-    let incoming = Incoming::Message {
+    let incoming = Incoming {
         peer: connection.remote_id(),
         message,
         answer,
@@ -933,14 +843,6 @@ fn pipe(receiver: oneshot::Receiver<RecvStream>) -> BoxStream<'static, schema::R
     Box::pin(chunks)
 }
 
-/// Returns a [`BiStream`] made of the two halves of one QUIC stream.
-fn stream(send: SendStream, recv: RecvStream) -> BiStream {
-    BiStream {
-        send: Box::pin(send),
-        recv: Box::pin(recv),
-    }
-}
-
 /// Returns iroh's relays, as configured by its preset `N0`, plus `relay` if it is `Some`.
 fn relays(relay: Option<&RelayUrl>) -> RelayMap {
     let relays = iroh::endpoint::default_relay_mode().relay_map();
@@ -1012,12 +914,10 @@ mod tests {
     fn echo(iroh: Arc<Iroh>) {
         tokio::spawn(async move {
             while let Some(incoming) = iroh.accept().await {
-                if let Incoming::Message {
+                let Incoming {
                     message, answer, ..
-                } = incoming
-                {
-                    drop(answer.send(Message::from(message.value)));
-                }
+                } = incoming;
+                drop(answer.send(Message::from(message.value)));
             }
         });
     }
@@ -1070,7 +970,7 @@ mod tests {
     /// Returns a new message connection from `a` to `b`, after one message has been answered on
     /// it.
     async fn another(a: &Iroh, b: EndpointId) -> Peer {
-        let connection = connect(&a.endpoint, b, ALPN).await;
+        let connection = connect(&a.endpoint, b).await;
         let Ok(connection) = connection else {
             panic!("a second connection opens");
         };

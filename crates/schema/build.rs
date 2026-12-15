@@ -36,7 +36,7 @@ const OWN: [(&str, &str, &str); 2] = [
         "crate::declaration::Signed",
     ),
     (
-        "locket:nix/store@2.0.0",
+        "locket:nix/store@3.0.0",
         "store-path",
         "crate::nix::StorePath",
     ),

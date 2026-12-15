@@ -73,24 +73,20 @@ pub(crate) async fn accept(inner: Weak<Inner>, endpoint: net::Endpoint) {
         let Some(inner) = inner.upgrade() else {
             return;
         };
-        match incoming {
-            Incoming::Message {
-                peer,
-                message,
-                mut answer,
-            } => {
-                handed.spawn(async move {
-                    let answered = tokio::select! {
-                        answered = answered(&inner, peer, message) => Some(answered),
-                        () = answer.closed() => None,
-                    };
-                    if let Some(answered) = answered {
-                        drop(answer.send(answered));
-                    }
-                });
+        let Incoming {
+            peer,
+            message,
+            mut answer,
+        } = incoming;
+        handed.spawn(async move {
+            let answered = tokio::select! {
+                answered = answered(&inner, peer, message) => Some(answered),
+                () = answer.closed() => None,
+            };
+            if let Some(answered) = answered {
+                drop(answer.send(answered));
             }
-            Incoming::BiStream { .. } => {}
-        }
+        });
     }
 }
 

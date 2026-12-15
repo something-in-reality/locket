@@ -1,11 +1,9 @@
 //! Networking between kernels: an [`Endpoint`] on iroh or in memory.
 //!
-//! An endpoint sends two kinds of traffic to a peer identified by its [`EndpointId`]. The first
-//! is a [`Message`], which contains a value's bytes and a list of streams, and whose response is
-//! also a message ([`Endpoint::call`]). The second is a [`BiStream`] of another protocol,
-//! identified by its ALPN ([`Endpoint::open`]). The endpoint returns each arriving message, and
-//! each arriving stream of a protocol listed by its builder ([`Builder::alpns`]), as an
-//! [`Incoming`] together with the peer that sent it ([`Endpoint::accept`]). Only members are
+//! An endpoint sends a [`Message`] to a peer identified by its [`EndpointId`]: a value's bytes
+//! and a list of streams, whose response is also a message ([`Endpoint::call`]). The endpoint
+//! returns each arriving message as an [`Incoming`], with the peer that sent it and where its
+//! response goes ([`Endpoint::accept`]). Only members are
 //! accepted, that is, peers the endpoint's owner has configured it to accept
 //! ([`Endpoint::admit`], [`Members`]). A connection from any other peer is rejected.
 //!
@@ -43,4 +41,4 @@ pub use error::{Error, Result};
 pub use iroh::Loopback;
 #[cfg(feature = "test-utils")]
 pub use memory::Network;
-pub use message::{BiStream, Message};
+pub use message::Message;

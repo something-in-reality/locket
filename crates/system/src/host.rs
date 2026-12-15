@@ -285,7 +285,7 @@ async fn fetch(declaration: &Declaration, host: &str) -> Result<()> {
         .holds(host)
         .map(|built| built.path.clone())
         .collect();
-    store::fetch(&held).await?;
+    store::fetch(declaration.serial, &held).await?;
     let apps: Vec<StorePath> = declaration
         .components
         .values()

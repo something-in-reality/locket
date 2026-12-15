@@ -1,11 +1,9 @@
-//! [`Message`], its streams, and a protocol's [`BiStream`].
+//! [`Message`] and its streams.
 
 use std::fmt;
-use std::pin::Pin;
 
 use bytes::Bytes;
 use futures::stream::BoxStream;
-use tokio::io::{AsyncRead, AsyncWrite};
 
 /// A message between two endpoints: a value, and the bytes of each stream it carries, in the
 /// order the value refers to them. On the wire the value is encoded as bytes.
@@ -39,19 +37,5 @@ impl<T: fmt::Debug> fmt::Debug for Message<T> {
             .field("value", &self.value)
             .field("streams", &self.streams.len())
             .finish()
-    }
-}
-
-/// A bidirectional byte stream between two endpoints, for a protocol other than messages.
-pub struct BiStream {
-    /// The half this side writes to. Dropping it ends the peer's read half.
-    pub send: Pin<Box<dyn AsyncWrite + Send + Sync>>,
-    /// The half that receives what the peer writes.
-    pub recv: Pin<Box<dyn AsyncRead + Send + Sync>>,
-}
-
-impl fmt::Debug for BiStream {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("BiStream").finish_non_exhaustive()
     }
 }

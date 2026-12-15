@@ -14,13 +14,14 @@
 //!
 //! # Examples
 //!
-//! Fetch a host's system, first from nix's substituters and then from the host's builder:
+//! Fetch a host's system for the declaration of serial 2, first from nix's substituters and then
+//! from the host's builder:
 //!
 //! ```no_run
 //! use locket::schema::nix::StorePath;
 //!
 //! # async fn fetched(system: StorePath) -> system::Result<()> {
-//! system::store::fetch(&[system]).await?;
+//! system::store::fetch(2, &[system]).await?;
 //! # Ok(())
 //! # }
 //! ```

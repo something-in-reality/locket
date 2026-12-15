@@ -19,10 +19,10 @@ use crate::declaration::{Declaration, Platform};
 use crate::{Event, Name, ParseError, Result, TopicName};
 
 /// The interface of a nix store, as a world names it.
-pub const STORE: &str = "locket:nix/store@2.0.0";
+pub const STORE: &str = "locket:nix/store@3.0.0";
 
 /// The interface of a nix store that accepts store objects copied to it, as a world names it.
-pub const COPY: &str = "locket:nix/copy@2.0.0";
+pub const COPY: &str = "locket:nix/copy@3.0.0";
 
 /// A store path: `/nix/store/<digest>-<name>`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
@@ -317,9 +317,9 @@ mod tests {
             BuildStage ab59269ee5053edb
             Switch 82539f3ff4f63fea
             Stage 8f687e5d00b86e8b
-            Requisites 1d26cfb5e7495bcb
+            Requisites 284fee721931db8f
             Missing 1d26cfb5e7495bcb
-            Export 1d26cfb5e7495bcb
+            Export 284fee721931db8f
             Import ae7e02864c3264af
         "#]]
         .assert_eq(&schemas!(

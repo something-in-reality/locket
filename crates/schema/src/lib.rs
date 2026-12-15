@@ -488,7 +488,7 @@ mod tests {
 
                 world types {
                     import locket:kernel/kernel@2.0.0;
-                    import locket:nix/store@2.0.0;
+                    import locket:nix/store@3.0.0;
                 }
             "#,
             path: [

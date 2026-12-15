@@ -1,10 +1,10 @@
 error[E0080]: evaluation panicked: a topic is a package's name
- --> tests/ui/topic_static.rs:2:30
+ --> tests/ui/topic_static.rs:2:34
   |
-2 | const TOPIC: schema::Topic = schema::Topic::from_static("locket:Status");
-  |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `TOPIC` failed inside this call
+2 | const TOPIC: schema::TopicName = schema::TopicName::from_static("locket:Status");
+  |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `TOPIC` failed inside this call
   |
-note: inside `Topic::from_static`
+note: inside `TopicName::from_static`
  --> $RUST/core/src/panic.rs
   |
   |         $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));

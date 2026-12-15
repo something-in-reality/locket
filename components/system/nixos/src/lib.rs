@@ -280,7 +280,7 @@ mod bindings {
             "locket:component/types@1.0.0": ::locket::component::types,
             "locket:database/database@1.0.0": ::locket::database::database,
             "locket:proc/proc@1.0.0": ::locket::proc::proc,
-            "locket:nix/store@2.0.0": ::system::store::nix::store,
+            "locket:nix/store@3.0.0": ::system::store::nix::store,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,

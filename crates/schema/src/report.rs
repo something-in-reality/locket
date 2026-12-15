@@ -9,10 +9,31 @@ use std::fmt;
 /// # Examples
 ///
 /// ```
+/// use std::error::Error;
+/// use std::fmt;
+/// use std::num::ParseIntError;
+///
 /// use schema::Report;
 ///
-/// let error = schema::decode::<u8>(&[]).unwrap_err();
-/// assert!(Report::new(&error).to_string().starts_with("undecodable: "));
+/// /// The error of reading a port.
+/// #[derive(Debug)]
+/// struct Unread(ParseIntError);
+///
+/// impl fmt::Display for Unread {
+///     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+///         f.write_str("failed to read the port")
+///     }
+/// }
+///
+/// impl Error for Unread {
+///     fn source(&self) -> Option<&(dyn Error + 'static)> {
+///         Some(&self.0)
+///     }
+/// }
+///
+/// let error = Unread("80a".parse::<u16>().unwrap_err());
+/// let written = Report::new(&error).to_string();
+/// assert_eq!(written, "failed to read the port: invalid digit found in string");
 /// ```
 pub struct Report<E>(E);
 

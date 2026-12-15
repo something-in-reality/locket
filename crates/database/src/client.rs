@@ -30,10 +30,10 @@ pub type Contents = BoxStream<'static, schema::Result<Bytes>>;
 /// The longest a forwarded append or read waits for a member.
 const FORWARDED: Duration = Duration::from_secs(60);
 
-/// The waits between attempts to reach a member: from a tenth of a second, doubling to ten
+/// The waits between attempts to reach a member: from a quarter of a second, doubling to ten
 /// seconds.
 pub(crate) const WAITS: ExponentialBuilder = ExponentialBuilder::new()
-    .with_min_delay(Duration::from_millis(100))
+    .with_min_delay(Duration::from_millis(250))
     .with_max_delay(Duration::from_secs(10))
     .without_max_times();
 

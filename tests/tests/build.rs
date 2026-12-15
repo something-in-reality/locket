@@ -181,13 +181,34 @@ fn requisites_return_a_closure_each_path_once() {
         sim.ended::<Build>(&site.derivation.path, 1).await;
         let operator = sim.operator();
         let paths = vec![system.path.clone(), site.path.clone(), system.path.clone()];
-        let closure = operator.call(&nix(GUEST), Requisites { paths }).await;
+        let serial = declaration.serial;
+        let closure = operator
+            .call(&nix(GUEST), Requisites { serial, paths })
+            .await;
         assert_eq!(closure, Ok(vec![system.path, site.path.clone()]));
         let unmade = Requisites {
+            serial,
             paths: vec![path("unmade")],
         };
         let refused = operator.call(&nix(GUEST), unmade).await;
         assert_matches!(refused, Err(schema::Error::Reject(_)));
+    });
+}
+
+#[test]
+fn a_builder_holding_an_older_declaration_than_the_requesters_answers_retry() {
+    each_seed(async || {
+        let sim = Sim::new(locket()).await;
+        let serial = sim.declaration().serial;
+        let unmade = |serial| Requisites {
+            serial,
+            paths: vec![path("unmade")],
+        };
+        let operator = sim.operator();
+        let refused = operator.call(&nix(GUEST), unmade(serial)).await;
+        assert_matches!(refused, Err(schema::Error::Reject(_)));
+        let behind = operator.call(&nix(GUEST), unmade(serial + 1)).await;
+        assert_matches!(behind, Err(schema::Error::Retry(_)));
     });
 }
 
@@ -204,6 +225,7 @@ fn an_export_writes_each_path_after_its_references() {
         let operator = sim.operator();
         let paths = vec![site.path.clone(), system.path];
         let export = Export {
+            serial: declaration.serial,
             paths: paths.clone(),
         };
         let exported = operator.request::<Export>(&nix(GUEST), export).await;
@@ -229,8 +251,9 @@ fn an_import_adds_only_what_the_store_lacks() {
         let store = sim.nix().store(&GUEST);
         let operator = sim.operator();
         let paths = vec![system.path, site.path.clone()];
+        let serial = declaration.serial;
         let exported = operator
-            .request::<Export>(&nix(GUEST), Export { paths })
+            .request::<Export>(&nix(GUEST), Export { serial, paths })
             .await;
         let content = Message {
             value: Import,

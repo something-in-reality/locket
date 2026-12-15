@@ -26,7 +26,7 @@ futures.workspace = true
 # The error of a head that is no postcard.
 postcard.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 # The drops and the delays of the network in memory.
 rand = { workspace = true, optional = true }
 # The partitions of the network in memory.

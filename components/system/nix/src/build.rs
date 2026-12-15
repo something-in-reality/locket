@@ -52,14 +52,27 @@ pub(crate) fn next<'a>(
     }
 }
 
-/// Returns the error for a request for `path`, which is missing from the builder's store and for
-/// which the builder takes `act`: `retry` while the path is being built, and `reject` if its
-/// build failed or the builder does not build it.
-pub(crate) fn answer(act: &Act<'_>, path: &StorePath) -> locket::schema::Error {
+/// Returns the error for a request for `path`, made under the declaration of `serial`, which is
+/// missing from the builder's store and for which the builder takes `act` under `declaration`:
+/// `retry` while the path is being built, or while `declaration` is older than the requester's;
+/// otherwise `reject`, naming `declaration`'s serial, if its build failed or the builder does not
+/// build it.
+pub(crate) fn answer(
+    declaration: &Declaration,
+    serial: u64,
+    act: &Act<'_>,
+    path: &StorePath,
+) -> locket::schema::Error {
     use locket::schema::Error::{Reject, Retry};
+    let held = declaration.serial;
     match act {
-        Act::Unmade => Reject(format!("`{path}` is not in the declaration")),
-        Act::Failed(error) => Reject(format!("failed to build `{path}`: {error}")),
+        _ if held < serial => Retry(format!(
+            "declaration {held} is older than the requester's, {serial}"
+        )),
+        Act::Unmade => Reject(format!("`{path}` is not in declaration {held}")),
+        Act::Failed(error) => Reject(format!(
+            "failed to build `{path}` for declaration {held}: {error}"
+        )),
         Act::Begin | Act::Resume => Retry(format!("`{path}` is still building")),
     }
 }
@@ -137,7 +150,8 @@ mod tests {
         let failed = failure();
         let answer = |built: Option<&Built>, stage: Option<BuildStage>| {
             let last = stage.map(|stage| build(&made, declaration.serial, stage));
-            answer(&next(&declaration, built, last.as_ref()), &made.path)
+            let act = next(&declaration, built, last.as_ref());
+            answer(&declaration, declaration.serial, &act, &made.path)
         };
         assert_matches!(answer(Some(&made), None), Retry(_));
         assert_matches!(answer(Some(&made), Some(BuildStage::Building)), Retry(_));
@@ -149,6 +163,18 @@ mod tests {
         let making = |path: &StorePath| making(&declaration, GUEST.as_str(), path);
         assert_eq!(making(&made.path), Some(&made));
         assert_eq!(making(&path("unmade")), None);
+    }
+
+    #[test]
+    fn a_store_whose_declaration_is_older_than_the_requesters_answers_retry_where_it_would_refuse()
+    {
+        let declaration = declaration();
+        let unmade = path("unmade");
+        let newer = declaration.serial + 1;
+        let refused = answer(&declaration, declaration.serial, &Act::Unmade, &unmade);
+        assert_matches!(refused, Reject(text) if text.contains("declaration 1"));
+        let behind = answer(&declaration, newer, &Act::Unmade, &unmade);
+        assert_matches!(behind, Retry(_));
     }
 
     #[test]

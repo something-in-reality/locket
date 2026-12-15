@@ -5,9 +5,7 @@ use std::fmt;
 use std::io;
 use std::net::IpAddr;
 use std::ops::Range;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -17,30 +15,25 @@ use identity::EndpointId;
 use parking_lot::Mutex;
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
+use tokio_util::sync::CancellationToken;
 
 use crate::endpoint::{Admission, Inbox, Incoming, Members};
-use crate::{BiStream, Endpoint, Error, Message, Result};
-
-/// The number of bytes a stream of another protocol buffers in flight in each direction.
-const STREAM: usize = 1 << 16;
+use crate::{Endpoint, Error, Message, Result};
 
 /// Endpoints connected in memory, within one process.
 ///
 /// It models only the behavior that tests of a locket depend on:
 ///
-/// - Each message and stream, of any protocol, is delivered to its endpoint's inbox after a
-///   delay drawn from [`Network::delay`], unless it is dropped, either with probability
-///   [`Network::loss`] or because the two endpoints are partitioned. A message or stream from an
-///   endpoint that is not one of the receiver's members ([`Endpoint::admit`]) is rejected with
-///   [`Error::Refused`].
+/// - Each message is delivered to its endpoint's inbox after a delay drawn from
+///   [`Network::delay`], unless it is dropped, either with probability [`Network::loss`] or
+///   because the two endpoints are partitioned. A message from an endpoint that is not one of the
+///   receiver's members ([`Endpoint::admit`]) is rejected with [`Error::Refused`].
 /// - A partition ([`Network::partition`]) ends everything in flight between the two endpoints, as
 ///   a real partition does once the connection's idle timeout passes. A message waiting for its
 ///   response gets [`Error::Unreachable`], while the receiving endpoint continues to produce its
 ///   response. The response is not delivered. A stream of a message or response ends with
-///   [`Error::Cut`], converted to a [`schema::Error`]. A stream of another protocol fails.
+///   [`Error::Cut`], converted to a [`schema::Error`].
 /// - It counts the bytes of the streams that messages carry ([`Network::carried`]).
 /// - The randomness of the drops and delays is derived from the network's seed.
 ///
@@ -347,7 +340,7 @@ impl Port {
         let (arrived, cut) = network.reach(from, peer).await?;
         let message = network.carry(message, &cut, 0);
         let (answer, answered) = oneshot::channel();
-        let incoming = Incoming::Message {
+        let incoming = Incoming {
             peer: from,
             message,
             answer,
@@ -359,111 +352,6 @@ impl Port {
         let answer = network.answer(from, peer, cut.clone(), answered).await?;
         let answer = answer.map_err(|_| unreachable(peer))?;
         Ok(network.carry(answer, &cut, 1))
-    }
-
-    /// Opens a stream of the protocol `alpn` to `peer`, and delivers the other end to the peer's
-    /// endpoint.
-    pub(crate) async fn open(&self, peer: EndpointId, alpn: &'static [u8]) -> Result<BiStream> {
-        let (network, from) = (&self.network, self.id);
-        let (arrived, cut) = network.reach(from, peer).await?;
-        let (opened, accepted) = pair_of_streams();
-        let incoming = Incoming::BiStream {
-            peer: from,
-            alpn,
-            stream: cut_stream(accepted, &cut),
-        };
-        arrived
-            .send(incoming)
-            .await
-            .map_err(|_| unreachable(peer))?;
-        Ok(cut_stream(opened, &cut))
-    }
-}
-
-/// Returns two streams connected in memory: what one writes, the other reads.
-fn pair_of_streams() -> (BiStream, BiStream) {
-    let (one_send, two_recv) = tokio::io::duplex(STREAM);
-    let (two_send, one_recv) = tokio::io::duplex(STREAM);
-    let one = BiStream {
-        send: Box::pin(one_send),
-        recv: Box::pin(one_recv),
-    };
-    let two = BiStream {
-        send: Box::pin(two_send),
-        recv: Box::pin(two_recv),
-    };
-    (one, two)
-}
-
-/// Returns `stream`, whose reads and writes fail once `cut` is cancelled.
-fn cut_stream(stream: BiStream, cut: &CancellationToken) -> BiStream {
-    BiStream {
-        send: Box::pin(Cut::new(stream.send, cut)),
-        recv: Box::pin(Cut::new(stream.recv, cut)),
-    }
-}
-
-/// One half of a stream, which fails once its token is cancelled.
-struct Cut<T: ?Sized> {
-    inner: Pin<Box<T>>,
-    cut: Pin<Box<WaitForCancellationFutureOwned>>,
-}
-
-impl<T: ?Sized> Cut<T> {
-    fn new(inner: Pin<Box<T>>, cut: &CancellationToken) -> Cut<T> {
-        Cut {
-            inner,
-            cut: Box::pin(cut.clone().cancelled_owned()),
-        }
-    }
-
-    /// Returns the error for a cut stream once the stream is cut, otherwise `None`.
-    fn poll_cut(&mut self, cx: &mut Context<'_>) -> Option<io::Error> {
-        self.cut
-            .as_mut()
-            .poll(cx)
-            .is_ready()
-            .then(|| io::Error::new(io::ErrorKind::ConnectionAborted, "partitioned"))
-    }
-}
-
-impl<T: AsyncRead + ?Sized> AsyncRead for Cut<T> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buffer: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        if let Some(error) = self.poll_cut(cx) {
-            return Poll::Ready(Err(error));
-        }
-        self.inner.as_mut().poll_read(cx, buffer)
-    }
-}
-
-impl<T: AsyncWrite + ?Sized> AsyncWrite for Cut<T> {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        bytes: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        if let Some(error) = self.poll_cut(cx) {
-            return Poll::Ready(Err(error));
-        }
-        self.inner.as_mut().poll_write(cx, bytes)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if let Some(error) = self.poll_cut(cx) {
-            return Poll::Ready(Err(error));
-        }
-        self.inner.as_mut().poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if let Some(error) = self.poll_cut(cx) {
-            return Poll::Ready(Err(error));
-        }
-        self.inner.as_mut().poll_shutdown(cx)
     }
 }
 
@@ -491,7 +379,7 @@ mod tests {
             },
         );
         let partitioned = async {
-            let Some(Incoming::Message {
+            let Some(Incoming {
                 mut message,
                 answer,
                 ..
@@ -514,13 +402,11 @@ mod tests {
         let b = network.endpoint(SecretKey::from_bytes(&[2; 32]).public(), BTreeSet::new());
         let refused = a.call(b.id(), Message::from(Vec::new())).await;
         assert_matches!(refused, Err(Error::Refused { peer }) if peer == b.id());
-        let opened = a.open(b.id(), b"protocol").await;
-        assert_matches!(opened, Err(Error::Refused { peer }) if peer == b.id());
         let member = a.id();
         b.admit(move |peer| peer == member);
         let called = a.call(b.id(), Message::from(Vec::new()));
         let answered = async {
-            let Some(Incoming::Message { answer, .. }) = b.accept().await else {
+            let Some(Incoming { answer, .. }) = b.accept().await else {
                 panic!("a message arrives");
             };
             drop(answer.send(Message::from(vec![1])));

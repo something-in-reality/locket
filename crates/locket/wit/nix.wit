@@ -1,7 +1,11 @@
-package locket:nix@2.0.0;
+package locket:nix@3.0.0;
 
 /// A nix store: what it holds, read as `nix-store --export` writes it. A builder's `nix` exports
 /// it; each host's `nixos` or `nix-darwin` fetches through it what its own store lacks.
+///
+/// A request that may be refused carries `serial`, the serial of the requester's declaration. A
+/// store refuses by the declaration it holds and names that declaration's serial; a store whose
+/// declaration is older than the requester's answers `retry` instead, as the database does.
 interface store {
     use locket:component/types@1.0.0.{error};
 
@@ -15,13 +19,15 @@ interface store {
     /// Returns the closure of `paths`: each path and every path it refers to, directly or not, as
     /// `nix-store --query --requisites` prints it. Answers `retry` for a path the store is
     /// making, and `reject` for one it does not hold and will not make.
-    requisites: async func(paths: list<store-path>) -> result<list<store-path>, error>;
+    requisites: async func(serial: u64, paths: list<store-path>)
+        -> result<list<store-path>, error>;
 
     /// Returns those of `paths` the store does not hold.
     missing: async func(paths: list<store-path>) -> result<list<store-path>, error>;
 
-    /// Returns `paths`, each after the paths it refers to.
-    %export: async func(paths: list<store-path>) -> result<exported, error>;
+    /// Returns `paths`, each after the paths it refers to, answering as `requisites` does for a
+    /// path the store does not hold.
+    %export: async func(serial: u64, paths: list<store-path>) -> result<exported, error>;
 }
 
 /// A nix store that takes store objects copied to it, as `nix copy --to` copies them. A builder's

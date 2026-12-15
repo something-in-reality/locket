@@ -12,6 +12,6 @@ world nix {
     import locket:proc/proc@1.0.0;
 
     export wasi:cli/run@0.3.2;
-    export locket:nix/store@2.0.0;
-    export locket:nix/copy@2.0.0;
+    export locket:nix/store@3.0.0;
+    export locket:nix/copy@3.0.0;
 }

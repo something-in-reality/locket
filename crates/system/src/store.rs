@@ -32,13 +32,13 @@ mod bindings {
             package locket:nix-store;
 
             world nix-store {
-                import locket:nix/store@2.0.0;
+                import locket:nix/store@3.0.0;
             }
         "#,
         path: ["../locket/wit/component.wit", "../locket/wit/nix.wit"],
         with: {
             "locket:component/types@1.0.0": ::locket::component::types,
-            "locket:nix/store@2.0.0": generate,
+            "locket:nix/store@3.0.0": generate,
         },
     });
 }
@@ -163,8 +163,9 @@ pub async fn import(content: StreamReader<u8>) -> Result<()> {
     Ok(())
 }
 
-/// Adds `paths` and their closures to the host's store. Paths that nix's own substituters have
-/// are substituted, and the rest are exported by the store that `locket:nix/store` connects to.
+/// Adds `paths` and their closures to the host's store, for the declaration of `serial`. Paths
+/// that nix's own substituters have are substituted, and the rest are exported by the store that
+/// `locket:nix/store` connects to.
 ///
 /// # Errors
 ///
@@ -172,7 +173,7 @@ pub async fn import(content: StreamReader<u8>) -> Result<()> {
 /// [`Retry`](locket::schema::Error::Retry) if the remote store cannot respond now or its export
 /// ends with `retry`; and [`Error::Fetch`] if the host's store fails to add the fetched paths.
 /// Every error except the rejection is transient.
-pub async fn fetch(paths: &[StorePath]) -> Result<()> {
+pub async fn fetch(serial: u64, paths: &[StorePath]) -> Result<()> {
     let local = |error: Error| match error {
         error @ Error::Locket(_) => error,
         error => Error::Fetch(Box::new(error)),
@@ -181,7 +182,7 @@ pub async fn fetch(paths: &[StorePath]) -> Result<()> {
     if lacking.is_empty() {
         return Ok(());
     }
-    let closure = nix::store::requisites(strings(&lacking)).await;
+    let closure = nix::store::requisites(serial, strings(&lacking)).await;
     let closure = closure.map_err(locket::schema::Error::from)?;
     let closure: Vec<StorePath> = closure
         .iter()
@@ -198,7 +199,7 @@ pub async fn fetch(paths: &[StorePath]) -> Result<()> {
     if rest.is_empty() {
         return Ok(());
     }
-    let exported = nix::store::export(strings(&rest)).await;
+    let exported = nix::store::export(serial, strings(&rest)).await;
     let (content, end) = exported.map_err(locket::schema::Error::from)?;
     let imported = import(content).await;
     end.await.map_err(locket::schema::Error::from)?;

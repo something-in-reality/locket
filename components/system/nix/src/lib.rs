@@ -15,8 +15,8 @@
 //!
 //! It exports `locket:nix/store` over the host's store. A request for a path missing from the
 //! store is answered as [`build::answer`] decides under the newest declaration
-//! ([`locket::declaration`]): `retry` while the path is being built or if no declaration has been
-//! received, and `reject` once its build has failed. It also exports `locket:nix/copy`, which no
+//! ([`locket::declaration`]): `retry` while the path is being built, if no declaration has been
+//! received, or if the requester's declaration is newer; and `reject` once its build has failed. It also exports `locket:nix/copy`, which no
 //! component imports, so only the operator can add to the store.
 
 mod build;
@@ -118,9 +118,12 @@ async fn realise(built: &Built) -> Result<()> {
 }
 
 impl served::Guest for Nix {
-    async fn requisites(paths: Vec<String>) -> std::result::Result<Vec<String>, Error> {
+    async fn requisites(
+        serial: u64,
+        paths: Vec<String>,
+    ) -> std::result::Result<Vec<String>, Error> {
         let paths = parsed(paths)?;
-        serves(&paths).await?;
+        serves(serial, &paths).await?;
         let closure = store::requisites(&paths).await.map_err(answered)?;
         Ok(strings(closure))
     }
@@ -130,9 +133,9 @@ impl served::Guest for Nix {
         Ok(strings(missing))
     }
 
-    async fn export(paths: Vec<String>) -> std::result::Result<Exported, Error> {
+    async fn export(serial: u64, paths: Vec<String>) -> std::result::Result<Exported, Error> {
         let paths = parsed(paths)?;
-        serves(&paths).await?;
+        serves(serial, &paths).await?;
         let (content, child) = store::export(&paths).await.map_err(answered)?;
         let (end, ended) = bindings::wit_future::new::<std::result::Result<(), Error>>(cut);
         wit_bindgen::spawn_local(async move {
@@ -151,9 +154,10 @@ impl copy::Guest for Nix {
     }
 }
 
-/// Returns an error explaining why this builder cannot serve `paths` now, if one of them is
-/// missing from its store, as [`build::answer`] decides under the newest declaration.
-async fn serves(paths: &[StorePath]) -> std::result::Result<(), Error> {
+/// Returns an error explaining why this builder cannot serve `paths` to a requester under the
+/// declaration of `serial` now, if one of them is missing from its store, as [`build::answer`]
+/// decides under the newest declaration.
+async fn serves(serial: u64, paths: &[StorePath]) -> std::result::Result<(), Error> {
     let lacking = store::missing(paths).await.map_err(answered)?;
     let Some(path) = lacking.first() else {
         return Ok(());
@@ -168,7 +172,7 @@ async fn serves(paths: &[StorePath]) -> std::result::Result<(), Error> {
     };
     let last = last.and_then(|event| event.value);
     let act = build::next(&declaration, built, last.as_ref());
-    Err(build::answer(&act, path).into())
+    Err(build::answer(&declaration, serial, &act, path).into())
 }
 
 /// Converts `error` into the error a request returns.
