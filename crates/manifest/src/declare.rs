@@ -311,7 +311,7 @@ impl Manifest<'_> {
                     .or_default()
                     .push(machine::Machine {
                         host: name.to_string(),
-                        platform: host.platform.into(),
+                        platform: host.platform,
                         settings: settings.clone(),
                         credential: credential(root, locket, name).to_bytes().to_vec(),
                         ports,
@@ -863,7 +863,7 @@ mod tests {
         let built = |platform| Ok(BTreeMap::from([(SITE, platform)]));
         assert_eq!(apps(fixture.locket()), built(Platform::Aarch64Linux));
         fixture.host(&ARM).roles.remove(&Role::Builder);
-        assert_eq!(apps(fixture.locket()), built(Platform::X86_64Linux));
+        assert_eq!(apps(fixture.locket()), built(Platform::X8664Linux));
     }
 
     #[test]

@@ -1,22 +1,22 @@
-//! The values of the provider interfaces, generated from their WIT, and the request type of each
-//! of their functions.
+//! The values of `locket:infrastructure`, generated from its WIT, and the request type of each
+//! function of its interfaces.
 //!
-//! Every provider interface takes the [`Account`] that a request targets, and its plans and
-//! applies use the shared [`Change`] and [`Outcome`] of `locket:provider/types`, each describing a
+//! Every interface takes the [`Account`] that a request targets, and its plans and applies use
+//! the shared [`Change`] and [`Outcome`], each describing a
 //! [`Resource`]: an object in an account, as a plan shows it. A plan reads an account and returns
 //! the changes that would bring it in line with the declaration; an apply plans again and applies
 //! the one consented change if the new plan still contains it. The apply of
-//! `locket:machine/provider` carries, as the request's single stream, the image from which a
+//! `locket:infrastructure/machine` carries, as the request's single stream, the image from which a
 //! change that creates a machine creates its disk, and an empty stream for any other change.
-//! `locket:machine/provider` ([`machine`]), `locket:dns/provider` ([`dns`]),
-//! `locket:bucket/provider` ([`bucket`]) and `locket:account/provider` ([`account`]) each plan
-//! and apply their declared resources, described by [`Resources`]. `locket:machine/provider` also
-//! lists the machines it created ([`machine::Machines`]), `locket:bucket/provider` returns what a
-//! bucket's writers need ([`bucket::Access`]), and `locket:cost/provider` ([`cost`]) returns what
+//! `locket:infrastructure/machine` ([`machine`]), `locket:infrastructure/dns` ([`dns`]),
+//! `locket:infrastructure/bucket` ([`bucket`]) and `locket:infrastructure/account` ([`account`]) each plan
+//! and apply their declared resources, described by [`Resources`]. `locket:infrastructure/machine` also
+//! lists the machines it created ([`machine::Machines`]), `locket:infrastructure/bucket` returns what a
+//! bucket's writers need ([`bucket::Access`]), and `locket:infrastructure/cost` ([`cost`]) returns what
 //! an account was charged.
 //!
-//! The values of each package are defined in its interface `types`, which its `provider` uses.
-//! wit-bindgen generates them once here, with serde derives, and a component that exports the
+//! The values of every interface are defined in the package's interface `types` ([`types`]).
+//! wit-bindgen generates them once here, with serde derives, and a component that exports an
 //! interface reuses them through the `with` option of its bindings. The kernel carries each value
 //! as its postcard encoding. The crate's build script generates the request type of each
 //! function from the WIT.
@@ -24,11 +24,9 @@
 use std::fmt;
 use std::str::FromStr;
 
-use crate::Request;
-use crate::{ParseError, declaration};
+use crate::{ParseError, Request};
 
-/// The wit-bindgen types of the `types` interfaces of `locket:provider`, `locket:machine`,
-/// `locket:dns`, `locket:bucket` and `locket:cost`.
+/// The wit-bindgen types of `locket:infrastructure/types`.
 #[allow(
     missing_docs,
     missing_debug_implementations,
@@ -43,21 +41,12 @@ pub(crate) mod bindings {
             package locket:schema;
 
             world values {
-                import locket:provider/types@1.0.0;
-                import locket:machine/types@1.0.0;
-                import locket:dns/types@1.0.0;
-                import locket:bucket/types@1.0.0;
-                import locket:cost/types@1.0.0;
+                import locket:infrastructure/types@2.0.0;
             }
         "#,
         path: [
             "../locket/wit/component.wit",
-            "../locket/wit/provider.wit",
-            "../locket/wit/machine.wit",
-            "../locket/wit/dns.wit",
-            "../locket/wit/bucket.wit",
-            "../locket/wit/account.wit",
-            "../locket/wit/cost.wit",
+            "../locket/wit/infrastructure.wit",
         ],
         additional_derives: [
             serde::Serialize,
@@ -74,11 +63,13 @@ pub(crate) mod bindings {
     });
 }
 
-pub use bindings::locket::provider::types::{Account, Change, Outcome, Resource, Update};
+pub use bindings::locket::infrastructure::types::{
+    self, Account, Change, Outcome, Resource, Update,
+};
 
 /// The resources that a provider interface declares for an account, and the requests that plan
 /// and apply them: the machines, the records or the buckets, or `()` for
-/// `locket:account/provider`, whose account file specifies the contents of the account.
+/// `locket:infrastructure/account`, whose account file specifies the contents of the account.
 pub trait Resources: Clone {
     /// The interface's `plan`: the changes that would bring the account in line with the
     /// declared resources.
@@ -167,81 +158,52 @@ impl Resources for () {
     }
 }
 
-/// `locket:machine/provider`: the machines that hosts run on.
+/// `locket:infrastructure/machine`: the machines that hosts run on.
 pub mod machine {
-    pub use super::bindings::locket::machine::types::{Held, Machine, Platform, Ports};
+    pub use super::types::{Held, Machine, Platform, Ports};
 
     /// The kind of a machine in a plan.
     pub const KIND: &str = "machine";
 
-    include!(concat!(env!("OUT_DIR"), "/machine.rs"));
+    include!(concat!(env!("OUT_DIR"), "/infrastructure/machine.rs"));
 }
 
-/// `locket:dns/provider`: the DNS records of the locket's hostnames.
+/// `locket:infrastructure/dns`: the DNS records of the locket's hostnames.
 pub mod dns {
-    pub use super::bindings::locket::dns::types::{Kind, Record};
+    pub use super::types::{Kind, Record};
 
     /// The kind of a record in a plan.
     pub const KIND: &str = "record";
 
-    include!(concat!(env!("OUT_DIR"), "/dns.rs"));
+    include!(concat!(env!("OUT_DIR"), "/infrastructure/dns.rs"));
 }
 
-/// `locket:bucket/provider`: the object storage buckets that the services of hosts write to.
+/// `locket:infrastructure/bucket`: the object storage buckets that the services of hosts write to.
 pub mod bucket {
-    pub use super::bindings::locket::bucket::types::{Bucket, BucketAccess};
+    pub use super::types::{Bucket, BucketAccess};
 
     /// The kind of a bucket in a plan.
     pub const KIND: &str = "bucket";
 
-    include!(concat!(env!("OUT_DIR"), "/bucket.rs"));
+    include!(concat!(env!("OUT_DIR"), "/infrastructure/bucket.rs"));
 }
 
-/// `locket:account/provider`: an account, kept in line with its file.
+/// `locket:infrastructure/account`: an account, kept in line with its file.
 pub mod account {
-    include!(concat!(env!("OUT_DIR"), "/account.rs"));
+    include!(concat!(env!("OUT_DIR"), "/infrastructure/account.rs"));
 }
 
-/// `locket:cost/provider`: the charges of an account.
+/// `locket:infrastructure/cost`: the charges of an account.
 pub mod cost {
-    pub use super::bindings::locket::cost::types::{Charge, Month};
+    pub use super::types::{Charge, Month};
 
-    include!(concat!(env!("OUT_DIR"), "/cost.rs"));
+    include!(concat!(env!("OUT_DIR"), "/infrastructure/cost.rs"));
 
     impl Month {
         /// Returns the sum of all charges of the month, in millionths of the currency's unit.
         pub fn total(&self) -> i64 {
             self.charges.iter().map(|charge| charge.micros).sum()
         }
-    }
-}
-
-impl From<declaration::Platform> for machine::Platform {
-    /// Returns the platform as represented in the interfaces.
-    fn from(platform: declaration::Platform) -> machine::Platform {
-        match platform {
-            declaration::Platform::Aarch64Linux => machine::Platform::Aarch64Linux,
-            declaration::Platform::X86_64Linux => machine::Platform::X8664Linux,
-            declaration::Platform::Aarch64Darwin => machine::Platform::Aarch64Darwin,
-        }
-    }
-}
-
-impl From<machine::Platform> for declaration::Platform {
-    /// Returns the platform as represented in the declaration.
-    fn from(platform: machine::Platform) -> declaration::Platform {
-        match platform {
-            machine::Platform::Aarch64Linux => declaration::Platform::Aarch64Linux,
-            machine::Platform::X8664Linux => declaration::Platform::X86_64Linux,
-            machine::Platform::Aarch64Darwin => declaration::Platform::Aarch64Darwin,
-        }
-    }
-}
-
-impl fmt::Display for machine::Platform {
-    /// Writes the nix name of the platform, such as `aarch64-linux`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&declaration::Platform::from(*self), f)
     }
 }
 

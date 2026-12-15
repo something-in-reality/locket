@@ -1,7 +1,7 @@
 package locket:nix-component;
 
 /// Makes what the declaration states of its builder's platforms: its `run` subscribes to
-/// `locket:declaration@5` through `locket:database`, realises each store path the builder makes and
+/// `locket:declaration@6` through `locket:database`, realises each store path the builder makes and
 /// its store lacks through `locket:proc`, roots it, and publishes each build on `locket:build@2`;
 /// serves its store through `locket:nix/store` to the hosts that fetch from it, and takes what the
 /// operator copies to it through `locket:nix/copy`.

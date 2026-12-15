@@ -2,9 +2,8 @@
 //!
 //! A component is defined by its world: the interfaces it imports and exports, as typed WIT in
 //! the style of WASI 0.3. Locket's own packages are under `wit/`: `locket:component` (the `error`
-//! that any request may return), `locket:proc`, `locket:identity`, the provider packages
-//! `locket:machine`, `locket:dns` and `locket:bucket`, and `locket:database`, which `database`
-//! serves. The types that a component signs, logs or sends are defined in [`schema`], which this
+//! that any request may return), `locket:proc`, `locket:identity`, the providers' package
+//! `locket:infrastructure`, and `locket:database`, which `database` serves. The types that a component signs, logs or sends are defined in [`schema`], which this
 //! crate re-exports.
 //!
 //! [`database`], [`proc`], [`identity`], [`component`] and [`config`] are the wit-bindgen bindings

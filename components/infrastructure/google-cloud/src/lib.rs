@@ -1,6 +1,6 @@
 //! `google-cloud`: creates machines and buckets in a Google Cloud project, and reads their cost.
 //!
-//! It exports `locket:machine/provider`, `locket:bucket/provider` and `locket:cost/provider`. Its
+//! It exports `locket:infrastructure/machine`, `locket:infrastructure/bucket` and `locket:infrastructure/cost`. Its
 //! account is a project, `accounts/google-cloud/<project>.toml`, whose file names the BigQuery
 //! export that cost is read from and the location where buckets are created
 //! ([`File`](cost::File)). It calls Google's APIs through `wasi:http/client`, granted the hosts
@@ -27,9 +27,9 @@
 //! [owner](infrastructure::owner) in its description: what carries it is what a plan holds, and a stated
 //! name the project holds without it is refused.
 
-use bindings::exports::locket::bucket::provider::Guest as Buckets;
-use bindings::exports::locket::cost::provider::Guest as Costs;
-use bindings::exports::locket::machine::provider::Guest as Machines;
+use bindings::exports::locket::infrastructure::bucket::Guest as Buckets;
+use bindings::exports::locket::infrastructure::cost::Guest as Costs;
+use bindings::exports::locket::infrastructure::machine::Guest as Machines;
 use locket::component::types;
 use locket::schema::Result;
 use locket::schema::provider::bucket::{Bucket, BucketAccess};
@@ -59,8 +59,8 @@ mod wire;
 /// The setting that contains the service account's key.
 pub(crate) const TOKEN: &str = "token";
 
-/// The component, which exports `locket:machine/provider`, `locket:bucket/provider` and
-/// `locket:cost/provider`.
+/// The component, which exports `locket:infrastructure/machine`, `locket:infrastructure/bucket` and
+/// `locket:infrastructure/cost`.
 struct Component;
 
 impl Costs for Component {
@@ -200,10 +200,7 @@ mod bindings {
         world: "locket:google-cloud-component/google-cloud",
         with: {
             "locket:component/types@1.0.0": ::locket::component::types,
-            "locket:provider/types@1.0.0": ::locket::schema::provider,
-            "locket:machine/types@1.0.0": ::locket::schema::provider::machine,
-            "locket:bucket/types@1.0.0": ::locket::schema::provider::bucket,
-            "locket:cost/types@1.0.0": ::locket::schema::provider::cost,
+            "locket:infrastructure/types@2.0.0": ::locket::schema::provider::types,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:http/types@0.3.2": ::wasip3::http::types,

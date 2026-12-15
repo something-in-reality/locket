@@ -1,7 +1,7 @@
 //! `cloudflare`: publishes the locket's DNS records in a Cloudflare zone, and keeps each zone the
 //! locket configures in line with its file.
 //!
-//! The component exports `locket:dns/provider` and `locket:account/provider`. Its account is a
+//! The component exports `locket:infrastructure/dns` and `locket:infrastructure/account`. Its account is a
 //! zone, `accounts/cloudflare/<zone>.toml`, looked up by name; locket never creates or deletes a
 //! zone. The component calls Cloudflare's API through `wasi:http/client`, which is granted the
 //! hosts listed in `component.toml`. It authenticates with the setting [`TOKEN`], an API token
@@ -16,8 +16,8 @@
 //!
 //! A zone's file configures the zone's settings and its bot management.
 
-use bindings::exports::locket::account::provider::Guest as Accounts;
-use bindings::exports::locket::dns::provider::Guest as Records;
+use bindings::exports::locket::infrastructure::account::Guest as Accounts;
+use bindings::exports::locket::infrastructure::dns::Guest as Records;
 use locket::component::types;
 use locket::schema::Result;
 use locket::schema::provider::dns::Record;
@@ -36,7 +36,7 @@ mod zone;
 /// The setting that contains the API token.
 pub(crate) const TOKEN: &str = "token";
 
-/// The component, which exports `locket:dns/provider` and `locket:account/provider`.
+/// The component, which exports `locket:infrastructure/dns` and `locket:infrastructure/account`.
 struct Component;
 
 impl Records for Component {
@@ -113,8 +113,7 @@ mod bindings {
         world: "locket:cloudflare-component/cloudflare",
         with: {
             "locket:component/types@1.0.0": ::locket::component::types,
-            "locket:provider/types@1.0.0": ::locket::schema::provider,
-            "locket:dns/types@1.0.0": ::locket::schema::provider::dns,
+            "locket:infrastructure/types@2.0.0": ::locket::schema::provider::types,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:http/types@0.3.2": ::wasip3::http::types,
             "wasi:http/client@0.3.2": ::wasip3::http::client,

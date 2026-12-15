@@ -4,4 +4,4 @@ runs = ["builder"]
 [grants]
 filesystem = { "/nix/var/nix/gcroots" = "write" }
 proc = ["nix", "nix-store"]
-topics = { "locket:declaration@5" = "read", "locket:build@2" = "write" }
+topics = { "locket:declaration@6" = "read", "locket:build@2" = "write" }

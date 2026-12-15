@@ -3,7 +3,7 @@
 //! The component [`SHELL`] of locket's release runs on every host and handles [`Open`], which the
 //! operator sends.
 
-include!(concat!(env!("OUT_DIR"), "/shell.rs"));
+include!(concat!(env!("OUT_DIR"), "/shell/shell.rs"));
 
 /// The component that opens a session of the remote shell on a host, which the command reaches by
 /// its name.

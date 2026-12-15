@@ -1,7 +1,7 @@
 //! `nixos`: switches a NixOS host to the system configured in the declaration, with a rollback
 //! that reverts an unconfirmed switch, and confirms each counted boot of the host.
 //!
-//! Its `wasi:cli/run` subscribes to `locket:declaration@5` ([`system::reconcile`]). For each
+//! Its `wasi:cli/run` subscribes to `locket:declaration@6` ([`system::reconcile`]). For each
 //! declaration that becomes the newest, it switches the host with [`host::switch`] on the
 //! platform [`Nixos`]. It observes the host (the systems its links point to, its boot id and the
 //! assessment of its boot, the rollback's units and the unit that confirms a counted boot, and the

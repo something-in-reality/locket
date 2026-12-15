@@ -335,10 +335,10 @@ which reaches the internet from the nearest edge, and answers the relay's access
 filesystem, and keeps each bucket's token file current using `locket:identity`.
 
 **Providers.** A *provider* is a component for one vendor *account*. Every resource interface
-(`locket:machine`, `locket:dns`, `locket:bucket`, `locket:account`) has the same shape: `plan`
+of `locket:infrastructure` (`machine`, `dns`, `bucket`, `account`) has the same shape: `plan`
 returns the changes, computed by one diff of the configured resources against the existing ones;
-`apply` makes one change that a person approved and returns the outcome. `locket:machine`'s
-`apply` receives the platform's image as a stream. A provider is granted only what it needs to
+`apply` makes one change that a person approved and returns the outcome. `machine`'s `apply`
+receives the platform's image as a stream. A provider is granted only what it needs to
 reach its vendor: an API host and its token, or a program on the host it runs on. It records
 itself as the *owner* of each resource it creates and changes nothing it does not own. A guest
 of a Mac is a machine, and its provider runs on that Mac and runs the hypervisor's command line

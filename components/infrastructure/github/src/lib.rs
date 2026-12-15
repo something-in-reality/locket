@@ -1,13 +1,13 @@
 //! `github`: keeps each GitHub owner the locket configures in line with its file.
 //!
-//! The component exports `locket:account/provider`. An account is an owner, either a user or an
+//! The component exports `locket:infrastructure/account`. An account is an owner, either a user or an
 //! organization, with the file `accounts/github/<login>.toml`, which configures the
 //! organization's settings, its members, and its repositories. The component calls GitHub's REST
 //! API through `wasi:http/client`, which is granted the hosts listed in `component.toml`. It
 //! authenticates with the setting [`TOKEN`], a personal access token with access to every owner
 //! the locket declares. A rate limit results in `retry`.
 
-use bindings::exports::locket::account::provider::Guest;
+use bindings::exports::locket::infrastructure::account::Guest;
 use locket::component::types;
 use locket::schema::provider::{Account, Change, Outcome};
 use locket::setting;
@@ -23,7 +23,7 @@ mod wire;
 /// The setting that contains the token.
 pub(crate) const TOKEN: &str = "token";
 
-/// The component, which exports `locket:account/provider`.
+/// The component, which exports `locket:infrastructure/account`.
 struct Component;
 
 impl Guest for Component {
@@ -53,7 +53,7 @@ mod bindings {
         world: "locket:github-component/github",
         with: {
             "locket:component/types@1.0.0": ::locket::component::types,
-            "locket:provider/types@1.0.0": ::locket::schema::provider,
+            "locket:infrastructure/types@2.0.0": ::locket::schema::provider::types,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:http/types@0.3.2": ::wasip3::http::types,
             "wasi:http/client@0.3.2": ::wasip3::http::client,

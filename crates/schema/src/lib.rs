@@ -74,16 +74,16 @@ pub mod interface {
     pub const PEER: &str = crate::database::PEER;
     /// `locket:proc/proc`: runs a program on the host.
     pub const PROC: &str = "locket:proc/proc@1.0.0";
-    /// `locket:machine/provider`: a provider of machines.
-    pub const MACHINE: &str = "locket:machine/provider@1.0.0";
-    /// `locket:dns/provider`: a provider of DNS records.
-    pub const DNS: &str = "locket:dns/provider@1.0.0";
-    /// `locket:bucket/provider`: a provider of buckets.
-    pub const BUCKET: &str = "locket:bucket/provider@1.0.0";
-    /// `locket:account/provider`: a provider that keeps an account in line with its file.
-    pub const ACCOUNT: &str = "locket:account/provider@1.0.0";
-    /// `locket:cost/provider`: a provider that returns the cost of an account.
-    pub const COST: &str = "locket:cost/provider@1.0.0";
+    /// `locket:infrastructure/machine`: a provider of machines.
+    pub const MACHINE: &str = "locket:infrastructure/machine@2.0.0";
+    /// `locket:infrastructure/dns`: a provider of DNS records.
+    pub const DNS: &str = "locket:infrastructure/dns@2.0.0";
+    /// `locket:infrastructure/bucket`: a provider of buckets.
+    pub const BUCKET: &str = "locket:infrastructure/bucket@2.0.0";
+    /// `locket:infrastructure/account`: a provider that keeps an account in line with its file.
+    pub const ACCOUNT: &str = "locket:infrastructure/account@2.0.0";
+    /// `locket:infrastructure/cost`: a provider that returns the cost of an account.
+    pub const COST: &str = "locket:infrastructure/cost@2.0.0";
     /// `locket:identity/identity`: the calling component's key, tokens and signatures, served by
     /// the kernel.
     pub const IDENTITY: &str = "locket:identity/identity@1.0.0";

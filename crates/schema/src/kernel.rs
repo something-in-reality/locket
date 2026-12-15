@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::declaration::Declaration;
 use crate::{Event, Name, TopicName};
 
-include!(concat!(env!("OUT_DIR"), "/kernel.rs"));
+include!(concat!(env!("OUT_DIR"), "/kernel/kernel.rs"));
 
 /// The components that a host's kernel runs, and the addresses of its endpoint.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]

@@ -1,6 +1,6 @@
 package locket:nix-darwin-component;
 
-/// Switches a Mac to the declaration: its `run` subscribes to `locket:declaration@5` and to the
+/// Switches a Mac to the declaration: its `run` subscribes to `locket:declaration@6` and to the
 /// host's switches on `locket:switch@3` through `locket:database`, and publishes each switch there;
 /// fetches what the Mac holds through `locket:proc` and the builder's `locket:nix/store`, sets
 /// the profile and starts and observes the activation's launchd job through `locket:proc`, and

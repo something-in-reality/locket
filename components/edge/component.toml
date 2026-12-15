@@ -14,4 +14,4 @@ relay-access = "7841"
 [grants]
 sockets = true
 state = true
-topics = { "locket:declaration@5" = "read", "locket:certificate@4" = "write" }
+topics = { "locket:declaration@6" = "read", "locket:certificate@4" = "write" }

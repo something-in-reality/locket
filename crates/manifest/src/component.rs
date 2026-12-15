@@ -126,7 +126,7 @@ impl From<Platform> for Class {
     /// Returns the class of the systems of `platform`.
     fn from(platform: Platform) -> Class {
         match platform {
-            Platform::Aarch64Linux | Platform::X86_64Linux => Class::Nixos,
+            Platform::Aarch64Linux | Platform::X8664Linux => Class::Nixos,
             Platform::Aarch64Darwin => Class::Darwin,
         }
     }

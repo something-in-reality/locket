@@ -1,7 +1,7 @@
 //! `cost` prints the cost of each account, as reported by the vendor's billing.
 //!
 //! The operator's kernel runs the providers configured in the files, and each provider component
-//! that exports `locket:cost/provider` is asked for the cost of each account of its vendor. A
+//! that exports `locket:infrastructure/cost` is asked for the cost of each account of its vendor. A
 //! vendor with no billing API exports nothing, and its accounts are not queried. An account whose
 //! file configures no billing export has no cost; this is printed as a note and is not a failure.
 
@@ -62,7 +62,7 @@ pub(crate) async fn cost(
 }
 
 /// Returns the cost of each account in `accounts` whose vendor's component in `command` exports
-/// `locket:cost/provider`, requested through the operator's kernel `kernel`.
+/// `locket:infrastructure/cost`, requested through the operator's kernel `kernel`.
 async fn costs(
     kernel: &Kernel,
     command: &BTreeMap<Name, Component>,

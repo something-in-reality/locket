@@ -255,7 +255,8 @@ pub struct Attempt {
     pub ended: bool,
 }
 
-include!(concat!(env!("OUT_DIR"), "/nix.rs"));
+include!(concat!(env!("OUT_DIR"), "/nix/store.rs"));
+include!(concat!(env!("OUT_DIR"), "/nix/copy.rs"));
 
 #[cfg(test)]
 mod tests {
@@ -267,7 +268,7 @@ mod tests {
     fn schemas() {
         expect![[r#"
             StorePath 97b293b607ff250a
-            Derivation 607eac3b48d015f2
+            Derivation e70e6298352fed90
             Build 5caa8216892eaa58
             BuildStage ab59269ee5053edb
             Switch 82539f3ff4f63fea

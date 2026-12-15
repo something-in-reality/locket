@@ -1,7 +1,7 @@
 //! Generates the request type of each function of locket's own interfaces from their WIT, as
-//! [`requests`] writes them. The requests of a package are written to `<package>.rs` in
-//! `OUT_DIR`, as a separate module whose items are re-exported by the module that includes the
-//! file.
+//! [`requests`] writes them. The requests of an interface are written to
+//! `<package>/<interface>.rs` in `OUT_DIR`, as a separate module named after the interface, whose
+//! items are re-exported by the module that includes the file.
 
 use std::path::{Path, PathBuf};
 
@@ -10,14 +10,9 @@ use wit_parser::Resolve;
 mod requests;
 
 /// The WIT packages of the requests, each listed after the packages it uses.
-const PACKAGES: [&str; 10] = [
+const PACKAGES: [&str; 5] = [
     "component.wit",
-    "provider.wit",
-    "machine.wit",
-    "dns.wit",
-    "bucket.wit",
-    "account.wit",
-    "cost.wit",
+    "infrastructure.wit",
     "kernel.wit",
     "shell.wit",
     "nix.wit",
@@ -54,13 +49,19 @@ fn main() {
             .unwrap_or_else(|error| panic!("`{package}` does not resolve: {error:#}"));
     }
     for (_, package) in &resolve.packages {
-        let mut written = String::from("mod requests {\n");
-        for interface in package.interfaces.values() {
-            written.push_str(&TYPES.requests(&resolve, *interface));
+        let directory = out.join(&package.name.name);
+        std::fs::create_dir_all(&directory)
+            .unwrap_or_else(|error| panic!("`{}` is not made: {error}", directory.display()));
+        for (name, interface) in &package.interfaces {
+            let module = name.replace('-', "_");
+            let requests = TYPES.requests(&resolve, *interface);
+            let written = format!(
+                "#[allow(clippy::module_inception, reason = \"the requests of the interface `{name}`\")]\n\
+                 mod {module} {{\n{requests}}}\n\npub use {module}::*;\n"
+            );
+            let file = directory.join(format!("{name}.rs"));
+            std::fs::write(&file, written)
+                .unwrap_or_else(|error| panic!("`{}` is not written: {error}", file.display()));
         }
-        written.push_str("}\n\npub use requests::*;\n");
-        let file = out.join(format!("{}.rs", package.name.name));
-        std::fs::write(&file, written)
-            .unwrap_or_else(|error| panic!("`{}` is not written: {error}", file.display()));
     }
 }

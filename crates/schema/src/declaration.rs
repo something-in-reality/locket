@@ -1,4 +1,4 @@
-//! `locket:declaration@5`: the configuration of the whole system, signed by the locket's key.
+//! `locket:declaration@6`: the configuration of the whole system, signed by the locket's key.
 //!
 //! A [`Declaration`] is the locket's file and the worlds, evaluated and built: every host, every
 //! component, every topic, and what each component may access. The `locket` command publishes it
@@ -82,7 +82,7 @@ impl Signed {
 }
 
 impl Event for Signed {
-    const TOPIC: TopicName = TopicName::from_static("locket:declaration@5");
+    const TOPIC: TopicName = TopicName::from_static("locket:declaration@6");
     type Key = ();
 
     fn key(&self) {}
@@ -219,25 +219,15 @@ pub struct Built {
     pub derivation: nix::Derivation,
 }
 
-/// The platform of a host, in nix's names.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema,
-)]
-pub enum Platform {
-    /// `aarch64-linux`.
-    Aarch64Linux,
-    /// `x86_64-linux`.
-    X86_64Linux,
-    /// `aarch64-darwin`.
-    Aarch64Darwin,
-}
+/// The platform of a host, as `locket:infrastructure/types` defines it.
+pub use crate::provider::types::Platform;
 
 impl Platform {
     /// Returns the nix name of the platform.
     pub const fn as_str(self) -> &'static str {
         match self {
             Platform::Aarch64Linux => "aarch64-linux",
-            Platform::X86_64Linux => "x86_64-linux",
+            Platform::X8664Linux => "x86_64-linux",
             Platform::Aarch64Darwin => "aarch64-darwin",
         }
     }
@@ -261,7 +251,7 @@ impl FromStr for Platform {
     fn from_str(text: &str) -> Result<Platform, ParseError> {
         [
             Platform::Aarch64Linux,
-            Platform::X86_64Linux,
+            Platform::X8664Linux,
             Platform::Aarch64Darwin,
         ]
         .into_iter()
@@ -276,7 +266,7 @@ impl FromStr for Platform {
 }
 
 /// The provider that creates a host's machine: a component that exports
-/// `locket:machine/provider`, the account in which it creates the machine, and the settings it
+/// `locket:infrastructure/machine`, the account in which it creates the machine, and the settings it
 /// creates the machine with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Machine {
@@ -1190,12 +1180,12 @@ mod tests {
     fn schemas() {
         expect![[r#"
             Signed f080ca28107b4521
-            Declaration b80a698f9a1b5cae
-            Host 779057cc43763476
-            Platform 91d79741f9eda383
+            Declaration 859431033260501b
+            Host 673898708a9cc2a8
+            Platform 4ca45adfd164c8cd
             Machine b8be30b0b91c6c78
-            Component 48b32ad97372b2f2
-            Source 34d66e49ac0b9c37
+            Component bbbad44db127cf03
+            Source 7b97a36c0cd0e7c5
             World 8f906a1f47187c91
             Setting 7abaeaeaa71feb77
             Grants 778bc73dcd4383da
