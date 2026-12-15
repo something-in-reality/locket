@@ -779,7 +779,6 @@ dependencies = [
  "tokio-util",
  "toml",
  "tracing",
- "wit-parser 0.264.0",
  "zeroize",
 ]
 

@@ -8,7 +8,6 @@ use identity::{Root, Seed};
 use schema::declaration::{Declaration, Platform, World};
 use schema::interface::HTTP_HANDLER;
 use schema::{Hostname, Name};
-use wit_parser::{Resolve, WorldItem, WorldKey};
 
 use crate::*;
 
@@ -69,8 +68,8 @@ pub(crate) struct Fixture {
     pub(crate) files: Files,
     /// The settings of each component of the release.
     pub(crate) release: BTreeMap<Name, Definition>,
-    /// The fixture's hosts and app as nix evaluates them.
-    pub(crate) evaluated: Evaluated,
+    /// The fixture's app as nix builds it.
+    pub(crate) apps: BTreeMap<Name, Flake>,
     /// The root key of the simulation of seed 0.
     pub(crate) root: Seed<Root>,
 }
@@ -89,24 +88,22 @@ impl Fixture {
             hostnames: vec![HOSTNAME],
         };
         locket.apps.insert(SITE, app);
-        let mut evaluated = Evaluated {
-            hosts: printed.hosts.clone(),
-            apps: BTreeMap::new(),
+        let world = World {
+            imports: Vec::new(),
+            exports: vec![HTTP_HANDLER.to_owned()],
         };
         let flake = Flake {
             built: schema::test::built("site", Platform::Aarch64Linux),
-            world: World {
-                imports: Vec::new(),
-                exports: vec![HTTP_HANDLER.to_owned()],
+            definition: Definition {
+                world,
+                component: Component::unstated(),
             },
-            component: None,
         };
-        evaluated.apps.insert(SITE, flake);
         Fixture {
             printed,
             files,
             release: release(),
-            evaluated,
+            apps: BTreeMap::from([(SITE, flake)]),
             root: schema::test::root(0),
         }
     }
@@ -126,7 +123,7 @@ impl Fixture {
 
     /// Returns `host` as nix evaluates it.
     pub(crate) fn evaluation(&mut self, host: &Name) -> &mut Evaluation {
-        let hosts = self.evaluated.hosts.get_mut(&FIXTURE);
+        let hosts = self.printed.hosts.get_mut(&FIXTURE);
         hosts
             .and_then(|hosts| hosts.get_mut(host))
             .expect("an evaluated host")
@@ -135,7 +132,13 @@ impl Fixture {
     /// Returns the manifest of the fixture locket.
     pub(crate) fn manifest(&self) -> Manifest<'_> {
         let locket = &self.files.lockets[&FIXTURE];
-        Manifest::new(&self.files, locket, &self.release, &self.evaluated)
+        Manifest::new(
+            &self.files,
+            locket,
+            &self.release,
+            &self.printed,
+            &self.apps,
+        )
     }
 
     /// Returns the declaration computed from the fixture.
@@ -155,8 +158,8 @@ impl Fixture {
     }
 }
 
-/// Returns the settings of each component in `components/`, alone or in the directory of its
-/// area: its `component.toml` and its world.
+/// Returns the definition of each component in `components/`, alone or in the directory of its
+/// area.
 fn release() -> BTreeMap<Name, Definition> {
     let entries = |directory: &Path| -> Vec<PathBuf> {
         let entries = std::fs::read_dir(directory).expect("the release's components");
@@ -176,38 +179,8 @@ fn release() -> BTreeMap<Name, Definition> {
         .map(|directory| {
             let name = directory.file_name().and_then(|name| name.to_str());
             let name = name.expect("a name").parse().expect("a component's name");
-            let file = std::fs::read_to_string(directory.join(Component::FILE));
-            let component = file
-                .expect("its file")
-                .parse()
-                .expect("its `component.toml`");
-            let world = world(&directory);
-            (name, Definition { world, component })
+            let definition = Definition::read(&directory).expect("a component's definition");
+            (name, definition)
         })
         .collect()
-}
-
-/// Returns the world declared by the `world.wit` in `directory`, resolved as the command's
-/// `release::world` resolves it: each imported interface that has a function, and each export.
-fn world(directory: &Path) -> World {
-    let mut resolve = Resolve::default();
-    let (package, _) = resolve.push_dir(directory).expect("the world resolves");
-    let world = resolve.select_world(&[package], None).expect("one world");
-    let world = &resolve.worlds[world];
-    let imported = |item: &WorldItem| {
-        matches!(item, WorldItem::Interface { id, .. }
-            if !resolve.interfaces[*id].functions.is_empty())
-    };
-    let exported = |item: &WorldItem| matches!(item, WorldItem::Interface { .. });
-    let named = |key: &WorldKey| resolve.name_world_key(key);
-    World {
-        imports: (world.imports.iter())
-            .filter(|(_, item)| imported(item))
-            .map(|(key, _)| named(key))
-            .collect(),
-        exports: (world.exports.iter())
-            .filter(|(_, item)| exported(item))
-            .map(|(key, _)| named(key))
-            .collect(),
-    }
 }

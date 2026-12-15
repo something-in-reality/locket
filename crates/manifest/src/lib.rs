@@ -2,8 +2,9 @@
 //!
 //! Nix evaluates the directory once, into [`Printed`]: each [`Locket`], whose shape locket's
 //! options have checked, and each host and app as they evaluate. [`Files`] adds the vendors'
-//! accounts and the sealed files; [`Manifest`] computes from them, as pure functions that return
-//! an [`Error`] for what spans files or the world:
+//! accounts and the sealed files, and [`Definition::read`] each component's world and
+//! `component.toml`; [`Manifest`] computes from them, as pure functions that return an [`Error`]
+//! for what spans files or the world:
 //!
 //! - [`apps`]: the platform each app is built on.
 //! - [`command`]: the components the operator's kernel runs.
@@ -34,9 +35,7 @@ pub mod test;
 pub use component::{Class, Component, Definition, Place};
 pub use declare::{Declared, apps, command};
 pub use error::Error;
-pub use evaluated::{
-    Bucket, Evaluated, Evaluation, Flake, HostnameOption, Input, Printed, Record, System, TcpOption,
-};
+pub use evaluated::{Bucket, Evaluation, Flake, Input, Printed, Record, System};
 pub use files::{Account, At, Files};
 pub use host_file::HostFile;
 pub use locket::{
@@ -46,32 +45,35 @@ pub use records::{Addressed, Pending};
 pub use secret::{SecretFile, SecretName, UserName};
 pub use secrets::{Note, Secret};
 
-/// The locket `locket` of `files`, with its hosts and apps as nix evaluated them (`evaluated`)
-/// and the settings of each component of locket's release (`release`). Its methods compute the
-/// decisions specified by the files.
+/// The locket `locket` of `files`, with its hosts as nix printed them (`printed`), its apps as nix
+/// built them (`apps`), and the definition of each component of locket's release (`release`).
+/// Its methods compute the decisions specified by the files.
 #[derive(Debug, Clone, Copy)]
 pub struct Manifest<'a> {
     files: &'a Files,
     locket: &'a Locket,
     release: &'a BTreeMap<Name, Definition>,
-    evaluated: &'a Evaluated,
+    printed: &'a Printed,
+    apps: &'a BTreeMap<Name, Flake>,
 }
 
 impl<'a> Manifest<'a> {
-    /// Creates the manifest of the locket `locket` of `files`, with its hosts and apps from
-    /// `evaluated` and the settings of each component of locket's release from `release`.
+    /// Creates the manifest of the locket `locket` of `files`, with its hosts from `printed`, its
+    /// apps from `apps`, and the definition of each component of locket's release from `release`.
     #[must_use]
     pub fn new(
         files: &'a Files,
         locket: &'a Locket,
         release: &'a BTreeMap<Name, Definition>,
-        evaluated: &'a Evaluated,
+        printed: &'a Printed,
+        apps: &'a BTreeMap<Name, Flake>,
     ) -> Manifest<'a> {
         Manifest {
             files,
             locket,
             release,
-            evaluated,
+            printed,
+            apps,
         }
     }
 }

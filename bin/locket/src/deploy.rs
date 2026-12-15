@@ -30,7 +30,7 @@ use bytes::Bytes;
 use futures::stream::{self, BoxStream, StreamExt as _, TryStreamExt as _};
 use identity::{Root, Seed};
 use kernel::{Kernel, Message};
-use manifest::{Evaluated, Manifest};
+use manifest::{Flake, Manifest, Printed};
 use schema::database::{Database as _, Put};
 use schema::declaration::{Component, Declaration, Platform, Signed};
 use schema::kernel::Status;
@@ -197,7 +197,8 @@ pub(crate) async fn deploy(
 #[derive(Debug)]
 pub(crate) struct Prepared {
     directory: Directory,
-    evaluated: Evaluated,
+    printed: Printed,
+    apps: BTreeMap<Name, Flake>,
     release: BTreeMap<Name, manifest::Definition>,
     command: BTreeMap<Name, Component>,
     pub(crate) declared: manifest::Declared,
@@ -221,20 +222,17 @@ impl Prepared {
         let nix = machine.nix();
         let printed = nix.evaluate(path).await.map_err(Refusal::Nix)?;
         let directory = Directory::read(path, printed.lockets.clone(), locket)?;
-        let mut evaluated = Evaluated {
-            hosts: printed.hosts.clone(),
-            apps: BTreeMap::new(),
-        };
+        let mut apps = BTreeMap::new();
         for (name, platform) in manifest::apps(&directory.locket).map_err(Refusal::Manifest)? {
             let app = (nix.app(&printed, &directory.locket.name, &name, platform))
                 .map_err(Refusal::Nix)?;
-            evaluated.apps.insert(name, app);
+            apps.insert(name, app);
         }
         let release = machine.release.clone()?.definitions()?;
         let tokens = directory.tokens(root)?;
         let files = &directory.files;
         let command = manifest::command(files, &release, &tokens).map_err(Refusal::Manifest)?;
-        let stated = Manifest::new(files, &directory.locket, &release, &evaluated);
+        let stated = Manifest::new(files, &directory.locket, &release, &printed, &apps);
         let (secrets, _) = stated.secrets().map_err(Refusal::Manifest)?;
         let opened = (secrets.iter())
             .map(|secret| Ok((secret.file.clone(), directory.open(root, &secret.file)?)))
@@ -242,7 +240,8 @@ impl Prepared {
         let declared = stated.declare(root, &opened).map_err(Refusal::Manifest)?;
         Ok(Prepared {
             directory,
-            evaluated,
+            printed,
+            apps,
             release,
             command,
             declared,
@@ -256,7 +255,8 @@ impl Prepared {
             files,
             &self.directory.locket,
             &self.release,
-            &self.evaluated,
+            &self.printed,
+            &self.apps,
         )
     }
 }

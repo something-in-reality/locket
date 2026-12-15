@@ -15,8 +15,8 @@ use zeroize::Zeroizing;
 
 use crate::secrets::{self, Note};
 use crate::{
-    Account, Class, Component, Definition, Error, Evaluated, Evaluation, Files, Locket, Manifest,
-    Place, Role, SecretFile,
+    Account, Class, Definition, Error, Evaluation, Files, Locket, Manifest, Place, Printed, Role,
+    SecretFile,
 };
 
 /// The declaration without the buckets' access, with the machines and buckets each vendor must
@@ -108,15 +108,15 @@ fn commands(files: &Files, name: &Name, stated: &Definition) -> bool {
             && files.accounts.iter().any(|account| account.vendor == *name))
 }
 
-/// Returns the evaluation in `evaluated` of each host of `locket`, keyed by the host's name. A
-/// host missing from `evaluated` is omitted.
+/// Returns the evaluation in `printed` of each host of `locket`, keyed by the host's name. A
+/// host missing from `printed` is omitted.
 pub(crate) fn evaluations<'a>(
     locket: &'a Locket,
-    evaluated: &'a Evaluated,
+    printed: &'a Printed,
 ) -> BTreeMap<&'a Name, &'a Evaluation> {
     let hosts = locket.hosts.keys();
     hosts
-        .filter_map(|name| Some((name, evaluated.host(&locket.name, name)?)))
+        .filter_map(|name| Some((name, printed.host(&locket.name, name)?)))
         .collect()
 }
 
@@ -145,18 +145,18 @@ pub(crate) fn placements(
 
 impl Manifest<'_> {
     /// Returns the declaration of the locket `locket` of `files`, computed with `release` (the
-    /// settings of each component of locket's release), `evaluated` (nix's output for the hosts and
-    /// the apps), the root key `root` and `opened`, the value of each sealed file. Also returns the
-    /// machines each vendor must provide and the notes about the files. The declaration's serial
-    /// is 0; the command replaces it with the serial after the running declaration's, which it
-    /// learns from the hosts.
+    /// definition of each component of locket's release), `printed` (nix's output for the hosts),
+    /// `apps` (the apps as nix built them), the root key `root` and `opened` (the value of each
+    /// sealed file). Also returns the machines each vendor must provide and the notes about the
+    /// files. The declaration's serial is 0; the command replaces it with the serial after the
+    /// running declaration's, which it learns from the hosts.
     ///
     /// Every key is derived from `root` by name: each host's credential, which a provider writes
     /// into the machine it creates, and each value sealed to a host. Each sealed file a host reads
     /// ([`secrets`](Manifest::secrets)) whose value `opened` contains is sealed to that host.
     ///
-    /// Each host is declared with its system from `evaluated`, as a store path and the derivation
-    /// that builds it. A host missing from `evaluated` runs its image, serves no hostname, and reads
+    /// Each host is declared with its system from `printed`, as a store path and the derivation
+    /// that builds it. A host missing from `printed` runs its image, serves no hostname, and reads
     /// no sealed file. A component of the release runs on each host that its `runs` places it on. An
     /// app runs from its build's output where the locket's file places it. Each native component
     /// runs on every host. A host's `locket.serve` is its [`serve`](declaration::Host::serve),
@@ -183,7 +183,8 @@ impl Manifest<'_> {
             files,
             locket,
             release,
-            evaluated,
+            printed,
+            apps,
         } = *self;
         let databases: Vec<Name> = locket.with(Role::Database).cloned().collect();
         if databases.is_empty() {
@@ -195,7 +196,7 @@ impl Manifest<'_> {
         {
             return Err(Error::Unbuildable(name.clone()));
         }
-        let evaluations = evaluations(locket, evaluated);
+        let evaluations = evaluations(locket, printed);
         let (secrets, mut notes) = self.secrets()?;
         let seed = root.child(&locket.name);
         let mut sealed = secrets::settings(&seed, &secrets, opened);
@@ -231,29 +232,22 @@ impl Manifest<'_> {
             if release.contains_key(name) || natives.contains(name) {
                 return Err(Error::Reserved(name.clone()));
             }
-            let Some(flake) = evaluated.apps.get(name) else {
+            let Some(flake) = apps.get(name) else {
                 continue;
             };
-            let component = match &flake.component {
-                Some(text) => text.parse::<Component>()?,
-                None => Component::unstated(),
-            };
-            if !component.runs.is_empty() {
+            let stated = &flake.definition;
+            if !stated.component.runs.is_empty() {
                 return Err(Error::Runs(name.clone()));
             }
-            if component.grants.sockets {
+            if stated.component.grants.sockets {
                 return Err(Error::Sockets(name.clone()));
             }
-            produce(&component.topics)?;
-            let stated = Definition {
-                world: flake.world.clone(),
-                component,
-            };
+            produce(&stated.component.topics)?;
             let source = declaration::Source::Store(flake.built.clone());
             let values = stated.component.settings.clone();
             let mut placed = placed(
                 name,
-                &stated,
+                stated,
                 source,
                 app.hosts.clone(),
                 values,
@@ -334,7 +328,7 @@ impl Manifest<'_> {
                 system: evaluation.map(|evaluation| evaluation.built()),
                 machine: configured,
                 serve: evaluation
-                    .map(|evaluation| evaluation.served())
+                    .map(|evaluation| evaluation.serve.clone())
                     .unwrap_or_default(),
             };
             hosts.insert(name.clone(), declared);
@@ -817,7 +811,7 @@ mod tests {
         let declaration = fixture.declaration();
         for (name, host) in &declaration.hosts {
             let evaluation = fixture
-                .evaluated
+                .printed
                 .host(&FIXTURE, name)
                 .expect("an evaluated host");
             assert_eq!(host.id, fixture.seed(name).id());
@@ -885,12 +879,9 @@ mod tests {
     #[test]
     fn an_apps_component_toml_may_not_state_runs() {
         let mut fixture = Fixture::new();
-        let flake = fixture
-            .evaluated
-            .apps
-            .get_mut(&SITE)
-            .expect("the app's flake");
-        flake.component = Some("memory = \"1 MiB\"\nruns = [\"nixos\"]\n".to_owned());
+        let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
+        let component = "memory = \"1 MiB\"\nruns = [\"nixos\"]\n".parse();
+        flake.definition.component = component.expect("a `component.toml`");
         assert_eq!(fixture.declare(), Err(Error::Runs(SITE)));
     }
 
@@ -900,8 +891,8 @@ mod tests {
         let mirror = apps.locket().apps[&SITE].clone();
         let name = Name::from_static("mirror");
         apps.locket().apps.insert(name.clone(), mirror);
-        let flake = apps.evaluated.apps[&SITE].clone();
-        apps.evaluated.apps.insert(name, flake);
+        let flake = apps.apps[&SITE].clone();
+        apps.apps.insert(name, flake);
         let mut modules = Fixture::new();
         let site = modules.evaluation(&ARM).serve["site.example.org"].clone();
         let served = &mut modules.evaluation(&MAC).serve;
@@ -944,9 +935,8 @@ mod tests {
     #[test]
     fn an_app_granted_sockets_is_refused() {
         let mut fixture = Fixture::new();
-        let flake = fixture.evaluated.apps.get_mut(&SITE);
-        let flake = flake.expect("the app's flake");
-        flake.component = Some("memory = \"1 MiB\"\n[grants]\nsockets = true\n".to_owned());
+        let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
+        flake.definition.component.grants.sockets = true;
         assert_eq!(fixture.declare(), Err(Error::Sockets(SITE)));
     }
 
@@ -961,7 +951,7 @@ mod tests {
             kind: Kind::A,
             value: "203.0.113.7".to_owned(),
         };
-        mail.expect("exeter's hostname").records.push(address);
+        mail.expect("exeter's hostname").push(address);
         let addressed = Error::Addressed(Hostname::from_static("mail.example.org"));
         assert_eq!(fixture.declare(), Err(addressed));
     }
@@ -1076,7 +1066,7 @@ mod tests {
     #[test]
     fn a_host_nix_did_not_evaluate_runs_its_image() {
         let mut fixture = Fixture::new();
-        let hosts = fixture.evaluated.hosts.get_mut(&FIXTURE);
+        let hosts = fixture.printed.hosts.get_mut(&FIXTURE);
         hosts.expect("the fixture's hosts").remove(&MAC);
         let image = declaration::Host {
             id: fixture.seed(&MAC).id(),

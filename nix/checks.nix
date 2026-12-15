@@ -69,9 +69,7 @@ in
                   path = stored "system-${name}";
                   derivation = stored "system-${name}.drv";
                 };
-                hostnames = lib.mapAttrs (
-                  _: hostname: hostname // { records = lib.sort (a: b: a.value < b.value) hostname.records; }
-                ) host.hostnames;
+                hostnames = lib.mapAttrs (_: lib.sort (a: b: a.value < b.value)) host.hostnames;
               }
             )
           ) evaluated.hosts;

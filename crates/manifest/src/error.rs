@@ -9,6 +9,15 @@ use crate::{SecretFile, SecretName};
 /// specify cannot be applied.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
+    /// A component's source does not read: its WIT does not resolve to one world, or a file
+    /// cannot be read.
+    #[error("failed to read `{path}`: {message}")]
+    Unread {
+        /// The file or directory.
+        path: String,
+        /// Why it does not read.
+        message: String,
+    },
     /// A TOML file is not TOML.
     #[error("invalid TOML in `{file}` at line {line}: {message}")]
     Syntax {

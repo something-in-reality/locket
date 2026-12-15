@@ -155,6 +155,7 @@ pub struct Forward {
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema,
 )]
+#[serde(rename_all = "lowercase")]
 pub enum Tls {
     /// At the edge, which forwards the plaintext.
     Terminate,

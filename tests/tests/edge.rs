@@ -13,10 +13,10 @@ use bytes::Bytes;
 use http::header::{HOST, LOCATION};
 use http::{Method, Request, StatusCode};
 use identity::EndpointId;
-use manifest::{Locket, Role, TcpOption};
+use manifest::{Locket, Role};
 use proxy_header::{ParseConfig, ProxyHeader};
 use schema::certificate::Certificate;
-use schema::declaration::Tls;
+use schema::declaration::{Forward, Tls};
 use schema::test::{CLOUD, GUEST, HOSTNAME};
 use schema::{Hostname, Name};
 use tests::acme::{self, First};
@@ -73,7 +73,7 @@ async fn serving(locket: Locket, modules: Vec<Served>) -> Sim {
     for served in modules {
         let host = served.host.clone();
         builder = builder.evaluate(&host, move |evaluation| {
-            let forward = TcpOption {
+            let forward = Forward {
                 port: served.port,
                 tls: served.tls,
                 proxy: served.proxy,

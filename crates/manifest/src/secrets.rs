@@ -62,8 +62,8 @@ impl fmt::Display for Note {
 }
 
 impl Manifest<'_> {
-    /// Returns each sealed file that each host of `locket` in `files` reads, as computed by
-    /// `evaluated`, placed by the component of `release` on the host that exports
+    /// Returns each sealed file that each host of `locket` in `files` reads, as `printed` contains
+    /// it, placed by the component of `release` on the host that exports
     /// `locket:secrets/opener`. Also returns a note for each owned secret that no file contains and
     /// for each file that no host of any locket in `files` reads.
     ///
@@ -78,9 +78,10 @@ impl Manifest<'_> {
             files,
             locket,
             release,
-            evaluated,
+            printed,
+            ..
         } = *self;
-        let evaluations = declare::evaluations(locket, evaluated);
+        let evaluations = declare::evaluations(locket, printed);
         let placed = declare::placements(locket, release);
         let mut secrets = Vec::new();
         let mut notes = Vec::new();
@@ -142,7 +143,7 @@ impl Manifest<'_> {
             .filter(|other| other.name != locket.name)
         {
             for (name, host) in &other.hosts {
-                if let Some(evaluation) = evaluated.host(&other.name, name) {
+                if let Some(evaluation) = printed.host(&other.name, name) {
                     read.extend(reads(&files.sealed, host, &evaluation.secrets));
                 }
             }

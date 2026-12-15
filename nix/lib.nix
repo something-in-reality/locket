@@ -279,9 +279,9 @@ let
         derivation = toplevel.drvPath;
       };
       platform = config.nixpkgs.hostPlatform.system;
-      hostnames = lib.mapAttrs (_: hostname: {
-        records = map (record: { inherit (record) type value; }) hostname.records;
-      }) config.locket.hostnames;
+      hostnames = lib.mapAttrs (
+        _: hostname: map (record: { inherit (record) type value; }) hostname.records
+      ) config.locket.hostnames;
       serve = lib.mapAttrs (
         _: served:
         lib.mapAttrs (_: forward: {

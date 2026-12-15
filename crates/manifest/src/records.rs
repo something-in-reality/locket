@@ -46,7 +46,7 @@ pub struct Addressed {
 
 impl Manifest<'_> {
     /// Returns the records of the hostnames of the locket `locket` of `files`, with its hosts as
-    /// `evaluated` computes them. Each hostname that an app or a module serves, and the relay's
+    /// `printed` contains them. Each hostname that an app or a module serves, and the relay's
     /// hostname, points at each edge's addresses in `addresses`. A record for an edge in `awaited`,
     /// whose addresses are not yet observed, is pending. `release` contains the settings of each
     /// component of locket's release; their worlds name the vendors that publish records.
@@ -64,9 +64,10 @@ impl Manifest<'_> {
             files,
             locket,
             release,
-            evaluated,
+            printed,
+            ..
         } = *self;
-        let evaluations = declare::evaluations(locket, evaluated);
+        let evaluations = declare::evaluations(locket, printed);
         let apps = locket.apps.values().flat_map(|app| app.hostnames.iter());
         let served = evaluations
             .values()

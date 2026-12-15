@@ -18,14 +18,12 @@ use std::path::Path;
 use bytes::Bytes;
 use futures::stream::BoxStream;
 use kernel::{Command, Proc, Process};
-use manifest::{Flake, Locket, Printed};
+use manifest::{Definition, Flake, Locket, Printed};
 use schema::Name;
-use schema::declaration::{Built, Platform, World};
+use schema::declaration::{Built, Platform};
 use schema::nix::{Derivation, Exited, StorePath};
 use serde::de::DeserializeOwned;
 use tokio::io::AsyncReadExt as _;
-
-use crate::release;
 
 /// The maximum number of lines of a program's standard error included in its failure.
 const LINES: usize = 10;
@@ -75,14 +73,14 @@ pub enum Error {
         /// The platform the app is built on.
         platform: Platform,
     },
-    /// An app's source is not a package with exactly one world.
-    #[error("no world found in the source of the app `{app}`")]
-    World {
+    /// An app's source does not define a component.
+    #[error("invalid source of the app `{app}`")]
+    Definition {
         /// The app.
         app: Name,
         /// The underlying error.
         #[source]
-        source: anyhow::Error,
+        source: manifest::Error,
     },
 }
 
@@ -124,8 +122,8 @@ impl Nix<'_> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unbuilt`] if `printed` has no such package, and [`Error::World`] if the
-    /// source does not declare exactly one world.
+    /// Returns [`Error::Unbuilt`] if `printed` has no such package, and [`Error::Definition`] if
+    /// the source does not read ([`Definition::read`]).
     pub(crate) fn app(
         self,
         printed: &Printed,
@@ -144,20 +142,10 @@ impl Nix<'_> {
         let directory = &self
             .root
             .join(relative.strip_prefix("/").unwrap_or(relative));
-        let world = release::world(directory).map_err(|source| Error::World {
+        let definition = Definition::read(directory).map_err(|source| Error::Definition {
             app: name.clone(),
             source,
         })?;
-        let component = match std::fs::read_to_string(directory.join(manifest::Component::FILE)) {
-            Ok(text) => Some(text),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(source) => {
-                return Err(Error::Run {
-                    command: format!("read {}", directory.display()),
-                    source,
-                });
-            }
-        };
         Ok(Flake {
             built: Built {
                 path: package.path.clone(),
@@ -166,11 +154,7 @@ impl Nix<'_> {
                     platform,
                 },
             },
-            world: World {
-                imports: world.imports,
-                exports: world.exports,
-            },
-            component,
+            definition,
         })
     }
 

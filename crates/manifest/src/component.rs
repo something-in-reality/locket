@@ -3,6 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::io;
+use std::path::Path;
 use std::str::FromStr;
 
 use bytesize::ByteSize;
@@ -11,6 +13,7 @@ use schema::{Name, Retention, TopicName};
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IntoDeserializer as _};
 use serde_with::{DeserializeFromStr, DisplayFromStr, serde_as};
+use wit_parser::{Resolve, WorldId, WorldItem, WorldKey};
 
 use crate::{Error, Role, parse};
 
@@ -160,6 +163,58 @@ pub struct Definition {
     pub world: World,
     /// The component's `component.toml`.
     pub component: Component,
+}
+
+impl Definition {
+    /// Reads the definition in the component's source `directory`: the single world of its
+    /// `world.wit`, resolved with its `deps/`, and its `component.toml`, or
+    /// [`Component::unstated`] where it has none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unread`] if the WIT does not resolve to exactly one world or
+    /// `component.toml` cannot be read, and the errors of parsing `component.toml`.
+    pub fn read(directory: &Path) -> Result<Definition, Error> {
+        let unread = |path: &Path, message: String| Error::Unread {
+            path: path.display().to_string(),
+            message,
+        };
+        let mut resolve = Resolve::default();
+        let world = resolve
+            .push_dir(directory)
+            .and_then(|(package, _)| resolve.select_world(&[package], None))
+            .map_err(|error| unread(directory, format!("{error:#}")))?;
+        let world = interfaces(&resolve, world);
+        let path = directory.join(Component::FILE);
+        let component = match std::fs::read_to_string(&path) {
+            Ok(text) => text.parse()?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Component::unstated(),
+            Err(error) => return Err(unread(&path, error.to_string())),
+        };
+        Ok(Definition { world, component })
+    }
+}
+
+/// Returns the interfaces imported and exported by the world `world` of `resolve`: each imported
+/// interface that has at least one function, and each exported interface.
+fn interfaces(resolve: &Resolve, world: WorldId) -> World {
+    let world = &resolve.worlds[world];
+    // An imported interface with no functions contains only types: the kernel links it empty,
+    // and it is not counted as an import of the world. An exported interface is always counted,
+    // whatever it contains, because it declares what the component provides.
+    let import = |(key, item): (&WorldKey, &WorldItem)| match item {
+        WorldItem::Interface { id, .. } if !resolve.interfaces[*id].functions.is_empty() => {
+            Some(resolve.name_world_key(key))
+        }
+        _ => None,
+    };
+    let export = |(key, item): (&WorldKey, &WorldItem)| {
+        matches!(item, WorldItem::Interface { .. }).then(|| resolve.name_world_key(key))
+    };
+    World {
+        imports: world.imports.iter().filter_map(import).collect(),
+        exports: world.exports.iter().filter_map(export).collect(),
+    }
 }
 
 impl Component {
@@ -317,11 +372,74 @@ mod tests {
     use std::assert_matches;
     use std::collections::{BTreeMap, BTreeSet};
 
-    use schema::declaration::{Grants, Mode};
+    use schema::declaration::{Grants, Mode, World};
     use schema::{Retention, TopicName};
+    use wit_parser::Resolve;
 
     use crate::fixture::*;
     use crate::*;
+
+    /// The interfaces of a package: one with only types, and two that each have a function.
+    const INTERFACES: &str = r#"
+        package test:example@1.0.0;
+
+        interface types {
+            record point { x: u32, y: u32 }
+        }
+
+        interface call {
+            use types.{point};
+            move: func(origin: point) -> point;
+        }
+
+        interface serve {
+            handle: func(request: string) -> string;
+        }
+    "#;
+
+    /// Returns the world `world` of a package containing [`INTERFACES`].
+    fn resolve(world: &str) -> World {
+        let mut resolve = Resolve::default();
+        let text = format!("{INTERFACES}\n{world}");
+        let package = resolve
+            .push_str("example.wit", &text)
+            .expect("the package resolves");
+        let world = resolve.select_world(&[package], None).expect("one world");
+        super::interfaces(&resolve, world)
+    }
+
+    #[test]
+    fn a_world_resolves_to_the_interfaces_it_imports_and_exports() {
+        let world = resolve("world example { import call; export serve; }");
+        let expected = World {
+            imports: vec!["test:example/call@1.0.0".to_owned()],
+            exports: vec!["test:example/serve@1.0.0".to_owned()],
+        };
+        assert_eq!(world, expected);
+    }
+
+    #[test]
+    fn an_imported_interface_of_types_alone_is_no_import() {
+        let world = resolve("world example { import types; import call; }");
+        let expected = World {
+            imports: vec!["test:example/call@1.0.0".to_owned()],
+            exports: Vec::new(),
+        };
+        assert_eq!(world, expected);
+    }
+
+    #[test]
+    fn an_exported_interface_is_an_export_whatever_it_holds() {
+        let world = resolve("world example { export types; export serve; }");
+        let expected = World {
+            imports: Vec::new(),
+            exports: vec![
+                "test:example/types@1.0.0".to_owned(),
+                "test:example/serve@1.0.0".to_owned(),
+            ],
+        };
+        assert_eq!(world, expected);
+    }
 
     #[test]
     fn component_toml_states_memory_grants_and_retention() {
