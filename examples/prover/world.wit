@@ -1,9 +1,0 @@
-package verify:prover-component;
-
-/// Proves a workload: publishes its proof on `verify:proofs@2`, with its transcript as the proof's
-/// body.
-world prover {
-    import locket:database/database@1.0.0;
-
-    export verify:prover/prover@2.0.0;
-}

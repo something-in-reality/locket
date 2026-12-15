@@ -58,6 +58,5 @@ component is written against).
 | `crates/net/` | Connections between hosts |
 | `crates/infrastructure/`, `crates/system/` | Code shared by the infrastructure components; code shared by the system components |
 | `components/` | The WebAssembly components, by area: `system/`, `infrastructure/` |
-| `examples/` | Example apps: a site, an API, and a verification tool split into two components |
 | `tests/` | A complete locket in one process |
 | `nix/` | The package, the image, the NixOS modules and the options of `locket.nix` |

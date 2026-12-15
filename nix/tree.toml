@@ -18,7 +18,6 @@
 "components/shell" = ["crates/locket"]
 "components/infrastructure/*" = ["crates/locket", "crates/infrastructure"]
 "components/system/*" = ["crates/locket", "crates/system"]
-"examples/*" = ["crates/locket", "examples/verify"]
 "bin/locket" = ["crates/identity", "crates/schema", "crates/net", "crates/database", "crates/ssh", "crates/kernel", "crates/manifest"]
 "bin/locketd" = ["crates/identity", "crates/schema", "crates/net", "crates/kernel"]
 tests = ["*"]

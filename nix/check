@@ -3,7 +3,7 @@
 # cargo while code is being written.
 #
 #   nix/check run         Checks the tree whenever a source changes, for as long as it runs: the
-#                          workspace for this machine, then every component and example for
+#                          workspace for this machine, then every component for
 #                          wasm32-wasip3.
 #                          Each round replaces target/check/log.
 #   nix/check [<path>...]  Waits for a round that checked the sources as they are now, then prints
@@ -42,7 +42,7 @@ if [ "${1-}" = run ]; then
       echo "== wasm32-wasip3"
       # shellcheck disable=SC2046
       nix/cg check --target wasm32-wasip3 --keep-going --color never \
-        $(bash nix/scripts/component.sh packages $(dirname components/*/Cargo.toml components/*/*/Cargo.toml) examples/*) 2>&1 || true
+        $(bash nix/scripts/component.sh packages $(dirname components/*/Cargo.toml components/*/*/Cargo.toml)) 2>&1 || true
     } >"$out/log.tmp"
     {
       echo "# round $round started $started finished $(date +%s)"

@@ -1,4 +1,0 @@
-memory = "64 MiB"
-
-[grants]
-topics = { "verify:proofs@2" = "read" }

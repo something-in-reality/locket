@@ -1,7 +1,0 @@
-memory = "64 MiB"
-
-[grants]
-topics = { "verify:proofs@2" = "write" }
-
-[topics."verify:proofs@2"]
-compact = true
