@@ -359,8 +359,12 @@ and 130 when interrupted; `ssh` exits with the remote command's status.
 - The declaration is computed before the operator's kernel starts, so an error at that stage
   changes nothing.
 - A deploy applies its plan in a fixed sequence: machines, buckets, records and accounts; then
-  the declaration is signed, sent to each host, copied to the builders, published and followed.
-  A failed action stops only the actions that need it: a host whose machine was not created is
+  the declaration is signed and sent to each host. A provider that cannot plan before then, a
+  machine provider whose host has no declaration or a zone with a name whose edge's addresses
+  are not yet known, is *late*: the person consents to what it names, and once the hosts have
+  the declaration it plans once and applies only creating or updating what was consented,
+  refusing the rest. Then the declaration is copied to the builders, published and followed. A
+  failed action stops only the actions that need it: a host whose machine was not created is
   not sent the declaration.
 - A declaration is sent to each host before it is published, because on a first deploy no host
   has a database until it has a declaration. Each host responds with its addresses, which is how

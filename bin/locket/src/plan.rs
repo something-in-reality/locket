@@ -2,12 +2,10 @@
 //! providers' changes it applies after consent.
 //!
 //! A plan contains the declaration's changes from the one the hosts run, every grant, each
-//! provider's plan for the resources the files configure in its accounts, the hostnames whose
-//! records wait for a machine to be created or a host to receive the declaration, and each store
-//! path a builder will build. A machine provider whose host has no
-//! declaration is not asked before consent. Consent covers the machines the declaration
-//! configures in its account, and the account is [`Awaiting`] until its host receives the
-//! declaration. The plan's [`Display`](fmt::Display) output is what the person reads.
+//! provider's plan for the resources the files configure in its accounts, each provider asked only
+//! after the declaration is sent ([`Late`]), with what the person consents to it changing, and
+//! each store path a builder will build. The plan's [`Display`](fmt::Display) output is what the
+//! person reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -17,7 +15,7 @@ use anyhow::Result;
 use bytes::Bytes;
 use futures::stream::BoxStream;
 use kernel::{Kernel, Message};
-use manifest::{Account, Class, Manifest, Note, Pending};
+use manifest::{Account, Class, Manifest, Note};
 use schema::declaration::{
     Built, Component, Declaration, Forward, Grants, Host, Mode, Platform, Source,
 };
@@ -192,49 +190,35 @@ impl Providers<'_> {
     }
 }
 
-/// A machine provider's account whose host has no declaration, so its provider cannot respond
-/// until the host receives one. Contains the machines the declaration configures in the account,
-/// each of which the person consents to create.
-#[derive(Debug, Clone)]
-pub(crate) struct Awaiting {
+/// A provider asked for its plan only after the declaration is sent to the hosts: a machine
+/// provider whose host has no declaration, or a zone with a name that points at an edge whose
+/// addresses are not yet known. The person consents to the resources it names, and its plan may
+/// create or update those and change nothing else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Late {
     /// The account.
     pub(crate) asked: Account,
-    /// The host its provider runs on.
-    pub(crate) host: Name,
-    /// The machines configured in it.
-    pub(crate) stated: Vec<machine::Machine>,
+    /// The names of the resources its plan may create or update.
+    pub(crate) consented: BTreeSet<String>,
 }
 
-/// The reason the late plan of an account that was waiting for its host is not applied: it
-/// changes something the person did not consent to.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum Late {
-    /// The plan contains a change other than creating a machine declared for the account.
-    #[error("plan includes changes that were not approved; run `locket deploy` again")]
-    Unconsented(Vec<Change>),
-}
-
-/// Checks that `plan`, the late plan of an account that was waiting for its host, performs only
-/// what was consented to: creating machines in `stated`, the machines declared for the account,
-/// and no other change.
-///
-/// # Errors
-///
-/// Returns [`Late::Unconsented`] with each change that does not create a machine in `stated`.
-pub(crate) fn consented(stated: &[machine::Machine], plan: &[Change]) -> Result<(), Late> {
-    let consented = |change: &&Change| match change {
-        Change::Create(made) => stated.iter().any(|machine| machine.host == made.name),
-        Change::Update(_) | Change::Replace(_) | Change::Delete(_) => false,
-    };
-    let unconsented: Vec<Change> = plan
-        .iter()
-        .filter(|change| !consented(change))
-        .cloned()
-        .collect();
-    if unconsented.is_empty() {
-        Ok(())
-    } else {
-        Err(Late::Unconsented(unconsented))
+impl Late {
+    /// Returns each change of `plan` that the person did not consent to: any but creating or
+    /// updating a resource of a name in [`consented`](Late::consented), which names a machine by
+    /// its host and a record by its owner name, its type after a space.
+    #[must_use]
+    pub(crate) fn unconsented<'a>(&self, plan: &'a [Change]) -> Vec<&'a Change> {
+        let named = |name: &str| {
+            let owner = name.split_once(' ').map_or(name, |(owner, _)| owner);
+            self.consented.contains(owner)
+        };
+        let consented = |change: &&Change| match change {
+            Change::Create(resource) | Change::Update(Update { to: resource, .. }) => {
+                named(&resource.name)
+            }
+            Change::Replace(_) | Change::Delete(_) => false,
+        };
+        plan.iter().filter(|change| !consented(change)).collect()
     }
 }
 
@@ -279,28 +263,27 @@ pub(crate) struct Plan {
     pub(crate) declaration: Declaration,
     /// Each machine provider's plan.
     pub(crate) machines: Vec<Planned<Vec<machine::Machine>>>,
-    /// Each machine provider account whose host has no declaration; its plan is requested after
-    /// the host receives one.
-    pub(crate) awaiting: Vec<Awaiting>,
+    /// Each machine provider whose host has no declaration, asked after the hosts receive it.
+    pub(crate) late_machines: Vec<Late>,
     /// Each bucket provider's plan.
     pub(crate) buckets: Vec<Planned<Vec<bucket::Bucket>>>,
     /// Each account whose provider returned an error for its buckets' access, with the error.
     pub(crate) unaccessed: Vec<(Account, schema::Error)>,
     /// Each DNS provider's plan, one per zone.
     pub(crate) records: Vec<Planned<Vec<dns::Record>>>,
+    /// Each zone with a name that points at an edge whose addresses are not yet known, asked
+    /// once the hosts have received the declaration and their addresses are known.
+    pub(crate) late_records: Vec<Late>,
     /// Each account's plan.
     pub(crate) accounts: Vec<Planned<()>>,
     /// Each account whose machines could not be listed, with the error.
     pub(crate) unlisted: Vec<(Account, schema::Error)>,
-    /// The hostnames whose records wait for their edge, either for its machine to be created or
-    /// for it to receive the declaration.
-    pub(crate) pending: Vec<Pending>,
 }
 
 impl Plan {
-    /// Returns the plan for `inputs`, asking each provider through `providers`, except a
-    /// machine provider whose host has no declaration, which is [`Awaiting`]. The hostnames of
-    /// an edge whose machine the plan creates, or that has no known address, are pending.
+    /// Returns the plan for `inputs`, asking each provider through `providers`, except those that
+    /// are [`Late`]: a machine provider whose host has no declaration, and a zone with a name that
+    /// points at an edge whose machine the plan creates or whose addresses are not known.
     ///
     /// # Errors
     ///
@@ -311,21 +294,16 @@ impl Plan {
         inputs: &Inputs<'_>,
     ) -> Result<Plan, manifest::Error> {
         let declared = inputs.declared;
-        let mut asked = Vec::new();
-        let mut awaiting = Vec::new();
-        for (account, stated) in providers.configured(MACHINE, &declared.machines) {
-            let waits = account
-                .host()
-                .filter(|host| !inputs.holding.contains(*host));
-            match waits.cloned() {
-                Some(host) => awaiting.push(Awaiting {
-                    asked: account,
-                    host,
-                    stated,
-                }),
-                None => asked.push((account, stated)),
-            }
-        }
+        let waits =
+            |account: &Account| (account.host()).is_some_and(|host| !inputs.holding.contains(host));
+        let (late_machines, asked): (Vec<_>, Vec<_>) = (providers
+            .configured(MACHINE, &declared.machines))
+        .into_iter()
+        .partition(|(account, _)| waits(account));
+        let late_machines = late_machines.into_iter().map(|(asked, stated)| Late {
+            asked,
+            consented: stated.into_iter().map(|machine| machine.host).collect(),
+        });
         let machines = providers.plan(asked).await;
         let (listed, unlisted) = providers
             .listed(machines.iter().map(|planned| &planned.asked))
@@ -336,9 +314,24 @@ impl Plan {
             .cloned();
         let awaited: BTreeSet<Name> = makes(&machines).into_keys().chain(unaddressed).collect();
         let addressed = inputs.manifest.records(&addresses, &awaited)?;
-        let records = providers
-            .plan(addressed.records.into_iter().collect())
-            .await;
+        let pending = |zone: &Account| -> Vec<String> {
+            let pending = addressed.pending.iter();
+            let pending = pending
+                .filter(|pending| pending.vendor == zone.vendor && pending.account == zone.name);
+            pending.map(|pending| pending.name.to_string()).collect()
+        };
+        let (late_records, ready): (Vec<_>, Vec<_>) = (addressed.records.clone())
+            .into_iter()
+            .partition(|(zone, _)| !pending(zone).is_empty());
+        let late_records = late_records.into_iter().map(|(asked, records)| {
+            let names = pending(&asked).into_iter();
+            let names = names.chain(records.into_iter().map(|record| record.name));
+            Late {
+                consented: names.collect(),
+                asked,
+            }
+        });
+        let records = providers.plan(ready).await;
         let stated = providers.configured(BUCKET, &declared.buckets);
         let (accessed, unaccessed) = providers.access(&stated).await;
         let buckets = providers.plan(stated).await;
@@ -353,13 +346,13 @@ impl Plan {
             running: inputs.running.cloned(),
             declaration,
             machines,
-            awaiting,
+            late_machines: late_machines.collect(),
             buckets,
             unaccessed,
             records,
+            late_records: late_records.collect(),
             accounts,
             unlisted,
-            pending: addressed.pending,
         })
     }
 
@@ -388,31 +381,27 @@ impl Plan {
             .is_some_and(|running| same(running, &self.declaration))
     }
 
-    /// Returns the account, waiting for its host, that configures the machine of `host`.
+    /// Returns each host whose machine a late plan may create.
     #[must_use]
-    pub(crate) fn awaits(&self, host: &Name) -> Option<&Awaiting> {
-        let states = |awaiting: &&Awaiting| {
-            (awaiting.stated.iter()).any(|machine| machine.host == host.as_str())
-        };
-        self.awaiting.iter().find(states)
+    pub(crate) fn late_hosts(&self) -> BTreeSet<Name> {
+        let consented = self.late_machines.iter().flat_map(|late| &late.consented);
+        consented.filter_map(|host| host.parse().ok()).collect()
     }
 
-    /// Returns whether the plan changes anything: the declaration, a provider's account, a
-    /// machine waiting for its provider's host, or a record waiting for a machine.
+    /// Returns whether the plan changes anything: the declaration, or a provider's account now
+    /// or after the declaration is sent.
     #[must_use]
     pub(crate) fn changes(&self) -> bool {
         let planned =
             |plan: &schema::Result<Vec<Change>>| plan.as_ref().is_ok_and(|c| !c.is_empty());
         self.declares()
             || self.machines.iter().any(|planned_| planned(&planned_.plan))
-            || self
-                .awaiting
-                .iter()
-                .any(|awaiting| !awaiting.stated.is_empty())
             || self.buckets.iter().any(|planned_| planned(&planned_.plan))
             || self.records.iter().any(|planned_| planned(&planned_.plan))
             || self.accounts.iter().any(|planned_| planned(&planned_.plan))
-            || !self.pending.is_empty()
+            || (self.late_machines.iter())
+                .chain(&self.late_records)
+                .any(|late| !late.consented.is_empty())
     }
 
     /// Returns whether a provider failed to return a plan, a bucket access, or a list of its
@@ -456,9 +445,8 @@ impl Plan {
 
 impl fmt::Display for Plan {
     /// Writes the plan, one item per line: the notes from the files, the declaration's changes
-    /// and every grant, each provider's changes or its error, each machine waiting for its
-    /// provider's host, each record waiting for its edge, and each store path a builder will
-    /// build.
+    /// and every grant, each provider's changes or its error, each late provider with what it may
+    /// create or update, and each store path a builder will build.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut lines: Vec<Line> = self
             .notes
@@ -474,32 +462,18 @@ impl fmt::Display for Plan {
             Line::error(format!("failed to get bucket access in {asked}: {error}"))
         }));
         lines.extend(self.machines.iter().flat_map(planned));
-        lines.extend(self.awaiting.iter().flat_map(|awaiting| {
-            awaiting.stated.iter().map(|machine| {
-                let text = format!(
-                    "{}: machine {} (planned after {} receives the declaration)",
-                    awaiting.asked, machine.host, awaiting.host
-                );
-                Line::change(Mark::New, text)
-            })
-        }));
         lines.extend(self.buckets.iter().flat_map(planned));
         lines.extend(self.records.iter().flat_map(planned));
         lines.extend(self.accounts.iter().flat_map(planned));
-        let makes = self.makes();
-        lines.extend(self.pending.iter().map(|pending| {
-            let after = if makes.contains_key(&pending.host) {
-                "after its machine is created".to_owned()
-            } else {
-                format!("after {} receives the declaration", pending.host)
-            };
-            Line::change(
-                Mark::New,
-                format!(
-                    "{} {}: {} -> {} ({after})",
-                    pending.vendor, pending.account, pending.name, pending.host
-                ),
-            )
+        let late = self.late_machines.iter().chain(&self.late_records);
+        lines.extend(late.filter(|late| !late.consented.is_empty()).map(|late| {
+            let names: Vec<&str> = late.consented.iter().map(String::as_str).collect();
+            let text = format!(
+                "{}: {} (planned after the hosts receive the declaration)",
+                late.asked,
+                names.join(", ")
+            );
+            Line::change(Mark::New, text)
         }));
         lines.extend(builds(self.running.as_ref(), &self.declaration));
         for line in lines {
@@ -570,7 +544,9 @@ fn unapplied(asked: &Account, change: &Change, error: &dyn fmt::Display) -> Line
 
 /// Returns each host whose machine one of `machines` creates or replaces, with its account and
 /// the change that creates it.
-fn makes(machines: &[Planned<Vec<machine::Machine>>]) -> BTreeMap<Name, (&Account, &Change)> {
+pub(crate) fn makes(
+    machines: &[Planned<Vec<machine::Machine>>],
+) -> BTreeMap<Name, (&Account, &Change)> {
     let planned =
         (machines.iter()).filter_map(|planned| Some((&planned.asked, planned.plan.as_ref().ok()?)));
     let made = planned.flat_map(|(asked, changes)| {

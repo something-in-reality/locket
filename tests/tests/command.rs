@@ -15,7 +15,7 @@ use schema::native;
 use schema::nix::Switch;
 use schema::test::{CLOUD, GUEST, HOSTNAME, LAPTOP};
 use schema::{Event as _, Hostname, Name, Placement};
-use serde_json::json;
+use serde_json::{Value, json};
 use tests::{Exit, Op, Refusal, Sim, Verb, app, each_seed, expect, host, locket, machine};
 
 /// The canonical locket's hosts.
@@ -332,7 +332,7 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + grants secrets: filesystem /run/secrets write
             + grants site: none
             + google-cloud acme: machine cloud aarch64-linux { zone = "australia-southeast1-b", machine-type = "c4a-standard-1" }
-            + cloudflare example.org: example.org -> cloud (after its machine is created)
+            + cloudflare example.org: example.org (planned after the hosts receive the declaration)
             + build app site: /nix/store/dpwr4m3frkjnzy0n4bmcyrd66kr74cgc-site.drv on aarch64-linux
             + build system for cloud: /nix/store/3j66va3v1jai8v16s7jh0hr3y56ryh5m-system-cloud-1.drv on aarch64-linux
             + build system for guest: /nix/store/3ld4qmacqz88jyindxdp4pz1w3smmhl6-system-guest-1.drv on aarch64-linux
@@ -430,6 +430,32 @@ fn a_change_that_fails_stops_only_what_follows_from_it() {
             };
             assert_eq!(host.status(), status);
         }
+    });
+}
+
+#[test]
+fn a_late_plan_applies_only_what_was_consented() {
+    each_seed(async || {
+        let sim = Sim::builder(locket()).undeclared().start().await;
+        let locket = schema::test::root(sim.seed()).child(&schema::test::LOCKET);
+        let stale = json!({ "id": "r0", "zone_id": "z1", "type": "A", "name": "old.example.org",
+            "content": "203.0.113.1", "ttl": 1, "comment": infrastructure::owner(&locket.id()) });
+        sim.cloudflare().records.push(stale.clone());
+        let shown = sim.run(deploy(true)).await;
+        assert_matches!(shown.exit, Ok(Exit::Failed));
+        let names = |sim: &Sim| -> Vec<Value> {
+            let records = sim.cloudflare().records.clone();
+            records
+                .iter()
+                .map(|record| record["name"].clone())
+                .collect()
+        };
+        assert_eq!(
+            names(&sim),
+            [json!("old.example.org"), json!("example.org")]
+        );
+        sim.deploy().await;
+        assert_eq!(names(&sim), [json!("example.org")]);
     });
 }
 

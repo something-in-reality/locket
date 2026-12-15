@@ -45,6 +45,8 @@ pub(crate) enum Level {
     Warning,
     /// `note:`, bold cyan.
     Note,
+    /// `help:`, bold cyan.
+    Help,
 }
 
 impl Level {
@@ -54,6 +56,7 @@ impl Level {
             Level::Error => ("error", AnsiColor::Red.on_default().bold()),
             Level::Warning => ("warning", AnsiColor::Yellow.on_default().bold()),
             Level::Note => ("note", AnsiColor::Cyan.on_default().bold()),
+            Level::Help => ("help", AnsiColor::Cyan.on_default().bold()),
         }
     }
 }
@@ -90,6 +93,11 @@ impl Line {
     /// Returns a `note:` line.
     pub(crate) fn note(text: impl Into<String>) -> Line {
         Line::Diagnostic(Level::Note, text.into())
+    }
+
+    /// Returns a `help:` line.
+    pub(crate) fn help(text: impl Into<String>) -> Line {
+        Line::Diagnostic(Level::Help, text.into())
     }
 
     /// Returns a plan line.
