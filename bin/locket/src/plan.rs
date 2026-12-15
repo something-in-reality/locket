@@ -22,7 +22,8 @@ use schema::declaration::{
 use schema::interface::{ACCOUNT, BUCKET, MACHINE};
 use schema::native::Request;
 use schema::provider::{Change, Outcome, Resources, Update, bucket, dns, machine};
-use schema::{Hostname, Name, Retention};
+use schema::{Name, Retention};
+use serde::Serialize;
 
 use crate::line::{Line, Mark, counted};
 use crate::operator::{ASK, ask, send};
@@ -454,7 +455,6 @@ impl fmt::Display for Plan {
             .map(|note| Line::warning(note.to_string()))
             .collect();
         lines.extend(changes(self.running.as_ref(), &self.declaration));
-        lines.extend(grants(self.running.as_ref(), &self.declaration));
         lines.extend(self.unlisted.iter().map(|(asked, error)| {
             Line::error(format!("failed to list machines in {asked}: {error}"))
         }));
@@ -604,196 +604,171 @@ fn builds(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line>
         .collect()
 }
 
-/// Returns the changes from `running`, the declaration the hosts run (if any), to `declaration`:
-/// each host, component and topic added, removed or changed, by name; the hosts of each role
-/// that changed; and the number unchanged. Serials are not compared.
+/// Returns the changes from `running`, the declaration the hosts run (if any), to `declaration`,
+/// as one diff of their [`parts`]: each part added, with its text; removed; or changed, with the
+/// fields that differ, or its new text if it has none. Every grant is shown; the other unchanged
+/// parts are counted by kind. Serials are not compared.
 fn changes(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line> {
-    let none = empty(declaration);
-    let running = running.unwrap_or(&none);
+    let (old, new) = (running.map(parts).unwrap_or_default(), parts(declaration));
+    let keys: BTreeSet<&(Kind, String)> = old.keys().chain(new.keys()).collect();
     let mut lines = Vec::new();
-    let hosts = compare(
-        "host",
-        &running.hosts,
-        &declaration.hosts,
-        host_changes,
-        host_summary,
-        &mut lines,
-    );
-    let components = compare(
-        "component",
-        &running.components,
-        &declaration.components,
-        component_changes,
-        placement,
-        &mut lines,
-    );
-    let topics = compare(
-        "topic",
-        &running.topics,
-        &declaration.topics,
-        |_, _| vec!["retention"],
-        retention,
-        &mut lines,
-    );
+    let mut unchanged = BTreeMap::<Kind, usize>::new();
+    for key @ (kind, name) in keys {
+        let label = kind
+            .noun()
+            .map_or_else(|| name.clone(), |noun| format!("{noun} {name}"));
+        let line = match (old.get(key), new.get(key)) {
+            (None, Some(new)) => Line::change(Mark::New, format!("{label}: {}", new.text)),
+            (Some(_), None) => Line::change(Mark::Remove, label),
+            (Some(was), Some(new)) if was != new => {
+                let differ: Vec<&str> = (new.fields.iter())
+                    .filter(|(field, value)| was.fields.get(*field) != Some(*value))
+                    .map(|(field, _)| field.as_str())
+                    .collect();
+                let text = if differ.is_empty() {
+                    new.text.clone()
+                } else {
+                    differ.join(", ")
+                };
+                Line::change(Mark::Change, format!("{label}: {text}"))
+            }
+            (_, Some(same)) if *kind == Kind::Grants => {
+                Line::change(Mark::Same, format!("{label}: {}", same.text))
+            }
+            _ => {
+                *unchanged.entry(*kind).or_default() += 1;
+                continue;
+            }
+        };
+        lines.push(line);
+    }
+    for (kind, count) in unchanged {
+        if let Some(noun) = kind.noun() {
+            let text = format!("{} unchanged", counted(count, noun));
+            lines.push(Line::change(Mark::Same, text));
+        }
+    }
+    lines
+}
+
+/// A kind of part of a declaration, in the order a plan shows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    Host,
+    Component,
+    Topic,
+    /// The hosts of a role, or where bodies are kept.
+    Role,
+    Hostname,
+    Grants,
+}
+
+impl Kind {
+    /// Returns the noun that names a part of this kind before its name, and counts the unchanged
+    /// ones, or `None` for a role, which is named alone and not counted.
+    fn noun(self) -> Option<&'static str> {
+        match self {
+            Kind::Host => Some("host"),
+            Kind::Component => Some("component"),
+            Kind::Topic => Some("topic"),
+            Kind::Role => None,
+            Kind::Hostname => Some("hostname"),
+            Kind::Grants => Some("grants"),
+        }
+    }
+}
+
+/// A part of a declaration as a plan shows it: the text a person reads, and, for a host or a
+/// component, its fields by name, so that a change names the fields that differ.
+#[derive(Debug, PartialEq)]
+struct Part {
+    text: String,
+    fields: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Part {
+    /// Returns a part that is shown as `text` and has no fields.
+    fn text(text: String) -> Part {
+        Part {
+            text,
+            fields: serde_json::Map::new(),
+        }
+    }
+}
+
+/// Returns each part of `declaration` that a plan shows, by kind and name: each host, component
+/// and topic; the hosts of each role that has any, and where bodies are kept; each hostname a
+/// host serves, named with its host; and the grants of each WebAssembly component.
+fn parts(declaration: &Declaration) -> BTreeMap<(Kind, String), Part> {
+    let mut parts = BTreeMap::new();
+    for (name, host) in &declaration.hosts {
+        let part = Part {
+            text: host_summary(host),
+            fields: fields(host),
+        };
+        parts.insert((Kind::Host, name.to_string()), part);
+        for (hostname, ports) in &host.serve {
+            let served = format!("{hostname} on {name}");
+            parts.insert((Kind::Hostname, served), Part::text(forwards(ports)));
+        }
+    }
+    for (name, component) in &declaration.components {
+        let part = Part {
+            text: placement(component),
+            fields: fields(component),
+        };
+        parts.insert((Kind::Component, name.to_string()), part);
+        if component.source != Source::Native {
+            let grants = Part::text(reached(&component.grants));
+            parts.insert((Kind::Grants, name.to_string()), grants);
+        }
+    }
+    for (topic, kept) in &declaration.topics {
+        parts.insert(
+            (Kind::Topic, topic.to_string()),
+            Part::text(retention(kept)),
+        );
+    }
     let roles = [
-        ("databases", &running.databases, &declaration.databases),
-        ("replicas", &running.replicas, &declaration.replicas),
-        ("builders", &running.builders, &declaration.builders),
-        ("edges", &running.edges, &declaration.edges),
+        ("databases", &declaration.databases),
+        ("replicas", &declaration.replicas),
+        ("builders", &declaration.builders),
+        ("edges", &declaration.edges),
     ];
-    for (role, held, stated) in roles {
-        if held != stated {
-            lines.push(Line::change(
-                Mark::Change,
-                format!("{role}: {}", stated.join(", ")),
-            ));
-        }
+    for (role, hosts) in roles.into_iter().filter(|(_, hosts)| !hosts.is_empty()) {
+        parts.insert((Kind::Role, role.to_owned()), Part::text(hosts.join(", ")));
     }
-    if running.bucket != declaration.bucket {
-        let bucket = declaration.bucket.as_ref();
-        let bucket = bucket.map_or("each member's disk", |bucket| bucket.url.as_str());
-        lines.push(Line::change(Mark::Change, format!("bodies: {bucket}")));
-    }
-    lines.extend(hostnames(running, declaration));
-    for (count, noun) in [
-        (hosts, "host"),
-        (components, "component"),
-        (topics, "topic"),
-    ] {
-        if count > 0 {
-            lines.push(Line::change(
-                Mark::Same,
-                format!("{} unchanged", counted(count, noun)),
-            ));
-        }
-    }
-    lines
+    let bucket = declaration.bucket.as_ref();
+    let bodies = bucket.map_or("each member's disk", |bucket| bucket.url.as_str());
+    parts.insert(
+        (Kind::Role, "bodies".to_owned()),
+        Part::text(bodies.to_owned()),
+    );
+    parts
 }
 
-/// Returns a line for each hostname served by a host that is added, changed or removed from
-/// `running` to `declaration`. The line shows the hostname, its host, and each public port
-/// mapped to the host's port with where TLS ends, and `proxy` where a PROXY header comes first:
-/// `hostname mail.example.org on exeter: 25 → 10025 raw proxy, 993 → 1993 terminate proxy`.
-fn hostnames(running: &Declaration, declaration: &Declaration) -> Vec<Line> {
-    let served = |held: &Declaration| -> BTreeMap<(Hostname, Name), BTreeMap<u16, Forward>> {
-        held.hosts
-            .iter()
-            .flat_map(|(host, stated)| {
-                (stated.serve.iter())
-                    .map(|(name, ports)| ((name.clone(), host.clone()), ports.clone()))
-            })
-            .collect()
+/// Returns the fields of `value` by name, or none if it is not a struct.
+///
+/// # Panics
+///
+/// Panics if `value` does not serialize to JSON, which only a map whose keys are not strings or
+/// numbers causes.
+fn fields(value: &impl Serialize) -> serde_json::Map<String, serde_json::Value> {
+    let value = serde_json::to_value(value).expect("a declaration's maps are keyed by names");
+    match value {
+        serde_json::Value::Object(fields) => fields,
+        _ => serde_json::Map::new(),
+    }
+}
+
+/// Returns each public port of a hostname mapped to the host's port, with where TLS ends, and
+/// `proxy` where a PROXY header comes first: `25 → 10025 raw proxy, 993 → 1993 terminate proxy`.
+fn forwards(ports: &BTreeMap<u16, Forward>) -> String {
+    let forward = |(port, to): (&u16, &Forward)| {
+        let proxy = if to.proxy { " proxy" } else { "" };
+        format!("{port} → {} {}{proxy}", to.port, to.tls)
     };
-    let (old, new) = (served(running), served(declaration));
-    let line = |mark: Mark, (name, host): &(Hostname, Name), ports: &BTreeMap<u16, Forward>| {
-        let ports: Vec<String> = ports
-            .iter()
-            .map(|(port, to)| {
-                let proxy = if to.proxy { " proxy" } else { "" };
-                format!("{port} → {} {}{proxy}", to.port, to.tls)
-            })
-            .collect();
-        Line::change(
-            mark,
-            format!("hostname {name} on {host}: {}", ports.join(", ")),
-        )
-    };
-    let keys: BTreeSet<&(Hostname, Name)> = old.keys().chain(new.keys()).collect();
-    let mut lines = Vec::new();
-    for key in keys {
-        match (old.get(key), new.get(key)) {
-            (None, Some(ports)) => lines.push(line(Mark::New, key, ports)),
-            (Some(ports), None) => lines.push(line(Mark::Remove, key, ports)),
-            (Some(held), Some(ports)) if held != ports => {
-                lines.push(line(Mark::Change, key, ports));
-            }
-            _ => {}
-        }
-    }
-    lines
-}
-
-/// Returns an empty declaration for the locket of `like`, with the same roles.
-fn empty(like: &Declaration) -> Declaration {
-    Declaration {
-        locket: like.locket.clone(),
-        serial: 0,
-        hosts: BTreeMap::new(),
-        databases: like.databases.clone(),
-        replicas: like.replicas.clone(),
-        bucket: like.bucket.clone(),
-        builders: like.builders.clone(),
-        edges: like.edges.clone(),
-        components: BTreeMap::new(),
-        topics: BTreeMap::new(),
-    }
-}
-
-/// Pushes to `lines` a line for each entry, by name, that is only in `new`, only in `old`, or
-/// differs between them. Returns the number of equal entries.
-fn compare<K: Ord + fmt::Display, T: PartialEq>(
-    kind: &str,
-    old: &BTreeMap<K, T>,
-    new: &BTreeMap<K, T>,
-    changed: fn(&T, &T) -> Vec<&'static str>,
-    summary: fn(&T) -> String,
-    lines: &mut Vec<Line>,
-) -> usize {
-    let names: BTreeSet<&K> = old.keys().chain(new.keys()).collect();
-    let mut unchanged = 0;
-    for name in names {
-        match (old.get(name), new.get(name)) {
-            (None, Some(new)) => {
-                lines.push(Line::change(
-                    Mark::New,
-                    format!("{kind} {name}: {}", summary(new)),
-                ));
-            }
-            (Some(_), None) => lines.push(Line::change(Mark::Remove, format!("{kind} {name}"))),
-            (Some(old), Some(new)) if old != new => {
-                let fields = changed(old, new).join(", ");
-                lines.push(Line::change(
-                    Mark::Change,
-                    format!("{kind} {name}: {fields}"),
-                ));
-            }
-            _ => unchanged += 1,
-        }
-    }
-    unchanged
-}
-
-/// Returns the names of the fields that differ.
-fn differing<const N: usize>(fields: [(&'static str, bool); N]) -> Vec<&'static str> {
-    fields
-        .into_iter()
-        .filter(|(_, differs)| *differs)
-        .map(|(name, _)| name)
-        .collect()
-}
-
-/// Returns the fields of a host that differ.
-fn host_changes(old: &Host, new: &Host) -> Vec<&'static str> {
-    differing([
-        ("id", old.id != new.id),
-        ("platform", old.platform != new.platform),
-        ("system", old.system != new.system),
-        ("machine", old.machine != new.machine),
-        ("serve", old.serve != new.serve),
-    ])
-}
-
-/// Returns the fields of a component that differ.
-fn component_changes(old: &Component, new: &Component) -> Vec<&'static str> {
-    differing([
-        ("source", old.source != new.source),
-        ("world", old.world != new.world),
-        ("hosts", old.hosts != new.hosts),
-        ("hostnames", old.hostnames != new.hostnames),
-        ("settings", old.settings != new.settings),
-        ("grants", old.grants != new.grants),
-        ("memory", old.memory != new.memory),
-    ])
+    ports.iter().map(forward).collect::<Vec<_>>().join(", ")
 }
 
 /// Returns a new host's platform, and the provider, account and settings of its machine.
@@ -821,29 +796,6 @@ fn retention(retention: &Retention) -> String {
         Retention::Compact => "compacted to the newest event per key".to_owned(),
         Retention::Period(seconds) => format!("kept {} days", seconds / (24 * 60 * 60)),
     }
-}
-
-/// Returns a line for each WebAssembly component in `declaration` with its grants, marked new
-/// if `running` does not have the component and changed if its grants differ.
-fn grants(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line> {
-    let webassembly = declaration
-        .components
-        .iter()
-        .filter(|(_, component)| component.source != Source::Native);
-    webassembly
-        .map(|(name, component)| {
-            let held = running.and_then(|running| running.components.get(name));
-            let mark = match held {
-                None => Mark::New,
-                Some(held) if held.grants != component.grants => Mark::Change,
-                Some(_) => Mark::Same,
-            };
-            Line::change(
-                mark,
-                format!("grants {name}: {}", reached(&component.grants)),
-            )
-        })
-        .collect()
 }
 
 /// Returns `grants` as a list of each kind of grant and its values, or `none` if it is empty.
@@ -888,5 +840,31 @@ fn reached(grants: &Grants) -> String {
         "none".to_owned()
     } else {
         parts.join("; ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use schema::test::{GUEST, LAPTOP};
+
+    use super::changes;
+    use crate::line::{Line, Mark};
+
+    #[test]
+    fn the_declarations_diff_names_each_changed_field_and_part() {
+        let running = schema::test::declaration();
+        let mut declaration = running.clone();
+        let guest = declaration.hosts.get_mut(&GUEST).expect("guest");
+        guest.system = None;
+        declaration.builders = vec![LAPTOP];
+        let lines = changes(Some(&running), &declaration);
+        let changed: Vec<&Line> = (lines.iter())
+            .filter(|line| !matches!(line, Line::Change(Mark::Same, _)))
+            .collect();
+        let expected = [
+            Line::change(Mark::Change, "host guest: system"),
+            Line::change(Mark::Change, "builders: laptop"),
+        ];
+        assert_eq!(changed, expected.iter().collect::<Vec<_>>());
     }
 }

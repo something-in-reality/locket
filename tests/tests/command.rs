@@ -324,6 +324,10 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + topic locket:diagnostic@3: kept 30 days
             + topic locket:status@4: compacted to the newest event per key
             + topic locket:switch@3: kept 30 days
+            + bodies: each member's disk
+            + builders: guest, laptop
+            + databases: cloud
+            + edges: cloud
             + grants edge: state; sockets; topics locket:certificate@4 write, locket:declaration@5 read
             + grants hypervisor: proc hypervisor
             + grants nix: filesystem /nix/var/nix/gcroots write; proc nix, nix-store; topics locket:build@2 write, locket:declaration@5 read
