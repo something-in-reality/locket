@@ -5875,6 +5875,7 @@ dependencies = [
  "wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-http",
+ "wit-bindgen",
  "wit-parser 0.264.0",
  "x509-parser",
  "zeroize",

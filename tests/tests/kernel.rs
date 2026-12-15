@@ -19,8 +19,9 @@ use schema::native;
 use schema::nix::{Stage, Switch};
 use schema::test::{CLOUD, GUEST, LAPTOP};
 use schema::{Event as _, Hostname, Name, Placement, Principal};
-use tests::guests::test::probe::probe::{Fold, WriteStderr};
-use tests::guests::verify::prover::prover::{Check, Proof, Prove, Workload};
+use tests::guests::probe::{Fold, WriteStderr};
+use tests::guests::prover::bindings::verify::prover::prover::{Proof, Workload};
+use tests::guests::prover::{Check, Prove};
 use tests::{Exit, Sim, Verb, app, each_seed, host, locket};
 
 /// The canonical locket's hosts.

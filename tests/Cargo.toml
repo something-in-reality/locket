@@ -72,6 +72,7 @@ tar.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "test-util", "time"] }
 tokio-util = { workspace = true, features = ["io", "rt"] }
 # The values and requests of the guests' interfaces, generated from their WIT.
+wit-bindgen.workspace = true
 serde.workspace = true
 postcard-schema.workspace = true
 

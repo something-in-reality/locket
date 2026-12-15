@@ -14,13 +14,13 @@ use identity::{Claims, Credential, Names, Seed};
 use manifest::Locket;
 use schema::test::{CLOUD, GUEST};
 use schema::{Hostname, Name, Placement, Principal};
-use tests::guests::test::probe::probe::{
+use tests::guests::probe::bindings::wasi::filesystem::types::ErrorCode as FilesystemError;
+use tests::guests::probe::bindings::wasi::http::types::ErrorCode as HttpError;
+use tests::guests::probe::bindings::wasi::sockets::ip_name_lookup::ErrorCode as LookupError;
+use tests::guests::probe::bindings::wasi::sockets::types::ErrorCode as SocketError;
+use tests::guests::probe::{
     Bind, Connect, Directories, Fetch, Key, Resolve, Run, Sign, Token, Write,
 };
-use tests::guests::wasi::filesystem::types::ErrorCode as FilesystemError;
-use tests::guests::wasi::http::types::ErrorCode as HttpError;
-use tests::guests::wasi::sockets::ip_name_lookup::ErrorCode as LookupError;
-use tests::guests::wasi::sockets::types::ErrorCode as SocketError;
 use tests::{Sim, app, each_seed, locket};
 
 /// A directory a test grants the probe write access to.

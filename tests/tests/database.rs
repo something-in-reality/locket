@@ -21,7 +21,7 @@ use schema::native;
 use schema::nix::{Build, BuildError, BuildStage, Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, HOSTNAME};
 use schema::{Event as _, Hostname, Name, Placement, TopicName};
-use tests::guests::test::probe::probe::{Append, Attach, Read};
+use tests::guests::probe::{Append, Attach, Read};
 use tests::{EPOCH, Exit, Sim, Verb, app, each_seed, host, locket};
 
 /// Returns a locket of three voters: `guest`, which builds, `cloud` and `store`.

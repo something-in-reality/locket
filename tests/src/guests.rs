@@ -1,24 +1,64 @@
-//! Values and requests for the interfaces of the test guests, generated from their WIT by the
-//! crate's build script.
-//!
-//! Each function in an interface of a guest's own package becomes a request: a
-//! [`schema::native::Request`] whose fields are the function's parameters. Each record, variant
-//! and enum used by those functions becomes a serde type of the same shape, in the module for its
-//! interface. For example, `bind` in `test:probe/probe` is [`test::probe::probe::Bind`], and
-//! `error-code` in `wasi:sockets/types` is [`wasi::sockets::types::ErrorCode`].
+//! The interfaces of the test guests: for each guest whose interfaces the tests call, the types
+//! that wit-bindgen generates from its WIT, as for `schema`'s own, and a request for each
+//! function of its own interfaces, which the crate's build script generates as `schema`'s does.
+//! `bind` of `test:probe/probe` is [`probe::Bind`], and `error-code` of `wasi:sockets/types` is
+//! [`probe::bindings::wasi::sockets::types::ErrorCode`]. The types that carry an IPv6 address, a
+//! tuple longer than `postcard_schema` describes, derive only wit-bindgen's own traits.
 //!
 //! The guests are in `tests/guests/*`: `probe` tries each import that a grant controls; `prover`
 //! and `site` link and stream; `run` exports `wasi:cli/run`; and `web` exports
 //! `wasi:http/handler`.
 
-#![allow(
-    clippy::all,
-    clippy::pedantic,
-    rustdoc::broken_intra_doc_links,
-    rustdoc::bare_urls,
-    rustdoc::invalid_html_tags,
-    unused_qualifications,
-    reason = "the items and their docs are generated from the guests' WIT"
-)]
+/// Declares the module `$guest` for the guest of that name: wit-bindgen's types of its WIT, in
+/// `bindings`, for a world that imports `$interface`, and the requests of its own interfaces.
+macro_rules! guest {
+    ($(#[$doc:meta])* $guest:ident, $path:literal, $world:literal, $interface:literal) => {
+        $(#[$doc])*
+        pub mod $guest {
+            /// The types of the guest's WIT, as wit-bindgen generates them.
+            #[allow(
+                missing_docs,
+                missing_debug_implementations,
+                unreachable_pub,
+                unsafe_code,
+                clippy::all,
+                clippy::pedantic,
+                reason = "wit-bindgen generates the items and documents what the WIT documents"
+            )]
+            pub mod bindings {
+                wit_bindgen::generate!({
+                    path: $path,
+                    inline: $interface,
+                    world: $world,
+                    additional_derives: [
+                        serde::Serialize,
+                        serde::Deserialize,
+                        postcard_schema::Schema,
+                        PartialEq,
+                        Eq,
+                    ],
+                    additional_derives_ignore: ["ip-address", "ip-socket-address", "ipv6-socket-address"],
+                    generate_all,
+                });
+            }
 
-include!(concat!(env!("OUT_DIR"), "/guests.rs"));
+            include!(concat!(env!("OUT_DIR"), "/", stringify!($guest), ".rs"));
+        }
+    };
+}
+
+guest!(
+    /// `test:probe/probe`, which tries each import that a grant controls.
+    probe,
+    "guests/probe/wit",
+    "local:probe/types",
+    "package local:probe; world types { import test:probe/probe@1.0.0; }"
+);
+
+guest!(
+    /// `verify:prover/prover`, which proves a workload over a stream.
+    prover,
+    "guests/prover/wit",
+    "local:prover/types",
+    "package local:prover; world types { import verify:prover/prover@1.0.0; }"
+);

@@ -10,7 +10,8 @@ use schema::database::Record;
 use schema::kernel::Status;
 use schema::test::{CLOUD, GUEST, LAPTOP};
 use schema::{Name, Placement, TopicName};
-use tests::guests::verify::prover::prover::{Check, Proof};
+use tests::guests::prover::Check;
+use tests::guests::prover::bindings::verify::prover::prover::Proof;
 use tests::{Exit, Fault, Op, Sim, Verb, app, each_seed, locket};
 
 /// Returns `locket deploy --yes`.

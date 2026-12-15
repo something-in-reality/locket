@@ -14,7 +14,7 @@ use schema::kernel::{Declare, Ended, State};
 use schema::native;
 use schema::test::GUEST;
 use schema::{Name, Placement};
-use tests::guests::test::probe::probe::{Allocate, Arguments, Now, Random, Settings};
+use tests::guests::probe::{Allocate, Arguments, Now, Random, Settings};
 use tests::{Sim, app, each_seed, locket};
 
 /// The directory, below a host's root, where the guest `run` appends a line on each run, as
