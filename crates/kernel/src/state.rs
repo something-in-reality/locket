@@ -2,7 +2,6 @@
 //! grants, with the context of each native component it may import, and the linker for its
 //! imports.
 
-use std::collections::BTreeSet;
 use std::fmt;
 use std::io;
 use std::pin::Pin;
@@ -11,8 +10,8 @@ use std::task::{Context, Poll};
 
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use schema::Name;
 use schema::declaration::{Component, Mode};
-use schema::{Name, native};
 use tokio::io::AsyncWrite;
 use wasmtime::component::{Linker, ResourceTable};
 use wasmtime::{ResourceLimiter, bail, format_err};
@@ -203,19 +202,15 @@ impl WasiHttpView for State {
     }
 }
 
-/// The interface through which the kernel provides each component its identity, in the form
-/// [`names::is`] expects.
-const IDENTITY_NAME: &str = "locket:identity/identity";
-
 /// Returns the linker for the imports of `component`, the component `name` of `assignment` on
 /// `inner`'s host. An interface that contains only types is linked as an empty instance. Every
 /// other import must be in the component's world or belong to a package provided without a
 /// grant. A `wasi:` interface other than `wasi:http/handler` is linked to the kernel's
 /// implementation: `wasi:sockets` to the kernel's [`Sockets`] for a component with the grant and
 /// to wasmtime-wasi's, which refuse every use, for any other ([`sockets`]), and `wasi:http/client`
-/// to the exporter of `wasi:http/client` on this kernel. An interface exported by `database` or
-/// `proc`, or `locket:identity`, is linked to that native component. Any other import is linked to
-/// its route.
+/// to the exporter of `wasi:http/client` on this kernel. `locket:identity` and `locket:proc` are
+/// the kernel's, within the component's grants, and `locket:database` is the native component's
+/// ([`names::served`]). Any other import is linked to its route.
 ///
 /// # Errors
 ///
@@ -235,12 +230,14 @@ pub(crate) fn linker(
     wasmtime_wasi::p3::random::add_to_linker(&mut linker)?;
     wasmtime_wasi_http::p3::add_to_linker(&mut linker)?;
     wasmtime_wasi_config::add_to_linker(&mut linker, State::config)?;
+    signer::add_to_linker(&mut linker)?;
+    proc::add_to_linker(&mut linker)?;
+    crate::native::database::add_to_linker(&mut linker)?;
     let stated = assignment
         .components
         .get(name)
         .ok_or_else(|| format_err!("no component `{name}`"))?;
     sockets::add_to_linker(&mut linker, &*inner.sockets, stated.grants.sockets)?;
-    let mut natives = BTreeSet::new();
     for (import, item) in component.component_type().imports(engine) {
         if link::types_only(&item.ty, engine) {
             linker.instance(import)?;
@@ -254,31 +251,13 @@ pub(crate) fn linker(
             web::add_handler_to_linker(&mut linker, import)?;
             continue;
         }
-        if import.starts_with("wasi:") {
+        if names::served(import) {
             continue;
         }
-        let route = assignment
+        assignment
             .route(name, import)
             .ok_or_else(|| format_err!("no one component exports `{import}`"))?;
-        let target = route.target.as_str();
-        match (route.native, target) {
-            (true, native::DATABASE | native::PROC) => {
-                natives.insert(target);
-            }
-            (true, native::KERNEL) if names::is(import, IDENTITY_NAME) => {
-                natives.insert(target);
-            }
-            _ => link::link(&mut linker, component, import, inner.route(name, import))?,
-        }
-    }
-    if natives.contains(native::DATABASE) {
-        crate::native::database::add_to_linker(&mut linker)?;
-    }
-    if natives.contains(native::KERNEL) {
-        signer::add_to_linker(&mut linker)?;
-    }
-    if natives.contains(native::PROC) {
-        proc::add_to_linker(&mut linker)?;
+        link::link(&mut linker, component, import, inner.route(name, import))?;
     }
     Ok(linker)
 }

@@ -220,13 +220,7 @@ mod tests {
     fn the_operator_runs_its_components_and_every_native_but_shell_with_each_import_here() {
         let assignment = Assignment::new(BTreeMap::from([caller(&[]), callee(&[])]));
         let names: Vec<_> = assignment.components.keys().map(Name::as_str).collect();
-        let expected = [
-            "callee",
-            "caller",
-            native::KERNEL,
-            native::DATABASE,
-            native::PROC,
-        ];
+        let expected = ["callee", "caller", native::KERNEL, native::DATABASE];
         let mut expected: Vec<_> = expected.into_iter().collect();
         expected.sort_unstable();
         assert_eq!(names, expected);

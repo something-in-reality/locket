@@ -7,6 +7,21 @@ pub(crate) fn is(name: &str, interface: &str) -> bool {
         .is_some_and(|version| version.starts_with('@'))
 }
 
+/// The interfaces, each at any version, that the kernel serves itself rather than a route: every
+/// WASI interface; `locket:identity` and `locket:proc`, within the importer's grants; and
+/// `locket:database`, through the one native component.
+const SERVED: [&str; 4] = [
+    "wasi:",
+    "locket:identity/identity@",
+    "locket:proc/proc@",
+    "locket:database/database@",
+];
+
+/// Returns whether the kernel serves `name`, an interface with its version, itself.
+pub(crate) fn served(name: &str) -> bool {
+    SERVED.iter().any(|served| name.starts_with(served))
+}
+
 /// Returns whether `name` is an interface, at any version, of a WASI package that the kernel
 /// provides to every component without a grant: `wasi:cli`, `wasi:clocks` and `wasi:random`. A
 /// component's language runtime imports these in addition to its world, and they give no access

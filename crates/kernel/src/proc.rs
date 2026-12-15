@@ -1,5 +1,5 @@
-//! [`Proc`]: the host's programs. Also the native component `proc`, which provides
-//! `locket:proc/proc` to a component and runs the programs listed in its grant.
+//! [`Proc`]: the host's programs, and `locket:proc/proc`, the grant through which a component
+//! runs the programs its grant lists.
 //!
 //! A program runs with the environment specified by the command and the kernel's `PATH`. Its
 //! standard input is read from the component's stream, and its standard output, standard error

@@ -22,7 +22,6 @@ signed, logged or sent are in the crate `schema`; components are written against
 | system | `nix` builds; `nixos` and `nix-darwin` fetch and switch with rollback | Colmena, deploy-rs, a binary cache | Building and switching follow the signed declaration and are recorded as events |
 | infrastructure | `plan` and `apply` for one vendor account: machines, records, buckets | Terraform's providers | One plan for the whole locket, consented before it applies, changing only what it created |
 | shell | OpenSSH's `sshd -i` per session, over iroh | sshd on an open port, Tailscale SSH | No open port and no `known_hosts`: both keys derive from the key |
-| proc | Runs the programs a component is granted | `std::process` | WASI has no processes; a program is reached only by grant |
 | apps | Yours: `wasi:http/handler`, or any interface | containers | A component written against WASI 0.3 runs unchanged, granted like locket's own |
 | command (`locket`) | Evaluates, plans, asks, signs, hands the declaration to each host, and follows it | kubectl, `terraform apply`, `nixos-rebuild` | One deploy of everything under one key, with one exit code |
 
@@ -180,7 +179,7 @@ same style.
 | `wasi:config/store` | The kernel | Its settings |
 | `locket:identity` | The kernel | Audiences it may request a token for |
 | `locket:database` | `database` | Topics, each for reading or writing; reading an event grants reading its body |
-| `locket:proc` | `proc` | Programs |
+| `locket:proc` | The kernel | Programs, by name on the kernel's `PATH` |
 | Any other interface | The component that exports it | |
 
 | A world exports | Effect |
@@ -198,8 +197,9 @@ same style.
   decides again, and records each action as an event. After a restart it folds again from each
   key's newest event.
 - A component is WebAssembly unless the ecosystem's standard solution is native: `database`
-  (fjall, openraft, `object_store`), `proc`, `shell` (OpenSSH), and the kernel itself. Callers
-  cannot tell the difference.
+  (fjall, openraft, `object_store`), `shell` (OpenSSH), and the kernel itself. Callers cannot
+  tell the difference. Programs are a grant, as sockets are: the kernel runs the programs a
+  component's grant names.
 
 ## The kernel
 

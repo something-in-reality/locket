@@ -24,9 +24,6 @@ pub const KERNEL: &str = "kernel";
 /// or `replica`, and a client of the members on any other.
 pub const DATABASE: &str = "database";
 
-/// The programs of the host, on every host.
-pub const PROC: &str = "proc";
-
 /// The remote shell, on every host.
 pub const SHELL: &str = "shell";
 
@@ -47,7 +44,7 @@ pub trait Request: Serialize + DeserializeOwned + Schema + Send + 'static {
 /// Returns the name, world and grants of each native component.
 ///
 /// The kernel reads `locket:declaration` and publishes `locket:status` and `locket:diagnostic`.
-pub fn components() -> [(Name, World, Grants); 4] {
+pub fn components() -> [(Name, World, Grants); 3] {
     [
         (
             Name::from_static(KERNEL),
@@ -62,17 +59,17 @@ pub fn components() -> [(Name, World, Grants); 4] {
             },
         ),
         (Name::from_static(DATABASE), database(), Grants::default()),
-        (Name::from_static(PROC), proc(), Grants::default()),
         (Name::from_static(SHELL), shell(), Grants::default()),
     ]
 }
 
 /// Returns the kernel's world: it reads `locket:declaration`, publishes `locket:status` and
-/// `locket:diagnostic`, handles and sends [`Declare`], and serves each component its identity.
+/// `locket:diagnostic`, handles and sends [`Declare`], and serves each component its identity and
+/// the host's programs its grant names.
 pub fn kernel() -> World {
     world(
         &[interface::DATABASE, Declare::INTERFACE],
-        &[Declare::INTERFACE, interface::IDENTITY],
+        &[Declare::INTERFACE, interface::IDENTITY, interface::PROC],
     )
 }
 
@@ -80,11 +77,6 @@ pub fn kernel() -> World {
 /// the requests between its instances.
 pub fn database() -> World {
     world(&[interface::PEER], &[interface::DATABASE, interface::PEER])
-}
-
-/// Returns the world of `proc`: it runs the programs of the host.
-pub fn proc() -> World {
-    world(&[], &[interface::PROC])
 }
 
 /// Returns the world of `shell`: it handles [`Open`].

@@ -314,7 +314,6 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + component nix: on guest, laptop
             + component nix-darwin: on laptop
             + component nixos: on cloud, guest
-            + component proc: on cloud, guest, laptop
             + component secrets: on cloud, guest, laptop
             + component shell: on cloud, guest, laptop
             + component site: on cloud
@@ -362,9 +361,9 @@ fn status_shows_each_hosts_serial_and_components() {
         assert_matches!(shown.exit, Ok(Exit::Converged));
         expect![[r#"
             HOST    VERSION  SERIAL  RUNNING
-            cloud   1.0.0    1       8/8
-            guest   1.0.0    1       8/8
-            laptop  1.0.0    1       9/9
+            cloud   1.0.0    1       7/7
+            guest   1.0.0    1       7/7
+            laptop  1.0.0    1       8/8
         "#]]
         .assert_eq(&shown.text);
     });

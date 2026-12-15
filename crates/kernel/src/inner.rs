@@ -627,12 +627,7 @@ impl Inner {
     /// Returns whether `target` is a native component: one of the kernel's own, or a component
     /// the assignment declares as native.
     fn native(&self, target: &str) -> bool {
-        let own = [
-            native::KERNEL,
-            native::DATABASE,
-            native::PROC,
-            native::SHELL,
-        ];
+        let own = [native::KERNEL, native::DATABASE, native::SHELL];
         own.contains(&target)
             || self
                 .assignment()
