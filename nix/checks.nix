@@ -1,7 +1,7 @@
 # The flake's checks, over the fixture locket in checks/fixture/ and the fixture chain in
 # checks/chain/: `evaluation` and `modules`, rules that span modules or a module and the locket's
 # files, each holding once it evaluates; and what a host installs, built: `package`, `image` on
-# Linux, and `app`, the app `locket new app` writes.
+# Linux, and `app`, the app template built by `lib.app`.
 { self, config, ... }:
 let
   inherit (config) systems;
@@ -107,7 +107,16 @@ in
             )
           );
 
+      # The state versions the locket template installs each class's first host with.
+      installed = import ./templates/locket/modules/base/state-version;
+
       evaluation = {
+        "the locket template installs each class's first host with its newest release" = {
+          held =
+            installed.nixos.system.stateVersion == lib.trivial.release
+            && installed.darwin.system.stateVersion == mac.system.maxStateVersion;
+          got = installed;
+        };
         "each host is a configuration of its platform's class, by its name, or by its locket and its name where a chain states the name twice" =
           let
             got = map lib.attrNames [
@@ -316,12 +325,11 @@ in
       };
       inherit ((lib.importTOML ../Cargo.toml).workspace.package) repository;
 
-      # The app `app` as `locket new app` writes it, with the workspace's sources in `locket/`, its
-      # dependency on the crate `locket` of locket's repository that crate of them, and the
-      # Cargo.lock its first build writes, resolved offline among the crates the workspace's
-      # Cargo.lock names.
+      # The app template, with the workspace's sources in `locket/`, its dependency on the crate
+      # `locket` of locket's repository that crate of them, and the Cargo.lock its first build
+      # writes, resolved offline among the crates the workspace's Cargo.lock names.
       written = pkgs.runCommand "app-source" { nativeBuildInputs = [ workspace.toolchain ]; } ''
-        ${lib.getExe self'.packages.default} new app app
+        cp -r --no-preserve=mode ${self.templates.app.path} app
         cp -rL --no-preserve=mode ${workspace.src} app/locket
         substituteInPlace app/Cargo.toml \
           --replace-fail 'git = "${repository}"' 'path = "locket/crates/locket"'

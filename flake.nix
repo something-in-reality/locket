@@ -72,9 +72,10 @@
             platforms = config.systems;
           };
           # What an app's flake applies to its inputs, its own source `self`:
-          # `packages.<system>.default`, its component as the release's are built; and
-          # `devShells.<system>.default`, the toolchain and the C toolchain of wasm32-wasip3, in
-          # which cargo writes the app's Cargo.lock.
+          # `packages.<system>.default`, its component as the release's are built, its world
+          # resolved against this locket's WIT; and `devShells.<system>.default`, the toolchain and
+          # the C toolchain of wasm32-wasip3, which links that WIT at `deps` and in which cargo
+          # writes the app's Cargo.lock.
           lib.app = app: {
             packages = each ({ workspace, ... }: { default = workspace.app app.self; });
             devShells = each (
@@ -83,9 +84,23 @@
                 default = pkgs.mkShell {
                   packages = [ workspace.toolchain ];
                   env = workspace.wasmEnv;
+                  shellHook = ''
+                    if [ ! -e deps ] || [ -L deps ]; then ln -sfn ${workspace.wit} deps; fi
+                  '';
                 };
               }
             );
+          };
+          # What `locket new` instantiates: a locket's directory, and an app.
+          templates = {
+            locket = {
+              path = ./nix/templates/locket;
+              description = "A locket: its flake, `locket.nix` and the module `base`";
+            };
+            app = {
+              path = ./nix/templates/app;
+              description = "An app: a component in its own repository";
+            };
           };
           # A host's kernel, on NixOS and on a Mac.
           nixosModules.default = import ./nix/modules/nixos.nix { inherit self; };

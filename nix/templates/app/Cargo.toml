@@ -1,0 +1,16 @@
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+bytes = "1"
+http = "1"
+http-body-util = "0.1"
+# What a component is written against: `Topic`, `Contents`, `setting`.
+locket = { git = "https://github.com/something-in-reality/locket" }
+wasip3 = { version = "0.11", features = ["http-compat"] }
+wit-bindgen = { version = "0.64", default-features = false, features = ["async", "async-spawn", "macros", "realloc", "std"] }

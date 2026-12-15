@@ -9,7 +9,7 @@
 #   tree    Each crate's dependencies on the tree against nix/tree.toml (tests/tests/tree.rs).
 #   nix     `nix flake check`: the flake's checks on this machine's system (nix/checks.nix), the
 #           rules of the modules and what a host installs, the package, the base image and the
-#           app `locket new app` writes. Skipped where no file the flake reads has changed since
+#           app template. Skipped where no file the flake reads has changed since
 #           the last gate that passed.
 #   wasm    The components and the examples for wasm32-wasip3 as a release builds them, into
 #           target/wasm32-wasip3/release where the tests load them from, and each component laid

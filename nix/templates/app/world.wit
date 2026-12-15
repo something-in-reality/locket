@@ -1,0 +1,8 @@
+package app:app;
+
+/// Answers each request for its hostnames with its greeting.
+world app {
+    import wasi:config/store@0.2.0-rc.1;
+
+    export wasi:http/handler@0.3.2;
+}

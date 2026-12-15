@@ -223,7 +223,7 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
         Verb::New {
             app: Some(NewApp::App { name }),
             ..
-        } => new::app(machine, &name),
+        } => new::app(machine, &within, &name).await,
         Verb::Seal { path, from } => files::seal(machine, &within, &path, from.as_deref()).await,
         Verb::Key {
             action: KeyAction::Export,
@@ -234,7 +234,7 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
         Verb::Key {
             action: KeyAction::Credential { host, path },
         } => key::credential(machine, &within, &host, &path).await,
-        Verb::Update { input } => update::update(machine, &within, &input, out).await,
+        Verb::Update { input } => update::update(machine, &within, &input).await,
         Verb::Cost { locket } => cost(machine, &within, locket.as_ref(), out).await,
     }
 }

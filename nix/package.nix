@@ -10,8 +10,8 @@
 # `workspace`, a module argument of each system, holds what dev.nix, the checks and an app's flake
 # build with: `toolchain`; `src`, the workspace's sources, and `vendor`, the registry's crates its
 # Cargo.lock names; `wasmEnv`, the C toolchain and rustc's flags of wasm32-wasip3; `nativeEnv`,
-# what the native crates name at compile time; `component`, the one build of a component; and
-# `app`, an app's flake source built by it.
+# what the native crates name at compile time; `component`, the one build of a component; `wit`,
+# the WIT packages an app's world resolves against; and `app`, an app's flake source built by it.
 { inputs, ... }:
 {
   perSystem =
@@ -111,20 +111,10 @@
         CARGO_TARGET_WASM32_WASIP3_RUSTFLAGS = "-C target-feature=+simd128";
       };
 
-      # What the native crates name at compile time: the OpenSSH `ssh` runs, and the state
-      # version of each class a locket's first host is installed with, nixpkgs' release and
-      # nix-darwin's newest.
+      # What the native crates name at compile time: the OpenSSH `ssh` runs.
       nativeEnv = {
         LOCKET_OPENSSH = "${pkgs.opensshPackages.openssh}";
-        LOCKET_NIXOS_STATE_VERSION = lib.trivial.release;
-        LOCKET_DARWIN_STATE_VERSION = toString darwinStateVersion;
       };
-
-      # nix-darwin's newest state version, which a system it evaluates states by default.
-      darwinStateVersion =
-        (inputs.nix-darwin.lib.darwinSystem {
-          modules = [ { nixpkgs.hostPlatform = "aarch64-darwin"; } ];
-        }).config.system.maxStateVersion;
 
       # The components of the Cargo source `src`: each package of `crates`, a directory of `src` by
       # its package's name, built for wasm32-wasip3 in release against the registry's crates
@@ -183,8 +173,14 @@
           }
         );
 
+      # The WIT packages of locket and of WASI, which an app's world resolves against as `deps/`.
+      wit = pkgs.runCommand "locket-wit" { } ''
+        mkdir $out
+        cp -r ${../crates/locket/wit}/*.wit ${../crates/locket/wit/deps}/* $out/
+      '';
+
       # The app of the flake source `source`: its one package, a component laid out as the output
-      # itself, from its Cargo sources and its WIT.
+      # itself, from its Cargo sources and its WIT, with `wit` as the `deps/` it does not have.
       app =
         source:
         let
@@ -199,6 +195,10 @@
           inherit src;
           crates.${pname} = ".";
           into = _: "$out";
+          postUnpack = ''
+            mkdir -p "$sourceRoot/deps"
+            cp -rn --no-preserve=mode ${wit}/. "$sourceRoot/deps/"
+          '';
         };
 
       # The workspace's part of the source of a dependency-only build beside crane's: a target for
@@ -264,6 +264,7 @@
           wasmEnv
           nativeEnv
           component
+          wit
           app
           ;
       };

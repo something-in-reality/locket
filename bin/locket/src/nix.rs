@@ -8,7 +8,8 @@
 //!   ([`Nix::requisites`], [`Nix::export`]).
 //!
 //! It also realises the base image that the flake specifies for a platform when a machine of that
-//! platform is created ([`Nix::image`]), and relocks the flake's inputs ([`Nix::update`]).
+//! platform is created ([`Nix::image`]), instantiates locket's flake templates ([`Nix::init`]),
+//! and relocks the flake's inputs ([`Nix::update`]).
 
 use std::collections::BTreeMap;
 use std::io;
@@ -23,7 +24,7 @@ use schema::Name;
 use schema::declaration::{Built, Platform, World};
 use schema::nix::{Derivation, Exited, StorePath};
 use serde::de::DeserializeOwned;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncReadExt as _;
 use tokio_util::io::ReaderStream;
 
 use crate::release;
@@ -186,7 +187,7 @@ impl Nix<'_> {
         let arguments = arguments.chain(paths.iter().map(ToString::to_string));
         let command = program("nix-store", arguments);
         let shown = shown(&command);
-        let printed = self.run(command, &[]).await?;
+        let (printed, _) = self.run(command).await?;
         let printed = String::from_utf8_lossy(&printed);
         let parsed = printed.lines().map(|line| {
             line.parse().map_err(|_| Error::Printed {
@@ -263,13 +264,26 @@ impl Nix<'_> {
         self.path(command).await
     }
 
+    /// Instantiates the flake template `template`, a flake reference and its output, in
+    /// `directory`, as `nix flake init` does.
+    ///
+    /// # Errors
+    ///
+    /// Returns nix's error, which it returns for a file of the template that differs from one
+    /// already in `directory`.
+    pub(crate) async fn init(self, directory: &Path, template: &str) -> Result<(), Error> {
+        let mut command = nix(["flake", "init", "--template", template]);
+        command.directory = Some(directory.display().to_string());
+        self.run(command).await.map(drop)
+    }
+
     /// Relocks the inputs `inputs` of the flake in `directory`, or every input if `inputs` is
-    /// empty.
+    /// empty, and returns what nix wrote of each input it moved.
     ///
     /// # Errors
     ///
     /// Returns nix's error.
-    pub(crate) async fn update(self, directory: &Path, inputs: &[String]) -> Result<(), Error> {
+    pub(crate) async fn update(self, directory: &Path, inputs: &[String]) -> Result<String, Error> {
         let flake = directory.display().to_string();
         let arguments = ["flake", "update"].into_iter().map(str::to_owned);
         let arguments = arguments.chain(inputs.iter().cloned());
@@ -278,13 +292,14 @@ impl Nix<'_> {
             "nix",
             FEATURES.into_iter().map(str::to_owned).chain(arguments),
         );
-        self.run(command, &[]).await.map(drop)
+        let (_, report) = self.run(command).await?;
+        Ok(report)
     }
 
     /// Returns the output of `command`, parsed as JSON.
     async fn json<T: DeserializeOwned>(self, command: Command) -> Result<T, Error> {
         let shown = shown(&command);
-        let printed = self.run(command, &[]).await?;
+        let (printed, _) = self.run(command).await?;
         serde_json::from_slice(&printed).map_err(|source| Error::Json {
             command: shown,
             source,
@@ -294,7 +309,7 @@ impl Nix<'_> {
     /// Returns the store path `command` prints on its first line.
     async fn path(self, command: Command) -> Result<StorePath, Error> {
         let shown = shown(&command);
-        let printed = self.run(command, &[]).await?;
+        let (printed, _) = self.run(command).await?;
         let printed = String::from_utf8_lossy(&printed);
         let first = printed.lines().next().unwrap_or_default().trim();
         first.parse().map_err(|_| Error::Printed {
@@ -304,57 +319,37 @@ impl Nix<'_> {
         })
     }
 
-    /// Runs `command` to completion with `input` written to its standard input, and returns its
-    /// standard output.
+    /// Runs `command` to completion, and returns its standard output and standard error.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Run`] if it does not start, and [`Error::Exited`] if it exits
     /// unsuccessfully, with the last lines it wrote to standard error.
-    async fn run(self, command: Command, input: &[u8]) -> Result<Vec<u8>, Error> {
-        run(self.proc, command, input).await
-    }
-}
-
-/// Runs `command` through `proc` to completion with `input` written to its standard input, and
-/// returns its standard output.
-///
-/// # Errors
-///
-/// Same as [`Nix::run`].
-async fn run(proc: &dyn Proc, command: Command, input: &[u8]) -> Result<Vec<u8>, Error> {
-    let shown = shown(&command);
-    let failed = |source: io::Error| Error::Run {
-        command: shown.clone(),
-        source,
-    };
-    let Process {
-        mut stdin,
-        mut stdout,
-        mut stderr,
-        status,
-    } = proc.spawn(command).map_err(failed)?;
-    let fed = async move {
-        stdin.write_all(input).await?;
-        stdin.shutdown().await
-    };
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let (fed, read, _) = tokio::join!(
-        fed,
-        stdout.read_to_end(&mut out),
-        stderr.read_to_end(&mut err)
-    );
-    let status = status.await.map_err(failed)?;
-    if status != 0 {
-        return Err(Error::Exited(Exited {
-            program: shown,
+    async fn run(self, command: Command) -> Result<(Vec<u8>, String), Error> {
+        let shown = shown(&command);
+        let failed = |source: io::Error| Error::Run {
+            command: shown.clone(),
+            source,
+        };
+        let Process {
+            mut stdout,
+            mut stderr,
             status,
-            output: last(&err),
-        }));
+            ..
+        } = self.proc.spawn(command).map_err(failed)?;
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let (read, _) = tokio::join!(stdout.read_to_end(&mut out), stderr.read_to_end(&mut err));
+        let status = status.await.map_err(failed)?;
+        if status != 0 {
+            return Err(Error::Exited(Exited {
+                program: shown,
+                status,
+                output: last(&err),
+            }));
+        }
+        read.map_err(failed)?;
+        Ok((out, String::from_utf8_lossy(&err).into_owned()))
     }
-    fed.map_err(failed)?;
-    read.map_err(failed)?;
-    Ok(out)
 }
 
 /// Returns the last [`LINES`] non-blank lines of `written`.
