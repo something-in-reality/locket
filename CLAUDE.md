@@ -179,8 +179,9 @@ exactly what the newest signed declaration specifies.
   every request, and `database` records the principal as the author of every event.
 - The kernel is the WASI host. It has no HTTP client and no TLS: it carries a `wasi:http` request
   between components as a message, a component's `wasi:http/client` to `edge` and `edge`'s
-  `wasi:http/handler` to the app that serves the request's name. It serves `wasi:sockets` to `edge`
-  alone, over its `Network`. `identity` derives keys and encrypts with RustCrypto's `p256` and
+  `wasi:http/handler` to the app that serves the request's name. `wasi:sockets` is a grant,
+  `edge`'s alone, served by wasmtime-wasi over the host's network; a simulation gives the kernel
+  its own `Sockets`. `identity` derives keys and encrypts with RustCrypto's `p256` and
   `aes-siv`. The host has one clock, and `wasi:clocks`, the database's timestamps and token times
   all read it.
 - `locket:identity` answers `token(audience)` with a token signed by the key derived for the

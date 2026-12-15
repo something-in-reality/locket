@@ -56,6 +56,8 @@ rand.workspace = true
 expect-test.workspace = true
 # The clock the kernels read, and the hooks a component's `wasi:http/client` is answered through.
 wasmtime-wasi.workspace = true
+# The kernels' `wasi:sockets` on the simulation's network: its bindings and its host functions.
+wasmtime.workspace = true
 wasmtime-wasi-http.workspace = true
 # What the command writes, without colour.
 anstream.workspace = true
@@ -69,7 +71,7 @@ fatfs.workspace = true
 flate2.workspace = true
 tar.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "test-util", "time"] }
-tokio-util = { workspace = true, features = ["rt"] }
+tokio-util = { workspace = true, features = ["io", "rt"] }
 # The values and requests of the guests' interfaces, generated from their WIT.
 serde.workspace = true
 postcard-schema.workspace = true

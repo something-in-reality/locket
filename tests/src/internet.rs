@@ -17,13 +17,13 @@ use std::sync::{Arc, Weak};
 
 use bytes::Bytes;
 use futures::StreamExt as _;
-use futures::future::BoxFuture;
+use futures::stream::BoxStream;
 use http_body_util::{BodyExt as _, Full};
 use hyper_util::rt::TokioIo;
-use kernel::{Connection, Listener};
 use parking_lot::Mutex;
 use rustls::ServerConfig;
 use schema::Name;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 use tokio_util::task::AbortOnDropHandle;
@@ -65,6 +65,38 @@ const BUFFERED: usize = 64 * 1024;
 /// The first port a place connects from.
 const EPHEMERAL: u16 = 49_152;
 
+/// A connection's bytes, in both directions.
+pub(crate) trait Io: AsyncRead + AsyncWrite + Send + Unpin + 'static {}
+
+impl<T: AsyncRead + AsyncWrite + Send + Unpin + 'static> Io for T {}
+
+/// A connection on the network, accepted or connected.
+pub(crate) struct Connection {
+    /// The bytes received and sent. Shutting down its writing side ends what the peer reads.
+    pub(crate) io: Box<dyn Io>,
+    /// The address of this end.
+    pub(crate) local: SocketAddr,
+    /// The address of the peer.
+    pub(crate) peer: SocketAddr,
+}
+
+impl std::fmt::Debug for Connection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Connection")
+            .field("local", &self.local)
+            .field("peer", &self.peer)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A socket listening on one address: the address, and the connections it accepts.
+pub(crate) struct Listener {
+    /// The address it listens on, with the port the network chose if it was asked for port 0.
+    pub(crate) local: SocketAddr,
+    /// Each connection it accepts.
+    pub(crate) accepted: BoxStream<'static, io::Result<Connection>>,
+}
+
 /// The stand-ins for the services a kernel connects to on the internet.
 #[derive(Debug)]
 pub(crate) struct Vendors {
@@ -89,7 +121,7 @@ pub struct Dns {
 
 impl Dns {
     /// Returns the addresses `name` resolves to.
-    fn resolve(&self, name: &str) -> io::Result<Vec<IpAddr>> {
+    pub(crate) fn resolve(&self, name: &str) -> io::Result<Vec<IpAddr>> {
         if let Some(addresses) = self.names.get(name) {
             return Ok(addresses.clone());
         }
@@ -137,7 +169,8 @@ pub(crate) struct Net {
 struct Place {
     addresses: BTreeSet<IpAddr>,
     /// Each listener, by the address it listens on: an unspecified address listens on each of
-    /// the place's addresses and on its loopback.
+    /// the place's addresses of its family and on its family's loopback, as WASI's sockets do,
+    /// whose IPv6 sockets are IPv6 alone.
     listeners: BTreeMap<(IpAddr, u16), mpsc::UnboundedSender<Connection>>,
 }
 
@@ -148,7 +181,11 @@ impl Place {
         self.listeners.retain(|_, sender| !sender.is_closed());
         let ip = address.ip().to_canonical();
         let reaches = |bound: IpAddr| {
-            bound.is_unspecified() || bound == ip || (bound.is_loopback() && ip.is_loopback())
+            let family = bound.is_ipv4() == ip.is_ipv4();
+            family
+                && (bound.is_unspecified()
+                    || bound == ip
+                    || (bound.is_loopback() && ip.is_loopback()))
         };
         self.listeners
             .iter()
@@ -183,18 +220,16 @@ impl Net {
         };
         at.listeners.retain(|_, sender| !sender.is_closed());
         let taken = at.listeners.keys().any(|(bound, held)| {
-            *held == port && (*bound == ip || bound.is_unspecified() || ip.is_unspecified())
+            let family = bound.is_ipv4() == ip.is_ipv4();
+            *held == port
+                && family
+                && (*bound == ip || bound.is_unspecified() || ip.is_unspecified())
         });
         if taken {
             return Err(io::ErrorKind::AddrInUse.into());
         }
         let (sender, accepted) = mpsc::unbounded_channel();
-        let bound = if ip.is_unspecified() {
-            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
-        } else {
-            ip
-        };
-        at.listeners.insert((bound, port), sender);
+        at.listeners.insert((ip, port), sender);
         let accepted = futures::stream::unfold(accepted, |mut accepted| async move {
             let connection = accepted.recv().await?;
             Some((Ok(connection), accepted))
@@ -254,29 +289,13 @@ impl Net {
     }
 }
 
-/// The network as one place sees it, which a kernel's `wasi:sockets` reaches. Names resolve
-/// through the DNS stand-in.
+/// The network as one place sees it, which the `wasi:sockets` of the place's kernel reaches
+/// ([`crate::sockets`]). Names resolve through the DNS stand-in.
 #[derive(Debug, Clone)]
 pub(crate) struct Reach {
     pub(crate) net: Arc<Net>,
     pub(crate) place: String,
     pub(crate) vendors: Arc<Vendors>,
-}
-
-impl kernel::Network for Reach {
-    fn resolve(&self, name: &str) -> BoxFuture<'static, io::Result<Vec<IpAddr>>> {
-        let resolved = self.vendors.dns.lock().resolve(name);
-        Box::pin(std::future::ready(resolved))
-    }
-
-    fn connect(&self, address: SocketAddr) -> BoxFuture<'static, io::Result<Connection>> {
-        let connected = self.net.connect(&self.place, address);
-        Box::pin(std::future::ready(connected))
-    }
-
-    fn listen(&self, address: SocketAddr) -> io::Result<Listener> {
-        self.net.listen(&self.place, address)
-    }
 }
 
 /// The internet's services: each stand-in, at [`STANDING`] on port 443. An instance created by
@@ -430,7 +449,7 @@ mod tests {
     #[tokio::test]
     async fn an_address_reaches_its_place_and_any_other_the_internet() {
         let net = net();
-        let mut b = net.listen("b", address("[::]:443")).expect("listens");
+        let mut b = net.listen("b", address("0.0.0.0:443")).expect("listens");
         let mut internet = net
             .listen(INTERNET, address("0.0.0.0:443"))
             .expect("listens");
@@ -466,5 +485,17 @@ mod tests {
             Err(io::ErrorKind::AddrNotAvailable)
         );
         assert!(net.listen("b", address("0.0.0.0:443")).is_ok());
+    }
+
+    #[test]
+    fn an_ipv6_listener_holds_and_reaches_ipv6_alone_as_wasi_sockets_do() {
+        let net = net();
+        let _ipv6 = net.listen("a", address("[::]:443")).expect("listens");
+        let refused = net.connect("b", address("198.18.0.1:443")).map(|_| ());
+        assert_eq!(
+            refused.map_err(|error| error.kind()),
+            Err(io::ErrorKind::ConnectionRefused)
+        );
+        assert!(net.listen("a", address("0.0.0.0:443")).is_ok());
     }
 }

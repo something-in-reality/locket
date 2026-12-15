@@ -93,7 +93,7 @@ async fn tls(
     name: &str,
     alpn: &[u8],
     verifier: Arc<dyn ServerCertVerifier>,
-) -> io::Result<TlsStream<Box<dyn kernel::Io>>> {
+) -> io::Result<TlsStream<Box<dyn crate::internet::Io>>> {
     let connector = TlsConnector::from(Arc::new(client(verifier, alpn)));
     let name = ServerName::try_from(name.to_owned()).expect("a DNS name");
     let connection = net.connect(INTERNET, address)?;

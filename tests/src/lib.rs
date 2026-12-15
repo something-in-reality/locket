@@ -35,6 +35,7 @@ mod internet;
 pub mod machine;
 mod nix;
 mod programs;
+mod sockets;
 mod terminal;
 pub mod vendors;
 
@@ -557,7 +558,7 @@ impl Command {
                     .proc(programs)
                     .clock(hosts.clock)
                     .seed(hosts.seed)
-                    .network(hosts.reach(OPERATOR));
+                    .sockets(hosts.reach(OPERATOR));
                 anyhow::Ok(builder)
             }
             .boxed()
@@ -1498,7 +1499,7 @@ impl fmt::Debug for Tcp {
 
 impl Tcp {
     /// Returns `connection`, whose TLS trusts the certificates `trusted` verifies.
-    fn new(connection: kernel::Connection, trusted: Arc<Trusted>) -> Tcp {
+    fn new(connection: internet::Connection, trusted: Arc<Trusted>) -> Tcp {
         Tcp {
             stream: Box::new(connection.io),
             local: connection.local,

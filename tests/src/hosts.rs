@@ -242,7 +242,7 @@ impl Hosts {
             .clock(self.clock)
             .seed(self.seed)
             .bodies(Arc::new(self.store(host)))
-            .network(self.reach(host.as_str()))
+            .sockets(self.reach(host.as_str()))
             .start()
             .await
             .unwrap_or_else(|error| panic!("`{host}` does not start: {error}"));

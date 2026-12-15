@@ -30,8 +30,8 @@ use crate::instance::{self, Change, Jobs, Placed, Shown, Slot};
 use crate::link::Target;
 use crate::native::Natives;
 use crate::native::database::Bridge;
-use crate::network::Network;
 use crate::signer::Signer;
+use crate::sockets::Sockets;
 use crate::wire::{self, Head};
 use crate::{Builder, Directories, Message, web};
 
@@ -152,8 +152,8 @@ pub(crate) struct Inner {
     /// Locked while a declaration is compared with the applied one, stored and applied.
     declaring: Mutex<()>,
     slots: Mutex<BTreeMap<Name, Placed>>,
-    /// The network that the kernel's `wasi:sockets` reaches.
-    pub(crate) network: Arc<dyn Network>,
+    /// What serves `wasi:sockets` to an instance with the `sockets` grant.
+    pub(crate) sockets: Arc<dyn Sockets>,
     /// Notified at each change to what the kernel runs.
     pub(crate) changed: Arc<Notify>,
     /// Receives each line the components write to standard error, and the reason each of their
@@ -197,7 +197,7 @@ impl Inner {
             clock,
             bodies,
             seed,
-            network,
+            sockets,
         } = builder;
         let state = &directories.state;
         std::fs::create_dir_all(state.join(native::KERNEL)).map_err(crate::Error::State)?;
@@ -254,7 +254,7 @@ impl Inner {
             kept: Mutex::default(),
             declaring: Mutex::default(),
             slots: Mutex::default(),
-            network,
+            sockets,
             changed: Arc::default(),
             diagnostics,
             lost: Mutex::default(),

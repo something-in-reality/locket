@@ -5965,6 +5965,7 @@ dependencies = [
  "tokio-util",
  "toml",
  "url",
+ "wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-http",
  "wit-parser 0.264.0",

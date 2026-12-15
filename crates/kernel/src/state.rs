@@ -24,14 +24,14 @@ use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 use crate::assignment::Assignment;
 use crate::inner::Inner;
 use crate::signer::{self, Signer};
-use crate::sockets::{self, Sockets};
+use crate::sockets::{self, Sockets, SocketsView};
 use crate::{engine, link, names, proc, web};
 
 /// The contents of an instance's store: its WASI context, limited by its grants; the table that
 /// contains its resources, including those of native components; and the context of each native
 /// component it may import, limited by its grants, which determines what the native component's
-/// host functions can access.
-pub(crate) struct State {
+/// host functions can access. An embedder's [`Sockets`] reaches it through [`State::sockets`].
+pub struct State {
     wasi: WasiCtx,
     pub(crate) table: ResourceTable,
     http: WasiHttpCtx,
@@ -46,8 +46,8 @@ pub(crate) struct State {
     pub(crate) identity: Signer,
     /// The context of `proc`: the programs listed in the grant.
     pub(crate) proc: proc::Granted,
-    /// What `wasi:sockets` reaches: the kernel's network, if the grant allows sockets.
-    sockets: Sockets,
+    /// What serves `wasi:sockets` to the instance, if its grant allows sockets.
+    sockets: Arc<dyn Sockets>,
     pub(crate) memory: Memory,
 }
 
@@ -127,6 +127,11 @@ impl State {
             wasi.preopened_dir(&directory, "/state", FsPerms::ReadWrite)
                 .map_err(|error| Error::State(error.into()))?;
         }
+        if grants.sockets {
+            wasi.inherit_network();
+            wasi.allow_tcp(true);
+            wasi.allow_ip_name_lookup(true);
+        }
         let principal = inner.identity.principal(name);
         let natives = &inner.natives;
         Ok(State {
@@ -145,10 +150,7 @@ impl State {
             database: natives.database.client(principal),
             identity: Signer::new(inner, name, Some(grants.audiences.clone())),
             proc: proc::Granted::new(&grants.proc, natives.proc.clone()),
-            sockets: Sockets {
-                granted: grants.sockets,
-                network: Arc::clone(&inner.network),
-            },
+            sockets: Arc::clone(&inner.sockets),
             memory: Memory {
                 limit: usize::try_from(component.memory).unwrap_or(usize::MAX),
                 used: 0,
@@ -156,11 +158,12 @@ impl State {
         })
     }
 
-    /// Returns the view of `wasi:sockets`.
-    pub(crate) fn sockets(&mut self) -> sockets::View<'_> {
-        sockets::View {
+    /// Returns what an embedder's [`Sockets`] reaches of the instance: its resources, and the
+    /// [`Sockets`] its kernel was given.
+    pub fn sockets(&mut self) -> SocketsView<'_> {
+        SocketsView {
             table: &mut self.table,
-            sockets: &self.sockets,
+            sockets: &*self.sockets,
         }
     }
 
@@ -208,7 +211,8 @@ const IDENTITY_NAME: &str = "locket:identity/identity";
 /// `inner`'s host. An interface that contains only types is linked as an empty instance. Every
 /// other import must be in the component's world or belong to a package provided without a
 /// grant. A `wasi:` interface other than `wasi:http/handler` is linked to the kernel's
-/// implementation: `wasi:sockets` over the kernel's network ([`sockets`]), and `wasi:http/client`
+/// implementation: `wasi:sockets` to the kernel's [`Sockets`] for a component with the grant and
+/// to wasmtime-wasi's, which refuse every use, for any other ([`sockets`]), and `wasi:http/client`
 /// to the exporter of `wasi:http/client` on this kernel. An interface exported by `database` or
 /// `proc`, or `locket:identity`, is linked to that native component. Any other import is linked to
 /// its route.
@@ -229,13 +233,13 @@ pub(crate) fn linker(
     wasmtime_wasi::p3::clocks::add_to_linker(&mut linker)?;
     wasmtime_wasi::p3::filesystem::add_to_linker(&mut linker)?;
     wasmtime_wasi::p3::random::add_to_linker(&mut linker)?;
-    sockets::add_to_linker(&mut linker)?;
     wasmtime_wasi_http::p3::add_to_linker(&mut linker)?;
     wasmtime_wasi_config::add_to_linker(&mut linker, State::config)?;
     let stated = assignment
         .components
         .get(name)
         .ok_or_else(|| format_err!("no component `{name}`"))?;
+    sockets::add_to_linker(&mut linker, &*inner.sockets, stated.grants.sockets)?;
     let mut natives = BTreeSet::new();
     for (import, item) in component.component_type().imports(engine) {
         if link::types_only(&item.ty, engine) {

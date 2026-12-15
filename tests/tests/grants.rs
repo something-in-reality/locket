@@ -235,7 +235,7 @@ fn a_component_without_the_sockets_grant_opens_no_socket() {
             name: GITHUB.to_owned(),
         };
         let resolved = operator.call(&probe, resolve).await;
-        assert_eq!(resolved, Ok(Err(LookupError::AccessDenied)));
+        assert_eq!(resolved, Ok(Err(LookupError::PermanentResolverFailure)));
         let connect = Connect {
             address: SocketAddr::new(tests::STANDING, 443).to_string(),
         };

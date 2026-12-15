@@ -34,8 +34,9 @@
 //! release ([`Builder::release`]) or the host's root ([`Directories::root`]), and linked one import
 //! at a time. An import not listed in its world is rejected. The kernel implements `wasi:cli`,
 //! `wasi:clocks`, `wasi:random`, `wasi:filesystem` and `wasi:config` within the component's
-//! grants, and `wasi:sockets` over its [`Network`] for a component with the `sockets` grant,
-//! which only `edge` has. An interface of `database` or `proc` is linked to that native
+//! grants. `wasi:sockets` is a grant, which only `edge` has: an instance with it is linked to the
+//! kernel's [`Sockets`], wasmtime-wasi's on a host ([`SystemSockets`]), and every other instance
+//! is refused every socket. An interface of `database` or `proc` is linked to that native
 //! component, within the component's grants. Any other interface is linked to the target of its
 //! route ([`Declaration::route`]), using only the component's types; a component that imports an
 //! interface it exports reaches its own instance on the host that each request's first value
@@ -115,7 +116,6 @@ mod link;
 mod message;
 mod names;
 mod native;
-mod network;
 mod pipe;
 mod proc;
 mod setting;
@@ -127,8 +127,9 @@ mod wire;
 
 pub use bindings::proc::proc::Command;
 pub use net::Message;
-pub use network::{Connection, Io, Listener, Network, SystemNetwork};
 pub use proc::{Proc, Process, SystemProc};
+pub use sockets::{Sockets, SocketsView, SystemSockets};
+pub use state::State;
 
 use assignment::Assignment;
 use clock::{Clock, SystemWall};
@@ -305,8 +306,8 @@ pub struct Builder {
     /// component's WASI randomness, and `database`'s node ids and Raft timeouts. Taken from the operating
     /// system's randomness if none is given.
     seed: [u8; 32],
-    /// The network the kernel's `wasi:sockets` reaches.
-    network: Arc<dyn Network>,
+    /// What serves `wasi:sockets` to an instance with the `sockets` grant.
+    sockets: Arc<dyn Sockets>,
 }
 
 impl fmt::Debug for Builder {
@@ -339,7 +340,7 @@ impl Builder {
             clock: Clock::new(SystemWall),
             bodies: None,
             seed: system_seed(),
-            network: Arc::new(SystemNetwork),
+            sockets: Arc::new(SystemSockets),
         }
     }
 
@@ -391,10 +392,11 @@ impl Builder {
         }
     }
 
-    /// Reaches `network` through `wasi:sockets` instead of the host's network.
-    pub fn network(self, network: impl Network) -> Builder {
+    /// Serves `wasi:sockets` to an instance with the `sockets` grant through `sockets` instead of
+    /// wasmtime-wasi's, which reach the host's network.
+    pub fn sockets(self, sockets: impl Sockets) -> Builder {
         Builder {
-            network: Arc::new(network),
+            sockets: Arc::new(sockets),
             ..self
         }
     }

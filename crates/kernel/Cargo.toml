@@ -41,7 +41,7 @@ wasmtime = { workspace = true, features = ["cache"] }
 wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true
 wasmtime-wasi-config.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 # A reader as a stream of chunks, and tasks aborted when dropped.
 tokio-util = { workspace = true, features = ["io", "rt"] }
 thiserror.workspace = true
