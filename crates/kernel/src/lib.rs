@@ -12,11 +12,11 @@
 //! The response to a request is the `ok` value of its function's `result<_, error>`, and the
 //! `error` value is the request's error.
 //!
-//! There are four native components, linked into the kernel: `kernel` itself, which receives
-//! declarations and returns the one it has stored; `database`, whose store and bodies are under
-//! the kernel's state ([`database::Database`]); `proc`, the host's programs ([`Proc`]); and, on a
-//! host, `shell`, which runs one `sshd -i` per session through `proc`, with the keys derived from
-//! the host's seed.
+//! The kernel has one native component, `database`, whose store and bodies are under the
+//! kernel's state ([`database::Database`]), and which it links into each instance as it links
+//! `wasi:filesystem`. It also answers its own interface, which receives declarations and returns
+//! the one it has stored. Programs are a grant, as sockets are: an instance runs the host's
+//! programs its grant names ([`Proc`]).
 //!
 //! A kernel has two inputs: what it runs, and its membership. Its membership is the newest signed
 //! declaration it applies, whether passed to it directly or published on `locket:declaration`,
@@ -144,9 +144,6 @@ pub enum Error {
     /// The directory of the database's bodies cannot be opened.
     #[error("failed to open the database's bodies")]
     Bodies(#[source] object_store::Error),
-    /// `shell`'s files cannot be written.
-    #[error("failed to write the shell's files")]
-    Shell(#[source] shell::Error),
 }
 
 /// The directories where a kernel stores its files.
@@ -156,7 +153,7 @@ pub struct Directories {
     pub root: PathBuf,
     /// The directory containing each component's `/state`, by component name. The kernel's own
     /// files, including its declaration, are under `kernel`'s directory, and the files of
-    /// `database` and `shell` are under their own directories.
+    /// `database` under its own.
     pub state: PathBuf,
 }
 
@@ -353,7 +350,7 @@ impl Builder {
         }
     }
 
-    /// Runs the host's programs, as `proc` and `shell` run them, through `proc`.
+    /// Runs the host's programs, which the grant `proc` names, through `proc`.
     pub fn proc(self, proc: impl Proc) -> Builder {
         Builder {
             proc: Arc::new(proc),
@@ -401,8 +398,8 @@ impl Builder {
         }
     }
 
-    /// Starts the kernel: starts `database`, and on a host `shell`, starts accepting on its
-    /// endpoint, applies its stored declaration, and runs the components the declaration assigns.
+    /// Starts the kernel: starts `database`, starts accepting on its endpoint, applies its stored
+    /// declaration, and runs the components the declaration assigns.
     ///
     /// # Errors
     ///

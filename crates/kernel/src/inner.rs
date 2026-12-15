@@ -18,7 +18,7 @@ use futures::future::BoxFuture;
 use identity::{Credential, EndpointId, Host, Id, Locket, Seed};
 use parking_lot::Mutex;
 use schema::declaration::{Declaration, Signed, Source};
-use schema::interface::{HTTP_CLIENT, HTTP_HANDLER};
+use schema::interface::{DATABASE, HTTP_CLIENT, HTTP_HANDLER};
 use schema::kernel::{Diagnostic, State, Status};
 use schema::native;
 use schema::{Error, Name, Placement, Principal, Result};
@@ -221,20 +221,8 @@ impl Inner {
         };
         let randomness = u64::from_le_bytes(seed[..8].try_into().expect("8 bytes"));
         let database = database::Database::new(host.clone(), directory, bodies, bridge, randomness);
-        let shell = match &identity {
-            Identity::Host(credential) => {
-                let keys = shell::ServerKeys::new(credential.seed(), credential.locket());
-                let server = shell::Server::new(state.join(native::SHELL), &keys);
-                Some(server.map_err(crate::Error::Shell)?)
-            }
-            Identity::Operator { .. } => None,
-        };
         let own = database.client(identity.principal(&Name::from_static(native::KERNEL)));
-        let natives = Natives {
-            database,
-            proc,
-            shell,
-        };
+        let natives = Natives { database, proc };
         let (diagnostics, published) = mpsc::channel(DIAGNOSTICS);
         let inner = Arc::new_cyclic(|me: &Weak<Inner>| Inner {
             me: me.clone(),
@@ -387,8 +375,16 @@ impl Inner {
             .iter()
             .flat_map(|assignment| &assignment.components)
             .map(|(name, component)| {
+                let database = component
+                    .world
+                    .exports
+                    .iter()
+                    .any(|export| export == DATABASE);
                 let state = match (&component.source, slots.get(name)) {
-                    (Source::Native, _) => self.natives.state(name),
+                    (Source::Native, _) if database => {
+                        self.natives.database.state().borrow().clone()
+                    }
+                    (Source::Native, _) => State::Running,
                     (_, Some(placed)) => placed.state(),
                     (_, None) => State::Loading,
                 };
@@ -613,7 +609,7 @@ impl Inner {
             return Err(Error::Retry("kernel stopped".into()));
         }
         self.admit(&principal, &request)?;
-        if self.native(&request.target) {
+        if crate::native::handles(&request.interface) {
             return crate::native::handle(self, &principal, &request, message).await;
         }
         let jobs = self.jobs(&request.target)?;
@@ -622,16 +618,6 @@ impl Inner {
         }
         jobs.export(request.interface, request.function, message)
             .await
-    }
-
-    /// Returns whether `target` is a native component: one of the kernel's own, or a component
-    /// the assignment declares as native.
-    fn native(&self, target: &str) -> bool {
-        let own = [native::KERNEL, native::DATABASE, native::SHELL];
-        own.contains(&target)
-            || self
-                .assignment()
-                .is_some_and(|assignment| assignment.native(target))
     }
 
     /// Returns the jobs of `target`'s instance on this kernel.

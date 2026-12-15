@@ -1,0 +1,7 @@
+memory = "32 MiB"
+runs = ["nixos", "darwin"]
+
+[grants]
+state = true
+proc = ["sshd", "chmod"]
+keys = ["host-key"]

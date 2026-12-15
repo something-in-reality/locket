@@ -119,11 +119,13 @@ impl State {
                     source: error.into(),
                 })?;
         }
-        if grants.state {
-            let directory = inner.directories.state.join(name.as_str());
-            std::fs::create_dir_all(&directory)
+        let state = grants
+            .state
+            .then(|| inner.directories.state.join(name.as_str()));
+        if let Some(directory) = &state {
+            std::fs::create_dir_all(directory)
                 .map_err(|error: io::Error| Error::State(error.into()))?;
-            wasi.preopened_dir(&directory, "/state", FsPerms::ReadWrite)
+            wasi.preopened_dir(directory, "/state", FsPerms::ReadWrite)
                 .map_err(|error| Error::State(error.into()))?;
         }
         if grants.sockets {
@@ -145,7 +147,7 @@ impl State {
                 inner: Arc::downgrade(inner),
                 component: name.clone(),
             },
-            config: crate::setting::variables(&inner.identity, name, component)?,
+            config: crate::setting::variables(&inner.identity, name, component, state.as_deref())?,
             database: natives.database.client(principal),
             identity: Signer::new(inner, name, Some(grants.audiences.clone())),
             proc: proc::Granted::new(&grants.proc, natives.proc.clone()),

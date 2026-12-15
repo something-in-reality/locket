@@ -133,9 +133,10 @@ in
           exec ${kernel}
         '')
       ];
-      # nix, before launchd's own PATH.
+      # nix and the `shell` component's `sshd`, before launchd's own PATH.
       path = [
         config.nix.package
+        pkgs.openssh
         "/usr/bin"
         "/bin"
         "/usr/sbin"

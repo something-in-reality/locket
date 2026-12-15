@@ -5,7 +5,10 @@
 //! On a kernel the setting is not sealed to, the component does not have the setting. In addition
 //! to its own settings, a component can read [`schema::setting::LOCKET`] and
 //! [`schema::setting::LOCKET_ID`]. On a host's kernel it can also read [`schema::setting::HOST`],
-//! and [`schema::setting::RELAY`] if the locket configures a relay.
+//! [`schema::setting::RELAY`] if the locket configures a relay, and [`schema::setting::STATE`] if
+//! it has the grant `state`.
+
+use std::path::Path;
 
 use schema::Name;
 use schema::declaration::{Component, Setting};
@@ -27,7 +30,8 @@ pub(crate) enum Error {
 
 /// Returns the settings of the component `name`, as declared by `component`, on the kernel
 /// identified by `identity`: each plain value, and on a host each sealed setting for that host,
-/// opened, with the locket's name and id and, on a host, the host's name and relay.
+/// opened, with the locket's name and id and, on a host, the host's name, its relay, and `state`,
+/// the path of the component's directory where it has one.
 ///
 /// # Errors
 ///
@@ -36,6 +40,7 @@ pub(crate) fn variables(
     identity: &Identity,
     name: &Name,
     component: &Component,
+    state: Option<&Path>,
 ) -> Result<WasiConfigVariables, Error> {
     let credential = match identity {
         Identity::Host(credential) => Some(credential),
@@ -69,6 +74,9 @@ pub(crate) fn variables(
         variables.insert(schema::setting::HOST, credential.names().host.as_str());
         if let Some(relay) = credential.relay().and_then(|relay| relay.host_str()) {
             variables.insert(schema::setting::RELAY, relay);
+        }
+        if let Some(state) = state.and_then(Path::to_str) {
+            variables.insert(schema::setting::STATE, state);
         }
     }
     Ok(variables)

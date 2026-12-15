@@ -196,10 +196,10 @@ same style.
   topic from `wasi:cli/run`, folds it, waits until it has read every offset it appended before it
   decides again, and records each action as an event. After a restart it folds again from each
   key's newest event.
-- A component is WebAssembly unless the ecosystem's standard solution is native: `database`
-  (fjall, openraft, `object_store`), `shell` (OpenSSH), and the kernel itself. Callers cannot
-  tell the difference. Programs are a grant, as sockets are: the kernel runs the programs a
-  component's grant names.
+- A component is WebAssembly unless the ecosystem's standard solution is native: besides the
+  kernel itself, `database` (fjall, openraft, `object_store`) is the one native component. Callers
+  cannot tell the difference. Programs are a grant, as sockets are: the kernel runs the programs a
+  component's grant names, as `shell` runs OpenSSH's `sshd -i` for each session.
 
 ## The kernel
 
@@ -388,8 +388,8 @@ and 130 when interrupted; `ssh` exits with the remote command's status.
 
 ```
 bin/locket  bin/locketd
-crates/{identity, schema, locket, net, kernel, database, manifest, infrastructure, system, shell}
-components/edge  components/secrets
+crates/{identity, schema, locket, net, kernel, database, manifest, infrastructure, system, ssh}
+components/edge  components/secrets  components/shell
 components/system/{nix, nixos, nix-darwin}
 components/infrastructure/{cloudflare, github, google-cloud, hypervisor}
 tests  tests/guests/*  nix/
@@ -408,13 +408,13 @@ checks cargo's dependency graph against it.
 | `crates/locket` | The API components are written against: the WIT, its bindings, typed topics, settings | `schema` |
 | `crates/net` | An iroh endpoint from a credential; messages and their streams; an in-memory network | `identity`, `schema` |
 | `crates/database` | The database: events, bodies, Raft between its members | `schema`, `net` |
-| `crates/shell` | The remote shell: the client, and `sshd` per request | `identity` |
-| `crates/kernel` | The kernel: wasmtime with grants, linking, admission, and the native components | All of the above except `locket` |
+| `crates/ssh` | The remote shell's client: SSH over a session that `shell` opens | `identity` |
+| `crates/kernel` | The kernel: wasmtime with grants, linking, admission, and the native `database` | All of the above except `locket` |
 | `crates/manifest` | Nix's output as types, and the declaration computed from it | `identity`, `schema` |
 | `crates/infrastructure`, `crates/system` | Code shared by the infrastructure components; code shared by the system components | `locket` |
-| `components/edge`, `components/secrets` | One WebAssembly component each: `world.wit`, `component.toml`, `src/lib.rs` | `locket` |
+| `components/edge`, `components/secrets`, `components/shell` | One WebAssembly component each: `world.wit`, `component.toml`, `src/lib.rs` | `locket` |
 | `components/infrastructure/*`, `components/system/*` | The components of an area | `locket`, and the area's crate |
-| `bin/locket` | The command, package `cli` | `identity`, `schema`, `net`, `database`, `shell`, `kernel`, `manifest` |
+| `bin/locket` | The command, package `cli` | `identity`, `schema`, `net`, `database`, `ssh`, `kernel`, `manifest` |
 | `bin/locketd` | `locketd`, a `main` over `kernel` | `identity`, `schema`, `net`, `kernel` |
 | `tests` | A locket in one process, and the tests that involve more than one component | Any |
 | `tests/guests/*` | The components the tests run, built by `tests/guests/build` | `locket` |

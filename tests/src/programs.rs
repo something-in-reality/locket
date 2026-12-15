@@ -78,11 +78,12 @@ impl Proc for Programs {
             "systemd-bless-boot",
             "launchctl",
             "sudo",
+            "sshd",
+            "chmod",
         ];
-        let sshd = shell::sshd().display().to_string();
         let mac = hosts.nix.configured(&self.machine).map(Class::from) == Some(Class::Darwin);
         let hypervisor = command.program == HYPERVISOR && mac;
-        if !known.contains(&command.program.as_str()) && command.program != sshd && !hypervisor {
+        if !known.contains(&command.program.as_str()) && !hypervisor {
             return Err(io::ErrorKind::NotFound.into());
         }
         let (machine, root) = (self.machine.clone(), self.root.clone());
@@ -92,7 +93,7 @@ impl Proc for Programs {
         let ran = tokio::spawn(async move {
             let mut read = Vec::new();
             input.read_to_end(&mut read).await?;
-            let ran = if command.program == sshd {
+            let ran = if command.program == "sshd" {
                 sshd_i(&command.arguments, read)
             } else {
                 run(&hosts, &machine, &root, &command, read).await
@@ -124,6 +125,7 @@ async fn run(
     match command.program.as_str() {
         "nix" => hosts.nix.nix(machine, &words).await,
         "nix-store" => hosts.nix.nix_store(machine, &words, &stdin),
+        "chmod" => chmod(&words),
         HYPERVISOR => {
             let (output, created) = hosts.hypervisor(machine).run(&words, stdin);
             if let Some(guest) = created {
@@ -163,6 +165,25 @@ fn sshd_i(arguments: &[String], stdin: Vec<u8>) -> Output {
         [i, e, f, _] if i == "-i" && e == "-e" && f == "-f" => Output::ok(stdin),
         _ => Output::failed("sshd: an invocation not modelled", 255),
     }
+}
+
+/// Sets the mode of each path of `words`, `<mode> <path>...`, as `chmod` does: the paths are a
+/// kernel's state directory's, so on the machine running the simulation.
+fn chmod(words: &[&str]) -> Output {
+    use std::os::unix::fs::PermissionsExt as _;
+    let [mode, paths @ ..] = words else {
+        return Output::failed("chmod: missing operand", 1);
+    };
+    let Ok(mode) = u32::from_str_radix(mode, 8) else {
+        return Output::failed(&format!("chmod: invalid mode: `{mode}`"), 1);
+    };
+    for path in paths {
+        let permissions = std::fs::Permissions::from_mode(mode);
+        if let Err(error) = std::fs::set_permissions(path, permissions) {
+            return Output::failed(&format!("chmod: {path}: {error}"), 1);
+        }
+    }
+    Output::ok(Vec::new())
 }
 
 /// Writes `content` to `file` as root's shell does, creating its directory first.

@@ -1,6 +1,6 @@
 package locket:proc@1.0.0;
 
-/// Runs a program of the host. Native in every kernel, and scoped by the grant `proc`.
+/// Runs a program of the host. Served by every kernel, and scoped by the grant `proc`.
 interface proc {
     use locket:component/types@1.0.0.{error};
 

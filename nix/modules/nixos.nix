@@ -80,6 +80,8 @@ in
         path = [
           config.nix.package
           bless
+          # The `shell` component's `sshd`.
+          pkgs.openssh
         ];
         startLimitIntervalSec = 0;
         serviceConfig = {

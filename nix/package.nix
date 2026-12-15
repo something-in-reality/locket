@@ -9,9 +9,9 @@
 #
 # `workspace`, a module argument of each system, holds what dev.nix, the checks and an app's flake
 # build with: `toolchain`; `src`, the workspace's sources, and `vendor`, the registry's crates its
-# Cargo.lock names; `wasmEnv`, the C toolchain and rustc's flags of wasm32-wasip3; `nativeEnv`,
-# what the native crates name at compile time; `component`, the one build of a component; `wit`,
-# the WIT packages an app's world resolves against; and `app`, an app's flake source built by it.
+# Cargo.lock names; `wasmEnv`, the C toolchain and rustc's flags of wasm32-wasip3; `component`,
+# the one build of a component; `wit`, the WIT packages an app's world resolves against; and
+# `app`, an app's flake source built by it.
 { inputs, ... }:
 {
   perSystem =
@@ -109,11 +109,6 @@
         AR_wasm32_wasip3 = "${llvm.llvm}/bin/llvm-ar";
         CFLAGS_wasm32_wasip3 = "--sysroot=${wasiSysroot}";
         CARGO_TARGET_WASM32_WASIP3_RUSTFLAGS = "-C target-feature=+simd128";
-      };
-
-      # What the native crates name at compile time: the OpenSSH `ssh` runs.
-      nativeEnv = {
-        LOCKET_OPENSSH = "${pkgs.opensshPackages.openssh}";
       };
 
       # The components of the Cargo source `src`: each package of `crates`, a directory of `src` by
@@ -224,14 +219,13 @@
         cargoVendorDir = vendor;
         doCheck = false;
         cargoExtraArgs = "--locked -p cli -p locketd";
-        env = nativeEnv;
       };
 
       locket = craneLib.buildPackage (
         native
         // {
           cargoArtifacts = craneLib.buildDepsOnly (native // { inherit extraDummyScript; });
-          env = nativeEnv // {
+          env = {
             LOCKET_COMPONENTS = "${placeholder "out"}/share/locket/release";
           };
           nativeBuildInputs = [ pkgs.installShellFiles ];
@@ -262,7 +256,6 @@
           src
           vendor
           wasmEnv
-          nativeEnv
           component
           wit
           app

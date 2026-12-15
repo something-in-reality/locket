@@ -1,8 +1,9 @@
-//! The directories named in a component's `filesystem` grant, and the conversion of
-//! `wasi:filesystem` failures to [`Error`]s.
+//! The directories named in a component's `filesystem` grant, a file written whole into one, and
+//! the conversion of `wasi:filesystem` failures to [`Error`]s.
 
 use wasip3::filesystem::preopens;
 use wasip3::filesystem::types::{Descriptor, DescriptorFlags, ErrorCode, OpenFlags, PathFlags};
+use wasip3::wit_stream;
 
 use schema::{Error, Result};
 
@@ -40,6 +41,49 @@ pub async fn read(granted: &str, path: &str) -> Result<Option<Vec<u8>>> {
     let bytes = content.collect().await;
     end.await.map_err(unread)?;
     Ok(Some(bytes))
+}
+
+/// Writes `content` as the file `name` in the granted directory `granted`, whole: to a hidden file
+/// beside it, then renamed over it.
+///
+/// # Errors
+///
+/// Returns [`Error::Reject`] if the component has no grant for `granted`, and the error from
+/// [`failed`] if the file cannot be written.
+pub async fn write(granted: &str, name: &str, content: &[u8]) -> Result<()> {
+    let refused = |code| failed(&format!("write `{granted}/{name}`"), code);
+    let directory = directory(granted)?;
+    let partial = format!(".{name}");
+    let flags = OpenFlags::CREATE | OpenFlags::TRUNCATE;
+    let file = directory
+        .open_at(
+            PathFlags::empty(),
+            partial.clone(),
+            flags,
+            DescriptorFlags::WRITE,
+        )
+        .await
+        .map_err(refused)?;
+    let (mut stream, reader) = wit_stream::new::<u8>();
+    let done = file.write_via_stream(reader, 0);
+    let content = content.to_vec();
+    let fed = async move {
+        let rest = stream.write_all(content).await;
+        drop(stream);
+        rest.is_empty()
+    };
+    let (whole, done) = futures::join!(fed, async { done.await });
+    done.map_err(refused)?;
+    if !whole {
+        return Err(Error::Retry(format!(
+            "`{granted}/{name}` was not fully written"
+        )));
+    }
+    drop(file);
+    directory
+        .rename_at(partial, &directory, name.to_owned())
+        .await
+        .map_err(refused)
 }
 
 /// Returns the error for `action`, a filesystem operation that failed with `code`:

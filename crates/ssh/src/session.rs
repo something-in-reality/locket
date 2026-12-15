@@ -51,9 +51,9 @@ const SSH_VDISABLE: u32 = 255;
 /// # async fn run(
 /// #     stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 /// #     locket: Seed<Locket>,
-/// # ) -> shell::Result<()> {
-/// let keys = shell::ClientKeys::new(&locket, &"dev-3".parse().expect("a name"));
-/// let session = shell::Session::connect(stream, &keys, "root").await?;
+/// # ) -> ssh::Result<()> {
+/// let keys = ssh::ClientKeys::new(&locket, &"dev-3".parse().expect("a name"));
+/// let session = ssh::Session::connect(stream, &keys, "root").await?;
 /// let argv = ["uname".to_owned(), "-a".to_owned()];
 /// let exit = session.attach(&argv).await?;
 /// session.close().await?;

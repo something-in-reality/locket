@@ -14,7 +14,7 @@ use bytes::Bytes;
 use futures::TryStreamExt as _;
 use futures::stream::BoxStream;
 use kernel::Message;
-use schema::shell::Open;
+use schema::shell::{Open, SHELL};
 use schema::{Name, native};
 use tokio_util::io::{ReaderStream, StreamReader};
 
@@ -51,7 +51,7 @@ pub(crate) async fn ssh(
     let address = within.address(machine, host.locket.as_ref()).await?;
     let operator = Operator::new(&root, address, machine);
     let host = host.host;
-    let keys = shell::ClientKeys::new(&operator.seed(), &host);
+    let keys = ::ssh::ClientKeys::new(&operator.seed(), &host);
     let kernel = operator.kernel(BTreeMap::new()).await?;
     let (input, writer) = tokio::io::simplex(BUFFER);
     let input: BoxStream<'static, schema::Result<Bytes>> =
@@ -60,10 +60,7 @@ pub(crate) async fn ssh(
         value: Open,
         streams: vec![input],
     };
-    let (sender, shell) = (
-        Name::from_static(native::KERNEL),
-        Name::from_static(native::SHELL),
-    );
+    let (sender, shell) = (Name::from_static(native::KERNEL), Name::from_static(SHELL));
     let response = kernel
         .request::<Open>(&sender, Some(&host), &shell, message)
         .await
@@ -75,7 +72,7 @@ pub(crate) async fn ssh(
         .context("ssh session returned no output stream")?;
     let output = StreamReader::new(output.map_err(io::Error::other));
     let stream = tokio::io::join(output, writer);
-    let session = shell::Session::connect(stream, &keys, &user).await?;
+    let session = ::ssh::Session::connect(stream, &keys, &user).await?;
     let exit = session.attach(argv).await?;
     session.close().await?;
     kernel.stop().await;

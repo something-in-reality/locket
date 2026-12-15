@@ -21,7 +21,6 @@ kernel.workspace = true
 # The network in memory, and iroh on loopback.
 net = { workspace = true, features = ["test-utils"] }
 database.workspace = true
-shell.workspace = true
 # The command in process.
 cli.workspace = true
 anyhow.workspace = true

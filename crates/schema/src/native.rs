@@ -14,7 +14,6 @@ use serde::de::DeserializeOwned;
 use crate::declaration::{Grants, Mode, Signed, World};
 use crate::interface;
 use crate::kernel::{Declare, Diagnostic, Status};
-use crate::shell::Open;
 use crate::{Event, Name};
 
 /// The kernel, on every host.
@@ -23,9 +22,6 @@ pub const KERNEL: &str = "kernel";
 /// The database, on every host: a member of its Raft group on a host with the role `database`
 /// or `replica`, and a client of the members on any other.
 pub const DATABASE: &str = "database";
-
-/// The remote shell, on every host.
-pub const SHELL: &str = "shell";
 
 /// A request that one native component sends another, and the type of its response: a call to
 /// one function of an interface.
@@ -44,7 +40,7 @@ pub trait Request: Serialize + DeserializeOwned + Schema + Send + 'static {
 /// Returns the name, world and grants of each native component.
 ///
 /// The kernel reads `locket:declaration` and publishes `locket:status` and `locket:diagnostic`.
-pub fn components() -> [(Name, World, Grants); 3] {
+pub fn components() -> [(Name, World, Grants); 2] {
     [
         (
             Name::from_static(KERNEL),
@@ -59,7 +55,6 @@ pub fn components() -> [(Name, World, Grants); 3] {
             },
         ),
         (Name::from_static(DATABASE), database(), Grants::default()),
-        (Name::from_static(SHELL), shell(), Grants::default()),
     ]
 }
 
@@ -77,11 +72,6 @@ pub fn kernel() -> World {
 /// the requests between its instances.
 pub fn database() -> World {
     world(&[interface::PEER], &[interface::DATABASE, interface::PEER])
-}
-
-/// Returns the world of `shell`: it handles [`Open`].
-pub fn shell() -> World {
-    world(&[], &[Open::INTERFACE])
 }
 
 /// Returns the world that imports `imports` and exports `exports`.

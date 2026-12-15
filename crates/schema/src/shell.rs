@@ -1,9 +1,13 @@
 //! The remote shell.
 //!
-//! The native component [`native::SHELL`](crate::native::SHELL) runs on every host and handles
-//! [`Open`], which the operator sends.
+//! The component [`SHELL`] of locket's release runs on every host and handles [`Open`], which the
+//! operator sends.
 
 include!(concat!(env!("OUT_DIR"), "/shell.rs"));
+
+/// The component that opens a session of the remote shell on a host, which the command reaches by
+/// its name.
+pub const SHELL: &str = "shell";
 
 #[cfg(test)]
 mod tests {

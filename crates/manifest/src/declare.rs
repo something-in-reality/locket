@@ -1111,6 +1111,7 @@ mod tests {
             (NIXOS, vec![ARM, EXETER]),
             (EDGE, vec![ARM, EXETER, MAC]),
             (SECRETS, vec![ARM, EXETER, MAC]),
+            (Name::from_static("shell"), vec![ARM, EXETER, MAC]),
         ]);
         assert_eq!(placed, stated);
     }

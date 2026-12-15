@@ -333,6 +333,7 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + grants nix-darwin: filesystem /nix/var/nix/gcroots write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, launchctl; topics locket:declaration@5 read, locket:switch@3 write
             + grants nixos: filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, journalctl, systemd-bless-boot; topics locket:declaration@5 read, locket:switch@3 write
             + grants secrets: filesystem /run/secrets write
+            + grants shell: state; proc sshd, chmod; keys host-key
             + grants site: none
             + google-cloud acme: machine cloud aarch64-linux { zone = "australia-southeast1-b", machine-type = "c4a-standard-1" }
             + cloudflare example.org: example.org (planned after the hosts receive the declaration)

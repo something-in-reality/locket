@@ -63,15 +63,10 @@ impl Assignment {
         })
     }
 
-    /// Returns the assignment of the operator's kernel: `components`, and each native component
-    /// except `shell`, which only a host runs, with each import routed among them and delivered on
-    /// this kernel.
+    /// Returns the assignment of the operator's kernel: `components`, and each native component,
+    /// with each import routed among them and delivered on this kernel.
     pub(crate) fn new(mut components: BTreeMap<Name, Component>) -> Assignment {
-        let natives = native::components();
-        let natives = natives
-            .into_iter()
-            .filter(|(name, _, _)| name.as_str() != native::SHELL);
-        for (name, world, grants) in natives {
+        for (name, world, grants) in native::components() {
             components.entry(name).or_insert(Component {
                 source: Source::Native,
                 world,
@@ -114,12 +109,6 @@ impl Assignment {
     /// binds it.
     pub(crate) fn route(&self, component: &Name, interface: &str) -> Option<&Route> {
         self.routes.get(&(component.clone(), interface.to_owned()))
-    }
-
-    /// Returns whether `target` is a native component the kernel runs.
-    pub(crate) fn native(&self, target: &str) -> bool {
-        let component = self.components.get(target);
-        component.is_some_and(|component| component.source == Source::Native)
     }
 }
 
@@ -217,7 +206,7 @@ mod tests {
     }
 
     #[test]
-    fn the_operator_runs_its_components_and_every_native_but_shell_with_each_import_here() {
+    fn the_operator_runs_its_components_and_every_native_with_each_import_here() {
         let assignment = Assignment::new(BTreeMap::from([caller(&[]), callee(&[])]));
         let names: Vec<_> = assignment.components.keys().map(Name::as_str).collect();
         let expected = ["callee", "caller", native::KERNEL, native::DATABASE];

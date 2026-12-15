@@ -167,10 +167,13 @@ pub mod setting {
     /// The DNS name at which the locket's relay is served. Set only on the hosts of a locket that
     /// configures a relay.
     pub const RELAY: &str = "relay";
+    /// The path on the host of the component's directory `/state`, at which the programs it runs
+    /// read its files. Set only on a host, for a component with the grant `state`.
+    pub const STATE: &str = "state";
 
     /// Returns whether `name` is a setting that the kernel provides, which no file configures.
     pub fn is_kernels(name: &str) -> bool {
-        matches!(name, HOST | LOCKET | LOCKET_ID | RELAY)
+        matches!(name, HOST | LOCKET | LOCKET_ID | RELAY | STATE)
     }
 }
 

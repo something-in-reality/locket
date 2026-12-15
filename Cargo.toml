@@ -6,6 +6,7 @@ members = [
   "crates/*",
   "components/edge",
   "components/secrets",
+  "components/shell",
   "components/infrastructure/*",
   "components/system/*",
   "examples/*",
@@ -57,7 +58,7 @@ manifest = { path = "crates/manifest" }
 net = { path = "crates/net" }
 kernel = { path = "crates/kernel" }
 database = { path = "crates/database" }
-shell = { path = "crates/shell" }
+ssh = { path = "crates/ssh" }
 system = { path = "crates/system" }
 infrastructure = { path = "crates/infrastructure" }
 # The command as a library, which the tests run in process.
@@ -156,8 +157,8 @@ rustix = { version = "1", features = ["fs"] }
 object_store = { version = "0.14", default-features = false, features = ["fs", "gcp-base"] }
 # `object_store`'s `CredentialProvider`.
 async-trait = "0.1"
-# The SSH keys in OpenSSH's encoding: a private key file and an `authorized_keys` line.
-ssh-key = { version = "0.7.0-rc.12", default-features = false, features = ["alloc", "ed25519"] }
+# The operator's key and a host's key, as the SSH client takes them.
+ssh-key = { version = "0.7.0-rc.12", default-features = false, features = ["alloc", "ecdsa", "ed25519"] }
 # The SSH client over any stream; aws-lc-rs provides its ciphers.
 russh = { version = "0.65.4", default-features = false, features = ["aws-lc-rs"] }
 # A command's words quoted for a host's shell.

@@ -1,14 +1,11 @@
 //! The crate's [`Error`].
 
-/// The result of a `shell` operation.
+/// The result of a session's operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// An error returned by a `shell` operation.
+/// An error returned by a session's operation.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// Writing a file that sshd reads failed, or encoding a key in OpenSSH's format failed.
-    #[error("failed to write sshd's files")]
-    Files(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The host presented a key other than the one derived from its seed.
     #[error("host key differs from the derived key")]
     HostKey,
@@ -26,20 +23,8 @@ pub enum Error {
     Closed,
     /// Reading, writing or configuring the local terminal or the command's output failed.
     #[error("failed to read or write the terminal")]
-    Terminal(#[source] std::io::Error),
+    Terminal(#[from] std::io::Error),
     /// A command word contains a NUL byte, which a shell word cannot contain.
     #[error("failed to quote command argument")]
     Quote(#[from] shlex::QuoteError),
-}
-
-impl From<std::io::Error> for Error {
-    fn from(error: std::io::Error) -> Self {
-        Self::Files(Box::new(error))
-    }
-}
-
-impl From<ssh_key::Error> for Error {
-    fn from(error: ssh_key::Error) -> Self {
-        Self::Files(Box::new(error))
-    }
 }

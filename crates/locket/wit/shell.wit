@@ -1,6 +1,6 @@
 package locket:shell@1.0.0;
 
-/// The remote shell. Native in every host's kernel.
+/// The remote shell, which the component `shell` of locket's release exports on every host.
 interface shell {
     use locket:component/types@1.0.0.{error};
 
