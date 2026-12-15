@@ -68,7 +68,7 @@ pub(crate) fn bearer(request: &http::Request<Bytes>) -> Option<&str> {
 }
 
 /// The address Compute Engine assigns an instance.
-pub const ADDRESS: &str = "203.0.113.7";
+pub(crate) const ADDRESS: &str = "203.0.113.7";
 
 /// The private key of the test's service account, generated only for the tests.
 pub(crate) const SERVICE_ACCOUNT_KEY: &str = "-----BEGIN PRIVATE KEY-----
@@ -126,8 +126,8 @@ pub(crate) fn body(request: &http::Request<Bytes>) -> Value {
 /// A Cloudflare account.
 ///
 /// It contains the zones by id, with [`ZONE`] as `z1`; their records, each with its zone's id;
-/// the settings and bot management of [`ZONE`]; an optional response that replaces the normal
-/// response to every request; and each request received, with the body of each write.
+/// the settings and bot management of [`ZONE`]; and each request received, with the body of each
+/// write.
 #[derive(Debug)]
 pub struct Cloudflare {
     /// Each zone's id and name.
@@ -140,8 +140,6 @@ pub struct Cloudflare {
     pub bot_management: Value,
     /// The number of the next record created.
     pub next: u64,
-    /// If set, the response to every request, replacing the normal response.
-    pub answer: Option<(StatusCode, Value)>,
     /// Each request received, as its method and path.
     pub requests: Vec<(Method, String)>,
     /// The body of each write, in order.
@@ -156,7 +154,6 @@ impl Default for Cloudflare {
             settings: BTreeMap::new(),
             bot_management: json!({}),
             next: 0,
-            answer: None,
             requests: Vec::new(),
             bodies: Vec::new(),
         }
@@ -187,9 +184,6 @@ impl Cloudflare {
             let errors = json!([{ "code": 10000, "message": "Authentication error" }]);
             let refused = json!({ "success": false, "errors": errors, "result": null });
             return answer(StatusCode::UNAUTHORIZED, &refused);
-        }
-        if let Some((status, body)) = &self.answer {
-            return answer(*status, body);
         }
         let named =
             url::form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes())
@@ -422,6 +416,20 @@ pub(crate) fn absent(what: &str) -> http::Response<Bytes> {
 }
 
 impl Google {
+    /// Returns the raw disk that the boot disk of `instance` is created from: the disk in the
+    /// archive from which its image was imported. Returns `None` if the instance, its image or
+    /// the archive does not exist.
+    pub(crate) fn boot(&self, instance: &str) -> Option<Vec<u8>> {
+        let disks = self.instances.get(instance)?["disks"].as_array()?;
+        let boot = disks.iter().find(|disk| disk["boot"] == json!(true))?;
+        let image = last(boot["initializeParams"]["sourceImage"].as_str()?);
+        let source = self.images.get(image)?["rawDisk"]["source"].as_str()?;
+        let source = source.strip_prefix("https://storage.googleapis.com/")?;
+        let (bucket, object) = source.split_once('/')?;
+        let archive = self.objects.get(&(bucket.to_owned(), object.to_owned()))?;
+        Some(staged(archive, DISK))
+    }
+
     /// Returns the public address of the instance `instance`, or `None` if it has none.
     #[must_use]
     pub fn address(&self, instance: &str) -> Option<IpAddr> {
@@ -1091,7 +1099,7 @@ impl Github {
 
 /// Returns a zstd frame of `disk` in raw blocks that declares its content size, in the same
 /// format as an image.
-pub fn frame(disk: &[u8]) -> Vec<u8> {
+pub(crate) fn frame(disk: &[u8]) -> Vec<u8> {
     let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0xe0];
     frame.extend((disk.len() as u64).to_le_bytes());
     let blocks: Vec<&[u8]> = disk.chunks(1 << 16).collect();
@@ -1106,7 +1114,7 @@ pub fn frame(disk: &[u8]) -> Vec<u8> {
 
 /// Returns a raw 4 MiB GPT disk with a new disk GUID, whose ESP is a FAT volume containing
 /// `EFI/BOOT`. This is the disk of the release's image, which is its [`frame`].
-pub fn disk() -> Vec<u8> {
+pub(crate) fn disk() -> Vec<u8> {
     let mut disk = Cursor::new(vec![0; DISK]);
     let table = gpt::GptConfig::new().writable(true);
     let mut table = table.create_from_device(&mut disk, None).expect("a table");
@@ -1134,7 +1142,7 @@ pub fn disk() -> Vec<u8> {
 /// # Panics
 ///
 /// Panics if the volume contains no credential.
-pub fn credential<V: std::io::Read + std::io::Write + std::io::Seek>(volume: V) -> Vec<u8> {
+pub(crate) fn credential<V: std::io::Read + std::io::Write + std::io::Seek>(volume: V) -> Vec<u8> {
     let fat = fatfs::FileSystem::new(volume, fatfs::FsOptions::new()).expect("a FAT volume");
     let mut file = fat
         .root_dir()
@@ -1146,7 +1154,7 @@ pub fn credential<V: std::io::Read + std::io::Write + std::io::Seek>(volume: V) 
 }
 
 /// Returns the bytes of the ESP of `disk`, a raw GPT disk.
-pub fn esp(disk: Vec<u8>) -> Vec<u8> {
+pub(crate) fn esp(disk: Vec<u8>) -> Vec<u8> {
     let table = gpt::GptConfig::new()
         .writable(false)
         .open_from_device(Cursor::new(disk.clone()));
@@ -1168,7 +1176,7 @@ pub fn esp(disk: Vec<u8>) -> Vec<u8> {
 ///
 /// Panics if `archive` is not a gzipped tar of one file.
 #[must_use]
-pub fn staged(archive: &[u8], size: usize) -> Vec<u8> {
+pub(crate) fn staged(archive: &[u8], size: usize) -> Vec<u8> {
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(archive));
     let mut entries = archive.entries().expect("a tar");
     let disk = entries.next().expect("the disk").expect("a tar's entry");

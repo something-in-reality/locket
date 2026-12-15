@@ -39,6 +39,12 @@ impl Hypervisor {
         self.0.lock().clone()
     }
 
+    /// Adds the guest `guest` named `name`, as a person creates one with the hypervisor's own
+    /// command.
+    pub fn insert(&self, name: Name, guest: Guest) {
+        self.0.lock().insert(name, guest);
+    }
+
     /// Runs `hypervisor` with the arguments `words` and the standard input `stdin`. Returns its
     /// output, and the guest it created, if any.
     pub(crate) fn run(&self, words: &[&str], stdin: Vec<u8>) -> (Output, Option<Name>) {

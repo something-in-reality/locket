@@ -1665,7 +1665,9 @@ impl Faults {
             }
         }
         for host in ids.keys() {
-            hosts.join(host).await;
+            if hosts.kernel(host).is_none() {
+                hosts.start(host).await;
+            }
         }
         applied.lock().clone()
     }

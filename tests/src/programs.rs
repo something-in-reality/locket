@@ -127,9 +127,10 @@ async fn run(
         "nix-store" => hosts.nix.nix_store(machine, &words, &stdin),
         "chmod" => chmod(&words),
         HYPERVISOR => {
-            let (output, created) = hosts.hypervisor(machine).run(&words, stdin);
+            let hypervisor = hosts.hypervisor(machine);
+            let (output, created) = hypervisor.run(&words, stdin);
             if let Some(guest) = created {
-                hosts.joined(&guest);
+                hosts.joined(&guest, hypervisor.guests()[&guest].image.clone());
             }
             output
         }

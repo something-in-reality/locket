@@ -2,6 +2,7 @@
 //! started, lost and recreated; and [`Host`], the handle a test uses to act on one host.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Cursor;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
@@ -198,7 +199,8 @@ impl Hosts {
         }
     }
 
-    /// Returns the credential of `host`, derived from the root key, with the locket's relay.
+    /// Returns the credential of `host`, derived from the root key, with the locket's relay, as
+    /// a person writes it when installing the machine.
     fn credential(&self, host: &Name) -> Credential<identity::Host> {
         let names = Names {
             locket: self.locket.clone(),
@@ -207,22 +209,36 @@ impl Hosts {
         Credential::new(&self.root, names, self.relay.clone())
     }
 
+    /// Returns the path below a host's root of its credential, on its ESP.
+    fn on_disk() -> &'static Path {
+        let path = Path::new(Credential::<identity::Host>::PATH);
+        path.strip_prefix("/")
+            .expect("the credential's path is absolute")
+    }
+
     /// Starts the kernel of `host` from its directories, as at boot. The kernel runs the
-    /// declaration it has stored, with the host's credential.
+    /// declaration it has stored, with the credential on the host's disk, or for a machine a
+    /// person installs, the credential they write.
     ///
     /// # Panics
     ///
-    /// Panics if the host is already running, or if its kernel fails to start.
+    /// Panics if the host is already running, if the credential on its disk is not a host's, or
+    /// if its kernel fails to start.
     pub(crate) async fn start(&self, host: &Name) {
         assert!(self.kernel(host).is_none(), "`{host}` runs");
-        let credential = self.credential(host);
+        let directories = self.directories(host);
+        let path = directories.root.join(Hosts::on_disk());
+        let credential = match path.exists() {
+            true => Credential::read(&path)
+                .unwrap_or_else(|error| panic!("`{host}` has no credential on its disk: {error}")),
+            false => self.credential(host),
+        };
         let seed = credential.seed();
         let addresses = self.addresses(host);
         self.internet.net.place(host.as_str(), addresses.clone());
         let endpoint = self
             .endpoint(seed.endpoint_key(), EndpointId::from(seed.id()), addresses)
             .await;
-        let directories = self.directories(host);
         for path in IMAGE {
             std::fs::create_dir_all(directories.root.join(path)).expect("the image's directory");
         }
@@ -297,20 +313,28 @@ impl Hosts {
         self.start(host).await;
     }
 
-    /// Starts `host` in a separate task, as a guest starts once its hypervisor creates it.
-    pub(crate) fn joined(&self, host: &Name) {
+    /// Starts `host` in a separate task, as a machine starts once its vendor creates it from the
+    /// raw disk `disk`.
+    pub(crate) fn joined(&self, host: &Name, disk: Vec<u8>) {
         if let Some(hosts) = self.me.upgrade() {
             let host = host.clone();
-            tokio::spawn(async move { hosts.join(&host).await });
+            tokio::spawn(async move { hosts.join(&host, disk).await });
         }
     }
 
-    /// Starts `host`, a machine created by a provider, if the files declare it and it is not
-    /// running.
-    pub(crate) async fn join(&self, host: &Name) {
-        if self.nix.configured(host).is_some() && self.kernel(host).is_none() {
-            self.start(host).await;
+    /// Starts `host`, a machine a provider created from the raw disk `disk`, if the files declare
+    /// it and it is not running. It boots with the credential the provider wrote on the disk's
+    /// ESP.
+    async fn join(&self, host: &Name, disk: Vec<u8>) {
+        if self.nix.configured(host).is_none() || self.kernel(host).is_some() {
+            return;
         }
+        let credential = crate::vendors::credential(Cursor::new(crate::vendors::esp(disk)));
+        let path = self.directories(host).root.join(Hosts::on_disk());
+        let directory = path.parent().expect("the credential is in a directory");
+        std::fs::create_dir_all(directory).expect("the ESP's directories are created");
+        std::fs::write(&path, credential).expect("the credential is written");
+        self.start(host).await;
     }
 }
 

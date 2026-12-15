@@ -378,25 +378,16 @@ impl Internet {
             Vendor::Cloudflare => Some(vendors.cloudflare.lock().answer(request)),
             Vendor::Github => Some(vendors.github.lock().answer(request)),
             Vendor::Google => {
-                let now = self.hosts.upgrade()?.clock.now();
-                let (answer, made) = {
-                    let mut google = vendors.google.lock();
-                    let before: Vec<String> = google.instances.keys().cloned().collect();
-                    let answer = google.answer(request, now);
-                    let made: Vec<String> = (google.instances.keys())
-                        .filter(|instance| !before.contains(instance))
-                        .cloned()
-                        .collect();
-                    (answer, made)
-                };
-                if let Some(hosts) = self.hosts.upgrade() {
-                    let prefix = format!("{}-", hosts.locket);
-                    let joined = made
-                        .iter()
-                        .filter_map(|instance| instance.strip_prefix(&prefix));
-                    for host in joined.filter_map(|host| host.parse::<Name>().ok()) {
-                        let hosts = Arc::clone(&hosts);
-                        tokio::spawn(async move { hosts.join(&host).await });
+                let hosts = self.hosts.upgrade()?;
+                let mut google = vendors.google.lock();
+                let before: Vec<String> = google.instances.keys().cloned().collect();
+                let answer = google.answer(request, hosts.clock.now());
+                let prefix = format!("{}-", hosts.locket);
+                let made = (google.instances.keys()).filter(|instance| !before.contains(instance));
+                for instance in made {
+                    let host = instance.strip_prefix(&prefix).map(str::parse::<Name>);
+                    if let (Some(Ok(host)), Some(disk)) = (host, google.boot(instance)) {
+                        hosts.joined(&host, disk);
                     }
                 }
                 Some(answer)

@@ -123,3 +123,30 @@ impl Answer {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+
+    use super::*;
+
+    /// Returns the response with `status` and an empty JSON object as its body.
+    fn answered(status: StatusCode) -> Answer {
+        Answer {
+            host: "api.example.org".to_owned(),
+            status,
+            headers: HeaderMap::new(),
+            body: Bytes::from_static(b"{}"),
+        }
+    }
+
+    #[test]
+    fn a_rate_limit_or_a_server_error_is_retried_and_another_error_rejected() {
+        let retried = [StatusCode::TOO_MANY_REQUESTS, StatusCode::BAD_GATEWAY];
+        for status in retried {
+            assert_matches!(answered(status).success(|_| None), Err(Error::Retry(_)));
+        }
+        let rejected = answered(StatusCode::FORBIDDEN).success(|_| None);
+        assert_matches!(rejected, Err(Error::Reject(_)));
+    }
+}

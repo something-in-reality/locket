@@ -160,6 +160,8 @@ pub(crate) fn insert(bucket: &Stored, locket: &Locket) -> Value {
 mod tests {
     use std::assert_matches;
 
+    use locket::schema::identity::{Root, Seed};
+
     use super::*;
 
     /// Returns the bucket `backup` of the host `forge` in `location`, of the storage class
@@ -170,6 +172,50 @@ mod tests {
             location: location.to_owned(),
             class: class.to_owned(),
         }
+    }
+
+    #[test]
+    fn a_buckets_access_is_a_federated_credential_with_no_stored_key() {
+        let root = Seed::<Root>::from_hex(&"11".repeat(32)).expect("64 hex characters");
+        let locket = Locket {
+            name: "test".to_owned(),
+            id: root.child(&"test".parse().expect("a locket's name")).id(),
+        };
+        let bucket = Bucket {
+            host: Some("forge".to_owned()),
+            name: "backup".to_owned(),
+            writer: "component:secrets@forge".to_owned(),
+            key: "{}".to_owned(),
+            issuer: "https://relay.example.org".to_owned(),
+            directory: "/run/buckets/backup".to_owned(),
+        };
+        let access = access(&bucket, &backup("EU", "STANDARD"), "123456789", &locket);
+        let pool = format!("locket-{}", locket.label())[..32].to_owned();
+        let audience = format!(
+            "//iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/{pool}/providers/locket"
+        );
+        let credential = json!({
+            "type": "external_account",
+            "audience": audience,
+            "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+            "token_url": "https://sts.googleapis.com/v1/token",
+            "credential_source": {
+                "file": "/run/buckets/backup/token",
+                "format": { "type": "text" },
+            },
+        });
+        let written = BucketAccess {
+            host: Some("forge".to_owned()),
+            name: "backup".to_owned(),
+            url: "gs://acme-test-forge-backup".to_owned(),
+            audience,
+            environment: vec![(
+                "GOOGLE_APPLICATION_CREDENTIALS".to_owned(),
+                "/run/buckets/backup/credential.json".to_owned(),
+            )],
+            files: vec![("credential.json".to_owned(), credential.to_string())],
+        };
+        assert_eq!(access, written);
     }
 
     #[test]
