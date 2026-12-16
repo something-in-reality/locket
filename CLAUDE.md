@@ -20,7 +20,7 @@ signed, logged or sent are in the crate `schema`; components are written against
 | edge | The door: TLS and ACME in, HTTP out, and a CONNECT and SOCKS5 proxy for host software | nginx or Caddy, certbot, an egress proxy | The only component with sockets, so every byte to the internet passes one place; certificate keys derive from the key |
 | secrets | Places sealed files on a host and restarts the units that read them | sops-nix, agenix | Secrets are sealed under the key and delivered with the declaration |
 | system | `nix` builds; `nixos` and `nix-darwin` fetch and switch with rollback | Colmena, deploy-rs, a binary cache | Building and switching follow the signed declaration and are recorded as events |
-| infrastructure | `plan` and `apply` for one vendor account: machines, records, buckets | Terraform's providers | One plan for the whole locket, consented before it applies, changing only what it created |
+| infrastructure | `plan` and `apply` for one vendor account: machines, records, buckets, budgets | Terraform's providers | One plan for the whole locket, consented before it applies, changing only what it created |
 | shell | OpenSSH's `sshd -i` per session, over iroh | sshd on an open port, Tailscale SSH | No open port and no `known_hosts`: both keys derive from the key |
 | apps | Yours: `wasi:http/handler`, or any interface | containers | A component written against WASI 0.3 runs unchanged, granted like locket's own |
 | command (`locket`) | Evaluates, plans, asks, signs, hands the declaration to each host, and follows it | kubectl, `terraform apply`, `nixos-rebuild` | One deploy of everything under one key, with one exit code |
@@ -340,7 +340,14 @@ returns the changes, computed by one diff of the configured resources against th
 `apply` makes one change that a person approved and returns the outcome. `machine`'s `apply`
 receives the platform's image as a stream. A provider is granted only what it needs to
 reach its vendor: an API host and its token, or a program on the host it runs on. It records
-itself as the *owner* of each resource it creates and changes nothing it does not own. A guest
+itself as the *owner* of each resource it creates and changes nothing it does not own. `account`
+keeps an account in line with its own file: a GitHub owner's settings, members and repositories,
+and a Google Cloud project's budget. A project's budget, `[budget]` with `amount = "20 AUD"` and
+`alerts = [50, 90, 100]`, is a Cloud Billing budget of the project's billing account: Google
+tracks the project's cost each month, shows it against the amount, and emails the billing
+account's administrators as it passes each alert; locket reads no cost. It needs, once, the
+service account's Billing Account Costs Manager role on the billing account, and the Cloud
+Billing and Cloud Billing Budget APIs enabled in the service account's project. A guest
 of a Mac is a machine, and its provider runs on that Mac and runs the hypervisor's command line
 (`list --json`, `apply`, `delete`), with the owner as a label. A guest is configured with
 `{ host, memory, disk }` and no other key; its home and sound are the hypervisor's defaults. A

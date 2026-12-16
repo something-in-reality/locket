@@ -1,5 +1,6 @@
 //! The wire types of Google's APIs used here: the OAuth 2.0 token; Compute Engine's instances,
-//! addresses, networks, firewall rules, images and operations; and Cloud Storage's buckets.
+//! addresses, networks, firewall rules, images and operations; Cloud Storage's buckets; and
+//! Cloud Billing's billing information and budgets.
 
 use std::collections::BTreeMap;
 
@@ -394,4 +395,73 @@ pub(crate) struct Bucket {
     pub(crate) storage_class: String,
     #[serde(default)]
     pub(crate) labels: BTreeMap<String, String>,
+}
+
+/// The billing information of a project.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BillingInfo {
+    /// The project's billing account, `billingAccounts/<id>`; empty or absent if it has none.
+    pub(crate) billing_account_name: Option<String>,
+}
+
+/// A page of a list of a billing account's budgets.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Budgets {
+    #[serde(default)]
+    pub(crate) budgets: Vec<Budget>,
+    pub(crate) next_page_token: Option<String>,
+}
+
+/// A Cloud Billing budget, with only the fields a project's budget configures.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Budget {
+    pub(crate) name: String,
+    pub(crate) display_name: Option<String>,
+    #[serde(default)]
+    pub(crate) budget_filter: BudgetFilter,
+    #[serde(default)]
+    pub(crate) amount: BudgetAmount,
+    #[serde(default)]
+    pub(crate) threshold_rules: Vec<ThresholdRule>,
+}
+
+/// The cost a budget tracks: that of `projects`, or of every project if it names none.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct BudgetFilter {
+    #[serde(default)]
+    pub(crate) projects: Vec<String>,
+}
+
+/// A budget's amount: the amount specified, which is absent where the budget follows the last
+/// period's cost.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BudgetAmount {
+    #[serde(default)]
+    pub(crate) specified_amount: Money,
+}
+
+/// An amount of money: the whole units, as a decimal string, and the billionths of a unit.
+#[serde_with::serde_as]
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Money {
+    #[serde(default)]
+    pub(crate) currency_code: String,
+    #[serde_as(as = "serde_with::DisplayFromStr")]
+    #[serde(default)]
+    pub(crate) units: u64,
+    #[serde(default)]
+    pub(crate) nanos: u32,
+}
+
+/// A rule that sends an alert when the cost passes a fraction of a budget's amount: `0.5` is
+/// half.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ThresholdRule {
+    pub(crate) threshold_percent: f64,
 }
