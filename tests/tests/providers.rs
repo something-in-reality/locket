@@ -10,7 +10,7 @@ use schema::test::{CLOUD, LAPTOP};
 use schema::{Hostname, Name};
 use serde_json::{Value, json};
 use tests::hypervisor::Guest;
-use tests::vendors::{BILLING_ACCOUNT, NUMBER, OWNER, PROJECT, ZONE};
+use tests::vendors::{OWNER, PROJECT, ZONE};
 use tests::{Builder, Exit, Sim, Verb, each_seed, host, locket, machine};
 
 /// The provider of the project [`PROJECT`].
@@ -19,13 +19,9 @@ static GOOGLE: Name = Name::from_static("google-cloud");
 /// The guest of the laptop, which its hypervisor creates.
 const VM: Name = Name::from_static("vm");
 
-/// The project's file, which configures where its buckets are created and its budget.
+/// The project's file, which configures where its buckets are created.
 const PROJECT_FILE: &str = r#"
 buckets = { location = "australia-southeast1" }
-
-[budget]
-amount = "20 AUD"
-alerts = [50, 90, 100]
 "#;
 
 /// Returns the builder of `locket` with a file for each account: the zone's, which configures
@@ -62,20 +58,8 @@ fn configured(zone: &str, memory: &str) -> Locket {
 }
 
 /// The things in the accounts that the locket did not create: a record of the zone, an instance
-/// and a bucket of the project, a budget of its billing account, and a guest of the laptop.
-type Foreign = (
-    Option<Value>,
-    Option<Value>,
-    Option<Value>,
-    Option<Value>,
-    Option<Guest>,
-);
-
-/// Returns the name of the budget of the project's billing account that the locket did not
-/// create.
-fn other_budget() -> String {
-    format!("{BILLING_ACCOUNT}/budgets/other")
-}
+/// and a bucket of the project, and a guest of the laptop.
+type Foreign = (Option<Value>, Option<Value>, Option<Value>, Option<Guest>);
 
 /// Returns the things of [`Foreign`] in `sim`.
 fn foreign(sim: &Sim) -> Foreign {
@@ -89,7 +73,6 @@ fn foreign(sim: &Sim) -> Foreign {
         record,
         google.resource("instances", "other").cloned(),
         google.buckets.get("other").cloned(),
-        google.budgets.get(&other_budget()).cloned(),
         guests.get(&Name::from_static("other")).cloned(),
     )
 }
@@ -130,10 +113,6 @@ fn a_plan_after_a_deploy_is_empty_and_nothing_foreign_changes() {
             .insert("other".to_owned(), other);
         let other = json!({ "name": "other", "location": "US", "storageClass": "STANDARD" });
         sim.google().buckets.insert("other".to_owned(), other);
-        let other = json!({ "name": other_budget(), "displayName": "other",
-            "budgetFilter": { "projects": [format!("projects/{NUMBER}")] },
-            "amount": { "specifiedAmount": { "currencyCode": "AUD", "units": "100" } } });
-        sim.google().budgets.insert(other_budget(), other);
         let other = Guest {
             memory: "2GiB".to_owned(),
             disk: "10GiB".to_owned(),
@@ -172,9 +151,8 @@ fn a_project_with_no_bucket_is_asked_nothing_of_resource_manager() {
             },
             buckets: Vec::new(),
         };
-        let numbered = sim.google().numbered;
         let access = operator.request::<bucket::Access>(&GOOGLE, access);
         assert_eq!(access.await.expect("no access").value, Vec::new());
-        assert_eq!(sim.google().numbered, numbered);
+        assert_eq!(sim.google().numbered, 0);
     });
 }

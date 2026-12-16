@@ -5,17 +5,11 @@ use std::str::FromStr;
 use locket::schema::{Error, Result};
 use serde::Deserialize;
 
-use crate::budget::Budget;
-
 /// A project's file, `accounts/google-cloud/<project>.toml`: where the buckets of hosts' services
-/// are created, and the project's budget.
+/// are created.
 ///
 /// ```toml
 /// buckets = { location = "australia-southeast1", storage-class = "NEARLINE" }
-///
-/// [budget]
-/// amount = "20 AUD"
-/// alerts = [50, 90, 100]
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -23,8 +17,6 @@ pub(crate) struct File {
     /// Where the project creates the buckets that hosts' services write, or `None` if it creates
     /// none.
     pub(crate) buckets: Option<Buckets>,
-    /// The project's budget, or `None` if it has none.
-    pub(crate) budget: Option<Budget>,
 }
 
 /// `buckets`: the location of the buckets of hosts' services, a region or multi-region, and

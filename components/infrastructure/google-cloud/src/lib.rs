@@ -1,13 +1,11 @@
-//! `google-cloud`: creates machines and buckets in a Google Cloud project, and its budget.
+//! `google-cloud`: creates machines and buckets in a Google Cloud project.
 //!
-//! It exports `locket:infrastructure/machine`, `locket:infrastructure/bucket` and
-//! `locket:infrastructure/account`. Its account is a project, `accounts/google-cloud/<project>.toml`,
-//! whose file names the location where buckets are created and configures the project's budget
-//! ([`File`]). It calls Google's APIs through `wasi:http/client`, granted the hosts listed in
-//! `component.toml`, as the service account whose JSON key is stored in the setting [`TOKEN`].
-//! The service account needs Compute Admin and Storage Admin in each project, and Billing Account
-//! Costs Manager on each project's billing account; the Cloud Billing API and the Cloud Billing
-//! Budget API are enabled in the service account's own project. It obtains the service account's access token for each request. A machine's image is the stream
+//! It exports `locket:infrastructure/machine` and `locket:infrastructure/bucket`. Its account is a
+//! project, `accounts/google-cloud/<project>.toml`, whose file names the location where buckets
+//! are created ([`File`]). It calls Google's APIs through `wasi:http/client`, granted the hosts
+//! listed in `component.toml`, as the service account whose JSON key is stored in the setting
+//! [`TOKEN`]; the service account needs Compute Admin and Storage Admin in each project. It
+//! obtains the service account's access token for each request. A machine's image is the stream
 //! of the request that creates it.
 //!
 //! A machine is a Compute Engine instance, `<locket>-<host>`, on the locket's network,
@@ -26,10 +24,8 @@
 //! Cloud Storage bucket, `<project>-<locket>-<host>-<name>`. What the provider makes is labelled
 //! `locket` with the locket's id in z-base-32, its setting `locket-id`, or names the locket as its
 //! [owner](infrastructure::owner) in its description: what carries it is what a plan holds, and a stated
-//! name the project holds without it is refused. A project's budget is a Cloud Billing budget of
-//! its billing account, which names the locket as its owner in its display name ([`budget`]).
+//! name the project holds without it is refused.
 
-use bindings::exports::locket::infrastructure::account::Guest as Accounts;
 use bindings::exports::locket::infrastructure::bucket::Guest as Buckets;
 use bindings::exports::locket::infrastructure::machine::Guest as Machines;
 use locket::component::types;
@@ -41,7 +37,6 @@ use locket::setting;
 use wasip3::wit_bindgen::StreamReader;
 
 use crate::bucket::Stored;
-use crate::budget::{Billing, Budget, Budgets};
 use crate::file::File;
 use crate::machine::Locket;
 use crate::project::{Instances, Project};
@@ -49,7 +44,6 @@ use crate::project::{Instances, Project};
 mod archive;
 mod auth;
 mod bucket;
-mod budget;
 mod client;
 mod file;
 mod machine;
@@ -61,8 +55,7 @@ mod wire;
 /// The setting that contains the service account's key.
 pub(crate) const TOKEN: &str = "token";
 
-/// The component, which exports `locket:infrastructure/machine`, `locket:infrastructure/bucket` and
-/// `locket:infrastructure/account`.
+/// The component, which exports `locket:infrastructure/machine` and `locket:infrastructure/bucket`.
 struct Component;
 
 impl Machines for Component {
@@ -142,32 +135,6 @@ impl Buckets for Component {
             .map(|(bucket, stored)| bucket::access(bucket, stored, &number, &locket));
         Ok(access.collect())
     }
-}
-
-impl Accounts for Component {
-    async fn plan(account: Account) -> std::result::Result<Vec<Change>, types::Error> {
-        let (billing, stated) = budgeted(&account).await?;
-        Ok(infrastructure::plan::<Budgets>(&billing, &stated).await?)
-    }
-
-    async fn apply(
-        account: Account,
-        consented: Change,
-    ) -> std::result::Result<Outcome, types::Error> {
-        let (billing, stated) = budgeted(&account).await?;
-        Ok(infrastructure::apply::<Budgets>(&billing, &stated, &consented, ()).await?)
-    }
-}
-
-/// Returns the billing account of the project `account`, and the budget its file configures.
-///
-/// # Errors
-///
-/// [`Error::Reject`] if the account's file is malformed or the project has no billing account.
-async fn budgeted(account: &Account) -> Result<(Billing, Vec<Budget>)> {
-    let file: File = account.file.parse()?;
-    let billing = Billing::of(project(account)?).await?;
-    Ok((billing, budget::stated(&file, &account.name)))
 }
 
 /// Returns the locket named by the settings.

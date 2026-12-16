@@ -22,11 +22,8 @@ pub const ZONE: &str = "example.org";
 /// The Google Cloud project.
 pub const PROJECT: &str = "acme";
 
-/// The Google Cloud project's number, which IAM and a budget's filter use to name it.
-pub const NUMBER: &str = "123456789";
-
-/// The billing account of the Google Cloud project.
-pub const BILLING_ACCOUNT: &str = "billingAccounts/012345-6789AB-CDEF01";
+/// The Google Cloud project's number, which IAM uses to name it.
+pub(crate) const NUMBER: &str = "123456789";
 
 /// The Cloudflare account's API token.
 const CLOUDFLARE_TOKEN: &str = "cloudflare-token";
@@ -301,8 +298,8 @@ impl Cloudflare {
 ///
 /// It contains Compute Engine's resources by collection and name; the buckets, each bucket's IAM
 /// policy, and the objects by bucket and name; the uploads in progress; the workload identity
-/// pools and their providers; the budgets of the project's billing account; and each access token
-/// issued. It also records each request to Compute Engine's API by its path below the project.
+/// pools and their providers; and each access token issued. It also records each request to
+/// Compute Engine's API by its path below the project.
 #[derive(Debug, Default)]
 pub struct Google {
     /// Compute Engine's resources: each collection, such as `instances` or `resourcePolicies`,
@@ -326,8 +323,6 @@ pub struct Google {
     pub pools: BTreeMap<String, Value>,
     /// Each provider of a pool, by the pool's id and the provider's id.
     pub providers: BTreeMap<(String, String), Value>,
-    /// Each budget of the billing account, by name.
-    pub budgets: BTreeMap<String, Value>,
     /// Each access token issued by the OAuth 2.0 token endpoint or the Security Token Service,
     /// with the principal it was issued to.
     pub(crate) tokens: BTreeMap<String, String>,
@@ -503,14 +498,6 @@ impl Google {
                 )
             }
             "cloudresourcemanager.googleapis.com" => absent(path),
-            "cloudbilling.googleapis.com"
-                if path == format!("/v1/projects/{PROJECT}/billingInfo") =>
-            {
-                let info = json!({ "projectId": PROJECT, "billingAccountName": BILLING_ACCOUNT });
-                answer(StatusCode::OK, &info)
-            }
-            "cloudbilling.googleapis.com" => absent(path),
-            "billingbudgets.googleapis.com" => self.budget(request),
             "iam.googleapis.com" => self.iam(request),
             "sts.googleapis.com" => self.exchange(request),
             _ => self.storage(request),
@@ -695,59 +682,6 @@ impl Google {
             self.delete("disks", last(disk));
         }
         done()
-    }
-
-    /// Responds to a request to the Cloud Billing Budget API for the budgets of
-    /// [`BILLING_ACCOUNT`]: a list, a create, a patch of the fields its `updateMask` names, or a
-    /// delete. As Google does, it refuses a display name longer than 60 characters, and names a
-    /// project in a budget's filter by its number.
-    fn budget(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
-        let path = request.uri().path().to_owned();
-        let name = path.strip_prefix("/v1/").unwrap_or_default();
-        let budgets = format!("{BILLING_ACCOUNT}/budgets");
-        let mut held = body(request);
-        if held["displayName"]
-            .as_str()
-            .is_some_and(|shown| shown.chars().count() > 60)
-        {
-            return invalid("a budget's display name must be at most 60 characters");
-        }
-        let projects = held.pointer_mut("/budgetFilter/projects");
-        for project in projects.and_then(Value::as_array_mut).into_iter().flatten() {
-            if *project == format!("projects/{PROJECT}") {
-                *project = json!(format!("projects/{NUMBER}"));
-            }
-        }
-        match request.method().clone() {
-            Method::GET if name == budgets => {
-                let listed: Vec<&Value> = self.budgets.values().collect();
-                answer(StatusCode::OK, &json!({ "budgets": listed }))
-            }
-            Method::POST if name == budgets => {
-                let mut names = (0..).map(|id| format!("{budgets}/{id}"));
-                let name = (names.find(|name| !self.budgets.contains_key(name)))
-                    .expect("a name no budget has");
-                held["name"] = json!(name);
-                self.budgets.insert(name, held.clone());
-                answer(StatusCode::OK, &held)
-            }
-            Method::PATCH => {
-                let Some(stored) = self.budgets.get_mut(name) else {
-                    return absent(&path);
-                };
-                let mask = request.uri().query().unwrap_or_default();
-                let fields = mask.strip_prefix("updateMask=").unwrap_or_default();
-                for field in fields.split(',') {
-                    stored[field] = held[field].clone();
-                }
-                answer(StatusCode::OK, stored)
-            }
-            Method::DELETE => match self.budgets.remove(name) {
-                Some(_) => answer(StatusCode::OK, &json!({})),
-                None => absent(&path),
-            },
-            _ => absent(&path),
-        }
     }
 
     /// Responds to a request to Cloud Storage's APIs.

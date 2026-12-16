@@ -1,5 +1,5 @@
 //! Calls to Google's APIs with the service account's access token: the JSON APIs of Compute
-//! Engine, Cloud Storage and Cloud Billing, and Cloud Storage's resumable upload.
+//! Engine and Cloud Storage, and Cloud Storage's resumable upload.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -19,9 +19,6 @@ const COMPUTE: &str = "https://compute.googleapis.com/compute/v1/";
 
 /// Cloud Storage's JSON API.
 pub(crate) const STORAGE: &str = "https://storage.googleapis.com/storage/v1/";
-
-/// The Cloud Billing Budget API.
-pub(crate) const BUDGETS: &str = "https://billingbudgets.googleapis.com/v1/";
 
 /// Cloud Storage's upload API.
 const UPLOAD: &str = "https://storage.googleapis.com/upload/storage/v1/";
@@ -287,15 +284,6 @@ impl Client {
         let url = format!("{STORAGE}b?project={}", self.project);
         self.pages(&url, |page: wire::Buckets| {
             (page.items, page.next_page_token)
-        })
-        .await
-    }
-
-    /// Returns the budgets of the billing account `account`, `billingAccounts/<id>`.
-    pub(crate) async fn budgets(&self, account: &str) -> Result<Vec<wire::Budget>> {
-        let url = format!("{BUDGETS}{account}/budgets");
-        self.pages(&url, |page: wire::Budgets| {
-            (page.budgets, page.next_page_token)
         })
         .await
     }
