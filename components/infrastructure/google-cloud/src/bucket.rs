@@ -14,7 +14,7 @@ use locket::schema::provider::bucket::{Bucket, BucketAccess, KIND};
 use locket::schema::{Error, Result};
 use serde_json::{Value, json};
 
-use crate::cost::Buckets;
+use crate::file::Buckets;
 use crate::machine::{HOST, LOCKET, Locket};
 use crate::wire;
 

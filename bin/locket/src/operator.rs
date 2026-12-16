@@ -56,8 +56,8 @@ const LOCK: &str = "lock";
 /// directory. The command that reads it resolves it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Within {
-    /// The directory passed with `-C`, as typed. `deploy`, `diff` and `cost` read the locket's
-    /// files from it (otherwise from the working directory), or from the nearest directory above
+    /// The directory passed with `-C`, as typed. `deploy` and `diff` read the locket's files
+    /// from it (otherwise from the working directory), or from the nearest directory above
     /// that contains them. `status`, `logs` and `ssh` read the files from it if it is given,
     /// otherwise this machine's host file, as the host's system installs it.
     named: Option<PathBuf>,

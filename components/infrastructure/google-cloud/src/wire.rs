@@ -1,6 +1,5 @@
 //! The wire types of Google's APIs used here: the OAuth 2.0 token; Compute Engine's instances,
-//! addresses, networks, firewall rules, images and operations; Cloud Storage's buckets; and
-//! BigQuery's queries.
+//! addresses, networks, firewall rules, images and operations; and Cloud Storage's buckets.
 
 use std::collections::BTreeMap;
 
@@ -312,39 +311,6 @@ pub(crate) struct Address {
     pub(crate) address: Option<String>,
     /// The link of the address's region, or `None` for a global address.
     pub(crate) region: Option<String>,
-}
-
-/// The response to a BigQuery query, or a page of its results.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct QueryResults {
-    #[serde(default)]
-    pub(crate) job_reference: Option<JobReference>,
-    #[serde(default)]
-    pub(crate) job_complete: bool,
-    #[serde(default)]
-    pub(crate) rows: Vec<Row>,
-    pub(crate) page_token: Option<String>,
-}
-
-/// The job in which a BigQuery query runs.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct JobReference {
-    pub(crate) job_id: String,
-    pub(crate) location: Option<String>,
-}
-
-/// A row of a BigQuery query's results, with its cells in the order the query selects them.
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct Row {
-    pub(crate) f: Vec<Cell>,
-}
-
-/// A cell of a row: its value as text, or `None` for null.
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct Cell {
-    pub(crate) v: Option<String>,
 }
 
 /// A page of a list of Compute Engine images.

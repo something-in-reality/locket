@@ -82,8 +82,6 @@ pub mod interface {
     pub const BUCKET: &str = "locket:infrastructure/bucket@2.0.0";
     /// `locket:infrastructure/account`: a provider that keeps an account in line with its file.
     pub const ACCOUNT: &str = "locket:infrastructure/account@2.0.0";
-    /// `locket:infrastructure/cost`: a provider that returns the cost of an account.
-    pub const COST: &str = "locket:infrastructure/cost@2.0.0";
     /// `locket:identity/identity`: the calling component's key, tokens and signatures, served by
     /// the kernel.
     pub const IDENTITY: &str = "locket:identity/identity@1.0.0";

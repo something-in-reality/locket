@@ -2,4 +2,4 @@ memory = "256 MiB"
 runs = ["account"]
 
 [grants]
-http = ["oauth2.googleapis.com", "compute.googleapis.com", "storage.googleapis.com", "bigquery.googleapis.com", "cloudresourcemanager.googleapis.com", "iam.googleapis.com"]
+http = ["oauth2.googleapis.com", "compute.googleapis.com", "storage.googleapis.com", "cloudresourcemanager.googleapis.com", "iam.googleapis.com"]

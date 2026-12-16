@@ -219,29 +219,6 @@ interface types {
         /// The files the environment names, by name in the bucket's directory.
         files: list<tuple<string, string>>,
     }
-
-    // `cost`: what an account was charged, by month and by service.
-
-    /// What one service was charged in a month.
-    record charge {
-        /// The service, as the vendor's billing names it: `Compute Engine`.
-        service: string,
-
-        /// The amount after credits, in millionths of the currency's unit.
-        micros: s64,
-    }
-
-    /// What an account was charged in one invoice month, in one currency.
-    record month {
-        /// The invoice month: `2026-12`.
-        month: string,
-
-        /// The currency's ISO 4217 code: `AUD`.
-        currency: string,
-
-        /// Each service charged, the highest amount first.
-        charges: list<charge>,
-    }
 }
 
 /// The machines hosts run on, which a provider makes in its account: plan, then apply each
@@ -324,14 +301,4 @@ interface account {
     /// Plans `account` again and makes `consented` where the plan holds it as consented; answers
     /// `left` where it does not.
     apply: async func(account: account, consented: change) -> result<outcome, error>;
-}
-
-/// What a vendor's account cost, as the vendor's billing states it.
-interface cost {
-    use locket:component/types@1.0.0.{error};
-    use types.{account, month};
-
-    /// Returns what `account` was charged in its current and its previous invoice month, newest
-    /// first; none where its file names no billing export to read the charges from.
-    cost: async func(account: account) -> result<option<list<month>>, error>;
 }

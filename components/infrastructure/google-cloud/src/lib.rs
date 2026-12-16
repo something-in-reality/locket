@@ -1,9 +1,8 @@
-//! `google-cloud`: creates machines and buckets in a Google Cloud project, and reads their cost.
+//! `google-cloud`: creates machines and buckets in a Google Cloud project.
 //!
-//! It exports `locket:infrastructure/machine`, `locket:infrastructure/bucket` and `locket:infrastructure/cost`. Its
-//! account is a project, `accounts/google-cloud/<project>.toml`, whose file names the BigQuery
-//! export that cost is read from and the location where buckets are created
-//! ([`File`](cost::File)). It calls Google's APIs through `wasi:http/client`, granted the hosts
+//! It exports `locket:infrastructure/machine` and `locket:infrastructure/bucket`. Its account is a
+//! project, `accounts/google-cloud/<project>.toml`, whose file names the location where buckets
+//! are created ([`File`]). It calls Google's APIs through `wasi:http/client`, granted the hosts
 //! listed in `component.toml`, as the service account whose JSON key is stored in the setting
 //! [`TOKEN`]; the service account needs Compute Admin and Storage Admin in each project. It
 //! obtains the service account's access token for each request. A machine's image is the stream
@@ -28,20 +27,17 @@
 //! name the project holds without it is refused.
 
 use bindings::exports::locket::infrastructure::bucket::Guest as Buckets;
-use bindings::exports::locket::infrastructure::cost::Guest as Costs;
 use bindings::exports::locket::infrastructure::machine::Guest as Machines;
 use locket::component::types;
 use locket::schema::Result;
 use locket::schema::provider::bucket::{Bucket, BucketAccess};
-use locket::schema::provider::cost::Month;
 use locket::schema::provider::machine::{Held, Machine};
 use locket::schema::provider::{Account, Change, Outcome};
 use locket::setting;
 use wasip3::wit_bindgen::StreamReader;
 
 use crate::bucket::Stored;
-use crate::client::Client;
-use crate::cost::File;
+use crate::file::File;
 use crate::machine::Locket;
 use crate::project::{Instances, Project};
 
@@ -49,7 +45,7 @@ mod archive;
 mod auth;
 mod bucket;
 mod client;
-mod cost;
+mod file;
 mod machine;
 mod pool;
 mod project;
@@ -59,17 +55,8 @@ mod wire;
 /// The setting that contains the service account's key.
 pub(crate) const TOKEN: &str = "token";
 
-/// The component, which exports `locket:infrastructure/machine`, `locket:infrastructure/bucket` and
-/// `locket:infrastructure/cost`.
+/// The component, which exports `locket:infrastructure/machine` and `locket:infrastructure/bucket`.
 struct Component;
-
-impl Costs for Component {
-    async fn cost(account: Account) -> std::result::Result<Option<Vec<Month>>, types::Error> {
-        let file: File = account.file.parse()?;
-        let client = Client::new(account.name.clone(), auth::key(&setting::<String>(TOKEN)?)?);
-        Ok(cost::cost(&client, &account.name, &file).await?)
-    }
-}
 
 impl Machines for Component {
     async fn plan(

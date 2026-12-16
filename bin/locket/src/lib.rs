@@ -19,7 +19,6 @@ use clap::{Parser, Subcommand};
 use manifest::SecretFile;
 use schema::Name;
 
-mod cost;
 mod deploy;
 mod files;
 mod key;
@@ -39,7 +38,6 @@ pub use crate::machine::{Kernels, Machine, Terminal, Unset};
 pub use crate::release::Release;
 pub use crate::watch::Moment;
 
-use crate::cost::cost;
 use crate::deploy::{Consent, deploy};
 use crate::operator::{Address, Operator, Within};
 use crate::watch::{Query, Shown, status};
@@ -142,11 +140,6 @@ pub enum Verb {
         #[arg(short, long)]
         follow: bool,
     },
-    /// Show each account's costs for this month and last
-    Cost {
-        /// Locket whose accounts to show [default: the only one]
-        locket: Option<Name>,
-    },
 }
 
 /// What `locket new` starts besides a locket.
@@ -235,7 +228,6 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
             action: KeyAction::Credential { host, path },
         } => key::credential(machine, &within, &host, &path).await,
         Verb::Update { input } => update::update(machine, &within, &input).await,
-        Verb::Cost { locket } => cost(machine, &within, locket.as_ref(), out).await,
     }
 }
 

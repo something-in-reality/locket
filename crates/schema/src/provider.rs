@@ -11,9 +11,8 @@
 //! `locket:infrastructure/machine` ([`machine`]), `locket:infrastructure/dns` ([`dns`]),
 //! `locket:infrastructure/bucket` ([`bucket`]) and `locket:infrastructure/account` ([`account`]) each plan
 //! and apply their declared resources, described by [`Resources`]. `locket:infrastructure/machine` also
-//! lists the machines it created ([`machine::Machines`]), `locket:infrastructure/bucket` returns what a
-//! bucket's writers need ([`bucket::Access`]), and `locket:infrastructure/cost` ([`cost`]) returns what
-//! an account was charged.
+//! lists the machines it created ([`machine::Machines`]), and `locket:infrastructure/bucket` returns
+//! what a bucket's writers need ([`bucket::Access`]).
 //!
 //! The values of every interface are defined in the package's interface `types` ([`types`]).
 //! wit-bindgen generates them once here, with serde derives, and a component that exports an
@@ -191,20 +190,6 @@ pub mod bucket {
 /// `locket:infrastructure/account`: an account, kept in line with its file.
 pub mod account {
     include!(concat!(env!("OUT_DIR"), "/infrastructure/account.rs"));
-}
-
-/// `locket:infrastructure/cost`: the charges of an account.
-pub mod cost {
-    pub use super::types::{Charge, Month};
-
-    include!(concat!(env!("OUT_DIR"), "/infrastructure/cost.rs"));
-
-    impl Month {
-        /// Returns the sum of all charges of the month, in millionths of the currency's unit.
-        pub fn total(&self) -> i64 {
-            self.charges.iter().map(|charge| charge.micros).sum()
-        }
-    }
 }
 
 impl dns::Kind {

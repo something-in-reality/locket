@@ -299,8 +299,7 @@ impl Cloudflare {
 /// It contains Compute Engine's resources by collection and name; the buckets, each bucket's IAM
 /// policy, and the objects by bucket and name; the uploads in progress; the workload identity
 /// pools and their providers; and each access token issued. It also records each request to
-/// Compute Engine's API by its path below the project, and the rows the billing export returns
-/// for a query.
+/// Compute Engine's API by its path below the project.
 #[derive(Debug, Default)]
 pub struct Google {
     /// Compute Engine's resources: each collection, such as `instances` or `resourcePolicies`,
@@ -327,8 +326,6 @@ pub struct Google {
     /// Each access token issued by the OAuth 2.0 token endpoint or the Security Token Service,
     /// with the principal it was issued to.
     pub(crate) tokens: BTreeMap<String, String>,
-    /// The rows the billing export returns for a query.
-    pub rows: Vec<Value>,
 }
 
 /// The link of the project in Compute Engine's API.
@@ -493,7 +490,6 @@ impl Google {
                     .to_owned();
                 self.compute(&method, &path, body(request))
             }
-            "bigquery.googleapis.com" => self.bigquery(request),
             "cloudresourcemanager.googleapis.com" if path == format!("/v3/projects/{PROJECT}") => {
                 self.numbered += 1;
                 answer(
@@ -686,27 +682,6 @@ impl Google {
             self.delete("disks", last(disk));
         }
         done()
-    }
-
-    /// Responds to a request to BigQuery's API. A query returns a job that is not yet complete;
-    /// a request for its results then returns the billing export's rows.
-    fn bigquery(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
-        let path = request.uri().path().to_owned();
-        let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
-        match (request.method().clone(), segments.as_slice()) {
-            (Method::POST, ["bigquery", "v2", "projects", project, "queries"]) => {
-                let job = json!({ "projectId": project, "jobId": "job_1", "location": "EU" });
-                answer(
-                    StatusCode::OK,
-                    &json!({ "jobReference": job, "jobComplete": false }),
-                )
-            }
-            (Method::GET, ["bigquery", "v2", "projects", _, "queries", "job_1"]) => answer(
-                StatusCode::OK,
-                &json!({ "jobComplete": true, "rows": self.rows }),
-            ),
-            _ => absent(&path),
-        }
     }
 
     /// Responds to a request to Cloud Storage's APIs.

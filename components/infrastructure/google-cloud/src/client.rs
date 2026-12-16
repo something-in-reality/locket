@@ -1,5 +1,5 @@
 //! Calls to Google's APIs with the service account's access token: the JSON APIs of Compute
-//! Engine, Cloud Storage and BigQuery, and Cloud Storage's resumable upload.
+//! Engine and Cloud Storage, and Cloud Storage's resumable upload.
 
 use std::cell::RefCell;
 use std::fmt;

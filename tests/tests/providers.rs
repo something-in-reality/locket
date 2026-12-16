@@ -5,7 +5,7 @@ use std::assert_matches;
 
 use manifest::{Bucket, Locket};
 use schema::declaration::Platform;
-use schema::provider::{Account, bucket, cost};
+use schema::provider::{Account, bucket};
 use schema::test::{CLOUD, LAPTOP};
 use schema::{Hostname, Name};
 use serde_json::{Value, json};
@@ -19,10 +19,8 @@ static GOOGLE: Name = Name::from_static("google-cloud");
 /// The guest of the laptop, which its hypervisor creates.
 const VM: Name = Name::from_static("vm");
 
-/// The project's file, which configures the dataset its cost is read from and where its buckets
-/// are created.
+/// The project's file, which configures where its buckets are created.
 const PROJECT_FILE: &str = r#"
-billing-export = "acme.billing"
 buckets = { location = "australia-southeast1" }
 "#;
 
@@ -138,32 +136,6 @@ fn a_plan_after_a_deploy_is_empty_and_nothing_foreign_changes() {
             assert_eq!(changes.collect::<Vec<_>>(), Vec::<&str>::new());
             assert_eq!(foreign(&sim), held);
         }
-    });
-}
-
-#[test]
-fn cost_answers_the_current_and_previous_month() {
-    each_seed(async || {
-        let sim = accounts(locket()).start().await;
-        let operator = sim.operator();
-        let row = |month: &str, amount: &str| json!({ "f": [{ "v": month }, { "v": "Compute Engine" }, { "v": "AUD" }, { "v": amount }] });
-        sim.google().rows = vec![row("202611", "10"), row("202612", "12.5")];
-        let acme = Account {
-            name: PROJECT.into(),
-            file: PROJECT_FILE.into(),
-        };
-        let cost = cost::Cost { account: acme };
-        let cost = operator.request::<cost::Cost>(&GOOGLE, cost);
-        let month = |month: &str, micros| cost::Month {
-            month: month.into(),
-            currency: "AUD".into(),
-            charges: vec![cost::Charge {
-                service: "Compute Engine".into(),
-                micros,
-            }],
-        };
-        let months = vec![month("2026-12", 12_500_000), month("2026-11", 10_000_000)];
-        assert_eq!(cost.await.expect("the cost").value, Some(months));
     });
 }
 

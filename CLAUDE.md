@@ -354,9 +354,9 @@ locket's key, which every host accepts; that kernel runs each provider that is n
 host. Only the command reads the key and decrypts account tokens. Each subcommand decrypts only
 what it uses.
 
-The subcommands are `deploy`, `diff`, `status`, `logs`, `ssh`, `new`, `seal`, `key`, `update` and
-`cost`. The exit code is 0 when converged, 1 on failure, 2 for a usage error, 75 when unfinished
-and 130 when interrupted; `ssh` exits with the remote command's status.
+The subcommands are `deploy`, `diff`, `status`, `logs`, `ssh`, `new`, `seal`, `key` and `update`.
+The exit code is 0 when converged, 1 on failure, 2 for a usage error, 75 when unfinished and 130
+when interrupted; `ssh` exits with the remote command's status.
 
 - The declaration is computed before the operator's kernel starts, so an error at that stage
   changes nothing.

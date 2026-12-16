@@ -389,21 +389,6 @@ fn a_macs_guest_is_created_once_the_mac_has_the_declaration() {
 }
 
 #[test]
-fn cost_notes_an_account_with_no_billing_export() {
-    each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        let shown = sim.run(Verb::Cost { locket: None }).await;
-        assert_matches!(shown.exit, Ok(Exit::Converged));
-        expect![[r#"
-            google-cloud acme
-              no billing export configured
-              help: set it in `accounts/google-cloud/acme.toml`
-        "#]]
-        .assert_eq(&shown.text);
-    });
-}
-
-#[test]
 fn a_change_that_fails_stops_only_what_follows_from_it() {
     each_seed(async || {
         let backup = Bucket {
