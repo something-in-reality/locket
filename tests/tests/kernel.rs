@@ -655,12 +655,16 @@ fn a_database_store_that_does_not_open_is_not_running_until_it_opens() {
         std::fs::write(&store, b"").expect("a file where the store's directory is");
         sim.configure(|locket| {
             let guest = locket.hosts.get_mut(&GUEST).expect("guest");
-            guest.roles.insert(Role::Database);
+            guest.roles.insert(Role::Replica);
         });
         let deployed = sim.run(deploy()).await;
-        assert_matches!(deployed.exit, Ok(Exit::Unfinished));
-        let published = sim.status(&GUEST).await.expect("guest's status");
-        assert_ne!(published.serial, Some(sim.declaration().serial));
+        assert_matches!(deployed.exit, Ok(Exit::Failed), "{}", deployed.text);
+        let restarting = async || {
+            let published = sim.status(&GUEST).await?;
+            let database = published.components.get(native::DATABASE)?;
+            matches!(database, State::Restarting(_)).then_some(())
+        };
+        sim.until(restarting).await;
         std::fs::remove_file(&store).expect("the file is removed");
         sim.settled().await;
     });
@@ -809,8 +813,8 @@ fn a_component_restarted_refolds_and_acts_on_the_newest_declaration() {
         let logs = Locket {
             hosts: BTreeMap::from([
                 (GUEST, linux(&[Role::Builder, Role::Database])),
-                (CLOUD, linux(&[Role::Database])),
-                (store.clone(), linux(&[Role::Database])),
+                (CLOUD, linux(&[Role::Replica])),
+                (store.clone(), linux(&[Role::Replica])),
             ]),
             apps: BTreeMap::new(),
             ..locket()

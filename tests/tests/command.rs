@@ -187,7 +187,7 @@ fn a_missed_first_hand_is_recovered() {
         let mut logs = locket();
         for builder in [LAPTOP, GUEST] {
             let host = logs.hosts.get_mut(&builder).expect("a builder");
-            host.roles.insert(Role::Database);
+            host.roles.insert(Role::Replica);
         }
         let sim = Sim::builder(logs).undeclared().start().await;
         for host in [LAPTOP, GUEST] {
