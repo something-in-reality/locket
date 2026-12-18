@@ -52,13 +52,13 @@ pub enum Error {
     /// The connection, or one of its streams, was cut before it ended.
     #[error("connection lost")]
     Cut(#[source] Box<dyn std::error::Error + Send + Sync>),
-    /// A message's bytes, its number of streams, or a chunk of a stream exceeded its limit.
+    /// A frame exceeded [`FRAME`](crate::FRAME) bytes, or a message its limit of streams.
     #[error("exceeded the limit of {limit} bytes or streams")]
     Limit {
         /// The limit.
         limit: usize,
     },
-    /// The bytes a peer sent are not a valid message frame.
+    /// A frame is not the postcard encoding of the value expected.
     #[error("invalid frame")]
     Decode(#[source] postcard::Error),
 }

@@ -12,7 +12,7 @@ workspace = true
 
 [features]
 # The network in memory, and endpoints on loopback that find each other in process.
-test-utils = ["dep:rand", "dep:tokio-util"]
+test-utils = ["dep:rand"]
 
 [dependencies]
 parking_lot.workspace = true
@@ -23,14 +23,16 @@ schema.workspace = true
 iroh.workspace = true
 bytes.workspace = true
 futures.workspace = true
-# The error of a head that is no postcard.
+# The error of a frame that is no postcard.
 postcard.workspace = true
+# The values a protocol frames on a stream.
+serde.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 # The drops and the delays of the network in memory.
 rand = { workspace = true, optional = true }
-# The partitions of the network in memory.
-tokio-util = { workspace = true, optional = true }
+# Every frame, and the partitions of the network in memory.
+tokio-util = { workspace = true, features = ["codec"] }
 
 [dev-dependencies]
 # The paused clock of the tests of the network in memory.

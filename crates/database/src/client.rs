@@ -21,7 +21,7 @@ use tokio_util::task::AbortOnDropHandle;
 use crate::Shared;
 use crate::error::{Error, Result};
 use crate::member::Member;
-use crate::peer::{self, Appended, Delivery, Unframed, function};
+use crate::peer::{self, Appended, Delivery, function};
 
 /// A body's bytes, as a [`Client`] writes and reads them: chunks, ending with the writer's or the
 /// reader's error where they are incomplete.
@@ -425,7 +425,7 @@ async fn forwarded(shared: &Shared, request: &peer::Subscribe) -> Result<Served>
     if streams.is_empty() {
         return Err(Error::Invalid("a subscription answered no items".into()));
     }
-    let deliveries = Unframed::new(streams.remove(0));
+    let deliveries = net::unframed::<Delivery>(streams.remove(0));
     let items = deliveries.map(move |delivery| match delivery {
         Ok(Delivery::Item(item)) => Ok(item),
         Ok(Delivery::End(refusal)) => Err(refusal.error(serial)),

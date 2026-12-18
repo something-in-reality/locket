@@ -267,7 +267,7 @@ fn delivered(items: Result<Items>, serial: u64) -> Message {
             None => None,
         }
     });
-    peer::message(&Answer::Ok(()), vec![peer::framed(deliveries)])
+    peer::message(&Answer::Ok(()), vec![net::framed(deliveries)])
 }
 
 /// Installs the snapshot of `meta`, whose file is the first of `streams`, on `member`'s node, as

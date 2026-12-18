@@ -4,15 +4,11 @@
 //!
 //! A request's value is the postcard of its type here, and its answer's value the postcard of a
 //! `Result` whose error is a [`Refusal`]. A body travels as a stream of the message, in the order
-//! of the puts that carry one.
+//! of the puts that carry one. A subscription's items travel as the frames of a stream
+//! ([`net::framed`]), each a [`Delivery`].
 
-use std::collections::VecDeque;
-use std::pin::Pin;
-use std::task::{Context, Poll, ready};
-
-use bytes::{Buf as _, Bytes, BytesMut};
+use bytes::Bytes;
 use futures::stream::BoxStream;
-use futures::{Stream, StreamExt as _};
 use net::Message;
 use schema::database::{Conflict, Hash, Item, Offset, Put, Start};
 use schema::declaration::Mode;
@@ -219,76 +215,6 @@ pub(crate) fn answer<T: DeserializeOwned>(
     Ok((answer.map_err(|refusal| refusal.error(serial))?, streams))
 }
 
-/// Returns `deliveries` as the bytes of a stream: each one a frame, its length in four bytes
-/// little-endian and then its postcard.
-pub(crate) fn framed(
-    deliveries: impl Stream<Item = Delivery> + Send + 'static,
-) -> BoxStream<'static, schema::Result<Bytes>> {
-    deliveries
-        .map(|delivery| {
-            let bytes = schema::encode(&delivery);
-            let length = u32::try_from(bytes.len()).expect("a delivery is smaller than 4 GiB");
-            let mut frame = BytesMut::with_capacity(4 + bytes.len());
-            frame.extend_from_slice(&length.to_le_bytes());
-            frame.extend_from_slice(&bytes);
-            Ok(frame.freeze())
-        })
-        .boxed()
-}
-
-/// The deliveries a stream of frames carries: the inverse of [`framed`].
-pub(crate) struct Unframed {
-    bytes: BoxStream<'static, schema::Result<Bytes>>,
-    held: BytesMut,
-    ready: VecDeque<Delivery>,
-}
-
-impl Unframed {
-    /// Returns the deliveries the frames of `bytes` carry.
-    pub(crate) fn new(bytes: BoxStream<'static, schema::Result<Bytes>>) -> Unframed {
-        Unframed {
-            bytes,
-            held: BytesMut::new(),
-            ready: VecDeque::new(),
-        }
-    }
-}
-
-impl Stream for Unframed {
-    type Item = schema::Result<Delivery>;
-
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let this = self.get_mut();
-        loop {
-            if let Some(delivery) = this.ready.pop_front() {
-                return Poll::Ready(Some(Ok(delivery)));
-            }
-            match ready!(this.bytes.poll_next_unpin(cx)) {
-                Some(Ok(chunk)) => this.held.extend_from_slice(&chunk),
-                Some(Err(error)) => return Poll::Ready(Some(Err(error))),
-                None if this.held.is_empty() => return Poll::Ready(None),
-                None => {
-                    let cut = schema::Error::Retry("a delivery was cut short".into());
-                    this.held.clear();
-                    return Poll::Ready(Some(Err(cut)));
-                }
-            }
-            while let Some(length) = this.held.first_chunk() {
-                let length = usize::try_from(u32::from_le_bytes(*length)).unwrap_or(usize::MAX);
-                if this.held.len() < 4 + length {
-                    break;
-                }
-                this.held.advance(4);
-                let frame = this.held.split_to(length);
-                match schema::decode(&frame) {
-                    Ok(delivery) => this.ready.push_back(delivery),
-                    Err(error) => return Poll::Ready(Some(Err(schema::Error::from(error)))),
-                }
-            }
-        }
-    }
-}
-
 /// What a forwarded append answers.
 pub(crate) type Appended = std::result::Result<Offset, Conflict>;
 
@@ -313,37 +239,7 @@ pub(crate) fn appended(applied: Applied) -> Result<Appended> {
 
 #[cfg(test)]
 mod tests {
-    use futures::executor::block_on;
-    use futures::stream;
-    use schema::database::Offset;
-
     use super::*;
-
-    #[test]
-    fn deliveries_cross_a_stream_whatever_its_chunks() {
-        let deliveries = [
-            Delivery::Item(Item::Bookmark(Offset::from(3))),
-            Delivery::End(Refusal::Invalid("no".into())),
-        ];
-        let bytes: Vec<u8> = block_on(framed(stream::iter(deliveries)).collect::<Vec<_>>())
-            .into_iter()
-            .flat_map(|chunk| chunk.expect("a frame").to_vec())
-            .collect();
-        let chunks = bytes
-            .chunks(3)
-            .map(|chunk| Ok(Bytes::copy_from_slice(chunk)));
-        let read = block_on(
-            Unframed::new(stream::iter(chunks.collect::<Vec<_>>()).boxed()).collect::<Vec<_>>(),
-        );
-        let read: Vec<Delivery> = read
-            .into_iter()
-            .map(|delivery| delivery.expect("a frame"))
-            .collect();
-        assert!(
-            matches!(read[0], Delivery::Item(Item::Bookmark(offset)) if offset == Offset::from(3))
-        );
-        assert!(matches!(&read[1], Delivery::End(Refusal::Invalid(reason)) if reason == "no"));
-    }
 
     #[test]
     fn a_denial_by_an_older_declaration_is_answered_again() {

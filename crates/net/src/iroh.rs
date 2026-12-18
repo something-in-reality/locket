@@ -5,22 +5,25 @@
 //! member is closed at its next stream.
 //!
 //! A message is one bidirectional QUIC stream on [`ALPN`], identified by that stream's id. The
-//! caller writes the message's head (its value and number of streams) and finishes the stream.
-//! The handler writes the response, which has the same shape, and finishes. A head is encoded as
-//! its length followed by its postcard encoding. Each stream a message carries is a separate
-//! unidirectional QUIC stream, opened by the side that writes it. Its first bytes identify the
-//! message's stream and the stream's index. Then come its chunks, each preceded by its length,
-//! then a length of zero and how the stream ended. A stream is kept until its message's head is
-//! read, and is then passed to the message's pipe or stopped. When a connection is cut, every
-//! stream on it ends with [`Error::Cut`] converted to a [`schema::Error`], and every message on
-//! it that is waiting for a response fails with [`Error::Cut`]. Arrivals are delivered to the
-//! endpoint's [`Inbox`]. If a message there is not answered, its stream is reset.
+//! caller writes the message's head (its value and number of streams) as one frame ([`codec`])
+//! and finishes the stream. The handler writes the response, which has the same shape, and
+//! finishes. Each stream a message carries is a separate unidirectional QUIC stream of frames,
+//! opened by the side that writes it: its [`StreamName`], which names the message's stream and the
+//! stream's index; then its chunks, none empty and each split into frames of at most [`FRAME`]
+//! bytes; then an empty frame and how the stream ended. A stream is kept, its name read and the
+//! rest unread, until its message's head is read, and is then passed to the message's pipe or
+//! stopped. When a connection is cut, every stream on it ends with [`Error::Cut`] converted to a
+//! [`schema::Error`], and every message on it that is waiting for a response fails with
+//! [`Error::Cut`]. Arrivals are delivered to the endpoint's [`Inbox`]. If a message there is not
+//! answered, its stream is reset.
 //!
 //! A member can keep at most [`CONNECTIONS`] connections open to the endpoint. Opening one more
-//! closes the member's oldest connection with [`EVICTED`] ([`Accepted`]). The resources a member can make the endpoint keep are then bounded by QUIC's
-//! own limits on each connection: [`STREAMS`] streams in each direction, and [`WINDOW`] bytes of
-//! heads, read or unread. A message's head is kept, and its handler runs, until the message is
-//! answered or the caller stops waiting.
+//! closes the member's oldest connection with [`EVICTED`] ([`Accepted`]). The resources a member
+//! can make the endpoint keep are then bounded by QUIC's own limits on each connection:
+//! [`STREAMS`] streams in each direction, and [`WINDOW`] bytes received and unread. A head takes
+//! its bytes of the connection's window of heads once its frame is read, and keeps them, and its
+//! handler runs, until the message is answered or the caller stops waiting. Each stream reads at
+//! most one frame at a time, and a stream's name at most [`NAME`] bytes.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
@@ -32,7 +35,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures::future::{BoxFuture, Shared};
 use futures::stream::{self, BoxStream};
-use futures::{FutureExt as _, StreamExt as _};
+use futures::{FutureExt as _, SinkExt as _, StreamExt as _};
 use identity::{EndpointId, RelayUrl};
 use iroh::address_lookup::{self, AddressLookup, EndpointInfo, Item};
 use iroh::endpoint::{
@@ -42,11 +45,14 @@ use iroh::endpoint::{
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{EndpointAddr, RelayConfig, RelayMap, RelayMode, TransportAddr, Watcher as _};
 use parking_lot::Mutex;
-use schema::wire::{End, MessageHead};
+use schema::wire::{End, MessageHead, StreamName};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 
 use crate::endpoint::{Admission, Builder, Inbox, Incoming, Members};
-use crate::{Error, Message, Result};
+use crate::frame::{frame, too_long, unframing};
+use crate::{Error, FRAME, Message, Result, codec};
 
 /// The ALPN of messages between endpoints.
 const ALPN: &[u8] = schema::wire::ALPN;
@@ -55,9 +61,12 @@ const ALPN: &[u8] = schema::wire::ALPN;
 const CONNECT: Duration = Duration::from_secs(30);
 
 /// The number of bytes a peer can send on a connection before it waits for the endpoint to read
-/// them, which is QUIC's receive window. Also the maximum number of bytes of heads read and not
-/// yet answered on a connection, and the maximum size of a head or a chunk.
-const WINDOW: u32 = 64 << 20;
+/// them: QUIC's receive window, the length of the longest frame. Also the maximum number of bytes
+/// of heads read and not yet answered on a connection.
+const WINDOW: u32 = {
+    assert!(FRAME <= u32::MAX as usize, "a window is at most 4 GiB");
+    FRAME as u32
+};
 
 /// The maximum number of streams in each direction a peer can have open on one connection at a
 /// time: QUIC's concurrent stream limit, which iroh sets to 100 by default. A stream opened
@@ -65,9 +74,9 @@ const WINDOW: u32 = 64 << 20;
 /// between two hosts as a stream that stays open.
 const STREAMS: u32 = 4096;
 
-/// The number of bytes that identify a stream: its message's stream id and its index,
-/// little-endian.
-const NAME: usize = 12;
+/// The maximum length of the frame of a [`StreamName`], in bytes: two postcard varints, a `u64`'s
+/// of at most ten bytes and a `u32`'s of at most five.
+const NAME: usize = 15;
 
 /// The QUIC error code used to close a connection from a peer that is not a member.
 const REFUSED: VarInt = VarInt::from_u32(1);
@@ -569,54 +578,32 @@ async fn answer(
 
 /// The reason a head was not read.
 enum Read {
-    /// The stream failed.
+    /// The stream failed or ended before its head.
     Cut(io::Error),
-    /// The head's bytes exceed [`WINDOW`] or are not a valid frame.
+    /// The head's frame is longer than [`FRAME`], or is not the postcard encoding of a head.
     Frame(Error),
 }
 
-/// Returns the frame of `head`: its length, little-endian, followed by its postcard encoding.
-///
-/// # Errors
-///
-/// [`Error::Limit`] if the encoding exceeds [`WINDOW`].
-fn frame(head: &MessageHead) -> Result<Vec<u8>> {
-    let encoded = schema::encode(head);
-    let length = u32::try_from(encoded.len())
-        .ok()
-        .filter(|length| *length <= WINDOW)
-        .ok_or(Error::Limit {
-            limit: WINDOW as usize,
-        })?;
-    Ok([length.to_le_bytes().as_slice(), &encoded].concat())
-}
-
-/// Reads a head framed by [`frame`] from `recv`, after acquiring its bytes from `window`, and
-/// returns it together with the acquired permit.
+/// Reads the frame of a head from `recv`, then acquires its bytes from `window`, and returns the
+/// head together with the acquired permit.
 async fn read_head(
     recv: &mut RecvStream,
     window: &Arc<Semaphore>,
 ) -> std::result::Result<(MessageHead, OwnedSemaphorePermit), Read> {
-    let mut length = [0; 4];
-    recv.read_exact(&mut length)
-        .await
-        .map_err(|error| Read::Cut(io::Error::other(error)))?;
-    let length = u32::from_le_bytes(length);
-    if length > WINDOW {
-        return Err(Read::Frame(Error::Limit {
-            limit: WINDOW as usize,
-        }));
-    }
+    let read = FramedRead::new(recv, codec()).next().await;
+    let frame = match read {
+        Some(Ok(frame)) => frame,
+        Some(Err(error)) if too_long(&error) => return Err(Read::Frame(unframing(error))),
+        Some(Err(error)) => return Err(Read::Cut(error)),
+        None => return Err(Read::Cut(io::ErrorKind::UnexpectedEof.into())),
+    };
+    let length = u32::try_from(frame.len()).expect("a frame is at most a window long");
     let held = window
         .clone()
         .acquire_many_owned(length)
         .await
         .expect("a connection's window is never closed");
-    let mut bytes = vec![0; length as usize];
-    recv.read_exact(&mut bytes)
-        .await
-        .map_err(|error| Read::Cut(io::Error::other(error)))?;
-    let head = schema::decode(&bytes).map_err(|error| Read::Frame(Error::Decode(error)))?;
+    let head = schema::decode(&frame).map_err(|error| Read::Frame(Error::Decode(error)))?;
     Ok((head, held))
 }
 
@@ -627,87 +614,93 @@ fn count(streams: &[BoxStream<'static, schema::Result<Bytes>>]) -> Result<u32> {
     })
 }
 
-/// Opens a stream on `connection`, identified by the message's stream `id` and `index`, and
-/// writes `pipe` to it as frames: each chunk as its length followed by its bytes, then a length
-/// of zero and the postcard encoding of how the pipe ended, then the end of the stream.
+/// Opens a stream on `connection`, named by the message's stream `id` and `index`, and writes
+/// `pipe` to it ([`write_stream`]). Finishes the stream once it is written, and otherwise leaves
+/// it to be reset as it is dropped.
 async fn send_stream(
     connection: Connection,
     id: StreamId,
     index: u32,
-    mut pipe: BoxStream<'static, schema::Result<Bytes>>,
+    pipe: BoxStream<'static, schema::Result<Bytes>>,
 ) {
-    let Ok(mut send) = connection.open_uni().await else {
+    let Ok(send) = connection.open_uni().await else {
         return;
     };
-    let mut name = [0; NAME];
-    name[..8].copy_from_slice(&u64::from(id).to_le_bytes());
-    name[8..].copy_from_slice(&index.to_le_bytes());
-    if send.write_all(&name).await.is_err() {
-        return;
+    let name = StreamName {
+        message: u64::from(id),
+        index,
+    };
+    let mut frames = FramedWrite::new(send, codec());
+    if write_stream(&mut frames, name, pipe).await.is_ok() {
+        drop(frames.into_inner().finish());
     }
+}
+
+/// Writes `pipe` to `frames` as a stream that a message carries: `name`, then each chunk of the
+/// pipe that is not empty, split into frames of at most [`FRAME`] bytes, then an empty frame and
+/// the postcard encoding of how the pipe ended.
+///
+/// # Errors
+///
+/// Returns the error writing a frame failed with.
+async fn write_stream<W: AsyncWrite + Unpin>(
+    frames: &mut FramedWrite<W, LengthDelimitedCodec>,
+    name: StreamName,
+    mut pipe: BoxStream<'static, schema::Result<Bytes>>,
+) -> io::Result<()> {
+    frames.send(Bytes::from(schema::encode(&name))).await?;
     let ended: End = loop {
         match pipe.next().await {
-            Some(Ok(chunk)) if chunk.is_empty() => {}
-            Some(Ok(chunk)) => {
-                let Some(length) = u32::try_from(chunk.len())
-                    .ok()
-                    .filter(|length| *length <= WINDOW)
-                else {
-                    drop(send.reset(VarInt::from_u32(0)));
-                    return;
-                };
-                let written = async {
-                    send.write_all(&length.to_le_bytes()).await?;
-                    send.write_all(&chunk).await
-                };
-                if written.await.is_err() {
-                    return;
+            Some(Ok(mut chunk)) => {
+                while !chunk.is_empty() {
+                    let frame = chunk.split_to(chunk.len().min(FRAME));
+                    frames.send(frame).await?;
                 }
             }
             Some(Err(error)) => break Err(error),
             None => break Ok(()),
         }
     };
-    let written = async {
-        send.write_all(&0u32.to_le_bytes()).await?;
-        send.write_all(&schema::encode(&ended)).await
-    };
-    if written.await.is_ok() {
-        drop(send.finish());
-    }
+    frames.send(Bytes::new()).await?;
+    frames.send(Bytes::from(schema::encode(&ended))).await
 }
 
-/// Returns a pipe of the frames read from `recv`, as written by [`send_stream`]. The pipe ends
-/// with the error its writer ended it with, or with [`Error::Cut`] if the stream is cut before
-/// its end.
-fn frames(recv: RecvStream) -> BoxStream<'static, schema::Result<Bytes>> {
-    let chunks = stream::unfold(Some(recv), |recv| async move {
-        let mut recv = recv?;
-        let mut length = [0; 4];
-        if let Err(error) = recv.read_exact(&mut length).await {
-            return Some((Err(Error::cut(error).into()), None));
-        }
-        let length = u32::from_le_bytes(length);
-        let limit = WINDOW as usize;
-        if length > WINDOW {
-            return Some((Err(Error::Limit { limit }.into()), None));
-        }
-        if length == 0 {
-            let ended = match recv.read_to_end(limit).await {
-                Ok(ended) => schema::decode::<End>(&ended)
+/// Returns a pipe of the chunks read from `frames`, a stream that a message carries, whose name
+/// was read, as written by [`write_stream`]. The pipe ends with the error its writer ended it
+/// with, or with [`Error::Cut`] if the stream is cut before its end.
+fn chunks<R>(
+    frames: FramedRead<R, LengthDelimitedCodec>,
+) -> BoxStream<'static, schema::Result<Bytes>>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+{
+    let chunks = stream::unfold(Some(frames), |frames| async move {
+        let mut frames = frames?;
+        let ended: End = match frames.next().await {
+            Some(Ok(chunk)) if !chunk.is_empty() => {
+                return Some((Ok(chunk.freeze()), Some(frames)));
+            }
+            Some(Ok(_)) => match frames.next().await {
+                Some(Ok(ended)) => schema::decode::<End>(&ended)
                     .unwrap_or_else(|error| Err(Error::Decode(error).into())),
-                Err(error) => Err(Error::cut(error).into()),
-            };
-            return ended.err().map(|error| (Err(error), None));
-        }
-        let mut chunk = vec![0; length as usize];
-        match recv.read_exact(&mut chunk).await {
-            Ok(()) => Some((Ok(Bytes::from(chunk)), Some(recv))),
-            Err(error) => Some((Err(Error::cut(error).into()), None)),
-        }
+                Some(Err(error)) => Err(unframing(error).into()),
+                None => Err(cut()),
+            },
+            Some(Err(error)) => Err(unframing(error).into()),
+            None => Err(cut()),
+        };
+        ended.err().map(|error| (Err(error), None))
     });
     Box::pin(chunks)
 }
+
+/// Returns the error of a stream that ended before its end was written.
+fn cut() -> schema::Error {
+    Error::cut(io::Error::from(io::ErrorKind::UnexpectedEof)).into()
+}
+
+/// A stream that a message carries, whose name was read.
+type Frames = FramedRead<RecvStream, LengthDelimitedCodec>;
 
 /// The streams that arrive on a connection, each kept until its message's head is read.
 struct Streams {
@@ -729,8 +722,8 @@ struct Slots {
 
 /// A stream that is expected or has arrived.
 enum Slot {
-    Expected(oneshot::Sender<RecvStream>),
-    Arrived(RecvStream),
+    Expected(oneshot::Sender<Frames>),
+    Arrived(Frames),
 }
 
 impl Slots {
@@ -751,15 +744,17 @@ impl Streams {
         });
         let accepting = streams.clone();
         tokio::spawn(async move {
-            while let Ok(mut recv) = connection.accept_uni().await {
+            while let Ok(recv) = connection.accept_uni().await {
                 let streams = accepting.clone();
                 tokio::spawn(async move {
-                    let mut name = [0; NAME];
-                    if recv.read_exact(&mut name).await.is_ok()
-                        && let (Some(id), Some(index)) = (name.first_chunk(), name.last_chunk())
+                    let mut frames = FramedRead::new(recv, codec());
+                    frames.decoder_mut().set_max_frame_length(NAME);
+                    let name = frames.next().await;
+                    frames.decoder_mut().set_max_frame_length(FRAME);
+                    if let Some(Ok(name)) = name
+                        && let Ok(name) = schema::decode::<StreamName>(&name)
                     {
-                        let (id, index) = (u64::from_le_bytes(*id), u32::from_le_bytes(*index));
-                        streams.arrive(id, index, recv);
+                        streams.arrive(name.message, name.index, frames);
                     }
                 });
             }
@@ -779,7 +774,7 @@ impl Streams {
 
     /// Sends `recv`, the stream `index` of the message `id`, to the pipe that expects it. If no
     /// pipe expects it, keeps it if the message's head is unread, and stops it otherwise.
-    fn arrive(&self, id: u64, index: u32, recv: RecvStream) {
+    fn arrive(&self, id: u64, index: u32, recv: Frames) {
         let mut slots = self.slots.lock();
         let Some(slots) = slots.as_mut() else {
             return;
@@ -833,9 +828,9 @@ impl Streams {
 
 /// Returns a pipe of the stream that `receiver` receives. The pipe reads the stream once it
 /// arrives, and ends with an error if the connection closes first.
-fn pipe(receiver: oneshot::Receiver<RecvStream>) -> BoxStream<'static, schema::Result<Bytes>> {
+fn pipe(receiver: oneshot::Receiver<Frames>) -> BoxStream<'static, schema::Result<Bytes>> {
     let chunks = stream::once(receiver).flat_map(|received| match received {
-        Ok(recv) => frames(recv).left_stream(),
+        Ok(frames) => chunks(frames).left_stream(),
         Err(_) => {
             let closed = io::Error::new(io::ErrorKind::ConnectionAborted, "closed");
             stream::iter([Err(Error::cut(closed).into())]).right_stream()
@@ -929,6 +924,62 @@ mod tests {
                 drop(answer.send(Message::from(message.value)));
             }
         });
+    }
+
+    /// The name of the streams of the tests of [`write_stream`] and [`chunks`].
+    const NAMED: StreamName = StreamName {
+        message: 0,
+        index: 0,
+    };
+
+    /// Returns the bytes that [`write_stream`] writes of `pipe`.
+    async fn written(pipe: Vec<schema::Result<Bytes>>) -> Vec<u8> {
+        let mut frames = FramedWrite::new(Vec::new(), codec());
+        let pipe = stream::iter(pipe).boxed();
+        let written = write_stream(&mut frames, NAMED, pipe).await;
+        written.expect("the stream is written");
+        frames.into_inner()
+    }
+
+    /// Returns the chunks of `bytes`, a stream that a message carries, read after its name.
+    async fn read(bytes: &[u8]) -> Vec<schema::Result<Bytes>> {
+        let mut frames = FramedRead::new(io::Cursor::new(bytes.to_vec()), codec());
+        let name = frames.next().await;
+        let name = name.and_then(|name| schema::decode::<StreamName>(&name.ok()?).ok());
+        assert_eq!(name, Some(NAMED));
+        chunks(frames).collect().await
+    }
+
+    #[tokio::test]
+    async fn a_stream_ends_with_its_writers_error_unchanged() {
+        let refused = schema::Error::Reject("refused".into());
+        let pipe = vec![Ok(Bytes::from_static(b"chunk")), Err(refused.clone())];
+        let read = read(&written(pipe).await).await;
+        assert_eq!(read, [Ok(Bytes::from_static(b"chunk")), Err(refused)]);
+    }
+
+    #[tokio::test]
+    async fn a_stream_cut_before_its_end_ends_cut() {
+        let bytes = written(vec![Ok(Bytes::from_static(b"chunk"))]).await;
+        let name = frame(&NAMED).expect("a name is framed").len();
+        for cut in name..bytes.len() {
+            let read = read(&bytes[..cut]).await;
+            assert_matches!(
+                read.last(),
+                Some(Err(schema::Error::Retry(_))),
+                "cut at {cut}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_chunk_longer_than_a_frame_crosses_as_several_frames() {
+        let chunk = Bytes::from(vec![7; FRAME + 1]);
+        let read = read(&written(vec![Ok(chunk.clone())]).await).await;
+        let lengths: Vec<usize> = read.iter().flatten().map(Bytes::len).collect();
+        assert_eq!(lengths, [FRAME, 1]);
+        let read: schema::Result<Vec<Bytes>> = read.into_iter().collect();
+        assert_eq!(read.map(|chunks| chunks.concat()), Ok(chunk.to_vec()));
     }
 
     #[tokio::test]
@@ -1056,8 +1107,11 @@ mod tests {
         let mut send = send
             .expect("a stream opens in time")
             .expect("a stream opens");
-        let mut name = [0; NAME];
-        name[..8].copy_from_slice(&u64::from(answered).to_le_bytes());
+        let name = StreamName {
+            message: u64::from(answered),
+            index: 0,
+        };
+        let name = frame(&name).expect("a name is framed");
         let written = timeout(STEP, send.write_all(&name)).await;
         written
             .expect("the name is written in time")

@@ -11,6 +11,10 @@
 //! stream of a message ends with the [`schema::Error`] its writer ended it with, or with a
 //! transport failure converted to one ([`Message`]).
 //!
+//! Every stream between two endpoints is a sequence of frames of one [`codec`], at most
+//! [`FRAME`] bytes each. A protocol that sends values as the bytes of a stream frames them the
+//! same way ([`framed`], [`unframed`]).
+//!
 //! # Examples
 //!
 //! Binding a host's endpoint on the UDP port its firewall opens:
@@ -30,6 +34,7 @@
 
 mod endpoint;
 mod error;
+mod frame;
 mod iroh;
 #[cfg(feature = "test-utils")]
 mod memory;
@@ -37,6 +42,7 @@ mod message;
 
 pub use endpoint::{Builder, Endpoint, Incoming, Members};
 pub use error::{Error, Result};
+pub use frame::{FRAME, codec, framed, unframed};
 #[cfg(feature = "test-utils")]
 pub use iroh::Loopback;
 #[cfg(feature = "test-utils")]
