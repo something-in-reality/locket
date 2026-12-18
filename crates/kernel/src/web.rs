@@ -1,9 +1,10 @@
-//! `wasi:http` as the linker carries it. A component's imported `wasi:http/handler` reaches the
-//! app that serves the name in the request's authority ([`Router`]), on any host: the request
-//! crosses kernels as a [`Message`], its head the message's values and its body the message's
-//! stream. A component's imported `wasi:http/client` is admitted by its `http` grant ([`grants`])
-//! and handled by the exporter of `wasi:http/client` on the same kernel, `edge`, which reaches the
-//! internet ([`Client`]). The kernel sends nothing to the internet itself.
+//! `wasi:http` as the linker carries it. `locket:kernel/apps`, which the kernel serves to the
+//! components of its own host, sends a request to the exported `wasi:http/handler` of the app it
+//! names ([`add_to_linker`]), on any host: the request crosses kernels as a [`Message`], its head
+//! the message's values and its body the message's stream. A component's imported
+//! `wasi:http/client` is admitted by its `http` grant ([`grants`]) and handled by the exporter of
+//! `wasi:http/client` on the same kernel, `edge`, which reaches the internet ([`Client`]). The
+//! kernel sends nothing to the internet itself.
 
 use std::future::Future;
 use std::sync::Weak;
@@ -15,11 +16,11 @@ use http::uri::{Authority, Scheme};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
 use http_body_util::{BodyExt, Full, StreamBody};
 use schema::Name;
+use schema::interface::kernel::APPS;
 use serde::{Deserialize, Serialize};
 use wasmtime::component::{Accessor, Linker, Resource};
-use wasmtime_wasi_http::p3::bindings::http::client::HostWithStore as _;
 use wasmtime_wasi_http::p3::bindings::http::types::{ErrorCode, Request, Response};
-use wasmtime_wasi_http::{Error, RequestOptions, WasiBody, WasiHttp, WasiHttpHooks};
+use wasmtime_wasi_http::{Error, RequestOptions, WasiBody, WasiHttpHooks, WasiHttpView};
 
 use crate::Message;
 use crate::inner::Inner;
@@ -98,10 +99,9 @@ pub(crate) fn message_of(request: HttpRequest) -> Message<Vec<u8>> {
 ///
 /// # Errors
 ///
-/// Returns [`Error::InternalError`] if `message` does not contain a response.
-pub(crate) fn response_of(message: Message<Vec<u8>>) -> Result<HttpResponse, Error> {
-    let invalid = |error: postcard::Error| Error::InternalError(Some(error.to_string()));
-    let status: Status = schema::decode(&message.value).map_err(invalid)?;
+/// Returns [`schema::Error::Reject`] if `message` does not contain a response.
+pub(crate) fn response_of(message: Message<Vec<u8>>) -> schema::Result<HttpResponse> {
+    let status: Status = schema::decode(&message.value)?;
     let mut response = http::Response::new(body(message.streams));
     *response.status_mut() = StatusCode::from_u16(status.status).unwrap_or(StatusCode::BAD_GATEWAY);
     *response.headers_mut() = header_map(status.headers);
@@ -212,6 +212,17 @@ fn empty() -> WasiBody {
         .boxed_unsync()
 }
 
+/// Returns the `wasi:http` error of `locket:kernel/apps` for a request the kernel could not
+/// deliver: `destination-unavailable` where it may be sent again later, and
+/// `destination-not-found` otherwise.
+fn unreached(error: &schema::Error) -> ErrorCode {
+    tracing::debug!("a request to an app failed: {error}");
+    match error {
+        schema::Error::Retry(_) => ErrorCode::DestinationUnavailable,
+        schema::Error::Reject(_) => ErrorCode::DestinationNotFound,
+    }
+}
+
 /// Returns the `wasi:http` error for a request the kernel could not deliver.
 pub(crate) fn unreachable(error: schema::Error) -> Error {
     match error {
@@ -226,29 +237,11 @@ pub(crate) fn unreachable(error: schema::Error) -> Error {
     }
 }
 
-/// The hooks of a component's imported `wasi:http/handler`, which send a request to the
-/// component that serves the name in the request's authority.
-pub(crate) struct Router {
+/// What `locket:kernel/apps` reaches of a component's kernel.
+pub(crate) struct Apps {
     pub(crate) inner: Weak<Inner>,
-    /// The sending component.
+    /// The calling component.
     pub(crate) component: Name,
-}
-
-impl WasiHttpHooks for Router {
-    fn send_request(
-        &mut self,
-        request: HttpRequest,
-        _: Option<RequestOptions>,
-        _: Box<dyn Future<Output = Result<(), Error>> + Send>,
-    ) -> Sent {
-        let (inner, component) = (self.inner.clone(), self.component.clone());
-        Box::new(async move {
-            let inner = inner.upgrade().ok_or(Error::DestinationUnavailable)?;
-            let response = inner.route_http(&component, request).await?;
-            let io: Box<dyn Future<Output = Result<(), Error>> + Send> = Box::new(async { Ok(()) });
-            Ok((response, io))
-        })
-    }
 }
 
 /// Returns whether `granted`, the authorities listed in an `http` grant, allow a request to
@@ -295,22 +288,49 @@ impl WasiHttpHooks for Client {
     }
 }
 
-/// Defines `handle` of the import `import`, a version of `wasi:http/handler`, in `linker`. It
-/// calls `wasmtime-wasi-http`'s client `send` through [`State::routed`], whose hooks are the
-/// [`Router`].
-pub(crate) fn add_handler_to_linker(
-    linker: &mut Linker<State>,
-    import: &str,
-) -> wasmtime::Result<()> {
-    linker.instance(import)?.func_wrap_concurrent(
+/// Defines `locket:kernel/apps` in `linker`. Its `handle` takes the request out of the caller's
+/// table, sends it to the app it names ([`Inner::app`]), and puts the app's response in the table;
+/// a request the kernel cannot deliver is answered with the error of [`unreached`].
+///
+/// # Errors
+///
+/// Returns wasmtime's error if the interface is already defined.
+pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> {
+    linker.instance(APPS)?.func_wrap_concurrent(
         "handle",
-        |accessor: &Accessor<State>, (request,): (Resource<Request>,)| {
+        |accessor: &Accessor<State>, (app, request): (String, Resource<Request>)| {
             Box::pin(async move {
-                let routed = accessor.with_getter::<WasiHttp>(State::routed);
-                let sent = WasiHttp::send(&routed, request).await;
-                let response: Result<Resource<Response>, ErrorCode> = match sent {
-                    Ok(response) => Ok(response),
-                    Err(error) => Err(error.downcast()?),
+                let taken = accessor.with(
+                    |mut store| -> wasmtime::Result<Result<HttpRequest, ErrorCode>> {
+                        let request = store.get().table.delete(request)?;
+                        let done = async { Ok(()) };
+                        let getter = <State as WasiHttpView>::http;
+                        Ok(
+                            match request.into_http_with_getter(&mut store, done, getter) {
+                                Ok((request, _)) => Ok(request),
+                                Err(error) => Err(error.downcast()?),
+                            },
+                        )
+                    },
+                )?;
+                let request = match taken {
+                    Ok(request) => request,
+                    Err(code) => return Ok((Err(code),)),
+                };
+                let inner = accessor.with(|mut store| store.get().apps.inner.clone());
+                let delivered = match inner.upgrade() {
+                    Some(inner) => inner.app(&app, request).await,
+                    None => Err(schema::Error::Retry("kernel stopped".into())),
+                };
+                let response = match delivered {
+                    Ok(response) => Ok(accessor.with(
+                        |mut store| -> wasmtime::Result<Resource<Response>> {
+                            let state = store.get();
+                            let (response, _) = Response::from_http(state.http().hooks, response);
+                            Ok(state.table.push(response)?)
+                        },
+                    )?),
+                    Err(error) => Err(unreached(&error)),
                 };
                 Ok((response,))
             })

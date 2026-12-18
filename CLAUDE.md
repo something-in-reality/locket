@@ -17,7 +17,7 @@ signed, logged or sent are in the crate `schema`; components are written against
 | key (`identity`) | Derives every identity, credential, certificate key and sealed secret from one secret, by name | a CA, SSH host keys, a secrets manager's master key | Nothing is generated on a host, so any host is recreated from the key alone |
 | files (`manifest`) | Computes the declaration from `locket.nix`: nix checks its shape, a pure function its meaning | Terraform's configuration, Kubernetes manifests | One description of the whole locket, refused before anything changes |
 | database | Topics of keyed events with bodies of any size, replicated by Raft | etcd, Postgres, S3, NATS JetStream | All state is a fold of one log whose events carry their author and are granted per topic |
-| edge | The door: TLS and ACME in, HTTP out, and a CONNECT and SOCKS5 proxy for host software | nginx or Caddy, certbot, an egress proxy | The only component with sockets, so every byte to the internet passes one place; certificate keys derive from the key |
+| edge | The door: TLS and ACME in, HTTP out, and a CONNECT and SOCKS5 proxy for each unit of host software the declaration lists | nginx or Caddy, certbot, an egress proxy | The only component with sockets, so every byte to the internet passes one place; certificate keys derive from the key |
 | secrets | Places sealed files on a host and restarts the units that read them | sops-nix, agenix | Secrets are sealed under the key and delivered with the declaration |
 | system | `nix` builds; `nixos` and `nix-darwin` fetch and switch with rollback | Colmena, deploy-rs, a binary cache | Building and switching follow the signed declaration and are recorded as events |
 | infrastructure | `plan` and `apply` for one vendor account: machines, records, buckets | Terraform's providers | One plan for the whole locket, consented before it applies, changing only what it created |
@@ -59,7 +59,7 @@ The design's nouns are twelve: *key, declaration, host, role, component, grant, 
 edge, module, provider, app*. A component runs under the kernel; an app is a component a person
 writes; a provider is a component that manages one vendor account. A module is plain NixOS or
 nix-darwin configuration of a host's own software (Stalwart, the nix daemon, systemd units), which
-locket serves through narrow interfaces (secrets, `locket.serve`, the egress proxy) and never runs
+locket serves through narrow interfaces (secrets, `locket.serve`, `locket.egress`) and never runs
 inside. Everything else is ordinary English (Voice, below).
 
 ## A deploy, end to end
@@ -189,6 +189,7 @@ same style.
 | `wasi:sockets` | The kernel | Every port and address; `edge` alone has it |
 | `wasi:filesystem` | The kernel | Directories on the host, or a private directory the host keeps for it |
 | `wasi:http/client` | `edge` | Authorities it calls over `https`, on 443 or a configured port, which the kernel admits each request by; `edge` refuses every local address |
+| `locket:kernel/apps` | The kernel, to the components of its own host | Nothing; it reaches the `wasi:http/handler` of the app it names |
 | `wasi:config/store` | The kernel | Its settings |
 | `locket:kernel/identity` | The kernel | Audiences it may request a token for |
 | `locket:database` | `database` | Topics, each for reading or writing; reading an event grants reading its body |
@@ -203,8 +204,9 @@ same style.
 
 - An import that is not in the component's world is rejected at link time, per interface. An
   import with no grant reaches nothing. There is no separate authorization step.
-- An interface between two components passes values, streams and futures, never a `resource`.
-  Each function returns `result<_, error>`, where `error` is `retry(string)` or `reject(string)`:
+- An interface between two components passes values, streams and futures, never a `resource`;
+  `locket:kernel/apps`, which passes `wasi:http`'s, is the kernel's own, served on the caller's
+  host. Each function returns `result<_, error>`, where `error` is `retry(string)` or `reject(string)`:
   `schema::Error`, which every binding of the WIT takes as the type itself.
 - A component keeps no memory between decisions. A component that acts on events subscribes to a
   topic from `wasi:cli/run`, folds it, waits until it has read every offset it appended before it
@@ -227,8 +229,9 @@ exactly what the newest signed declaration specifies.
 - A principal is a component on a host, or the *operator*. The kernel identifies the principal of
   every request, and `database` records the principal as the author of every event.
 - The kernel is the WASI host. It has no HTTP client and no TLS: it carries a `wasi:http` request
-  between components as a message, a component's `wasi:http/client` to `edge` and `edge`'s
-  `wasi:http/handler` to the app that serves the request's name. `wasi:sockets` is a grant,
+  between components as a message, a component's `wasi:http/client` to `edge`, and the request
+  `edge` sends through `locket:kernel/apps` to the `wasi:http/handler` of the app it names, as
+  the kernel's own component. `wasi:sockets` is a grant,
   `edge`'s alone, served by wasmtime-wasi over the host's network; a simulation gives the kernel
   its own `Sockets`. `identity` derives keys and encrypts with RustCrypto's `p256` and
   `aes-siv`. The host has one clock, and `wasi:clocks`, the database's timestamps and token times

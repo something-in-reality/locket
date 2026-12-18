@@ -713,23 +713,6 @@ impl Declaration {
         let host = principal.placement().map(|placement| &placement.host);
         crate::writes(self, host, put)
     }
-
-    /// Returns where a request for the DNS name `name`, sent from the host `from`, is delivered:
-    /// to the app whose `hostnames` contain it, on `from` if it runs there and otherwise on its
-    /// first host ([`Declaration::host`]).
-    ///
-    /// Returns `None` for a name that no app serves.
-    pub fn named(&self, name: &str, from: &str) -> Option<Placement> {
-        let (component, _) = self
-            .components
-            .iter()
-            .find(|(_, component)| component.hostnames.iter().any(|served| served == name))?;
-        let host = self.host(component, from)?;
-        Some(Placement {
-            component: component.clone(),
-            host: host.parse().ok()?,
-        })
-    }
 }
 
 /// Returns the components of `components` whose world exports `interface`.
@@ -791,7 +774,7 @@ mod tests {
     use crate::kernel::{Diagnostic, Status};
     use crate::native::{DATABASE, KERNEL};
     use crate::nix::{Build, Switch};
-    use crate::test::{CLOUD, GUEST, HOSTNAME, LAPTOP, LOCKET, SITE, built};
+    use crate::test::{CLOUD, GUEST, LAPTOP, LOCKET, SITE, built};
 
     fn name(text: &str) -> Name {
         text.parse().expect("a name")
@@ -955,17 +938,6 @@ mod tests {
         assert_eq!(declaration.host(&SITE, "guest"), Some("cloud"));
         assert_eq!(declaration.host(&SITE, "elsewhere"), Some("laptop"));
         assert_eq!(declaration.host("unplaced", "guest"), None);
-    }
-
-    #[test]
-    fn a_hostname_is_delivered_to_the_app_that_serves_it() {
-        let declaration = declaration();
-        let site = Placement {
-            component: SITE,
-            host: CLOUD,
-        };
-        assert_eq!(declaration.named(&HOSTNAME, "guest"), Some(site));
-        assert_eq!(declaration.named("unserved.example.org", "cloud"), None);
     }
 
     #[test]

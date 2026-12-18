@@ -373,11 +373,15 @@ mod tests {
         resolve
     }
 
-    /// Returns each interface of each of locket's packages in `resolve`.
+    /// Returns each interface of each of locket's packages in `resolve` that a request carries
+    /// between components: each but `locket:kernel/apps`, which the kernel serves to the
+    /// components of its own host, and which passes `wasi:http`'s resources and errors.
     fn interfaces(resolve: &Resolve) -> impl Iterator<Item = InterfaceId> {
         let packages = resolve.packages.iter().map(|(_, package)| package);
         let locket = packages.filter(|package| package.name.namespace == "locket");
-        locket.flat_map(|package| package.interfaces.values().copied())
+        let interfaces = locket.flat_map(|package| package.interfaces.values().copied());
+        let apps = Some(schema::interface::kernel::APPS);
+        interfaces.filter(move |interface| resolve.id_of(*interface).as_deref() != apps)
     }
 
     /// Returns the type that `id` refers to, following each `use` of it.

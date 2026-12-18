@@ -11,10 +11,11 @@ pub(crate) fn is(name: &str, interface: &str) -> bool {
 
 /// The interfaces, each at any version, that the kernel serves itself rather than a route, besides
 /// every WASI interface: `locket:kernel/identity` and `locket:kernel/proc`, within the importer's
-/// grants, and `locket:database/database`, through the one native component.
-const SERVED: [&str; 3] = [
+/// grants, `locket:kernel/apps`, and `locket:database/database`, through the one native component.
+const SERVED: [&str; 4] = [
     interface::kernel::IDENTITY,
     interface::kernel::PROC,
+    interface::kernel::APPS,
     interface::database::DATABASE,
 ];
 

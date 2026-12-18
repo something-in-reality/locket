@@ -6,7 +6,7 @@
 //! connection to a named port is routed by its ClientHello ([`hello`]): one that offers
 //! `acme-tls/1` is carried to the orderer, which answers the ACME challenge ([`acme`]); otherwise
 //! the hostname it names decides. TLS ends here for an app's hostname, whose requests go to the
-//! app through `wasi:http/handler` (`web`), and for a module's port marked `terminate`. Every
+//! app by name through `locket:kernel/apps` (`web`), and for a module's port marked `terminate`. Every
 //! connection to a module's port is carried, with a PROXY protocol header, to the edge of the host
 //! that serves it, which connects to the port on its loopback address ([`carry`]).
 //!
@@ -69,7 +69,7 @@ mod bindings {
             "locket:kernel/types@3.0.0": ::locket::types,
             "locket:kernel/identity@3.0.0": ::locket::identity,
             "locket:database/database@1.0.0": ::locket::database,
-            "wasi:http/handler@0.3.2": generate,
+            "locket:kernel/apps@3.0.0": generate,
             "locket:edge/edge@2.0.0": generate,
             "wasi:cli/run@0.3.2": generate,
             "wasi:http/client@0.3.2": generate,

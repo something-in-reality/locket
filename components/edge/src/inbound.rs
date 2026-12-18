@@ -104,9 +104,9 @@ async fn route(port: u16, mut connection: Tcp) -> Result<()> {
         return Ok(());
     };
     match route {
-        Route::Handler => {
+        Route::App(app) => {
             if let Some(Ok(tls)) = within(HELLO, terminate(connection, true)).await {
-                drop(crate::web::serve(tls, name.clone(), client).await);
+                drop(crate::web::serve(tls, name.clone(), app.clone(), client).await);
             }
             Ok(())
         }

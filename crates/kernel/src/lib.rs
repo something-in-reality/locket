@@ -40,9 +40,10 @@
 //! component, within the component's grants. Any other interface is linked to the target of its
 //! route ([`Declaration::route`]), using only the component's types; a component that imports an
 //! interface it exports reaches its own instance on the host that each request's first value
-//! names. `wasi:http` is carried, not sent: an imported `wasi:http/handler` reaches the app that
-//! owns the request's name ([`Declaration::named`]), and an imported `wasi:http/client`, within
-//! the component's `http` grant, reaches the exporter of `wasi:http/client` on its kernel, `edge`.
+//! names. `wasi:http` is carried, not sent: `locket:kernel/apps`, which a kernel serves to the
+//! components of its own host, reaches the `wasi:http/handler` of the app it names, and an
+//! imported `wasi:http/client`, within the component's `http` grant, reaches the exporter of
+//! `wasi:http/client` on its kernel, `edge`.
 //! The kernel has no HTTP client and no TLS.
 //!
 //! # Instances
@@ -89,7 +90,6 @@
 //!
 //! [`Declaration::admits`]: schema::declaration::Declaration::admits
 //! [`Declaration::route`]: schema::declaration::Declaration::route
-//! [`Declaration::named`]: schema::declaration::Declaration::named
 //! [`Source`]: schema::declaration::Source
 
 use std::fmt;

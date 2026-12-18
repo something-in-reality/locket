@@ -36,8 +36,8 @@ pub struct State {
     http: WasiHttpCtx,
     /// The hooks of `wasi:http/client`, which admit the authorities listed in the grant.
     client: web::Client,
-    /// The hooks of an imported `wasi:http/handler`: the kernel, which routes by name.
-    router: web::Router,
+    /// What `locket:kernel/apps` sends a request to an app through.
+    pub(crate) apps: web::Apps,
     config: WasiConfigVariables,
     /// The database as the component accesses it, within its grants.
     pub(crate) database: database::Client,
@@ -71,7 +71,7 @@ pub(crate) enum Error {
 impl fmt::Debug for State {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("State")
-            .field("component", &self.router.component)
+            .field("component", &self.apps.component)
             .finish_non_exhaustive()
     }
 }
@@ -143,7 +143,7 @@ impl State {
                 granted: grants.http.clone(),
                 inner: Arc::downgrade(inner),
             },
-            router: web::Router {
+            apps: web::Apps {
                 inner: Arc::downgrade(inner),
                 component: name.clone(),
             },
@@ -165,16 +165,6 @@ impl State {
         SocketsView {
             table: &mut self.table,
             sockets: &*self.sockets,
-        }
-    }
-
-    /// Returns the view of `wasi:http` used by a request through the imported
-    /// `wasi:http/handler`.
-    pub(crate) fn routed(&mut self) -> WasiHttpCtxView<'_> {
-        WasiHttpCtxView {
-            ctx: &mut self.http,
-            table: &mut self.table,
-            hooks: &mut self.router,
         }
     }
 
@@ -207,12 +197,11 @@ impl WasiHttpView for State {
 /// Returns the linker for the imports of `component`, the component `name` of `assignment` on
 /// `inner`'s host. An interface that contains only types is linked as an empty instance. Every
 /// other import must be in the component's world or belong to a package provided without a
-/// grant. A `wasi:` interface other than `wasi:http/handler` is linked to the kernel's
-/// implementation: `wasi:sockets` to the kernel's [`Sockets`] for a component with the grant and
+/// grant. A `wasi:` interface is linked to the kernel's implementation: `wasi:sockets` to the kernel's [`Sockets`] for a component with the grant and
 /// to wasmtime-wasi's, which refuse every use, for any other ([`sockets`]), and `wasi:http/client`
 /// to the exporter of `wasi:http/client` on this kernel. `locket:kernel/identity` and `locket:kernel/proc` are
-/// the kernel's, within the component's grants, and `locket:database` is the native component's
-/// ([`names::served`]). Any other import is linked to its route.
+/// the kernel's, within the component's grants, as is `locket:kernel/apps`, and `locket:database`
+/// is the native component's ([`names::served`]). Any other import is linked to its route.
 ///
 /// # Errors
 ///
@@ -234,6 +223,7 @@ pub(crate) fn linker(
     wasmtime_wasi_config::add_to_linker(&mut linker, State::config)?;
     signer::add_to_linker(&mut linker)?;
     proc::add_to_linker(&mut linker)?;
+    web::add_to_linker(&mut linker)?;
     crate::native::database::add_to_linker(&mut linker)?;
     let stated = assignment
         .components
@@ -248,10 +238,6 @@ pub(crate) fn linker(
         let listed = stated.world.imports.iter().any(|listed| listed == import);
         if !(names::ungranted(import) || listed) {
             bail!("`{import}` is not in its world");
-        }
-        if names::is(import, "wasi:http/handler") {
-            web::add_handler_to_linker(&mut linker, import)?;
-            continue;
         }
         if names::served(import) {
             continue;

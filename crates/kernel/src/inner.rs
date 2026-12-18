@@ -676,35 +676,36 @@ impl Inner {
         jobs.client(request).await
     }
 
-    /// Sends the `wasi:http` request `request` from the component `component` of this kernel to
-    /// the component that serves the name in its authority, and returns the response.
-    pub(crate) async fn route_http(
+    /// Sends `request` to the `wasi:http/handler` of the app `app` as this kernel's own component,
+    /// [`native::KERNEL`], and returns the app's response: on this host if the app runs here, and
+    /// otherwise on the host the declaration places it on for this one ([`Declaration::host`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] if the kernel has no declaration, [`Error::Reject`] if no host runs
+    /// a component named `app` or its response is not one, and the error of its delivery.
+    pub(crate) async fn app(
         &self,
-        component: &Name,
+        app: &str,
         request: web::HttpRequest,
-    ) -> std::result::Result<web::HttpResponse, wasmtime_wasi_http::Error> {
-        let declaration = self
-            .declaration()
-            .ok_or(wasmtime_wasi_http::Error::DestinationNotFound)?;
-        let name = request.uri().host().map(str::to_owned).or_else(|| {
-            let host = request.headers().get(http::header::HOST)?.to_str().ok()?;
-            Some(host.split(':').next().unwrap_or(host).to_owned())
-        });
-        let name = name.ok_or(wasmtime_wasi_http::Error::HttpRequestUriInvalid)?;
+    ) -> Result<web::HttpResponse> {
+        let declaration = self.declaration().ok_or_else(undeclared)?;
         let from = self.identity.host().map_or("", Name::as_str);
-        let placement = declaration
-            .named(&name, from)
-            .ok_or(wasmtime_wasi_http::Error::DestinationNotFound)?;
+        let host = declaration.host(app, from);
+        let host: Name = host
+            .ok_or_else(|| Error::Reject(format!("no host runs `{app}`")))?
+            .parse()?;
         let head = Head {
             serial: Some(declaration.serial),
-            sender: component.clone(),
-            target: placement.component,
+            sender: Name::from_static(native::KERNEL),
+            target: app.parse()?,
             interface: HTTP_HANDLER.to_owned(),
             function: "handle".to_owned(),
         };
-        let host = Some(&placement.host);
-        let response = self.send(head, host, web::message_of(request)).await;
-        web::response_of(response.map_err(web::unreachable)?)
+        let response = self
+            .send(head, Some(&host), web::message_of(request))
+            .await?;
+        web::response_of(response)
     }
 }
 

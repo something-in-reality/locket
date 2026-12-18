@@ -1,5 +1,5 @@
 //! The HTTP the edge serves itself: each request of an app's hostname, which it sends to the app
-//! through `wasi:http/handler`, and port 80, which redirects to HTTPS.
+//! by name through `locket:kernel/apps`, and port 80, which redirects to HTTPS.
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
@@ -13,13 +13,13 @@ use http_body_util::{BodyExt as _, Empty};
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use locket::schema::Hostname;
 use locket::schema::edge::{HTTPS, Port, Table};
+use locket::schema::{Hostname, Name};
 use tokio::io::{AsyncRead, AsyncWrite};
 use wasip3::http::types::ErrorCode;
 use wasip3::http_compat::{http_from_wasi_response, http_into_wasi_request};
 
-use crate::bindings::wasi::http::handler;
+use crate::bindings::locket::kernel::apps;
 use crate::io::{Hyper, Idle};
 use crate::state;
 
@@ -55,32 +55,38 @@ pub(crate) fn hop_by_hop(headers: &mut HeaderMap) {
     }
 }
 
-/// Serves the HTTP/1.1 requests of `io`, a connection from `client` to `name`, an app's hostname,
-/// with TLS ended: each is sent to the app through `wasi:http/handler`. The connection ends once
-/// it is idle for [`IDLE`].
+/// Serves the HTTP/1.1 requests of `io`, a connection from `client` to `name`, a hostname of the
+/// app `app`, with TLS ended: each is sent to the app through `locket:kernel/apps`. The connection
+/// ends once it is idle for [`IDLE`].
 ///
 /// # Errors
 ///
 /// Returns hyper's error if the connection fails.
-pub(crate) async fn serve<T>(io: T, name: Hostname, client: SocketAddr) -> Result<(), hyper::Error>
+pub(crate) async fn serve<T>(
+    io: T,
+    name: Hostname,
+    app: Name,
+    client: SocketAddr,
+) -> Result<(), hyper::Error>
 where
     T: AsyncRead + AsyncWrite + Unpin + 'static,
 {
     let service = service_fn(move |request| {
-        let name = name.clone();
-        async move { Ok::<_, Infallible>(forward(request, &name, client).await) }
+        let (name, app) = (name.clone(), app.clone());
+        async move { Ok::<_, Infallible>(forward(request, &name, &app, client).await) }
     });
     http1::Builder::new()
         .serve_connection(Hyper::new(Idle::new(io, IDLE)), service)
         .await
 }
 
-/// Sends `request`, from `client` to `name`, to the app that serves `name`, and returns its
+/// Sends `request`, from `client` to `name`, to `app`, the app that serves `name`, and returns its
 /// response: `405` for `CONNECT`, `421` for a request whose `Host` names another hostname, and
 /// `502` where the app gives none.
 async fn forward(
     request: Request<Incoming>,
     name: &Hostname,
+    app: &Name,
     client: SocketAddr,
 ) -> Response<Body> {
     if request.method() == Method::CONNECT {
@@ -89,7 +95,7 @@ async fn forward(
     if !addressed(request.headers().get(header::HOST), name) {
         return status(StatusCode::MISDIRECTED_REQUEST);
     }
-    match send(request, name, client).await {
+    match send(request, name, app, client).await {
         Ok(response) => response,
         Err(code) => {
             eprintln!("a request to `{name}` failed: {code:?}");
@@ -108,11 +114,12 @@ pub(crate) fn addressed(host: Option<&HeaderValue>, name: &Hostname) -> bool {
     host.eq_ignore_ascii_case(name.as_str())
 }
 
-/// Sends `request` to the app that serves `name`, with the absolute URI `https://<name>/…` and
-/// the `Forwarded` field (RFC 7239) of `client` in place of any the client sent.
+/// Sends `request` to `app`, with the absolute URI `https://<name>/…` and the `Forwarded` field
+/// (RFC 7239) of `client` in place of any the client sent.
 async fn send(
     request: Request<Incoming>,
     name: &Hostname,
+    app: &Name,
     client: SocketAddr,
 ) -> Result<Response<Body>, ErrorCode> {
     let (mut parts, body) = request.into_parts();
@@ -129,7 +136,7 @@ async fn send(
         .headers
         .insert(header::FORWARDED, forwarded(client.ip()));
     let request = http_into_wasi_request(Request::from_parts(parts, body))?;
-    let response = http_from_wasi_response(handler::handle(request).await?)?;
+    let response = http_from_wasi_response(apps::handle(app.to_string(), request).await?)?;
     Ok(response.map(|body| {
         body.map_err(|code| format!("{code:?}").into())
             .boxed_unsync()

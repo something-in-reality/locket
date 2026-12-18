@@ -21,7 +21,7 @@ use proxy_header::{ParseConfig, ProxyHeader};
 use schema::certificate::Certificate;
 use schema::declaration::{Forward, Tls};
 use schema::edge::Destination;
-use schema::test::{CLOUD, GUEST, HOSTNAME};
+use schema::test::{CLOUD, GUEST, HOSTNAME, SITE};
 use schema::{Hostname, Name};
 use tests::acme::{self, First};
 use tests::{Sim, Tcp, each_seed, locket};
@@ -128,6 +128,18 @@ fn an_apps_hostname_is_served_over_https() {
         let tls = sim.tcp(443).await.tls(HOSTNAME.as_str()).await;
         let presented = tls.expect("the edge answers TLS").presented().cloned();
         assert_eq!(presented, Some(acme::leaf(&certificate.chain)));
+    });
+}
+
+#[test]
+fn an_app_on_a_host_that_is_no_edge_is_served_through_an_edge() {
+    each_seed(async || {
+        let mut locket = brought();
+        locket.apps.get_mut(&SITE).expect("the site").hosts = vec![GUEST];
+        let sim = Sim::new(locket).await;
+        let request = Request::get(format!("https://{HOSTNAME}/")).body(Bytes::new());
+        let response = sim.https(request.expect("a request")).await;
+        assert_eq!(response.status(), StatusCode::OK);
     });
 }
 

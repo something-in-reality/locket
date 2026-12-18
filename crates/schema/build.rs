@@ -78,6 +78,9 @@ fn main() {
         std::fs::create_dir_all(&directory)
             .unwrap_or_else(|error| panic!("`{}` is not made: {error}", directory.display()));
         for (name, interface) in &package.interfaces {
+            if passes_resource(&resolve, *interface) {
+                continue;
+            }
             let module = format!("{}_requests", name.to_snake_case());
             let requests = TYPES.requests(&resolve, *interface);
             let written = format!("mod {module} {{\n{requests}}}\n\npub use {module}::*;\n");
@@ -98,6 +101,35 @@ fn main() {
         native.push_str(&world_function(&resolve, world, name, directory));
     }
     write(&out.join("native.rs"), &native);
+}
+
+/// Returns whether a function of `interface` takes or returns a resource. Such an interface, as
+/// `locket:kernel/apps`, is served on its caller's host alone, so no request of it is carried.
+fn passes_resource(resolve: &Resolve, interface: InterfaceId) -> bool {
+    let functions = resolve.interfaces[interface].functions.values();
+    functions.into_iter().any(|function| {
+        let params = function.params.iter().map(|param| &param.ty);
+        params
+            .chain(&function.result)
+            .any(|ty| holds_resource(resolve, ty))
+    })
+}
+
+/// Returns whether `ty` is or holds a resource.
+fn holds_resource(resolve: &Resolve, ty: &Type) -> bool {
+    let Type::Id(id) = ty else {
+        return false;
+    };
+    let holds = |ty: &Option<Type>| ty.as_ref().is_some_and(|ty| holds_resource(resolve, ty));
+    match &resolve.types[*id].kind {
+        TypeDefKind::Handle(_) | TypeDefKind::Resource => true,
+        TypeDefKind::Type(ty) | TypeDefKind::Option(ty) | TypeDefKind::List(ty) => {
+            holds_resource(resolve, ty)
+        }
+        TypeDefKind::Result(result) => holds(&result.ok) || holds(&result.err),
+        TypeDefKind::Tuple(tuple) => tuple.types.iter().any(|ty| holds_resource(resolve, ty)),
+        _ => false,
+    }
 }
 
 /// Returns the constant named after `interface` whose value is its name with its version.
