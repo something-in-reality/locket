@@ -144,7 +144,7 @@ wasmtime-wasi-config = "=51.0.0"
 # A component's randomness: `wasmtime-wasi`'s generators, seeded where a test seeds them.
 rand = { version = "0.10", default-features = false, features = ["std_rng"] }
 tokio = { version = "1", default-features = false }
-tokio-util = { version = "0.7", features = ["codec", "io", "io-util"] }
+tokio-util = { version = "0.7", features = ["io", "io-util"] }
 # The wire between kernels.
 iroh = { version = "1.7", default-features = false, features = ["metrics", "fast-apple-datapath", "portmapper", "tls-aws-lc-rs"] }
 iroh-base = { version = "1.7", features = ["key"] }
@@ -221,12 +221,16 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 sd-notify = "0.5"
 
 # A test runs a locket's hosts for days of its paused clock, so the workspace is optimised in
-# every profile, and the dependencies, which compile and run its components, more.
+# every profile, and the dependencies, which compile and run its components, more. Debug
+# information is line tables for the workspace, enough for a backtrace, and none for the
+# dependencies: full debug information was most of each worktree's build directory.
 [profile.dev]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
 
 # openraft checks its whole state at each access of it under `debug_assertions`, through
 # `validit`; that check is openraft's own test of itself, and is off in every profile.
