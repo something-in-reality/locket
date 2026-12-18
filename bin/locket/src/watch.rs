@@ -8,16 +8,16 @@ use std::io::Write;
 use std::str::FromStr;
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use database::Client;
 use futures::StreamExt as _;
 use jiff::{SignedDuration, Timestamp};
 use kernel::Kernel;
-use schema::Name;
 use schema::database::{Database as _, Followed, Item, Record, Start, Topic};
 use schema::declaration::{Built, Declaration};
 use schema::kernel::{Diagnostic, State, Status};
 use schema::nix::{Build, BuildError, BuildStage, Stage, StorePath, Switch, SwitchError};
+use schema::{Name, ParseError};
 use tokio::time::Instant;
 
 use crate::deploy::Refusal;
@@ -549,17 +549,18 @@ impl Moment {
 }
 
 impl FromStr for Moment {
-    type Err = anyhow::Error;
+    type Err = ParseError;
 
-    /// Parses an RFC 3339 timestamp, or a span before now in hours, minutes and seconds.
-    fn from_str(text: &str) -> Result<Moment> {
+    /// Parses an RFC 3339 timestamp, or a positive span before now in hours, minutes and seconds.
+    fn from_str(text: &str) -> Result<Moment, ParseError> {
         if let Ok(time) = text.parse() {
             return Ok(Moment::At(time));
         }
         match text.parse::<SignedDuration>() {
             Ok(span) if span.is_positive() => Ok(Moment::Ago(span)),
-            _ => Err(anyhow!(
-                "invalid time `{text}`: expected an RFC 3339 timestamp or a span such as `1h`"
+            _ => Err(ParseError::new(
+                "time: an RFC 3339 timestamp or a span such as `1h`",
+                text,
             )),
         }
     }
@@ -662,10 +663,12 @@ pub(crate) async fn logs(
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
     use std::collections::{BTreeMap, BTreeSet};
     use std::time::Duration;
 
     use jiff::{SignedDuration, Timestamp};
+    use schema::ParseError;
     use schema::kernel::{Diagnostic, State, Status};
     use schema::nix::{Build, BuildError, BuildStage, Stage, Switch, SwitchError};
     use schema::test::{CLOUD, GUEST, SITE};
@@ -808,6 +811,19 @@ mod tests {
             Standing::Runs,
         ];
         assert_eq!(standings, expected);
+    }
+
+    #[test]
+    fn a_moment_is_a_timestamp_or_a_positive_span_before_now() {
+        let since: Timestamp = "2026-12-01T00:00:00Z".parse().expect("a timestamp");
+        let at = "2026-12-01T00:00:00Z".parse::<Moment>();
+        assert_eq!(at.ok(), Some(Moment::At(since)));
+        let ago = "1h 30m".parse::<Moment>();
+        assert_eq!(ago.ok(), Some(Moment::Ago(SignedDuration::from_mins(90))));
+        for refused in ["", "yesterday", "0s", "-1h", "2026-12-01"] {
+            let parsed = refused.parse::<Moment>();
+            assert_matches!(parsed, Err(ParseError { .. }), "{refused}");
+        }
     }
 
     #[test]
