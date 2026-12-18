@@ -9,6 +9,10 @@
 //! a kernel that has no declaration. A request is handled until it is answered or its sender
 //! stops waiting, so the number of requests a member can make the kernel handle is bounded by the
 //! streams its connection has open.
+//!
+//! A request's head carries the serial of the declaration its sender applies. A kernel whose own
+//! declaration is older answers [`Error::Retry`] where it would answer [`Error::Reject`], so a
+//! request that the newer declaration admits is retried until the receiver applies it.
 
 use std::sync::Weak;
 
@@ -90,15 +94,23 @@ pub(crate) async fn accept(inner: Weak<Inner>, endpoint: net::Endpoint) {
     }
 }
 
-/// Returns the response of `inner` to the request in `message`, sent by `peer`.
+/// Returns the response of `inner` to the request in `message`, sent by `peer`: [`Error::Retry`]
+/// in place of [`Error::Reject`] if the request's head names a newer declaration than the one
+/// `inner` applies.
 async fn answered(inner: &Inner, peer: EndpointId, message: Message) -> Message {
     let answered = match schema::decode::<Request>(&message.value) {
         Ok(Request { head, values }) => {
+            let behind = inner.serial() < head.serial;
             let message = Message {
                 value: values,
                 streams: message.streams,
             };
-            inner.inbound(peer, head, message).await
+            match inner.inbound(peer, head, message).await {
+                Err(Error::Reject(reason)) if behind => Err(Error::Retry(format!(
+                    "{reason}, by a declaration older than the sender's"
+                ))),
+                answered => answered,
+            }
         }
         Err(error) => Err(Error::from(error)),
     };

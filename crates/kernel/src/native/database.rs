@@ -298,6 +298,7 @@ impl database::Kernel for Bridge {
             let inner = inner.ok_or_else(|| Error::Retry("kernel stopped".into()))?;
             let database = Name::from_static(native::DATABASE);
             let head = Head {
+                serial: inner.serial(),
                 sender: database.clone(),
                 target: database,
                 interface: schema::interface::PEER.to_owned(),

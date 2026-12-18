@@ -671,6 +671,22 @@ fn a_request_before_any_declaration_is_answered_retry() {
 }
 
 #[test]
+fn a_receiver_behind_the_senders_declaration_answers_retry_not_reject() {
+    each_seed(async || {
+        let (sim, prover) = started(&[]).await;
+        let unplaced = sim.component(&placed("verifier", CLOUD));
+        let refused = unplaced.call(&prover, check(b"x")).await;
+        assert_matches!(refused, Err(schema::Error::Reject(_)));
+        let newer = Declare {
+            signed: sim.unstated(|declaration| declaration.serial += 1),
+        };
+        assert_matches!(sim.operator().call(&kernel(CLOUD), newer).await, Ok(_));
+        let behind = unplaced.call(&prover, check(b"x")).await;
+        assert_matches!(behind, Err(schema::Error::Retry(_)));
+    });
+}
+
+#[test]
 fn a_stopped_kernel_answers_its_requests_in_flight_retry() {
     each_seed(async || {
         let (sim, prover) = started(&[]).await;

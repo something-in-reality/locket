@@ -308,6 +308,14 @@ impl Inner {
         self.applied.borrow().clone()
     }
 
+    /// Returns the serial of the applied declaration.
+    pub(crate) fn serial(&self) -> Option<u64> {
+        self.applied
+            .borrow()
+            .as_ref()
+            .map(|declaration| declaration.serial)
+    }
+
     /// Returns a receiver of each applied declaration.
     pub(crate) fn declarations(&self) -> watch::Receiver<Option<Arc<Declaration>>> {
         self.applied.subscribe()
@@ -687,6 +695,7 @@ impl Inner {
             .named(&name, from)
             .ok_or(wasmtime_wasi_http::Error::DestinationNotFound)?;
         let head = Head {
+            serial: Some(declaration.serial),
             sender: component.clone(),
             target: placement.component,
             interface: HTTP_HANDLER.to_owned(),
@@ -720,6 +729,7 @@ impl Target for Routed {
                 .ok_or_else(|| Error::Retry("kernel stopped".into()))?;
             let (target, host) = inner.target(&sender, &interface, &message)?;
             let head = Head {
+                serial: inner.serial(),
                 sender,
                 target,
                 interface,

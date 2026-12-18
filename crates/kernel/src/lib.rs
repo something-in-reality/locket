@@ -261,6 +261,7 @@ impl Kernel {
         request: impl Into<Message<R>>,
     ) -> Result<Message<R::Response>> {
         let head = wire::Head {
+            serial: self.inner.serial(),
             sender: sender.clone(),
             target: target.clone(),
             interface: R::INTERFACE.to_owned(),

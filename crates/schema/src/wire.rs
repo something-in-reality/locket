@@ -42,9 +42,15 @@ pub struct StreamName {
 /// The way a stream carried by a message ended: cleanly, or with the writer's error.
 pub type End = Result<(), Error>;
 
-/// The head of a request: its sender, and the function of the target that it calls.
+/// The head of a request: the declaration its sender acts on, its sender, and the function of
+/// the target that it calls.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Head {
+    /// The serial of the declaration the sending kernel applies, or `None` if it applies none.
+    ///
+    /// A kernel whose own declaration is older answers [`Error::Retry`] where it would refuse
+    /// the request, because the declaration it has yet to apply may admit it.
+    pub serial: Option<u64>,
     /// The sending component, on the sending kernel.
     pub sender: Name,
     /// The target component.
@@ -80,8 +86,8 @@ mod tests {
             MessageHead 29339071de8d5f12
             StreamName c70942a794cdc8ad
             End 248459019bc76d0f
-            Head 9b9f7dfd4f606f73
-            Request 34ad2fadbd589681
+            Head a7b011d8b04cb042
+            Request cc3f92aa0449365f
             Answer abf9e5ecd34c1a43
         "#]]
         .assert_eq(&schemas!(
