@@ -246,9 +246,30 @@ impl Transient for postcard::Error {
 }
 
 impl Transient for identity::Error {
-    /// A name, an id or a seal that `identity` rejects is rejected permanently.
+    /// An I/O error is transient if its kind is: an interrupted, blocked, timed-out or busy
+    /// operation. A name, an id, a key, a seal or a signature that `identity` rejects is rejected
+    /// permanently.
     fn is_transient(&self) -> bool {
-        false
+        use std::io::ErrorKind;
+
+        match self {
+            identity::Error::Io(error) => matches!(
+                error.kind(),
+                ErrorKind::Interrupted
+                    | ErrorKind::WouldBlock
+                    | ErrorKind::TimedOut
+                    | ErrorKind::ResourceBusy
+            ),
+            identity::Error::Value { .. }
+            | identity::Error::Seed { .. }
+            | identity::Error::Hex
+            | identity::Error::Mnemonic(_)
+            | identity::Error::Open
+            | identity::Error::Signature
+            | identity::Error::Version { .. }
+            | identity::Error::Level { .. }
+            | identity::Error::Decode { .. } => false,
+        }
     }
 }
 
@@ -474,6 +495,17 @@ mod tests {
         let retried = Error::from(Unreached(parsed()));
         assert_eq!(retried, Error::Retry(format!("unreached: {report}")));
         assert_eq!(retried.to_string(), format!("unreached: {report}"));
+    }
+
+    #[test]
+    fn an_interrupted_read_of_a_key_is_retried_and_a_missing_key_rejected() {
+        use std::io::ErrorKind;
+
+        let read = |kind: ErrorKind| Error::from(identity::Error::Io(kind.into()));
+        assert_matches!(read(ErrorKind::Interrupted), Error::Retry(_));
+        assert_matches!(read(ErrorKind::TimedOut), Error::Retry(_));
+        assert_matches!(read(ErrorKind::NotFound), Error::Reject(_));
+        assert_matches!(read(ErrorKind::PermissionDenied), Error::Reject(_));
     }
 
     #[test]

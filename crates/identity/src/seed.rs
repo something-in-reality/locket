@@ -612,6 +612,7 @@ fn derive<const N: usize>(context: &'static str, material: &[&[u8]]) -> Zeroizin
 mod tests {
     use std::assert_matches;
     use std::collections::BTreeSet;
+    use std::io;
 
     use iroh_base::PublicKey;
     use proptest::prelude::*;
@@ -814,12 +815,69 @@ mod tests {
     #[test]
     fn the_key_round_trips_through_24_words() {
         let root = fixture::known_root();
-        let words = root.words();
-        let read = Seed::<Root>::from_words(&words).expect("the key's words");
+        let read = Seed::<Root>::from_words(&root.words()).expect("the key's words");
         assert_eq!(read.id(), root.id());
+    }
+
+    #[test]
+    fn two_swapped_words_fail_the_checksum() {
+        let words = fixture::known_root().words();
         let mut swapped: Vec<&str> = words.split(' ').collect();
         swapped.swap(0, 1);
         let read = Seed::<Root>::from_words(&swapped.join(" "));
         assert_matches!(read, Err(Error::Mnemonic(Mnemonic::Checksum)));
+    }
+
+    proptest! {
+        // A word outside the BIP-39 English list is refused by its position, counted from 1.
+        #[test]
+        fn an_unknown_word_is_refused_at_its_position(bytes in any::<[u8; 32]>(), index in 0..24_usize) {
+            let words = fixture::seed::<Root>(bytes).words();
+            let mut words: Vec<&str> = words.split(' ').collect();
+            words[index] = "locket";
+            let read = Seed::<Root>::from_words(&words.join(" "));
+            prop_assert!(
+                matches!(read, Err(Error::Mnemonic(Mnemonic::Unknown { position })) if position == index + 1),
+                "{read:?}",
+            );
+        }
+
+        // Text that is not 64 hex characters is not a seed.
+        #[test]
+        fn text_other_than_64_hex_characters_is_refused(text in "[0-9a-f]{0,63}|[0-9a-f]{65,80}|[0-9a-f]{0,63}[g-z][0-9a-f]{0,63}") {
+            let read = Seed::<Root>::from_hex(&text);
+            prop_assert!(matches!(read, Err(Error::Hex)), "{read:?}");
+        }
+    }
+
+    #[test]
+    fn a_seed_file_without_a_seed_is_refused_by_its_path() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("root.seed");
+        std::fs::write(&path, "not a seed\n").expect("writing the file");
+        let read = Seed::<Root>::read(&path);
+        assert_matches!(&read, Err(Error::Seed { path: refused }) if *refused == path);
+        let message = read.expect_err("a refused file").to_string();
+        assert!(!message.contains("not a seed"), "{message}");
+    }
+
+    #[test]
+    fn a_missing_seed_file_is_not_found() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let read = Seed::<Root>::read(dir.path().join("root.seed"));
+        assert_matches!(read, Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_seed_is_not_written_over_an_existing_file() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("root.seed");
+        std::fs::write(&path, "existing\n").expect("writing the file");
+        let written = fixture::known_root().write_new(&path);
+        assert_matches!(written, Err(Error::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("the file"),
+            "existing\n"
+        );
     }
 }

@@ -222,5 +222,24 @@ mod tests {
             prop_assert_eq!(&bytes, &postcard::to_allocvec(&endpoint_id).expect("an endpoint id"));
             prop_assert_eq!(postcard::from_bytes::<Id<Host>>(&bytes).expect("an id"), id);
         }
+
+        // A locket's signature verifies under its id for the message it signed, and is refused
+        // for any other message or any other locket's id.
+        #[test]
+        fn a_signature_verifies_only_its_message_and_signer(
+            seed in any::<[u8; 32]>(),
+            other in any::<[u8; 32]>(),
+            message in any::<Vec<u8>>(),
+            another in any::<Vec<u8>>(),
+        ) {
+            prop_assume!(seed != other && message != another);
+            let locket = fixture::seed::<Locket>(seed);
+            let signature = locket.sign(&message);
+            prop_assert!(locket.id().verify(&message, &signature).is_ok());
+            let refused = locket.id().verify(&another, &signature);
+            prop_assert!(matches!(refused, Err(Error::Signature)), "{refused:?}");
+            let refused = fixture::seed::<Locket>(other).id().verify(&message, &signature);
+            prop_assert!(matches!(refused, Err(Error::Signature)), "{refused:?}");
+        }
     }
 }
