@@ -530,7 +530,13 @@ impl Task {
     /// Runs the `generation`th instance until it traps, or until the slot is dropped.
     async fn run(&mut self, loaded: &Loaded, generation: u64) -> std::result::Result<(), Ended> {
         let inner = self.inner.upgrade().ok_or(Ended::Stopped)?;
-        let state = State::new(&inner, &self.name, &self.component, generation)?;
+        let state = State::new(
+            &inner,
+            &self.assignment,
+            &self.name,
+            &self.component,
+            generation,
+        )?;
         drop(inner);
         let mut store = engine::store(state);
         store.limiter(|state| &mut state.memory);

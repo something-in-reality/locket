@@ -133,13 +133,23 @@ fn apply(inner: &Weak<Inner>, event: Record) {
 /// Publishes the status of `inner` on `locket:status`, as the kernel, whenever the database's
 /// latest status for the host differs from the kernel's current status. It checks at start, at
 /// each change to what the kernel runs (signaled through `changed`), at each change to the
-/// endpoint's addresses or to the state of `database`, and at each later event for the host in the
-/// database, which it reads by subscribing to the host's key. While publishing fails, it retries
-/// with backoff. It also publishes every [`STATUS`]. Returns once the kernel stops or is dropped.
+/// endpoint's addresses or to the state of a native component, and at each later event for the
+/// host in the database, which it reads by subscribing to the host's key. While publishing fails,
+/// it retries with backoff. It also publishes every [`STATUS`]. Returns once the kernel stops or
+/// is dropped.
 pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, database: Client) {
-    let Some((mut readdressed, mut store)) = inner.upgrade().map(|inner| {
+    let Some((mut readdressed, mut natives)) = inner.upgrade().map(|inner| {
         let readdressed = inner.endpoint.watch_addresses();
-        (readdressed, inner.natives.database.state())
+        let natives = inner.natives.values().map(|native| {
+            futures::stream::unfold(native.state(), |mut state| async move {
+                state.changed().await.ok()?;
+                Some(((), state))
+            })
+        });
+        (
+            readdressed,
+            futures::stream::select_all(natives.map(futures::StreamExt::boxed)),
+        )
     }) else {
         return;
     };
@@ -182,7 +192,7 @@ pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, dat
             biased;
             () = changed.notified() => {}
             Some(_) = readdressed.next() => {}
-            Ok(()) = store.changed() => {}
+            Some(()) = natives.next() => {}
             folded = follow(&statuses, &host, &mut logged) => if let Err(error) = folded {
                 tracing::debug!("failed to read status: {error}");
                 let wait = waits.next().expect("the waits are without end");

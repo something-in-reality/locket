@@ -1,0 +1,372 @@
+//! Native components: code linked into the program that runs the kernel, registered by name
+//! ([`Builder::native`](crate::Builder::native)) and declared like any other component, with
+//! `Source::Native`.
+//!
+//! A native component serves the instances whose imports its routes bind ([`Native::add_to_linker`],
+//! [`Native::connect`]), and handles each admitted request whose target is its name
+//! ([`Native::handle`]). It reaches the kernel through a [`Handle`]: the declarations the kernel
+//! applies, requests to its own instance on another host, the kernel's clock, its tokens, and
+//! requests to the internet through `edge`.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::{Arc, Weak};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use futures::future::BoxFuture;
+use schema::declaration::Declaration;
+use schema::{Error, Name, Principal};
+use tokio::sync::watch;
+use wasmtime::component::Linker;
+use wasmtime_wasi::HostWallClock;
+
+use crate::Message;
+use crate::inner::Inner;
+use crate::signer::Signer;
+use crate::state::State;
+use crate::web::{HttpRequest, HttpResponse};
+use crate::wire::Head;
+
+pub(crate) mod database;
+
+/// A native component: code that the kernel runs in its own process, which serves the instances
+/// whose imports are routed to it and handles the requests sent to it.
+///
+/// The kernel calls [`start`](Native::start) once, before it admits any request, and
+/// [`close`](Native::close) once, when it stops.
+pub trait Native: Send + Sync + 'static {
+    /// Starts the component on the kernel that `kernel` reaches.
+    fn start(&self, kernel: Handle);
+
+    /// Defines in `linker` each interface the component serves to an instance that imports it.
+    /// Each function finds the instance's context with [`State::extension`].
+    ///
+    /// # Errors
+    ///
+    /// Returns wasmtime's error if `linker` already defines one of the interfaces.
+    fn add_to_linker(&self, linker: &mut Linker<State>) -> wasmtime::Result<()>;
+
+    /// Adds to `extensions` the context of an instance of `principal` that imports an interface
+    /// the component serves.
+    fn connect(&self, principal: Principal, extensions: &mut http::Extensions);
+
+    /// Handles `message`, the values of the request `function` of `interface`, which `from` sent
+    /// and the kernel admitted, and returns the response.
+    fn handle(
+        &self,
+        from: Principal,
+        interface: &str,
+        function: &str,
+        message: Message,
+    ) -> BoxFuture<'static, schema::Result<Message>>;
+
+    /// Returns a receiver of the component's state, as its host's status reports it.
+    fn state(&self) -> watch::Receiver<schema::kernel::State>;
+
+    /// Stops the component: nothing it serves is answered again.
+    fn close(&self) -> BoxFuture<'static, ()>;
+}
+
+/// The native components of a kernel, by name.
+pub(crate) type Natives = BTreeMap<Name, Arc<dyn Native>>;
+
+/// What a native component reaches of the kernel that runs it. A handle does not keep the
+/// kernel running: once the kernel is dropped, each request through it fails.
+#[derive(Clone)]
+pub struct Handle {
+    inner: Weak<Inner>,
+    /// The native component's name.
+    name: Name,
+    signer: Arc<Signer>,
+    seed: [u8; 32],
+}
+
+impl fmt::Debug for Handle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Handle")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Handle {
+    /// Returns the handle of the native component `name` of `inner`.
+    pub(crate) fn new(inner: &Arc<Inner>, name: &Name) -> Handle {
+        let signer = Signer::of(&inner.identity, name, inner.clock.clone());
+        let mut seed = blake3::Hasher::new_derive_key("locket 2026-12-19 native seed");
+        seed.update(&inner.seed);
+        seed.update(inner.host.as_bytes());
+        seed.update(&[0]);
+        seed.update(name.as_bytes());
+        Handle {
+            inner: Arc::downgrade(inner),
+            name: name.clone(),
+            signer: Arc::new(signer),
+            seed: seed.finalize().into(),
+        }
+    }
+
+    /// Returns a receiver of each declaration the kernel applies, which is the declaration its
+    /// admission reads.
+    pub fn declarations(&self) -> watch::Receiver<Option<Arc<Declaration>>> {
+        match self.inner.upgrade() {
+            Some(inner) => inner.declarations(),
+            None => watch::Sender::new(None).subscribe(),
+        }
+    }
+
+    /// Sends `message`, the values of the request `function` of `interface`, from this component
+    /// to its own instance on `host`, and returns the response.
+    ///
+    /// # Errors
+    ///
+    /// Returns the request's error, and [`Error::Retry`] if the kernel has stopped or `host` is
+    /// unreachable.
+    pub async fn send(
+        &self,
+        host: &Name,
+        interface: &str,
+        function: &str,
+        message: Message,
+    ) -> schema::Result<Message> {
+        let inner = self.inner.upgrade().ok_or_else(stopped)?;
+        let head = Head {
+            serial: inner.serial(),
+            sender: self.name.clone(),
+            target: self.name.clone(),
+            interface: interface.to_owned(),
+            function: function.to_owned(),
+        };
+        inner.send(head, Some(host), message).await
+    }
+
+    /// Returns the time of the kernel's wall clock.
+    pub fn now(&self) -> SystemTime {
+        UNIX_EPOCH + HostWallClock::now(&self.signer.clock)
+    }
+
+    /// Returns the component's token for `audience`, issued by the locket's relay.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Reject`] if the kernel issues no tokens.
+    pub fn token(&self, audience: &str) -> schema::Result<String> {
+        self.signer.token(audience)
+    }
+
+    /// Sends `request` to the internet through the exporter of `wasi:http/client` on this
+    /// kernel, `edge`, and returns its response.
+    ///
+    /// # Errors
+    ///
+    /// Returns `edge`'s error, and [`DestinationUnavailable`] if the kernel has stopped.
+    ///
+    /// [`DestinationUnavailable`]: wasmtime_wasi_http::Error::DestinationUnavailable
+    pub async fn fetch(
+        &self,
+        request: HttpRequest,
+    ) -> Result<HttpResponse, wasmtime_wasi_http::Error> {
+        let inner =
+            (self.inner.upgrade()).ok_or(wasmtime_wasi_http::Error::DestinationUnavailable)?;
+        inner.fetch(request).await
+    }
+
+    /// Returns the seed of the component's randomness, derived from the kernel's seed, its host
+    /// and the component's name.
+    pub fn seed(&self) -> [u8; 32] {
+        self.seed
+    }
+}
+
+/// Returns the error of a request through the handle of a kernel that has stopped.
+fn stopped() -> Error {
+    Error::Retry("kernel stopped".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use identity::{Credential, EndpointId, Names};
+    use parking_lot::Mutex;
+    use schema::declaration::{Component, Grants, Signed, Source, World};
+    use schema::kernel::State as Shown;
+    use schema::test::{CLOUD, GUEST, LOCKET, declaration, root};
+
+    use super::*;
+    use crate::assignment::Assignment;
+    use crate::{Directories, Kernel};
+
+    /// The interface [`Echo`] serves.
+    const ECHO: &str = "test:echo/echo@1.0.0";
+
+    /// A component that imports [`ECHO`], whose `ping` answers a `u32`.
+    const CALLER: &str = r#"
+        (component
+          (import "test:echo/echo@1.0.0" (instance
+            (export "ping" (func (result u32))))))
+    "#;
+
+    /// A native component that serves [`ECHO`], keeps its handle, and answers each request it
+    /// handles with the request's own values, recording who sent it.
+    #[derive(Clone, Default)]
+    struct Echo {
+        kernel: Arc<Mutex<Option<Handle>>>,
+        handled: Arc<Mutex<Vec<(Principal, String, String)>>>,
+    }
+
+    impl Native for Echo {
+        fn start(&self, kernel: Handle) {
+            *self.kernel.lock() = Some(kernel);
+        }
+
+        fn add_to_linker(&self, linker: &mut Linker<State>) -> wasmtime::Result<()> {
+            let mut echo = linker.instance(ECHO)?;
+            echo.func_wrap("ping", |_, (): ()| Ok((7_u32,)))
+        }
+
+        fn connect(&self, principal: Principal, extensions: &mut http::Extensions) {
+            extensions.insert(principal);
+        }
+
+        fn handle(
+            &self,
+            from: Principal,
+            interface: &str,
+            function: &str,
+            message: Message,
+        ) -> BoxFuture<'static, schema::Result<Message>> {
+            let handled = (from, interface.to_owned(), function.to_owned());
+            self.handled.lock().push(handled);
+            Box::pin(async move { Ok(message) })
+        }
+
+        fn state(&self) -> watch::Receiver<Shown> {
+            watch::Sender::new(Shown::Running).subscribe()
+        }
+
+        fn close(&self) -> BoxFuture<'static, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    /// Returns the name of [`Echo`].
+    fn echo() -> Name {
+        Name::from_static("echo")
+    }
+
+    /// Returns [`Echo`] as the declaration lists it: native on `hosts`, importing what it
+    /// exports, so that it reaches its own instance on another host.
+    fn native(hosts: &[Name]) -> Component {
+        Component {
+            source: Source::Native,
+            world: World {
+                imports: vec![ECHO.to_owned()],
+                exports: vec![ECHO.to_owned()],
+            },
+            hosts: hosts.to_vec(),
+            hostnames: Vec::new(),
+            settings: BTreeMap::new(),
+            grants: Grants::default(),
+            memory: 0,
+        }
+    }
+
+    /// Returns the directories of a kernel under `directory`.
+    fn directories(directory: &tempfile::TempDir) -> Directories {
+        Directories {
+            root: directory.path().join("root"),
+            state: directory.path().join("state"),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_import_routed_to_a_native_component_is_linked_by_it() {
+        let caller = Component {
+            source: Source::Release,
+            world: World {
+                imports: vec![ECHO.to_owned()],
+                exports: Vec::new(),
+            },
+            ..native(&[])
+        };
+        let components =
+            BTreeMap::from([(Name::from_static("caller"), caller), (echo(), native(&[]))]);
+        let locket = root(0).child(&LOCKET);
+        let network = net::Network::new(0);
+        let endpoint = network.endpoint(EndpointId::from(locket.id()), BTreeSet::new());
+        let directory = tempfile::tempdir().expect("a directory");
+        let kernel = Kernel::operator(
+            LOCKET,
+            locket,
+            components.clone(),
+            endpoint,
+            directories(&directory),
+        )
+        .native(echo(), Echo::default())
+        .start()
+        .await
+        .expect("the kernel starts");
+        let assignment = Assignment::new(components);
+        let component = wasmtime::component::Component::new(crate::engine::engine(), CALLER)
+            .expect("the component compiles");
+        let linker = crate::state::linker(
+            &kernel.inner,
+            &assignment,
+            &Name::from_static("caller"),
+            &component,
+        )
+        .expect("the import is linked");
+        assert!(linker.instantiate_pre(&component).is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_from_another_host_to_a_native_component_reaches_its_handle() {
+        let mut declared = declaration();
+        declared.components.insert(echo(), native(&[CLOUD, GUEST]));
+        let signed = Signed::sign(&declared, &root(0).child(&LOCKET));
+        let network = net::Network::new(0);
+        let directory = tempfile::tempdir().expect("a directory");
+        let mut kernels = Vec::new();
+        let mut echoes = BTreeMap::new();
+        for host in [CLOUD, GUEST] {
+            let names = Names {
+                locket: LOCKET,
+                host: host.clone(),
+            };
+            let credential = Credential::new(&root(0), names, None);
+            let id = EndpointId::from(credential.seed().id());
+            let endpoint = network.endpoint(id, BTreeSet::new());
+            let directories = Directories {
+                root: directory.path().join(host.as_str()).join("root"),
+                state: directory.path().join(host.as_str()).join("state"),
+            };
+            let native = Echo::default();
+            let kernel = Kernel::host(credential, endpoint, directories)
+                .native(echo(), native.clone())
+                .start()
+                .await
+                .expect("the kernel starts");
+            kernel
+                .declare(signed.clone())
+                .expect("the declaration applies");
+            echoes.insert(host, native);
+            kernels.push(kernel);
+        }
+        let cloud = echoes[&CLOUD].kernel.lock().clone().expect("started");
+        let message = Message::from(vec![1, 2, 3]);
+        let response = cloud.send(&GUEST, ECHO, "ping", message).await;
+        assert_eq!(
+            response.map(|response| response.value).ok(),
+            Some(vec![1, 2, 3])
+        );
+        let from = Principal::Component(schema::Placement {
+            component: echo(),
+            host: CLOUD,
+        });
+        assert_eq!(
+            *echoes[&GUEST].handled.lock(),
+            [(from, ECHO.to_owned(), "ping".to_owned())]
+        );
+    }
+}

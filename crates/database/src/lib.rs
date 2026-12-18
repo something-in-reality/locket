@@ -118,8 +118,8 @@ pub(crate) struct Shared {
     pub(crate) disk: Arc<dyn ObjectStore>,
     /// The seed of the instance's randomness: its node ids and Raft's timeouts.
     pub(crate) seed: u64,
-    /// The declaration the instance applies.
-    pub(crate) declaration: watch::Sender<Option<Arc<Declaration>>>,
+    /// The declaration the instance applies: the one its kernel admits requests by.
+    pub(crate) declaration: watch::Receiver<Option<Arc<Declaration>>>,
     /// The member the instance runs, while the declaration makes its host one.
     pub(crate) member: watch::Sender<Option<Arc<Member>>>,
     /// The instance's state, as its host's status reports it.
@@ -145,7 +145,8 @@ impl Shared {
 impl Database {
     /// Returns the database of the kernel of `host`, or of the operator's kernel if `host` is
     /// `None`, which keeps its store under `directory` and, when the locket has no bucket, its
-    /// bodies in `disk`. Its randomness is derived from `seed`.
+    /// bodies in `disk`. It applies each declaration `declarations` receives: its members, its
+    /// grants and its topics' retention. Its randomness is derived from `seed`.
     ///
     /// # Panics
     ///
@@ -155,6 +156,7 @@ impl Database {
         directory: PathBuf,
         disk: Arc<dyn ObjectStore>,
         kernel: impl Kernel,
+        declarations: watch::Receiver<Option<Arc<Declaration>>>,
         seed: u64,
     ) -> Database {
         let shared = Arc::new(Shared {
@@ -163,7 +165,7 @@ impl Database {
             directory,
             disk,
             seed,
-            declaration: watch::Sender::new(None),
+            declaration: declarations,
             member: watch::Sender::new(None),
             state: watch::Sender::new(State::Running),
             preferred: Mutex::new(None),
@@ -172,11 +174,6 @@ impl Database {
         let supervisor = tokio::spawn(member::supervise(Arc::downgrade(&shared)));
         *shared.supervisor.lock() = Some(AbortOnDropHandle::new(supervisor));
         Database { shared }
-    }
-
-    /// Applies `declaration`: its members, its grants and its topics' retention.
-    pub fn apply(&self, declaration: Arc<Declaration>) {
-        self.shared.declaration.send_replace(Some(declaration));
     }
 
     /// Returns the database as `author` accesses it.
@@ -274,14 +271,15 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_lone_member_begins_appends_and_reads_back() {
         let directory = tempfile::tempdir().expect("a directory");
+        let declarations = watch::Sender::new(Some(Arc::new(declaration())));
         let database = Database::new(
             Some(CLOUD),
             directory.path().to_owned(),
             Arc::new(InMemory::new()),
             Lone,
+            declarations.subscribe(),
             7,
         );
-        database.apply(Arc::new(declaration()));
         let client = database.client(Principal::Operator);
         let kernel = Principal::Component(schema::Placement {
             component: Name::from_static(native::KERNEL),

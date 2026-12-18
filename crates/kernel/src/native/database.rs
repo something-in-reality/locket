@@ -1,31 +1,31 @@
-//! `locket:database`, linked into an instance that imports it: each call is made through the
-//! instance's [`database::Client`], so its appends are authored by the component and its reads
-//! admitted by the component's grants. Also [`Bridge`], what the native `database` needs from the
-//! kernel.
+//! The native component `database`, run in the kernel: `locket:database`, linked into an instance
+//! that imports it, where each call is made through the instance's [`database::Client`], so its
+//! appends are authored by the component and its reads admitted by the component's grants; and
+//! [`Bridge`], what the database needs from the kernel.
 
+use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use http_body_util::BodyExt as _;
 use object_store::client::{HttpError, HttpErrorKind, HttpRequest, HttpResponse, HttpResponseBody};
 use schema::database::{Body, Hash, Item, Offset, Put, Record, Start};
-use schema::{Error, Name, Principal, TopicName, native};
-use tokio::sync::oneshot;
+use schema::declaration::Declaration;
+use schema::interface::database::PEER;
+use schema::{Error, Name, Principal, TopicName};
+use tokio::sync::{oneshot, watch};
 use wasmtime::StoreContextMut;
 use wasmtime::component::{
     Accessor, Destination, FutureReader, HasData, Linker, StreamProducer, StreamReader,
     StreamResult,
 };
-use wasmtime_wasi::HostWallClock;
 
-use crate::inner::Inner;
-use crate::signer::Signer;
+use crate::native::Handle;
 use crate::state::State;
-use crate::wire::Head;
 use crate::{Message, pipe};
 
 #[expect(
@@ -49,13 +49,79 @@ mod generated {
 
 use generated::locket::database::database as wit;
 
-/// Defines `locket:database/database` in `linker`, backed by each importer's client.
-///
-/// # Errors
-///
-/// Returns wasmtime's error if `linker` already defines the interface.
-pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> {
-    wit::add_to_linker::<State, Linked>(linker, |state: &mut State| &state.database)
+/// The native component `database`.
+pub(crate) struct Native {
+    pub(crate) database: database::Database,
+    /// The kernel, once it starts the component.
+    kernel: Arc<OnceLock<Handle>>,
+}
+
+impl Native {
+    /// Returns the database of the kernel of `host`, or of the operator's kernel if `host` is
+    /// `None`, which keeps its store under `directory` and its bodies in `bodies` where the
+    /// locket has no bucket, applies `declarations`, and derives its randomness from `seed`.
+    pub(crate) fn new(
+        host: Option<Name>,
+        directory: PathBuf,
+        bodies: Arc<dyn object_store::ObjectStore>,
+        declarations: watch::Receiver<Option<Arc<Declaration>>>,
+        seed: u64,
+    ) -> Native {
+        let kernel = Arc::new(OnceLock::new());
+        let bridge = Bridge {
+            kernel: Arc::clone(&kernel),
+        };
+        let database = database::Database::new(host, directory, bodies, bridge, declarations, seed);
+        Native { database, kernel }
+    }
+}
+
+impl crate::Native for Native {
+    fn start(&self, kernel: Handle) {
+        drop(self.kernel.set(kernel));
+    }
+
+    fn add_to_linker(&self, linker: &mut Linker<State>) -> wasmtime::Result<()> {
+        wit::add_to_linker::<State, Linked>(linker, |state: &mut State| {
+            (state.extension::<database::Client>())
+                .expect("an instance linked to `database` is connected to it")
+        })
+    }
+
+    fn connect(&self, principal: Principal, extensions: &mut http::Extensions) {
+        extensions.insert(self.database.client(principal));
+    }
+
+    fn handle(
+        &self,
+        from: Principal,
+        interface: &str,
+        function: &str,
+        message: Message,
+    ) -> BoxFuture<'static, schema::Result<Message>> {
+        let (database, interface, function) = (
+            self.database.clone(),
+            interface.to_owned(),
+            function.to_owned(),
+        );
+        Box::pin(async move {
+            if interface != PEER {
+                return Err(Error::Reject(format!(
+                    "`database` does not handle `{interface}`"
+                )));
+            }
+            database.handle(&from, &function, message).await
+        })
+    }
+
+    fn state(&self) -> watch::Receiver<schema::kernel::State> {
+        self.database.state()
+    }
+
+    fn close(&self) -> BoxFuture<'static, ()> {
+        let database = self.database.clone();
+        Box::pin(async move { database.close().await })
+    }
 }
 
 /// `locket:database/database` as linked by bindgen, backed by the importer's client.
@@ -272,12 +338,23 @@ impl http_body::Body for Received {
     }
 }
 
-/// What the native `database` needs from the kernel: requests to `database` on other hosts, the
-/// clock, the tokens of `database`, and requests to the internet through `edge`.
-pub(crate) struct Bridge {
-    /// The kernel, once it is created.
-    pub(crate) inner: Arc<OnceLock<Weak<Inner>>>,
-    pub(crate) signer: Signer,
+/// What the database needs from the kernel, through the handle the kernel starts it with:
+/// requests to `database` on other hosts, the clock, the tokens of `database`, and requests to
+/// the internet through `edge`.
+struct Bridge {
+    kernel: Arc<OnceLock<Handle>>,
+}
+
+impl Bridge {
+    /// Returns the kernel's handle.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] before the kernel starts the database.
+    fn kernel(&self) -> schema::Result<Handle> {
+        let unstarted = || Error::Retry("`database` has not started".into());
+        self.kernel.get().cloned().ok_or_else(unstarted)
+    }
 }
 
 impl database::Kernel for Bridge {
@@ -287,42 +364,32 @@ impl database::Kernel for Bridge {
         function: &'static str,
         message: Message,
     ) -> BoxFuture<'static, schema::Result<Message>> {
-        let inner = self.inner.get().and_then(Weak::upgrade);
-        let host = host.clone();
-        Box::pin(async move {
-            let inner = inner.ok_or_else(|| Error::Retry("kernel stopped".into()))?;
-            let database = Name::from_static(native::DATABASE);
-            let head = Head {
-                serial: inner.serial(),
-                sender: database.clone(),
-                target: database,
-                interface: schema::interface::database::PEER.to_owned(),
-                function: function.to_owned(),
-            };
-            inner.send(head, Some(&host), message).await
-        })
+        let (kernel, host) = (self.kernel(), host.clone());
+        Box::pin(async move { kernel?.send(&host, PEER, function, message).await })
     }
 
     fn now(&self) -> Duration {
-        HostWallClock::now(&self.signer.clock)
+        let now = self.kernel.get().map(Handle::now);
+        now.and_then(|now| now.duration_since(UNIX_EPOCH).ok())
+            .unwrap_or_default()
     }
 
     fn token(&self, audience: &str) -> schema::Result<String> {
-        self.signer.token(audience)
+        self.kernel()?.token(audience)
     }
 
     fn http(&self, request: HttpRequest) -> BoxFuture<'static, Result<HttpResponse, HttpError>> {
-        let inner = self.inner.get().and_then(Weak::upgrade);
+        let kernel = self.kernel.get().cloned();
         Box::pin(async move {
-            let inner =
-                inner.ok_or_else(|| failed(wasmtime_wasi_http::Error::DestinationUnavailable))?;
+            let kernel =
+                kernel.ok_or_else(|| failed(wasmtime_wasi_http::Error::DestinationUnavailable))?;
             let request = request.map(|body| {
                 let body = body.map_err(|error| {
                     wasmtime_wasi_http::Error::InternalError(Some(error.to_string()))
                 });
                 body.boxed_unsync()
             });
-            let response = inner.fetch(request).await.map_err(failed)?;
+            let response = kernel.fetch(request).await.map_err(failed)?;
             let (parts, mut body) = response.into_parts();
             let (frames, received) = tokio::sync::mpsc::channel(4);
             tokio::spawn(async move {

@@ -115,6 +115,7 @@ mod link;
 mod message;
 mod names;
 mod native;
+mod own;
 mod pipe;
 mod proc;
 mod refused;
@@ -126,14 +127,17 @@ mod web;
 mod wire;
 
 pub use bindings::proc::Command;
+pub use native::{Handle, Native};
 pub use net::Message;
 pub use proc::{Proc, Process, SystemProc};
 pub use sockets::{Sockets, SocketsView, SystemSockets};
 pub use state::State;
+pub use web::{HttpRequest, HttpResponse};
 
 use assignment::Assignment;
 use clock::{Clock, SystemWall};
 use inner::{Identity, Inner};
+use native::Natives;
 
 /// An error that prevents a kernel from starting.
 #[derive(Debug, thiserror::Error)]
@@ -242,7 +246,7 @@ impl Kernel {
     /// its host, or as the operator on the operator's kernel.
     pub fn database(&self, component: &Name) -> database::Client {
         let principal = self.inner.identity.principal(component);
-        self.inner.natives.database.client(principal)
+        self.inner.stored.client(principal)
     }
 
     /// Sends `request` as the component `sender` of this kernel to `target`, on this kernel if
@@ -275,12 +279,14 @@ impl Kernel {
 
     /// Stops the kernel, as if its machine were powered off. Each running instance ends, and its
     /// requests in flight fail with [`schema::Error::Retry`]. The endpoint leaves the network, and
-    /// everything in flight to or from it ends with an error. The database's store is closed. The
-    /// kernel's directories are kept.
+    /// everything in flight to or from it ends with an error. Each native component is closed.
+    /// The kernel's directories are kept.
     pub async fn stop(self) {
         self.inner.stop();
         self.inner.endpoint.close().await;
-        self.inner.natives.database.close().await;
+        for native in self.inner.natives.values() {
+            native.close().await;
+        }
     }
 }
 
@@ -304,6 +310,8 @@ pub struct Builder {
     seed: [u8; 32],
     /// What serves `wasi:sockets` to an instance with the `sockets` grant.
     sockets: Arc<dyn Sockets>,
+    /// The native components, by name.
+    natives: Natives,
 }
 
 impl fmt::Debug for Builder {
@@ -337,6 +345,7 @@ impl Builder {
             bodies: None,
             seed: system_seed(),
             sockets: Arc::new(SystemSockets),
+            natives: Natives::new(),
         }
     }
 
@@ -397,6 +406,13 @@ impl Builder {
         }
     }
 
+    /// Registers `native` as the native component `name`: each import that the declaration routes
+    /// to `name` is linked by it, and each request whose target is `name` is handled by it.
+    pub fn native(mut self, name: Name, native: impl Native) -> Builder {
+        self.natives.insert(name, Arc::new(native));
+        self
+    }
+
     /// Starts the kernel: starts `database`, starts accepting on its endpoint, applies its stored
     /// declaration, and runs the components the declaration assigns.
     ///
@@ -414,19 +430,19 @@ impl Builder {
         let weak = Arc::downgrade(&inner);
         let mut tasks = vec![
             tokio::spawn(wire::accept(weak.clone(), inner.endpoint.clone())),
-            tokio::spawn(native::own::read(
+            tokio::spawn(own::read(
                 weak.clone(),
                 inner.database.clone(),
                 inner.declarations(),
             )),
         ];
         if inner.identity.host().is_some() {
-            tasks.push(tokio::spawn(native::own::publish_status(
+            tasks.push(tokio::spawn(own::publish_status(
                 weak,
                 inner.changed.clone(),
                 inner.database.clone(),
             )));
-            tasks.push(tokio::spawn(native::own::publish_diagnostics(
+            tasks.push(tokio::spawn(own::publish_diagnostics(
                 diagnostics,
                 inner.database.clone(),
             )));

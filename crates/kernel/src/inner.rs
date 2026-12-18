@@ -12,15 +12,14 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Weak};
 
 use futures::future::BoxFuture;
 use identity::{Credential, EndpointId, Host, Id, Locket, Seed};
 use parking_lot::Mutex;
 use schema::declaration::{Declaration, Signed, Source};
-use schema::interface::database::DATABASE;
 use schema::interface::http::{CLIENT as HTTP_CLIENT, HANDLER as HTTP_HANDLER};
-use schema::kernel::{Diagnostic, State, Status};
+use schema::kernel::{Diagnostic, Ended, State, Status};
 use schema::native;
 use schema::{Error, Name, Placement, Principal, Result};
 use tokio::sync::{Notify, mpsc, watch};
@@ -29,13 +28,11 @@ use crate::assignment::{Assignment, At};
 use crate::clock::Clock;
 use crate::instance::{self, Change, Jobs, Placed, Shown, Slot};
 use crate::link::Target;
-use crate::native::Natives;
-use crate::native::database::Bridge;
+use crate::native::{Handle, Natives};
 use crate::refused::{self, Refused};
-use crate::signer::Signer;
 use crate::sockets::Sockets;
 use crate::wire::{self, Head};
-use crate::{Builder, Directories, Message, web};
+use crate::{Builder, Directories, Message, Proc, web};
 
 /// A message whose value is the postcard encoding of the tuple of its values.
 type Raw = Message<Vec<u8>>;
@@ -137,7 +134,12 @@ pub(crate) struct Inner {
     /// derived.
     pub(crate) seed: [u8; 32],
     pub(crate) directories: Directories,
+    /// The native components, by name.
     pub(crate) natives: Natives,
+    /// The native component `database`.
+    pub(crate) stored: database::Database,
+    /// The host's programs, which the grant `proc` runs.
+    pub(crate) proc: Arc<dyn Proc>,
     /// The database, as accessed by the kernel's principal.
     pub(crate) database: database::Client,
     /// The applied declaration, the kernel's membership: who it admits, and which hosts store
@@ -200,12 +202,11 @@ impl Inner {
             bodies,
             seed,
             sockets,
+            mut natives,
         } = builder;
         let state = &directories.state;
         std::fs::create_dir_all(state.join(native::KERNEL)).map_err(crate::Error::State)?;
         let host = identity.host().cloned();
-        let made = Arc::new(OnceLock::new());
-        let named = Name::from_static(native::DATABASE);
         let directory = state.join(native::DATABASE);
         let bodies: Arc<dyn object_store::ObjectStore> = match bodies {
             Some(bodies) => bodies,
@@ -217,14 +218,18 @@ impl Inner {
                 Arc::new(disk.map_err(crate::Error::Bodies)?)
             }
         };
-        let bridge = Bridge {
-            inner: made.clone(),
-            signer: Signer::of(&identity, &named, clock.clone()),
-        };
+        let applied = watch::Sender::new(None);
         let randomness = u64::from_le_bytes(seed[..8].try_into().expect("8 bytes"));
-        let database = database::Database::new(host.clone(), directory, bodies, bridge, randomness);
-        let own = database.client(identity.principal(&Name::from_static(native::KERNEL)));
-        let natives = Natives { database, proc };
+        let database = crate::native::database::Native::new(
+            host.clone(),
+            directory,
+            bodies,
+            applied.subscribe(),
+            randomness,
+        );
+        let stored = database.database.clone();
+        let own = stored.client(identity.principal(&Name::from_static(native::KERNEL)));
+        natives.insert(Name::from_static(native::DATABASE), Arc::new(database));
         let (diagnostics, published) = mpsc::channel(DIAGNOSTICS);
         let inner = Arc::new_cyclic(|me: &Weak<Inner>| Inner {
             me: me.clone(),
@@ -239,8 +244,10 @@ impl Inner {
             seed,
             directories,
             natives,
+            stored,
+            proc,
             database: own,
-            applied: watch::Sender::new(None),
+            applied,
             kept: Mutex::default(),
             declaring: Mutex::default(),
             slots: Mutex::default(),
@@ -250,7 +257,9 @@ impl Inner {
             lost: Mutex::default(),
             stopped: AtomicBool::new(false),
         });
-        drop(made.set(Arc::downgrade(&inner)));
+        for (name, native) in &inner.natives {
+            native.start(Handle::new(&inner, name));
+        }
         inner.endpoint.admit(wire::Members(Arc::downgrade(&inner)));
         if let Ok(bytes) = std::fs::read(inner.kept_file())
             && let Ok(signed) = schema::decode::<Signed>(&bytes)
@@ -359,7 +368,6 @@ impl Inner {
             tracing::warn!("failed to store the declaration: {error}");
         }
         *self.kept.lock() = Some((signed, declaration.clone()));
-        self.natives.database.apply(Arc::clone(&declaration));
         // The slots match the declaration before any request is admitted by it.
         if let Some(host) = &self.derives {
             let assignment = Arc::new(Assignment::of(&declaration, host));
@@ -385,16 +393,8 @@ impl Inner {
             .iter()
             .flat_map(|assignment| &assignment.components)
             .map(|(name, component)| {
-                let database = component
-                    .world
-                    .exports
-                    .iter()
-                    .any(|export| export == DATABASE);
                 let state = match (&component.source, slots.get(name)) {
-                    (Source::Native, _) if database => {
-                        self.natives.database.state().borrow().clone()
-                    }
-                    (Source::Native, _) => State::Running,
+                    (Source::Native, _) => self.native_state(name),
                     (_, Some(placed)) => placed.state(),
                     (_, None) => State::Loading,
                 };
@@ -407,6 +407,16 @@ impl Inner {
             serial: declaration.map(|declaration| declaration.serial),
             components,
             addresses: self.endpoint.addresses(),
+        }
+    }
+
+    /// Returns the state of the native component `name`: the kernel's own is running, a
+    /// registered one reports its own, and one that is not registered is not loaded.
+    fn native_state(&self, name: &Name) -> State {
+        match self.natives.get(name) {
+            Some(native) => native.state().borrow().clone(),
+            None if name.as_str() == native::KERNEL => State::Running,
+            None => State::Restarting(Ended::Native),
         }
     }
 
@@ -606,15 +616,20 @@ impl Inner {
         wire::call(&self.endpoint, peer, request, message).await
     }
 
-    /// Delivers `message` from `principal` as `request` to its target on this kernel, a native
-    /// component's handler or an instance's export, if the declaration admits it.
+    /// Delivers `message` from `principal` as `request` to its target on this kernel, if the
+    /// declaration admits it: to the kernel's own interface, to the native component registered
+    /// under the target's name, or to the export of the target's instance.
     async fn deliver(&self, principal: Principal, request: Head, message: Raw) -> Result<Raw> {
         if self.stopped.load(Ordering::SeqCst) {
             return Err(Error::Retry("kernel stopped".into()));
         }
         self.admit(&principal, &request)?;
-        if crate::native::handles(&request.interface) {
-            return crate::native::handle(self, &principal, &request, message).await;
+        if request.target.as_str() == native::KERNEL {
+            return crate::own::handle(self, &request, message);
+        }
+        if let Some(native) = self.natives.get(&request.target) {
+            let (interface, function) = (&request.interface, &request.function);
+            return native.handle(principal, interface, function, message).await;
         }
         let jobs = self.jobs(&request.target)?;
         if request.interface == HTTP_HANDLER {
@@ -628,15 +643,19 @@ impl Inner {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Retry`] if the kernel has no assignment, and [`Error::Reject`] if the
-    /// assignment does not include `target`.
+    /// Returns [`Error::Retry`] if the kernel has no assignment, or the assignment includes
+    /// `target` but nothing runs it here, a native component that is not registered; and
+    /// [`Error::Reject`] if the assignment does not include `target`.
     fn jobs(&self, target: &str) -> Result<Jobs> {
-        self.assignment().ok_or_else(undeclared)?;
+        let assignment = self.assignment().ok_or_else(undeclared)?;
         let slots = self.slots.lock();
-        let placed = slots.get(target);
-        placed
-            .map(Placed::jobs)
-            .ok_or_else(|| Error::Reject(format!("`{target}` does not run here")))
+        match slots.get(target) {
+            Some(placed) => Ok(placed.jobs()),
+            None if assignment.components.contains_key(target) => {
+                Err(Error::Retry(format!("`{target}` is not running here")))
+            }
+            None => Err(Error::Reject(format!("`{target}` does not run here"))),
+        }
     }
 
     /// Returns the target of the import `interface` of the component `sender` of this kernel:

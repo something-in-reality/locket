@@ -1,7 +1,8 @@
 //! The resources an instance of a component can access: its store's [`State`], built from its
-//! grants, with the context of each native component it may import, and the linker for its
+//! grants, with the context of each native component it imports, and the linker for its
 //! imports.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::pin::Pin;
@@ -22,13 +23,14 @@ use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
 use crate::assignment::Assignment;
 use crate::inner::Inner;
+use crate::native::Natives;
 use crate::signer::{self, Signer};
 use crate::sockets::{self, Sockets, SocketsView};
 use crate::{engine, link, names, proc, web};
 
 /// The contents of an instance's store: its WASI context, limited by its grants; the table that
 /// contains its resources, including those of native components; and the context of each native
-/// component it may import, limited by its grants, which determines what the native component's
+/// component it imports ([`State::extension`]), which determines what the native component's
 /// host functions can access. An embedder's [`Sockets`] reaches it through [`State::sockets`].
 pub struct State {
     wasi: WasiCtx,
@@ -39,8 +41,8 @@ pub struct State {
     /// What `locket:kernel/apps` sends a request to an app through.
     pub(crate) apps: web::Apps,
     config: WasiConfigVariables,
-    /// The database as the component accesses it, within its grants.
-    pub(crate) database: database::Client,
+    /// The context of each native component the component imports, as each connected it.
+    extensions: http::Extensions,
     /// The signer of `locket:kernel/identity`: the component's key, limited to its grant's audiences.
     pub(crate) identity: Signer,
     /// The context of `proc`: the programs listed in the grant.
@@ -77,14 +79,16 @@ impl fmt::Debug for State {
 }
 
 impl State {
-    /// Returns the state of the `generation`th instance of the component `name`, declared as
-    /// `component`, on `inner`'s host.
+    /// Returns the state of the `generation`th instance of the component `name` of
+    /// `assignment`, declared as `component`, on `inner`'s host, connected to each native
+    /// component its imports are routed to.
     ///
     /// # Errors
     ///
     /// Returns an error if a grant's directory or a sealed setting cannot be opened.
     pub(crate) fn new(
         inner: &Arc<Inner>,
+        assignment: &Assignment,
         name: &Name,
         component: &Component,
         generation: u64,
@@ -134,7 +138,10 @@ impl State {
             wasi.allow_ip_name_lookup(true);
         }
         let principal = inner.identity.principal(name);
-        let natives = &inner.natives;
+        let mut extensions = http::Extensions::new();
+        for native in natives(inner, assignment, name).into_values() {
+            native.connect(principal.clone(), &mut extensions);
+        }
         Ok(State {
             wasi: wasi.build(),
             table: ResourceTable::new(),
@@ -148,15 +155,21 @@ impl State {
                 component: name.clone(),
             },
             config: crate::setting::variables(&inner.identity, name, component, state.as_deref())?,
-            database: natives.database.client(principal),
+            extensions,
             identity: Signer::new(inner, name, Some(grants.audiences.clone())),
-            proc: proc::Granted::new(&grants.proc, natives.proc.clone()),
+            proc: proc::Granted::new(&grants.proc, inner.proc.clone()),
             sockets: Arc::clone(&inner.sockets),
             memory: Memory {
                 limit: usize::try_from(component.memory).unwrap_or(usize::MAX),
                 used: 0,
             },
         })
+    }
+
+    /// Returns the context of type `T` that a native component the instance imports added when
+    /// it connected ([`Native::connect`](crate::Native::connect)), or `None` if none did.
+    pub fn extension<T: Clone + Send + Sync + 'static>(&self) -> Option<&T> {
+        self.extensions.get::<T>()
     }
 
     /// Returns what an embedder's [`Sockets`] reaches of the instance: its resources, and the
@@ -199,9 +212,10 @@ impl WasiHttpView for State {
 /// other import must be in the component's world or belong to a package provided without a
 /// grant. A `wasi:` interface is linked to the kernel's implementation: `wasi:sockets` to the kernel's [`Sockets`] for a component with the grant and
 /// to wasmtime-wasi's, which refuse every use, for any other ([`sockets`]), and `wasi:http/client`
-/// to the exporter of `wasi:http/client` on this kernel. `locket:kernel/identity` and `locket:kernel/proc` are
-/// the kernel's, within the component's grants, as is `locket:kernel/apps`, and `locket:database`
-/// is the native component's ([`names::served`]). Any other import is linked to its route.
+/// to the exporter of `wasi:http/client` on this kernel. `locket:kernel/identity` and
+/// `locket:kernel/proc` are the kernel's, within the component's grants, as is
+/// `locket:kernel/apps` ([`names::served`]). An import routed to a registered native component is
+/// linked by that component. Any other import is linked to its route.
 ///
 /// # Errors
 ///
@@ -224,7 +238,9 @@ pub(crate) fn linker(
     signer::add_to_linker(&mut linker)?;
     proc::add_to_linker(&mut linker)?;
     web::add_to_linker(&mut linker)?;
-    crate::native::database::add_to_linker(&mut linker)?;
+    for native in natives(inner, assignment, name).into_values() {
+        native.add_to_linker(&mut linker)?;
+    }
     let stated = assignment
         .components
         .get(name)
@@ -242,12 +258,29 @@ pub(crate) fn linker(
         if names::served(import) {
             continue;
         }
-        assignment
+        let route = assignment
             .route(name, import)
             .ok_or_else(|| format_err!("no one component exports `{import}`"))?;
+        if inner.natives.contains_key(&route.target) {
+            continue;
+        }
         link::link(&mut linker, component, import, inner.route(name, import))?;
     }
     Ok(linker)
+}
+
+/// Returns the registered native components that `assignment` routes an import of the component
+/// `name` to, by name.
+fn natives(inner: &Inner, assignment: &Assignment, name: &Name) -> Natives {
+    let imports = (assignment.components.get(name))
+        .into_iter()
+        .flat_map(|component| &component.world.imports);
+    let targets = imports.filter_map(|import| assignment.route(name, import));
+    let registered = targets.filter_map(|route| {
+        let native = inner.natives.get(&route.target)?;
+        Some((route.target.clone(), Arc::clone(native)))
+    });
+    registered.collect::<BTreeMap<_, _>>()
 }
 
 /// Returns the randomness seed of the `generation`th instance of `name` on `host`, derived from

@@ -54,10 +54,7 @@ const CAUGHT_UP: u64 = 100;
 /// Starts and stops the member of the instance `shared` as the declarations it applies make its
 /// host one or not. Returns once the instance is dropped.
 pub(crate) async fn supervise(shared: Weak<Shared>) {
-    let Some(mut declarations) = shared
-        .upgrade()
-        .map(|shared| shared.declaration.subscribe())
-    else {
+    let Some(mut declarations) = shared.upgrade().map(|shared| shared.declaration.clone()) else {
         return;
     };
     let mut store: Option<Arc<Store>> = None;
@@ -182,7 +179,7 @@ impl Member {
             ),
             host,
             kernel: Arc::clone(&shared.kernel),
-            declarations: shared.declaration.subscribe(),
+            declarations: shared.declaration.clone(),
             raft,
             store,
             node,
