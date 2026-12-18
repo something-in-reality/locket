@@ -1,0 +1,32 @@
+# The fuzz targets, which cargo-fuzz builds and runs: each decoder of bytes that a host reads
+# from a file or a peer, over arbitrary bytes. `nix/gate` runs each target over its corpus in
+# corpus/<target>, and `nix/soak` runs it beyond. The crate is no member of the workspace, so
+# its own workspace keeps the workspace's builds free of libFuzzer.
+[package]
+name = "fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+identity = { path = "../crates/identity" }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "credential"
+path = "fuzz_targets/credential.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sealed"
+path = "fuzz_targets/sealed.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

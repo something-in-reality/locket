@@ -54,17 +54,25 @@
         lib.listToAttrs (crates "components");
 
       # The workspace's Cargo sources, its WIT with each link of a package's `deps/`, each
-      # `component.toml`, and the lock files the crates include; less the launcher, which is no
-      # member.
+      # `component.toml`, and the lock files the crates include; less the launcher and the fuzz
+      # targets, which are no members.
       src = lib.fileset.toSource {
         root = ../.;
-        fileset = lib.fileset.difference (lib.fileset.unions [
-          (craneLib.fileset.commonCargoSources ../.)
-          (lib.fileset.fileFilter (
-            file:
-            file.hasExt "wit" || file.hasExt "lock" || file.name == "component.toml" || file.type == "symlink"
-          ) ../.)
-        ]) ../bin/launcher;
+        fileset =
+          lib.fileset.difference
+            (lib.fileset.unions [
+              (craneLib.fileset.commonCargoSources ../.)
+              (lib.fileset.fileFilter (
+                file:
+                file.hasExt "wit" || file.hasExt "lock" || file.name == "component.toml" || file.type == "symlink"
+              ) ../.)
+            ])
+            (
+              lib.fileset.unions [
+                ../bin/launcher
+                ../fuzz
+              ]
+            );
       };
 
       # The registry's crates as Cargo.lock names them.

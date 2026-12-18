@@ -17,7 +17,8 @@
 #   clippy  Clippy with warnings denied, on the `locket` binary as it is released and on the
 #           workspace.
 #   test    The workspace's tests, with the arguments given to `cargo nextest run`, which reads
-#           nix/nextest.toml (nix/cg); then its doc tests, which nextest does not run.
+#           nix/nextest.toml (nix/cg); then its doc tests, which nextest does not run; then each
+#           fuzz target of fuzz/ over its corpus, each input once.
 #   doc     The workspace's rustdoc, with warnings denied.
 #   flake   With `--full` only: `nix flake check`, the flake's checks built in nix's sandbox
 #           (nix/checks.nix), once the dependency builds they reuse, `packages.deps`, are pinned as
@@ -104,8 +105,13 @@ step_clippy() {
 }
 
 step_test() {
+  local targets target
   nix/cg nextest run --workspace --locked --no-fail-fast "$@" || return
-  nix/cg test --doc --workspace --locked --no-fail-fast
+  nix/cg test --doc --workspace --locked --no-fail-fast || return
+  targets=$(nix/cg fuzz list) || return
+  for target in $targets; do
+    nix/cg fuzz run --sanitizer none "$target" -- -runs=0 || return
+  done
 }
 
 step_doc() {

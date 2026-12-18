@@ -47,6 +47,8 @@
         packages = [
           workspace.toolchain
           pkgs.cargo-nextest
+          # The fuzz targets of fuzz/, which the gate runs over their corpora.
+          pkgs.cargo-fuzz
           pkgs.wasm-tools
           config.treefmt.build.wrapper
           (command "locket-check" "check")

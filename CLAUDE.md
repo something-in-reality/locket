@@ -395,14 +395,15 @@ crates/{identity, schema, locket, net, kernel, database, manifest, infrastructur
 components/edge  components/secrets  components/shell
 components/system/{nix, nixos, nix-darwin}
 components/infrastructure/{cloudflare, github, google-cloud, hypervisor}
-tests  tests/guests/*  nix/
+tests  tests/guests/*  fuzz/  nix/
 ```
 
 Binaries are in `bin/`; the libraries they link, and the two libraries the components share, are
 in `crates/`; components are in `components/`, by area where an area has several. Each package
 is named after its directory, except the command's, `cli`, beside the SDK `locket`.
 `nix/tree.toml` lists every dependency a crate may have within the tree, and `tests/tests/tree.rs`
-checks cargo's dependency graph against it.
+checks cargo's dependency graph against it. `fuzz/` is cargo-fuzz's crate, outside the workspace:
+a target for each decoder of bytes that a host reads from a file or a peer.
 
 | Crate | Contents | May depend on |
 |---|---|---|
