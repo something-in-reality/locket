@@ -108,9 +108,9 @@ pub struct Declaration {
     /// The bucket in which the database keeps bodies, or `None` to keep them on the disk of each
     /// host with the role `database` or `replica`.
     pub bucket: Option<Bucket>,
-    /// The builders, in the order listed in the locket's file. The first builder for a platform
+    /// The builders, in the order listed in the locket's file. The first builder of a platform
     /// realises each derivation for that platform ([`Declaration::builds`]).
-    pub builders: Vec<Name>,
+    pub builders: Vec<Builder>,
     /// The edges, in order: the hosts with the role `edge`, which the locket's hostnames point to
     /// and on which `edge` listens on the public ports ([`edge::Table`](crate::edge::Table)). The
     /// first one orders the certificates ([`edge::orderer`](crate::edge::orderer)).
@@ -119,6 +119,28 @@ pub struct Declaration {
     pub components: BTreeMap<Name, Component>,
     /// Each topic, with its retention.
     pub topics: BTreeMap<TopicName, Retention>,
+}
+
+/// A host with the role `builder`, and the platforms it builds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Builder {
+    /// The host.
+    pub host: Name,
+    /// The platforms it builds: its own, or another whose builds nix's remote builders perform
+    /// for it, as a Mac's `nix.linux-builder` does.
+    pub platforms: BTreeSet<Platform>,
+}
+
+impl fmt::Display for Builder {
+    /// Writes the host and the platforms it builds: `laptop (aarch64-darwin aarch64-linux)`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let platforms: Vec<&str> = self
+            .platforms
+            .iter()
+            .map(|platform| platform.as_str())
+            .collect();
+        write!(f, "{} ({})", self.host, platforms.join(" "))
+    }
 }
 
 /// A machine.
@@ -569,8 +591,8 @@ impl Declaration {
     }
 
     /// Returns the host that serves a request for `component` sent from `from`: `from` if the
-    /// component runs there, otherwise the component's first host with the platform of `from`,
-    /// otherwise its first host.
+    /// component runs there, otherwise the component's first host that makes the platform of
+    /// `from` ([`Declaration::makes`]), otherwise its first host.
     ///
     /// Returns `None` for a component that no host runs.
     pub fn host<'a>(&'a self, component: &str, from: &'a str) -> Option<&'a str> {
@@ -578,13 +600,27 @@ impl Declaration {
         if component.runs_on(from) {
             return Some(from);
         }
-        let platform = |host: &str| self.hosts.get(host).map(|host| host.platform);
-        let from = platform(from);
-        let same = component
-            .hosts
-            .iter()
-            .find(|host| from.is_some() && platform(host) == from);
-        same.or(component.hosts.first()).map(Name::as_str)
+        let from = self.hosts.get(from).map(|host| host.platform);
+        let making = (component.hosts.iter())
+            .find(|host| from.is_some_and(|platform| self.makes(host, platform)));
+        making.or(component.hosts.first()).map(Name::as_str)
+    }
+
+    /// Returns whether `host` makes `platform`: a builder makes each platform it builds, and any
+    /// other host its own platform.
+    pub fn makes(&self, host: &str, platform: Platform) -> bool {
+        match self.builders.iter().find(|builder| builder.host == host) {
+            Some(builder) => builder.platforms.contains(&platform),
+            None => self
+                .hosts
+                .get(host)
+                .is_some_and(|host| host.platform == platform),
+        }
+    }
+
+    /// Returns the builder of `platform`: the first builder that builds it.
+    pub fn builder(&self, platform: Platform) -> Option<&Builder> {
+        (self.builders.iter()).find(|builder| builder.platforms.contains(&platform))
     }
 
     /// Returns the store paths that `host` needs in its store: its system and each app assigned
@@ -600,15 +636,11 @@ impl Declaration {
     }
 
     /// Returns the store paths that the builder `host` builds: each [`Built`] in the declaration
-    /// whose derivation builds on a platform for which `host` is the first builder.
+    /// whose derivation builds on a platform of which `host` is the builder
+    /// ([`Declaration::builder`]).
     pub fn builds<'a>(&'a self, host: &str) -> impl Iterator<Item = &'a Built> {
-        let first = |platform: Platform| {
-            self.builders
-                .iter()
-                .find(|builder| self.hosts.get(*builder).map(|b| b.platform) == Some(platform))
-        };
         let builds = move |built: &&Built| {
-            first(built.derivation.platform).is_some_and(|builder| builder == host)
+            (self.builder(built.derivation.platform)).is_some_and(|builder| builder.host == host)
         };
         let systems = self.hosts.values().filter_map(|host| host.system.as_ref());
         let apps = self.components.values().filter_map(Component::built);
@@ -1029,7 +1061,11 @@ mod tests {
         ] {
             assert_eq!(writes(&declaration, &host, key), written, "{host}: `{key}`");
         }
-        declaration.builders.insert(0, CLOUD);
+        let cloud = Builder {
+            host: CLOUD,
+            platforms: BTreeSet::from([Platform::Aarch64Linux]),
+        };
+        declaration.builders.insert(0, cloud);
         assert!(writes(&declaration, &CLOUD, &linux));
         assert!(!writes(&declaration, &GUEST, &linux));
     }
@@ -1180,7 +1216,7 @@ mod tests {
     fn schemas() {
         expect![[r#"
             Signed f080ca28107b4521
-            Declaration 859431033260501b
+            Declaration 64261fa4beff90cd
             Host 673898708a9cc2a8
             Platform 4ca45adfd164c8cd
             Machine b8be30b0b91c6c78

@@ -320,7 +320,7 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + topic locket:status@4: compacted to the newest event per key
             + topic locket:switch@4: kept 30 days
             + bodies: each member's disk
-            + builders: guest, laptop
+            + builders: guest (aarch64-linux), laptop (aarch64-darwin)
             + databases: cloud
             + edges: cloud
             + grants edge: state; sockets; topics locket:certificate@4 write, locket:declaration@6 read

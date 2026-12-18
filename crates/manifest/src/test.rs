@@ -54,6 +54,7 @@ pub fn host(platform: Platform, roles: impl IntoIterator<Item = Role>) -> Host {
         platform,
         machine: None,
         roles: roles.into_iter().collect::<BTreeSet<_>>(),
+        builds: BTreeSet::from([platform]),
         modules: vec!["base".parse().expect("a module")],
         users: Vec::new(),
     }

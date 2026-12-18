@@ -124,6 +124,9 @@ A locket is a directory that is also a standard flake.
   key or vendor, or a value of the wrong type, fails `nix eval`, which names the option's path.
   Each locket's file is evaluated the same way; a locket or host named twice in the directory
   fails `nix eval`.
+- A host with the role `builder` builds the platforms of its `builds`, by default its own. A
+  platform it does not run is built through nix's remote builders, as a Mac's
+  `nix.linux-builder` builds Linux. The first builder of a platform, by name, builds for it.
 - `nix build .#options` renders the reference of `locket.nix`, including what each *role* runs,
   of `services.locket`, and of the `locket.<attr>` options through which a module tells locket
   everything: its hostnames, sealed files, buckets and users.

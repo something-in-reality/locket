@@ -10,7 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use identity::{Root, Seed};
 
-use crate::declaration::{Built, Component, Declaration, Grants, Host, Platform, Source, World};
+use crate::declaration::{
+    Builder, Built, Component, Declaration, Grants, Host, Platform, Source, World,
+};
 use crate::interface::http::HANDLER as HTTP_HANDLER;
 use crate::kernel::{State, Status};
 use crate::nix::{Derivation, StorePath};
@@ -135,7 +137,16 @@ pub fn declaration() -> Declaration {
         databases: vec![CLOUD],
         replicas: Vec::new(),
         bucket: None,
-        builders: vec![GUEST, LAPTOP],
+        builders: vec![
+            Builder {
+                host: GUEST,
+                platforms: BTreeSet::from([Platform::Aarch64Linux]),
+            },
+            Builder {
+                host: LAPTOP,
+                platforms: BTreeSet::from([Platform::Aarch64Darwin]),
+            },
+        ],
         edges: vec![CLOUD],
         components,
         topics: crate::retention().into_iter().collect(),

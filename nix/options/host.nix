@@ -1,5 +1,10 @@
 # A host of the locket, `hosts.<host>`.
-{ lib, platforms, ... }:
+{
+  config,
+  lib,
+  platforms,
+  ...
+}:
 let
   inherit (lib) mkOption types;
   inherit (import ./types.nix lib) part user vendor;
@@ -29,7 +34,18 @@ in
       );
       default = [ ];
       example = [ "builder" ];
-      description = "The host's roles: `database` is a voter of the database, `replica` keeps a full copy of it that never blocks a write, `builder` builds for its platform (the first by name, where a platform has several), `edge` is reachable from the internet and serves the hostnames.";
+      description = "The host's roles: `database` is a voter of the database, `replica` keeps a full copy of it that never blocks a write, `builder` builds the platforms of `builds` (the first by name, where a platform has several builders), `edge` is reachable from the internet and serves the hostnames.";
+    };
+
+    builds = mkOption {
+      type = types.listOf (types.enum platforms);
+      default = [ config.platform ];
+      defaultText = lib.literalExpression "[ platform ]";
+      example = [
+        "aarch64-darwin"
+        "aarch64-linux"
+      ];
+      description = "The platforms the host builds where it has the role `builder`: its own, and any other whose builds nix's remote builders perform for it, as a Mac's `nix.linux-builder` does.";
     };
 
     modules = mkOption {

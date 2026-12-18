@@ -127,6 +127,9 @@
       "apps": {},
       "hosts": {
         "arm": {
+          "builds": [
+            "aarch64-linux"
+          ],
           "modules": [
             "base/host",
             "web/site"
@@ -138,6 +141,9 @@
           "users": []
         },
         "exeter": {
+          "builds": [
+            "x86_64-linux"
+          ],
           "modules": [
             "base/host",
             "mail"
@@ -153,6 +159,9 @@
           ]
         },
         "mac": {
+          "builds": [
+            "aarch64-darwin"
+          ],
           "modules": [
             "base/host"
           ],

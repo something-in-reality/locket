@@ -423,6 +423,7 @@ impl Deploy<'_> {
         }
         let unmade: BTreeSet<Name> = late.difference(&created).chain(&lost).cloned().collect();
         let builders = (declaration.builders.iter())
+            .map(|builder| &builder.host)
             .filter(|builder| declaration.builds(builder).next().is_some());
         let mut copied = true;
         for builder in builders {

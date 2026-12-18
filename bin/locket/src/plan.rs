@@ -720,11 +720,13 @@ fn parts(declaration: &Declaration) -> BTreeMap<(Kind, String), Part> {
             Part::text(retention(kept)),
         );
     }
+    let named = |hosts: &[Name]| hosts.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let builders = (declaration.builders.iter()).map(ToString::to_string);
     let roles = [
-        ("databases", &declaration.databases),
-        ("replicas", &declaration.replicas),
-        ("builders", &declaration.builders),
-        ("edges", &declaration.edges),
+        ("databases", named(&declaration.databases)),
+        ("replicas", named(&declaration.replicas)),
+        ("builders", builders.collect()),
+        ("edges", named(&declaration.edges)),
     ];
     for (role, hosts) in roles.into_iter().filter(|(_, hosts)| !hosts.is_empty()) {
         parts.insert((Kind::Role, role.to_owned()), Part::text(hosts.join(", ")));
@@ -839,7 +841,9 @@ fn reached(grants: &Grants) -> String {
 
 #[cfg(test)]
 mod tests {
-    use schema::declaration::Grants;
+    use std::collections::BTreeSet;
+
+    use schema::declaration::{Builder, Grants, Platform};
     use schema::test::{GUEST, LAPTOP};
 
     use super::{changes, reached};
@@ -862,14 +866,17 @@ mod tests {
         let mut declaration = running.clone();
         let guest = declaration.hosts.get_mut(&GUEST).expect("guest");
         guest.system = None;
-        declaration.builders = vec![LAPTOP];
+        declaration.builders = vec![Builder {
+            host: LAPTOP,
+            platforms: BTreeSet::from([Platform::Aarch64Darwin]),
+        }];
         let lines = changes(Some(&running), &declaration);
         let changed: Vec<&Line> = (lines.iter())
             .filter(|line| !matches!(line, Line::Change(Mark::Same, _)))
             .collect();
         let expected = [
             Line::change(Mark::Change, "host guest: system"),
-            Line::change(Mark::Change, "builders: laptop"),
+            Line::change(Mark::Change, "builders: laptop (aarch64-darwin)"),
         ];
         assert_eq!(changed, expected.iter().collect::<Vec<_>>());
     }

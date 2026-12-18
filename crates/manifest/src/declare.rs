@@ -52,10 +52,12 @@ pub fn apps(locket: &Locket) -> Result<BTreeMap<Name, Platform>, Error> {
     Ok(apps)
 }
 
-/// Returns the platforms of `locket`'s builders.
+/// Returns the platforms that `locket`'s builders build.
 fn platforms(locket: &Locket) -> BTreeSet<Platform> {
     let builders = locket.with(Role::Builder);
-    builders.map(|name| locket.hosts[name].platform).collect()
+    (builders.flat_map(|name| &locket.hosts[name].builds))
+        .copied()
+        .collect()
 }
 
 /// Returns the components that the operator's kernel runs, which no declaration contains. These
@@ -351,7 +353,12 @@ impl Manifest<'_> {
                 .collect(),
             databases,
             bucket: None,
-            builders: locket.with(Role::Builder).cloned().collect(),
+            builders: (locket.with(Role::Builder))
+                .map(|name| declaration::Builder {
+                    host: name.clone(),
+                    platforms: locket.hosts[name].builds.clone(),
+                })
+                .collect(),
             edges: locket.with(Role::Edge).cloned().collect(),
             components,
             topics,
@@ -823,11 +830,19 @@ mod tests {
         let roles = [
             &declaration.databases,
             &declaration.replicas,
-            &declaration.builders,
             &declaration.edges,
         ];
         let exeter = vec![EXETER];
-        assert_eq!(roles, [&exeter, &vec![], &vec![ARM, EXETER, MAC], &exeter]);
+        assert_eq!(roles, [&exeter, &vec![], &exeter]);
+        let builders: Vec<(&Name, Vec<Platform>)> = (declaration.builders.iter())
+            .map(|builder| (&builder.host, builder.platforms.iter().copied().collect()))
+            .collect();
+        let builds = [
+            (&ARM, vec![Platform::Aarch64Linux]),
+            (&EXETER, vec![Platform::X8664Linux]),
+            (&MAC, vec![Platform::Aarch64Darwin]),
+        ];
+        assert_eq!(builders, builds);
         assert_eq!((declaration.locket, declaration.serial), (FIXTURE, 0));
     }
 

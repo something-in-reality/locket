@@ -287,7 +287,7 @@ impl Nix {
         let mut evaluated = BTreeMap::new();
         let builders: BTreeSet<Platform> = (locket.hosts.values())
             .filter(|host| host.roles.contains(&Role::Builder))
-            .map(|host| host.platform)
+            .flat_map(|host| host.builds.iter().copied())
             .collect();
         for (name, host) in &locket.hosts {
             let mut state = self.0.lock();

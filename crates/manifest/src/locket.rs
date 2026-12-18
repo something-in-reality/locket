@@ -44,6 +44,10 @@ pub struct Host {
     pub machine: Option<Vendored<Machine>>,
     /// The host's roles.
     pub roles: BTreeSet<Role>,
+    /// The platforms the host builds where it has the role `builder`: its own, unless the file
+    /// configures others.
+    #[serde_as(as = "BTreeSet<DisplayFromStr>")]
+    pub builds: BTreeSet<Platform>,
     /// The parts the host's system is composed of.
     pub modules: Vec<Part>,
     /// The host's users, each `users/<user>/`.

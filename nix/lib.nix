@@ -295,13 +295,13 @@ let
     };
 
   # The app `name` of the locket `locket` as the command reads it: its input's source in the
-  # store, and its package `default`'s store path and derivation on each platform of a builder.
+  # store, and its package `default`'s store path and derivation on each platform a builder builds.
   app =
     locket: name: _:
     let
       input = inputs.${name} or (throw "no flake input `${name}` for the app `${name}`");
       builders = lib.unique (
-        map (host: host.platform) (
+        lib.concatMap (host: host.builds) (
           lib.filter (host: lib.elem "builder" host.roles) (lib.attrValues (hostsOf locket))
         )
       );
