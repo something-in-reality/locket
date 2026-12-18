@@ -50,7 +50,8 @@ impl Guest for Component {
         let hosts = mac()?.hosts().await?;
         let held = hosts.into_iter().map(|host| Held {
             host,
-            addresses: Vec::new(),
+            external: Vec::new(),
+            internal: None,
         });
         Ok(held.collect())
     }
@@ -75,7 +76,7 @@ mod bindings {
         world: "locket:hypervisor-component/hypervisor",
         with: {
             "locket:kernel/types@3.0.0": ::locket::types,
-            "locket:infrastructure/types@2.0.0": ::locket::schema::provider::types,
+            "locket:infrastructure/types@3.0.0": ::locket::schema::provider::types,
             "locket:kernel/proc@3.0.0": ::locket::proc,
             "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
         },

@@ -66,7 +66,7 @@ mod bindings {
             "locket:kernel/types@3.0.0": ::locket::types,
             "locket:database/database@1.0.0": ::locket::database,
             "wasi:http/handler@0.3.2": generate,
-            "locket:edge/edge@1.0.0": generate,
+            "locket:edge/edge@2.0.0": generate,
             "wasi:cli/run@0.3.2": generate,
             "wasi:http/client@0.3.2": generate,
         },
@@ -98,7 +98,7 @@ impl Peer for Edge {
     async fn connect(
         host: String,
         target: Target,
-        header: Vec<u8>,
+        header: Option<Vec<u8>>,
         sent: StreamReader<u8>,
     ) -> Result<StreamReader<u8>, Refusal> {
         let target = match target {

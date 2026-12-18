@@ -1,4 +1,4 @@
-package locket:infrastructure@2.0.0;
+package locket:infrastructure@3.0.0;
 
 /// The values of the package's interfaces. A component that exports one of them reuses the types
 /// `schema` generates from this interface, through the `with` option of its bindings.
@@ -124,8 +124,11 @@ interface types {
         /// The host's name.
         host: string,
 
-        /// The addresses the account assigned it: its external ones, then its internal one.
-        addresses: list<string>,
+        /// The external addresses the account assigned it.
+        external: list<string>,
+
+        /// The internal address the account assigned it, where it has one.
+        internal: option<string>,
     }
 
     // `dns`: a DNS record.

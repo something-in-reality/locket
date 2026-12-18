@@ -85,17 +85,17 @@ fn same_family(one: SocketAddr, other: SocketAddr) -> (SocketAddr, SocketAddr) {
     (mapped(one), mapped(other))
 }
 
-/// Connects to `target` on `host`, and writes `header` to it: here, or through `locket:edge` to
-/// the edge of another host.
+/// Connects to `target` on `host`, and writes `header` to it where there is one: here, or through
+/// `locket:edge` to the edge of another host.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Reject`] if the host serves no such target, and [`Error::Retry`] if the target
 /// does not answer.
-pub(crate) async fn open(host: &Name, target: Target, header: Vec<u8>) -> Result<Opened> {
+pub(crate) async fn open(host: &Name, target: Target, header: Option<Vec<u8>>) -> Result<Opened> {
     let served = state::served().ok_or_else(|| Error::Retry("no declaration yet".into()))?;
     if served.host.as_ref() == Some(host) {
-        return open_here(&served, target, &header).await;
+        return open_here(&served, target, header.as_deref()).await;
     }
     let (writer, reader) = wit_stream::new::<u8>();
     let target = match target {
@@ -107,8 +107,9 @@ pub(crate) async fn open(host: &Name, target: Target, header: Vec<u8>) -> Result
     Ok(Opened::Carried(Duplex::new(returned, writer)))
 }
 
-/// Connects to `target` on this host, as `served` allows it, and writes `header` to it.
-async fn open_here(served: &Served, target: Target, header: &[u8]) -> Result<Opened> {
+/// Connects to `target` on this host, as `served` allows it, and writes `header` to it, where
+/// there is one.
+async fn open_here(served: &Served, target: Target, header: Option<&[u8]>) -> Result<Opened> {
     let refused = |reason: String| Err(Error::Reject(reason));
     match target {
         Target::Port(port) if served.forwards_to(port) => {
@@ -116,8 +117,10 @@ async fn open_here(served: &Served, target: Target, header: &[u8]) -> Result<Ope
             let mut socket = Tcp::connect(address)
                 .await
                 .map_err(|code| Error::Retry(format!("failed to connect to {address}: {code}")))?;
-            socket.write_all(header).await.map_err(failed)?;
-            socket.flush().await.map_err(failed)?;
+            if let Some(header) = header {
+                socket.write_all(header).await.map_err(failed)?;
+                socket.flush().await.map_err(failed)?;
+            }
             Ok(Opened::Socket(socket))
         }
         Target::Port(port) => refused(format!("no hostname of this host is forwarded to {port}")),
@@ -160,14 +163,14 @@ where
 pub(crate) async fn accept(
     host: &str,
     target: Target,
-    header: Vec<u8>,
+    header: Option<Vec<u8>>,
     sent: StreamReader<u8>,
 ) -> Result<StreamReader<u8>> {
     let served = state::served().ok_or_else(|| Error::Retry("no declaration yet".into()))?;
     if served.host.as_ref().is_none_or(|here| here != host) {
         return Err(Error::Reject(format!("this is not the edge of `{host}`")));
     }
-    let opened = open_here(&served, target, &header).await?;
+    let opened = open_here(&served, target, header.as_deref()).await?;
     let (writer, returned) = wit_stream::new::<u8>();
     // A connection that ends with an error is one its client or its target reset.
     wit_bindgen::spawn_local(async move { drop(join(Duplex::new(sent, writer), opened).await) });

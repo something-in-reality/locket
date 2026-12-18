@@ -754,15 +754,15 @@ pub(crate) fn addressed(listed: &Listed, locket: &Locket) -> Vec<machines::Held>
     ours.filter_map(|instance| {
         Some(machines::Held {
             host: instance.labels.get(HOST)?.clone(),
-            addresses: addresses(instance),
+            external: external(instance),
+            internal: internal(instance),
         })
     })
     .collect()
 }
 
-/// Returns the addresses of `instance`: its external IPv4 and IPv6 addresses, then its internal
-/// address.
-pub(crate) fn addresses(instance: &Instance) -> Vec<String> {
+/// Returns the external IPv4 and IPv6 addresses of `instance`.
+pub(crate) fn external(instance: &Instance) -> Vec<String> {
     let interfaces = &instance.network_interfaces;
     let external = interfaces.iter().flat_map(|interface| {
         let v4 = interface
@@ -775,10 +775,12 @@ pub(crate) fn addresses(instance: &Instance) -> Vec<String> {
             .filter_map(|config| config.external_ipv6.clone());
         v4.chain(v6)
     });
-    let internal = interfaces
-        .iter()
-        .filter_map(|interface| interface.network_ip.clone());
-    external.chain(internal).collect()
+    external.collect()
+}
+
+/// Returns the internal address of `instance`: that of its first network interface that has one.
+pub(crate) fn internal(instance: &Instance) -> Option<String> {
+    (instance.network_interfaces.iter()).find_map(|interface| interface.network_ip.clone())
 }
 
 /// Returns whether changing `from` to `to` replaces the instance, that is, whether the zone or

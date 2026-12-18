@@ -1,4 +1,4 @@
-package locket:edge@1.0.0;
+package locket:edge@2.0.0;
 
 /// The requests between the instances of `edge`: a connection carried from the edge that accepted
 /// it to the edge of the host that serves it, or that the host software's proxy reaches the
@@ -21,11 +21,11 @@ interface edge {
     }
 
     /// Connects `sent` to `target` on `host`, first writing `header`, a PROXY protocol version 2
-    /// header, or nothing if it is empty; and returns the bytes the target sends back. Each stream
-    /// ends when its side of the connection ends.
+    /// header, where there is one; and returns the bytes the target sends back. Each stream ends
+    /// when its side of the connection ends.
     ///
     /// `reject` where `host`'s edge has no such target; `retry` where the target refuses or does
     /// not answer.
-    connect: async func(host: string, target: target, header: list<u8>, sent: stream<u8>)
+    connect: async func(host: string, target: target, header: option<list<u8>>, sent: stream<u8>)
         -> result<stream<u8>, error>;
 }

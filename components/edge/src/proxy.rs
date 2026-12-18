@@ -78,7 +78,7 @@ async fn serve(mut connection: Tcp) -> Result<()> {
     let exit = locket::schema::edge::exit(&served.declaration, here).cloned();
     let target = Target::Internet(destination.host.clone(), destination.port);
     let opened = match exit {
-        Some(exit) => carry::open(&exit, target, Vec::new()).await,
+        Some(exit) => carry::open(&exit, target, None).await,
         None => Err(Error::Reject("the locket has no edge".into())),
     };
     match opened {

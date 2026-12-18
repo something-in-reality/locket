@@ -91,7 +91,7 @@ async fn route(port: u16, mut connection: Tcp) -> Result<()> {
     if hello.challenge() {
         let orderer = locket::schema::edge::orderer(&served.declaration).cloned();
         let orderer = orderer.ok_or_else(|| Error::Reject("the locket has no edge".into()))?;
-        let opened = carry::open(&orderer, Target::Challenge, Vec::new()).await?;
+        let opened = carry::open(&orderer, Target::Challenge, None).await?;
         drop(carry::join(connection, opened).await);
         return Ok(());
     }
@@ -144,11 +144,7 @@ where
     T: AsyncRead + AsyncWrite + Unpin,
 {
     let forward = forwarded.forward;
-    let header = if forward.proxy {
-        carry::header(client, server, name, terminated)
-    } else {
-        Vec::new()
-    };
+    let header = (forward.proxy).then(|| carry::header(client, server, name, terminated));
     let opened = carry::open(&forwarded.host, Target::Port(forward.port), header).await?;
     drop(carry::join(io, opened).await);
     Ok(())

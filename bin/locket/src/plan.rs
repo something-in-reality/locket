@@ -151,7 +151,8 @@ impl Providers<'_> {
             match self.ask(asked, &request).await {
                 Ok(machines) => {
                     let held = machines.into_iter().filter_map(|machine| {
-                        Some((machine.host.parse().ok()?, machine.addresses))
+                        let addresses = machine.external.into_iter().chain(machine.internal);
+                        Some((machine.host.parse().ok()?, addresses.collect()))
                     });
                     addresses.extend(held);
                 }
