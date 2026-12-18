@@ -12,12 +12,24 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
+bytes = "1"
+futures = { version = "0.3", default-features = false, features = ["executor", "std"] }
 identity = { path = "../crates/identity" }
 libfuzzer-sys = "0.4"
+net = { path = "../crates/net" }
+schema = { path = "../crates/schema" }
+serde = "1"
 
 [[bin]]
 name = "credential"
 path = "fuzz_targets/credential.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frames"
+path = "fuzz_targets/frames.rs"
 test = false
 doc = false
 bench = false
