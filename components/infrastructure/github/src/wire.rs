@@ -1,5 +1,6 @@
 //! The parts of GitHub's REST API used for owners, organizations, memberships and repositories.
 
+use http::{StatusCode, header};
 use infrastructure::http::{Answer, Reason};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
@@ -31,25 +32,53 @@ fn detail(error: &Value) -> Option<String> {
     }
 }
 
-/// Returns the reason in the body of the error response `answer`: its message, followed by its
-/// errors if it has any. A rate limit, primary or secondary, is transient.
-pub(crate) fn reason(answer: &Answer) -> Option<Reason> {
-    let failure: Failure = serde_json::from_slice(&answer.body).ok()?;
+/// The header that counts the requests left before GitHub's primary rate limit resets.
+const REMAINING: &str = "x-ratelimit-remaining";
+
+/// Returns the message in the body `body` of an error response, followed by its errors if it has
+/// any.
+fn message(body: &[u8]) -> Option<String> {
+    let failure: Failure = serde_json::from_slice(body).ok()?;
     let details: Vec<String> = failure.errors.iter().filter_map(detail).collect();
-    let message = if details.is_empty() {
-        failure.message
+    if details.is_empty() {
+        Some(failure.message)
     } else {
-        format!("{}: {}", failure.message, details.join("; "))
-    };
-    let transient = message.to_lowercase().contains("rate limit");
-    Some(Reason { message, transient })
+        Some(format!("{}: {}", failure.message, details.join("; ")))
+    }
+}
+
+/// Returns whether `answer` is GitHub's rate limit: a 403 or 429 with `retry-after`, a secondary
+/// limit, or with no requests remaining, the primary limit.
+fn limited(answer: &Answer) -> bool {
+    let status = answer.status;
+    let refused = status == StatusCode::FORBIDDEN || status == StatusCode::TOO_MANY_REQUESTS;
+    let headers = &answer.headers;
+    let exhausted = headers
+        .get(REMAINING)
+        .is_some_and(|remaining| remaining == "0");
+    refused && (headers.contains_key(header::RETRY_AFTER) || exhausted)
+}
+
+/// Returns the reason of the error response `answer`: the message in its body, transient if it
+/// is a rate limit. A rate limit has a reason even if its body has no message.
+pub(crate) fn reason(answer: &Answer) -> Option<Reason> {
+    let message = message(&answer.body);
+    if !limited(answer) {
+        return message.map(|message| Reason {
+            message,
+            transient: false,
+        });
+    }
+    Some(Reason {
+        message: message.unwrap_or_else(|| "rate limit exceeded".to_owned()),
+        transient: true,
+    })
 }
 
 /// Returns whether `body`, GitHub's 422 response to a change of a repository's visibility, says
 /// that the repository already has that visibility.
 pub(crate) fn unchanged(body: &[u8]) -> bool {
-    let failure: Option<Failure> = serde_json::from_slice(body).ok();
-    failure.is_some_and(|failure| failure.message.to_lowercase().contains("visibility is already"))
+    message(body).is_some_and(|message| message.to_lowercase().contains("visibility is already"))
 }
 
 /// Returns the `T` in a field, or `T`'s default if GitHub returns `null` or omits the field.
@@ -170,5 +199,67 @@ impl Repository {
             .into_iter()
             .filter_map(|(field, value)| Some((field.to_owned(), value?)));
         Value::Object(held.collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bytes::Bytes;
+    use http::{HeaderMap, HeaderValue, StatusCode};
+    use infrastructure::http::Answer;
+    use locket::schema::Transient as _;
+
+    use super::*;
+
+    /// Returns GitHub's response with `status` and `headers`, and a body with a message.
+    fn answered(status: StatusCode, headers: &[(&'static str, &'static str)]) -> Answer {
+        let headers = headers.iter().map(|&(name, value)| {
+            (
+                name.parse().expect("a header"),
+                HeaderValue::from_static(value),
+            )
+        });
+        Answer {
+            host: "api.github.com".to_owned(),
+            status,
+            headers: headers.collect::<HeaderMap>(),
+            body: Bytes::from_static(br#"{"message":"API rate limit exceeded"}"#),
+        }
+    }
+
+    /// Returns whether the error that `answer` is refused with is transient.
+    fn transient(answer: Answer) -> bool {
+        let refused = answer.success(reason).expect_err("an error status");
+        refused.is_transient()
+    }
+
+    #[test]
+    fn a_forbidden_response_with_no_requests_remaining_is_transient() {
+        let answer = answered(StatusCode::FORBIDDEN, &[(REMAINING, "0")]);
+        assert!(transient(answer));
+    }
+
+    #[test]
+    fn a_forbidden_response_with_retry_after_is_transient() {
+        let answer = answered(StatusCode::FORBIDDEN, &[("retry-after", "60")]);
+        assert!(transient(answer));
+    }
+
+    #[test]
+    fn a_forbidden_response_with_requests_remaining_is_not_transient() {
+        let answer = answered(StatusCode::FORBIDDEN, &[(REMAINING, "4999")]);
+        assert!(!transient(answer));
+    }
+
+    #[test]
+    fn a_rate_limit_is_read_by_its_headers_not_its_message() {
+        assert!(!transient(answered(StatusCode::FORBIDDEN, &[])));
+    }
+
+    #[test]
+    fn a_rate_limit_without_a_message_is_transient() {
+        let mut answer = answered(StatusCode::FORBIDDEN, &[("retry-after", "1")]);
+        answer.body = Bytes::new();
+        assert!(transient(answer));
     }
 }
