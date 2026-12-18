@@ -32,7 +32,7 @@ mod secrets;
 #[cfg(feature = "test-utils")]
 pub mod test;
 
-pub use component::{Class, Component, Definition, Place};
+pub use component::{Class, Component, Definition, Place, Runs};
 pub use declare::{Declared, apps, command, guest_credential};
 pub use error::Error;
 pub use evaluated::{Bucket, Evaluation, Flake, Input, Printed, Record, System};

@@ -19,7 +19,7 @@ use crate::files::filed;
 use crate::secrets::{self, Note};
 use crate::{
     Account, Class, Definition, Error, Evaluation, Locket, Machine, Manifest, Place, Printed, Role,
-    SecretFile, accounts,
+    Runs, SecretFile, accounts,
 };
 
 /// The declaration without the buckets' access, with the machines and buckets each vendor must
@@ -112,8 +112,8 @@ pub fn command(
 /// configures an account for it.
 fn commands(locket: &Locket, name: &Name, stated: &Definition) -> bool {
     let runs = &stated.component.runs;
-    runs.contains(&Place::Command)
-        || (runs.contains(&Place::Account)
+    runs.lists(Place::Command)
+        || (runs.lists(Place::Account)
             && (locket.accounts.get(name)).is_some_and(|accounts| !accounts.is_empty()))
 }
 
@@ -140,11 +140,8 @@ pub(crate) fn placements(
         .map(|(component, stated)| {
             let runs = &stated.component.runs;
             let hosts = locket.hosts.iter().filter(|(_, host)| {
-                runs.contains(&Place::Class(Class::from(host.platform)))
-                    || host
-                        .roles
-                        .iter()
-                        .any(|&role| runs.contains(&Place::Role(role)))
+                runs.lists(Place::Class(Class::from(host.platform)))
+                    || host.roles.iter().any(|&role| runs.lists(Place::Role(role)))
             });
             let hosts = hosts.map(|(name, _)| name.clone()).collect();
             (component.clone(), hosts)
@@ -247,7 +244,7 @@ impl Manifest<'_> {
                 continue;
             };
             let stated = &flake.definition;
-            if !stated.component.runs.is_empty() {
+            if stated.component.runs != Runs::Placed {
                 return Err(Error::Runs(name.clone()));
             }
             if stated.component.grants.sockets {

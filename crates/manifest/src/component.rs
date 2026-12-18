@@ -47,10 +47,10 @@ pub struct Component {
     /// The maximum memory of an instance, in bytes, written as a size such as `64 MiB`.
     #[serde(deserialize_with = "memory")]
     pub memory: u64,
-    /// Where a component of locket's release runs. Empty for an app, which the locket's file
-    /// places.
+    /// Where the component runs: each place `runs` lists, for a component of locket's release,
+    /// or where the locket's file places it, for an app.
     #[serde(default)]
-    pub runs: BTreeSet<Place>,
+    pub runs: Runs,
     /// The component's settings, each with its value.
     #[serde(default)]
     pub settings: BTreeMap<String, String>,
@@ -61,6 +61,32 @@ pub struct Component {
     /// Each topic the component produces, with the topic's retention.
     #[serde(default, deserialize_with = "topics")]
     pub topics: BTreeMap<TopicName, Retention>,
+}
+
+/// Where a component runs, by its `component.toml`'s `runs`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "BTreeSet<Place>")]
+pub enum Runs {
+    /// The file has no `runs`: the component runs where the locket's file places it, as an app
+    /// does (`apps.<app>.hosts`).
+    #[default]
+    Placed,
+    /// Each place that `runs` lists, as a component of locket's release does.
+    Listed(BTreeSet<Place>),
+}
+
+impl From<BTreeSet<Place>> for Runs {
+    fn from(places: BTreeSet<Place>) -> Runs {
+        Runs::Listed(places)
+    }
+}
+
+impl Runs {
+    /// Returns whether `runs` lists `place`.
+    #[must_use]
+    pub fn lists(&self, place: Place) -> bool {
+        matches!(self, Runs::Listed(places) if places.contains(&place))
+    }
 }
 
 /// Where a component of locket's release runs: on each host of a class or a role, or in the
@@ -253,7 +279,7 @@ impl Component {
     pub fn unstated() -> Component {
         Component {
             memory: Component::MEMORY,
-            runs: BTreeSet::new(),
+            runs: Runs::Placed,
             settings: BTreeMap::new(),
             grants: Grants::default(),
             topics: BTreeMap::new(),
@@ -393,7 +419,7 @@ fn topics<'de, D: Deserializer<'de>>(
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
 
     use schema::declaration::{Grants, Mode, World};
     use schema::{Retention, TopicName};
@@ -471,7 +497,7 @@ mod tests {
                     [topics.\"site:state\"]\ncompact = true\n";
         let stated = Component {
             memory: 64 << 20,
-            runs: BTreeSet::new(),
+            runs: Runs::Placed,
             settings: BTreeMap::new(),
             grants: Grants {
                 proc: vec!["git".to_owned()],
