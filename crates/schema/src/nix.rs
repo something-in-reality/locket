@@ -1,6 +1,6 @@
 //! The nix values and topics: a store path, the derivation that builds it, a builder's [`Build`]
 //! of a derivation, a host's [`Switch`] to the declaration, and the rule that both follow
-//! ([`due`]).
+//! ([`Attempt`]).
 //!
 //! The declaration lists each system and app as a store path and its derivation
 //! ([`Built`](crate::declaration::Built)). The first builder for a derivation's platform realises

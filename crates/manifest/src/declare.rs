@@ -64,7 +64,7 @@ fn platforms(locket: &Locket) -> BTreeSet<Platform> {
 ///
 /// # Errors
 ///
-/// Returns the errors of [`Component::grants`].
+/// Returns the errors of [`Component::grants`](crate::Component::grants).
 pub fn command(
     files: &Files,
     release: &BTreeMap<Name, Definition>,
@@ -161,19 +161,19 @@ impl Manifest<'_> {
     /// app runs from its build's output where the locket's file places it. Each native component
     /// runs on every host. A host's `locket.serve` is its [`serve`](declaration::Host::serve),
     /// which the edges serve. The key of each served hostname's certificate is sealed to its
-    /// holders, and the ACME account's to the orderer, as settings of `edge` ([`certify`]).
+    /// holders, and the ACME account's to the orderer, as settings of `edge` (`certify`).
     ///
     /// # Errors
     ///
     /// Returns [`Error::NoDatabase`] if no host has the role `database`, [`Error::Unbuildable`] for a host
     /// whose platform has no builder, [`Error::Reserved`] for an app with the name of a component of
     /// locket, [`Error::Runs`] for an app whose `component.toml` sets `runs`, [`Error::Sockets`]
-    /// for an app granted sockets, the errors of [`networks`] for the served hostnames,
+    /// for an app granted sockets, the errors of `networks` for the served hostnames,
     /// [`Error::Served`] for hostnames that form no port table ([`Table::of`]),
     /// [`Error::StatedTwice`] for a topic declared twice, [`Error::Settled`] for a setting that
     /// locket provides, [`Error::Unset`] for a grant of a setting that has no value, the errors of
     /// [`secrets`](Manifest::secrets), [`Error::Unprovided`] for a machine whose vendor no component provides, and the errors of
-    /// [`routed`].
+    /// `routed`.
     pub fn declare(
         &self,
         root: &Seed<Root>,
@@ -494,7 +494,7 @@ impl Declared {
     /// [`bucket`](Declaration::bucket). Every other bucket becomes settings of the component that
     /// writes it, sealed to its host under the root key `root`: `buckets/<name>/url`,
     /// `buckets/<name>/environment` with one `KEY=value` line per variable, and each file the
-    /// vendor names. A line in [`TOKENS`] names the bucket's `token` and its audience, and the
+    /// vendor names. A line in `TOKENS` names the bucket's `token` and its audience, and the
     /// component's grant admits that audience.
     ///
     /// # Errors

@@ -52,8 +52,8 @@ pub async fn send(request: types::Request) -> Result<types::Response, ErrorCode>
 
 /// Sends `request` over TLS to its authority, which must name `https` and an address that is
 /// not [`local`], and returns the response, whose body is read as it arrives. Connecting, TLS
-/// included, takes at most the request's connect timeout, [`CONNECT`] where it sets none, and the
-/// response's head arrives within its first-byte timeout, [`FIRST_BYTE`] where it sets none.
+/// included, takes at most the request's connect timeout, `CONNECT` where it sets none, and the
+/// response's head arrives within its first-byte timeout, `FIRST_BYTE` where it sets none.
 ///
 /// # Errors
 ///

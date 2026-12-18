@@ -1,5 +1,5 @@
 //! The values the database stores, accepts and yields: a [`Record`] at an [`Offset`], with an
-//! optional [`Body`] named by its [`Hash`]; a [`Put`], conditional on an `expected` offset, and the
+//! optional [`Body`] named by its [`Hash`](struct@Hash); a [`Put`], conditional on an `expected` offset, and the
 //! [`Conflict`] of a put whose condition does not hold; and an [`Item`] of a subscription from a
 //! [`Start`], which a [`Table`] folds.
 //!

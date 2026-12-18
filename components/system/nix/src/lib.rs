@@ -4,17 +4,17 @@
 //! Its `wasi:cli/run` subscribes to `locket:declaration@6` ([`system::reconcile`]). For each
 //! declaration that becomes the newest, it goes through the store paths this builder builds
 //! ([`Declaration::builds`]) that are missing from its store, one at a time, and acts on each as
-//! [`build::next`] decides from the path's newest build on `locket:build@2`. A failed build of the
+//! `build::next` decides from the path's newest build on `locket:build@2`. A failed build of the
 //! declaration's serial is left as it is. A build in progress is resumed. Any other build is
 //! started, including one that ended `Ok`, because the store no longer has its output (as happens
 //! when a builder is recreated). Each build it publishes is conditional on the one it read. It
-//! realises the derivation with nix's own substituters ([`build::arguments`]), roots the output,
+//! realises the derivation with nix's own substituters (`build::arguments`), roots the output,
 //! and publishes the result of the build: done, or the reason it failed. It then updates the links
 //! it owns in [`ROOTS`](system::store::ROOTS) to match what it builds, so that nix's garbage
 //! collector can delete paths that no declaration needs.
 //!
 //! It exports `locket:nix/store` over the host's store. A request for a path missing from the
-//! store is answered as [`build::answer`] decides under the newest declaration
+//! store is answered as `build::answer` decides under the newest declaration
 //! ([`locket::declaration`]): `retry` while the path is being built, if no declaration has been
 //! received, or if the requester's declaration is newer; and `reject` once its build has failed. It also exports `locket:nix/copy`, which no
 //! component imports, so only the operator can add to the store.

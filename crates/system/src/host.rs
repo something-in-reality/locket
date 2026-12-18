@@ -322,7 +322,7 @@ pub struct Links {
 impl FromStr for Links {
     type Err = Error;
 
-    /// Parses the output of [`links`].
+    /// Parses the output of `links`.
     fn from_str(s: &str) -> Result<Links> {
         let invalid = || Error::Invalid {
             what: "links",

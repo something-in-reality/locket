@@ -2,9 +2,9 @@
 //!
 //! It exports `locket:infrastructure/machine` and `locket:infrastructure/bucket`. Its account is a
 //! project, `accounts/google-cloud/<project>.toml`, whose file names the location where buckets
-//! are created ([`File`]). It calls Google's APIs through `wasi:http/client`, granted the hosts
+//! are created (`File`). It calls Google's APIs through `wasi:http/client`, granted the hosts
 //! listed in `component.toml`, as the service account whose JSON key is stored in the setting
-//! [`TOKEN`]; the service account needs Compute Admin and Storage Admin in each project. It
+//! `TOKEN`; the service account needs Compute Admin and Storage Admin in each project. It
 //! obtains the service account's access token for each request. A machine's image is the stream
 //! of the request that creates it.
 //!

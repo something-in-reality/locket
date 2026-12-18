@@ -1,11 +1,12 @@
 //! The types that locket signs, logs and sends.
 //!
-//! This crate defines the [`Declaration`](declaration::Declaration) and the routes derived from it;
+//! This crate defines the [`Declaration`] and the routes derived from it;
 //! the [`TopicName`]s of the database and the [`Retention`] of each; the [`Principal`] of a
 //! request; the database's values and its typed topics ([`database`]); the [`Event`]s of locket's
 //! topics ([`certificate`], [`kernel`], [`nix`]); what the edges serve ([`edge`]); the requests
-//! that native components send each other ([`native`], [`ssh`]), and the messages two kernels
-//! exchange to carry them ([`wire`]); and the values of the provider interfaces ([`provider`]).
+//! that native components send each other ([`native`]), and the messages two kernels exchange to
+//! carry them ([`wire`]); the remote shell's request ([`shell`]); and the values of the provider
+//! interfaces ([`provider`]).
 //! Each is encoded as postcard on the wire and at rest, and a test next to each
 //! pins its [`schema_hash`].
 //!

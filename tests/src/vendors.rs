@@ -1,6 +1,6 @@
 //! Stand-ins for the vendors that the providers call. [`Cloudflare`], [`Google`] and [`Github`]
 //! serve their APIs from an in-memory account, and accept only requests that carry the account's
-//! token ([`tokens`]). This module also builds the image a machine is created from, and reads a
+//! token (`tokens`). This module also builds the image a machine is created from, and reads a
 //! machine's credential from its disk.
 
 use std::collections::BTreeMap;

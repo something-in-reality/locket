@@ -4,7 +4,7 @@
 //! organization, with the file `accounts/github/<login>.toml`, which configures the
 //! organization's settings, its members, and its repositories. The component calls GitHub's REST
 //! API through `wasi:http/client`, which is granted the hosts listed in `component.toml`. It
-//! authenticates with the setting [`TOKEN`], a personal access token with access to every owner
+//! authenticates with the setting `TOKEN`, a personal access token with access to every owner
 //! the locket declares. A rate limit results in `retry`.
 
 use bindings::exports::locket::infrastructure::account::Guest;

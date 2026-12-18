@@ -3,17 +3,17 @@
 //!
 //! Its `wasi:cli/run` subscribes to `locket:declaration@6` ([`system::reconcile`]). For each
 //! declaration that becomes the newest, it switches the host with [`host::switch`] on the
-//! platform [`Nixos`]. It observes the host (the systems its links point to, its boot id and the
+//! platform `Nixos`. It observes the host (the systems its links point to, its boot id and the
 //! assessment of its boot, the rollback's units and the unit that confirms a counted boot, and the
 //! layouts of the running system and the target system), performs the step returned by
-//! [`switch::next`] through `proc`, and observes again, until no step remains. A step that fails
+//! `switch::next` through `proc`, and observes again, until no step remains. A step that fails
 //! permanently fails the switch, which is published with the last output of the program. A switch
 //! first fetches what the declaration installs on the host, from nix's substituters and then the
 //! builder. A fetch that fails transiently is retried after a backoff, with the switch still
 //! `Fetching`, and a rejection from the builder ends the switch. A failed confirmation ends the
 //! round without publishing anything, so the boot it would have confirmed falls back.
 //!
-//! Its setting [`CONFIRM_TIMEOUT`] is the confirm timeout.
+//! Its setting `CONFIRM_TIMEOUT` is the confirm timeout.
 
 mod command;
 mod layout;

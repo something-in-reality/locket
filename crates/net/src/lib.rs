@@ -1,6 +1,6 @@
 //! Networking between kernels: an [`Endpoint`] on iroh or in memory.
 //!
-//! An endpoint sends a [`Message`] to a peer identified by its [`EndpointId`]: a value's bytes
+//! An endpoint sends a [`Message`] to a peer identified by its [`EndpointId`](identity::EndpointId): a value's bytes
 //! and a list of streams, whose response is also a message ([`Endpoint::call`]). The endpoint
 //! returns each arriving message as an [`Incoming`], with the peer that sent it and where its
 //! response goes ([`Endpoint::accept`]). Only members are

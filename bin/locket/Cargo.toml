@@ -13,9 +13,11 @@ workspace = true
 [lib]
 path = "src/lib.rs"
 
+# Its rustdoc would be written where the SDK `locket`'s is; the command is documented by its lib.
 [[bin]]
 name = "locket"
 path = "src/main.rs"
+doc = false
 
 [dependencies]
 identity.workspace = true

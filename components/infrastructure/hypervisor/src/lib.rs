@@ -4,7 +4,7 @@
 //! runs on (its `host`), and its settings are its memory and disk (`{ memory, disk }`). It knows
 //! the Mac's hypervisor only by its command line, run through `locket:proc`: `hypervisor list
 //! --json` lists the guests, `hypervisor apply` creates or changes one, and `hypervisor delete`
-//! deletes one ([`guests`]). Each guest it applies carries the label `locket=<owner text>`, the
+//! deletes one (`guests`). Each guest it applies carries the label `locket=<owner text>`, the
 //! locket's [owner](infrastructure::owner) text for the locket's id (the setting `locket-id`); a guest
 //! without it is not the locket's.
 //!

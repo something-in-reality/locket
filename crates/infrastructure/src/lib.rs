@@ -5,7 +5,7 @@
 //! a [`Kind`]. The kind lists the things in the account, each as a [`Held`] with whether the
 //! locket owns it, and creates, updates and deletes them. [`plan`] reads the account and returns
 //! the changes needed to reach the configured state, without changing anything. The changes are
-//! the [`diff`] of the configured things and the things the locket owns, each as a [`Resource`]
+//! the `diff` of the configured things and the things the locket owns, each as a [`Resource`]
 //! that a plan displays. Planning returns an error if the account contains a thing with a
 //! configured name that the locket does not own. [`apply`] plans again and applies the one
 //! consented change if the new plan still contains it. A change that creates a thing creates it
@@ -295,7 +295,7 @@ pub async fn plan<K: Kind>(account: &K::Account, stated: &[K::Resource]) -> Resu
 
 /// Returns the changes that bring an account containing `listed` of kind `K` to `stated`.
 ///
-/// The changes are the [`diff`] of the configured things and the things the locket owns. Each
+/// The changes are the `diff` of the configured things and the things the locket owns. Each
 /// existing thing is first converted to the form of the configured thing of the same name, and
 /// an update that the kind performs by recreating the thing becomes a replacement.
 ///

@@ -71,7 +71,7 @@ pub enum Error {
         /// The authorization's status.
         status: AuthorizationStatus,
     },
-    /// The order became invalid, or did not end within [`PATIENCE`].
+    /// The order became invalid, or did not end within `PATIENCE`.
     #[error("the order of `{0}` did not end with a certificate")]
     Unissued(Hostname),
 }

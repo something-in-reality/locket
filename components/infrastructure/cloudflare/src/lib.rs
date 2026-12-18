@@ -4,7 +4,7 @@
 //! The component exports `locket:infrastructure/dns` and `locket:infrastructure/account`. Its account is a
 //! zone, `accounts/cloudflare/<zone>.toml`, looked up by name; locket never creates or deletes a
 //! zone. The component calls Cloudflare's API through `wasi:http/client`, which is granted the
-//! hosts listed in `component.toml`. It authenticates with the setting [`TOKEN`], an API token
+//! hosts listed in `component.toml`. It authenticates with the setting `TOKEN`, an API token
 //! with Zone Read and DNS Write on each zone the locket names, and Zone Settings Write and Bot
 //! Management Write on a zone whose file configures either.
 //!

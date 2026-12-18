@@ -88,7 +88,7 @@ pub enum Verb {
     },
     /// Connect to a host
     Ssh {
-        /// Host to connect to: [USER@][LOCKET/]HOST
+        /// Host to connect to: `[USER@][LOCKET/]HOST`
         #[arg(value_name = "HOST")]
         target: String,
         /// Command to run [default: a login shell]
@@ -126,7 +126,7 @@ pub enum Verb {
     },
     /// Print the standard error of a host's components
     Logs {
-        /// Host to read from: [LOCKET/]HOST
+        /// Host to read from: `[LOCKET/]HOST`
         host: HostRef,
         /// Component to read from [default: all]
         component: Option<Name>,
@@ -161,7 +161,7 @@ pub enum KeyAction {
     Import,
     /// Write a host's credential to a new file, for a machine you install yourself
     Credential {
-        /// Host: [LOCKET/]HOST
+        /// Host: `[LOCKET/]HOST`
         host: HostRef,
         /// File to write
         path: PathBuf,

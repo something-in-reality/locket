@@ -6,15 +6,15 @@
 //! it starts, it writes each setting as a file in the single directory it is granted, at the
 //! setting's name, which is a relative path: a service's secret at `<name>`, a user's at
 //! `<user>/<name>`. It writes a file only if its content differs from the setting's value, and
-//! removes every other file in the directory ([`plan`]), so a run that changes no setting changes
+//! removes every other file in the directory (`plan`), so a run that changes no setting changes
 //! no file. Each file is written completely before it is renamed to its final name.
 //! The kernel restarts it when a declaration changes its settings, so the directory contains the
 //! settings of the newest declaration.
 //!
-//! Its setting [`TOKENS`] lists the files in which it keeps fresh tokens, one line per file with
+//! Its setting `TOKENS` lists the files in which it keeps fresh tokens, one line per file with
 //! the file's path and the audience of its token. A bucket's services exchange the token with the
 //! bucket's vendor (workload identity federation). It writes each token, then rewrites it every
-//! [`REFRESH`], with tokens signed by `locket:identity`; its grant lists each audience.
+//! `REFRESH`, with tokens signed by `locket:identity`; its grant lists each audience.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;

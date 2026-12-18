@@ -3,11 +3,11 @@
 //!
 //! Its `wasi:cli/run` subscribes to `locket:declaration@6` ([`system::reconcile`]). For each
 //! declaration that becomes the newest, it switches the Mac with [`host::switch`] on the
-//! platform [`Darwin`]. It observes the system the Mac is running and the activation's launchd
-//! job, performs the step returned by [`switch::next`] through `proc`, and observes again, until
+//! platform `Darwin`. It observes the system the Mac is running and the activation's launchd
+//! job, performs the step returned by `switch::next` through `proc`, and observes again, until
 //! no step remains. It first fetches what the declaration installs on the Mac (its system and
 //! each app) from nix's substituters, then from the builder. The activation runs as the launchd
-//! job [`LABEL`], which the host's module loads, so it survives a reload of the kernel's own job.
+//! job `LABEL`, which the host's module loads, so it survives a reload of the kernel's own job.
 //! `launchctl kickstart` starts the job and `launchctl print` observes it; the reason for a failed
 //! run is the last lines of the output the job writes. A step that fails permanently fails the
 //! switch, which is published with the last output of the program. A fetch that fails transiently

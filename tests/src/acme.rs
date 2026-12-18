@@ -11,7 +11,7 @@
 //! and retrying for [`VALIDATING`]. It issues certificates from a CA whose Ed25519 key is derived
 //! from the simulation's seed, so a chain depends only on the seed and the request, and a client
 //! trusts it at the test locket's time ([`Trusted`]). The same CA issues the certificate of the
-//! internet's services ([`Directory::server`]), which the edge trusts through its setting `roots`.
+//! internet's services (`Directory::server`), which the edge trusts through its setting `roots`.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -463,7 +463,7 @@ fn thumbprint(jwk: &Value) -> String {
 
 impl Directory {
     /// Creates the stand-in with a CA key derived from `seed`. It validates challenges against
-    /// no address until it is told the edges' ([`Directory::validate_with`]).
+    /// no address until it is told the edges' (`Directory::validate_with`).
     pub fn new(first: First, seed: u64) -> Directory {
         let mut params = CertificateParams::new(Vec::<String>::new()).expect("no names");
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);

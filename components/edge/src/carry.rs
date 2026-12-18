@@ -2,7 +2,7 @@
 //!
 //! The edge that accepts a connection decides where it goes ([`Target`]) and which PROXY protocol
 //! header it begins with ([`header`]); the edge of the target's host checks the target against
-//! its own declaration ([`accept`]): a port must be one its host's hostnames are forwarded to, the
+//! its own declaration (`accept`): a port must be one its host's hostnames are forwarded to, the
 //! challenge needs this host to be the orderer, and the internet needs it to be an edge.
 
 use std::io;

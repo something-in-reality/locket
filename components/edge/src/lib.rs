@@ -2,11 +2,11 @@
 //! granted sockets, and runs on every host and in the operator's kernel.
 //!
 //! **In.** On a host with the role `edge`, it listens on port 80, which redirects to HTTPS, and on
-//! each public port of the declaration's [`Table`](locket::schema::edge::Table) ([`inbound`]). A
+//! each public port of the declaration's [`Table`](locket::schema::edge::Table) (`inbound`). A
 //! connection to a named port is routed by its ClientHello ([`hello`]): one that offers
 //! `acme-tls/1` is carried to the orderer, which answers the ACME challenge ([`acme`]); otherwise
 //! the hostname it names decides. TLS ends here for an app's hostname, whose requests go to the
-//! app through `wasi:http/handler` ([`web`]), and for a module's port marked `terminate`. Every
+//! app through `wasi:http/handler` (`web`), and for a module's port marked `terminate`. Every
 //! connection to a module's port is carried, with a PROXY protocol header, to the edge of the host
 //! that serves it, which connects to the port on its loopback address ([`carry`]).
 //!
@@ -20,7 +20,7 @@
 //! `wasi:http/client`, having admitted each request by the caller's grant. It resolves the name,
 //! refuses every local address, and sends the request over TLS ([`out`]). On every host it runs a
 //! proxy for host software, `CONNECT` and SOCKS5 on the loopback address, which reaches the
-//! internet from the nearest edge ([`proxy`]), and answers the relay's access check ([`relay`]).
+//! internet from the nearest edge ([`proxy`]), and answers the relay's access check (`relay`).
 
 use bindings::exports::locket::edge::edge::{Guest as Peer, Target};
 use bindings::exports::wasi::cli::run::Guest as Run;
