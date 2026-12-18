@@ -200,7 +200,8 @@ same style.
 - An import that is not in the component's world is rejected at link time, per interface. An
   import with no grant reaches nothing. There is no separate authorization step.
 - An interface between two components passes values, streams and futures, never a `resource`.
-  Each function returns `result<_, error>`, where `error` is `retry(string)` or `reject(string)`.
+  Each function returns `result<_, error>`, where `error` is `retry(string)` or `reject(string)`:
+  `schema::Error`, which every binding of the WIT takes as the type itself.
 - A component keeps no memory between decisions. A component that acts on events subscribes to a
   topic from `wasi:cli/run`, folds it, waits until it has read every offset it appended before it
   decides again, and records each action as an event. After a restart it folds again from each

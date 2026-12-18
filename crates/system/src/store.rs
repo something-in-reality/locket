@@ -179,7 +179,7 @@ pub async fn fetch(serial: u64, paths: &[StorePath]) -> Result<()> {
         return Ok(());
     }
     let closure = nix::store::requisites(serial, strings(&lacking)).await;
-    let closure = closure.map_err(locket::schema::Error::from)?;
+    let closure = closure?;
     let closure: Vec<StorePath> = closure
         .iter()
         .map(|path| {
@@ -196,9 +196,9 @@ pub async fn fetch(serial: u64, paths: &[StorePath]) -> Result<()> {
         return Ok(());
     }
     let exported = nix::store::export(serial, strings(&rest)).await;
-    let (content, end) = exported.map_err(locket::schema::Error::from)?;
+    let (content, end) = exported?;
     let imported = import(content).await;
-    end.await.map_err(locket::schema::Error::from)?;
+    end.await?;
     imported.map_err(local)
 }
 

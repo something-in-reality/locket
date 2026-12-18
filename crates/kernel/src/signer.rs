@@ -11,7 +11,6 @@ use wasmtime::component::{Accessor, HasData, Linker};
 use wasmtime_wasi::HostWallClock;
 
 use crate::bindings::identity as served;
-use crate::bindings::types::Error as Failed;
 use crate::clock::Clock;
 use crate::inner::{Identity, Inner};
 use crate::state::State;
@@ -112,7 +111,7 @@ impl HasData for Served {
 impl served::Host for &Signer {}
 
 /// The return type of a function of `locket:kernel/identity`.
-type Answer<T> = wasmtime::Result<Result<T, Failed>>;
+type Answer<T> = wasmtime::Result<schema::Result<T>>;
 
 impl<T> served::HostWithStore<T> for Served {
     async fn key(accessor: &Accessor<T, Self>, name: String) -> Answer<String> {
@@ -129,9 +128,9 @@ impl<T> served::HostWithStore<T> for Served {
                 .is_none_or(|granted| granted.contains(&audience));
             if !granted {
                 let refused = format!("permission denied: audience `{audience}` is not granted");
-                return Ok(Err(Failed::from(Error::Reject(refused))));
+                return Ok(Err(Error::Reject(refused)));
             }
-            Ok(signer.token(&audience).map_err(Failed::from))
+            Ok(signer.token(&audience))
         })
     }
 

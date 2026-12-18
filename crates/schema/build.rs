@@ -8,6 +8,8 @@
 //!   whose items are re-exported by the module that includes the file.
 //! - `native.rs`: for each native component of [`NATIVE`], a function named after it that returns
 //!   the world its `world.wit` declares.
+//! - `error.rs`: the names of the cases of `error` of `locket:kernel/types`, which must be
+//!   `retry(string)` then `reject(string)`, as the constants of `Error`.
 
 #![expect(clippy::panic, reason = "a build script fails the build by panicking")]
 
@@ -15,7 +17,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use heck::{ToShoutySnakeCase, ToSnakeCase};
-use wit_parser::{InterfaceId, Resolve, WorldId, WorldItem};
+use wit_parser::{InterfaceId, Resolve, Type, TypeDefKind, WorldId, WorldItem};
 
 mod requests;
 
@@ -61,6 +63,7 @@ fn main() {
         .expect("a string is written");
     }
     write(&out.join("interface.rs"), &interfaces);
+    write(&out.join("error.rs"), &error(&resolve));
 
     for (_, package) in &resolve.packages {
         if package.name.namespace != "locket" || !REQUESTS.contains(&package.name.name.as_str()) {
@@ -134,6 +137,34 @@ fn world_function(resolve: &Resolve, world: WorldId, name: &str, directory: &str
         directory.trim_start_matches("../"),
         list(imports.collect()),
         list(exports.collect()),
+    )
+}
+
+/// Returns the constants of `Error` that name the cases of `error` of `locket:kernel/types`.
+fn error(resolve: &Resolve) -> String {
+    let kernel = (resolve.packages.iter())
+        .find(|(_, package)| package.name.namespace == "locket" && package.name.name == "kernel")
+        .map(|(_, package)| package)
+        .expect("the WIT root has `locket:kernel`");
+    let types = &resolve.interfaces[kernel.interfaces["types"]];
+    let error = &resolve.types[types.types["error"]];
+    let TypeDefKind::Variant(variant) = &error.kind else {
+        panic!("`locket:kernel/types`'s `error` is not a variant");
+    };
+    let cases: Vec<(&str, Option<Type>)> = (variant.cases.iter())
+        .map(|case| (case.name.as_str(), case.ty))
+        .collect();
+    let [(retry, Some(Type::String)), (reject, Some(Type::String))] = cases.as_slice() else {
+        panic!(
+            "`locket:kernel/types`'s `error` is not `variant {{ retry(string), reject(string) }}`"
+        );
+    };
+    format!(
+        "impl Error {{\n    \
+         /// The name of the case of `locket:kernel/types`'s `error` that is [`Error::Retry`].\n    \
+         pub const RETRY: &str = {retry:?};\n\n    \
+         /// The name of the case of `locket:kernel/types`'s `error` that is [`Error::Reject`].\n    \
+         pub const REJECT: &str = {reject:?};\n}}\n"
     )
 }
 

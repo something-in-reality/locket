@@ -192,8 +192,8 @@ pub(crate) fn is_error(ty: &Type) -> bool {
     matches!(
         cases.as_slice(),
         [
-            ("retry", Some(Type::String)),
-            ("reject", Some(Type::String))
+            (schema::Error::RETRY, Some(Type::String)),
+            (schema::Error::REJECT, Some(Type::String))
         ]
     )
 }

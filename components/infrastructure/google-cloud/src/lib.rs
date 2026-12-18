@@ -63,7 +63,7 @@ impl Machines for Component {
         account: Account,
         machines: Vec<Machine>,
     ) -> std::result::Result<Vec<Change>, types::Error> {
-        Ok(infrastructure::plan::<Instances>(&project(&account)?, &machines).await?)
+        infrastructure::plan::<Instances>(&project(&account)?, &machines).await
     }
 
     async fn apply(
@@ -73,11 +73,11 @@ impl Machines for Component {
         image: StreamReader<u8>,
     ) -> std::result::Result<Outcome, types::Error> {
         let project = project(&account)?;
-        Ok(infrastructure::apply::<Instances>(&project, &machines, &consented, image).await?)
+        infrastructure::apply::<Instances>(&project, &machines, &consented, image).await
     }
 
     async fn machines(account: Account) -> std::result::Result<Vec<Held>, types::Error> {
-        Ok(project(&account)?.machines().await?)
+        project(&account)?.machines().await
     }
 }
 

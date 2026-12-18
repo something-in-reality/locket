@@ -22,7 +22,6 @@ use wasmtime::component::{
 };
 use wasmtime_wasi::HostWallClock;
 
-use crate::bindings::types::Error as Failed;
 use crate::inner::Inner;
 use crate::signer::Signer;
 use crate::state::State;
@@ -44,7 +43,7 @@ mod generated {
             }
         ",
         imports: { default: trappable },
-        with: { "locket:kernel/types@3.0.0": crate::bindings::kernel::types },
+        with: { "locket:kernel/types@3.0.0": crate::bindings::types },
     });
 }
 
@@ -69,10 +68,10 @@ impl HasData for Linked {
 impl wit::Host for &database::Client {}
 
 /// The return type of a function of `locket:database`.
-type Answer<T> = wasmtime::Result<Result<T, Failed>>;
+type Answer<T> = wasmtime::Result<schema::Result<T>>;
 
 /// A body's bytes and the future of their end, as the WIT carries them.
-type Contents = (StreamReader<u8>, FutureReader<Result<(), Failed>>);
+type Contents = crate::bindings::types::Contents;
 
 impl<T> wit::HostWithStore<T> for Linked {
     async fn append(
@@ -88,7 +87,7 @@ impl<T> wit::HostWithStore<T> for Linked {
                     stream.close_with(accessor)?;
                     end.close_with(accessor)?;
                 }
-                return Ok(Err(Failed::from(Error::from(error))));
+                return Ok(Err(Error::from(error)));
             }
         };
         let mut puts = Vec::with_capacity(batch.len());
@@ -117,7 +116,7 @@ impl<T> wit::HostWithStore<T> for Linked {
                     newest: conflict.newest.into(),
                 })
             })
-            .map_err(|error| Failed::from(Error::from(error))))
+            .map_err(Error::from))
     }
 
     async fn subscribe(
@@ -125,11 +124,11 @@ impl<T> wit::HostWithStore<T> for Linked {
         topic: String,
         key: Option<String>,
         start: wit::Start,
-    ) -> Answer<(StreamReader<wit::Item>, FutureReader<Result<(), Failed>>)> {
+    ) -> Answer<(StreamReader<wit::Item>, FutureReader<Result<(), Error>>)> {
         let client = accessor.with(|mut access| access.get().clone());
         let topic = match topic.parse::<TopicName>() {
             Ok(topic) => topic,
-            Err(error) => return Ok(Err(Failed::from(Error::from(error)))),
+            Err(error) => return Ok(Err(Error::from(error))),
         };
         let start = match start {
             wit::Start::All => Start::All,
@@ -139,7 +138,7 @@ impl<T> wit::HostWithStore<T> for Linked {
             schema::database::Database::subscribe(&client, &topic, key.as_deref(), start);
         let items = match subscribed.await {
             Ok(items) => items,
-            Err(error) => return Ok(Err(Failed::from(Error::from(error)))),
+            Err(error) => return Ok(Err(Error::from(error))),
         };
         let (end, ended) = oneshot::channel();
         accessor.with(|mut store| {
@@ -149,7 +148,7 @@ impl<T> wit::HostWithStore<T> for Linked {
             };
             let items = StreamReader::new(&mut store, producer)?;
             let ended = async move {
-                let unread = || Failed::Retry("the subscription was dropped before its end".into());
+                let unread = || Error::Retry("the subscription was dropped before its end".into());
                 Ok::<_, wasmtime::Error>(ended.await.unwrap_or_else(|_| Err(unread())))
             };
             let ended = FutureReader::new(&mut store, ended)?;
@@ -161,11 +160,11 @@ impl<T> wit::HostWithStore<T> for Linked {
         let client = accessor.with(|mut access| access.get().clone());
         let hash = match Hash::try_from(&hash[..]) {
             Ok(hash) => hash,
-            Err(error) => return Ok(Err(Failed::from(Error::from(error)))),
+            Err(error) => return Ok(Err(Error::from(error))),
         };
         let contents = match schema::database::Database::read(&client, &hash).await {
             Ok(contents) => contents,
-            Err(error) => return Ok(Err(Failed::from(Error::from(error)))),
+            Err(error) => return Ok(Err(Error::from(error))),
         };
         accessor.with(|mut store| {
             let (stream, end) = pipe::into(&mut store, contents, true)?;
@@ -182,12 +181,12 @@ impl<T> wit::HostWithStore<T> for Linked {
 /// subscription's end on `end`.
 struct Items {
     items: database::Items,
-    end: Option<oneshot::Sender<Result<(), Failed>>>,
+    end: Option<oneshot::Sender<Result<(), Error>>>,
 }
 
 impl Items {
     /// Sends `ended` and ends the stream.
-    fn end(&mut self, ended: Result<(), Failed>) -> Poll<wasmtime::Result<StreamResult>> {
+    fn end(&mut self, ended: Result<(), Error>) -> Poll<wasmtime::Result<StreamResult>> {
         if let Some(end) = self.end.take() {
             drop(end.send(ended));
         }
@@ -211,7 +210,7 @@ impl<D> StreamProducer<D> for Items {
                 destination.set_buffer(Some(item_of(item)));
                 Poll::Ready(Ok(StreamResult::Completed))
             }
-            Poll::Ready(Some(Err(error))) => self.end(Err(Failed::from(Error::from(error)))),
+            Poll::Ready(Some(Err(error))) => self.end(Err(Error::from(error))),
             Poll::Ready(None) => self.end(Ok(())),
             Poll::Pending if finish => Poll::Ready(Ok(StreamResult::Cancelled)),
             Poll::Pending => Poll::Pending,

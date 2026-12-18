@@ -22,6 +22,7 @@ macro_rules! guest {
                     path: $path,
                     inline: $interface,
                     world: $world,
+                    with: { "locket:kernel/types@3.0.0/error": schema::Error },
                     additional_derives: [
                         serde::Serialize,
                         serde::Deserialize,

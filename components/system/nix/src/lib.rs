@@ -163,8 +163,7 @@ async fn serves(serial: u64, paths: &[StorePath]) -> std::result::Result<(), Err
         return Ok(());
     };
     let host: Name = setting(locket::schema::setting::HOST)?;
-    let declaration = locket::declaration()
-        .ok_or_else(|| locket::schema::Error::Retry("no declaration".into()))?;
+    let declaration = locket::declaration().ok_or_else(|| Error::Retry("no declaration".into()))?;
     let built = build::making(&declaration, &host, path);
     let last = match built {
         Some(built) => Topic::<Build>::new().get(&built.derivation.path).await?,
@@ -172,24 +171,24 @@ async fn serves(serial: u64, paths: &[StorePath]) -> std::result::Result<(), Err
     };
     let last = last.and_then(|event| event.value);
     let act = build::next(&declaration, built, last.as_ref());
-    Err(build::answer(&declaration, serial, &act, path).into())
+    Err(build::answer(&declaration, serial, &act, path))
 }
 
 /// Converts `error` into the error a request returns.
 fn answered(error: system::Error) -> Error {
-    locket::schema::Error::from(error).into()
+    Error::from(error)
 }
 
 /// Returns the result of an export whose program ended without writing its result.
 fn cut() -> std::result::Result<(), Error> {
-    Err(locket::schema::Error::Retry("export ended early".into()).into())
+    Err(Error::Retry("export ended early".into()))
 }
 
 /// Returns `paths` as store paths.
 fn parsed(paths: Vec<String>) -> std::result::Result<Vec<StorePath>, Error> {
     let parsed = paths.iter().map(|path| path.parse::<StorePath>());
     let parsed: locket::schema::Result<Vec<StorePath>> = parsed.map(|path| Ok(path?)).collect();
-    parsed.map_err(Error::from)
+    parsed
 }
 
 /// Returns `paths` as strings, the form `locket:nix/store` uses.

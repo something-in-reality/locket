@@ -182,8 +182,8 @@ async fn request<T: Send + 'static>(
 /// Returns `error` as the failure of a linked function's `result`.
 fn refused(error: Error) -> Val {
     let (case, reason) = match error {
-        Error::Retry(reason) => ("retry", reason),
-        Error::Reject(reason) => ("reject", reason),
+        Error::Retry(reason) => (Error::RETRY, reason),
+        Error::Reject(reason) => (Error::REJECT, reason),
     };
     let error = Val::Variant(case.to_owned(), Some(Box::new(Val::String(reason))));
     Val::Result(Err(Some(Box::new(error))))
@@ -228,7 +228,7 @@ pub(crate) async fn serve<T: Send + 'static>(
     func.call_concurrent(accessor, &params, &mut values).await?;
     let ok = match values.pop() {
         Some(Val::Result(Ok(ok))) => ok,
-        Some(Val::Result(Err(error))) => return Ok(Err(failed(error.as_deref()))),
+        Some(Val::Result(Err(error))) => return Ok(Err(failed(error.as_deref())?)),
         _ => bail!("a function's `result` is no result"),
     };
     let types: Vec<Type> = answer.ok().into_iter().collect();
@@ -247,18 +247,57 @@ pub(crate) async fn serve<T: Send + 'static>(
 
 /// Returns the [`Error`] for the `error` value of a function's `result`: `retry` or `reject`,
 /// with its reason.
-fn failed(error: Option<&Val>) -> Error {
+///
+/// # Errors
+///
+/// Returns an error, which traps the caller, if the value is not a case of `error`: the function's
+/// type was checked to return `locket:kernel/types`' `error`, so the component broke its type.
+fn failed(error: Option<&Val>) -> wasmtime::Result<Error> {
     match error {
         Some(Val::Variant(case, Some(reason))) => {
-            let reason = match &**reason {
-                Val::String(reason) => reason.clone(),
-                other => format!("{other:?}"),
+            let Val::String(reason) = &**reason else {
+                bail!("the reason of an `error` is no string: {reason:?}");
             };
             match case.as_str() {
-                "retry" => Error::Retry(reason),
-                _ => Error::Reject(reason),
+                case if case == Error::RETRY => Ok(Error::Retry(reason.clone())),
+                case if case == Error::REJECT => Ok(Error::Reject(reason.clone())),
+                case => bail!("`error` has no case `{case}`"),
             }
         }
-        other => Error::Reject(format!("function failed: {other:?}")),
+        other => bail!("a function's `error` is no case of `error`: {other:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+
+    use schema::Error;
+    use wasmtime::component::Val;
+
+    use super::{failed, refused};
+
+    /// Returns the `error` value of `case` with `reason`.
+    fn error(case: &str, reason: &str) -> Val {
+        Val::Variant(
+            case.to_owned(),
+            Some(Box::new(Val::String(reason.to_owned()))),
+        )
+    }
+
+    #[test]
+    fn an_error_is_its_case_of_the_wit_error_both_ways() {
+        for refusal in [Error::Retry("busy".into()), Error::Reject("refused".into())] {
+            let Val::Result(Err(Some(value))) = refused(refusal.clone()) else {
+                panic!("a refusal is the `error` of a `result`");
+            };
+            assert_eq!(failed(Some(&value)).ok(), Some(refusal));
+        }
+    }
+
+    #[test]
+    fn an_error_of_no_case_of_the_wit_error_traps() {
+        assert_matches!(failed(Some(&error("later", "soon"))), Err(_));
+        assert_matches!(failed(None), Err(_));
     }
 }

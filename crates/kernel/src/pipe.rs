@@ -22,7 +22,6 @@ use wasmtime::component::{
 };
 use wasmtime::{AsContextMut, StoreContextMut};
 
-use crate::bindings::types::Error as Failed;
 use futures::stream::BoxStream;
 
 /// The maximum number of bytes in one write into a store.
@@ -32,7 +31,7 @@ pub(crate) const CAPACITY: usize = 64 * 1024;
 const DEPTH: usize = 1;
 
 /// The value of a stream's end, as represented in a store.
-type Ended = Result<(), Failed>;
+type Ended = Result<(), Error>;
 
 /// Returns the bytes of `stream`, a `stream<u8>` of `store`. The result ends as `end` resolves if
 /// `end` is given, and cleanly otherwise.
@@ -61,7 +60,7 @@ pub(crate) fn out_of<S: AsContextMut>(
     let last = stream::once(async move {
         match ended?.await {
             Ok(Ok(())) => None,
-            Ok(Err(error)) => Some(Err(error.into())),
+            Ok(Err(error)) => Some(Err(error)),
             Err(_) => Some(Err(Error::Retry("stream closed early".into()))),
         }
     });
@@ -95,7 +94,7 @@ pub(crate) fn into<S: AsContextMut>(
         let unread = "the stream was dropped before its end";
         let ended = end
             .await
-            .unwrap_or_else(|_| Err(Failed::Retry(unread.into())));
+            .unwrap_or_else(|_| Err(Error::Retry(unread.into())));
         Ok::<Ended, wasmtime::Error>(ended)
     };
     let end = FutureReader::new(&mut store, end)?.try_into_future_any(&mut store)?;
@@ -135,7 +134,7 @@ impl<D> StreamProducer<D> for Producer {
         if self.held.is_empty() {
             match self.pipe.poll_next_unpin(cx) {
                 Poll::Ready(Some(Ok(chunk))) => self.held = chunk,
-                Poll::Ready(Some(Err(error))) => return self.end(Err(error.into())),
+                Poll::Ready(Some(Err(error))) => return self.end(Err(error)),
                 Poll::Ready(None) => return self.end(Ok(())),
                 Poll::Pending if finish => return Poll::Ready(Ok(StreamResult::Cancelled)),
                 Poll::Pending => return Poll::Pending,

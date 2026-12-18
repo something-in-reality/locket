@@ -166,16 +166,33 @@ pub struct Placement {
     pub host: Name,
 }
 
-/// The reason a request has no response: the `error` of `locket:kernel/types`.
+/// The reason a request has no response: the `error` of `locket:kernel/types`, which every
+/// binding of the WIT takes as this type.
+///
+/// [`Error::Retry`] tells the caller that the same request may succeed later; a caller that retries
+/// does so with backoff. [`Error::Reject`] tells it that the request fails for good.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, thiserror::Error)]
+#[cfg_attr(
+    feature = "wasmtime",
+    derive(
+        wasmtime::component::ComponentType,
+        wasmtime::component::Lift,
+        wasmtime::component::Lower
+    ),
+    component(variant)
+)]
 pub enum Error {
     /// The request may be sent again later: its handler is restarting, unreachable or busy.
     #[error("{0}")]
+    #[cfg_attr(feature = "wasmtime", component(name = "retry"))]
     Retry(String),
     /// The request is rejected permanently: no route allows it, or its handler rejects it.
     #[error("{0}")]
+    #[cfg_attr(feature = "wasmtime", component(name = "reject"))]
     Reject(String),
 }
+
+include!(concat!(env!("OUT_DIR"), "/error.rs"));
 
 impl Error {
     /// Returns whether the request may succeed if sent again, which is the case for

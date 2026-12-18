@@ -24,7 +24,6 @@ use wasmtime::AsContextMut;
 use wasmtime::component::{Accessor, FutureReader, HasData, Linker, StreamReader};
 
 use crate::bindings::proc::Command;
-use crate::bindings::types::Error as Failed;
 use crate::pipe::WriteConsumer;
 use crate::state::State;
 use crate::{bindings, pipe};
@@ -164,7 +163,7 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
 }
 
 /// The return type of `run`.
-type Ran = Result<(StreamReader<u8>, StreamReader<u8>, FutureReader<i32>), Failed>;
+type Ran = Result<(StreamReader<u8>, StreamReader<u8>, FutureReader<i32>), Error>;
 
 /// The state `proc` keeps for one importer: the programs listed in its grant, and the host's
 /// programs.
@@ -231,14 +230,14 @@ fn run<T>(
             "permission denied: program `{}` is not granted",
             command.program
         );
-        return Ok(Err(Failed::Reject(refused)));
+        return Ok(Err(Error::Reject(refused)));
     }
     let program = command.program.clone();
     let process = match granted.proc.spawn(command) {
         Ok(process) => process,
         Err(error) => {
             stdin.close_with(accessor)?;
-            return Ok(Err(Failed::Reject(format!("`{program}`: {error}"))));
+            return Ok(Err(Error::Reject(format!("`{program}`: {error}"))));
         }
     };
     accessor.with(|mut store| {

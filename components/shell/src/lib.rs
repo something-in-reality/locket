@@ -75,7 +75,7 @@ impl Shell for Component {
         ),
         Refusal,
     > {
-        Ok(open(input).await?)
+        open(input).await
     }
 }
 

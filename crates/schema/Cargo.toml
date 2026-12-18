@@ -14,6 +14,9 @@ workspace = true
 # `test`: the canonical locket as values, for unit tests of pure logic; and proptest's
 # `Arbitrary` for each event, for properties of the code that reads them.
 test-utils = ["identity/test-utils", "dep:proptest", "dep:proptest-derive"]
+# `wasmtime`: wasmtime's component traits for `Error`, so that a host's bindings take
+# `locket:kernel/types`'s `error` as `Error` itself.
+wasmtime = ["dep:wasmtime"]
 
 [dependencies]
 # The names, ids, seeds and signatures the declaration holds and is signed with.
@@ -34,6 +37,7 @@ http.workspace = true
 # The values of the providers' and `deploy`'s interfaces, generated from their WIT.
 wit-bindgen.workspace = true
 proptest = { workspace = true, optional = true }
+wasmtime = { workspace = true, optional = true }
 proptest-derive = { workspace = true, optional = true }
 
 [dev-dependencies]

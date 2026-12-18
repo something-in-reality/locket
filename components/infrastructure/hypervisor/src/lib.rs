@@ -34,7 +34,7 @@ impl Guest for Component {
         _: Account,
         machines: Vec<Machine>,
     ) -> std::result::Result<Vec<Change>, types::Error> {
-        Ok(infrastructure::plan::<Guests>(&mac()?, &machines).await?)
+        infrastructure::plan::<Guests>(&mac()?, &machines).await
     }
 
     async fn apply(
@@ -43,7 +43,7 @@ impl Guest for Component {
         consented: Change,
         image: StreamReader<u8>,
     ) -> std::result::Result<Outcome, types::Error> {
-        Ok(infrastructure::apply::<Guests>(&mac()?, &machines, &consented, image).await?)
+        infrastructure::apply::<Guests>(&mac()?, &machines, &consented, image).await
     }
 
     async fn machines(_: Account) -> std::result::Result<Vec<Held>, types::Error> {

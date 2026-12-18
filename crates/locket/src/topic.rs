@@ -16,7 +16,6 @@ use wit_bindgen::{
 
 use crate::bindings::{wit_future, wit_stream};
 use crate::database as wit;
-use crate::types::Error as Refusal;
 
 /// The topic of `E`, accessed by the component through `locket:database`.
 pub type Topic<E> = schema::database::Topic<E, Database>;
@@ -28,7 +27,7 @@ pub type Subscription<E> = schema::database::Subscription<E, Database>;
 pub type Followed<E> = schema::database::Followed<E, Database>;
 
 /// How a body's bytes ended: `ok`, or why they are incomplete.
-pub type End = std::result::Result<(), Refusal>;
+pub type End = Result<()>;
 
 /// The number of bytes that [`Contents::read`] asks for at a time.
 const CHUNK: usize = 64 * 1024;
@@ -169,7 +168,7 @@ impl Contents {
     /// their hash.
     pub async fn finish(self) -> Result<()> {
         drop(self.stream);
-        Ok(self.end.await?)
+        self.end.await
     }
 
     /// Returns every byte, once they have ended.
@@ -196,7 +195,7 @@ impl Contents {
 /// Returns the end of contents whose writer was dropped before it finished.
 fn unfinished() -> End {
     let reason = "the body's writer was dropped unfinished";
-    Err(Refusal::Reject(reason.to_owned()))
+    Err(Error::Reject(reason.to_owned()))
 }
 
 /// The writer of a body's bytes: chunk by chunk, then their end.
@@ -282,7 +281,7 @@ impl Stream for Items {
             let ended = ready!(end.as_mut().poll(cx));
             this.end = None;
             if let Err(refusal) = ended {
-                return Poll::Ready(Some(Err(refusal.into())));
+                return Poll::Ready(Some(Err(refusal)));
             }
         }
         Poll::Ready(None)

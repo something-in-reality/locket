@@ -70,13 +70,23 @@ mod bindings {
             }
         "#,
         path: ["wit"],
-        with: { "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock },
+        with: {
+            "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
+            "locket:kernel/types@3.0.0/error": ::schema::Error,
+        },
         generate_all,
     });
 }
 
 pub use bindings::locket::database::database;
-pub use bindings::locket::kernel::{identity, proc, types};
+pub use bindings::locket::kernel::{identity, proc};
+
+/// `locket:kernel/types`, which a component's bindings take with wit-bindgen's `with`: its `error`
+/// is [`Error`] itself, so an export returns a [`Result`] and `?` converts what it calls.
+pub mod types {
+    pub use crate::bindings::locket::kernel::types::*;
+    pub use schema::Error;
+}
 pub use bindings::wasi::config;
 
 pub mod filesystem;
@@ -345,24 +355,6 @@ impl From<config::store::Error> for Error {
     }
 }
 
-impl From<types::Error> for Error {
-    fn from(error: types::Error) -> Error {
-        match error {
-            types::Error::Retry(message) => Error::Retry(message),
-            types::Error::Reject(message) => Error::Reject(message),
-        }
-    }
-}
-
-impl From<Error> for types::Error {
-    fn from(error: Error) -> types::Error {
-        match error {
-            Error::Retry(message) => types::Error::Retry(message),
-            Error::Reject(message) => types::Error::Reject(message),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -417,6 +409,15 @@ mod tests {
             }
         }
         assert_eq!(others, []);
+    }
+
+    #[test]
+    fn the_wit_error_is_schemas_error() {
+        fn same(error: crate::types::Error) -> schema::Error {
+            error
+        }
+        let error = schema::Error::Reject("refused".into());
+        assert_eq!(same(error.clone()), error);
     }
 
     #[test]

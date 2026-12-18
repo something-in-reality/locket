@@ -45,7 +45,7 @@ impl Records for Component {
         records: Vec<Record>,
     ) -> std::result::Result<Vec<Change>, types::Error> {
         let records = canonical(&records)?;
-        Ok(infrastructure::plan::<zone::Records>(&zone(&account)?, &records).await?)
+        infrastructure::plan::<zone::Records>(&zone(&account)?, &records).await
     }
 
     async fn apply(
@@ -55,7 +55,7 @@ impl Records for Component {
     ) -> std::result::Result<Outcome, types::Error> {
         let records = canonical(&records)?;
         let zone = zone(&account)?;
-        Ok(infrastructure::apply::<zone::Records>(&zone, &records, &consented, ()).await?)
+        infrastructure::apply::<zone::Records>(&zone, &records, &consented, ()).await
     }
 }
 
@@ -63,7 +63,7 @@ impl Accounts for Component {
     async fn plan(account: Account) -> std::result::Result<Vec<Change>, types::Error> {
         let settings: Settings = account.settings.parse()?;
         let zone = zone(&account)?;
-        Ok(infrastructure::plan::<Things>(&zone, &settings.stated(zone.name())).await?)
+        infrastructure::plan::<Things>(&zone, &settings.stated(zone.name())).await
     }
 
     async fn apply(
@@ -73,7 +73,7 @@ impl Accounts for Component {
         let settings: Settings = account.settings.parse()?;
         let zone = zone(&account)?;
         let stated = settings.stated(zone.name());
-        Ok(infrastructure::apply::<Things>(&zone, &stated, &consented, ()).await?)
+        infrastructure::apply::<Things>(&zone, &stated, &consented, ()).await
     }
 }
 

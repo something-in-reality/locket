@@ -13,7 +13,7 @@ workspace = true
 [dependencies]
 parking_lot.workspace = true
 identity.workspace = true
-schema.workspace = true
+schema = { workspace = true, features = ["wasmtime"] }
 # The endpoint a kernel reaches the others on, a request's message and its pipes.
 net.workspace = true
 database.workspace = true

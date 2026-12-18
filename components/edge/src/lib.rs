@@ -106,6 +106,6 @@ impl Peer for Edge {
             Target::Challenge => carry::Target::Challenge,
             Target::Internet((name, port)) => carry::Target::Internet(name, port),
         };
-        Ok(carry::accept(&host, target, header, sent).await?)
+        carry::accept(&host, target, header, sent).await
     }
 }

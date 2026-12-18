@@ -5004,6 +5004,7 @@ dependencies = [
  "serde",
  "serde_with",
  "thiserror 2.0.21",
+ "wasmtime",
  "wit-bindgen",
  "wit-parser 0.264.0",
 ]

@@ -3,12 +3,12 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
+use ::locket::types::Error;
 use bindings::{exports, locket, wasi, wit_future, wit_stream};
 use exports::test::probe::probe::Guest;
 use locket::database::database;
 use locket::kernel::identity;
 use locket::kernel::proc::{self, Command};
-use locket::kernel::types::Error;
 use wasi::clocks::system_clock::{self, Instant};
 use wasi::config::store as config;
 use wasi::filesystem::preopens;
@@ -32,7 +32,12 @@ use wit_bindgen::{StreamReader, StreamResult};
 mod bindings {
     use super::Probe;
 
-    wit_bindgen::generate!({ path: ["../../../crates/locket/wit", "wit"], world: "test:probe/guest", generate_all });
+    wit_bindgen::generate!({
+        path: ["../../../crates/locket/wit", "wit"],
+        world: "test:probe/guest",
+        with: { "locket:kernel/types@3.0.0": ::locket::types },
+        generate_all,
+    });
 
     export!(Probe);
 }
@@ -298,22 +303,15 @@ impl Guest for Probe {
 
     async fn fold(offset: u64) -> Result<Vec<(String, u64, Vec<u8>)>, Error> {
         use ::locket::Topic;
+        use ::locket::schema;
         use ::locket::schema::certificate::Certificate;
         use ::locket::schema::database::{Start, Table};
-        use ::locket::schema::{self, Error as Refusal};
 
-        let refused = |error| match error {
-            Refusal::Retry(reason) => Error::Retry(reason),
-            Refusal::Reject(reason) => Error::Reject(reason),
-        };
         let certificates = Topic::<Certificate>::new();
-        let mut newest = certificates
-            .subscribe(Start::Newest)
-            .await
-            .map_err(refused)?;
+        let mut newest = certificates.subscribe(Start::Newest).await?;
         let mut table = Table::default();
         let reached = newest.reach(&mut table, offset.into()).await;
-        reached.map_err(refused)?;
+        reached?;
         let rows = table.iter().map(|(key, event)| {
             let value = event.value.as_ref().map(schema::encode);
             (

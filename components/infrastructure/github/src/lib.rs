@@ -31,14 +31,14 @@ impl Guest for Component {
         let settings: Settings = account.settings.parse()?;
         let stated = settings.stated(&account.name);
         let owner = Owner::new(setting(TOKEN)?, &account.name, settings);
-        Ok(infrastructure::plan::<Things>(&owner, &stated).await?)
+        infrastructure::plan::<Things>(&owner, &stated).await
     }
 
     async fn apply(account: Account, consented: Change) -> Result<Outcome, types::Error> {
         let settings: Settings = account.settings.parse()?;
         let stated = settings.stated(&account.name);
         let owner = Owner::new(setting(TOKEN)?, &account.name, settings);
-        Ok(infrastructure::apply::<Things>(&owner, &stated, &consented, ()).await?)
+        infrastructure::apply::<Things>(&owner, &stated, &consented, ()).await
     }
 }
 
