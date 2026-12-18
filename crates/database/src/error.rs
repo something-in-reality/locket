@@ -6,6 +6,8 @@ use schema::database::{Hash, Offset};
 use schema::declaration::Mode;
 use schema::{Name, Principal, TopicName, Transient};
 
+use crate::admit::Invalid;
+
 /// Why the database did not perform an operation.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -22,15 +24,25 @@ pub enum Error {
         /// The access refused.
         how: Mode,
     },
-    /// A put, a topic, a key or a batch is invalid or past its limit.
-    #[error("invalid request: {0}")]
-    Invalid(String),
+    /// A batch or a subscription is invalid.
+    #[error("invalid request")]
+    Invalid(#[source] Invalid),
     /// No event the author may read names the body.
     #[error("no event the author may read names body {0}")]
     Unnamed(Hash),
     /// A body ended incomplete, or its bytes do not match its hash.
     #[error("body incomplete")]
     Body(#[source] schema::Error),
+    /// The declaration's bucket cannot be reached through `object_store`: its URL is not
+    /// `gs://<name>`, or the store cannot be built.
+    #[error("unusable bucket `{url}`")]
+    Bucket {
+        /// The bucket's URL.
+        url: String,
+        /// Why `object_store` cannot build it, if it was asked to.
+        #[source]
+        source: Option<object_store::Error>,
+    },
     /// The member's store failed.
     #[error("failed to access the database's store")]
     Store(#[source] io::Error),
@@ -70,17 +82,17 @@ impl Error {
 }
 
 impl Transient for Error {
-    /// An unavailable database, a failed store and a body cut short by a transient failure may
-    /// answer if asked again.
+    /// An unavailable database, a failed store, a follower that holds events the primary lacks
+    /// and a body cut short by a transient failure may answer if asked again.
     fn is_transient(&self) -> bool {
         match self {
-            Error::Unavailable(_) | Error::Store(_) => true,
+            Error::Unavailable(_) | Error::Store(_) | Error::Behind { .. } => true,
             Error::Body(error) => error.is_transient(),
             Error::Denied { .. }
             | Error::Invalid(_)
             | Error::Unnamed(_)
+            | Error::Bucket { .. }
             | Error::Corrupt(_)
-            | Error::Behind { .. }
             | Error::Topic(_) => false,
         }
     }

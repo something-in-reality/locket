@@ -6,19 +6,39 @@ use std::collections::BTreeSet;
 use schema::database::{BATCH, Hash, KEY, Put, VALUE};
 use schema::declaration::{Declaration, Mode};
 use schema::{Principal, TopicName};
+use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
 /// The most bytes of keys and values a batch holds: 16 MiB, which the store writes at once.
 const BATCH_BYTES: usize = 16 << 20;
 
+/// Why a batch or a subscription is invalid: past one of the database's limits, or a removal
+/// with a body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
+pub enum Invalid {
+    /// The batch is empty, or holds more than [`BATCH`] puts.
+    #[error("a batch holds 1 to {BATCH} puts")]
+    Puts,
+    /// The batch holds more than 16 MiB of keys and values.
+    #[error("a batch holds at most {BATCH_BYTES} bytes of keys and values")]
+    Bytes,
+    /// A key is longer than [`KEY`] bytes.
+    #[error("a key is at most {KEY} bytes")]
+    Key,
+    /// A value is longer than [`VALUE`] bytes.
+    #[error("a value is at most {VALUE} bytes")]
+    Value,
+    /// A removal has a body, which only an event with a value has.
+    #[error("a removal has no body")]
+    Removal,
+}
+
 /// Returns whether `declaration` lets `author` append `batch`.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Invalid`] for an empty batch, a batch of more than [`BATCH`] puts, a key of
-/// more than [`KEY`] bytes, a value of more than [`VALUE`] bytes, a batch of more than
-/// [`BATCH_BYTES`] of keys and values, and a removal with a body; and
+/// Returns [`Error::Invalid`] for a batch past a limit or a removal with a body ([`Invalid`]); and
 /// [`Error::Denied`] for a put to a topic the author may not write, or of a key or value the
 /// topic's event type does not let it write.
 pub(crate) fn append<B>(
@@ -27,25 +47,23 @@ pub(crate) fn append<B>(
     batch: &[Put<B>],
 ) -> Result<()> {
     if batch.is_empty() || batch.len() > BATCH {
-        return Err(Error::Invalid(format!("a batch holds 1 to {BATCH} puts")));
+        return Err(Error::Invalid(Invalid::Puts));
     }
     let bytes: usize = (batch.iter())
         .map(|put| put.key.as_ref().map_or(0, String::len) + put.value.as_ref().map_or(0, Vec::len))
         .sum();
     if bytes > BATCH_BYTES {
-        return Err(Error::Invalid(format!(
-            "a batch holds at most {BATCH_BYTES} bytes"
-        )));
+        return Err(Error::Invalid(Invalid::Bytes));
     }
     for put in batch {
         if put.key.as_ref().is_some_and(|key| key.len() > KEY) {
-            return Err(Error::Invalid(format!("a key is at most {KEY} bytes")));
+            return Err(Error::Invalid(Invalid::Key));
         }
         if put.value.as_ref().is_some_and(|value| value.len() > VALUE) {
-            return Err(Error::Invalid(format!("a value is at most {VALUE} bytes")));
+            return Err(Error::Invalid(Invalid::Value));
         }
         if put.value.is_none() && put.body.is_some() {
-            return Err(Error::Invalid("a removal has no body".into()));
+            return Err(Error::Invalid(Invalid::Removal));
         }
         let denied = || Error::Denied {
             author: author.clone(),
@@ -73,7 +91,7 @@ pub(crate) fn subscribe(
     key: Option<&str>,
 ) -> Result<()> {
     if key.is_some_and(|key| key.len() > KEY) {
-        return Err(Error::Invalid(format!("a key is at most {KEY} bytes")));
+        return Err(Error::Invalid(Invalid::Key));
     }
     if !declaration.grants(author, topic, Mode::Read) {
         return Err(Error::Denied {
@@ -157,15 +175,18 @@ mod tests {
         let large = note(Some(vec![0; VALUE + 1]), None);
         let removal = note(None, Some(()));
         let many = vec![valued(); BATCH + 1];
-        for batch in [
-            vec![],
-            many,
-            vec![valued(), long],
-            vec![large],
-            vec![removal],
+        for (batch, invalid) in [
+            (vec![], Invalid::Puts),
+            (many, Invalid::Puts),
+            (vec![valued(), long], Invalid::Key),
+            (vec![large], Invalid::Value),
+            (vec![removal], Invalid::Removal),
         ] {
             let refused = append(&declaration, operator, &batch);
-            assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
+            assert!(
+                matches!(refused, Err(Error::Invalid(found)) if found == invalid),
+                "{refused:?}"
+            );
         }
         assert!(append(&declaration, operator, &[valued(), note(None, None)]).is_ok());
     }

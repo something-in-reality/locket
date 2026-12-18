@@ -32,13 +32,18 @@ const EARLY: Duration = Duration::from_secs(60);
 ///
 /// # Errors
 ///
-/// Returns [`Error::Invalid`] for a bucket whose URL is not `gs://<name>`.
+/// Returns [`Error::Bucket`] for a bucket whose URL is not `gs://<name>`, or that `object_store`
+/// cannot build.
 pub(crate) fn store(bucket: &Bucket, kernel: Handle) -> Result<Arc<dyn ObjectStore>> {
     let name = bucket
         .url
         .strip_prefix("gs://")
         .filter(|name| !name.is_empty());
-    let name = name.ok_or_else(|| Error::Invalid(format!("unknown bucket `{}`", bucket.url)))?;
+    let unusable = |source| Error::Bucket {
+        url: bucket.url.clone(),
+        source,
+    };
+    let name = name.ok_or_else(|| unusable(None))?;
     let credentials = Federated {
         kernel: kernel.clone(),
         audience: bucket.audience.clone(),
@@ -49,7 +54,7 @@ pub(crate) fn store(bucket: &Bucket, kernel: Handle) -> Result<Arc<dyn ObjectSto
         .with_http_connector(Connector(kernel))
         .with_credentials(Arc::new(credentials))
         .build()
-        .map_err(|error| Error::Invalid(format!("bucket `{}`: {error}", bucket.url)))?;
+        .map_err(|error| unusable(Some(error)))?;
     Ok(Arc::new(store))
 }
 

@@ -88,6 +88,7 @@ mod primary;
 mod serve;
 mod store;
 
+pub use admit::Invalid;
 pub use client::{Client, Contents, Items};
 pub use error::Error;
 

@@ -7,6 +7,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use backon::BackoffBuilder as _;
+use schema::Transient as _;
 use kernel::Handle;
 use parking_lot::Mutex;
 use schema::Name;
@@ -88,7 +89,11 @@ pub(crate) async fn supervise(shared: Weak<Shared>) {
                         instance
                             .state
                             .send_replace(State::Restarting(Ended::State(report)));
-                        retry = waits.next();
+                        retry = if error.is_transient() {
+                            waits.next()
+                        } else {
+                            None
+                        };
                     }
                 }
             }

@@ -19,6 +19,7 @@ use schema::{Name, Principal, TopicName, interface};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::admit::Invalid;
 use crate::error::{Error, Result};
 
 /// The requests of `locket:database/peer` an instance sends through its kernel.
@@ -114,7 +115,7 @@ pub(crate) enum Refusal {
         how: Mode,
         serial: u64,
     },
-    Invalid(String),
+    Invalid(Invalid),
     Unnamed(Hash),
     Body(schema::Error),
     Store(String),
@@ -125,7 +126,7 @@ impl Refusal {
     pub(crate) fn of(error: &Error, serial: u64) -> Refusal {
         let report = schema::Report::new(error).to_string();
         match error {
-            Error::Unavailable(_) | Error::Behind { .. } | Error::Topic(_) => {
+            Error::Unavailable(_) | Error::Behind { .. } | Error::Bucket { .. } | Error::Topic(_) => {
                 Refusal::Unavailable(report)
             }
             Error::Denied { author, topic, how } => Refusal::Denied {
@@ -134,7 +135,7 @@ impl Refusal {
                 how: *how,
                 serial,
             },
-            Error::Invalid(reason) => Refusal::Invalid(reason.clone()),
+            Error::Invalid(invalid) => Refusal::Invalid(*invalid),
             Error::Unnamed(hash) => Refusal::Unnamed(*hash),
             Error::Body(error) => Refusal::Body(error.clone()),
             Error::Store(_) | Error::Corrupt(_) => Refusal::Store(report),
@@ -155,7 +156,7 @@ impl Refusal {
             Refusal::Denied {
                 author, topic, how, ..
             } => Error::Denied { author, topic, how },
-            Refusal::Invalid(reason) => Error::Invalid(reason),
+            Refusal::Invalid(invalid) => Error::Invalid(invalid),
             Refusal::Unnamed(hash) => Error::Unnamed(hash),
             Refusal::Body(error) => Error::Body(error),
             Refusal::Store(reason) => Error::Store(std::io::Error::other(reason)),
