@@ -458,9 +458,37 @@ mod tests {
     use std::assert_matches;
 
     use expect_test::expect;
+    use proptest::prelude::*;
 
     use super::*;
     use crate::test::{CLOUD, SITE};
+
+    /// Checks that `event` decodes from its encoding as itself.
+    fn round_trips<E: Event + PartialEq + fmt::Debug>(event: &E) -> Result<(), TestCaseError> {
+        let decoded = decode::<E>(&encode(event));
+        prop_assert_eq!(decoded.as_ref(), Ok(event));
+        Ok(())
+    }
+
+    proptest! {
+        // Each of locket's events decodes from its encoding as itself.
+        #[test]
+        fn each_event_decodes_from_its_encoding_as_itself(
+            signed in any::<Signed>(),
+            build in any::<nix::Build>(),
+            switch in any::<nix::Switch>(),
+            status in any::<kernel::Status>(),
+            diagnostic in any::<kernel::Diagnostic>(),
+            certificate in any::<certificate::Certificate>(),
+        ) {
+            round_trips(&signed)?;
+            round_trips(&build)?;
+            round_trips(&switch)?;
+            round_trips(&status)?;
+            round_trips(&diagnostic)?;
+            round_trips(&certificate)?;
+        }
+    }
 
     #[test]
     fn a_principal_round_trips_through_its_text() {

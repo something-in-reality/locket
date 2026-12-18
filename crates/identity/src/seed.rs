@@ -638,8 +638,8 @@ mod tests {
         #[test]
         fn derivation_separates_paths(
             root in any::<[u8; 32]>(),
-            a in fixture::name(),
-            b in fixture::name(),
+            a in any::<Name>(),
+            b in any::<Name>(),
         ) {
             prop_assume!(a != b);
             let root = fixture::seed::<Root>(root);
@@ -658,7 +658,7 @@ mod tests {
         // A seed's endpoint key, the two halves of its sealing key and its child all differ. The
         // endpoint and sealing keys have the same input, the seed, and differ only by context.
         #[test]
-        fn derivation_separates_keys_and_children(seed in any::<[u8; 32]>(), name in fixture::name()) {
+        fn derivation_separates_keys_and_children(seed in any::<[u8; 32]>(), name in any::<Name>()) {
             let seed = fixture::seed::<Root>(seed);
             let endpoint_key = seed.endpoint_key().to_bytes();
             let sealing_key = seed.sealing_key();
@@ -674,8 +674,8 @@ mod tests {
         #[test]
         fn derivation_separates_a_hosts_components(
             seed in any::<[u8; 32]>(),
-            a in fixture::name(),
-            b in fixture::name(),
+            a in any::<Name>(),
+            b in any::<Name>(),
         ) {
             prop_assume!(a != b);
             let host = fixture::seed::<Host>(seed);
@@ -690,7 +690,7 @@ mod tests {
         // The same parent bytes and name derive a distinct child at each level, although the
         // level's context is the only input that differs.
         #[test]
-        fn derivation_separates_levels(parent in any::<[u8; 32]>(), name in fixture::name()) {
+        fn derivation_separates_levels(parent in any::<[u8; 32]>(), name in any::<Name>()) {
             let ids: [PublicKey; 2] = [
                 fixture::seed::<Root>(parent).child(&name).endpoint_key().public(),
                 fixture::seed::<Locket>(parent).child(&name).endpoint_key().public(),

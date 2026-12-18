@@ -1,15 +1,12 @@
-//! Test fixtures: the known-answer root seed, and proptest strategies for names and ids.
+//! Test fixtures: the known-answer root seed, and a proptest strategy for ids.
 
 use proptest::prelude::*;
 use zeroize::Zeroizing;
 
-use crate::{Id, Level, Name, Root, Seed};
+use crate::{Id, Level, Root, Seed};
 
 /// The known-answer root seed: the bytes 0 to 31, in the format of a root seed file.
 pub(crate) const ROOT: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
-
-/// The DNS label grammar as a proptest regex.
-pub(crate) const LABEL: &str = "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?";
 
 /// Returns the known-answer root seed, read through [`Seed::read`].
 pub(crate) fn known_root() -> Seed<Root> {
@@ -22,11 +19,6 @@ pub(crate) fn known_root() -> Seed<Root> {
 /// Returns the seed of `bytes` at level `L`.
 pub(crate) fn seed<L: Level>(bytes: [u8; 32]) -> Seed<L> {
     Seed::new(Zeroizing::new(bytes))
-}
-
-/// Returns a strategy of DNS labels.
-pub(crate) fn name() -> impl Strategy<Value = Name> {
-    LABEL.prop_map(|text| text.parse().expect("the regex generates DNS labels"))
 }
 
 /// Returns a strategy of ids at level `L`, each the id of a random seed.

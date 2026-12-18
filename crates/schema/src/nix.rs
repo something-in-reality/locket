@@ -26,6 +26,7 @@ pub const COPY: &str = "locket:nix/copy@3.0.0";
 
 /// A store path: `/nix/store/<digest>-<name>`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
+#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct StorePath(pub String);
 
 impl StorePath {
@@ -68,6 +69,7 @@ pub struct Derivation {
 
 /// A builder's build of a derivation, for the declaration with `serial`. Published by `nix`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Build {
     /// The store path of the derivation.
     pub derivation: StorePath,
@@ -79,6 +81,7 @@ pub struct Build {
 
 /// The stage of a build.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub enum BuildStage {
     /// The builder is realising the derivation.
     Building,
@@ -93,6 +96,7 @@ pub enum BuildStage {
     "`{program}` exited with status {status}{}",
     if output.is_empty() { String::new() } else { format!(": {output}") }
 )]
+#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Exited {
     /// The program.
     pub program: String,
@@ -104,6 +108,7 @@ pub struct Exited {
 
 /// The reason a build failed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, thiserror::Error)]
+#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub enum BuildError {
     /// nix, or a program run by the build, failed.
     #[error(transparent)]
@@ -149,6 +154,7 @@ impl Event for Build {
 /// A host's switch to the declaration with `serial`: the host fetches its store paths, then
 /// switches to its system. `nixos` and `nix-darwin` publish it at each stage.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Switch {
     /// The host.
     pub host: Name,
@@ -163,6 +169,7 @@ pub struct Switch {
 
 /// The stage of a switch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub enum Stage {
     /// The host is fetching its store paths: its system and each app assigned to it, first from
     /// nix's substituters, then from the builder.
@@ -182,6 +189,7 @@ pub enum Stage {
 
 /// The reason a switch ended without the host running the new system.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, thiserror::Error)]
+#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub enum SwitchError {
     /// A program run by the switch failed.
     #[error(transparent)]

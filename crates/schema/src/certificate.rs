@@ -19,6 +19,7 @@ use crate::{Event, Hostname, Name, TopicName};
 
 /// The certificate of a name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Certificate {
     /// The name that the certificate is for, its only subject alternative name.
     pub name: Hostname,

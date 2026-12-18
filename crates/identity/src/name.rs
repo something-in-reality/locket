@@ -75,6 +75,28 @@ crate::text!(Name, is_label, "a name is a DNS label", Error, |found| {
     }
 });
 
+/// The grammar of a name as a regular expression, from which proptest draws names.
+#[cfg(any(test, feature = "test-utils"))]
+pub(crate) const LABEL: &str = "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?";
+
+#[cfg(any(test, feature = "test-utils"))]
+impl proptest::arbitrary::Arbitrary for Name {
+    type Parameters = ();
+    type Strategy = proptest::strategy::BoxedStrategy<Name>;
+
+    /// Returns a strategy of names: DNS labels of up to 63 characters.
+    fn arbitrary_with(_: Self::Parameters) -> Self::Strategy {
+        use proptest::strategy::Strategy as _;
+
+        LABEL
+            .prop_map(|text| {
+                text.parse::<Name>()
+                    .expect("the grammar generates DNS labels")
+            })
+            .boxed()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
@@ -88,9 +110,6 @@ mod tests {
     fn encode<T: serde::Serialize + ?Sized>(value: &T) -> Vec<u8> {
         postcard::to_allocvec(value).expect("postcard encodes to a vector")
     }
-
-    /// The DNS label grammar as a proptest regex.
-    const LABEL: &str = "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?";
 
     // Labels that violate the grammar in one way: empty, a leading dash, a trailing dash, a
     // character outside the alphabet, or a length over `MAX_LEN`.

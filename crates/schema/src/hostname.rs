@@ -68,6 +68,24 @@ const fn is_label(bytes: &[u8], start: usize, end: usize) -> bool {
     end > start && end - start <= MAX_LABEL && bytes[start] != b'-' && bytes[end - 1] != b'-'
 }
 
+#[cfg(any(test, feature = "test-utils"))]
+impl proptest::arbitrary::Arbitrary for Hostname {
+    type Parameters = ();
+    type Strategy = proptest::strategy::BoxedStrategy<Hostname>;
+
+    /// Returns a strategy of hostnames: one to four DNS labels.
+    fn arbitrary_with(_: Self::Parameters) -> Self::Strategy {
+        use proptest::strategy::Strategy as _;
+
+        "[a-z0-9]([a-z0-9-]{0,10}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,10}[a-z0-9])?){0,3}"
+            .prop_map(|text| {
+                text.parse::<Hostname>()
+                    .expect("the grammar generates hostnames")
+            })
+            .boxed()
+    }
+}
+
 identity::text!(
     Hostname,
     is_hostname,

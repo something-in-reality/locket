@@ -19,6 +19,7 @@ include!(concat!(env!("OUT_DIR"), "/kernel/kernel.rs"));
 
 /// The components that a host's kernel runs, and the addresses of its endpoint.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Status {
     /// The host's name.
     pub host: Name,
@@ -50,6 +51,7 @@ impl Event for Status {
 
 /// Whether a component is running as declared.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub enum State {
     /// The component is serving requests.
     Running,
@@ -71,6 +73,7 @@ pub enum State {
 /// The reason an instance of a component ended or did not load, as reported by wasmtime or the
 /// system.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, thiserror::Error)]
+#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub enum Ended {
     /// The kernel stopped.
     #[error("kernel stopped")]
@@ -112,6 +115,7 @@ pub enum Ended {
 /// A line that a component wrote to standard error. The kernel of the component's host publishes
 /// it, so the line's host is the host that authored the event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Diagnostic {
     /// The component, on the host that authored the event.
     pub component: Name,

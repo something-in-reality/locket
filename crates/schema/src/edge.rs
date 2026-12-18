@@ -184,6 +184,10 @@ pub fn exit<'a>(declaration: &'a Declaration, from: &str) -> Option<&'a Name> {
 mod tests {
     use std::assert_matches;
 
+    use proptest::collection::{btree_map, vec};
+    use proptest::prelude::*;
+    use proptest::sample::{Index, select};
+
     use super::*;
     use crate::test::{CLOUD, GUEST, HOSTNAME, LAPTOP, declaration};
 
@@ -283,6 +287,120 @@ mod tests {
     fn the_table_serves_each_hostname_of_its_ports() {
         let table = Table::of(&serving(&[(25, forward(25, Tls::Raw))])).expect("a table");
         assert_eq!(table.names(), BTreeSet::from([&HOSTNAME, &MAIL]));
+    }
+
+    /// Returns a strategy of three hostnames, so that two servers often share one.
+    fn pooled() -> impl Strategy<Value = Hostname> {
+        select(vec![
+            HOSTNAME,
+            MAIL,
+            Hostname::from_static("other.example.org"),
+        ])
+    }
+
+    /// Returns a strategy of a host's ports for a hostname: public ports other than 80, each
+    /// forwarded with TLS ended at the edge or passed through.
+    fn ports() -> impl Strategy<Value = BTreeMap<u16, Forward>> {
+        let tls = select(vec![Tls::Terminate, Tls::Passthrough]);
+        let forward = (any::<u16>(), tls, any::<bool>()).prop_map(|(port, tls, proxy)| Forward {
+            port,
+            tls,
+            proxy,
+        });
+        btree_map(select(vec![HTTPS, 993, 8443]), forward, 0..3)
+    }
+
+    /// Returns the canonical declaration with no hostname served, then each of `apps` served by
+    /// the component at its index, and each of `hosts` by the host at its index on its ports.
+    fn served(
+        apps: &[(Index, Hostname)],
+        hosts: &[(Index, Hostname, BTreeMap<u16, Forward>)],
+    ) -> Declaration {
+        let mut declaration = declaration();
+        for component in declaration.components.values_mut() {
+            component.hostnames.clear();
+        }
+        for host in declaration.hosts.values_mut() {
+            host.serve.clear();
+        }
+        let count = declaration.components.len();
+        for (index, name) in apps {
+            let mut components = declaration.components.values_mut();
+            let component = components.nth(index.index(count)).expect("a component");
+            component.hostnames.push(name.clone());
+        }
+        let count = declaration.hosts.len();
+        for (index, name, ports) in hosts {
+            let host = declaration
+                .hosts
+                .values_mut()
+                .nth(index.index(count))
+                .expect("a host");
+            host.serve.insert(name.clone(), ports.clone());
+        }
+        declaration
+    }
+
+    /// Returns each route of `table`, by its port and hostname.
+    fn routed(table: &Table) -> BTreeMap<(u16, Hostname), Route> {
+        let mut routes = BTreeMap::new();
+        for (&port, served) in &table.ports {
+            match served {
+                Port::Named(names) => routes.extend(
+                    names
+                        .iter()
+                        .map(|(name, route)| ((port, name.clone()), route.clone())),
+                ),
+                Port::Raw(name, forwarded) => {
+                    routes.insert((port, name.clone()), Route::Forward(forwarded.clone()));
+                }
+            }
+        }
+        routes
+    }
+
+    proptest! {
+        // The hostnames of a declaration form a table exactly when none is served twice, and the
+        // table then routes each hostname on each port that serves it, to its app or its host.
+        // Port 80 and raw ports, the other conflicts, have tests of their own.
+        #[test]
+        fn a_table_exists_exactly_when_no_hostname_is_served_twice(
+            apps in vec((any::<Index>(), pooled()), 0..4),
+            hosts in vec((any::<Index>(), pooled(), ports()), 0..4),
+        ) {
+            let declaration = served(&apps, &hosts);
+            let mut servers = BTreeMap::<&Hostname, usize>::new();
+            let mut routes = BTreeMap::new();
+            for component in declaration.components.values() {
+                for name in &component.hostnames {
+                    *servers.entry(name).or_default() += 1;
+                    routes.insert((HTTPS, name.clone()), Route::Handler);
+                }
+            }
+            for (host, declared) in &declaration.hosts {
+                for (name, ports) in &declared.serve {
+                    *servers.entry(name).or_default() += 1;
+                    for (&port, &forward) in ports {
+                        let forwarded = Forwarded { host: host.clone(), forward };
+                        routes.insert((port, name.clone()), Route::Forward(forwarded));
+                    }
+                }
+            }
+            let table = Table::of(&declaration);
+            let twice: Vec<&Hostname> = servers
+                .into_iter()
+                .filter(|&(_, count)| count > 1)
+                .map(|(name, _)| name)
+                .collect();
+            if twice.is_empty() {
+                prop_assert_eq!(table.map(|table| routed(&table)), Ok(routes));
+            } else {
+                prop_assert!(
+                    matches!(&table, Err(Conflict::Twice(name)) if twice.contains(&name)),
+                    "{twice:?} served twice, and the table is {table:?}",
+                );
+            }
+        }
     }
 
     #[test]

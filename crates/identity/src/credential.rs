@@ -384,8 +384,8 @@ mod tests {
         #[test]
         fn credential_round_trips(
             root in any::<[u8; 32]>(),
-            locket_name in fixture::name(),
-            host in fixture::name(),
+            locket_name in any::<Name>(),
+            host in any::<Name>(),
             relay in proptest::option::of("https://[a-z]{1,12}\\.example\\.org(:[1-9][0-9]{0,3})?"),
         ) {
             let root = fixture::seed::<Root>(root);

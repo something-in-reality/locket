@@ -31,6 +31,7 @@ use crate::{
 
 /// The declaration as published: its encoding, and the signature of it by the locket's key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Signed {
     /// The encoding of the [`Declaration`].
     pub declaration: Vec<u8>,
