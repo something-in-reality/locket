@@ -755,9 +755,10 @@ impl Streams {
                 let streams = accepting.clone();
                 tokio::spawn(async move {
                     let mut name = [0; NAME];
-                    if recv.read_exact(&mut name).await.is_ok() {
-                        let id = u64::from_le_bytes(name[..8].try_into().expect("8 bytes"));
-                        let index = u32::from_le_bytes(name[8..].try_into().expect("4 bytes"));
+                    if recv.read_exact(&mut name).await.is_ok()
+                        && let (Some(id), Some(index)) = (name.first_chunk(), name.last_chunk())
+                    {
+                        let (id, index) = (u64::from_le_bytes(*id), u32::from_le_bytes(*index));
                         streams.arrive(id, index, recv);
                     }
                 });
@@ -893,7 +894,8 @@ fn ips(addr: &EndpointAddr) -> BTreeSet<IpAddr> {
     addr.ip_addrs().map(SocketAddr::ip).collect()
 }
 
-#[cfg(all(test, feature = "test-utils"))]
+#[cfg(test)]
+#[cfg(feature = "test-utils")]
 mod tests {
     use std::assert_matches;
 

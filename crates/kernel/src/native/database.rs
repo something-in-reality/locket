@@ -29,13 +29,9 @@ use crate::state::State;
 use crate::wire::Head;
 use crate::{Message, pipe};
 
-#[allow(
-    unreachable_pub,
-    missing_docs,
-    missing_debug_implementations,
+#[expect(
     dead_code,
-    clippy::all,
-    reason = "bindgen generates the items and documents what the WIT documents"
+    reason = "bindgen generates every item of the WIT, and the kernel uses some"
 )]
 mod generated {
     wasmtime::component::bindgen!({

@@ -427,6 +427,11 @@ fn writes<B>(declaration: &Declaration, host: Option<&Name>, put: &database::Put
 }
 
 /// Returns the postcard encoding of `value`.
+///
+/// # Panics
+///
+/// Panics if `value`'s `Serialize` implementation fails, or serializes a sequence or a map
+/// of unknown length.
 pub fn encode<T: Serialize + ?Sized>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("postcard encodes to a vector")
 }
@@ -545,14 +550,6 @@ mod tests {
     }
 
     /// The wit-bindgen types of the interfaces whose types the crate's build script reuses.
-    #[allow(
-        missing_docs,
-        missing_debug_implementations,
-        unsafe_code,
-        clippy::all,
-        clippy::pedantic,
-        reason = "wit-bindgen generates the items and documents what the WIT documents"
-    )]
     mod wit {
         wit_bindgen::generate!({
             inline: r#"

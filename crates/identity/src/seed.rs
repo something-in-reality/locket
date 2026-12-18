@@ -447,6 +447,10 @@ impl Seed<Root> {
     ///
     /// Returns [`Error::Io`] if the file cannot be written, with kind
     /// [`AlreadyExists`](std::io::ErrorKind::AlreadyExists) if a file exists at `path`.
+    ///
+    /// # Panics
+    ///
+    /// Never panics: 32 bytes encode to 64 hex characters.
     #[cfg(unix)]
     pub fn write_new(&self, path: impl AsRef<Path>) -> Result<()> {
         use fs_err::os::unix::fs::OpenOptionsExt as _;
@@ -482,6 +486,10 @@ impl Seed<Root> {
     /// assert_eq!(Seed::<Root>::from_words(&words)?.id(), root.id());
     /// # Ok::<(), identity::Error>(())
     /// ```
+    ///
+    /// # Panics
+    ///
+    /// Never panics: any 32 bytes are the entropy of a 24-word mnemonic.
     #[must_use]
     pub fn words(&self) -> Zeroizing<String> {
         let mnemonic = Zeroizing::new(

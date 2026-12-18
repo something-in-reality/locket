@@ -14,6 +14,10 @@ use crate::{App, Host, Locket, Machine, Role, Vendored};
 /// Cloud creates in the project `acme`, which creates buckets in `australia-southeast1`, with the
 /// roles `database` and `edge`. The app `site`
 /// runs on `cloud` at `example.org`, the stand-in Cloudflare's zone.
+///
+/// # Panics
+///
+/// Never panics: the accounts are each vendor's accounts.
 #[must_use]
 pub fn locket() -> Locket {
     let mut cloud = host(Platform::Aarch64Linux, [Role::Database, Role::Edge]);

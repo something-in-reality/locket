@@ -145,6 +145,10 @@ pub fn sign(key: &SigningKey, data: &[u8]) -> [u8; 64] {
 /// assert_eq!(token.split('.').count(), 3);
 /// # Ok::<(), identity::Error>(())
 /// ```
+///
+/// # Panics
+///
+/// Never panics: [`Claims`] serialize to JSON.
 #[must_use]
 pub fn token(key: &SigningKey, claims: &Claims) -> String {
     let header = serde_json::json!({

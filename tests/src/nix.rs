@@ -110,11 +110,19 @@ impl Nix {
     }
 
     /// Edits the locket's file, as nix evaluates it.
+    ///
+    /// # Panics
+    ///
+    /// Never panics: the stand-in has a locket from its creation.
     pub fn configure(&self, edit: impl FnOnce(&mut Locket)) {
         edit(self.0.lock().locket.as_mut().expect("a locket"));
     }
 
     /// Returns the locket's file, as nix evaluates it.
+    ///
+    /// # Panics
+    ///
+    /// Never panics: the stand-in has a locket from its creation.
     #[must_use]
     pub fn locket(&self) -> Locket {
         self.0.lock().locket.clone().expect("a locket")

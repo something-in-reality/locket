@@ -154,6 +154,10 @@ async fn open(
 /// # Errors
 ///
 /// Returns [`Error::Reject`] if `locket` is not an id.
+///
+/// # Panics
+///
+/// Never panics: an ed25519 key has an OpenSSH encoding.
 pub fn authorized_keys(locket: &str) -> Result<String> {
     let id: Id<Locket> = locket.trim().parse()?;
     let key = PublicKey::from(Ed25519PublicKey(*id.as_bytes()));
@@ -183,12 +187,9 @@ pub fn sshd_config(directory: &str) -> String {
 }
 
 /// The wit-bindgen bindings for the world in `world.wit`, and the exports of [`Component`].
-#[allow(
+#[expect(
     unsafe_code,
-    missing_docs,
-    missing_debug_implementations,
-    unreachable_pub,
-    reason = "wit-bindgen generates the items and documents what the WIT documents"
+    reason = "wit-bindgen generates the canonical ABI's unsafe glue"
 )]
 mod bindings {
     use super::Component;

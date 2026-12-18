@@ -60,6 +60,10 @@ pub const ACME: &str = "acme.example.org";
 pub(crate) const ACME_IDENTIFIER: &str = "1.3.6.1.5.5.7.1.31";
 
 /// Returns the first certificate of the PEM `chain`.
+///
+/// # Panics
+///
+/// Panics if `chain` does not begin with a PEM certificate.
 pub fn leaf(chain: &str) -> CertificateDer<'static> {
     let first = CertificateDer::pem_slice_iter(chain.as_bytes()).next();
     first
@@ -127,6 +131,10 @@ where
 }
 
 /// Returns the ClientHello a client sends for `name`.
+///
+/// # Panics
+///
+/// Panics if `name` is not a DNS name.
 pub fn client_hello(name: &str) -> Vec<u8> {
     let config = Arc::new(client(Arc::new(Any(provider())), b"http/1.1"));
     let name = ServerName::try_from(name.to_owned()).expect("a DNS name");
@@ -144,6 +152,10 @@ pub struct Trusted(Arc<WebPkiServerVerifier>);
 
 impl Trusted {
     /// Creates a verifier that trusts `ca`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if rustls does not accept `ca` as a root.
     pub fn new(ca: &CertificateDer<'static>) -> Trusted {
         let mut roots = RootCertStore::empty();
         roots.add(ca.clone()).expect("the CA is a root");
@@ -464,6 +476,10 @@ fn thumbprint(jwk: &Value) -> String {
 impl Directory {
     /// Creates the stand-in with a CA key derived from `seed`. It validates challenges against
     /// no address until it is told the edges' (`Directory::validate_with`).
+    ///
+    /// # Panics
+    ///
+    /// Never panics: the CA's parameters are fixed.
     pub fn new(first: First, seed: u64) -> Directory {
         let mut params = CertificateParams::new(Vec::<String>::new()).expect("no names");
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);

@@ -30,7 +30,10 @@ static CHILD: AtomicI32 = AtomicI32::new(0);
 /// The value of [`CHILD`] while a SIGTERM is pending until the child starts.
 const PENDING: i32 = -1;
 
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    reason = "declares libc's `signal` and `kill`, which std does not provide"
+)]
 mod c {
     use std::ffi::c_int;
 

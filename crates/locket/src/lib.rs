@@ -50,9 +50,8 @@ use schema::identity::{Id, Locket};
 use schema::nix::Exited;
 use schema::{Error, Result};
 
-#[allow(
+#[expect(
     missing_docs,
-    missing_debug_implementations,
     reason = "wit-bindgen generates the items and documents what the WIT documents"
 )]
 mod bindings {

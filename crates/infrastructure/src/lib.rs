@@ -43,7 +43,7 @@ const OWNER: &str = "locket ";
 /// A thing is identified by the kind and name of its [`Resource`]. An existing thing matches the
 /// configured thing of the same name if their resource states are equal after the existing one
 /// is converted to the configured form ([`Kind::as_stated`]).
-#[allow(
+#[expect(
     async_fn_in_trait,
     reason = "a component's futures stay on its one thread"
 )]

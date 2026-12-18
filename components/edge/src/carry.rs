@@ -43,6 +43,10 @@ pub(crate) enum Opened {
 /// address of the edge that accepted it: with the server name its ClientHello asked for, if it
 /// sent one (`PP2_TYPE_AUTHORITY`), and the version of the TLS the edge ended, if it ended it
 /// (`PP2_TYPE_SSL` with `PP2_CLIENT_SSL`, the version as OpenSSL names it, such as `TLSv1.3`).
+///
+/// # Panics
+///
+/// Never panics: the addresses are of one family, and each field fits its length.
 pub fn header(
     client: SocketAddr,
     server: SocketAddr,

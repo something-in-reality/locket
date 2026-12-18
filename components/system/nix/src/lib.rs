@@ -199,7 +199,10 @@ fn strings(paths: Vec<StorePath>) -> Vec<String> {
 
 /// The wit-bindgen bindings for the world in `world.wit`, and the export of [`Nix`].
 mod bindings {
-    #![allow(unsafe_code)]
+    #![expect(
+        unsafe_code,
+        reason = "wit-bindgen generates the canonical ABI's unsafe glue"
+    )]
 
     use super::Nix;
 

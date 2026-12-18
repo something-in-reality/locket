@@ -287,7 +287,10 @@ async fn write(directory: &Descriptor, name: &str, content: &[u8]) -> Result<()>
 
 /// The wit-bindgen bindings for the world in `world.wit`, and the exports of [`Secrets`].
 mod bindings {
-    #![allow(unsafe_code)]
+    #![expect(
+        unsafe_code,
+        reason = "wit-bindgen generates the canonical ABI's unsafe glue"
+    )]
 
     use super::Secrets;
 

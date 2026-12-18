@@ -1,7 +1,9 @@
 //! Generates the request type of each function of locket's own interfaces from their WIT, as
 //! [`requests`] writes them. The requests of an interface are written to
-//! `<package>/<interface>.rs` in `OUT_DIR`, as a separate module named after the interface, whose
-//! items are re-exported by the module that includes the file.
+//! `<package>/<interface>.rs` in `OUT_DIR`, as the module `<interface>_requests`, whose items are
+//! re-exported by the module that includes the file.
+
+#![expect(clippy::panic, reason = "a build script fails the build by panicking")]
 
 use std::path::{Path, PathBuf};
 
@@ -53,12 +55,9 @@ fn main() {
         std::fs::create_dir_all(&directory)
             .unwrap_or_else(|error| panic!("`{}` is not made: {error}", directory.display()));
         for (name, interface) in &package.interfaces {
-            let module = name.replace('-', "_");
+            let module = format!("{}_requests", name.replace('-', "_"));
             let requests = TYPES.requests(&resolve, *interface);
-            let written = format!(
-                "#[allow(clippy::module_inception, reason = \"the requests of the interface `{name}`\")]\n\
-                 mod {module} {{\n{requests}}}\n\npub use {module}::*;\n"
-            );
+            let written = format!("mod {module} {{\n{requests}}}\n\npub use {module}::*;\n");
             let file = directory.join(format!("{name}.rs"));
             std::fs::write(&file, written)
                 .unwrap_or_else(|error| panic!("`{}` is not written: {error}", file.display()));

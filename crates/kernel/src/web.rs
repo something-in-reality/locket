@@ -32,13 +32,6 @@ pub(crate) type HttpRequest = http::Request<WasiBody>;
 /// A `wasi:http` response as the kernel returns it.
 pub(crate) type HttpResponse = http::Response<WasiBody>;
 
-#[allow(
-    unreachable_pub,
-    missing_docs,
-    missing_debug_implementations,
-    clippy::all,
-    reason = "bindgen generates the items and documents what the WIT documents"
-)]
 mod exported {
     wasmtime::component::bindgen!({
         path: [

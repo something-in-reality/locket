@@ -26,14 +26,6 @@ use std::str::FromStr;
 use crate::{ParseError, Request};
 
 /// The wit-bindgen types of `locket:infrastructure/types`.
-#[allow(
-    missing_docs,
-    missing_debug_implementations,
-    unsafe_code,
-    clippy::all,
-    clippy::pedantic,
-    reason = "wit-bindgen generates the items and documents what the WIT documents"
-)]
 pub(crate) mod bindings {
     wit_bindgen::generate!({
         inline: r#"

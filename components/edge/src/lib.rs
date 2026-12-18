@@ -44,12 +44,9 @@ pub mod tcp;
 mod web;
 
 /// The wit-bindgen bindings for the world in `world.wit`, and the exports of [`Edge`].
-#[allow(
+#[expect(
     unsafe_code,
-    missing_docs,
-    missing_debug_implementations,
-    unreachable_pub,
-    reason = "wit-bindgen generates the items and documents what the WIT documents"
+    reason = "wit-bindgen generates the canonical ABI's unsafe glue"
 )]
 mod bindings {
     use super::Edge;

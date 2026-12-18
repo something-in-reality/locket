@@ -1191,6 +1191,11 @@ impl Sim {
     }
 
     /// Returns the newest event for each key in `E`'s topic.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the database refuses the operator or holds no bookmark within [`WAIT`], or if
+    /// an event of the topic is not an `E`.
     pub async fn table<E>(&self) -> BTreeMap<E::Key, E>
     where
         E: Event,

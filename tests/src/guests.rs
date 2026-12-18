@@ -16,15 +16,7 @@ macro_rules! guest {
         $(#[$doc])*
         pub mod $guest {
             /// The types of the guest's WIT, as wit-bindgen generates them.
-            #[allow(
-                missing_docs,
-                missing_debug_implementations,
-                unreachable_pub,
-                unsafe_code,
-                clippy::all,
-                clippy::pedantic,
-                reason = "wit-bindgen generates the items and documents what the WIT documents"
-            )]
+            #[expect(missing_docs, reason = "wit-bindgen generates the items and documents what the WIT documents")]
             pub mod bindings {
                 wit_bindgen::generate!({
                     path: $path,

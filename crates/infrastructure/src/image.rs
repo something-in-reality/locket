@@ -19,7 +19,7 @@ const HEADER: usize = 18;
 const BLOCK: usize = 3 + (128 << 10) + 4;
 
 /// A source of an image's compressed bytes, in order.
-#[allow(
+#[expect(
     async_fn_in_trait,
     reason = "a component's futures stay on its one thread"
 )]

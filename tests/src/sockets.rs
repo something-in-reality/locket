@@ -28,13 +28,9 @@ use kernel::{SocketsView, State};
 
 use crate::internet::{Connection, Io, Reach};
 
-#[allow(
-    unreachable_pub,
-    missing_docs,
-    missing_debug_implementations,
+#[expect(
     dead_code,
-    clippy::all,
-    reason = "bindgen generates the items and documents what the WIT documents"
+    reason = "bindgen generates every item of the WIT, and the stand-in uses some"
 )]
 mod generated {
     wasmtime::component::bindgen!({

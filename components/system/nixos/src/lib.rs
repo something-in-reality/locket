@@ -269,7 +269,10 @@ async fn boot_id() -> Result<String> {
 
 /// The wit-bindgen bindings for the world in `world.wit`, and the export of [`Component`].
 mod bindings {
-    #![allow(unsafe_code)]
+    #![expect(
+        unsafe_code,
+        reason = "wit-bindgen generates the canonical ABI's unsafe glue"
+    )]
 
     use super::Component;
 

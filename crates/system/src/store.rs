@@ -18,12 +18,8 @@ use wit_bindgen::{JoinHandle, StreamReader};
 use crate::log::{Child, output};
 use crate::{Error, Result};
 
-#[allow(
-    unsafe_code,
-    unreachable_pub,
+#[expect(
     missing_docs,
-    missing_debug_implementations,
-    clippy::all,
     reason = "wit-bindgen generates the items and documents what the WIT documents"
 )]
 mod bindings {

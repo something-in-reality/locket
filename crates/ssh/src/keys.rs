@@ -27,6 +27,10 @@ pub struct ClientKeys {
 
 impl ClientKeys {
     /// Returns the operator's keys for the host `host` of the locket with seed `seed`.
+    ///
+    /// # Panics
+    ///
+    /// Never panics: a P-256 key is a NIST P-256 point.
     #[must_use]
     pub fn new(seed: &Seed<Locket>, host: &Name) -> ClientKeys {
         let key = seed.child(host).component(&SHELL).named_p256_key(HOST_KEY);
