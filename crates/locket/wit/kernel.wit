@@ -1,9 +1,72 @@
-package locket:kernel@2.0.0;
+package locket:kernel@3.0.0;
+
+/// The types every interface that one component exports to another shares.
+interface types {
+    /// Why a request has no response.
+    variant error {
+        /// The request may be sent again later: its handler is restarting, unreachable or busy.
+        retry(string),
+
+        /// The request is refused for good: its handler refuses it.
+        reject(string),
+    }
+
+    /// Bytes whose end is a result: the stream ends, then the future resolves `ok` where the
+    /// bytes are whole, or the error that cut them short. A stream dropped before the future
+    /// resolves `ok` is a reset.
+    type contents = tuple<stream<u8>, future<result<_, error>>>;
+}
+
+/// The calling component's identity to what is outside the locket. The kernel signs with keys of
+/// the component on its host, each a function of the locket's key, the component's principal, a
+/// name and P-256; no component holds the private key of one.
+interface identity {
+    use types.{error};
+
+    /// Returns the public half of the component's P-256 key named `name`: a JWK (RFC 7517) of the
+    /// key `sign` signs with by that name.
+    key: async func(name: string) -> result<string, error>;
+
+    /// Returns an OIDC ID token (RFC 7519, ES256), valid an hour: its issuer the locket's relay,
+    /// `https://<relay>`, its subject the component's principal, its audience `audience`. The
+    /// component's grant names each audience it may ask for; a locket that states no relay
+    /// issues no token. Its key is the component's own, which no name gives.
+    token: async func(audience: string) -> result<string, error>;
+
+    /// Returns the ES256 signature of `data` by the component's P-256 key named `name`: its `r`
+    /// and `s`, 64 bytes (RFC 7518 §3.4).
+    sign: async func(name: string, data: list<u8>) -> result<list<u8>, error>;
+}
+
+/// Runs a program of the host. Served by every kernel, and scoped by the grant `proc`.
+interface proc {
+    use types.{error};
+
+    /// A program to run, and how.
+    record command {
+        /// A program the grant names, found on the host's path.
+        program: string,
+
+        /// Its arguments, after its name.
+        arguments: list<string>,
+
+        /// Its environment, each a variable's name and value.
+        environment: list<tuple<string, string>>,
+
+        /// The directory it runs in; the kernel's own where none.
+        directory: option<string>,
+    }
+
+    /// Runs `command`, fed `stdin`: its standard output, its standard error, and its exit status,
+    /// which is 128 and the signal's number where a signal ended it.
+    run: async func(command: command, stdin: stream<u8>)
+        -> result<tuple<stream<u8>, stream<u8>, future<s32>>, error>;
+}
 
 /// The kernel's own requests: a declaration handed over, and the one it keeps. Native in every
 /// kernel.
-interface kernel {
-    use locket:component/types@1.0.0.{error};
+interface host {
+    use types.{error};
 
     /// A declaration as published.
     record signed {
@@ -22,3 +85,4 @@ interface kernel {
     /// Returns the signed declaration the kernel keeps, or none.
     declared: async func() -> result<option<signed>, error>;
 }
+

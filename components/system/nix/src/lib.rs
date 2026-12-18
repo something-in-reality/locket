@@ -26,7 +26,7 @@ use std::sync::Arc;
 use bindings::exports::locket::nix::copy;
 use bindings::exports::locket::nix::store::{self as served, Exported};
 use bindings::exports::wasi::cli::run;
-use locket::component::types::Error;
+use locket::types::Error;
 use locket::schema::database::Offset;
 use locket::schema::declaration::{Built, Declaration};
 use locket::schema::nix::{Build, BuildStage, StorePath};
@@ -207,12 +207,12 @@ mod bindings {
     use super::Nix;
 
     wit_bindgen::generate!({
-        path: ".",
+        path: ["../../../crates/locket/wit", "world.wit"],
         world: "locket:nix-component/nix",
         with: {
-            "locket:component/types@1.0.0": ::locket::component::types,
-            "locket:database/database@1.0.0": ::locket::database::database,
-            "locket:proc/proc@1.0.0": ::locket::proc::proc,
+            "locket:kernel/types@3.0.0": ::locket::types,
+            "locket:database/database@1.0.0": ::locket::database,
+            "locket:kernel/proc@3.0.0": ::locket::proc,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,

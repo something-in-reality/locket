@@ -1,7 +1,7 @@
 //! [`Release`], the set of components installed with the command.
 //!
 //! For each component, the release's components directory contains `<name>/component.wasm` next
-//! to the `world.wit`, `deps/` and `component.toml` from its source, which declare the component
+//! to the `world.wit` and `component.toml` from its source, which declare the component
 //! ([`Release::definitions`]). The kernel reads the WebAssembly from there.
 
 use std::collections::BTreeMap;

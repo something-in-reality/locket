@@ -9,8 +9,8 @@
 #       as `nix`.
 #   component.sh layout <built> <name> <crate> <into>
 #       Lays out the package `name` of the crate directory `crate`, built for wasm32-wasip3 into the
-#       directory `built`, at `into`: `component.wasm`, and the crate's `world.wit`, its
-#       `component.toml` and its `deps/` where it has them, in place of what `into` held.
+#       directory `built`, at `into`: `component.wasm`, and the crate's `world.wit` and its
+#       `component.toml` where it has one, in place of what `into` held.
 set -euo pipefail
 
 case "${1-}" in
@@ -32,9 +32,6 @@ case "${1-}" in
     install -m 0644 "$crate/world.wit" "$into/"
     if [ -e "$crate/component.toml" ]; then
       install -m 0644 "$crate/component.toml" "$into/"
-    fi
-    if [ -d "$crate/deps" ]; then
-      cp -rL --no-preserve=mode "$crate/deps" "$into/deps"
     fi
     ;;
   *)

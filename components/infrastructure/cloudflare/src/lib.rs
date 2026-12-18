@@ -18,7 +18,7 @@
 
 use bindings::exports::locket::infrastructure::account::Guest as Accounts;
 use bindings::exports::locket::infrastructure::dns::Guest as Records;
-use locket::component::types;
+use locket::types;
 use locket::schema::Result;
 use locket::schema::provider::dns::Record;
 use locket::schema::provider::{Account, Change, Outcome};
@@ -112,10 +112,10 @@ mod bindings {
     use super::Component;
 
     wit_bindgen::generate!({
-        path: ".",
+        path: ["../../../crates/locket/wit", "world.wit"],
         world: "locket:cloudflare-component/cloudflare",
         with: {
-            "locket:component/types@1.0.0": ::locket::component::types,
+            "locket:kernel/types@3.0.0": ::locket::types,
             "locket:infrastructure/types@2.0.0": ::locket::schema::provider::types,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:http/types@0.3.2": ::wasip3::http::types,

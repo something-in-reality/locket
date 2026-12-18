@@ -9,7 +9,7 @@ package locket:database@1.0.0;
 /// author, as the kernel that sent it names them; and the database's time. A key's newest event
 /// is its value. A topic is a WIT package's name with its major version, as `locket:build@2`.
 interface database {
-    use locket:component/types@1.0.0.{error};
+    use locket:kernel/types@3.0.0.{error, contents};
     use wasi:clocks/system-clock@0.3.2.{instant};
 
     /// A position in the database.
@@ -69,10 +69,6 @@ interface database {
         newest,
     }
 
-    /// A body's bytes, and a future that resolves `ok` once they are all written or read, or to
-    /// why they are incomplete.
-    type contents = tuple<stream<u8>, future<result<_, error>>>;
-
     /// One event to append.
     record put {
         topic: string,
@@ -122,7 +118,7 @@ interface database {
     read: async func(hash: hash) -> result<contents, error>;
 }
 
-/// What a component that reads and writes the database imports.
-world imports {
-    import database;
-}
+/// The requests between the instances of `database`, Raft's among them. Their types are the
+/// database's own.
+interface peer {}
+

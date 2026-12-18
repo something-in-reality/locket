@@ -2,7 +2,7 @@
 //!
 //! It runs on each Mac and exports `locket:infrastructure/machine`. A guest's account is the Mac it
 //! runs on (its `host`), and its settings are its memory and disk (`{ memory, disk }`). It knows
-//! the Mac's hypervisor only by its command line, run through `locket:proc`: `hypervisor list
+//! the Mac's hypervisor only by its command line, run through `locket:kernel/proc`: `hypervisor list
 //! --json` lists the guests, `hypervisor apply` creates or changes one, and `hypervisor delete`
 //! deletes one (`guests`). Each guest it applies carries the label `locket=<owner text>`, the
 //! locket's [owner](infrastructure::owner) text for the locket's id (the setting `locket-id`); a guest
@@ -14,7 +14,7 @@
 //! hypervisor applies while the guest runs or at its next start. A guest has no address.
 
 use bindings::exports::locket::infrastructure::machine::Guest;
-use locket::component::types;
+use locket::types;
 use locket::schema::Result;
 use locket::schema::provider::machine::{Held, Machine};
 use locket::schema::provider::{Account, Change, Outcome};
@@ -71,12 +71,12 @@ mod bindings {
     use super::Component;
 
     wit_bindgen::generate!({
-        path: ".",
+        path: ["../../../crates/locket/wit", "world.wit"],
         world: "locket:hypervisor-component/hypervisor",
         with: {
-            "locket:component/types@1.0.0": ::locket::component::types,
+            "locket:kernel/types@3.0.0": ::locket::types,
             "locket:infrastructure/types@2.0.0": ::locket::schema::provider::types,
-            "locket:proc/proc@1.0.0": ::locket::proc::proc,
+            "locket:kernel/proc@3.0.0": ::locket::proc,
             "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
         },
     });

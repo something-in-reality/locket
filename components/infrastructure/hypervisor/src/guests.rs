@@ -1,11 +1,11 @@
 //! The Mac's guests for a single request, through the hypervisor's command line, which
-//! `locket:proc` runs as the program [`HYPERVISOR`].
+//! `locket:kernel/proc` runs as the program [`HYPERVISOR`].
 
 use infrastructure::disk::Stamp;
 use infrastructure::image::Image;
 use infrastructure::{Held, Kind};
 use locket::Process;
-use locket::proc::proc::Command;
+use locket::proc::Command;
 use locket::schema::identity::{Id, Locket};
 use locket::schema::provider::Resource;
 use locket::schema::provider::machine::Machine;

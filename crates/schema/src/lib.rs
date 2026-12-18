@@ -73,8 +73,8 @@ pub mod interface {
     pub const DATABASE: &str = crate::database::INTERFACE;
     /// `locket:database/peer`: the requests between the instances of `database`.
     pub const PEER: &str = crate::database::PEER;
-    /// `locket:proc/proc`: runs a program on the host.
-    pub const PROC: &str = "locket:proc/proc@1.0.0";
+    /// `locket:kernel/proc`: runs a program on the host.
+    pub const PROC: &str = "locket:kernel/proc@3.0.0";
     /// `locket:infrastructure/machine`: a provider of machines.
     pub const MACHINE: &str = "locket:infrastructure/machine@2.0.0";
     /// `locket:infrastructure/dns`: a provider of DNS records.
@@ -84,9 +84,9 @@ pub mod interface {
     /// `locket:infrastructure/account`: a provider that keeps an account in the state its
     /// settings configure.
     pub const ACCOUNT: &str = "locket:infrastructure/account@2.0.0";
-    /// `locket:identity/identity`: the calling component's key, tokens and signatures, served by
+    /// `locket:kernel/identity`: the calling component's key, tokens and signatures, served by
     /// the kernel.
-    pub const IDENTITY: &str = "locket:identity/identity@1.0.0";
+    pub const IDENTITY: &str = "locket:kernel/identity@3.0.0";
     /// `locket:nix/store`: a nix store, read in nix's export format.
     pub const NIX_STORE: &str = crate::nix::STORE;
     /// `locket:secrets/opener`: exported by the component that installs its host's secrets,
@@ -195,7 +195,7 @@ pub struct Placement {
     pub host: Name,
 }
 
-/// The reason a request has no response: the `error` of `locket:component/types`.
+/// The reason a request has no response: the `error` of `locket:kernel/types`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, thiserror::Error)]
 pub enum Error {
     /// The request may be sent again later: its handler is restarting, unreachable or busy.
@@ -556,15 +556,11 @@ mod tests {
                 package locket:schema-test;
 
                 world types {
-                    import locket:kernel/kernel@2.0.0;
+                    import locket:kernel/host@3.0.0;
                     import locket:nix/store@3.0.0;
                 }
             "#,
-            path: [
-                "../locket/wit/component.wit",
-                "../locket/wit/kernel.wit",
-                "../locket/wit/nix.wit",
-            ],
+            path: ["../locket/wit"],
             additional_derives: [serde::Serialize],
             generate_all,
         });
@@ -578,7 +574,7 @@ mod tests {
             declaration: vec![1, 2],
             signature: vec![3],
         };
-        let wit = wit::locket::kernel::kernel::Signed {
+        let wit = wit::locket::kernel::host::Signed {
             declaration: vec![1, 2],
             signature: vec![3],
         };

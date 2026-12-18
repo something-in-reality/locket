@@ -582,7 +582,7 @@ fn seal(component: &mut declaration::Component, setting: String, host: Name, sea
 
 /// Seals each key named by the `keys` grant of the component `name` (`component`) to each of
 /// its hosts, as the setting with the key's name. The value is the component's P-256 key with
-/// that name on the host, which `locket:identity` signs with under that name, encoded as PKCS #8
+/// that name on the host, which `locket:kernel/identity` signs with under that name, encoded as PKCS #8
 /// in PEM.
 ///
 /// # Errors

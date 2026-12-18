@@ -8,7 +8,8 @@
 #
 #   fmt     Formats the Rust and the nix in place with the dev shell's `treefmt`, which `nix fmt`
 #           runs, and names each file it changed.
-#   tree    Each crate's dependencies on the tree against nix/tree.toml (tests/tests/tree.rs).
+#   tree    Each crate's dependencies on the tree against nix/tree.toml, and no symbolic link in
+#           the sources, so every generator reads the one WIT root (tests/tests/tree.rs).
 #   wasm    The components for wasm32-wasip3 as a release builds them, into
 #           target/wasm32-wasip3/release where the tests load them from, and each component laid
 #           out as a release holds it (nix/scripts/component.sh) in target/components/<name>/,

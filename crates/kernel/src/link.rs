@@ -6,7 +6,7 @@
 //! ([`codec`]), and a `BoxStream` for each `stream<u8>` among them, which also carries the
 //! stream's end if the value pairs the stream with a `future<result<_, error>>`. A function of a
 //! linked interface returns `result<_, error>`, where `error` is the type from
-//! `locket:component/types`. Its `ok` value is returned as the response message, and its `error`,
+//! `locket:kernel/types`. Its `ok` value is returned as the response message, and its `error`,
 //! or the [`Error`] of a request the target does not answer, is returned as the request's error.
 
 use std::sync::Arc;

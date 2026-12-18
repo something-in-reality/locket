@@ -35,10 +35,7 @@ pub(crate) mod bindings {
                 import locket:infrastructure/types@2.0.0;
             }
         "#,
-        path: [
-            "../locket/wit/component.wit",
-            "../locket/wit/infrastructure.wit",
-        ],
+        path: ["../locket/wit"],
         additional_derives: [
             serde::Serialize,
             serde::Deserialize,

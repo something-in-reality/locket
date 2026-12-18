@@ -25,7 +25,7 @@
 use bindings::exports::locket::edge::edge::{Guest as Peer, Target};
 use bindings::exports::wasi::cli::run::Guest as Run;
 use bindings::exports::wasi::http::client::Guest as Client;
-use locket::component::types::Error as Refusal;
+use locket::types::Error as Refusal;
 use wasip3::http::types::{ErrorCode, Request, Response};
 use wit_bindgen::StreamReader;
 
@@ -52,7 +52,7 @@ mod bindings {
     use super::Edge;
 
     wit_bindgen::generate!({
-        path: ".",
+        path: ["../../crates/locket/wit", "world.wit"],
         world: "locket:edge-component/edge",
         with: {
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
@@ -63,8 +63,8 @@ mod bindings {
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
             "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
             "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
-            "locket:component/types@1.0.0": ::locket::component::types,
-            "locket:database/database@1.0.0": ::locket::database::database,
+            "locket:kernel/types@3.0.0": ::locket::types,
+            "locket:database/database@1.0.0": ::locket::database,
             "wasi:http/handler@0.3.2": generate,
             "locket:edge/edge@1.0.0": generate,
             "wasi:cli/run@0.3.2": generate,

@@ -7,7 +7,7 @@ package locket:nix@3.0.0;
 /// store refuses by the declaration it holds and names that declaration's serial; a store whose
 /// declaration is older than the requester's answers `retry` instead, as the database does.
 interface store {
-    use locket:component/types@1.0.0.{error};
+    use locket:kernel/types@3.0.0.{error};
 
     /// A store path: `/nix/store/<digest>-<name>`.
     type store-path = string;
@@ -34,7 +34,7 @@ interface store {
 /// `nix` exports it, and no component imports it: the operator alone copies to a builder the
 /// derivations it builds.
 interface copy {
-    use locket:component/types@1.0.0.{error};
+    use locket:kernel/types@3.0.0.{error};
     use store.{exported};
 
     /// Adds each store object of `content` the store does not hold.

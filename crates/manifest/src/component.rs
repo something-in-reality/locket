@@ -13,7 +13,7 @@ use schema::{Name, Retention, TopicName};
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IntoDeserializer as _};
 use serde_with::{DeserializeFromStr, DisplayFromStr, serde_as};
-use wit_parser::{Resolve, WorldId, WorldItem, WorldKey};
+use wit_parser::{Resolve, SourceMap, WorldId, WorldItem, WorldKey};
 
 use crate::{Error, Role, parse};
 
@@ -167,8 +167,8 @@ pub struct Definition {
 
 impl Definition {
     /// Reads the definition in the component's source `directory`: the single world of its
-    /// `world.wit`, resolved with its `deps/`, and its `component.toml`, or
-    /// [`Component::unstated`] where it has none.
+    /// `world.wit`, resolved against locket's WIT root and the packages of its own in its
+    /// `deps/`, and its `component.toml`, or [`Component::unstated`] where it has none.
     ///
     /// # Errors
     ///
@@ -179,7 +179,7 @@ impl Definition {
             path: path.display().to_string(),
             message,
         };
-        let mut resolve = Resolve::default();
+        let mut resolve = root();
         let world = resolve
             .push_dir(directory)
             .and_then(|(package, _)| resolve.select_world(&[package], None))
@@ -195,15 +195,38 @@ impl Definition {
     }
 }
 
+include!(concat!(env!("OUT_DIR"), "/wit.rs"));
+
+/// Returns locket's WIT root, resolved.
+fn root() -> Resolve {
+    let mut resolve = Resolve::default();
+    for package in ROOT {
+        let mut map = SourceMap::default();
+        for (name, text) in *package {
+            map.push_str(name, *text);
+        }
+        let group = (map.parse())
+            .map_err(|(_, error)| error)
+            .expect("the WIT root parses, as it did when it was embedded");
+        resolve
+            .push_group(group)
+            .expect("the WIT root resolves, as it did when it was embedded");
+    }
+    resolve
+}
+
 /// Returns the interfaces imported and exported by the world `world` of `resolve`: each imported
-/// interface that has at least one function, and each exported interface.
+/// interface except one that defines types and no functions, and each exported interface.
 fn interfaces(resolve: &Resolve, world: WorldId) -> World {
     let world = &resolve.worlds[world];
-    // An imported interface with no functions contains only types: the kernel links it empty,
-    // and it is not counted as an import of the world. An exported interface is always counted,
-    // whatever it contains, because it declares what the component provides.
+    // An imported interface that defines types and no functions only names types: the kernel
+    // links it empty, and it is not counted as an import of the world. An exported interface is
+    // always counted, whatever it contains, because it declares what the component provides.
     let import = |(key, item): (&WorldKey, &WorldItem)| match item {
-        WorldItem::Interface { id, .. } if !resolve.interfaces[*id].functions.is_empty() => {
+        WorldItem::Interface { id, .. }
+            if !resolve.interfaces[*id].functions.is_empty()
+                || resolve.interfaces[*id].types.is_empty() =>
+        {
             Some(resolve.name_world_key(key))
         }
         _ => None,

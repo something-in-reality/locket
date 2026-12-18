@@ -12,7 +12,7 @@
 /// Declares the module `$guest` for the guest of that name: wit-bindgen's types of its WIT, in
 /// `bindings`, for a world that imports `$interface`, and the requests of its own interfaces.
 macro_rules! guest {
-    ($(#[$doc:meta])* $guest:ident, $path:literal, $world:literal, $interface:literal) => {
+    ($(#[$doc:meta])* $guest:ident, $path:tt, $world:literal, $interface:literal) => {
         $(#[$doc])*
         pub mod $guest {
             /// The types of the guest's WIT, as wit-bindgen generates them.
@@ -42,7 +42,7 @@ macro_rules! guest {
 guest!(
     /// `test:probe/probe`, which tries each import that a grant controls.
     probe,
-    "guests/probe/wit",
+    ["../crates/locket/wit", "guests/probe/wit"],
     "local:probe/types",
     "package local:probe; world types { import test:probe/probe@1.0.0; }"
 );
@@ -50,7 +50,7 @@ guest!(
 guest!(
     /// `verify:prover/prover`, which proves a workload over a stream.
     prover,
-    "guests/prover/wit",
+    ["../crates/locket/wit", "guests/wit"],
     "local:prover/types",
     "package local:prover; world types { import verify:prover/prover@1.0.0; }"
 );

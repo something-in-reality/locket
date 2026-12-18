@@ -1,4 +1,4 @@
-//! `locket:identity`: each component's tokens, signed with the P-256 key of its principal, and
+//! `locket:kernel/identity`: each component's tokens, signed with the P-256 key of its principal, and
 //! its named keys and signatures ([`Signer`]). Each named key is a P-256 key derived from the
 //! component's seed and the name under a separate context, so no name yields the tokens' key.
 
@@ -10,8 +10,8 @@ use schema::{Error, Name};
 use wasmtime::component::{Accessor, HasData, Linker};
 use wasmtime_wasi::HostWallClock;
 
-use crate::bindings::component::types::Error as Failed;
-use crate::bindings::identity::identity as served;
+use crate::bindings::types::Error as Failed;
+use crate::bindings::identity as served;
 use crate::clock::Clock;
 use crate::inner::{Identity, Inner};
 use crate::state::State;
@@ -93,7 +93,7 @@ impl Signer {
     }
 }
 
-/// Defines `locket:identity/identity` in `linker`, backed by each importer's [`Signer`].
+/// Defines `locket:kernel/identity` in `linker`, backed by each importer's [`Signer`].
 ///
 /// # Errors
 ///
@@ -102,7 +102,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> 
     served::add_to_linker::<State, Served>(linker, |state: &mut State| &state.identity)
 }
 
-/// `locket:identity/identity` as linked by bindgen, backed by the importer's [`Signer`].
+/// `locket:kernel/identity` as linked by bindgen, backed by the importer's [`Signer`].
 struct Served;
 
 impl HasData for Served {
@@ -111,7 +111,7 @@ impl HasData for Served {
 
 impl served::Host for &Signer {}
 
-/// The return type of a function of `locket:identity`.
+/// The return type of a function of `locket:kernel/identity`.
 type Answer<T> = wasmtime::Result<Result<T, Failed>>;
 
 impl<T> served::HostWithStore<T> for Served {

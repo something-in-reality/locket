@@ -227,7 +227,7 @@ interface types {
 ///
 /// A provider changes only what it made for this locket.
 interface machine {
-    use locket:component/types@1.0.0.{error};
+    use locket:kernel/types@3.0.0.{error};
     use types.{account, change, outcome, machine, held};
 
     /// Reads what `account` holds and returns the changes that make it hold `machines`: every
@@ -253,7 +253,7 @@ interface machine {
 ///
 /// A provider changes only what it made for this locket.
 interface dns {
-    use locket:component/types@1.0.0.{error};
+    use locket:kernel/types@3.0.0.{error};
     use types.{account, change, outcome, %record};
 
     /// Reads what the zone `account` holds and returns the changes that make it hold `records`:
@@ -271,7 +271,7 @@ interface dns {
 ///
 /// A provider changes only what it made for this locket.
 interface bucket {
-    use locket:component/types@1.0.0.{error};
+    use locket:kernel/types@3.0.0.{error};
     use types.{account, change, outcome, bucket, bucket-access};
 
     /// Reads what `account` holds and returns the changes that make it hold `buckets`. Returns
@@ -290,7 +290,7 @@ interface bucket {
 ///
 /// The vendor's provider alone reads the settings. It changes nothing they do not configure.
 interface account {
-    use locket:component/types@1.0.0.{error};
+    use locket:kernel/types@3.0.0.{error};
     use types.{account, change, outcome};
 
     /// Reads what `account` holds and returns the changes that make it hold what its settings

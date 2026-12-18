@@ -1,4 +1,4 @@
-//! [`Proc`]: the host's programs, and `locket:proc/proc`, the grant through which a component
+//! [`Proc`]: the host's programs, and `locket:kernel/proc`, the grant through which a component
 //! runs the programs its grant lists.
 //!
 //! A program runs with the environment specified by the command and the kernel's `PATH`. Its
@@ -23,8 +23,8 @@ use tracing::Instrument as _;
 use wasmtime::AsContextMut;
 use wasmtime::component::{Accessor, FutureReader, HasData, Linker, StreamReader};
 
-use crate::bindings::component::types::Error as Failed;
-use crate::bindings::proc::proc::Command;
+use crate::bindings::types::Error as Failed;
+use crate::bindings::proc::Command;
 use crate::pipe::WriteConsumer;
 use crate::state::State;
 use crate::{bindings, pipe};
@@ -184,25 +184,25 @@ impl Granted {
     }
 }
 
-/// Defines `locket:proc/proc` in `linker`, backed by the [`Granted`] state of each importer.
+/// Defines `locket:kernel/proc` in `linker`, backed by the [`Granted`] state of each importer.
 ///
 /// # Errors
 ///
 /// Returns wasmtime's error if `linker` already defines the interface.
 pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> {
-    bindings::proc::proc::add_to_linker::<State, Programs>(linker, |state: &mut State| &state.proc)
+    bindings::proc::add_to_linker::<State, Programs>(linker, |state: &mut State| &state.proc)
 }
 
-/// `locket:proc/proc` as linked by bindgen, backed by the importer's [`Granted`] state.
+/// `locket:kernel/proc` as linked by bindgen, backed by the importer's [`Granted`] state.
 struct Programs;
 
 impl HasData for Programs {
     type Data<'a> = &'a Granted;
 }
 
-impl bindings::proc::proc::Host for &Granted {}
+impl bindings::proc::Host for &Granted {}
 
-impl<T> bindings::proc::proc::HostWithStore<T> for Programs {
+impl<T> bindings::proc::HostWithStore<T> for Programs {
     async fn run(
         accessor: &Accessor<T, Self>,
         command: Command,

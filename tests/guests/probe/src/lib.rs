@@ -5,10 +5,10 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use bindings::{exports, locket, wasi, wit_future, wit_stream};
 use exports::test::probe::probe::Guest;
-use locket::component::types::Error;
+use locket::kernel::types::Error;
 use locket::database::database;
-use locket::identity::identity;
-use locket::proc::proc::{self, Command};
+use locket::kernel::identity;
+use locket::kernel::proc::{self, Command};
 use wasi::clocks::system_clock::{self, Instant};
 use wasi::config::store as config;
 use wasi::filesystem::preopens;
@@ -32,7 +32,7 @@ use wit_bindgen::{StreamReader, StreamResult};
 mod bindings {
     use super::Probe;
 
-    wit_bindgen::generate!({ path: "wit", world: "test:probe/guest", generate_all });
+    wit_bindgen::generate!({ path: ["../../../crates/locket/wit", "wit"], world: "test:probe/guest", generate_all });
 
     export!(Probe);
 }

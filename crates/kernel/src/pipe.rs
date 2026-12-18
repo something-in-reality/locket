@@ -22,7 +22,7 @@ use wasmtime::component::{
 };
 use wasmtime::{AsContextMut, StoreContextMut};
 
-use crate::bindings::component::types::Error as Failed;
+use crate::bindings::types::Error as Failed;
 use futures::stream::BoxStream;
 
 /// The maximum number of bytes in one write into a store.

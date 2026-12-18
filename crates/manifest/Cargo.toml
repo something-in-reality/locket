@@ -32,5 +32,9 @@ toml = { workspace = true, features = ["preserve_order"] }
 wit-parser.workspace = true
 zeroize.workspace = true
 
+[build-dependencies]
+# Locket's WIT root, embedded in the order it resolves.
+wit-parser.workspace = true
+
 [dev-dependencies]
 schema = { workspace = true, features = ["test-utils"] }

@@ -15,8 +15,8 @@ use wit_bindgen::{
 };
 
 use crate::bindings::{wit_future, wit_stream};
-use crate::component::types::Error as Refusal;
-use crate::database::database as wit;
+use crate::types::Error as Refusal;
+use crate::database as wit;
 
 /// The topic of `E`, accessed by the component through `locket:database`.
 pub type Topic<E> = schema::database::Topic<E, Database>;

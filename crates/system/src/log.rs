@@ -9,7 +9,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt;
 
 use locket::Process;
-use locket::proc::proc::Command;
+use locket::proc::Command;
 use serde::Deserialize;
 use wit_bindgen::{FutureReader, JoinHandle, StreamReader, StreamResult};
 

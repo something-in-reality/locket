@@ -34,10 +34,7 @@ use crate::internet::{Connection, Io, Reach};
 )]
 mod generated {
     wasmtime::component::bindgen!({
-        path: [
-            "../crates/locket/wit/deps/clocks.wit",
-            "../crates/locket/wit/deps/sockets.wit",
-        ],
+        path: ["../crates/locket/wit"],
         inline: "
             package local:simulation;
 

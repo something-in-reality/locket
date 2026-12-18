@@ -186,9 +186,9 @@ same style.
 | `wasi:filesystem` | The kernel | Directories on the host, or a private directory the host keeps for it |
 | `wasi:http/client` | `edge` | Authorities it calls over `https`, on 443 or a configured port, which the kernel admits each request by; `edge` refuses every local address |
 | `wasi:config/store` | The kernel | Its settings |
-| `locket:identity` | The kernel | Audiences it may request a token for |
+| `locket:kernel/identity` | The kernel | Audiences it may request a token for |
 | `locket:database` | `database` | Topics, each for reading or writing; reading an event grants reading its body |
-| `locket:proc` | The kernel | Programs, by name on the kernel's `PATH` |
+| `locket:kernel/proc` | The kernel | Programs, by name on the kernel's `PATH` |
 | Any other interface | The component that exports it | |
 
 | A world exports | Effect |
@@ -228,7 +228,7 @@ exactly what the newest signed declaration specifies.
   its own `Sockets`. `identity` derives keys and encrypts with RustCrypto's `p256` and
   `aes-siv`. The host has one clock, and `wasi:clocks`, the database's timestamps and token times
   all read it.
-- `locket:identity` answers `token(audience)` with a token signed by the key derived for the
+- `locket:kernel/identity` answers `token(audience)` with a token signed by the key derived for the
   caller, issued by the locket's relay. It answers `key(name)` and `sign(name, data)` with a key
   derived for the caller and the name; no name yields the token key. A component holds a private
   key only when a library it uses can sign with nothing else; its grant then names the key, which
@@ -341,7 +341,7 @@ On every host it runs a `CONNECT` and SOCKS5 proxy for host software on the loop
 which reaches the internet from the nearest edge, and answers the relay's access check.
 
 **Secrets.** The kernel decrypts what is encrypted for its host; `secrets` writes it to a memory
-filesystem, and keeps each bucket's token file current using `locket:identity`.
+filesystem, and keeps each bucket's token file current using `locket:kernel/identity`.
 
 **Providers.** A *provider* is a component for one vendor *account*. Every resource interface
 of `locket:infrastructure` (`machine`, `dns`, `bucket`, `account`) has the same shape: `plan`
@@ -433,6 +433,10 @@ a target for each decoder of bytes that a host reads from a file or a peer.
   wrong. An item that is public only for a test is a defect.
 - When a crate needs something from the rest of the system, it defines a trait of its own, and
   `kernel` implements it. `kernel` contains no component logic.
+- The WIT is one root, `crates/locket/wit`: `locket:kernel` in `kernel.wit`, and locket's other
+  packages and WASI's in `deps/`. Every generator reads it through its path list, a component's
+  as `[<root>, "world.wit"]`; the command resolves a component's `world.wit` against the root it
+  embeds. No source is a symbolic link.
 - No interface type is written by hand: use `wit-bindgen` in a component, wasmtime's `bindgen!`
   in a native crate, and `schema`'s build script for request types. Where a native crate's types
   must derive `postcard_schema::Schema` (a request's), it uses `wit-bindgen` instead, with

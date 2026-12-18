@@ -124,7 +124,7 @@ mod state;
 mod web;
 mod wire;
 
-pub use bindings::proc::proc::Command;
+pub use bindings::proc::Command;
 pub use net::Message;
 pub use proc::{Proc, Process, SystemProc};
 pub use sockets::{Sockets, SocketsView, SystemSockets};

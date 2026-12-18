@@ -16,7 +16,7 @@ use wit_bindgen::{FutureReader, FutureWriter, StreamReader, StreamResult, Stream
 mod bindings {
     use super::Prover;
 
-    wit_bindgen::generate!({ path: "wit", world: "link:prover/prover", generate_all });
+    wit_bindgen::generate!({ path: ["../../../crates/locket/wit", "../wit", "wit"], world: "link:prover/prover", generate_all });
 
     export!(Prover);
 }

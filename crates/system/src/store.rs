@@ -10,7 +10,7 @@
 //! each named by the component's prefix and the path's hash part.
 
 use locket::filesystem::{directory, failed};
-use locket::proc::proc::Command;
+use locket::proc::Command;
 use locket::schema::nix::StorePath;
 use wasip3::filesystem::types::{Descriptor, DescriptorFlags, ErrorCode, OpenFlags, PathFlags};
 use wit_bindgen::{JoinHandle, StreamReader};
@@ -31,9 +31,9 @@ mod bindings {
                 import locket:nix/store@3.0.0;
             }
         "#,
-        path: ["../locket/wit/component.wit", "../locket/wit/nix.wit"],
+        path: ["../locket/wit"],
         with: {
-            "locket:component/types@1.0.0": ::locket::component::types,
+            "locket:kernel/types@3.0.0": ::locket::types,
             "locket:nix/store@3.0.0": generate,
         },
     });

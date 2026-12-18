@@ -7,7 +7,7 @@
 //! switch to a new system runs its pre-switch checks; a switch back to the previous system skips
 //! them ([`Checks`]), so the checks cannot block it.
 
-use locket::proc::proc::Command;
+use locket::proc::Command;
 use locket::schema::nix::StorePath;
 use system::host::{CURRENT, PROFILE, READLINK};
 use system::log::LINES;

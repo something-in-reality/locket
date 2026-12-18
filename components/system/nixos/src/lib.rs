@@ -115,7 +115,7 @@ impl Platform for Nixos {
 }
 
 /// Runs `command` until it exits.
-async fn ran(command: locket::proc::proc::Command) -> Result<()> {
+async fn ran(command: locket::proc::Command) -> Result<()> {
     Process::start(command).await?.output().await?;
     Ok(())
 }
@@ -277,12 +277,12 @@ mod bindings {
     use super::Component;
 
     wit_bindgen::generate!({
-        path: ".",
+        path: ["../../../crates/locket/wit", "world.wit"],
         world: "locket:nixos-component/nixos",
         with: {
-            "locket:component/types@1.0.0": ::locket::component::types,
-            "locket:database/database@1.0.0": ::locket::database::database,
-            "locket:proc/proc@1.0.0": ::locket::proc::proc,
+            "locket:kernel/types@3.0.0": ::locket::types,
+            "locket:database/database@1.0.0": ::locket::database,
+            "locket:kernel/proc@3.0.0": ::locket::proc,
             "locket:nix/store@3.0.0": ::system::store::nix::store,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,

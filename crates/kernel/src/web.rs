@@ -34,14 +34,7 @@ pub(crate) type HttpResponse = http::Response<WasiBody>;
 
 mod exported {
     wasmtime::component::bindgen!({
-        path: [
-            "../locket/wit/deps/clocks.wit",
-            "../locket/wit/deps/random.wit",
-            "../locket/wit/deps/filesystem.wit",
-            "../locket/wit/deps/sockets.wit",
-            "../locket/wit/deps/cli.wit",
-            "../locket/wit/deps/http.wit",
-        ],
+        path: ["../locket/wit"],
         inline: "
             package local:client;
 

@@ -20,7 +20,7 @@ database.workspace = true
 # The store a host's bodies are kept in.
 object_store.workspace = true
 serde.workspace = true
-# Each component's P-256 key, which `locket:identity` signs with.
+# Each component's P-256 key, which `locket:kernel/identity` signs with.
 p256.workspace = true
 postcard.workspace = true
 # The declaration kept, written whole.

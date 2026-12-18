@@ -19,7 +19,7 @@
 use std::str::FromStr;
 use std::time::Duration;
 
-use locket::proc::proc::Command;
+use locket::proc::Command;
 use locket::schema::declaration::Declaration;
 use locket::schema::nix::{Stage, StorePath, Switch, SwitchError};
 use locket::schema::{Name, Transient as _};

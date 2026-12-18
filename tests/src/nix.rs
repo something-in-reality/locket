@@ -44,7 +44,8 @@ enum Content {
     System,
     /// An app's build, as the path of its WebAssembly.
     App(PathBuf),
-    /// An app's source, containing its world, `deps/` and `component.toml`.
+    /// An app's source, containing its world, the `deps/` of its own packages, and
+    /// `component.toml`.
     Source(PathBuf),
     /// The release's image for a platform.
     Image(Platform),

@@ -425,14 +425,14 @@ pub struct Grants {
     /// `https`, at the specified port or at 443 if none is specified.
     #[serde_as(as = "Vec<DisplayFromStr>")]
     pub http: Vec<Authority>,
-    /// `locket:proc`: the programs that the component runs, by name.
+    /// `locket:kernel/proc`: the programs that the component runs, by name.
     pub proc: Vec<String>,
     /// The names of the P-256 keys that the component keeps itself. Each key is sealed to each of
     /// its hosts as the setting with the key's name, as PKCS #8 in PEM, and is the key that
-    /// `locket:identity` signs with for that name. A component keeps a key only if a library it
-    /// uses can sign only with a key in memory; `locket:identity` creates every other signature.
+    /// `locket:kernel/identity` signs with for that name. A component keeps a key only if a library it
+    /// uses can sign only with a key in memory; `locket:kernel/identity` creates every other signature.
     pub keys: Vec<String>,
-    /// `locket:identity`: the audiences that the component requests tokens for.
+    /// `locket:kernel/identity`: the audiences that the component requests tokens for.
     pub audiences: Vec<String>,
     /// `locket:database`: the topics that the component reads or writes. Reading an event grants
     /// reading its body.

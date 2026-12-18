@@ -2,10 +2,9 @@ package locket:shell@1.0.0;
 
 /// The remote shell, which the component `shell` of locket's release exports on every host.
 interface shell {
-    use locket:component/types@1.0.0.{error};
+    use locket:kernel/types@3.0.0.{error, contents};
 
     /// Opens a session: one OpenSSH `sshd -i`, whose standard input is `input` and whose standard
     /// output is the stream answered, which ends with an error where sshd exits other than 0.
-    open: async func(input: stream<u8>)
-        -> result<tuple<stream<u8>, future<result<_, error>>>, error>;
+    open: async func(input: stream<u8>) -> result<contents, error>;
 }

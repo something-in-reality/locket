@@ -1,5 +1,6 @@
 //! The tree's layering: each crate depends, as a library or a build dependency, only on the crates
-//! of the trees listed in its row of `nix/tree.toml`, as reported by cargo's metadata.
+//! of the trees listed in its row of `nix/tree.toml`, as reported by cargo's metadata; and the
+//! sources hold no symbolic link, so no package's `deps/` links into the WIT root.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -101,4 +102,33 @@ fn each_crate_depends_only_on_the_crates_its_row_of_nix_tree_toml_names() {
         Vec::<String>::new(),
         "arrows nix/tree.toml does not state"
     );
+}
+
+/// Returns each symbolic link below `directory`, but not below a directory named `target`.
+fn links(directory: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let entries = std::fs::read_dir(directory)
+        .unwrap_or_else(|error| panic!("`{}` does not read: {error}", directory.display()));
+    for entry in entries {
+        let entry = entry.expect("an entry of a directory");
+        let kind = entry.file_type().expect("the entry's type");
+        if kind.is_symlink() {
+            found.push(entry.path());
+        } else if kind.is_dir() && entry.file_name() != "target" {
+            found.extend(links(&entry.path()));
+        }
+    }
+    found
+}
+
+#[test]
+fn the_sources_hold_no_symbolic_link_so_every_generator_reads_the_one_wit_root() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the crate `tests` is below the workspace's root");
+    let found: Vec<PathBuf> = ["bin", "components", "crates", "fuzz", "nix", "tests"]
+        .iter()
+        .flat_map(|directory| links(&top.join(directory)))
+        .collect();
+    assert_eq!(found, Vec::<PathBuf>::new());
 }

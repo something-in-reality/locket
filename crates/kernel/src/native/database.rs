@@ -22,7 +22,7 @@ use wasmtime::component::{
 };
 use wasmtime_wasi::HostWallClock;
 
-use crate::bindings::component::types::Error as Failed;
+use crate::bindings::types::Error as Failed;
 use crate::inner::Inner;
 use crate::signer::Signer;
 use crate::state::State;
@@ -35,11 +35,7 @@ use crate::{Message, pipe};
 )]
 mod generated {
     wasmtime::component::bindgen!({
-        path: [
-            "../locket/wit/component.wit",
-            "../locket/wit/deps/clocks.wit",
-            "../locket/wit/database.wit",
-        ],
+        path: ["../locket/wit"],
         inline: "
             package local:database;
 
@@ -48,7 +44,7 @@ mod generated {
             }
         ",
         imports: { default: trappable },
-        with: { "locket:component/types@1.0.0": crate::bindings::component::types },
+        with: { "locket:kernel/types@3.0.0": crate::bindings::kernel::types },
     });
 }
 

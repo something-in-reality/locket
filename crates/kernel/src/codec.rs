@@ -181,7 +181,7 @@ pub(crate) fn carried(ty: &Type) -> Result<()> {
     }
 }
 
-/// Returns whether `ty` is `locket:component/types.error`:
+/// Returns whether `ty` is `locket:kernel/types.error`:
 /// `variant { retry(string), reject(string) }`.
 pub(crate) fn is_error(ty: &Type) -> bool {
     let Type::Variant(variant) = ty else {

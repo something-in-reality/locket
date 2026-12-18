@@ -28,7 +28,7 @@
 
 use bindings::exports::locket::infrastructure::bucket::Guest as Buckets;
 use bindings::exports::locket::infrastructure::machine::Guest as Machines;
-use locket::component::types;
+use locket::types;
 use locket::schema::Result;
 use locket::schema::provider::bucket::{Bucket, BucketAccess};
 use locket::schema::provider::machine::{Held, Machine};
@@ -186,10 +186,10 @@ mod bindings {
     use super::Component;
 
     wit_bindgen::generate!({
-        path: ".",
+        path: ["../../../crates/locket/wit", "world.wit"],
         world: "locket:google-cloud-component/google-cloud",
         with: {
-            "locket:component/types@1.0.0": ::locket::component::types,
+            "locket:kernel/types@3.0.0": ::locket::types,
             "locket:infrastructure/types@2.0.0": ::locket::schema::provider::types,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,

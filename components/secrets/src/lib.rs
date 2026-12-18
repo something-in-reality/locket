@@ -14,7 +14,7 @@
 //! Its setting `TOKENS` lists the files in which it keeps fresh tokens, one line per file with
 //! the file's path and the audience of its token. A bucket's services exchange the token with the
 //! bucket's vendor (workload identity federation). It writes each token, then rewrites it every
-//! `REFRESH`, with tokens signed by `locket:identity`; its grant lists each audience.
+//! `REFRESH`, with tokens signed by `locket:kernel/identity`; its grant lists each audience.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -22,7 +22,7 @@ use std::time::Duration;
 use bindings::exports::wasi::cli::run::Guest;
 use locket::config::store;
 use locket::filesystem::failed;
-use locket::identity::identity;
+use locket::identity;
 use locket::schema::{Error, Result};
 use wasip3::filesystem::preopens;
 use wasip3::filesystem::types::{
@@ -295,7 +295,7 @@ mod bindings {
     use super::Secrets;
 
     wit_bindgen::generate!({
-        path: ".",
+        path: ["../../crates/locket/wit", "world.wit"],
         world: "locket:secrets-component/secrets",
         with: {
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
@@ -303,8 +303,8 @@ mod bindings {
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
             "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
             "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
-            "locket:component/types@1.0.0": ::locket::component::types,
-            "locket:identity/identity@1.0.0": ::locket::identity::identity,
+            "locket:kernel/types@3.0.0": ::locket::types,
+            "locket:kernel/identity@3.0.0": ::locket::identity,
             "wasi:cli/run@0.3.2": generate,
             "locket:secrets/opener@1.0.0": generate,
         },

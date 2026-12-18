@@ -53,9 +53,8 @@
         in
         lib.listToAttrs (crates "components");
 
-      # The workspace's Cargo sources, its WIT with each link of a package's `deps/`, each
-      # `component.toml`, and the lock files the crates include; less the launcher and the fuzz
-      # targets, which are no members.
+      # The workspace's Cargo sources, its WIT, each `component.toml`, and the lock files the
+      # crates include; less the launcher and the fuzz targets, which are no members.
       src = lib.fileset.toSource {
         root = ../.;
         fileset =
@@ -64,7 +63,7 @@
               (craneLib.fileset.commonCargoSources ../.)
               (lib.fileset.fileFilter (
                 file:
-                file.hasExt "wit" || file.hasExt "lock" || file.name == "component.toml" || file.type == "symlink"
+                file.hasExt "wit" || file.hasExt "lock" || file.name == "component.toml"
               ) ../.)
             ])
             (

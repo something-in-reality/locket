@@ -1,7 +1,7 @@
 //! Exports `run`, implementing each function by calling the imported `verify:prover/prover`.
 
 use bindings::exports::link::site::run::{Guest, Tally};
-use bindings::locket::component::types::Error;
+use bindings::locket::kernel::types::Error;
 use bindings::verify::prover::prover::{self, Proof, Workload};
 use bindings::{wit_future, wit_stream};
 use wit_bindgen::StreamResult;
@@ -14,7 +14,7 @@ use wit_bindgen::StreamResult;
 mod bindings {
     use super::Site;
 
-    wit_bindgen::generate!({ path: "wit", world: "link:site/site", generate_all });
+    wit_bindgen::generate!({ path: ["../../../crates/locket/wit", "../wit", "wit"], world: "link:site/site", generate_all });
 
     export!(Site);
 }

@@ -336,11 +336,6 @@ impl Builder {
             site.join("world.wit"),
         )
         .expect("the site's world");
-        nix::symlink(
-            &workspace().join("crates/locket/wit/deps"),
-            &site.join("deps"),
-        )
-        .expect("deps");
         nix.app(SITE, site, guest_wasm("web"));
         nix::lock(&files, "site", SITE);
         for app in &self.apps {
@@ -462,28 +457,27 @@ world run {
 ";
 
 /// Returns the world of the guest `guest`, as declared in its `world.wit`, and the directory of
-/// the packages it uses.
+/// the packages of its own that it uses beside locket's, if any.
 ///
 /// # Panics
 ///
 /// Panics if the guest's `world.wit` cannot be read.
-fn world(guest: &str) -> (String, PathBuf) {
+fn world(guest: &str) -> (String, Option<PathBuf>) {
     let read = |path: &Path| {
         std::fs::read_to_string(path)
             .unwrap_or_else(|error| panic!("`{}` does not read: {error}", path.display()))
     };
-    let deps = workspace().join("crates/locket/wit/deps");
+    let guests = workspace().join("tests/guests");
+    let world = |guest: &str| read(&guests.join(guest).join("wit/world.wit"));
     match guest {
-        "run" => (RUN.to_owned(), deps),
+        "run" => (RUN.to_owned(), None),
         "web" => {
             let site = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("site/world.wit");
-            (read(&site), deps)
+            (read(&site), None)
         }
-        "broken" => world("prover"),
-        guest => {
-            let wit = workspace().join("tests/guests").join(guest).join("wit");
-            (read(&wit.join("world.wit")), wit.join("deps"))
-        }
+        "broken" | "prover" => (world("prover"), Some(guests.join("wit"))),
+        "site" => (world("site"), Some(guests.join("wit"))),
+        guest => (world(guest), None),
     }
 }
 
@@ -500,7 +494,9 @@ fn flake(directory: &Path, nix: &Nix, app: &App) {
     std::fs::create_dir_all(&source).expect("the app's source");
     let (world, deps) = world(&app.guest);
     std::fs::write(source.join("world.wit"), world).expect("the app's world");
-    nix::symlink(&deps, &source.join("deps")).expect("the app's packages");
+    if let Some(deps) = deps {
+        nix::symlink(&deps, &source.join("deps")).expect("the app's packages");
+    }
     std::fs::write(source.join(manifest::Component::FILE), &app.component)
         .expect("the app's component.toml");
     let wasm = match app.guest.as_str() {
@@ -675,7 +671,7 @@ fn released(release: &Path, ca: &str) {
     for name in release_components() {
         let (from, to) = (built.join(&name), release.join(&name));
         std::fs::create_dir_all(&to).expect("the component's directory");
-        for file in [schema::declaration::WASM, "world.wit", "deps"] {
+        for file in [schema::declaration::WASM, "world.wit"] {
             nix::symlink(&from.join(file), &to.join(file))
                 .unwrap_or_else(|error| panic!("`{name}` is not built: {error}"));
         }

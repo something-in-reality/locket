@@ -5,7 +5,7 @@ package locket:edge@1.0.0;
 /// internet from. The first value of each request names the host whose `edge` handles it; the
 /// kernel delivers it there.
 interface edge {
-    use locket:component/types@1.0.0.{error};
+    use locket:kernel/types@3.0.0.{error};
 
     /// Where a carried connection goes on the host that handles it.
     variant target {

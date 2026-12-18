@@ -1,15 +1,18 @@
 //! The library that locket components are written against.
 //!
 //! A component is defined by its world: the interfaces it imports and exports, as typed WIT in
-//! the style of WASI 0.3. Locket's own packages are under `wit/`: `locket:component` (the `error`
-//! that any request may return), `locket:proc`, `locket:identity`, the providers' package
-//! `locket:infrastructure`, and `locket:database`, which `database` serves. The types that a component signs, logs or sends are defined in [`schema`], which this
-//! crate re-exports.
+//! the style of WASI 0.3. Locket's WIT is one root, `wit/`: the package `locket:kernel` (the
+//! `error` and `contents` of `types` that every request shares, `identity`, `proc`, and the
+//! kernel's own `host`) in `wit/kernel.wit`, and in `wit/deps/` the packages it and every
+//! component resolve against: `locket:database`, which `database` serves, the providers'
+//! `locket:infrastructure`, locket's other packages, and WASI. Every generator reads this root.
+//! The types that a component signs, logs or sends are defined in [`schema`], which this crate
+//! re-exports.
 //!
-//! [`database`], [`proc`], [`identity`], [`component`] and [`config`] are the wit-bindgen bindings
-//! of `locket:database`, `locket:proc`, `locket:identity`, `locket:component` and `wasi:config`. A
-//! component's own bindings refer to them with wit-bindgen's `with` option, so its exports use
-//! their types.
+//! [`database`], [`proc`], [`identity`], [`types`] and [`config`] are the wit-bindgen bindings
+//! of `locket:database/database`, `locket:kernel/proc`, `locket:kernel/identity`,
+//! `locket:kernel/types` and `wasi:config/store`. A component's own bindings refer to them with
+//! wit-bindgen's `with` option, so its exports use their types.
 //!
 //! [`setting`] reads and parses a setting from `wasi:config`. [`declarations`] subscribes to the
 //! declarations signed by the locket's key: the latest, then each newer one; [`declaration`]
@@ -23,7 +26,7 @@
 //! subscribes to it from its `wasi:cli/run`. Each event is stored as its postcard encoding, and
 //! may carry a body of any size, whose bytes are [`Contents`], written through a [`Writer`].
 //!
-//! A [`Process`] is a program on the host, started through `locket:proc`.
+//! A [`Process`] is a program on the host, started through `locket:kernel/proc`.
 //!
 //! [`retry`] runs a round of a component's work again after each transient failure, with
 //! `backon`'s exponential backoff on `wasi:clocks` ([`sleep`]).
@@ -61,25 +64,19 @@ mod bindings {
 
             world guest {
                 import locket:database/database@1.0.0;
-                import locket:proc/proc@1.0.0;
-                import locket:identity/identity@1.0.0;
+                import locket:kernel/proc@3.0.0;
+                import locket:kernel/identity@3.0.0;
                 import wasi:config/store@0.2.0-rc.1;
             }
         "#,
-        path: [
-            "wit/component.wit",
-            "wit/deps/clocks.wit",
-            "wit/database.wit",
-            "wit/proc.wit",
-            "wit/identity.wit",
-            "wit/deps/config",
-        ],
+        path: ["wit"],
         with: { "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock },
         generate_all,
     });
 }
 
-pub use bindings::locket::{component, database, identity, proc};
+pub use bindings::locket::database::database;
+pub use bindings::locket::kernel::{identity, proc, types};
 pub use bindings::wasi::config;
 
 pub mod filesystem;
@@ -243,11 +240,11 @@ impl Declarations {
 /// The maximum number of standard error lines in an [`Exited`].
 const STDERR_LINES: usize = 20;
 
-impl proc::proc::Command {
+impl proc::Command {
     /// Returns a command that runs `program` with `arguments`, in the kernel's directory and
     /// environment.
     pub fn new(program: impl Into<String>, arguments: impl IntoIterator<Item = String>) -> Self {
-        proc::proc::Command {
+        proc::Command {
             program: program.into(),
             arguments: arguments.into_iter().collect(),
             environment: Vec::new(),
@@ -256,7 +253,7 @@ impl proc::proc::Command {
     }
 }
 
-/// A program on the host, started through `locket:proc`: its standard output, its standard
+/// A program on the host, started through `locket:kernel/proc`: its standard output, its standard
 /// error, and its exit status, which is 128 plus the signal number if a signal terminated it.
 pub struct Process {
     /// The program.
@@ -283,7 +280,7 @@ impl Process {
     /// # Errors
     ///
     /// Returns the same errors as [`Process::fed`].
-    pub async fn start(command: proc::proc::Command) -> Result<Process> {
+    pub async fn start(command: proc::Command) -> Result<Process> {
         let (input, stdin) = wit_stream::new::<u8>();
         drop(input);
         Process::fed(command, stdin).await
@@ -295,9 +292,9 @@ impl Process {
     ///
     /// Returns [`Error::Reject`] if the component's grant does not name the program, and
     /// [`Error::Retry`] if the program cannot start now.
-    pub async fn fed(command: proc::proc::Command, stdin: StreamReader<u8>) -> Result<Process> {
+    pub async fn fed(command: proc::Command, stdin: StreamReader<u8>) -> Result<Process> {
         let program = command.program.clone();
-        let (stdout, stderr, status) = proc::proc::run(command, stdin).await?;
+        let (stdout, stderr, status) = proc::run(command, stdin).await?;
         Ok(Process {
             program,
             stdout,
@@ -348,20 +345,20 @@ impl From<config::store::Error> for Error {
     }
 }
 
-impl From<component::types::Error> for Error {
-    fn from(error: component::types::Error) -> Error {
+impl From<types::Error> for Error {
+    fn from(error: types::Error) -> Error {
         match error {
-            component::types::Error::Retry(message) => Error::Retry(message),
-            component::types::Error::Reject(message) => Error::Reject(message),
+            types::Error::Retry(message) => Error::Retry(message),
+            types::Error::Reject(message) => Error::Reject(message),
         }
     }
 }
 
-impl From<Error> for component::types::Error {
-    fn from(error: Error) -> component::types::Error {
+impl From<Error> for types::Error {
+    fn from(error: Error) -> types::Error {
         match error {
-            Error::Retry(message) => component::types::Error::Retry(message),
-            Error::Reject(message) => component::types::Error::Reject(message),
+            Error::Retry(message) => types::Error::Retry(message),
+            Error::Reject(message) => types::Error::Reject(message),
         }
     }
 }
@@ -370,31 +367,13 @@ impl From<Error> for component::types::Error {
 mod tests {
     use std::path::Path;
 
-    use wit_parser::{InterfaceId, Resolve, Type, TypeDefKind, TypeId, UnresolvedPackageGroup};
+    use wit_parser::{InterfaceId, Resolve, Type, TypeDefKind, TypeId};
 
-    /// Returns the resolved WIT under `wit/`: each package, and the WASI packages under
-    /// `wit/deps/`.
+    /// Returns the resolved WIT root, `wit/`.
     fn resolved() -> Resolve {
         let wit = Path::new(env!("CARGO_MANIFEST_DIR")).join("wit");
-        let mut groups = Vec::new();
-        for directory in [wit.clone(), wit.join("deps")] {
-            for entry in std::fs::read_dir(directory)
-                .expect("the WIT reads")
-                .flatten()
-            {
-                let path = entry.path();
-                if path.is_dir() && entry.file_name() != "deps" {
-                    groups.push(UnresolvedPackageGroup::parse_dir(&path).expect("a package"));
-                } else if path.is_file() {
-                    let text = std::fs::read_to_string(&path).expect("a file of WIT");
-                    let group = UnresolvedPackageGroup::parse(&path, &text);
-                    groups.push(group.map_err(|(_, error)| error).expect("a package"));
-                }
-            }
-        }
-        let main = groups.pop().expect("a package");
         let mut resolve = Resolve::default();
-        resolve.push_groups(main, groups).expect("the WIT resolves");
+        resolve.push_dir(&wit).expect("the WIT resolves");
         resolve
     }
 
@@ -417,9 +396,9 @@ mod tests {
     fn every_function_of_locket_returns_a_component_error() {
         let resolve = &resolved();
         let types = interfaces(resolve).find(|interface| {
-            resolve.id_of(*interface).as_deref() == Some("locket:component/types@1.0.0")
+            resolve.id_of(*interface).as_deref() == Some("locket:kernel/types@3.0.0")
         });
-        let error = resolve.interfaces[types.expect("locket:component/types")].types["error"];
+        let error = resolve.interfaces[types.expect("locket:kernel/types")].types["error"];
         let returns_error = |result: Option<Type>| {
             let Some(Type::Id(result)) = result else {
                 return false;

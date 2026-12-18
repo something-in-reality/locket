@@ -1,10 +1,10 @@
 package locket:hypervisor-component;
 
 /// Makes, changes and deletes a Mac's guests: exports `locket:infrastructure/machine`, and runs the
-/// hypervisor's command line through `locket:proc`.
+/// hypervisor's command line through `locket:kernel/proc`.
 world hypervisor {
     import wasi:config/store@0.2.0-rc.1;
-    import locket:proc/proc@1.0.0;
+    import locket:kernel/proc@3.0.0;
 
     export locket:infrastructure/machine@2.0.0;
 }

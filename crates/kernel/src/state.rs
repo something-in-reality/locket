@@ -41,7 +41,7 @@ pub struct State {
     config: WasiConfigVariables,
     /// The database as the component accesses it, within its grants.
     pub(crate) database: database::Client,
-    /// The signer of `locket:identity`: the component's key, limited to its grant's audiences.
+    /// The signer of `locket:kernel/identity`: the component's key, limited to its grant's audiences.
     pub(crate) identity: Signer,
     /// The context of `proc`: the programs listed in the grant.
     pub(crate) proc: proc::Granted,
@@ -210,7 +210,7 @@ impl WasiHttpView for State {
 /// grant. A `wasi:` interface other than `wasi:http/handler` is linked to the kernel's
 /// implementation: `wasi:sockets` to the kernel's [`Sockets`] for a component with the grant and
 /// to wasmtime-wasi's, which refuse every use, for any other ([`sockets`]), and `wasi:http/client`
-/// to the exporter of `wasi:http/client` on this kernel. `locket:identity` and `locket:proc` are
+/// to the exporter of `wasi:http/client` on this kernel. `locket:kernel/identity` and `locket:kernel/proc` are
 /// the kernel's, within the component's grants, and `locket:database` is the native component's
 /// ([`names::served`]). Any other import is linked to its route.
 ///

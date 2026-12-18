@@ -20,8 +20,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bindings::exports::locket::shell::shell::Guest as Shell;
 use bindings::exports::wasi::cli::run::Guest as Run;
-use locket::component::types::Error as Refusal;
-use locket::proc::proc::{self, Command};
+use locket::types::Error as Refusal;
+use locket::proc::{self, Command};
 use locket::schema::identity::{Id, Locket};
 use locket::schema::{Error, Result, setting};
 use ssh_key::PublicKey;
@@ -102,7 +102,7 @@ async fn write() -> Result<()> {
 ///
 /// # Errors
 ///
-/// Returns the errors of `locket:proc` if `chmod` does not start, and [`Error::Retry`] if it
+/// Returns the errors of `locket:kernel/proc` if `chmod` does not start, and [`Error::Retry`] if it
 /// fails.
 async fn chmod(mode: &str, paths: impl IntoIterator<Item = String>) -> Result<()> {
     let arguments = std::iter::once(mode.to_owned()).chain(paths);
@@ -120,7 +120,7 @@ async fn chmod(mode: &str, paths: impl IntoIterator<Item = String>) -> Result<()
 /// # Errors
 ///
 /// Returns [`Error::Retry`] before the run has written sshd's files, and the errors of
-/// `locket:proc` if sshd does not start.
+/// `locket:kernel/proc` if sshd does not start.
 async fn open(
     input: StreamReader<u8>,
 ) -> Result<(
@@ -195,7 +195,7 @@ mod bindings {
     use super::Component;
 
     wit_bindgen::generate!({
-        path: ".",
+        path: ["../../crates/locket/wit", "world.wit"],
         world: "locket:shell-component/shell",
         with: {
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
@@ -203,8 +203,8 @@ mod bindings {
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
             "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
             "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
-            "locket:component/types@1.0.0": ::locket::component::types,
-            "locket:proc/proc@1.0.0": ::locket::proc::proc,
+            "locket:kernel/types@3.0.0": ::locket::types,
+            "locket:kernel/proc@3.0.0": ::locket::proc,
             "wasi:cli/run@0.3.2": generate,
             "locket:shell/shell@1.0.0": generate,
         },

@@ -2,7 +2,7 @@ package link:site;
 
 /// What a test asks of the site, each answered through the imported `verify:prover/prover`.
 interface run {
-    use locket:component/types@1.0.0.{error};
+    use locket:kernel/types@3.0.0.{error};
     use verify:prover/prover@1.0.0.{workload, proof};
 
     /// What a proof over a stream sent and received.
