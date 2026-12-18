@@ -454,9 +454,10 @@ impl Deploy<'_> {
     }
 
     /// Builds the image of each platform that a change of `machines` creates a NixOS host from,
-    /// then has each change applied. Adds to `lost` each host whose machine was not created.
-    /// Writes each outcome to `out`. Returns whether every image was built and every change
-    /// applied.
+    /// then has each change applied: a change that creates a NixOS host with the host's
+    /// credential and, as the request's stream, its platform's image; any other with neither.
+    /// Adds to `lost` each host whose machine was not created. Writes each outcome to `out`.
+    /// Returns whether every image was built and every change applied.
     ///
     /// # Errors
     ///
@@ -486,22 +487,31 @@ impl Deploy<'_> {
             all &= image.is_some();
             self.images.insert(platform, image);
         }
+        let credentials = &self.prepared.declared.credentials;
         for (planned, change) in changes {
-            let image = match self.plan.image(change) {
-                Some(platform) => match &self.images[&platform] {
-                    Some(image) => Some(image.clone()),
+            let made = plan::made(change);
+            let credential = made.as_ref().and_then(|host| credentials.get(host));
+            let (provision, image) = match (self.plan.image(change), credential) {
+                (Some(platform), Some(credential)) => match &self.images[&platform] {
+                    Some(image) => {
+                        let credential = credential.to_vec();
+                        (Some(machine::Provision { credential }), Some(image.clone()))
+                    }
                     None => {
                         all = false;
-                        lost.extend(plan::made(change));
+                        lost.extend(made);
                         continue;
                     }
                 },
-                None => None,
+                _ => (None, None),
             };
-            let streams = || vec![read(image.as_deref())];
-            if !self.providers.apply(planned, change, streams, out).await? {
+            let streams = || image.iter().map(|image| read(image)).collect();
+            if !(self.providers)
+                .apply(planned, change, provision, streams, out)
+                .await?
+            {
                 all = false;
-                lost.extend(plan::made(change));
+                lost.extend(made);
             }
         }
         Ok(all)
@@ -718,7 +728,10 @@ async fn applied<S: Resources>(
     let mut all = true;
     for planned in plans {
         for change in planned.plan.as_deref().unwrap_or_default() {
-            all &= providers.apply(planned, change, Vec::new, out).await?;
+            let provision = S::Provision::default();
+            all &= providers
+                .apply(planned, change, provision, Vec::new, out)
+                .await?;
         }
     }
     Ok(all)
@@ -877,12 +890,8 @@ async fn image(
     }
 }
 
-/// Returns a stream of the bytes of the file `image`, which is opened on the first read, or an
-/// empty stream if `image` is `None`.
-fn read(image: Option<&Path>) -> BoxStream<'static, schema::Result<Bytes>> {
-    let Some(image) = image else {
-        return stream::empty().boxed();
-    };
+/// Returns a stream of the bytes of the file `image`, which is opened on the first read.
+fn read(image: &Path) -> BoxStream<'static, schema::Result<Bytes>> {
     let file = stream::once(tokio::fs::File::open(image.to_owned()));
     let content = file.map_ok(ReaderStream::new).try_flatten();
     let content = content.map_err(|error| schema::Error::Retry(error.to_string()));

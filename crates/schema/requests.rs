@@ -5,7 +5,8 @@
 //! struct if it has none, and an `impl Request` that specifies the interface, the function, and
 //! the `ok` type of its result as the response. A `stream` or a `future` is carried alongside the
 //! value, and is neither a field nor part of a response. A record, variant, enum or flags is the
-//! type that bindgen generates for it, unless [`Types::own`] names another.
+//! type that bindgen generates for it, unless [`Types::own`] names another; a type that holds a
+//! stream is carried only as the type [`Types::own`] names, which omits the stream.
 
 use std::fmt::Write as _;
 

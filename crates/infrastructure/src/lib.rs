@@ -20,8 +20,8 @@
 //! A provider sends requests to a vendor's API through [`http`], with a bearer token and JSON
 //! bodies; an error response from the vendor is read as a failure that is transient or not.
 //! [`image`] reads a machine's image, decompressed, from the stream of the request that creates
-//! the machine, and [`disk`] writes a host's credential to the ESP of that disk as the bytes pass
-//! through. [`account`] keeps an account in the state its settings configure: each thing they
+//! the machine, and [`disk`] writes the host's credential, which the same request carries, to the
+//! ESP of that disk as the bytes pass through. [`account`] keeps an account in the state its settings configure: each thing they
 //! configure has a JSON state, compared in the form the settings use.
 
 use locket::schema::identity::{Id, Locket};
@@ -54,9 +54,9 @@ pub trait Kind {
     /// A thing of this kind, either configured or existing.
     type Resource: Clone;
 
-    /// The input a thing is created from besides its state, such as a machine's image. The
-    /// request that creates the thing carries it, and [`Kind::create`] and [`Kind::replace`]
-    /// take it. It is `()` for a kind created from its state alone.
+    /// The input a thing is created from besides its state, such as a machine's image and its
+    /// host's credential. The request that creates the thing carries it, and [`Kind::create`] and
+    /// [`Kind::replace`] take it. It is `()` for a kind created from its state alone.
     type Content;
 
     /// Returns `thing` as a plan displays it, with its kind, name and state.

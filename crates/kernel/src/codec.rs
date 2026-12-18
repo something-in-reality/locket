@@ -493,16 +493,19 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::LazyLock;
 
+    use futures::stream::{self, StreamExt as _};
     use proptest::{prop_assert_eq, proptest};
+    use schema::provider::machine::Provision;
     use wasmtime::component::Component;
     use wasmtime::component::types::ComponentItem;
-    use wasmtime::{Config, Engine};
+    use wasmtime::{Config, Engine, Store};
 
     use super::*;
 
     /// A component that imports the function `zoo`, which takes one value of each type the codec
-    /// carries, other than a stream, and the function `uncarried`, which takes one value of each
-    /// type it does not.
+    /// carries, other than a stream; the function `apply`, which takes the `option<provision>` of
+    /// `locket:infrastructure/machine`'s `apply`; and the function `uncarried`, which takes one
+    /// value of each type it does not.
     const ZOO: &str = r#"
         (component
           (import "zoo" (instance
@@ -516,6 +519,8 @@ mod tests {
             (export "flags" (type $flags' (eq $flags)))
             (type $wide (flags "a" "b" "c" "d" "e" "f" "g" "h" "i" "j"))
             (export "wide" (type $wide' (eq $wide)))
+            (type $provision (record (field "image" (stream u8)) (field "credential" (list u8))))
+            (export "provision" (type $provision' (eq $provision)))
             (export "thing" (type $thing (sub resource)))
             (export "zoo" (func
               (param "truth" bool)
@@ -536,6 +541,7 @@ mod tests {
               (param "wide" $wide')
               (param "fixed" (list u32 3))
               (param "map" (map string u8))))
+            (export "apply" (func (param "provision" (option $provision'))))
             (export "uncarried" (func
               (param "thing" (own $thing))
               (param "future" (future u8))
@@ -792,6 +798,36 @@ mod tests {
     fn a_value_not_of_its_type_is_refused() {
         let types = [param("truth")];
         assert_matches!(encoded(&[Val::U8(1)], &types), Err(Error::Mismatch));
+    }
+
+    #[test]
+    fn a_provision_is_the_bytes_postcard_writes_of_schemas_provision() {
+        let types = types("apply");
+        let mut store = Store::new(&ENGINE, ());
+        for provision in [
+            None,
+            Some(Provision {
+                credential: vec![7, 8, 9],
+            }),
+        ] {
+            let bytes = postcard::to_allocvec(&provision).expect("postcard encodes a provision");
+            let mut created = 0;
+            let decoded = decode(&bytes, &types, &mut |ended| {
+                created += 1;
+                crate::pipe::into(&mut store, stream::empty().boxed(), ended)
+            });
+            let decoded = decoded.expect("a provision is decoded");
+            let mut encoded = Vec::new();
+            let mut carried = 0;
+            encode(&decoded, &types, &mut encoded, &mut |_, _| {
+                carried += 1;
+                Ok(())
+            })
+            .expect("a provision is encoded");
+            assert_eq!(encoded, bytes);
+            let streams = usize::from(provision.is_some());
+            assert_eq!((created, carried), (streams, streams));
+        }
     }
 
     #[test]

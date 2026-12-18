@@ -367,9 +367,10 @@ nothing of locket.
 **Providers.** A *provider* is a component for one vendor *account*. Every resource interface
 of `locket:infrastructure` (`machine`, `dns`, `bucket`, `account`) has the same shape: `plan`
 returns the changes, computed by one diff of the configured resources against the existing ones;
-`apply` makes one change that a person approved and returns the outcome. `machine`'s `apply`
-receives the platform's image as a stream. A provider is granted only what it needs to
-reach its vendor: an API host and its token. It records itself as the *owner* of each resource
+`apply` makes one change that a person approved and returns the outcome. `machine`'s `apply` of
+a change that creates a machine receives its *provision*: the platform's image, as a stream, and
+the host's credential, which no plan carries. A provider is granted only what it needs to reach
+its vendor: an API host and its token. It records itself as the *owner* of each resource
 it creates and changes nothing it does not own. A bucket's access is federated where the vendor supports it: the vendor exchanges the host's own
 token, issued by the locket's relay, so no vendor key is stored.
 
@@ -403,9 +404,9 @@ when interrupted; `ssh` exits with the remote command's status.
   when no host has changed for twenty minutes, which is twice the time a switch waits for
   confirmation.
 - A machine's image is built by nix when a plan creates the machine, and is sent with the change
-  that creates it. The image is generic. A host's credential is a systemd credential stored in
-  one place, `/loader/credentials/locket.cred` on its ESP. The provider, or a guest's
-  hypervisor, writes it into the disk it creates.
+  that creates it, together with the host's credential. The image is generic. A host's
+  credential is a systemd credential stored in one place, `/loader/credentials/locket.cred` on
+  its ESP. The provider, or a guest's hypervisor, writes it into the disk it creates.
 - A machine no provider creates, a Mac among them, is one a person installs:
   `locket key credential <host> <file>` writes its credential, which goes on its ESP or, on a
   Mac, at `/Library/Application Support/locket/locket`; then its first `nixos-rebuild` or

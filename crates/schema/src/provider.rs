@@ -5,9 +5,10 @@
 //! the shared [`Change`] and [`Outcome`], each describing a
 //! [`Resource`]: an object in an account, as a plan shows it. A plan reads an account and returns
 //! the changes that would bring it in line with the declaration; an apply plans again and applies
-//! the one consented change if the new plan still contains it. The apply of
-//! `locket:infrastructure/machine` carries, as the request's single stream, the image from which a
-//! change that creates a machine creates its disk, and an empty stream for any other change.
+//! the one consented change if the new plan still contains it. The apply of a change that creates
+//! a machine carries its [`machine::Provision`]: the host's credential, and as the request's one
+//! stream the image the provider creates the disk from. The apply of any other change carries
+//! neither, and no plan carries a credential.
 //! `locket:infrastructure/machine` ([`machine`]), `locket:infrastructure/dns` ([`dns`]),
 //! `locket:infrastructure/bucket` ([`bucket`]) and `locket:infrastructure/account` ([`account`]) each plan
 //! and apply their declared resources, described by [`Resources`]. `locket:infrastructure/machine` also
@@ -65,17 +66,22 @@ pub trait Resources: Clone {
     /// The interface's `apply`: plans again and applies the consented change if the new plan
     /// contains it.
     type Apply: Request<Response = Outcome> + Clone;
+    /// What the interface's `apply` creates a resource from besides its configuration: a
+    /// machine's [`machine::Provision`], or `()`. The default is the value for a change that
+    /// creates nothing.
+    type Provision: Default;
 
     /// Returns the plan of `self` in `account`.
     fn plan(self, account: Account) -> Self::Plan;
 
-    /// Returns the apply of `self` in `account`, which applies `consented`.
-    fn apply(self, account: Account, consented: Change) -> Self::Apply;
+    /// Returns the apply of `self` in `account`, which applies `consented` with `provision`.
+    fn apply(self, account: Account, consented: Change, provision: Self::Provision) -> Self::Apply;
 }
 
 impl Resources for Vec<machine::Machine> {
     type Plan = machine::Plan;
     type Apply = machine::Apply;
+    type Provision = Option<machine::Provision>;
 
     fn plan(self, account: Account) -> machine::Plan {
         machine::Plan {
@@ -84,11 +90,17 @@ impl Resources for Vec<machine::Machine> {
         }
     }
 
-    fn apply(self, account: Account, consented: Change) -> machine::Apply {
+    fn apply(
+        self,
+        account: Account,
+        consented: Change,
+        provision: Option<machine::Provision>,
+    ) -> machine::Apply {
         machine::Apply {
             account,
             machines: self,
             consented,
+            provision,
         }
     }
 }
@@ -96,6 +108,7 @@ impl Resources for Vec<machine::Machine> {
 impl Resources for Vec<dns::Record> {
     type Plan = dns::Plan;
     type Apply = dns::Apply;
+    type Provision = ();
 
     fn plan(self, account: Account) -> dns::Plan {
         dns::Plan {
@@ -104,7 +117,7 @@ impl Resources for Vec<dns::Record> {
         }
     }
 
-    fn apply(self, account: Account, consented: Change) -> dns::Apply {
+    fn apply(self, account: Account, consented: Change, (): ()) -> dns::Apply {
         dns::Apply {
             account,
             records: self,
@@ -116,6 +129,7 @@ impl Resources for Vec<dns::Record> {
 impl Resources for Vec<bucket::Bucket> {
     type Plan = bucket::Plan;
     type Apply = bucket::Apply;
+    type Provision = ();
 
     fn plan(self, account: Account) -> bucket::Plan {
         bucket::Plan {
@@ -124,7 +138,7 @@ impl Resources for Vec<bucket::Bucket> {
         }
     }
 
-    fn apply(self, account: Account, consented: Change) -> bucket::Apply {
+    fn apply(self, account: Account, consented: Change, (): ()) -> bucket::Apply {
         bucket::Apply {
             account,
             buckets: self,
@@ -136,12 +150,13 @@ impl Resources for Vec<bucket::Bucket> {
 impl Resources for () {
     type Plan = account::Plan;
     type Apply = account::Apply;
+    type Provision = ();
 
     fn plan(self, account: Account) -> account::Plan {
         account::Plan { account }
     }
 
-    fn apply(self, account: Account, consented: Change) -> account::Apply {
+    fn apply(self, account: Account, consented: Change, (): ()) -> account::Apply {
         account::Apply { account, consented }
     }
 }
@@ -152,6 +167,20 @@ pub mod machine {
 
     /// The kind of a machine in a plan.
     pub const KIND: &str = "machine";
+
+    /// The WIT record `provision` of [`Apply`]: what a `create` or `replace` creates a machine's
+    /// disk from.
+    ///
+    /// The record's `image` is the request's one stream, carried alongside the value. The value
+    /// encodes a stream as `()`, which postcard writes as no bytes, so this type's encoding is the
+    /// record's.
+    #[derive(
+        Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, postcard_schema::Schema,
+    )]
+    pub struct Provision {
+        /// The host's credential, which the provider writes on the disk's ESP.
+        pub credential: Vec<u8>,
+    }
 
     include!(concat!(env!("OUT_DIR"), "/infrastructure/machine.rs"));
 }

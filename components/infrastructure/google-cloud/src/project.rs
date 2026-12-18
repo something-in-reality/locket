@@ -13,8 +13,8 @@ use locket::schema::provider::machine::{self as machines, Machine};
 use locket::schema::{Error, Result};
 use serde::de::IgnoredAny;
 use serde_json::json;
-use wasip3::wit_bindgen::StreamReader;
 
+use crate::Provision;
 use crate::archive::Archive;
 use crate::bucket::Stored;
 use crate::client::{Client, STORAGE, Upload};
@@ -198,36 +198,38 @@ impl Project {
         Ok(machine::addressed(&self.listed().await?, &self.locket))
     }
 
-    /// Creates or changes the machine of `host` to match `stated`, using `image` if its instance
-    /// is created, or deletes the machine if `stated` is `None`. Lists the project and performs
-    /// each of [`machine::steps`] in order.
+    /// Creates or changes the machine of `host` to match `stated`, using `provision` if its
+    /// instance is created, or deletes the machine if `stated` is `None`. Lists the project and
+    /// performs each of [`machine::steps`] in order.
     async fn converge(
         &self,
         host: &str,
         stated: Option<&Machine>,
-        mut image: Option<StreamReader<u8>>,
+        mut provision: Option<Provision>,
     ) -> Result<()> {
         let listed = self.listed().await?;
         for step in &machine::steps(host, stated, &listed, &self.locket)? {
-            self.take(step, stated, &mut image).await?;
+            self.take(step, stated, &mut provision).await?;
         }
         Ok(())
     }
 
-    /// Brings `machine` to its declared state, using `image` if its instance is created, and
+    /// Brings `machine` to its declared state, using `provision` if its instance is created, and
     /// returns the machine as it then exists in the project.
-    async fn hold(&self, machine: &Machine, image: Option<StreamReader<u8>>) -> Result<Machine> {
-        self.converge(&machine.host, Some(machine), image).await?;
+    async fn hold(&self, machine: &Machine, provision: Option<Provision>) -> Result<Machine> {
+        self.converge(&machine.host, Some(machine), provision)
+            .await?;
         self.machine(&machine.host).await
     }
 
     /// Performs `step`, a step toward the state declared by `machine`, or toward the machine's
-    /// deletion if `machine` is `None`. Only [`Step::ImportBoot`] reads `image`, and it takes it.
+    /// deletion if `machine` is `None`. Only [`Step::ImportBoot`] reads `provision`, and it takes
+    /// it: the boot image is its image, with its credential written on the ESP.
     ///
     /// # Errors
     ///
-    /// [`Error::Retry`] if the step imports a boot image and `image` is `None`. In that case the
-    /// change was planned without creating an instance, and a new plan creates it.
+    /// [`Error::Retry`] if the step imports a boot image and `provision` is `None`. In that case
+    /// the change was planned without creating an instance, and a new plan creates it.
     ///
     /// # Panics
     ///
@@ -237,7 +239,7 @@ impl Project {
         &self,
         step: &Step,
         machine: Option<&Machine>,
-        image: &mut Option<StreamReader<u8>>,
+        provision: &mut Option<Provision>,
     ) -> Result<()> {
         let stated = || machine.expect("steps upload and make an instance of a stated machine");
         let client = &self.client;
@@ -265,12 +267,14 @@ impl Project {
                 bucket,
                 architecture,
             } => {
-                let image = image.take().ok_or_else(|| {
-                    Error::Retry(format!("the request that makes `{name}` carries no image"))
+                let Provision { image, credential } = provision.take().ok_or_else(|| {
+                    Error::Retry(format!(
+                        "the request that makes `{name}` carries no provision"
+                    ))
                 })?;
                 let mut disk = Image::new(image).await?;
                 let mut staged = self.stage(bucket, BOOT, disk.size()).await?;
-                let mut stamp = Stamp::new(&stated().credential);
+                let mut stamp = Stamp::new(&credential);
                 while let Some(bytes) = disk.next().await? {
                     for (at, run) in stamp.take(bytes).map_err(archiving)? {
                         staged.write_at(at, &run).await?;
@@ -384,7 +388,7 @@ pub(crate) struct Instances;
 impl Kind for Instances {
     type Account = Project;
     type Resource = Machine;
-    type Content = StreamReader<u8>;
+    type Content = Option<Provision>;
 
     fn resource(machine: &Machine) -> Resource {
         machine::resource(machine)
@@ -408,9 +412,10 @@ impl Kind for Instances {
     async fn create(
         project: &Project,
         machine: &Machine,
-        image: StreamReader<u8>,
+        provision: Option<Provision>,
     ) -> Result<Machine> {
-        project.hold(machine, Some(image)).await
+        let provision = machine::provided(machine, provision)?;
+        project.hold(machine, Some(provision)).await
     }
 
     async fn update(project: &Project, _: &Machine, to: &Machine) -> Result<Machine> {
@@ -421,9 +426,10 @@ impl Kind for Instances {
         project: &Project,
         _: &Machine,
         to: &Machine,
-        image: StreamReader<u8>,
+        provision: Option<Provision>,
     ) -> Result<Machine> {
-        project.hold(to, Some(image)).await
+        let provision = machine::provided(to, provision)?;
+        project.hold(to, Some(provision)).await
     }
 
     async fn delete(project: &Project, machine: &Machine) -> Result<()> {

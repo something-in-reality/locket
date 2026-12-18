@@ -91,11 +91,11 @@ interface types {
         udp: list<u16>,
     }
 
-    /// A host's machine, as the locket states it.
+    /// A host's machine, as the locket configures it.
     ///
-    /// A provider makes its disk from the image the request that makes it carries, and attaches
-    /// the credential on a volume of its own, which the image's system reads: the machine boots
-    /// as the host.
+    /// A provider creates its disk from the `provision` of the request that creates it
+    /// (`locket:infrastructure/machine`): the image, with the host's credential written on its
+    /// ESP, which the image's system reads, so the machine boots as the host.
     record machine {
         /// The host's name.
         host: string,
@@ -108,10 +108,6 @@ interface types {
         /// `{"machine-type":"c4a-standard-1","zone":"us-central1-a"}`. The provider alone reads
         /// it.
         settings: string,
-
-        /// The host's credential: it leaves the process of the host that makes the machine only
-        /// inside the machine.
-        credential: list<u8>,
 
         /// The ports its firewall admits from anywhere, as the host's system states them: on the
         /// edge, HTTP, HTTPS, each port the edge forwards and the endpoint's UDP port; none
@@ -233,6 +229,18 @@ interface machine {
     use locket:kernel/types@3.0.0.{error};
     use types.{account, change, outcome, machine, held};
 
+    /// What a `create` or `replace` creates a machine's disk from. Only the `apply` of such a
+    /// change carries it, so no plan carries a credential.
+    record provision {
+        /// The release's image of the machine's platform: a raw disk compressed as one zstd frame
+        /// (RFC 8878) that states the disk's size.
+        image: stream<u8>,
+
+        /// The host's credential, which a provider writes on the disk's ESP; it leaves the
+        /// process of the host that makes the machine only inside the machine.
+        credential: list<u8>,
+    }
+
     /// Reads what `account` holds and returns the changes that make it hold `machines`: every
     /// machine stated, and none the provider made for this locket that is not. Returns none where
     /// it holds what is stated.
@@ -241,10 +249,10 @@ interface machine {
     /// Plans `machines` again and makes `consented` where the plan holds it as consented;
     /// answers `left` where it does not.
     ///
-    /// `image` is the release's image of the platform of the machine a `create` or `replace`
-    /// makes: a raw disk compressed as one zstd frame (RFC 8878) that states the disk's size.
-    /// It is read only where the change makes a disk, and is empty for any other change.
-    apply: async func(account: account, machines: list<machine>, consented: change, image: stream<u8>) -> result<outcome, error>;
+    /// `provision` is `some` exactly where `consented` is a `create` or `replace`: a provider
+    /// answers `failed` to such a change without one, and ignores one given with any other
+    /// change.
+    apply: async func(account: account, machines: list<machine>, consented: change, provision: option<provision>) -> result<outcome, error>;
 
     /// Returns each machine the provider made for this locket in `account`, with the addresses
     /// the account assigned it.

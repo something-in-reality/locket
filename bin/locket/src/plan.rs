@@ -162,9 +162,10 @@ impl Providers<'_> {
         (addresses, unlisted)
     }
 
-    /// Asks the provider of `planned`'s account to plan again and apply `change`, sending the
-    /// streams returned by `streams` with each attempt of the request. Writes the outcome to
-    /// `out` and returns whether the change was applied.
+    /// Asks the provider of `planned`'s account to plan again and apply `change` with
+    /// `provision`, sending the streams returned by `streams` with each attempt of the request:
+    /// the image of a machine's provision, and none otherwise. Writes the outcome to `out` and
+    /// returns whether the change was applied.
     ///
     /// # Errors
     ///
@@ -173,11 +174,12 @@ impl Providers<'_> {
         &self,
         planned: &Planned<S>,
         change: &Change,
+        provision: S::Provision,
         streams: impl Fn() -> Vec<BoxStream<'static, schema::Result<Bytes>>>,
         out: &mut (dyn Write + Send),
     ) -> Result<bool> {
         let Planned { asked, stated, .. } = planned;
-        let request = (stated.clone()).apply(asked.provided(), change.clone());
+        let request = (stated.clone()).apply(asked.provided(), change.clone(), provision);
         let message = || Message {
             value: request.clone(),
             streams: streams(),

@@ -5,8 +5,9 @@
 //! are created (`Settings`). It calls Google's APIs through `wasi:http/client`, granted the hosts
 //! listed in `component.toml`, as the service account whose JSON key is stored in the setting
 //! `TOKEN`; the service account needs Compute Admin and Storage Admin in each project. It
-//! obtains the service account's access token for each request. A machine's image is the stream
-//! of the request that creates it.
+//! obtains the service account's access token for each request. A machine is created from the
+//! provision of the request that creates it: its image, as the request's stream, and its host's
+//! credential.
 //!
 //! A machine is a Compute Engine instance, `<locket>-<host>`, on the locket's network,
 //! `<locket>`, in auto mode with an MTU of 1500, made before the locket's first machine and
@@ -17,7 +18,8 @@
 //! the instance, attached to its boot disk, changed in place, and deleted after the instance. A
 //! machine whose zone or platform changes is replaced: its instance is deleted, then made again
 //! with the address of its region. Its boot disk is made from its image, imported as the image
-//! `<locket>-<host>-boot`, with its credential written on its ESP ([`infrastructure::disk::Stamp`]).
+//! `<locket>-<host>-boot`, with the provision's credential written on its ESP
+//! ([`infrastructure::disk::Stamp`]).
 //! The image is imported through a staging bucket, `<project>-<locket>-<host>`; the image and the
 //! bucket are deleted once the instance is made, with each other image the locket labelled. Its
 //! ports are admitted from anywhere by its firewall rule, `<locket>-<host>`. A host's bucket is a
@@ -27,14 +29,13 @@
 //! name the project holds without it is refused.
 
 use bindings::exports::locket::infrastructure::bucket::Guest as Buckets;
-use bindings::exports::locket::infrastructure::machine::Guest as Machines;
+use bindings::exports::locket::infrastructure::machine::{Guest as Machines, Provision};
 use locket::schema::Result;
 use locket::schema::provider::bucket::{Bucket, BucketAccess};
 use locket::schema::provider::machine::{Held, Machine};
 use locket::schema::provider::{Account, Change, Outcome};
 use locket::setting;
 use locket::types;
-use wasip3::wit_bindgen::StreamReader;
 
 use crate::account::Settings;
 use crate::bucket::Stored;
@@ -70,10 +71,10 @@ impl Machines for Component {
         account: Account,
         machines: Vec<Machine>,
         consented: Change,
-        image: StreamReader<u8>,
+        provision: Option<Provision>,
     ) -> std::result::Result<Outcome, types::Error> {
         let project = project(&account)?;
-        infrastructure::apply::<Instances>(&project, &machines, &consented, image).await
+        infrastructure::apply::<Instances>(&project, &machines, &consented, provision).await
     }
 
     async fn machines(account: Account) -> std::result::Result<Vec<Held>, types::Error> {

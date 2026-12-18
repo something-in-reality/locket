@@ -23,7 +23,8 @@ use crate::{
 };
 
 /// The declaration without the buckets' access, with the machines and buckets each vendor must
-/// provide and the notes about the files for a person to read.
+/// provide, the credentials of those machines' hosts, and the notes about the files for a person
+/// to read.
 /// [`declaration`](Declared::declaration) completes it with the access the buckets' providers
 /// return.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +33,9 @@ pub struct Declared {
     declaration: Declaration,
     /// The machines each account's provider must provide.
     pub machines: BTreeMap<Account, Vec<machine::Machine>>,
+    /// The credential of each host whose machine a provider creates, which the apply that
+    /// creates the machine carries ([`machine::Provision`]).
+    pub credentials: BTreeMap<Name, Zeroizing<Vec<u8>>>,
     /// The buckets each account's provider must provide.
     pub buckets: BTreeMap<Account, Vec<bucket::Bucket>>,
     /// The notes about the files for a person to read.
@@ -152,9 +156,9 @@ impl Manifest<'_> {
     /// Returns the declaration of the locket `locket` of `files`, computed with `release` (the
     /// definition of each component of locket's release), `printed` (nix's output for the hosts),
     /// `apps` (the apps as nix built them), the root key `root` and `opened` (the value of each
-    /// sealed file). Also returns the machines each vendor must provide and the notes about the
-    /// files. The declaration's serial is 0; the command replaces it with the serial after the
-    /// running declaration's, which it learns from the hosts.
+    /// sealed file). Also returns the machines each vendor must provide, the credential of each
+    /// of their hosts, and the notes about the files. The declaration's serial is 0; the command
+    /// replaces it with the serial after the running declaration's, which it learns from the hosts.
     ///
     /// Every key is derived from `root` by name: each host's credential, which a provider writes
     /// into the machine it creates, and each value sealed to a host. Each sealed file a host reads
@@ -282,6 +286,7 @@ impl Manifest<'_> {
         let mut hosts = BTreeMap::new();
         let accounts = accounts(locket);
         let mut machines: BTreeMap<Account, Vec<machine::Machine>> = BTreeMap::new();
+        let mut credentials = BTreeMap::new();
         for (name, host) in &locket.hosts {
             let evaluation = evaluations.get(name);
             let mut configured = None;
@@ -321,9 +326,9 @@ impl Manifest<'_> {
                             host: name.to_string(),
                             platform: host.platform,
                             settings: settings.clone(),
-                            credential: credential(root, locket, name).to_bytes().to_vec(),
                             ports,
                         });
+                    credentials.insert(name.clone(), credential(root, locket, name).to_bytes());
                     configured = Some(declaration::Machine {
                         provider: vendor.clone(),
                         account: account.name,
@@ -395,6 +400,7 @@ impl Manifest<'_> {
         Ok(Declared {
             declaration,
             machines,
+            credentials,
             buckets,
             notes,
         })
@@ -1393,6 +1399,35 @@ mod tests {
             host: EXETER,
         };
         assert_eq!(fixture.declare().map(|_| ()), Err(unhosted));
+    }
+
+    #[test]
+    fn a_provided_hosts_credential_is_declared_apart_from_its_machine() {
+        let mut fixture = Fixture::new();
+        fixture.host(&EXETER).machine = Some(Machine::Provided(Vendored {
+            vendor: GOOGLE_CLOUD,
+            options: Provided {
+                account: "acme".to_owned(),
+                settings: serde_json::Map::new(),
+            },
+        }));
+        fixture.host(&ARM).machine = Some(Machine::Guest(Guest {
+            host: MAC,
+            memory: "4GiB".to_owned(),
+            disk: "20GiB".to_owned(),
+        }));
+        let declared = fixture.declare().expect("the fixture's declaration");
+        let acme = fixture.account(&GOOGLE_CLOUD, "acme");
+        let machines = declared.machines[&acme].iter();
+        assert_eq!(
+            machines.map(|machine| &machine.host).collect::<Vec<_>>(),
+            ["exeter"]
+        );
+        assert_eq!(declared.credentials.keys().collect::<Vec<_>>(), [&EXETER]);
+        let credential =
+            Credential::<identity::Host>::try_from(declared.credentials[&EXETER].as_slice());
+        let credential = credential.expect("the host's credential");
+        assert_eq!(credential.seed().id(), fixture.seed(&EXETER).id());
     }
 
     #[test]

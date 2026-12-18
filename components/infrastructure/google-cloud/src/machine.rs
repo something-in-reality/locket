@@ -34,6 +34,7 @@ use locket::schema::provider::machine::{self as machines, KIND, Machine, Platfor
 use locket::schema::{Error, Result};
 use serde_json::{Value, json};
 
+use crate::Provision;
 use crate::settings::{Schedule, Settings, Zone};
 use crate::wire::{Address, Bucket, Disk, Firewall, Image, Instance, Network, ResourcePolicy};
 
@@ -532,6 +533,20 @@ pub(crate) fn settings(machine: &Machine) -> Result<Settings> {
     infrastructure::settings(&format!("machine `{}`", machine.host), &machine.settings)
 }
 
+/// Returns `provision`, which the request that creates or replaces `machine` carries.
+///
+/// # Errors
+///
+/// [`Error::Reject`] if the request carries no provision.
+pub(crate) fn provided(machine: &Machine, provision: Option<Provision>) -> Result<Provision> {
+    provision.ok_or_else(|| {
+        let host = &machine.host;
+        Error::Reject(format!(
+            "the request that creates machine `{host}` carries no provision"
+        ))
+    })
+}
+
 /// Returns `ports` with each protocol's ports sorted and deduplicated.
 fn sorted(ports: &Ports) -> Ports {
     let each = |ports: &[u16]| {
@@ -692,8 +707,8 @@ pub(crate) fn held_schedule(policy: &ResourcePolicy) -> Option<Schedule> {
 }
 
 /// Returns the machine that `instance` represents, if `locket` created it. The machine has the
-/// ports that the locket's rule in `listed` admits for it, the locket's snapshot schedule
-/// attached to its boot disk, and no credential.
+/// ports that the locket's rule in `listed` admits for it, and the locket's snapshot schedule
+/// attached to its boot disk.
 pub(crate) fn held(instance: &Instance, locket: &Locket, listed: &Listed) -> Option<Machine> {
     if !ours(instance, locket) {
         return None;
@@ -733,7 +748,6 @@ pub(crate) fn held(instance: &Instance, locket: &Locket, listed: &Listed) -> Opt
         host,
         platform,
         settings: infrastructure::written(&settings),
-        credential: Vec::new(),
         ports: admitted(firewall),
     })
 }
@@ -972,7 +986,6 @@ mod tests {
             host: FORGE.to_owned(),
             platform: Platform::Aarch64Linux,
             settings: settings.to_owned(),
-            credential: b"credential".to_vec(),
             ports: Ports {
                 tcp: vec![22],
                 udp: Vec::new(),
@@ -1162,6 +1175,12 @@ mod tests {
             let steps = steps(FORGE, Some(&machine), &made(&machine), &locket());
             assert_eq!(steps, Ok(Vec::new()));
         }
+    }
+
+    #[test]
+    fn a_machine_is_not_created_without_a_provision() {
+        let provided = provided(&forge(PLAIN), None);
+        assert_matches!(provided, Err(Error::Reject(_)));
     }
 
     #[test]
