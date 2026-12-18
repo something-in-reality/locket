@@ -28,7 +28,7 @@ postcard.workspace = true
 # The values a protocol frames on a stream.
 serde.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
 # The drops and the delays of the network in memory.
 rand = { workspace = true, optional = true }
 # Every frame, and the partitions of the network in memory.

@@ -20,10 +20,11 @@
 //! A member can keep at most [`CONNECTIONS`] connections open to the endpoint. Opening one more
 //! closes the member's oldest connection with [`EVICTED`] ([`Accepted`]). The resources a member
 //! can make the endpoint keep are then bounded by QUIC's own limits on each connection:
-//! [`STREAMS`] streams in each direction, and [`WINDOW`] bytes received and unread. A head takes
-//! its bytes of the connection's window of heads once its frame is read, and keeps them, and its
-//! handler runs, until the message is answered or the caller stops waiting. Each stream reads at
-//! most one frame at a time, and a stream's name at most [`NAME`] bytes.
+//! [`STREAMS`] streams in each direction, and [`WINDOW`] bytes received and unread; and by the
+//! connection's [`Heads`]: [`WINDOW`] bytes of heads read and not yet answered, plus the one head
+//! being read. A message's head is kept, and its handler runs, until the message is answered or
+//! the caller stops waiting. A carried stream reads one frame at a time, and its name at most
+//! [`NAME`] bytes.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
@@ -46,7 +47,7 @@ use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{EndpointAddr, RelayConfig, RelayMap, RelayMode, TransportAddr, Watcher as _};
 use parking_lot::Mutex;
 use schema::wire::{End, MessageHead, StreamName};
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 
@@ -62,11 +63,17 @@ const CONNECT: Duration = Duration::from_secs(30);
 
 /// The number of bytes a peer can send on a connection before it waits for the endpoint to read
 /// them: QUIC's receive window, the length of the longest frame. Also the maximum number of bytes
-/// of heads read and not yet answered on a connection.
+/// of heads read and not yet answered on a connection. A connection reads one head at a time
+/// ([`Heads`]), so the bytes of heads it keeps are at most `WINDOW` plus one frame of [`FRAME`]
+/// bytes.
 const WINDOW: u32 = {
     assert!(FRAME <= u32::MAX as usize, "a window is at most 4 GiB");
     FRAME as u32
 };
+
+/// The longest the frame of a head takes to arrive once its first byte has. A sender that stalls
+/// within a head delays the next head on its connection by this much at most.
+const HEAD: Duration = Duration::from_secs(10);
 
 /// The maximum number of streams in each direction a peer can have open on one connection at a
 /// time: QUIC's concurrent stream limit, which iroh sets to 100 by default. A stream opened
@@ -169,8 +176,8 @@ impl Unconnected {
 struct Peer {
     connection: Connection,
     streams: Arc<Streams>,
-    /// Limits the bytes of the responses being read on the connection.
-    window: Arc<Semaphore>,
+    /// The heads of the responses on the connection.
+    heads: Heads,
 }
 
 impl Peer {
@@ -179,7 +186,7 @@ impl Peer {
         Peer {
             streams: Streams::accept(connection.clone()),
             connection,
-            window: window(),
+            heads: Heads::default(),
         }
     }
 
@@ -208,7 +215,7 @@ impl Peer {
         for (index, pipe) in (0..).zip(message.streams) {
             tokio::spawn(send_stream(connection.clone(), id, index, pipe));
         }
-        let answer = read_head(&mut recv, &self.window).await;
+        let answer = self.heads.read(&mut recv).await;
         let (answer, _window) = match answer {
             Ok(answer) => answer,
             Err(error) => {
@@ -420,11 +427,6 @@ fn refuse(connection: &Connection) {
     connection.close(REFUSED, b"no member");
 }
 
-/// Returns the semaphore that limits the bytes of heads a connection keeps to [`WINDOW`].
-fn window() -> Arc<Semaphore> {
-    Arc::new(Semaphore::new(WINDOW as usize))
-}
-
 /// The connections each member has open to the endpoint, oldest first, at most [`CONNECTIONS`]
 /// per member. Clones share the connections.
 #[derive(Debug, Clone, Default)]
@@ -496,7 +498,7 @@ impl ProtocolHandler for Messages {
         let peer = connection.remote_id();
         let _held = self.accepted.hold(&connection);
         let streams = Streams::accept(connection.clone());
-        let window = window();
+        let heads = Arc::new(Heads::default());
         while let Ok((send, recv)) = connection.accept_bi().await {
             if !self.admission.contains(peer) {
                 refuse(&connection);
@@ -507,7 +509,7 @@ impl ProtocolHandler for Messages {
                 self.arrived.clone(),
                 connection.clone(),
                 streams.clone(),
-                window.clone(),
+                heads.clone(),
                 send,
                 recv,
             );
@@ -518,20 +520,20 @@ impl ProtocolHandler for Messages {
 }
 
 /// Sends the message read from `recv` to `arrived`, and writes the response it receives to
-/// `send`, opening the response's streams on `connection`. The message's head keeps its bytes of
-/// `window` until the message is answered. If the head is not a valid frame, no response is
-/// sent. If the message is not answered, `send` is reset. If the caller stops waiting, the
-/// message is dropped without a response.
+/// `send`, opening the response's streams on `connection`. The message's head is read through
+/// `heads`, and keeps its bytes of their window until the message is answered. If the head is
+/// not a valid frame, no response is sent. If the message is not answered, `send` is reset. If
+/// the caller stops waiting, the message is dropped without a response.
 async fn answer(
     arrived: mpsc::Sender<Incoming>,
     connection: Connection,
     streams: Arc<Streams>,
-    window: Arc<Semaphore>,
+    heads: Arc<Heads>,
     mut send: SendStream,
     mut recv: RecvStream,
 ) {
     let id = recv.id();
-    let Ok((head, _held)) = read_head(&mut recv, &window).await else {
+    let Ok((head, _held)) = heads.read(&mut recv).await else {
         streams.read(id, 0);
         return;
     };
@@ -577,34 +579,64 @@ async fn answer(
 }
 
 /// The reason a head was not read.
+#[derive(Debug)]
 enum Read {
-    /// The stream failed or ended before its head.
+    /// The stream failed or ended before its head, or its head did not arrive within [`HEAD`].
     Cut(io::Error),
     /// The head's frame is longer than [`FRAME`], or is not the postcard encoding of a head.
     Frame(Error),
 }
 
-/// Reads the frame of a head from `recv`, then acquires its bytes from `window`, and returns the
-/// head together with the acquired permit.
-async fn read_head(
-    recv: &mut RecvStream,
-    window: &Arc<Semaphore>,
-) -> std::result::Result<(MessageHead, OwnedSemaphorePermit), Read> {
-    let read = FramedRead::new(recv, codec()).next().await;
-    let frame = match read {
-        Some(Ok(frame)) => frame,
-        Some(Err(error)) if too_long(&error) => return Err(Read::Frame(unframing(error))),
-        Some(Err(error)) => return Err(Read::Cut(error)),
-        None => return Err(Read::Cut(io::ErrorKind::UnexpectedEof.into())),
-    };
-    let length = u32::try_from(frame.len()).expect("a frame is at most a window long");
-    let held = window
-        .clone()
-        .acquire_many_owned(length)
-        .await
-        .expect("a connection's window is never closed");
-    let head = schema::decode(&frame).map_err(|error| Read::Frame(Error::Decode(error)))?;
-    Ok((head, held))
+/// The heads of the messages on one connection, in one direction. They are read one at a time:
+/// each once its first byte arrives, within [`HEAD`]. Each keeps its bytes of the window of
+/// [`WINDOW`] bytes until its message is answered, and the next head is read only once the window
+/// holds the one before. The heads a connection keeps are therefore at most `WINDOW` bytes, plus
+/// the one being read, of at most [`FRAME`] bytes.
+#[derive(Debug)]
+struct Heads {
+    /// Held while a head's frame is read and its bytes of the window acquired.
+    reading: tokio::sync::Mutex<()>,
+    /// The bytes of the heads read and not yet answered.
+    window: Arc<Semaphore>,
+}
+
+impl Default for Heads {
+    fn default() -> Heads {
+        Heads {
+            reading: tokio::sync::Mutex::new(()),
+            window: Arc::new(Semaphore::new(WINDOW as usize)),
+        }
+    }
+}
+
+impl Heads {
+    /// Reads the frame of a head from `recv` once its first byte arrives, after the head before
+    /// it, then acquires the frame's bytes from the window. Returns the head together with the
+    /// acquired permit.
+    async fn read<R: AsyncRead + Unpin>(
+        &self,
+        mut recv: R,
+    ) -> std::result::Result<(MessageHead, OwnedSemaphorePermit), Read> {
+        let mut first = [0; 1];
+        recv.read_exact(&mut first).await.map_err(Read::Cut)?;
+        let reading = self.reading.lock().await;
+        let mut frames = FramedRead::new(io::Cursor::new(first).chain(recv), codec());
+        let frame = match tokio::time::timeout(HEAD, frames.next()).await {
+            Ok(Some(Ok(frame))) => frame,
+            Ok(Some(Err(error))) if too_long(&error) => return Err(Read::Frame(unframing(error))),
+            Ok(Some(Err(error))) => return Err(Read::Cut(error)),
+            Ok(None) => return Err(Read::Cut(io::ErrorKind::UnexpectedEof.into())),
+            Err(_) => return Err(Read::Cut(io::ErrorKind::TimedOut.into())),
+        };
+        let length = u32::try_from(frame.len()).expect("a frame is at most a window long");
+        let held = (self.window.clone())
+            .acquire_many_owned(length)
+            .await
+            .expect("a connection's window is never closed");
+        drop(reading);
+        let head = schema::decode(&frame).map_err(|error| Read::Frame(Error::Decode(error)))?;
+        Ok((head, held))
+    }
 }
 
 /// Returns the number of `streams`.
@@ -948,6 +980,31 @@ mod tests {
         let name = name.and_then(|name| schema::decode::<StreamName>(&name.ok()?).ok());
         assert_eq!(name, Some(NAMED));
         chunks(frames).collect().await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_reads_one_head_at_a_time_each_for_at_most_its_bound() {
+        use tokio::io::AsyncWriteExt as _;
+
+        let heads = Heads::default();
+        let (stalled, mut stalling) = tokio::io::duplex(64);
+        let written = stalling.write_all(&[0]).await;
+        written.expect("the first byte of a head is written");
+        let (next, mut sending) = tokio::io::duplex(64);
+        let head = MessageHead {
+            value: vec![1],
+            streams: 0,
+        };
+        let framed = frame(&head).expect("a head is framed");
+        let written = sending.write_all(&framed).await;
+        written.expect("the next head is written");
+        let started = tokio::time::Instant::now();
+        let (stalled, (next, waited)) = tokio::join!(heads.read(stalled), async {
+            (heads.read(next).await, started.elapsed())
+        });
+        assert_matches!(stalled, Err(Read::Cut(error)) if error.kind() == io::ErrorKind::TimedOut);
+        assert_matches!(next, Ok((read, _)) if read == head);
+        assert_eq!(waited, HEAD);
     }
 
     #[tokio::test]
