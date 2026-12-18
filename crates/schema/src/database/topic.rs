@@ -9,7 +9,7 @@ use std::task::{Context, Poll};
 use futures::{Stream, StreamExt as _};
 use serde::de::DeserializeOwned;
 
-use super::{Body, Conflict, Database, Error, Item, Offset, Put, Record, Start, Table};
+use super::{Body, Conflict, Database, Error, Expected, Item, Offset, Put, Record, Start, Table};
 use crate::{Event, TopicName};
 
 /// The topic of `E`, accessed through `D`, with its events read and written as `E`s.
@@ -63,8 +63,8 @@ impl<E, D: Default> Topic<E, D> {
 }
 
 impl<E: Event, D: Database> Topic<E, D> {
-    /// Returns the newest event of the empty key, if it has a value. This is the newest event of
-    /// a topic whose events have no key.
+    /// Returns the newest event without a key, if it has a value: the newest event of a topic
+    /// whose events have no key.
     ///
     /// # Errors
     ///
@@ -73,7 +73,7 @@ impl<E: Event, D: Database> Topic<E, D> {
     where
         E: Event<Key = ()>,
     {
-        self.read_key("").await
+        self.read_key(None).await
     }
 
     /// Returns the newest event of `key`, if it has a value, by subscribing to the key and
@@ -87,7 +87,7 @@ impl<E: Event, D: Database> Topic<E, D> {
     where
         E::Key: fmt::Display,
     {
-        self.read_key(&key.to_string()).await
+        self.read_key(Some(&key.to_string())).await
     }
 
     /// Publishes `event` as the newest event of its key, and returns its offset.
@@ -103,8 +103,8 @@ impl<E: Event, D: Database> Topic<E, D> {
         self.put(Put::set(event)).await
     }
 
-    /// Publishes `event` as the newest event of its key if the key's newest offset is `expected`
-    /// ([`Table::offset`]), and returns its offset; otherwise returns the conflict, which holds
+    /// Publishes `event` as the newest event of its key if the key has the value `expected`
+    /// ([`Table::expected`]), and returns its offset; otherwise returns the conflict, which holds
     /// the key's newest offset.
     ///
     /// # Errors
@@ -113,7 +113,7 @@ impl<E: Event, D: Database> Topic<E, D> {
     pub async fn update(
         &self,
         event: &E,
-        expected: Offset,
+        expected: Expected,
     ) -> Result<Result<Offset, Conflict>, D::Error>
     where
         E::Key: fmt::Display,
@@ -211,10 +211,11 @@ impl<E: Event, D: Database> Topic<E, D> {
         appended.map_err(|conflict| Error::Conflict(conflict).into())
     }
 
-    /// Returns the newest event of `key`, if it has a value.
-    async fn read_key(&self, key: &str) -> Result<Option<Record<E>>, D::Error> {
+    /// Returns the newest event of `key`, or the newest event of the topic if `key` is `None`, if
+    /// it has a value.
+    async fn read_key(&self, key: Option<&str>) -> Result<Option<Record<E>>, D::Error> {
         let topic = E::TOPIC;
-        let newest = Subscription::<E, D>::new(&self.database, &topic, Some(key), Start::Newest);
+        let newest = Subscription::<E, D>::new(&self.database, &topic, key, Start::Newest);
         let Some(event) = newest.await?.stood().await?.pop() else {
             return Ok(None);
         };
@@ -447,7 +448,7 @@ mod tests {
             let bookmark = Offset::from(u64::try_from(events.len()).expect("few"));
             let held = events
                 .into_iter()
-                .filter(|event| event.topic == *topic && key.is_none_or(|key| event.key == key));
+                .filter(|event| event.topic == *topic && key.is_none_or(|key| event.key.as_deref() == Some(key)));
             let items: Vec<_> = held
                 .map(Item::Event)
                 .chain([Item::Bookmark(bookmark)])
@@ -467,7 +468,7 @@ mod tests {
         Item::Event(Record {
             topic: Status::TOPIC,
             offset: Offset::from(offset),
-            key: status.host.to_string(),
+            key: Some(status.host.to_string()),
             value: Some(encode(status)),
             body: None,
             author: Principal::Operator,
@@ -497,7 +498,7 @@ mod tests {
         block_on(async {
             let put = Put {
                 topic: Status::TOPIC,
-                key: CLOUD.to_string(),
+                key: Some(CLOUD.to_string()),
                 value: Some(vec![0xff]),
                 body: None,
                 expected: None,
@@ -550,8 +551,8 @@ mod tests {
         let bookmark = Item::Bookmark(Offset::from(2));
         items.unbounded_send(Ok(bookmark)).expect("held");
         block_on(subscription.reach(&mut table, Offset::from(2))).expect("folded");
-        let keys: Vec<&str> = table.iter().map(|(key, _)| key).collect();
-        assert_eq!(keys, [CLOUD.as_str(), GUEST.as_str()]);
+        let keys: Vec<Option<&str>> = table.iter().map(|(key, _)| key).collect();
+        assert_eq!(keys, [Some(CLOUD.as_str()), Some(GUEST.as_str())]);
         assert!(table.caught_up());
     }
 }

@@ -72,15 +72,14 @@ pub(crate) struct Append {
     pub(crate) batch: Vec<Put<()>>,
 }
 
-/// An author's subscription, forwarded to the primary. A resumed subscription begins after the last
-/// offset its author read.
+/// An author's subscription, forwarded to the primary. A resumed subscription starts after the
+/// last offset its author read.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Subscribe {
     pub(crate) author: Principal,
     pub(crate) topic: TopicName,
     pub(crate) key: Option<String>,
     pub(crate) start: Start,
-    pub(crate) after: Option<Offset>,
 }
 
 /// An author's read of a body, forwarded to the primary.
@@ -214,7 +213,7 @@ mod tests {
     fn a_denial_by_an_older_declaration_is_answered_again() {
         let denied = Refusal::Denied {
             author: Principal::Operator,
-            topic: TopicName::from_static("test:notes@1"),
+            topic: TopicName::from_static("test.notes.v1"),
             how: Mode::Read,
             serial: 3,
         };

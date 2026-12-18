@@ -20,7 +20,7 @@ pub const DATABASE: &str = "database";
 
 /// Returns the name, world and grants of each native component.
 ///
-/// The kernel reads `locket:declaration` and publishes `locket:status` and `locket:diagnostic`.
+/// The kernel reads `locket.declaration.v7` and publishes `locket.status.v4` and `locket.diagnostic.v3`.
 pub fn components() -> [(Name, World, Grants); 2] {
     [
         (

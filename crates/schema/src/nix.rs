@@ -4,8 +4,8 @@
 //!
 //! The declaration lists each system and app as a store path and its derivation
 //! ([`Built`](crate::declaration::Built)). The first builder for a derivation's platform realises
-//! it and publishes its [`Build`] on `locket:build@3`; each host fetches its store paths through
-//! `locket:nix/cache` ([`narinfo`]) and publishes its [`Switch`] on `locket:switch@4`. Each event carries the
+//! it and publishes its [`Build`] on `locket.build.v3`; each host fetches its store paths through
+//! `locket:nix/cache` ([`narinfo`]) and publishes its [`Switch`] on `locket.switch.v4`. Each event carries the
 //! serial of the declaration that specified the work, and the serial identifies the attempt: a
 //! build or a switch that has ended is not started again for the same serial.
 
@@ -206,7 +206,7 @@ impl Build {
 }
 
 impl Event for Build {
-    const TOPIC: TopicName = TopicName::from_static("locket:build@3");
+    const TOPIC: TopicName = TopicName::from_static("locket.build.v3");
     type Key = StorePath;
 
     fn key(&self) -> StorePath {
@@ -317,7 +317,7 @@ impl Switch {
 }
 
 impl Event for Switch {
-    const TOPIC: TopicName = TopicName::from_static("locket:switch@4");
+    const TOPIC: TopicName = TopicName::from_static("locket.switch.v4");
     type Key = Name;
 
     fn key(&self) -> Name {

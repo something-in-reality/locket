@@ -60,6 +60,11 @@ const TYPES: requests::Types<'static> = requests::Types {
             "start",
             "crate::database::Start",
         ),
+        (
+            "locket:database/database",
+            "expected",
+            "crate::database::Expected",
+        ),
         ("locket:database/database", "hash", "crate::database::Hash"),
         ("locket:nix/cache", "store-path", "crate::nix::StorePath"),
     ],

@@ -142,7 +142,6 @@ impl schema::database::Database for Client {
             topic: topic.clone(),
             key: key.map(str::to_owned),
             start,
-            after: None,
         };
         let subscribed: BoxFuture<'static, _> =
             Box::pin(subscribe(Arc::clone(&self.shared), request));
@@ -319,7 +318,7 @@ async fn subscribe(shared: Arc<Shared>, request: peer::Subscribe) -> Result<Item
             tracing::debug!("subscription to `{}` lost: {ended}", request.topic);
             tokio::time::sleep(waits.next().expect("the waits are without end")).await;
             let resumed = peer::Subscribe {
-                after: Some(last),
+                start: Start::After(last),
                 ..request.clone()
             };
             match serve(&shared, &resumed).await {
@@ -349,9 +348,8 @@ async fn serve(shared: &Shared, request: &peer::Subscribe) -> Result<Served> {
                     topic,
                     key,
                     start,
-                    after,
                 } = request.clone();
-                let items = member.subscribe(author, topic, key, start, after);
+                let items = member.subscribe(author, topic, key, start);
                 items.map(|items| items.boxed())
             }
             None => forwarded(shared, request).await,

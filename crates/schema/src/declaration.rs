@@ -1,4 +1,4 @@
-//! `locket:declaration@6`: the configuration of the whole system, signed by the locket's key.
+//! `locket.declaration.v7`: the configuration of the whole system, signed by the locket's key.
 //!
 //! A [`Declaration`] is the locket's file and the worlds, evaluated and built: every host, every
 //! component, every topic, and what each component may access. The `locket` command publishes it
@@ -84,7 +84,7 @@ impl Signed {
 }
 
 impl Event for Signed {
-    const TOPIC: TopicName = TopicName::from_static("locket:declaration@6");
+    const TOPIC: TopicName = TopicName::from_static("locket.declaration.v7");
     type Key = ();
 
     fn key(&self) {}
@@ -364,7 +364,7 @@ pub enum Source {
 }
 
 /// A component's world: the interfaces it imports and exports, each as named in WIT with its
-/// version, such as `wasi:http/handler@0.3.2` or `locket:database/database@1.0.0`.
+/// version, such as `wasi:http/handler@0.3.2` or `locket:database/database@2.0.0`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct World {
     /// The imported interfaces.
@@ -979,10 +979,10 @@ mod tests {
 
     /// Returns the put of `value` as `key` of `topic`, or the removal of `key` if `value` is
     /// `None`.
-    fn put(topic: &TopicName, key: &str, value: Option<Vec<u8>>) -> Put<()> {
+    fn put(topic: &TopicName, key: Option<&str>, value: Option<Vec<u8>>) -> Put<()> {
         Put {
             topic: topic.clone(),
-            key: key.to_owned(),
+            key: key.map(str::to_owned),
             value,
             body: None,
             expected: None,
@@ -1060,14 +1060,15 @@ mod tests {
             (Build::TOPIC, "cloud"),
             (Certificate::TOPIC, "Not a hostname"),
             (Diagnostic::TOPIC, "cloud"),
+            (Diagnostic::TOPIC, ""),
             (Signed::TOPIC, "cloud"),
         ] {
             assert!(
-                !declaration.writes(&kernel(&CLOUD), &put(&topic, key, None)),
+                !declaration.writes(&kernel(&CLOUD), &put(&topic, Some(key), None)),
                 "`{key}` of `{topic}`"
             );
         }
-        assert!(declaration.writes(&kernel(&CLOUD), &put(&Diagnostic::TOPIC, "", None)));
+        assert!(declaration.writes(&kernel(&CLOUD), &put(&Diagnostic::TOPIC, None, None)));
     }
 
     #[test]
@@ -1080,40 +1081,40 @@ mod tests {
             lost: 0,
         });
         for principal in [kernel(&GUEST), Principal::Operator] {
-            let honest = put(&Status::TOPIC, "guest", Some(guest.clone()));
+            let honest = put(&Status::TOPIC, Some("guest"), Some(guest.clone()));
             assert!(declaration.writes(&principal, &honest), "{principal}");
             for refused in [
-                put(&Status::TOPIC, "cloud", Some(guest.clone())),
-                put(&Status::TOPIC, "guest", Some(vec![0xff])),
-                put(&Status::TOPIC, "guest", Some(line.clone())),
-                put(&Diagnostic::TOPIC, "guest", Some(line.clone())),
+                put(&Status::TOPIC, Some("cloud"), Some(guest.clone())),
+                put(&Status::TOPIC, Some("guest"), Some(vec![0xff])),
+                put(&Status::TOPIC, Some("guest"), Some(line.clone())),
+                put(&Diagnostic::TOPIC, Some("guest"), Some(line.clone())),
             ] {
                 assert!(
                     !declaration.writes(&principal, &refused),
-                    "{principal}: `{}` of `{}`",
+                    "{principal}: `{:?}` of `{}`",
                     refused.key,
                     refused.topic
                 );
             }
         }
-        let published = put(&Diagnostic::TOPIC, "", Some(line));
+        let published = put(&Diagnostic::TOPIC, None, Some(line));
         assert!(declaration.writes(&kernel(&GUEST), &published));
     }
 
     #[test]
     fn the_operator_writes_any_key_and_a_component_any_key_of_a_topic_not_lockets() {
         let declaration = crate::test::declaration();
-        let notes = TopicName::from_static("site:notes@1");
+        let notes = TopicName::from_static("site.notes.v1");
         for (topic, key) in [(Status::TOPIC, "guest"), (Build::TOPIC, "anything")] {
-            assert!(declaration.writes(&Principal::Operator, &put(&topic, key, None)));
+            assert!(declaration.writes(&Principal::Operator, &put(&topic, Some(key), None)));
         }
-        let note = put(&notes, "cloud", Some(vec![1]));
+        let note = put(&notes, Some("cloud"), Some(vec![1]));
         assert!(declaration.writes(&kernel(&GUEST), &note));
     }
 
     #[test]
     fn a_read_grant_reads_and_a_write_grant_reads_and_writes() {
-        let named = TopicName::from_static("site:uploads");
+        let named = TopicName::from_static("site.uploads.v1");
         let granted = |mode| BTreeMap::from([(named.clone(), mode)]);
         let uses = |grants: Grants| [Mode::Read, Mode::Write].map(|how| grants.uses(&named, how));
         for mode in [Mode::Read, Mode::Write] {
@@ -1198,7 +1199,7 @@ mod tests {
     fn schemas() {
         expect![[r#"
             Signed f080ca28107b4521
-            Declaration 44f5514e620f48b2
+            Declaration 1a186379eb177d22
             Host 3d9f505c5c9abad6
             Platform 4ca45adfd164c8cd
             Machine b8be30b0b91c6c78

@@ -15,8 +15,8 @@ use manifest::{Locket, Role};
 use parking_lot::Mutex;
 use schema::certificate::Certificate;
 use schema::database::{
-    Body, Conflict, Database as _, Hash, Item, Offset, Put, Record, Start, Subscription, Table,
-    VALUE,
+    Body, Conflict, Database as _, Expected, Hash, Item, Offset, Put, Record, Start,
+    Subscription, Table, VALUE,
 };
 use schema::declaration::{Mode, Platform, Signed};
 use schema::kernel::{Diagnostic, Status};
@@ -35,14 +35,14 @@ const KERNEL: Name = Name::from_static(native::KERNEL);
 
 /// A topic used by the tests. The operator is granted every topic, and an app that is granted
 /// this topic declares it.
-const NOTES: TopicName = TopicName::from_static("test:notes@1");
+const NOTES: TopicName = TopicName::from_static("test.notes.v1");
 
 /// The `topics` table of a `component.toml` that declares [`NOTES`] with forever retention. A
 /// grant must name a topic that some component declares.
-const STATED: &str = "\n[topics.\"test:notes@1\"]\nretention = \"forever\"\n";
+const STATED: &str = "\n[topics.\"test.notes.v1\"]\nretention = \"forever\"\n";
 
 /// A second topic like [`NOTES`].
-const OTHER: TopicName = TopicName::from_static("test:other@1");
+const OTHER: TopicName = TopicName::from_static("test.other.v1");
 
 /// The `component.toml` of an app that configures only its memory.
 const PLAIN: &str = "memory = \"64 MiB\"\n";
@@ -117,7 +117,7 @@ fn line(text: &str) -> Diagnostic {
 fn note(key: &str, value: Option<Vec<u8>>) -> Put<Contents> {
     Put {
         topic: NOTES,
-        key: key.to_owned(),
+        key: Some(key.to_owned()),
         value,
         body: None,
         expected: None,
@@ -130,7 +130,7 @@ fn contents(bytes: &[u8]) -> Contents {
 }
 
 /// Returns each key of [`NOTES`] with its value, in the database's order.
-async fn notes(sim: &Sim) -> Vec<(String, Option<Vec<u8>>)> {
+async fn notes(sim: &Sim) -> Vec<(Option<String>, Option<Vec<u8>>)> {
     let records = sim.records(&NOTES).await.into_iter();
     records.map(|record| (record.key, record.value)).collect()
 }
@@ -302,14 +302,31 @@ fn a_conflict_names_the_keys_newest_offset() {
         let append = async |put| log.append(vec![put]).await.expect("appended");
         let read = append(put()).await.expect("no conflict");
         let newer = append(put()).await.expect("no conflict");
-        let stale = append(put().expected(read)).await;
+        let stale = append(put().expected(Expected::Newest(read))).await;
         let conflict = Conflict {
             index: 0,
-            newest: newer,
+            newest: Some(newer),
         };
         assert_eq!(stale, Err(conflict));
-        let created = append(note("b", Some(vec![1])).expected(Offset::ZERO)).await;
-        assert_matches!(created, Ok(_), "a key with no value is expected at zero");
+        let created = append(note("b", Some(vec![1])).expected(Expected::Absent)).await;
+        assert_matches!(created, Ok(_), "a key with no value is expected absent");
+    });
+}
+
+#[test]
+fn a_subscription_after_an_offset_begins_with_the_events_after_it() {
+    each_seed(async || {
+        let sim = Sim::new(locket()).await;
+        let log = sim.operator().database();
+        let append = async |put| log.append(vec![put]).await.expect("appended");
+        let first = append(note("a", Some(vec![1]))).await.expect("no conflict");
+        let second = append(note("b", Some(vec![2]))).await.expect("no conflict");
+        let items = log.subscribe(&NOTES, None, Start::After(first)).await;
+        let mut items = items.expect("admitted");
+        let item = items.next().await.expect("an item").expect("admitted");
+        assert_matches!(item, Item::Event(record) if record.offset == second);
+        let item = items.next().await.expect("an item").expect("admitted");
+        assert_matches!(item, Item::Bookmark(_));
     });
 }
 
@@ -323,7 +340,7 @@ fn a_batch_is_appended_whole_or_not_at_all() {
         appended.expect("no conflict");
         let before = sim.records(&NOTES).await;
         let batch = log
-            .append(vec![note("a", Some(vec![1])), b().expected(Offset::ZERO)])
+            .append(vec![note("a", Some(vec![1])), b().expected(Expected::Absent)])
             .await;
         assert_matches!(batch, Ok(Err(Conflict { index: 1, .. })));
         assert_eq!(sim.records(&NOTES).await, before);
@@ -426,7 +443,7 @@ fn a_keys_newest_event_is_its_value_and_a_removal_unbinds_it() {
 }
 
 #[test]
-fn an_event_with_no_key_is_the_empty_keys() {
+fn an_event_with_no_key_has_none() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let line = line("a line");
@@ -434,7 +451,7 @@ fn an_event_with_no_key_is_the_empty_keys() {
         let offset = diagnostics.publish(&line).await.expect("appended");
         let newest = diagnostics.newest().await.expect("the database answers");
         let newest = newest.map(|record| (record.offset, record.key, record.value));
-        assert_eq!(newest, Some((offset, String::new(), Some(line))));
+        assert_eq!(newest, Some((offset, None, Some(line))));
     });
 }
 
@@ -529,7 +546,7 @@ fn a_newest_subscription_never_yields_an_event_its_batch_replaces() {
             Item::Event(record) => Some((record.key, record.value)),
             Item::Bookmark(_) => None,
         };
-        let event = |key: &str, value| Some((key.to_owned(), Some(vec![value])));
+        let event = |key: &str, value| Some((Some(key.to_owned()), Some(vec![value])));
         let stood = [value().await, value().await, value().await];
         assert_eq!(stood, [event("b", 1), event("a", 2), None]);
         let batch = vec![put("a", 3), put("c", 1), put("a", 4)];
@@ -585,7 +602,7 @@ fn a_fold_resumed_after_any_offset_equals_the_fold_from_the_start() {
             fresh.reach(&mut whole, newest).await.expect("admitted");
             let rows = |table: &Table<u8>| -> Vec<_> {
                 let rows = table.iter();
-                rows.map(|(key, record)| (key.to_owned(), record.clone()))
+                rows.map(|(key, record)| (key.map(str::to_owned), record.clone()))
                     .collect()
             };
             assert_eq!(rows(&folded), rows(&whole), "{keep}");
@@ -670,8 +687,8 @@ fn a_compacted_topic_keeps_the_newest_of_each_key() {
         }
         tokio::time::sleep(RETAINED).await;
         let kept = [
-            ("a".to_owned(), Some(vec![2])),
-            ("b".to_owned(), Some(vec![2])),
+            (Some("a".to_owned()), Some(vec![2])),
+            (Some("b".to_owned()), Some(vec![2])),
         ];
         assert_eq!(notes(&sim).await, kept);
     });
@@ -688,7 +705,10 @@ fn a_period_topic_drops_events_older_than_its_period_and_removes_their_keys() {
         let new = log.append(vec![note("new", Some(vec![1]))]).await;
         new.expect("appended").expect("no conflict");
         tokio::time::sleep(Duration::from_secs(220)).await;
-        let kept = [("new".to_owned(), Some(vec![1])), ("old".to_owned(), None)];
+        let kept = [
+            (Some("new".to_owned()), Some(vec![1])),
+            (Some("old".to_owned()), None),
+        ];
         assert_eq!(notes(&sim).await, kept);
     });
 }
@@ -775,7 +795,7 @@ async fn written(sim: &Sim, author: &Placement, put: Put<()>) {
         .database()
         .append(vec![sent(&put)])
         .await;
-    assert_matches!(appended, Ok(Ok(_)), "{author:?} writes `{}`", put.key);
+    assert_matches!(appended, Ok(Ok(_)), "{author:?} writes `{:?}`", put.key);
 }
 
 /// Asserts that the database refuses `put` from `author`, whose grant lets it write the topic,
@@ -795,7 +815,7 @@ async fn denied(sim: &Sim, author: &Placement, put: Put<()>) {
         }) => {
             assert_eq!((&denied, topic), (&principal, put.topic));
         }
-        appended => panic!("{principal} wrote `{}`: {appended:?}", put.key),
+        appended => panic!("{principal} wrote `{:?}`: {appended:?}", put.key),
     }
 }
 
@@ -973,7 +993,7 @@ fn an_event_names_its_body_by_hash_and_size() {
             .map(|record| (record.key, record.author, record.body))
             .collect();
         let author = schema::Principal::Component(probe.clone());
-        assert_eq!(records, [("a".to_owned(), author, Some(body))]);
+        assert_eq!(records, [(Some("a".to_owned()), author, Some(body))]);
         assert_eq!(
             sim.operator().call(&probe, read(OLD)).await,
             Ok(Ok(OLD.to_vec()))

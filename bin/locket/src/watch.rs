@@ -598,7 +598,7 @@ impl Query {
     }
 }
 
-/// Returns the line for `event` of `locket:diagnostic` if `query` selects it, given the current
+/// Returns the line for `event` of `locket.diagnostic.v3` if `query` selects it, given the current
 /// time `now`. The line contains its time to the second, its component, the count of the
 /// component's lines dropped before it (if any), and the text. The event's host is its author's.
 fn line(query: &Query, event: &Record, now: Timestamp) -> Option<String> {

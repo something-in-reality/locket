@@ -1,5 +1,5 @@
 //! The native component `kernel`: the requests it handles, [`Declare`] and [`Declared`], and its
-//! own work with the database. It applies each newer declaration published on `locket:declaration`,
+//! own work with the database. It applies each newer declaration published on `locket.declaration.v7`,
 //! and on a host it publishes the kernel's status, including its endpoint's addresses, and its
 //! components' diagnostics. It reaches the database as any component does, through its route
 //! ([`Routed`]).
@@ -139,7 +139,7 @@ impl schema::database::Database for Routed {
     }
 }
 
-/// Applies to `inner` each newer declaration published on `locket:declaration`, as read from
+/// Applies to `inner` each newer declaration published on `locket.declaration.v7`, as read from
 /// `database`, the kernel's route to it: first the newest, then each one as it is published. Subscribes
 /// again, with backoff, if the database refuses the subscription, or once the kernel applies another
 /// declaration, as reported by `declarations`. Returns once the kernel is dropped.
@@ -207,7 +207,7 @@ fn apply(inner: &Weak<Inner>, event: Record) {
     }
 }
 
-/// Publishes the status of `inner` on `locket:status`, as the kernel, whenever the database's
+/// Publishes the status of `inner` on `locket.status.v4`, as the kernel, whenever the database's
 /// latest status for the host differs from the kernel's current status. It checks at start, at
 /// each change to what the kernel runs (signaled through `changed`), at each change to the
 /// endpoint's addresses or to the state of a native component, and at each later event for the
@@ -322,7 +322,7 @@ fn holds(
     newest.is_some_and(|(_, newest)| newest == status)
 }
 
-/// Publishes each diagnostic received from `lines` on `locket:diagnostic`, as the kernel.
+/// Publishes each diagnostic received from `lines` on `locket.diagnostic.v3`, as the kernel.
 pub(crate) async fn publish_diagnostics(mut lines: mpsc::Receiver<Diagnostic>, database: Routed) {
     let diagnostics = Topic::<Diagnostic, Routed>::from(database);
     while let Some(diagnostic) = lines.recv().await {

@@ -1,5 +1,5 @@
 //! Building: `nix` on the first builder of each platform realises what the declaration
-//! specifies, publishes each build on `locket:build`, and serves its store as a binary cache,
+//! specifies, publishes each build on `locket.build.v3`, and serves its store as a binary cache,
 //! signed by its key, to the hosts that fetch from it.
 
 use std::assert_matches;

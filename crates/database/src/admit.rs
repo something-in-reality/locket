@@ -30,7 +30,7 @@ pub(crate) fn append<B>(
         return Err(Error::Invalid(format!("a batch holds 1 to {BATCH} puts")));
     }
     let bytes: usize = (batch.iter())
-        .map(|put| put.key.len() + put.value.as_ref().map_or(0, Vec::len))
+        .map(|put| put.key.as_ref().map_or(0, String::len) + put.value.as_ref().map_or(0, Vec::len))
         .sum();
     if bytes > BATCH_BYTES {
         return Err(Error::Invalid(format!(
@@ -38,7 +38,7 @@ pub(crate) fn append<B>(
         )));
     }
     for put in batch {
-        if put.key.len() > KEY {
+        if put.key.as_ref().is_some_and(|key| key.len() > KEY) {
             return Err(Error::Invalid(format!("a key is at most {KEY} bytes")));
         }
         if put.value.as_ref().is_some_and(|value| value.len() > VALUE) {
@@ -118,7 +118,7 @@ mod tests {
 
     use super::*;
 
-    const NOTES: TopicName = TopicName::from_static("test:notes@1");
+    const NOTES: TopicName = TopicName::from_static("test.notes.v1");
 
     /// Returns the canonical declaration in which `site` may read [`NOTES`].
     fn granted() -> Declaration {
@@ -138,7 +138,7 @@ mod tests {
     fn note(value: Option<Vec<u8>>, body: Option<()>) -> Put<()> {
         Put {
             topic: NOTES,
-            key: "a".into(),
+            key: Some("a".into()),
             value,
             body,
             expected: None,
@@ -151,7 +151,7 @@ mod tests {
         let declaration = declaration();
         let valued = || note(Some(vec![1]), None);
         let long = Put {
-            key: "k".repeat(KEY + 1),
+            key: Some("k".repeat(KEY + 1)),
             ..valued()
         };
         let large = note(Some(vec![0; VALUE + 1]), None);
@@ -202,7 +202,7 @@ mod tests {
             hash: Hash::of(b"body"),
             size: 4,
         };
-        let other = TopicName::from_static("test:other@1");
+        let other = TopicName::from_static("test.other.v1");
         let unread = BTreeSet::from([other.clone()]);
         let refused = read(&declaration, &site(), &body.hash, &unread);
         assert!(matches!(refused, Err(Error::Unnamed(hash)) if hash == body.hash));

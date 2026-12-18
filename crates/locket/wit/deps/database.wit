@@ -1,13 +1,14 @@
-package locket:database@1.0.0;
+package locket:database@2.0.0;
 
 /// The database: topics of keyed events, each with an optional body of any size, served by the
 /// component `database`.
 ///
 /// An event is at an offset, one sequence across every topic from 1, so a topic's offsets have
-/// gaps; offset 0 is before every event. It has a key, the empty key where it has none; a value,
-/// or none for the key's removal; an optional body, stored once and named by its BLAKE3 hash; its
-/// author, as the kernel that sent it names them; and the database's time. A key's newest event
-/// is its value. A topic is a WIT package's name with its major version, as `locket:build@2`.
+/// gaps; offset 0 is before every event. It has a key, or none; a value, or none for the key's
+/// removal; an optional body, stored once and named by its BLAKE3 hash; its author, as the kernel
+/// that sent it names them; and the database's time. A key's newest event is its value, and the
+/// newest event without a key is the value of the topic's events without one. A topic is named
+/// `<namespace>.<name>.v<major>`, as `locket.build.v3`.
 interface database {
     use locket:kernel/types@3.0.0.{error, contents};
     use wasi:clocks/system-clock@0.3.2.{instant};
@@ -42,7 +43,8 @@ interface database {
     /// One event of a topic.
     record event {
         offset: offset,
-        key: string,
+        /// The key; none for an event published without one.
+        key: option<string>,
         /// The value; none for the key's removal.
         value: option<list<u8>>,
         body: option<body>,
@@ -61,34 +63,44 @@ interface database {
     }
 
     /// The events a subscription begins with.
-    enum start {
+    variant start {
         /// Every event the topic holds, then every event appended, in order.
         all,
         /// The newest event of each key that has a value, in order, then each event appended,
         /// less any that a newer event of its key in the same batch replaces.
         newest,
+        /// Every event the topic holds after the offset, then every event appended, in order.
+        after(offset),
+    }
+
+    /// The value a put requires its key to have, as the batch finds it.
+    variant expected {
+        /// The key has no value: it has no event, or its newest event is a removal.
+        absent,
+        /// The key's newest event has a value, and is at this offset.
+        newest(offset),
     }
 
     /// One event to append.
     record put {
         topic: string,
-        key: string,
+        /// The key; none for an event without one.
+        key: option<string>,
         /// The value; none removes the key.
         value: option<list<u8>>,
         /// The body; only an event with a value has one. The event is appended only if the
         /// future resolves `ok`.
         body: option<contents>,
-        /// The newest offset the key must have, as the batch finds it: the offset of its newest
-        /// event if that event has a value, and 0 if the key has no value.
-        expected: option<offset>,
+        /// The value the key must have for the batch to be appended.
+        expected: option<expected>,
     }
 
     /// Why a batch was not appended: one put's `expected` did not hold.
     record conflict {
         /// The put, by its place in the batch.
         index: u32,
-        /// The key's newest offset, as `expected` states it.
-        newest: offset,
+        /// The offset of the key's newest event, if that event has a value.
+        newest: option<offset>,
     }
 
     /// Appends `batch`, every put or none, at consecutive offsets, and returns the first; or the
@@ -96,16 +108,16 @@ interface database {
     /// at most 1 KiB, and a batch at most 256 puts.
     ///
     /// `reject` where the component may not write a put's topic or key, or a put is invalid or
-    /// past its limit; `retry` where no instance that leads answered, and the batch may still
-    /// have been appended, or where the database refused it by a declaration older than the one
-    /// the component's host holds.
+    /// past its limit; `retry` where the primary did not answer, and the batch may still have
+    /// been appended, or where the database refused it by a declaration older than the one the
+    /// component's host holds.
     append: async func(batch: list<put>) -> result<result<offset, conflict>, error>;
 
     /// Subscribes to `topic`, or to its key `key` alone, from `start`; returns once the database
     /// admits it. The events it begins with include every append acknowledged before it returns.
     ///
     /// The stream ends only when dropped, or when the future resolves `reject` because a newer
-    /// declaration no longer lets the component read the topic. Across the loss of an instance
+    /// declaration no longer lets the component read the topic. Across the loss of the primary
     /// the database resumes it after the last item yielded, with no item repeated. `reject` where
     /// the component may not read the topic, or the topic or key is invalid.
     subscribe: async func(topic: string, key: option<string>, start: start)
@@ -118,7 +130,7 @@ interface database {
     read: async func(hash: hash) -> result<contents, error>;
 }
 
-/// The requests between the instances of `database`, Raft's among them. Their types are the
+/// The requests between the instances of `database`: an author's operations forwarded to the
+/// primary, and the primary's events and bodies followed by its followers. Their types are the
 /// database's own.
 interface peer {}
-

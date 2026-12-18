@@ -6,7 +6,7 @@
 //! | `meta` | a name | the store's format, and the position of its last event |
 //! | `log` | offset | whether the event ends its batch, then its topic |
 //! | `events` | topic, 0, offset | [`Stored`] |
-//! | `newest` | topic, 0, key | its newest offset, and whether that event has a value |
+//! | `newest` | topic, 0, 0 or 1 and the key | its newest offset, and whether that event has a value |
 //! | `references` | hash, offset | the topic of the event at the offset, which names the body |
 //! | `bodies` | hash | nothing: the body is held |
 //! | `released` | hash | when the last event naming it was deleted, or it was held |
@@ -20,7 +20,7 @@ use std::path::Path;
 
 use fjall::{Keyspace, KeyspaceCreateOptions, PersistMode, Readable as _};
 use parking_lot::Mutex;
-use schema::database::{Body, Conflict, Hash, Offset, Put, Record};
+use schema::database::{Body, Conflict, Expected, Hash, Offset, Put, Record};
 use schema::{Principal, Retention, TopicName};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -51,7 +51,7 @@ pub(crate) type Appended = std::result::Result<Offset, Conflict>;
 /// An event as the store keeps it, under its topic and offset.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Stored {
-    pub(crate) key: String,
+    pub(crate) key: Option<String>,
     pub(crate) value: Option<Vec<u8>>,
     pub(crate) body: Option<Body>,
     pub(crate) author: Principal,
@@ -271,21 +271,21 @@ impl Store {
         self.write(|change| change.receive(records, upto))
     }
 
-    /// Returns the newest offset of `key` of `topic` as a put expects it: its newest event's
-    /// offset if that event has a value, and [`Offset::ZERO`] otherwise.
+    /// Returns the offset of the newest event of `key` of `topic`, or of its events without a key
+    /// if `key` is `None`, if that event has a value: the value a put expects.
     ///
     /// # Errors
     ///
     /// Returns the store's failure.
-    pub(crate) fn expected(&self, topic: &TopicName, key: &str) -> Result<Offset> {
+    pub(crate) fn valued(&self, topic: &TopicName, key: Option<&str>) -> Result<Option<Offset>> {
         let newest = self.newest_of(topic, key)?;
         Ok(newest
             .filter(|(_, valued)| *valued)
-            .map_or(Offset::ZERO, |(offset, _)| offset))
+            .map(|(offset, _)| offset))
     }
 
     /// Returns the offset of the newest event of `key` of `topic`, and whether it has a value.
-    fn newest_of(&self, topic: &TopicName, key: &str) -> Result<Option<(Offset, bool)>> {
+    fn newest_of(&self, topic: &TopicName, key: Option<&str>) -> Result<Option<(Offset, bool)>> {
         let value = self.newest.get(keyed(topic, key))?;
         value.map(|value| newest_value(&value)).transpose()
     }
@@ -382,7 +382,7 @@ impl View {
             }
             bytes += value.len();
             let stored: Stored = decode(&value)?;
-            if key.is_none_or(|key| stored.key == key) {
+            if key.is_none_or(|key| stored.key.as_deref() == Some(key)) {
                 records.push(stored.record(topic, offset));
             }
             found = true;
@@ -436,7 +436,7 @@ impl View {
         };
         match key {
             Some(key) => {
-                if let Some(value) = self.snapshot.get(&self.newest, keyed(topic, key))? {
+                if let Some(value) = self.snapshot.get(&self.newest, keyed(topic, Some(key)))? {
                     keep(&value)?;
                 }
             }
@@ -464,7 +464,7 @@ struct Change<'a> {
     position: Option<Position>,
     log: BTreeMap<Offset, Option<(TopicName, bool)>>,
     events: BTreeMap<(TopicName, Offset), Option<Stored>>,
-    newest: BTreeMap<(TopicName, String), Option<(Offset, bool)>>,
+    newest: BTreeMap<(TopicName, Option<String>), Option<(Offset, bool)>>,
     references: BTreeMap<(Hash, Offset), Option<TopicName>>,
     bodies: BTreeMap<Hash, bool>,
     released: BTreeMap<Hash, Option<u64>>,
@@ -495,8 +495,8 @@ impl<'a> Change<'a> {
     }
 
     /// Returns the offset of the newest event of `key` of `topic`, and whether it has a value.
-    fn newest(&self, topic: &TopicName, key: &str) -> Result<Option<(Offset, bool)>> {
-        match self.newest.get(&(topic.clone(), key.to_owned())) {
+    fn newest(&self, topic: &TopicName, key: Option<&str>) -> Result<Option<(Offset, bool)>> {
+        match self.newest.get(&(topic.clone(), key.map(str::to_owned))) {
             Some(changed) => Ok(*changed),
             None => self.store.newest_of(topic, key),
         }
@@ -573,8 +573,8 @@ impl<'a> Change<'a> {
             let Some(expected) = put.expected else {
                 continue;
             };
-            let newest = self.store.expected(&put.topic, &put.key)?;
-            if newest != expected {
+            let newest = self.store.valued(&put.topic, put.key.as_deref())?;
+            if Expected::of(newest) != expected {
                 let index = u32::try_from(index).expect("a batch has at most 256 puts");
                 return Ok(Err(Conflict { index, newest }));
             }
@@ -662,7 +662,7 @@ impl<'a> Change<'a> {
                         }
                         let offset = offset_of(&key)?;
                         self.delete(topic, offset, &stored, time)?;
-                        let newest = self.newest(topic, &stored.key)?;
+                        let newest = self.newest(topic, stored.key.as_deref())?;
                         if newest.map(|(newest, _)| newest) == Some(offset) {
                             let slot = (topic.clone(), stored.key.clone());
                             if stored.value.is_some() && matches!(expiry, Expiry::Remove(_)) {
@@ -678,7 +678,7 @@ impl<'a> Change<'a> {
                         let (key, value) = guard.into_inner()?;
                         let stored: Stored = decode(&value)?;
                         let offset = offset_of(&key)?;
-                        let newest = self.newest(topic, &stored.key)?;
+                        let newest = self.newest(topic, stored.key.as_deref())?;
                         if newest.map(|(newest, _)| newest) != Some(offset) {
                             self.delete(topic, offset, &stored, time)?;
                         }
@@ -739,7 +739,7 @@ impl<'a> Change<'a> {
             }
         }
         for ((topic, key), newest) in self.newest {
-            let key = keyed(&topic, &key);
+            let key = keyed(&topic, key.as_deref());
             match newest {
                 Some((offset, valued)) => {
                     let mut value = be(offset).to_vec();
@@ -806,10 +806,17 @@ fn event_key(topic: &TopicName, offset: Offset) -> Vec<u8> {
     key
 }
 
-/// Returns the key of the newest event of `key` of `topic`.
-fn keyed(topic: &TopicName, key: &str) -> Vec<u8> {
+/// Returns the key of the newest event of `key` of `topic`: after the topic's prefix, 0 for the
+/// events without a key, or 1 and the key.
+fn keyed(topic: &TopicName, key: Option<&str>) -> Vec<u8> {
     let mut keyed = topic_prefix(topic);
-    keyed.extend_from_slice(key.as_bytes());
+    match key {
+        None => keyed.push(0),
+        Some(key) => {
+            keyed.push(1);
+            keyed.extend_from_slice(key.as_bytes());
+        }
+    }
     keyed
 }
 
@@ -855,7 +862,7 @@ mod tests {
 
     use super::*;
 
-    const NOTES: TopicName = TopicName::from_static("test:notes@1");
+    const NOTES: TopicName = TopicName::from_static("test.notes.v1");
 
     /// A store in a directory of its own.
     struct Opened {
@@ -883,7 +890,7 @@ mod tests {
         }
 
         /// Returns every event of [`NOTES`] as its key, value and body.
-        fn notes(&self) -> Vec<(String, Option<Vec<u8>>, Option<Body>)> {
+        fn notes(&self) -> Vec<(Option<String>, Option<Vec<u8>>, Option<Body>)> {
             let view = self.store.view();
             let upto = view.offset().expect("an offset");
             let (records, ..) = view
@@ -912,7 +919,7 @@ mod tests {
     fn note(key: &str, value: Option<u8>) -> Put<Body> {
         Put {
             topic: NOTES,
-            key: key.to_owned(),
+            key: Some(key.to_owned()),
             value: value.map(|value| vec![value]),
             body: None,
             expected: None,
@@ -935,19 +942,19 @@ mod tests {
             0,
             &[
                 note("b", Some(1)),
-                note("a", Some(2)).expected(Offset::ZERO),
+                note("a", Some(2)).expected(Expected::Absent),
             ],
         );
         let conflict = Conflict {
             index: 1,
-            newest: Offset::from(1),
+            newest: Some(Offset::from(1)),
         };
         assert_eq!(stale, Err(conflict));
         assert_eq!(
-            opened.append(0, &[note("a", None).expected(Offset::from(1))]),
+            opened.append(0, &[note("a", None).expected(Expected::Newest(Offset::from(1)))]),
             Ok(Offset::from(2))
         );
-        let created = opened.append(0, &[note("a", Some(3)).expected(Offset::ZERO)]);
+        let created = opened.append(0, &[note("a", Some(3)).expected(Expected::Absent)]);
         assert_eq!(created, Ok(Offset::from(3)));
         assert_eq!(opened.notes().len(), 3);
     }
@@ -960,15 +967,15 @@ mod tests {
         opened.append(50_000, &[note("both", Some(2))]).expect("appended");
         opened.retain(70_000, &topics);
         let kept = vec![
-            ("both".to_owned(), Some(vec![2]), None),
-            ("old".to_owned(), None, None),
+            (Some("both".to_owned()), Some(vec![2]), None),
+            (Some("old".to_owned()), None, None),
         ];
         assert_eq!(opened.notes(), kept);
         opened.retain(200_000, &topics);
-        assert_eq!(opened.notes(), vec![("both".to_owned(), None, None)]);
+        assert_eq!(opened.notes(), vec![(Some("both".to_owned()), None, None)]);
         assert_eq!(
-            opened.store.expected(&NOTES, "old").expect("an offset"),
-            Offset::ZERO
+            opened.store.valued(&NOTES, Some("old")).expect("an offset"),
+            None
         );
     }
 
@@ -981,8 +988,8 @@ mod tests {
         assert_eq!(opened.notes(), Vec::new());
         assert_eq!(opened.store.offset(), Offset::from(1));
         assert_eq!(
-            opened.store.expected(&NOTES, "old").expect("an offset"),
-            Offset::ZERO
+            opened.store.valued(&NOTES, Some("old")).expect("an offset"),
+            None
         );
     }
 
@@ -998,8 +1005,8 @@ mod tests {
         opened.append(0, &batch).expect("appended");
         opened.retain(0, &BTreeMap::from([(NOTES, Retention::Compact)]));
         let kept = vec![
-            ("a".to_owned(), Some(vec![2]), None),
-            ("b".to_owned(), None, None),
+            (Some("a".to_owned()), Some(vec![2]), None),
+            (Some("b".to_owned()), None, None),
         ];
         assert_eq!(opened.notes(), kept);
     }
@@ -1054,8 +1061,8 @@ mod tests {
             BTreeSet::from([NOTES])
         );
         assert_eq!(
-            follower.store.expected(&NOTES, "a").expect("an offset"),
-            Offset::from(1)
+            follower.store.valued(&NOTES, Some("a")).expect("an offset"),
+            Some(Offset::from(1))
         );
         let again = follower.store.receive(primary.log(), Offset::from(3));
         assert_matches!(again, Err(Error::Unavailable(_)), "an offset received twice");

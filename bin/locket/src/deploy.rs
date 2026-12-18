@@ -778,7 +778,7 @@ async fn publish(operator: &Operator<'_>, local: &Local, current: &Running) -> R
         };
         let put = || Put {
             topic: Signed::TOPIC,
-            key: String::new(),
+            key: None,
             value: Some(schema::encode(&current.signed)),
             body: None,
             expected: Some(expected),

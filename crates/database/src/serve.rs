@@ -97,9 +97,8 @@ pub(crate) async fn handle(
                 topic,
                 key,
                 start,
-                after,
             } = subscribe;
-            let items = member.subscribe(author, topic, key, start, after);
+            let items = member.subscribe(author, topic, key, start);
             Ok(delivered(items, serial))
         }
         function::READ => {

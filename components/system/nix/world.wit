@@ -1,15 +1,15 @@
 package locket:nix-component;
 
 /// Builds what the declaration assigns to its builder's platforms: its `run` subscribes to
-/// `locket:declaration@6` through `locket:database`, realises each store path the builder builds
+/// `locket.declaration.v7` through `locket:database`, realises each store path the builder builds
 /// and its store lacks through `locket:kernel/proc`, roots it, and publishes each build on
-/// `locket:build@3`. It serves its store as a binary cache through `locket:nix/cache` to the
+/// `locket.build.v3`. It serves its store as a binary cache through `locket:nix/cache` to the
 /// hosts that fetch from it, each narinfo signed by the key it derives through
 /// `locket:kernel/identity`, and takes what the operator copies to it through `locket:nix/copy`.
 world nix {
     import wasi:filesystem/preopens@0.3.2;
     import wasi:config/store@0.2.0-rc.1;
-    import locket:database/database@1.0.0;
+    import locket:database/database@2.0.0;
     import locket:kernel/proc@3.0.0;
     import locket:kernel/identity@3.0.0;
 

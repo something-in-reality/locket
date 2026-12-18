@@ -64,7 +64,7 @@ mod bindings {
             package locket:guest;
 
             world guest {
-                import locket:database/database@1.0.0;
+                import locket:database/database@2.0.0;
                 import locket:kernel/proc@3.0.0;
                 import locket:kernel/identity@3.0.0;
                 import wasi:config/store@0.2.0-rc.1;
@@ -183,7 +183,7 @@ where
 }
 
 /// Subscribes to the declarations signed by the locket's key, starting from the latest one in
-/// `locket:declaration`. The key is the one whose id is the setting
+/// `locket.declaration.v7`. The key is the one whose id is the setting
 /// [`LOCKET_ID`](schema::setting::LOCKET_ID).
 ///
 /// # Errors

@@ -24,7 +24,7 @@ use identity::{Id, Locket, RelayUrl, Root, Seed};
 use kernel::{Directories, Kernel, Message};
 use manifest::HostFile;
 use object_store::memory::InMemory;
-use schema::database::{Offset, Topic};
+use schema::database::{Expected, Offset, Topic};
 use schema::declaration::{Component, Declaration, Signed};
 use schema::kernel::{Declare, Declared as Kept};
 use schema::{Name, Principal, Transient as _};
@@ -192,7 +192,7 @@ pub(crate) struct Running {
     pub(crate) signed: Signed,
     /// The opened declaration.
     pub(crate) declaration: Declaration,
-    /// The contents of `locket:declaration` in the database when it was read, on which a publish is
+    /// The contents of `locket.declaration.v7` in the database when it was read, on which a publish is
     /// conditional ([`after`]); `None` if the database did not respond.
     pub(crate) logged: Option<Logged>,
     /// Whether the newest event in the database contains this declaration; `false` if a deploy sent
@@ -385,7 +385,7 @@ impl Local {
     }
 }
 
-/// The newest event of `locket:declaration` in the database.
+/// The newest event of `locket.declaration.v7` in the database.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Logged {
     /// The offset of the newest event; `None` if the topic is empty.
@@ -394,7 +394,7 @@ pub(crate) struct Logged {
     pub(crate) signed: Option<Signed>,
 }
 
-/// Returns the current newest event of `locket:declaration`, read through `local`'s database
+/// Returns the current newest event of `locket.declaration.v7`, read through `local`'s database
 /// within [`REACH`].
 ///
 /// # Errors
@@ -452,10 +452,10 @@ pub(crate) fn running(
     (running, serials.collect())
 }
 
-/// Returns the offset `locket:declaration` must have for `running` to be published, given
+/// Returns the value `locket.declaration.v7` must have for `running` to be published, given
 /// `logged`, the newest event of the topic read earlier: if `running` supersedes the published
-/// declaration, that event's offset, or [`Offset::ZERO`] for an empty topic. Returns `None` if
-/// the database already holds `running`, which is then published.
+/// declaration, that event's offset, or absent for an empty topic. Returns `None` if the
+/// database already holds `running`, which is then published.
 ///
 /// # Errors
 ///
@@ -465,7 +465,7 @@ pub(crate) fn after(
     id: &Id<Locket>,
     running: &Running,
     logged: &Logged,
-) -> std::result::Result<Option<Offset>, Refusal> {
+) -> std::result::Result<Option<Expected>, Refusal> {
     let held = logged.signed.as_ref().map(|signed| signed.open(id));
     let held = held.and_then(std::result::Result::ok);
     if held.as_ref() == Some(&running.declaration) {
@@ -474,7 +474,7 @@ pub(crate) fn after(
     if !running.declaration.supersedes(held.map(|held| held.serial)) {
         return Err(Refusal::Superseded);
     }
-    Ok(Some(logged.after.unwrap_or(Offset::ZERO)))
+    Ok(Some(Expected::of(logged.after)))
 }
 
 /// Declares `running` to `kernel`, which uses it to route the command's requests.
@@ -583,7 +583,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use identity::{Locket, Seed};
-    use schema::database::Offset;
+    use schema::database::{Expected, Offset};
     use schema::declaration::{Declaration, Signed};
     use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET, declaration, root};
 
@@ -719,9 +719,9 @@ mod tests {
             published: false,
         };
         let absent = after(&id, &running, &Logged::default());
-        assert_eq!(absent.ok(), Some(Some(Offset::ZERO)));
+        assert_eq!(absent.ok(), Some(Some(Expected::Absent)));
         let at = after(&id, &running, &logged(&one.1));
-        assert_eq!(at.ok(), Some(Some(Offset::from(7))));
+        assert_eq!(at.ok(), Some(Some(Expected::Newest(Offset::from(7)))));
         assert_eq!(after(&id, &running, &logged(&two.1)).ok(), Some(None));
         let other = Declaration {
             hosts: BTreeMap::new(),

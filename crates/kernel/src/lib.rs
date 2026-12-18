@@ -21,7 +21,7 @@
 //! grant, as sockets are: an instance runs the host's programs its grant names ([`Proc`]).
 //!
 //! A kernel has two inputs: what it runs, and its membership. Its membership is the newest signed
-//! declaration it applies, whether passed to it directly or published on `locket:declaration`,
+//! declaration it applies, whether passed to it directly or published on `locket.declaration.v7`,
 //! which it stores on disk, so a kernel can start without the database; it decides who the kernel
 //! admits and which hosts are the database's members. A host's kernel ([`Kernel::host`]) also
 //! derives what it runs from that declaration: the components it assigns to the host, each acting

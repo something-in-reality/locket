@@ -75,7 +75,7 @@ interface probe {
     /// future ended.
     read: async func(hash: list<u8>) -> result<result<list<u8>, error>, error>;
 
-    /// The table the crate `locket` folds of a `newest` subscription to `locket:certificate`,
+    /// The table the crate `locket` folds of a `newest` subscription to `locket.certificate.v4`,
     /// through `locket:database`, once its bookmark is at `offset`: each key that binds a value,
     /// the offset of its newest event, and the event as postcard.
     fold: async func(offset: u64) -> result<list<tuple<string, u64, list<u8>>>, error>;
@@ -93,7 +93,7 @@ world guest {
     import wasi:config/store@0.2.0-rc.1;
     import locket:kernel/identity@3.0.0;
     import locket:kernel/proc@3.0.0;
-    import locket:database/database@1.0.0;
+    import locket:database/database@2.0.0;
 
     export probe;
 }

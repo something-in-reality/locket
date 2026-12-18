@@ -578,11 +578,12 @@ fn the_kernels_status_is_authored_by_the_kernel_through_its_route() {
         let sim = Sim::builder(locket()).start().await;
         sim.settled().await;
         let records = sim.records(&Status::TOPIC).await;
-        let authors: BTreeSet<(String, Principal)> = records
+        let authors: BTreeSet<(Option<String>, Principal)> = records
             .into_iter()
             .map(|record| (record.key, record.author))
             .collect();
-        let kernels = HOSTS.map(|host| (host.to_string(), Principal::Component(kernel(host))));
+        let kernels =
+            HOSTS.map(|host| (Some(host.to_string()), Principal::Component(kernel(host))));
         assert_eq!(authors, kernels.into());
     });
 }
@@ -784,13 +785,13 @@ fn a_component_folds_a_topic_as_the_kernel_does() {
         let native = certificates.subscribe(Start::Newest).await;
         let mut native = native.expect("admitted");
         native.reach(&mut table, newest).await.expect("admitted");
-        let rows = table.iter().map(|(key, event)| {
+        let rows = table.iter().filter_map(|(key, event)| {
             let value = event.value.as_ref().map(schema::encode);
-            (
-                key.to_owned(),
+            Some((
+                key?.to_owned(),
                 u64::from(event.offset),
                 value.unwrap_or_default(),
-            )
+            ))
         });
         let fold = Fold {
             offset: newest.into(),

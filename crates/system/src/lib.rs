@@ -58,7 +58,7 @@ pub use error::{Error, Result};
 ///
 /// # Errors
 ///
-/// Returns [`Error::Locket`] if the component has no grant to read `locket:declaration`, or a
+/// Returns [`Error::Locket`] if the component has no grant to read `locket.declaration.v7`, or a
 /// newer declaration removes that grant.
 pub async fn reconcile<F, Fut>(what: &str, round: F) -> Result<Infallible>
 where

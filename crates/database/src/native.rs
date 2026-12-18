@@ -9,7 +9,7 @@ use std::task::{Context, Poll};
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use kernel::{Handle, Message, State};
-use schema::database::{Body, Hash, Item, Offset, Put, Record, Start};
+use schema::database::{Body, Expected, Hash, Item, Offset, Put, Record, Start};
 use schema::{Error, Principal, TopicName};
 use tokio::sync::{oneshot, watch};
 use wasmtime::StoreContextMut;
@@ -31,7 +31,7 @@ mod generated {
             package local:database;
 
             world database {
-                import locket:database/database@1.0.0;
+                import locket:database/database@2.0.0;
             }
         ",
         imports: { default: trappable },
@@ -124,7 +124,10 @@ impl<T> wit::HostWithStore<T> for Linked {
                 key: put.key,
                 value: put.value,
                 body,
-                expected: put.expected.map(Offset::from),
+                expected: put.expected.map(|expected| match expected {
+                    wit::Expected::Absent => Expected::Absent,
+                    wit::Expected::Newest(offset) => Expected::Newest(Offset::from(offset)),
+                }),
             });
         }
         let appended = schema::database::Database::append(&client, puts).await;
@@ -132,7 +135,7 @@ impl<T> wit::HostWithStore<T> for Linked {
             .map(|appended| {
                 appended.map(u64::from).map_err(|conflict| wit::Conflict {
                     index: conflict.index,
-                    newest: conflict.newest.into(),
+                    newest: conflict.newest.map(u64::from),
                 })
             })
             .map_err(Error::from))
@@ -152,6 +155,7 @@ impl<T> wit::HostWithStore<T> for Linked {
         let start = match start {
             wit::Start::All => Start::All,
             wit::Start::Newest => Start::Newest,
+            wit::Start::After(offset) => Start::After(Offset::from(offset)),
         };
         let subscribed =
             schema::database::Database::subscribe(&client, &topic, key.as_deref(), start);

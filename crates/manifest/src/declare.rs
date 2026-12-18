@@ -1112,7 +1112,7 @@ mod tests {
     #[test]
     fn a_granted_topic_is_a_stated_topic() {
         let mut fixture = Fixture::new();
-        let topic = TopicName::from_static("locket:absent@1");
+        let topic = TopicName::from_static("locket.absent.v1");
         let nixos = fixture.release.get_mut(&NIXOS).expect("nixos");
         let granted = &mut nixos.component.grants.topics;
         granted.insert(topic.clone(), Mode::Read);

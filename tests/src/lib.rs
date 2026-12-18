@@ -1214,7 +1214,7 @@ impl Sim {
     {
         let newest = self.stood(&E::TOPIC, Start::Newest).await.into_iter();
         let rows = newest.filter_map(|event| {
-            let key = event.key.parse().ok()?;
+            let key = event.key.as_deref()?.parse().ok()?;
             Some((key, event.decode::<E>().expect("an `E`").value?))
         });
         rows.collect()

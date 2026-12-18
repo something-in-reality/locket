@@ -1,6 +1,6 @@
 //! The values the database stores, accepts and yields: a [`Record`] at an [`Offset`], with an
-//! optional [`Body`] named by its [`Hash`](struct@Hash); a [`Put`], conditional on an `expected` offset, and the
-//! [`Conflict`] of a put whose condition does not hold; and an [`Item`] of a subscription from a
+//! optional [`Body`] named by its [`Hash`](struct@Hash); a [`Put`], conditional on the value its
+//! key is [`Expected`] to have, and the [`Conflict`] of a put whose condition does not hold; and an [`Item`] of a subscription from a
 //! [`Start`], which a [`Table`] folds.
 //!
 //! [`Database`] is the database's operations, `append`, `subscribe` and `read`, as seen by one
@@ -239,8 +239,8 @@ pub struct Record<V = Vec<u8>> {
     pub topic: TopicName,
     /// The position of the event in the database.
     pub offset: Offset,
-    /// The key of the event: the empty key for an event published without one.
-    pub key: String,
+    /// The key of the event, or `None` for an event published without one.
+    pub key: Option<String>,
     /// The value, or `None` for the key's removal.
     pub value: Option<V>,
     /// The event's body, if it has one.
@@ -278,15 +278,31 @@ impl Record {
 pub struct Put<B = Body> {
     /// The topic to append to.
     pub topic: TopicName,
-    /// The key of the event: the empty key for an event published without one.
-    pub key: String,
+    /// The key of the event, or `None` for an event without one.
+    pub key: Option<String>,
     /// The value, or `None` to remove the key.
     pub value: Option<Vec<u8>>,
     /// The body, which only an event with a value has.
     pub body: Option<B>,
-    /// The offset the key's newest event must have for the batch to be appended: the offset of
-    /// its newest event if that event has a value, and [`Offset::ZERO`] if the key has no value.
-    pub expected: Option<Offset>,
+    /// The value the key must have for the batch to be appended, or `None` for no condition.
+    pub expected: Option<Expected>,
+}
+
+/// The value a put requires its key to have, as the batch finds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Schema)]
+pub enum Expected {
+    /// The key has no value: it has no event, or its newest event is a removal.
+    Absent,
+    /// The key's newest event has a value, and is at this offset.
+    Newest(Offset),
+}
+
+impl Expected {
+    /// Returns what a key whose newest event with a value is at `newest`, or that has none,
+    /// is expected to be.
+    pub fn of(newest: Option<Offset>) -> Expected {
+        newest.map_or(Expected::Absent, Expected::Newest)
+    }
 }
 
 impl<B> Put<B> {
@@ -297,19 +313,18 @@ impl<B> Put<B> {
     {
         Put {
             topic: E::TOPIC,
-            key: event.key().to_string(),
+            key: Some(event.key().to_string()),
             value: Some(crate::encode(event)),
             body: None,
             expected: None,
         }
     }
 
-    /// Returns the put of `event` on the topic of `E`, whose events have no key, as an event of
-    /// the empty key.
+    /// Returns the put of `event` on the topic of `E`, whose events have no key.
     pub fn publish<E: crate::Event<Key = ()>>(event: &E) -> Put<B> {
         Put {
             topic: E::TOPIC,
-            key: String::new(),
+            key: None,
             value: Some(crate::encode(event)),
             body: None,
             expected: None,
@@ -323,17 +338,16 @@ impl<B> Put<B> {
     {
         Put {
             topic: E::TOPIC,
-            key: key.to_string(),
+            key: Some(key.to_string()),
             value: None,
             body: None,
             expected: None,
         }
     }
 
-    /// Returns the put, appended only if its key's newest offset is `expected`
-    /// ([`Table::offset`]).
+    /// Returns the put, appended only if its key has the value `expected` ([`Table::expected`]).
     #[must_use]
-    pub fn expected(self, expected: Offset) -> Put<B> {
+    pub fn expected(self, expected: Expected) -> Put<B> {
         Put {
             expected: Some(expected),
             ..self
@@ -366,8 +380,8 @@ impl<B> Put<B> {
 pub struct Conflict {
     /// The position of the put in the batch.
     pub index: u32,
-    /// The newest offset of the put's key, as [`Put::expected`] states it.
-    pub newest: Offset,
+    /// The offset of the newest event of the put's key, if that event has a value.
+    pub newest: Option<Offset>,
 }
 
 /// The events that a subscription starts with.
@@ -378,6 +392,8 @@ pub enum Start {
     /// The newest event of each key that has a value, in order, then each appended event, except
     /// an event that a newer event of its key in the same batch replaces.
     Newest,
+    /// Every event in the topic after the offset, then every appended event, in order.
+    After(Offset),
 }
 
 /// An item that a subscription yields, with event values of type `V`.
@@ -391,14 +407,15 @@ pub enum Item<V = Vec<u8>> {
     Bookmark(Offset),
 }
 
-/// A topic folded to the newest event of each key, with values of type `V`: the result of
-/// applying a subscription's items in order.
+/// A topic folded to the newest event of each key, and the newest event without a key, with
+/// values of type `V`: the result of applying a subscription's items in order.
 ///
 /// A removal unbinds its key. A value that is not a valid `V` binds its key to no value and keeps
 /// its offset, so the fold depends only on the topic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Table<V> {
-    newest: BTreeMap<String, Record<V>>,
+    keyed: BTreeMap<String, Record<V>>,
+    unkeyed: Option<Record<V>>,
     bookmark: Offset,
     caught_up: bool,
 }
@@ -406,7 +423,8 @@ pub struct Table<V> {
 impl<V> Default for Table<V> {
     fn default() -> Self {
         Table {
-            newest: BTreeMap::new(),
+            keyed: BTreeMap::new(),
+            unkeyed: None,
             bookmark: Offset::ZERO,
             caught_up: false,
         }
@@ -416,22 +434,24 @@ impl<V> Default for Table<V> {
 impl<V> Table<V> {
     /// Returns the newest event of `key`, if it binds a value.
     pub fn get(&self, key: &str) -> Option<&Record<V>> {
-        self.newest.get(key).filter(|event| event.value.is_some())
+        self.keyed.get(key).filter(|event| event.value.is_some())
     }
 
-    /// Returns each key that binds a value, with its newest event, in key order.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &Record<V>)> {
-        let bound = self.newest.iter();
-        let bound = bound.filter(|(_, event)| event.value.is_some());
-        bound.map(|(key, event)| (key.as_str(), event))
+    /// Returns each key that binds a value with its newest event, in key order, after the newest
+    /// event without a key, as `None`, if it binds a value.
+    pub fn iter(&self) -> impl Iterator<Item = (Option<&str>, &Record<V>)> {
+        let unkeyed = self.unkeyed.iter().map(|event| (None, event));
+        let keyed = (self.keyed.iter()).map(|(key, event)| (Some(key.as_str()), event));
+        unkeyed
+            .chain(keyed)
+            .filter(|(_, event)| event.value.is_some())
     }
 
-    /// Returns the newest offset of `key` as a put expects it ([`Put::expected`]): the offset of
-    /// its newest event if that event has a value, and [`Offset::ZERO`] otherwise.
-    pub fn offset(&self, key: &str) -> Offset {
-        self.newest
-            .get(key)
-            .map_or(Offset::ZERO, |event| event.offset)
+    /// Returns the value of `key` as a put expects it ([`Put::expected`]): the offset of its
+    /// newest event, whose value may not be a valid `V`, or absent where a removal unbound it or
+    /// it has no event.
+    pub fn expected(&self, key: &str) -> Expected {
+        Expected::of(self.keyed.get(key).map(|event| event.offset))
     }
 
     /// Returns the offset that every folded item is at or before: the last event's offset, or the
@@ -466,7 +486,10 @@ impl<V: DeserializeOwned> Table<V> {
         };
         self.bookmark = self.bookmark.max(event.offset);
         let Some(value) = &event.value else {
-            self.newest.remove(&event.key);
+            match &event.key {
+                Some(key) => drop(self.keyed.remove(key)),
+                None => self.unkeyed = None,
+            }
             return Ok(false);
         };
         let (value, defect) = match crate::decode::<V>(value) {
@@ -482,7 +505,10 @@ impl<V: DeserializeOwned> Table<V> {
             author: event.author,
             time: event.time,
         };
-        self.newest.insert(event.key, folded);
+        match event.key {
+            Some(key) => drop(self.keyed.insert(key, folded)),
+            None => self.unkeyed = Some(folded),
+        }
         defect.map_or(Ok(false), Err)
     }
 }
@@ -504,7 +530,7 @@ mod tests {
         Item::Event(Record {
             topic: Status::TOPIC,
             offset: Offset::from(offset),
-            key: host.to_string(),
+            key: Some(host.to_string()),
             value,
             body: None,
             author: Principal::Operator,
@@ -533,7 +559,7 @@ mod tests {
         let newest = Record {
             topic: Status::TOPIC,
             offset: Offset::from(5),
-            key: CLOUD.to_string(),
+            key: Some(CLOUD.to_string()),
             value: Some(cloud),
             body: None,
             author: Principal::Operator,
@@ -541,10 +567,11 @@ mod tests {
         };
         assert_eq!(
             table.iter().collect::<Vec<_>>(),
-            [(CLOUD.as_str(), &newest)]
+            [(Some(CLOUD.as_str()), &newest)]
         );
-        assert_eq!(table.offset(CLOUD.as_str()), Offset::from(5));
-        assert_eq!(table.offset(GUEST.as_str()), Offset::ZERO);
+        let expected = |host: &Name| table.expected(host.as_str());
+        assert_eq!(expected(&CLOUD), Expected::Newest(Offset::from(5)));
+        assert_eq!(expected(&GUEST), Expected::Absent);
         assert_eq!(
             (table.bookmark(), table.caught_up()),
             (Offset::from(9), true)
@@ -561,7 +588,8 @@ mod tests {
         let defect = table.apply(event(3, &CLOUD, Some(vec![0xff])));
         assert!(defect.is_err());
         assert_eq!(table.get(CLOUD.as_str()), None);
-        assert_eq!(table.offset(CLOUD.as_str()), Offset::from(3));
+        let expected = table.expected(CLOUD.as_str());
+        assert_eq!(expected, Expected::Newest(Offset::from(3)));
         assert_eq!(table.bookmark(), Offset::from(3));
     }
 
@@ -581,20 +609,22 @@ mod tests {
     #[test]
     fn schemas() {
         expect![[r#"
-            Record 96fbf79ce9746be8
-            Put af65559e20f73d19
+            Record 93e9f284c06fe6bc
+            Put 98b60248a1ff6136
             Offset c10094b6072d260a
             Hash dd4363a16c5b5741
             Body 9475fc3b96060951
-            Conflict 41d2b06e1ae4bb7d
-            Start 676f5c1fd20b5e7c
-            Item 27fe4fd56e7e599a
-            Append 1f3a225f0197909e
-            Subscribe 1d902cd7e722878f
+            Expected 7fbefeeb335a33d2
+            Conflict c41715d7ecd23734
+            Start 6c10467ae7591d8e
+            Item 280490b4556664aa
+            Append 621e0c188e824124
+            Subscribe f2550ca15b9bcd6b
             Read 4ee3c36702bed291
         "#]]
         .assert_eq(&schemas!(
-            Record, Put, Offset, Hash, Body, Conflict, Start, Item, Append, Subscribe, Read
+            Record, Put, Offset, Hash, Body, Expected, Conflict, Start, Item, Append, Subscribe,
+            Read
         ));
     }
 }

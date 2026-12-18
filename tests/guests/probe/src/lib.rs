@@ -277,7 +277,7 @@ impl Guest for Probe {
         };
         let put = database::Put {
             topic,
-            key,
+            key: Some(key),
             value: Some(value),
             body: contents,
             expected: None,
@@ -313,13 +313,9 @@ impl Guest for Probe {
         let mut table = Table::default();
         let reached = newest.reach(&mut table, offset.into()).await;
         reached?;
-        let rows = table.iter().map(|(key, event)| {
+        let rows = table.iter().filter_map(|(key, event)| {
             let value = event.value.as_ref().map(schema::encode);
-            (
-                key.to_owned(),
-                event.offset.into(),
-                value.unwrap_or_default(),
-            )
+            Some((key?.to_owned(), event.offset.into(), value.unwrap_or_default()))
         });
         Ok(rows.collect())
     }

@@ -259,8 +259,8 @@ exactly what the newest signed declaration specifies.
   host with no declaration has the locket's key as its only member. Connections are accepted only
   from members, and each member may hold a bounded number of connections. A request is admitted by
   its route, and a declaration by its signature.
-- The kernel is itself a component: it reads `locket:declaration`, and publishes
-  `locket:status` and its components' standard error as `locket:diagnostic`, through its route
+- The kernel is itself a component: it reads `locket.declaration.v7`, and publishes
+  `locket.status.v4` and its components' standard error as `locket.diagnostic.v3`, through its route
   to `database`, admitted like any component's requests. It knows no other native component:
   `locketd`, the command and the tests register `database` by name.
 - The kernel knows nothing of nix, of vendors, or of what a topic contains. WIT is the boundary
@@ -274,16 +274,18 @@ its primary (a body in its bucket, where it has one), and that each follower hol
 events up to an offset, so that a follower declared the primary loses only the events after it.
 
 - An event belongs to a *topic*, at an offset (one sequence from 1; 0 is before every event), with
-  a key, an optional body, an author and the database's time. The newest event for a key is the
-  key's value; a removal is also an event.
+  an optional key, an optional body, an author and the database's time. The newest event for a
+  key is the key's value; a removal is also an event.
 - The database has three operations. `append` appends a batch of puts atomically. `subscribe`
-  reads a topic, or one key of it, from every event or from each key's newest value: first the
+  reads a topic, or one key of it, from every event, from each key's newest value, or after an
+  offset: first the
   held events, then a *bookmark*, then each batch followed by its bookmark; the held events
   include every append acknowledged before it. `read` streams a body by its BLAKE3 hash, verified
   as it is read, to an author that may read an event naming it. A table and a key's value are
   folds over a subscription, computed by the same `Table` type in a kernel and in a component.
-- A put can be conditional: it states the offset its key's newest value must have, 0 for no
-  value. Otherwise the append returns a conflict with the key's newest offset.
+- A put can be conditional: it states the value its key must have, absent or its newest event
+  at an offset. Otherwise the append returns a conflict with the key's newest offset, if it has
+  a value.
 - An append returns once, with its failure classified. A refusal names the serial of the
   declaration that judged it; a host that has a newer declaration returns `retry`. A
   subscription waits for the database and resumes on its own; a caller that needs a deadline sets
@@ -305,18 +307,18 @@ events up to an offset, so that a follower declared the primary loses only the e
   primary. An empty primary begins once every follower answers and none holds an event; a
   follower whose events the primary lacks does not follow it. Recovery is declaring a follower
   the primary.
-- An event's value is the postcard encoding of one type from `schema`. A topic's name includes
-  its major version, and a changed shape requires a new name. A test pins the structural hash of
+- An event's value is the postcard encoding of one type from `schema`. A topic is named
+  `<namespace>.<name>.v<major>`, and a changed shape requires a new major version. A test pins the structural hash of
   each type, along with those of the database's records and of the messages between kernels.
 
 | Topic | Key | Contents | Retention | Producer |
 |---|---|---|---|---|
-| `locket:declaration` | none | The signed declaration | Forever | The command |
-| `locket:build` | A derivation | A build's serial, stage and outcome | A period | `nix` |
-| `locket:switch` | A host | A switch's serial, stage and outcome | A period | `nixos`, `nix-darwin` |
-| `locket:status` | A host | What its kernel runs, and its addresses | Compacted | `kernel` |
-| `locket:diagnostic` | none | A line a component wrote to standard error, and the number of lines dropped before it; the host is the author's | A period | `kernel` |
-| `locket:certificate` | A hostname | Its certificate chain | A certificate's lifetime | `edge` on the first edge |
+| `locket.declaration.v7` | none | The signed declaration | Forever | The command |
+| `locket.build.v3` | A derivation | A build's serial, stage and outcome | A period | `nix` |
+| `locket.switch.v4` | A host | A switch's serial, stage and outcome | A period | `nixos`, `nix-darwin` |
+| `locket.status.v4` | A host | What its kernel runs, and its addresses | Compacted | `kernel` |
+| `locket.diagnostic.v3` | none | A line a component wrote to standard error, and the number of lines dropped before it; the host is the author's | A period | `kernel` |
+| `locket.certificate.v4` | A hostname | Its certificate chain | A certificate's lifetime | `edge` on the first edge |
 
 ## Convergence
 

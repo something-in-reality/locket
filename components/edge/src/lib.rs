@@ -11,7 +11,7 @@
 //! that serves it, which connects to the port on its loopback address ([`carry`]).
 //!
 //! **Certificates.** The first edge of the declaration orders each hostname's certificate over
-//! ACME and publishes its chain on `locket:certificate@4`; each key is derived from the locket's
+//! ACME and publishes its chain on `locket.certificate.v4`; each key is derived from the locket's
 //! key by the command and sealed to the hosts that use it, as the setting `key:<hostname>`. Every
 //! instance follows the topic: an edge serves each chain whose key it holds, and the host whose
 //! modules serve a hostname writes its key and chain to files for them ([`certificates`]).
@@ -68,7 +68,7 @@ mod bindings {
             "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
             "locket:kernel/types@3.0.0": ::locket::types,
             "locket:kernel/identity@3.0.0": ::locket::identity,
-            "locket:database/database@1.0.0": ::locket::database,
+            "locket:database/database@2.0.0": ::locket::database,
             "locket:kernel/apps@3.0.0": generate,
             "locket:edge/edge@2.0.0": generate,
             "wasi:cli/run@0.3.2": generate,

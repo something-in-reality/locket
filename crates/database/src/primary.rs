@@ -102,7 +102,7 @@ impl Member {
         crate::blocking(|| self.store.append(&author, self.now(), &puts))
     }
 
-    /// Subscribes `author` to `topic`, or its key `key`, from `start`, or after `after`.
+    /// Subscribes `author` to `topic`, or its key `key`, from `start`.
     ///
     /// # Errors
     ///
@@ -113,7 +113,6 @@ impl Member {
         topic: TopicName,
         key: Option<String>,
         start: Start,
-        after: Option<Offset>,
     ) -> Result<Items> {
         let declaration = self.declaration()?;
         admit::subscribe(&declaration, &author, &topic, key.as_deref())?;
@@ -126,7 +125,7 @@ impl Member {
             start,
         };
         let task = tokio::spawn(async move {
-            if let Err(error) = subscription.serve(after, &sender).await {
+            if let Err(error) = subscription.serve(&sender).await {
                 drop(sender.send(Err(error)).await);
             }
         });
@@ -233,18 +232,14 @@ struct Subscription {
 }
 
 impl Subscription {
-    /// Sends the subscription's items on `sender`: the events after `after`, or the held events,
-    /// a bookmark, then each batch and its bookmark, until the reader drops them or a declaration
-    /// withdraws the author's grant.
+    /// Sends the subscription's items on `sender`: the held events its start names, a bookmark,
+    /// then each batch and its bookmark, until the reader drops them or a declaration withdraws
+    /// the author's grant.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Denied`] once a declaration withdraws the grant, and the store's failure.
-    async fn serve(
-        &self,
-        after: Option<Offset>,
-        sender: &mpsc::Sender<Result<Item>>,
-    ) -> Result<()> {
+    async fn serve(&self, sender: &mpsc::Sender<Result<Item>>) -> Result<()> {
         let (mut stored, mut declarations, stopped, upto) = {
             let member = self
                 .member
@@ -252,10 +247,10 @@ impl Subscription {
                 .ok_or_else(|| Error::unavailable("member stopped"))?;
             let view = member.store.view();
             let upto = crate::blocking(|| view.offset())?;
-            let held = match (after, self.start) {
-                (Some(after), _) => self.batches(&member, after, upto)?.0,
-                (None, Start::All) => self.batches(&member, Offset::ZERO, upto)?.0,
-                (None, Start::Newest) => {
+            let held = match self.start {
+                Start::All => self.batches(&member, Offset::ZERO, upto)?.0,
+                Start::After(after) => self.batches(&member, after, upto)?.0,
+                Start::Newest => {
                     let newest = crate::blocking(|| view.newest(&self.topic, self.key.as_deref()))?;
                     vec![newest]
                 }
@@ -337,7 +332,7 @@ impl Subscription {
                 crate::blocking(|| view.events(&self.topic, self.key.as_deref(), from, upto))?;
             found |= any;
             let records = match self.start {
-                Start::All => records,
+                Start::All | Start::After(_) => records,
                 Start::Newest => newest(records),
             };
             pages.push(records);
@@ -349,9 +344,9 @@ impl Subscription {
 
 /// Returns `records` less each one a later record of its key replaces.
 fn newest(records: Vec<Record>) -> Vec<Record> {
-    let mut last: BTreeMap<&str, Offset> = BTreeMap::new();
+    let mut last: BTreeMap<Option<&str>, Offset> = BTreeMap::new();
     for record in &records {
-        last.insert(&record.key, record.offset);
+        last.insert(record.key.as_deref(), record.offset);
     }
     let kept: BTreeSet<Offset> = last.into_values().collect();
     records
@@ -367,9 +362,9 @@ mod tests {
     #[test]
     fn a_page_from_the_newest_events_omits_what_it_replaces() {
         let record = |offset: u64, key: &str| Record {
-            topic: TopicName::from_static("test:notes@1"),
+            topic: TopicName::from_static("test.notes.v1"),
             offset: Offset::from(offset),
-            key: key.to_owned(),
+            key: Some(key.to_owned()),
             value: Some(vec![]),
             body: None,
             author: Principal::Operator,

@@ -315,7 +315,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// version, so an event with a changed shape is published on a new topic. A test next to each
 /// event pins its [`schema_hash`].
 pub trait Event: Serialize + DeserializeOwned + Schema {
-    /// The topic, by name and major version, such as `locket:build@2`.
+    /// The topic, by name and major version, such as `locket.build.v3`.
     const TOPIC: TopicName;
 
     /// The key under which the topic keeps its latest event: a type written and parsed as a
@@ -338,15 +338,15 @@ pub trait Event: Serialize + DeserializeOwned + Schema {
 const PERIOD: u64 = 30 * 24 * 60 * 60;
 
 /// The lifetime, in seconds, of a certificate issued by an ACME CA: ninety days.
-/// `locket:certificate` keeps an event for this long.
+/// `locket.certificate.v4` keeps an event for this long.
 const LIFETIME: u64 = 90 * 24 * 60 * 60;
 
 /// Returns whether the declaration allows a put of the key and the value, or the removal of the
 /// key if there is no value, by a component on the host, or by the operator if there is no host.
 /// A value must be the postcard encoding of the topic's event, and the key must be that event's
-/// key. A component's key must parse as the event's key and be allowed by [`Event::writes`]; the
-/// operator may write any key.
-type Writes = fn(&Declaration, Option<&Name>, &str, Option<&[u8]>) -> bool;
+/// key, or none for an event without one. A component's key must parse as the event's key and be
+/// allowed by [`Event::writes`]; the operator may write any key.
+type Writes = fn(&Declaration, Option<&Name>, Option<&str>, Option<&[u8]>) -> bool;
 
 /// One of locket's own topics: its retention, and who may write each key.
 struct Own {
@@ -365,6 +365,9 @@ impl Own {
             topic: E::TOPIC,
             retention,
             writes: |declaration, host, key, value| {
+                let Some(key) = key else {
+                    return false;
+                };
                 let valued =
                     |value| decode::<E>(value).is_ok_and(|event| event.key().to_string() == key);
                 value.is_none_or(valued)
@@ -375,15 +378,15 @@ impl Own {
         }
     }
 
-    /// Returns the topic of `E`, with `retention` and the empty key as its only key.
+    /// Returns the topic of `E`, whose events have no key.
     fn keyless<E: Event<Key = ()>>(retention: Retention) -> Own {
         Own {
             topic: E::TOPIC,
             retention,
             writes: |declaration, host, key, value| {
-                let valued = |value| key.is_empty() && decode::<E>(value).is_ok();
-                value.is_none_or(valued)
-                    && host.is_none_or(|host| key.is_empty() && E::writes(declaration, host, &()))
+                key.is_none()
+                    && value.is_none_or(|value| decode::<E>(value).is_ok())
+                    && host.is_none_or(|host| E::writes(declaration, host, &()))
             },
         }
     }
@@ -412,7 +415,7 @@ pub fn retention() -> [(TopicName, Retention); 6] {
 fn writes<B>(declaration: &Declaration, host: Option<&Name>, put: &database::Put<B>) -> bool {
     let mut own = own().into_iter();
     own.find(|own| own.topic == put.topic)
-        .is_none_or(|own| (own.writes)(declaration, host, &put.key, put.value.as_deref()))
+        .is_none_or(|own| (own.writes)(declaration, host, put.key.as_deref(), put.value.as_deref()))
 }
 
 /// Returns the postcard encoding of `value`.

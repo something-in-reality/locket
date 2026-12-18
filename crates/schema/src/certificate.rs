@@ -1,4 +1,4 @@
-//! `locket:certificate@4` contains the certificate of each name the locket serves, keyed by the
+//! `locket.certificate.v4` contains the certificate of each name the locket serves, keyed by the
 //! name. `edge` on the first edge of the declaration ([`orderer`]) orders each certificate over
 //! ACME and publishes its chain; every edge serves it, and `edge` on the host whose modules serve
 //! the name writes it to files for them.
@@ -28,7 +28,7 @@ pub struct Certificate {
 }
 
 impl Event for Certificate {
-    const TOPIC: TopicName = TopicName::from_static("locket:certificate@4");
+    const TOPIC: TopicName = TopicName::from_static("locket.certificate.v4");
     type Key = Hostname;
 
     fn key(&self) -> Hostname {

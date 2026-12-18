@@ -1,7 +1,7 @@
 //! `nix-darwin`: switches a Mac to the declaration, as `darwin-rebuild switch` does, with no
 //! rollback.
 //!
-//! Its `wasi:cli/run` subscribes to `locket:declaration@6` ([`system::reconcile`]). For each
+//! Its `wasi:cli/run` subscribes to `locket.declaration.v7` ([`system::reconcile`]). For each
 //! declaration that becomes the newest, it switches the Mac with [`host::switch`] on the
 //! platform `Darwin`. It observes the system the Mac is running and the activation's launchd
 //! job, performs the step returned by `switch::next` through `proc`, and observes again, until
@@ -143,7 +143,7 @@ mod bindings {
         world: "locket:nix-darwin-component/nix-darwin",
         with: {
             "locket:kernel/types@3.0.0": ::locket::types,
-            "locket:database/database@1.0.0": ::locket::database,
+            "locket:database/database@2.0.0": ::locket::database,
             "locket:kernel/proc@3.0.0": ::locket::proc,
             "locket:nix/cache@4.0.0": ::system::store::nix::cache,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,

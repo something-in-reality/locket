@@ -494,8 +494,8 @@ mod tests {
     #[test]
     fn component_toml_states_memory_grants_and_retention() {
         let text = "memory = \"64 MiB\"\n[grants]\nproc = [\"git\"]\n\
-                    [topics.\"site:request\"]\nretention = \"30 days\"\n\
-                    [topics.\"site:state\"]\ncompact = true\n";
+                    [topics.\"site.request.v1\"]\nretention = \"30 days\"\n\
+                    [topics.\"site.state.v1\"]\ncompact = true\n";
         let stated = Component {
             memory: 64 << 20,
             runs: Runs::Placed,
@@ -506,14 +506,14 @@ mod tests {
             },
             topics: BTreeMap::from([
                 (
-                    TopicName::from_static("site:request"),
+                    TopicName::from_static("site.request.v1"),
                     Retention::Period(2_592_000),
                 ),
-                (TopicName::from_static("site:state"), Retention::Compact),
+                (TopicName::from_static("site.state.v1"), Retention::Compact),
             ]),
         };
         assert_matches!(text.parse::<Component>(), Ok(parsed) if parsed == stated);
-        let both = "memory = \"64 MiB\"\n[topics.\"site:state\"]\n\
+        let both = "memory = \"64 MiB\"\n[topics.\"site.state.v1\"]\n\
                     retention = \"forever\"\ncompact = true\n";
         assert_matches!(both.parse::<Component>(), Err(Error::Value { .. }));
     }

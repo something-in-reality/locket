@@ -8,7 +8,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 
 use futures::Stream;
-use schema::database::{Body, Conflict, Hash, Item, Offset, Put, Record, Start};
+use schema::database::{Body, Conflict, Expected, Hash, Item, Offset, Put, Record, Start};
 use schema::{Error, Placement, Principal, Result, TopicName};
 use wit_bindgen::{
     FutureReader, FutureWriter, JoinHandle, StreamReader, StreamResult, StreamWriter,
@@ -52,9 +52,9 @@ impl schema::database::Database for Database {
     /// # Errors
     ///
     /// Returns [`Error::Reject`] if the component has no grant to write a put's topic, may not
-    /// write a put's key, or a put exceeds the database's limits. Returns [`Error::Retry`] if no
-    /// leader answered, in which case the batch may still have been appended, or if the leader
-    /// refused it by an older declaration than the one stored on the component's host.
+    /// write a put's key, or a put exceeds the database's limits. Returns [`Error::Retry`] if the
+    /// primary did not answer, in which case the batch may still have been appended, or if it
+    /// refused the batch by an older declaration than the one stored on the component's host.
     async fn append(
         &self,
         batch: Vec<Put<Contents>>,
@@ -64,12 +64,15 @@ impl schema::database::Database for Database {
             key: put.key,
             value: put.value,
             body: put.body.map(Contents::into_parts),
-            expected: put.expected.map(u64::from),
+            expected: put.expected.map(|expected| match expected {
+                Expected::Absent => wit::Expected::Absent,
+                Expected::Newest(offset) => wit::Expected::Newest(offset.into()),
+            }),
         });
         let appended = wit::append(batch.collect()).await?;
         Ok(appended.map(Offset::from).map_err(|conflict| Conflict {
             index: conflict.index,
-            newest: Offset::from(conflict.newest),
+            newest: conflict.newest.map(Offset::from),
         }))
     }
 
@@ -83,6 +86,7 @@ impl schema::database::Database for Database {
         let start = match start {
             Start::All => wit::Start::All,
             Start::Newest => wit::Start::Newest,
+            Start::After(offset) => wit::Start::After(offset.into()),
         };
         let key = key.map(str::to_owned);
         let (items, end) = wit::subscribe(topic.to_string(), key, start).await?;
@@ -344,7 +348,7 @@ mod tests {
     fn event(author: wit::Principal, seconds: i64, hash: Vec<u8>) -> wit::Item {
         wit::Item::Event(wit::Event {
             offset: 3,
-            key: String::new(),
+            key: None,
             value: None,
             body: Some(wit::Body { hash, size: 1 }),
             author,

@@ -14,22 +14,22 @@ use crate::ParseError;
 /// The maximum length of a topic, in bytes.
 const MAX_TOPIC: usize = 228;
 
-/// A topic: a WIT package name, `namespace:name`, with its major version if it has one, such as
-/// `locket:status` or `locket:build@1`, at most 228 bytes.
+/// A topic: `<namespace>.<name>.v<major>`, such as `locket.status.v4`, in at most 228 bytes. The
+/// major version names the shape of the topic's events, so a changed shape is a new topic.
 ///
-/// The namespace and the name are each a WIT label: words of lowercase letters and digits, each
-/// starting with a letter, joined by `-`. A topic is written and read as its text, and encoded in
-/// postcard as a string. Deserializing parses the text.
+/// The namespace and the name are each a label: words of lowercase letters and digits, each
+/// starting with a letter, joined by `-`. The major version has no leading zero. A topic is
+/// written and read as its text, and encoded in postcard as a string. Deserializing parses the
+/// text.
 ///
 /// # Examples
 ///
 /// ```
 /// use schema::TopicName;
 ///
-/// const STATUS: TopicName = TopicName::from_static("locket:status");
-/// assert_eq!("locket:status".parse::<TopicName>()?, STATUS);
-/// assert!("locket:build@1".parse::<TopicName>().is_ok());
-/// for refused in ["", "status", "Locket:status", "locket:-status", "locket:status@", "a:b:c"] {
+/// const STATUS: TopicName = TopicName::from_static("locket.status.v4");
+/// assert_eq!("locket.status.v4".parse::<TopicName>()?, STATUS);
+/// for refused in ["", "locket.status", "Locket.status.v4", "locket.-status.v4", "locket:status@4"] {
 ///     assert!(refused.parse::<TopicName>().is_err(), "{refused}");
 /// }
 /// # Ok::<(), schema::Error>(())
@@ -38,29 +38,29 @@ const MAX_TOPIC: usize = 228;
 /// A constant that is not a topic fails to compile:
 ///
 /// ```compile_fail,E0080
-/// const TOPIC: schema::TopicName = schema::TopicName::from_static("locket:Status");
+/// const TOPIC: schema::TopicName = schema::TopicName::from_static("locket.Status.v4");
 /// ```
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
 )]
 pub struct TopicName(Cow<'static, str>);
 
-/// Returns whether `bytes` are `namespace:name`, optionally followed by `@` and a major version,
-/// in at most [`MAX_TOPIC`] bytes.
+/// Returns whether `bytes` are `namespace.name.v<major>`, in at most [`MAX_TOPIC`] bytes.
 const fn is_topic(bytes: &[u8]) -> bool {
     if bytes.len() > MAX_TOPIC {
         return false;
     }
-    let Some(colon) = position(bytes, b':', 0) else {
+    let Some(dot) = position(bytes, b'.', 0) else {
         return false;
     };
-    let end = match position(bytes, b'@', colon) {
-        Some(at) => at,
-        None => bytes.len(),
+    let Some(version) = position(bytes, b'.', dot + 1) else {
+        return false;
     };
-    is_label(bytes, 0, colon)
-        && is_label(bytes, colon + 1, end)
-        && (end == bytes.len() || is_major(bytes, end + 1))
+    is_label(bytes, 0, dot)
+        && is_label(bytes, dot + 1, version)
+        && version + 1 < bytes.len()
+        && bytes[version + 1] == b'v'
+        && is_major(bytes, version + 2)
 }
 
 /// Returns the position of the first `byte` in `bytes`, starting at `from`.
@@ -75,7 +75,7 @@ const fn position(bytes: &[u8], byte: u8, from: usize) -> Option<usize> {
     None
 }
 
-/// Returns whether `bytes` from `start` to `end` are a WIT label: words of lowercase letters and
+/// Returns whether `bytes` from `start` to `end` are a label: words of lowercase letters and
 /// digits, each starting with a letter, joined by `-`.
 const fn is_label(bytes: &[u8], start: usize, end: usize) -> bool {
     let (mut at, mut word) = (start, false);
@@ -110,7 +110,7 @@ const fn is_major(bytes: &[u8], start: usize) -> bool {
 identity::text!(
     TopicName,
     is_topic,
-    "a topic is a package's name",
+    "a topic is `<namespace>.<name>.v<major>`",
     ParseError,
     |text| ParseError::new("topic", text)
 );
@@ -175,32 +175,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_topic_name_is_a_wit_package_name() {
-        let longest = format!("locket:{}", "a".repeat(MAX_TOPIC - "locket:".len()));
-        let long = format!("{longest}a");
+    fn a_topic_is_a_namespace_a_name_and_a_major_version() {
+        let longest = format!("locket.{}.v1", "a".repeat(MAX_TOPIC - "locket..v1".len()));
+        let long = format!("{longest}0");
         for name in [
-            "locket:status",
-            "locket:build@2",
-            "verify:proof-request@10",
+            "locket.status.v4",
+            "locket.build.v0",
+            "verify.proof-request.v10",
             longest.as_str(),
         ] {
             assert_eq!(
-                name.parse::<TopicName>()
-                    .expect("a package's name")
-                    .as_str(),
+                name.parse::<TopicName>().expect("a topic").as_str(),
                 name
             );
         }
         for refused in [
             "",
             "status",
-            "Locket:status",
-            "locket:-status",
-            "locket:2fa",
-            "locket:status@",
-            "locket:status@01",
-            "locket:status@1.0.0",
-            "a:b:c",
+            "locket.status",
+            "locket.status.",
+            "locket.status.v",
+            "locket.status.4",
+            "locket.status.v01",
+            "locket.status.v1.0",
+            "Locket.status.v1",
+            "locket.-status.v1",
+            "locket.2fa.v1",
+            "locket:status@1",
+            "a.b.c.v1",
             long.as_str(),
         ] {
             assert_matches!(refused.parse::<TopicName>(), Err(ParseError { .. }));

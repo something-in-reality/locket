@@ -1,7 +1,7 @@
 //! Code shared by `nixos` and `nix-darwin` for switching a host to the declaration: the round
 //! that performs the switch ([`switch`]) on a [`Platform`], the switch's target and the stage it
 //! has reached, the commands that set the system profile and read the system the host runs, the
-//! roots for the host's apps, and the host's switches on `locket:switch@4`.
+//! roots for the host's apps, and the host's switches on `locket.switch.v4`.
 //!
 //! Each switch belongs to a declaration's serial. A switch at an older serial that has fetched
 //! and not ended is finished first, because it is changing the host. Otherwise, [`due`] decides
@@ -353,7 +353,7 @@ impl Links {
     }
 }
 
-/// The host's switches on `locket:switch@4`, folded as they change. The fold keeps the host's
+/// The host's switches on `locket.switch.v4`, folded as they change. The fold keeps the host's
 /// newest switch, on which the next published switch is conditional.
 #[derive(Debug)]
 struct Switches {
@@ -367,7 +367,7 @@ impl Switches {
     /// # Errors
     ///
     /// Returns [`Error::Locket`] if the database cannot respond, or the component has no grant to
-    /// read `locket:switch@4`.
+    /// read `locket.switch.v4`.
     async fn read(host: &Name) -> Result<Switches> {
         Ok(Switches {
             host: host.clone(),
@@ -388,7 +388,7 @@ impl Switches {
     /// # Errors
     ///
     /// Returns [`Error::Locket`] if the database cannot accept it because no member answers,
-    /// or the component has no grant to write `locket:switch@4`.
+    /// or the component has no grant to write `locket.switch.v4`.
     async fn publish(&mut self, target: &Target, stage: Stage) -> Result<bool> {
         let switch = Switch {
             host: self.host.clone(),
@@ -396,7 +396,7 @@ impl Switches {
             system: target.system.clone(),
             stage,
         };
-        let expected = self.followed.table().offset(self.host.as_str());
+        let expected = self.followed.table().expected(self.host.as_str());
         let appended = Topic::<Switch>::new().update(&switch, expected).await?;
         match appended {
             Ok(offset) => self.followed.reach(offset).await?,

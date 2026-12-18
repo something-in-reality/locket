@@ -1,5 +1,5 @@
 //! Switching: `nixos` and `nix-darwin` switch a host to the system the declaration specifies and
-//! publish each stage on `locket:switch`. A switch in place runs under the rollback timer.
+//! publish each stage on `locket.switch.v4`. A switch in place runs under the rollback timer.
 
 use std::assert_matches;
 use std::time::Duration;
