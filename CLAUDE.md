@@ -318,7 +318,8 @@ events up to an offset, so that a follower declared the primary loses only the e
   offset of its last event, stores each event at its offset, and fetches each body it lacks by its
   hash. Every other host's `database`, a follower's included, forwards each operation to the
   primary. An empty primary begins once every follower answers and none holds an event; a
-  follower whose events the primary lacks does not follow it. Recovery is declaring a follower
+  follower whose events the primary lacks, or whose event at its offset differs from the
+  primary's, does not follow it. Recovery is declaring a follower
   the primary.
 - An event's value is the postcard encoding of one type from `schema`. A topic is named
   `<namespace>.<name>.v<major>`, and a changed shape requires a new major version. A test pins the structural hash of

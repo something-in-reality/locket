@@ -47,7 +47,7 @@ async fn stages(sim: &Sim, host: &Name, serial: u64) -> Vec<Stage> {
 
 #[test]
 fn a_kernel_installs_a_declaration_whose_format_it_cannot_read_through_the_system_its_envelope_names()
-{
+ {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let first = sim.declaration().systems()[&GUEST].clone();

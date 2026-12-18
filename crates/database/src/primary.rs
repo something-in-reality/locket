@@ -157,10 +157,11 @@ impl Member {
         Bodies::read(&self.place()?, hash).await
     }
 
-    /// Returns the events after `after`, for a follower: each page of the events the store
-    /// holds, then each batch appended, each followed by a bookmark at the offset it reaches. A
-    /// store that holds fewer events yields only its first bookmark.
-    pub(crate) fn follow(self: &Arc<Self>, after: Offset) -> Items {
+    /// Returns the events after `after`, for a follower whose event at `after` is `at`: each page
+    /// of the events the store holds, then each batch appended, each followed by a bookmark at
+    /// the offset it reaches. A store that holds fewer events yields only its first bookmark, and
+    /// one that holds another event at `after` yields [`Error::Diverged`] ([`diverged`]).
+    pub(crate) fn follow(self: &Arc<Self>, after: Offset, at: Option<Record>) -> Items {
         let (sender, receiver) = Items::channel();
         let (member, stored, stopped) = (
             Arc::downgrade(self),
@@ -168,7 +169,7 @@ impl Member {
             self.stopped.clone(),
         );
         let task = tokio::spawn(async move {
-            if let Err(error) = followed(&member, after, stored, &stopped, &sender).await {
+            if let Err(error) = followed(&member, after, at, stored, &stopped, &sender).await {
                 drop(sender.send(Err(error)).await);
             }
         });
@@ -185,12 +186,21 @@ impl Member {
 async fn followed(
     member: &Weak<Member>,
     after: Offset,
+    at: Option<Record>,
     mut stored: watch::Receiver<Offset>,
     stopped: &CancellationToken,
     sender: &mpsc::Sender<Result<Item>>,
 ) -> Result<()> {
     let mut last = after;
     let mut upto = *stored.borrow_and_update();
+    let view = (member.upgrade())
+        .ok_or_else(|| Error::unavailable("member stopped"))?
+        .store
+        .view();
+    let own = crate::blocking(|| view.at(after))?;
+    if diverged(at.as_ref(), own.as_ref()) {
+        return Err(Error::Diverged { offset: after });
+    }
     if upto <= last && sender.send(Ok(Item::Bookmark(upto))).await.is_err() {
         return Ok(());
     }
@@ -220,6 +230,13 @@ async fn followed(
         }
         upto = *stored.borrow_and_update();
     }
+}
+
+/// Returns whether a follower whose event at the offset it follows from is `at` holds another
+/// history than the primary, whose event there is `own`: both hold an event there, and the two
+/// differ. Where either has none, as after retention removed it, nothing is compared.
+fn diverged(at: Option<&Record>, own: Option<&Record>) -> bool {
+    matches!((at, own), (Some(at), Some(own)) if at != own)
 }
 
 /// A subscription the primary serves.
@@ -376,5 +393,23 @@ mod tests {
             .map(|record| u64::from(record.offset))
             .collect();
         assert_eq!(kept, [2, 3]);
+    }
+
+    #[test]
+    fn a_follower_diverges_where_both_hold_an_event_at_its_offset_and_the_two_differ() {
+        let event = |value: &[u8]| Record {
+            topic: TopicName::from_static("test.notes.v1"),
+            offset: Offset::from(7),
+            key: None,
+            value: Some(value.to_vec()),
+            body: None,
+            author: Principal::Operator,
+            time: 1,
+        };
+        let (own, other) = (event(b"own"), event(b"other"));
+        assert!(diverged(Some(&other), Some(&own)));
+        assert!(!diverged(Some(&own), Some(&own)));
+        assert!(!diverged(None, Some(&own)));
+        assert!(!diverged(Some(&own), None));
     }
 }

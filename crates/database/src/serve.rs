@@ -56,7 +56,10 @@ pub(crate) async fn handle(
             declared(Role::Follower)?;
             let member = primary()?;
             let (follow, _) = peer::value::<peer::Follow>(message)?;
-            Ok(delivered(Ok(member.follow(follow.after)), serial))
+            Ok(delivered(
+                Ok(member.follow(follow.after, follow.at)),
+                serial,
+            ))
         }
         function::FETCH => {
             declared(Role::Follower)?;

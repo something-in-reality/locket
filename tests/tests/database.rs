@@ -19,7 +19,7 @@ use schema::database::{
     Table, VALUE,
 };
 use schema::declaration::{Envelope, Mode, Platform};
-use schema::kernel::{Diagnostic, Status};
+use schema::kernel::{Diagnostic, Ended, State, Status};
 use schema::native;
 use schema::nix::{Build, BuildError, BuildStage, Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, HOSTNAME};
@@ -164,6 +164,45 @@ fn a_follower_catches_up_after_a_partition() {
         sim.deploy().await;
         let held = sim.records(&Diagnostic::TOPIC).await;
         assert_eq!(counted(&held, &acknowledged), acknowledged);
+    });
+}
+
+#[test]
+fn a_demoted_primary_does_not_follow_a_history_unlike_its_own() {
+    each_seed(async || {
+        let sim = Sim::new(replicated()).await;
+        tokio::time::sleep(BEGUN).await;
+        let cloud = sim.host(&CLOUD);
+        sim.partition(&CLOUD, &GUEST);
+        let alone = sim.component(&kernel(CLOUD)).topic::<Diagnostic>();
+        alone
+            .publish(&line("cloud alone"))
+            .await
+            .expect("acknowledged");
+        cloud.stop().await;
+        sim.heal(&CLOUD, &GUEST);
+        sim.configure(|locket| *locket = promoted());
+        let deploy = || Verb::Deploy {
+            locket: None,
+            yes: true,
+        };
+        drop(sim.run(deploy()).await);
+        let lines = sim.component(&kernel(GUEST)).topic::<Diagnostic>();
+        for count in 0..64 {
+            let appended = lines.publish(&line(&count.to_string())).await;
+            appended.expect("acknowledged");
+        }
+        cloud.start().await;
+        drop(sim.run(deploy()).await);
+        let database = Name::from_static(native::DATABASE);
+        let refused = async || {
+            let status = sim.status(&CLOUD).await?;
+            let state = status.components.get(&database)?;
+            let shown = matches!(state, State::Restarting(Ended::State(why))
+                if why.contains("differs from the primary's"));
+            shown.then_some(())
+        };
+        sim.until(refused).await;
     });
 }
 

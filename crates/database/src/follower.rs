@@ -60,7 +60,7 @@ async fn follow(member: Weak<Member>, shared: Weak<Shared>, named: mpsc::Unbound
             return;
         }
         match ended {
-            Err(error @ Error::Behind { .. }) => {
+            Err(error @ (Error::Behind { .. } | Error::Diverged { .. })) => {
                 tracing::warn!("failed to follow the database's primary: {error}");
                 report(State::Restarting(Ended::State(
                     schema::Report::new(&error).to_string(),
@@ -81,8 +81,9 @@ async fn follow(member: Weak<Member>, shared: Weak<Shared>, named: mpsc::Unbound
 ///
 /// # Errors
 ///
-/// Returns [`Error::Behind`] if the primary holds fewer events than the follower, the primary's
-/// refusal, and [`Error::Unavailable`] once the stream ends.
+/// Returns [`Error::Behind`] if the primary holds fewer events than the follower,
+/// [`Error::Diverged`] if it holds another event at the follower's offset, the primary's other
+/// refusals, and [`Error::Unavailable`] once the stream ends.
 async fn followed(
     member: &Weak<Member>,
     named: &mpsc::UnboundedSender<Hash>,
@@ -94,14 +95,17 @@ async fn followed(
         };
         let declaration = member.declaration()?;
         let (host, after) = (member.host.clone(), member.store.offset());
+        let view = member.store.view();
+        let at = crate::blocking(|| view.at(after))?;
         (
             member.kernel.clone(),
             host,
             declaration.database.clone(),
-            after,
+            (after, at),
         )
     };
-    let follow = peer::Follow { after };
+    let (after, at) = after;
+    let follow = peer::Follow { after, at };
     let message = peer::message(&follow, Vec::new());
     let response = kernel.request(&primary, function::FOLLOW, message).await;
     let ((), mut streams) = peer::answer::<()>(response, None)?;

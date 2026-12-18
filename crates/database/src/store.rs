@@ -396,6 +396,24 @@ impl View {
         Ok((records, upto, found))
     }
 
+    /// Returns the event at `offset`, of any topic, or `None` where the store holds none there.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Corrupt`] for a logged event that is missing, and the store's failure.
+    pub(crate) fn at(&self, offset: Offset) -> Result<Option<Record>> {
+        let Some(value) = self.snapshot.get(&self.log, be(offset))? else {
+            return Ok(None);
+        };
+        let Some((_, topic)) = value.split_first() else {
+            return Err(corrupt("malformed log value"));
+        };
+        let topic = topic_of(topic)?;
+        let stored = self.snapshot.get(&self.events, event_key(&topic, offset))?;
+        let stored = stored.ok_or_else(|| corrupt("logged event missing"))?;
+        Ok(Some(decode::<Stored>(&stored)?.record(&topic, offset)))
+    }
+
     /// Returns the events of every topic after `after` and at or before `upto`, in order, and
     /// the offset they reach: `upto` once there are no more, and otherwise the end of a batch past
     /// [`PAGE`] events or [`PAGE_BYTES`] of values.

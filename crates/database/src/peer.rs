@@ -13,7 +13,7 @@ use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use kernel::Handle;
 use net::Message;
-use schema::database::{Hash, Item, Offset, Put, Start};
+use schema::database::{Hash, Item, Offset, Put, Record, Start};
 use schema::declaration::Mode;
 use schema::{Name, Principal, TopicName, interface};
 use serde::de::DeserializeOwned;
@@ -90,11 +90,13 @@ pub(crate) struct Read {
     pub(crate) hash: Hash,
 }
 
-/// A follower's request for the events after `after`: the stream ends at the first bookmark if
-/// the primary holds fewer.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+/// A follower's request for the events after `after`, where `at` is its own event at `after`:
+/// the stream ends at the first bookmark if the primary holds fewer, and with
+/// [`Refusal::Diverged`] if the primary holds another event there.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Follow {
     pub(crate) after: Offset,
+    pub(crate) at: Option<Record>,
 }
 
 /// What a subscription's stream carries: each item, then how it ended.
@@ -119,6 +121,8 @@ pub(crate) enum Refusal {
     Unnamed(Hash),
     Body(schema::Error),
     Store(String),
+    /// The follower's event at this offset differs from the primary's.
+    Diverged(Offset),
 }
 
 impl Refusal {
@@ -140,6 +144,7 @@ impl Refusal {
             Error::Unnamed(hash) => Refusal::Unnamed(*hash),
             Error::Body(error) => Refusal::Body(error.clone()),
             Error::Store(_) | Error::Corrupt(_) => Refusal::Store(report),
+            Error::Diverged { offset } => Refusal::Diverged(*offset),
         }
     }
 
@@ -161,6 +166,7 @@ impl Refusal {
             Refusal::Unnamed(hash) => Error::Unnamed(hash),
             Refusal::Body(error) => Error::Body(error),
             Refusal::Store(reason) => Error::Store(std::io::Error::other(reason)),
+            Refusal::Diverged(offset) => Error::Diverged { offset },
         }
     }
 }

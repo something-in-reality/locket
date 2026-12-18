@@ -61,6 +61,14 @@ pub enum Error {
         /// The offset of the primary's last event.
         primary: Offset,
     },
+    /// A follower's event at the offset it follows from differs from the primary's event there:
+    /// it holds another history, as a demoted primary does that appended events its follower
+    /// never received. It does not follow until a declaration makes one of the two another role.
+    #[error("the event at offset {offset} differs from the primary's")]
+    Diverged {
+        /// The offset.
+        offset: Offset,
+    },
     /// A typed topic failed on its own side.
     #[error(transparent)]
     Topic(#[from] schema::database::Error),
@@ -86,7 +94,10 @@ impl Transient for Error {
     /// and a body cut short by a transient failure may answer if asked again.
     fn is_transient(&self) -> bool {
         match self {
-            Error::Unavailable(_) | Error::Store(_) | Error::Behind { .. } => true,
+            Error::Unavailable(_)
+            | Error::Store(_)
+            | Error::Behind { .. }
+            | Error::Diverged { .. } => true,
             Error::Body(error) => error.is_transient(),
             Error::Denied { .. }
             | Error::Invalid(_)
