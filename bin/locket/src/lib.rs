@@ -95,10 +95,10 @@ pub enum Verb {
         #[arg(last = true)]
         command: Vec<String>,
     },
-    /// Create a locket, a chain or an app
+    /// Create a locket or an app
     #[command(args_conflicts_with_subcommands = true)]
     New {
-        /// Name of the locket, or `chain`
+        /// Name of the locket [default: the directory's name]
         name: Option<Name>,
         /// What is created instead of a locket.
         #[command(subcommand)]
@@ -231,8 +231,8 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
     }
 }
 
-/// A host as named on the command line: `[LOCKET/]HOST`. The locket is needed if the directory
-/// is a chain in which several lockets declare a host with that name.
+/// A host as named on the command line: `[LOCKET/]HOST`. The locket is needed where the files
+/// declare several lockets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostRef {
     /// The locket, or `None` for the only locket the directory declares.

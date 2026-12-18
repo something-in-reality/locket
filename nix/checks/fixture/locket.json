@@ -6,7 +6,6 @@
     "fixture": {
       "arm": {
         "buckets": {},
-        "configuration": "arm",
         "firewall": {
           "tcp": [],
           "udp": [
@@ -38,7 +37,6 @@
             "vendor": "google-cloud"
           }
         },
-        "configuration": "exeter",
         "firewall": {
           "tcp": [
             25,
@@ -95,7 +93,6 @@
       },
       "mac": {
         "buckets": {},
-        "configuration": "mac",
         "firewall": {
           "tcp": [],
           "udp": []

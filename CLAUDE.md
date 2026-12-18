@@ -93,7 +93,7 @@ A locket is a directory that is also a standard flake.
 | Path | Contents |
 |---|---|
 | `locket.nix` | The locket's name, hosts and apps |
-| `chain/<name>.nix` | One locket of a *chain* (several lockets under one key), instead of `locket.nix` |
+| `chain/<name>.nix` | One locket of a *chain*: several lockets in one directory, under one key |
 | `flake.nix`, `flake.lock` | Standard nix files; the outputs are computed by locket from the directory, and each app is an input |
 | `modules/<module>/<part>/` | A NixOS or nix-darwin module: `default.nix` (`{ nixos?; darwin?; }`), `secrets/`, `home/` |
 | `users/<user>/` | A user: `default.nix`, `secrets/`, `home/` |
@@ -119,8 +119,8 @@ A locket is a directory that is also a standard flake.
 - `locket.nix` is a nix module, evaluated with locket's options (`nix/options/`); each vendor
   declares its own options beside its component
   (`components/infrastructure/<vendor>/machine.nix`, `bucket.nix`). An unknown key or vendor, or
-  a value of the wrong type, fails `nix eval`, which names the option's path. A chain's file is
-  named by its file name.
+  a value of the wrong type, fails `nix eval`, which names the option's path. Each locket's
+  file is evaluated the same way; a locket or host named twice in the directory fails `nix eval`.
 - `nix build .#options` renders the reference of `locket.nix`, including what each *role* runs,
   and of the `locket.<attr>` options through which a module tells locket everything: its
   hostnames, sealed files, buckets and users.

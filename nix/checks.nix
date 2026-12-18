@@ -119,7 +119,7 @@ in
             && installed.darwin.system.stateVersion == mac.system.maxStateVersion;
           got = installed;
         };
-        "each host is a configuration of its platform's class, by its name, or by its locket and its name where a chain states the name twice" =
+        "each host is a configuration of its platform's class, by its name" =
           let
             got = map lib.attrNames [
               fixture.nixosConfigurations
@@ -136,8 +136,7 @@ in
                 ]
                 [ "mac" ]
                 [
-                  "one/exeter"
-                  "two/exeter"
+                  "leeds"
                   "york"
                 ]
               ];
@@ -171,10 +170,10 @@ in
               ];
             inherit got;
           };
-        "a chain's file that names its locket other than its file name is refused" =
+        "a host's name that two lockets of the directory declare is refused" =
           let
             got = builtins.tryEval (
-              builtins.deepSeq (self.lib.outputs { self = ./checks/misnamed; }).locket.lockets null
+              builtins.seq (self.lib.outputs { self = ./checks/twice; }).nixosConfigurations.exeter null
             );
           in
           {
@@ -206,9 +205,9 @@ in
                 locket = "fixture";
                 host = "mac";
               };
-              "one/exeter" = {
+              york = {
                 locket = "one";
-                host = "exeter";
+                host = "york";
                 relay = "relay.example.org";
               };
             };

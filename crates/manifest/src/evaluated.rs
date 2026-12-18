@@ -52,9 +52,6 @@ pub struct Input {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Evaluation {
-    /// The name of its configuration in the flake's `nixosConfigurations` or
-    /// `darwinConfigurations`.
-    pub configuration: String,
     /// The host's system, with the toplevel's store path and derivation.
     pub system: System,
     /// The nix system string of the host's platform.

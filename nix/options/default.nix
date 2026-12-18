@@ -16,7 +16,7 @@ in
     name = mkOption {
       type = name;
       example = "home";
-      description = "The locket's name, from which its key is derived. A chain's file is named by its file name.";
+      description = "The locket's name, from which its key is derived.";
     };
 
     relay = mkOption {

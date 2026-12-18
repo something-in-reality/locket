@@ -5,7 +5,7 @@
 //! the template `app` in a new directory NAME: a component in its own repository, built by
 //! locket's `lib.app`, which resolves its world against the WIT of its locket input.
 //!
-//! A chain is made by moving `locket.nix` into `chain/<name>.nix`, the name it already has.
+//! A chain is made by adding the file of another locket, `chain/<name>.nix`.
 
 use std::io::Write as _;
 

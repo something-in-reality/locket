@@ -1,9 +1,8 @@
-# The locket `two` of the fixture chain, which repeats the name of its file: exeter, whose name
-# `one` also has.
+# The locket `two` of the fixture chain: leeds.
 {
   name = "two";
 
-  hosts.exeter = {
+  hosts.leeds = {
     platform = "x86_64-linux";
     roles = [ "database" ];
     modules = [ ];

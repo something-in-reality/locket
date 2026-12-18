@@ -11,7 +11,7 @@ use crate::{Error, Locket, SecretFile};
 /// A locket's directory: each locket it declares, each vendor's account, and each sealed file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Files {
-    /// Each locket, keyed by name: the locket of `locket.nix`, or each locket of a chain.
+    /// Each locket, keyed by name.
     pub lockets: BTreeMap<Name, Locket>,
     /// Each vendor's account, with its file.
     pub accounts: BTreeSet<Account>,
@@ -74,10 +74,10 @@ impl fmt::Display for Account {
 }
 
 impl Files {
-    /// The file of a locket that is not part of a chain.
+    /// The file of a locket.
     pub const LOCKET: &'static str = "locket.nix";
 
-    /// The directory that contains a chain's lockets.
+    /// The directory that contains the files of a chain's lockets.
     pub const CHAIN: &'static str = "chain";
 
     /// The directory that contains the vendors' accounts.

@@ -652,7 +652,6 @@ fn evaluation<'a>(state: &'a mut State, host: &Name, platform: Platform) -> &'a 
         .evaluations
         .entry(host.clone())
         .or_insert_with(|| Evaluation {
-            configuration: host.to_string(),
             system: system(host, generation),
             platform,
             hostnames: BTreeMap::new(),

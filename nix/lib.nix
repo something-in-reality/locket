@@ -1,11 +1,10 @@
 # lib.outputs: a locket's directory as its flake's outputs, each host's system, each Linux
 # platform's image, and `locket`, all the command reads.
 #
-# The directory holds `locket.nix`, or a chain's `chain/<name>.nix`, each evaluated with
-# nix/options; `modules/<module>/<part>/default.nix`, `{ nixos?; darwin?; }`, with `secrets/` and
-# `home/`; and `users/<user>/`, likewise. A host's system is named by the host, or in a chain by
-# `<locket>/<host>` where two lockets have a host of that name. An app is the flake input of its
-# name.
+# The directory holds a file for each locket, `locket.nix` or a chain's `chain/<name>.nix`, each
+# evaluated with nix/options; `modules/<module>/<part>/default.nix`, `{ nixos?; darwin?; }`, with
+# `secrets/` and `home/`; and `users/<user>/`, likewise. A host's system is named by the host. An
+# app is the flake input of its name.
 { self, platforms }:
 inputs:
 let
@@ -13,17 +12,15 @@ let
 
   directory = "${inputs.self}";
 
-  # The locket's file at `file` evaluated with locket's options and `modules`; an error names the
-  # file.
+  # The locket's file at `file` evaluated with locket's options; an error names the file.
   evaluate =
-    file: modules:
+    file:
     (lib.evalModules {
       specialArgs = { inherit platforms; };
       modules = [
         ./options
         (lib.setDefaultModuleLocation file (import "${directory}/${file}"))
-      ]
-      ++ modules;
+      ];
     }).config;
 
   # `value` without the options not set.
@@ -36,53 +33,48 @@ let
     else
       value;
 
-  # Each locket of the directory by name, `{ file; config; }`: `locket.nix`'s by its `name`, and
-  # each `chain/<name>.nix`'s by its file name, which its `name` may only repeat.
+  # The name-value pairs `pairs` as an attribute set; a name two pairs have fails evaluation.
+  unique =
+    kind: pairs:
+    lib.zipAttrsWith (
+      name: values:
+      if lib.length values > 1 then
+        throw "${kind} `${name}` is declared more than once"
+      else
+        lib.head values
+    ) (map (pair: { ${pair.name} = pair.value; }) pairs);
+
+  # Each locket of the directory by its name, `{ file; config; }`, from `locket.nix` and each
+  # `chain/<name>.nix`.
   lockets =
     let
-      single = builtins.pathExists "${directory}/locket.nix";
-      chained = builtins.pathExists "${directory}/chain";
-      chain = lib.filterAttrs (name: type: type == "regular" && lib.hasSuffix ".nix" name) (
-        builtins.readDir "${directory}/chain"
-      );
+      chain = "${directory}/chain";
+      files =
+        lib.optional (builtins.pathExists "${directory}/locket.nix") "locket.nix"
+        ++ lib.optionals (builtins.pathExists chain) (
+          map (name: "chain/${name}") (
+            lib.attrNames (
+              lib.filterAttrs (name: type: type == "regular" && lib.hasSuffix ".nix" name) (
+                builtins.readDir chain
+              )
+            )
+          )
+        );
     in
-    if single && chained then
-      throw "the locket's directory has both `locket.nix` and `chain/`: expected one"
-    else if single then
-      let
-        config = set (evaluate "locket.nix" [ ]);
-      in
-      {
-        ${config.name} = {
-          file = "locket.nix";
-          inherit config;
-        };
-      }
-    else if chained then
-      lib.mapAttrs' (
-        name: _:
-        let
-          locket = lib.removeSuffix ".nix" name;
-          file = "chain/${name}";
-        in
-        lib.nameValuePair locket {
-          inherit file;
-          config = set (
-            evaluate file [ (lib.setDefaultModuleLocation "the file name of ${file}" { name = locket; }) ]
-          );
-        }
-      ) chain
+    if files == [ ] then
+      throw "the locket's directory has no `locket.nix` or `chain/<name>.nix`"
     else
-      throw "the locket's directory has neither `locket.nix` nor `chain/`: expected one";
+      unique "locket" (
+        map (
+          file:
+          let
+            config = set (evaluate file);
+          in
+          lib.nameValuePair config.name { inherit file config; }
+        ) files
+      );
 
   hostsOf = locket: lockets.${locket}.config.hosts;
-
-  # The lockets that have each host's name, by the name.
-  having = lib.zipAttrs (
-    lib.mapAttrsToList (locket: _: lib.mapAttrs (_: _: locket) (hostsOf locket)) lockets
-  );
-
-  named = locket: host: if lib.length having.${host} > 1 then "${locket}/${host}" else host;
 
   classOf = platform: if lib.hasSuffix "-darwin" platform then "darwin" else "nixos";
 
@@ -249,19 +241,19 @@ let
 
   configurations =
     class:
-    lib.listToAttrs (
+    unique "host" (
       lib.concatLists (
         lib.mapAttrsToList (
           locket: _:
-          lib.mapAttrsToList (host: _: lib.nameValuePair (named locket host) systems.${locket}.${host}) (
+          lib.mapAttrsToList (host: _: lib.nameValuePair host systems.${locket}.${host}) (
             lib.filterAttrs (_: host: classOf host.platform == class) (hostsOf locket)
           )
         ) lockets
       )
     );
 
-  # The host `host` of the locket `locket` as the command reads it: its configuration's name, its
-  # system's store path and derivation, its platform, the records of `locket.hostnames`, the
+  # The host `host` of the locket `locket` as the command reads it: its system's store path and
+  # derivation, its platform, the records of `locket.hostnames`, the
   # forwards of `locket.serve`, each sealed file it reads with its owner, `locket.buckets`, and the
   # ports its own firewall admits.
   evaluated =
@@ -273,7 +265,6 @@ let
       ports = configured: lib.sort lib.lessThan (lib.unique configured);
     in
     {
-      configuration = named locket host;
       system = {
         path = toplevel.outPath;
         derivation = toplevel.drvPath;
