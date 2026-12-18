@@ -259,6 +259,15 @@ in
           modules = [ { boot.loader.systemd-boot.bootCounting.enable = lib.mkForce false; } ];
         }).config;
 
+      # A Mac of the kernel's module alone.
+      bare =
+        (self.inputs.nix-darwin.lib.darwinSystem {
+          modules = [
+            self.darwinModules.locket
+            { nixpkgs.hostPlatform = "aarch64-darwin"; }
+          ];
+        }).config;
+
       # The names in `attrs` that contain `locket`.
       named = attrs: lib.filter (lib.hasInfix "locket") (lib.attrNames attrs);
 
@@ -316,6 +325,21 @@ in
                 true
                 false
               ];
+            inherit got;
+          };
+        "a Mac without `services.locket.enable` runs no daemon" =
+          let
+            got = {
+              daemons = named bare.launchd.daemons;
+              launchDaemons = named bare.environment.launchDaemons;
+            };
+          in
+          {
+            held =
+              got == {
+                daemons = [ ];
+                launchDaemons = [ ];
+              };
             inherit got;
           };
         "a NixOS host keeps the kernel's state and cache directories and, with users, hjem's manifest" = {

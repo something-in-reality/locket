@@ -108,14 +108,14 @@
               description = "An app: a component in its own repository";
             };
           };
-          # A host's kernel, on NixOS, changing nothing until `services.locket.enable`, and on a
-          # Mac; and `host`, the profile of a NixOS host of a locket: its disk, its boot and what
-          # persists.
+          # A host's kernel, on NixOS and on a Mac, each changing nothing until
+          # `services.locket.enable`; and `host`, the profile of a NixOS host of a locket: its
+          # disk, its boot and what persists.
           nixosModules = {
             locket = keyed ./nix/modules/nixos.nix;
             host = keyed ./nix/modules/host.nix;
           };
-          darwinModules.default = import ./nix/modules/darwin.nix { inherit self; };
+          darwinModules.locket = keyed ./nix/modules/darwin.nix;
         };
       }
     );

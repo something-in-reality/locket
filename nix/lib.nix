@@ -182,7 +182,7 @@ let
         modules = [
           {
             nixos = self.nixosModules.host;
-            darwin = self.darwinModules.default;
+            darwin = self.darwinModules.locket;
           }
           .${class}
           (lib.setDefaultModuleLocation of.file {

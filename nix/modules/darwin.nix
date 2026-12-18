@@ -1,5 +1,6 @@
-# A Mac's kernel: `locketd`, the host's one locket process, the launchd daemon `locket` running as
-# root with the umask 077, started at boot and again whenever it exits. Its credential is by
+# A Mac's kernel, `darwinModules.locket`: `locketd`, the host's one locket process, the launchd
+# daemon `locket` running as root with the umask 077, started at boot and again whenever it exits.
+# Importing the module changes nothing until `services.locket.enable` is set. Its credential is by
 # default `locket` in /Library/Application Support/locket, its state directory `state` beside it;
 # each activation creates the directory and the state directory, mode 0711, and the kernel's umask
 # makes each file it writes root's alone. Its standard error is /Library/Logs/locket.log.
@@ -102,7 +103,7 @@ in
       };
     }
 
-    {
+    (lib.mkIf cfg.enable {
       # Each sealed file's and each certificate's restart of its daemons, started each time the file
       # is written.
       environment.launchDaemons =
@@ -170,6 +171,6 @@ in
           StandardErrorPath = "${output}/activate.log";
         };
       };
-    }
+    })
   ];
 }
