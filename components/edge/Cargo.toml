@@ -41,6 +41,10 @@ rcgen.workspace = true
 x509-parser.workspace = true
 # The PROXY protocol version 2 header a forwarded connection begins with.
 proxy-header.workspace = true
+# The head of a proxy client's `CONNECT` request, its `Basic` credentials, and each unit's token.
+httparse.workspace = true
+base64.workspace = true
+hex.workspace = true
 # The SHA-256 of a challenge's key authorization.
 aws-lc-rs.workspace = true
 

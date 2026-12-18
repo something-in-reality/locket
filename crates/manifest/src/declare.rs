@@ -356,6 +356,9 @@ impl Manifest<'_> {
                 serve: evaluation
                     .map(|evaluation| evaluation.serve.clone())
                     .unwrap_or_default(),
+                egress: evaluation
+                    .map(|evaluation| evaluation.egress.clone())
+                    .unwrap_or_default(),
             };
             hosts.insert(name.clone(), declared);
         }
@@ -1155,6 +1158,7 @@ mod tests {
             system: None,
             machine: None,
             serve: BTreeMap::new(),
+            egress: BTreeMap::new(),
         };
         assert_eq!(fixture.declaration().hosts[&MAC], image);
         let (secrets, _) = fixture.manifest().secrets().expect("the secrets");

@@ -109,6 +109,7 @@ pub fn declaration() -> Declaration {
             system: Some(system),
             machine: None,
             serve: BTreeMap::new(),
+            egress: BTreeMap::new(),
         };
         (name, host)
     };

@@ -1,9 +1,10 @@
 //! The output of nix for a locket's directory, the flake's `locket`: each locket, each host and
 //! each app as nix evaluates them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use schema::declaration::{Built, Forward, Platform};
+use schema::edge::Destination;
 use schema::nix::{Derivation, StorePath};
 use schema::provider::dns::{self, Kind};
 use schema::provider::machine::Ports;
@@ -63,6 +64,10 @@ pub struct Evaluation {
     /// the edges serve it and how they forward it.
     #[serde_as(as = "BTreeMap<_, BTreeMap<DisplayFromStr, _>>")]
     pub serve: BTreeMap<Hostname, BTreeMap<u16, Forward>>,
+    /// The host's `locket.egress`: each unit of its software that reaches the internet through
+    /// the edge's proxy, with the destinations it may reach.
+    #[serde_as(as = "BTreeMap<_, BTreeSet<DisplayFromStr>>")]
+    pub egress: BTreeMap<Name, BTreeSet<Destination>>,
     /// The sealed files the host reads, keyed by name, each with the user who owns it, or `None`
     /// for a part's file.
     pub secrets: BTreeMap<SecretName, Option<UserName>>,

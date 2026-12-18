@@ -36,6 +36,11 @@
 #   `environment` (`KEY=value` lines, which a unit reads by `EnvironmentFile=`) and `url`, and a
 #   token it keeps fresh, which the vendor's exchange takes in place of a stored key.
 #
+# - `locket.egress.<unit>.to`: each destination, `<host>:<port>`, that the unit reaches through the
+#   edge's proxy for host software. The edge writes the unit's token at `locket.egress.<unit>.token`;
+#   the unit presents its name and the token to the proxy, which refuses any other unit and any
+#   other destination.
+#
 # It states, read-only, what nixos.nix and darwin.nix read of the sealed files:
 # `locket.secretsDirectory`, the one directory the `secrets` component's grant names, and
 # `locket.secretOwners`; and `locket.proxy`, the address of the edge's proxy for host software on
@@ -259,7 +264,39 @@ in
       readOnly = true;
       default = "127.0.0.1:${edge.proxy}";
       defaultText = lib.literalExpression ''"127.0.0.1:<proxy>"'';
-      description = "The address of the edge's proxy for host software, HTTP `CONNECT` and SOCKS5 on the host's loopback, which reaches the internet through an edge.";
+      description = "The address of the edge's proxy for host software, HTTP `CONNECT` and SOCKS5 on the host's loopback, which reaches the internet through an edge for each unit of `egress`.";
+    };
+
+    egress = mkOption {
+      type = types.attrsOf (
+        types.submodule (
+          { name, ... }:
+          {
+            options = {
+              to = mkOption {
+                type = types.listOf types.str;
+                example = [
+                  "api.github.com:443"
+                  "smtp.example.org:587"
+                ];
+                description = "The destinations the unit reaches through the proxy, each `<host>:<port>`: a DNS name or an IP address, an IPv6 address in brackets. The proxy refuses every other.";
+              };
+              token = mkOption {
+                type = types.str;
+                readOnly = true;
+                default = "${config.services.locket.stateDirectory}/edge/egress/${name}";
+                defaultText = lib.literalExpression ''"''${config.services.locket.stateDirectory}/edge/egress/<unit>"'';
+                description = "The unit's token, root's alone, derived from the locket's key, which the unit reads by its own `LoadCredential=`. The unit authenticates to the proxy with its name as the user and the token as the password: SOCKS5's (RFC 1929), or HTTP's `Proxy-Authorization: Basic`.";
+              };
+            };
+          }
+        )
+      );
+      default = { };
+      example = {
+        stalwart.to = [ "smtp.example.org:587" ];
+      };
+      description = "The units of the host's software that reach the internet through the edge's proxy, by unit. The proxy refuses a unit not listed here.";
     };
 
     buckets = mkOption {

@@ -153,6 +153,10 @@ impl<T> served::HostWithStore<T> for Served {
         let named = accessor.with(|mut access| Arc::clone(&access.get().named));
         let purpose = match purpose {
             served::Purpose::NixCache => Purpose::NixCache,
+            served::Purpose::Egress(unit) => match unit.parse() {
+                Ok(unit) => Purpose::Egress(unit),
+                Err(error) => return Ok(Err(Error::from(error))),
+            },
         };
         Ok(Ok(named.derive(purpose)))
     }

@@ -765,6 +765,7 @@ fn evaluation<'a>(state: &'a mut State, host: &Name, platform: Platform) -> &'a 
             platform,
             hostnames: BTreeMap::new(),
             serve: BTreeMap::new(),
+            egress: BTreeMap::new(),
             secrets: BTreeMap::new(),
             buckets: BTreeMap::new(),
             firewall: Ports {

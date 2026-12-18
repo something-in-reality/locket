@@ -50,15 +50,22 @@ interface identity {
     sign: async func(name: string, data: list<u8>) -> result<list<u8>, error>;
 
     /// What a key that `derive` returns is for. Each purpose derives a different key.
-    enum purpose {
+    variant purpose {
         /// Signing the narinfo of a nix binary cache: an ed25519 key, as nix's
         /// `nix key generate-secret` makes one.
         nix-cache,
+
+        /// The token with which the unit of this name, of the host's software, authenticates to
+        /// the edge's proxy for host software.
+        egress(string),
     }
 
     /// Returns the component's secret key for `purpose`, a function of its principal's seed and
-    /// the purpose: the 32 bytes of an ed25519 key's secret for `nix-cache`. The command derives
-    /// the same key, so the declaration names its public half.
+    /// the purpose: the 32 bytes of an ed25519 key's secret for `nix-cache`, and of a token for
+    /// `egress`. The command derives the same keys, so the declaration names the public half of
+    /// a `nix-cache` key.
+    ///
+    /// `reject` for a unit whose name is not a DNS label.
     derive: async func(purpose: purpose) -> result<list<u8>, error>;
 }
 

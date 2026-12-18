@@ -1,11 +1,13 @@
-//! [`Refusal`]: why the edge refuses a connection, carried to it or accepted by it.
+//! [`Refusal`]: why the edge refuses a connection, carried to it or accepted by it, or what a
+//! client of its proxy asks for.
 
 use std::io;
 
-use locket::schema::Transient;
+use locket::schema::edge::Destination;
+use locket::schema::{Name, Transient};
 
-/// Why the edge refuses a connection: one another edge carries to it, or one it accepts on a
-/// public port. A request of `locket:edge`
+/// Why the edge refuses a connection: one another edge carries to it, one it accepts on a public
+/// port, or one a client of the proxy for host software asks for. A request of `locket:edge`
 /// returns it as [`locket::schema::Error`], `retry` where [`Transient::is_transient`] says so.
 #[derive(Debug, thiserror::Error)]
 pub enum Refusal {
@@ -39,6 +41,27 @@ pub enum Refusal {
     /// The connection failed after it was made.
     #[error("the connection failed")]
     Cut(#[from] io::Error),
+    /// A client of the proxy sent something other than a `CONNECT` request.
+    #[error("the request is not a CONNECT request")]
+    Unsupported,
+    /// A client of the proxy presented no user and password.
+    #[error("no credentials presented")]
+    Uncredentialed,
+    /// A client of the proxy presented the name of no unit of this host as its user.
+    #[error("unknown unit `{0}`")]
+    Unknown(String),
+    /// A client of the proxy presented a unit's name with a password that is not the unit's
+    /// token.
+    #[error("the password presented for `{0}` is not its token")]
+    Forged(Name),
+    /// A unit asked the proxy for a destination its host does not list for it.
+    #[error("`{unit}` may not reach `{destination}`")]
+    Unlisted {
+        /// The unit.
+        unit: Name,
+        /// The destination it asked for.
+        destination: Destination,
+    },
 }
 
 impl Transient for Refusal {
@@ -52,7 +75,12 @@ impl Transient for Refusal {
             | Refusal::Elsewhere(_)
             | Refusal::Unforwarded(_)
             | Refusal::Unordering
-            | Refusal::Inland => false,
+            | Refusal::Inland
+            | Refusal::Unsupported
+            | Refusal::Uncredentialed
+            | Refusal::Unknown(_)
+            | Refusal::Forged(_)
+            | Refusal::Unlisted { .. } => false,
         }
     }
 }
@@ -65,6 +93,7 @@ mod tests {
 
     #[test]
     fn a_refusal_is_retried_only_before_a_declaration_or_where_the_target_failed() {
+        let unit = Name::from_static("stalwart");
         let unreached = Refusal::Unreached {
             target: "192.0.2.1:25".to_owned(),
             source: io::Error::from(io::ErrorKind::ConnectionRefused).into(),
@@ -77,8 +106,9 @@ mod tests {
             locket::schema::Error::from(Refusal::Undeclared),
             locket::schema::Error::Retry(_)
         );
+        let forged = Refusal::Forged(unit);
         assert_matches!(
-            locket::schema::Error::from(Refusal::Unforwarded(22)),
+            locket::schema::Error::from(forged),
             locket::schema::Error::Reject(_)
         );
     }

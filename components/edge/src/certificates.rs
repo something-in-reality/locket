@@ -194,7 +194,12 @@ async fn deliver(name: &Hostname, key: &Key, chain: &Chain) -> Result<()> {
 
 /// Writes `content` as the file `name` in `directory` below `root`, whole: to a file beside it,
 /// then renamed over it.
-async fn write(root: &Descriptor, directory: &str, name: &str, content: &[u8]) -> Result<()> {
+pub(crate) async fn write(
+    root: &Descriptor,
+    directory: &str,
+    name: &str,
+    content: &[u8],
+) -> Result<()> {
     let path = format!("{directory}/{name}");
     let refused = |code| failed(&format!("write `{path}`"), code);
     let mut above = String::new();

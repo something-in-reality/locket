@@ -12,11 +12,13 @@ use futures::channel::mpsc::{self, UnboundedReceiver};
 use futures::future::{Either, select};
 use instant_acme::Account;
 use locket::schema::certificate::Certificate;
+use locket::schema::declaration::Declaration;
 use locket::schema::edge::{HTTP, Table};
 use locket::schema::{Error, Hostname, Name, Report, Result, setting};
 use locket::{Followed, Topic};
 
 use crate::certificates::{self, Key};
+use crate::egress::Tokens;
 use crate::state::{self, Served};
 use crate::{acme, proxy, relay};
 
@@ -85,10 +87,12 @@ async fn serve(host: Name) -> Result<std::convert::Infallible> {
             eprintln!("serving no hostname: {conflict}");
             Table::default()
         });
+        let tokens = tokens(&declaration, &host).await;
         state::serve(Served {
             host: Some(host.clone()),
             declaration: Arc::new(declaration),
             table,
+            tokens,
         });
         let served = state::served().expect("a declaration is served");
         drop(wake.unbounded_send(()));
@@ -116,6 +120,28 @@ async fn serve(host: Name) -> Result<std::convert::Infallible> {
             }
         };
     }
+}
+
+/// Returns the tokens of the units `declaration` lists for `host`, each written where its unit
+/// reads it. A unit whose token cannot be derived is served none.
+async fn tokens(declaration: &Declaration, host: &Name) -> Tokens {
+    let units = (declaration.hosts.get(host))
+        .into_iter()
+        .flat_map(|host| host.egress.keys());
+    let tokens = match Tokens::derive(units).await {
+        Ok(tokens) => tokens,
+        Err(error) => {
+            eprintln!("serving no unit of the proxy: {}", Report::new(&error));
+            return Tokens::default();
+        }
+    };
+    if let Err(error) = tokens.write().await {
+        eprintln!(
+            "failed to write the tokens of the proxy: {}",
+            Report::new(&error)
+        );
+    }
+    tokens
 }
 
 /// Listens on port 80 and each port of `served`'s table that `listening` does not hold yet, and

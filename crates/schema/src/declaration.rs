@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, IfIsHumanReadable, serde_as};
 
 use crate::database::Put;
+use crate::edge::Destination;
 use crate::{
     Event, Hostname, Name, ParseError, Placement, Principal, Result, Retention, TopicName, nix,
 };
@@ -165,6 +166,10 @@ pub struct Host {
     /// system: each public port of each hostname, on which the edges serve it, with where on this
     /// host and how the edge forwards it.
     pub serve: BTreeMap<Hostname, BTreeMap<u16, Forward>>,
+    /// The units of the host's software that reach the internet through the edge's proxy, as
+    /// `locket.egress` configures them for its system: each unit, by its name, with the
+    /// destinations it may reach.
+    pub egress: BTreeMap<Name, BTreeSet<Destination>>,
 }
 
 /// How the edge forwards a public port of a hostname to a port of the host that serves it.
@@ -1222,8 +1227,8 @@ mod tests {
     fn schemas() {
         expect![[r#"
             Signed f080ca28107b4521
-            Declaration 22d009c58fecc19b
-            Host 673898708a9cc2a8
+            Declaration 44f5514e620f48b2
+            Host 3d9f505c5c9abad6
             Platform 4ca45adfd164c8cd
             Machine b8be30b0b91c6c78
             Component bbbad44db127cf03

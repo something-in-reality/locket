@@ -20,7 +20,8 @@
 //! `wasi:http/client`, having admitted each request by the caller's grant. It resolves the name,
 //! refuses every local address, and sends the request over TLS ([`out`]). On every host it runs a
 //! proxy for host software, `CONNECT` and SOCKS5 on the loopback address, which reaches the
-//! internet from the nearest edge ([`proxy`]), and answers the relay's access check (`relay`).
+//! internet from the nearest edge for each unit of its host that the declaration lists, with the
+//! unit's token (`egress`) ([`proxy`]), and answers the relay's access check (`relay`).
 
 use bindings::exports::locket::edge::edge::{Guest as Peer, Target};
 use bindings::exports::wasi::cli::run::Guest as Run;
@@ -32,6 +33,7 @@ use wit_bindgen::StreamReader;
 pub mod acme;
 pub mod carry;
 pub mod certificates;
+mod egress;
 pub mod hello;
 mod inbound;
 mod io;
@@ -65,6 +67,7 @@ mod bindings {
             "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
             "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
             "locket:kernel/types@3.0.0": ::locket::types,
+            "locket:kernel/identity@3.0.0": ::locket::identity,
             "locket:database/database@1.0.0": ::locket::database,
             "wasi:http/handler@0.3.2": generate,
             "locket:edge/edge@2.0.0": generate,

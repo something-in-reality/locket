@@ -6,6 +6,7 @@
     "fixture": {
       "arm": {
         "buckets": {},
+        "egress": {},
         "firewall": {
           "tcp": [],
           "udp": [
@@ -37,6 +38,7 @@
             "vendor": "google-cloud"
           }
         },
+        "egress": {},
         "firewall": {
           "tcp": [
             25,
@@ -93,6 +95,7 @@
       },
       "mac": {
         "buckets": {},
+        "egress": {},
         "firewall": {
           "tcp": [],
           "udp": []

@@ -1,5 +1,5 @@
-//! What the component's tasks and requests share: the newest declaration and its table, the
-//! certified keys of the hostnames this host ends TLS for, and the orderer's challenge responses.
+//! What the component's tasks and requests share: the newest declaration, its table and the
+//! tokens of this host's units, the certified keys of the hostnames this host ends TLS for, and the orderer's challenge responses.
 //! Each is a static, because each component-model task has its own thread locals.
 
 use std::collections::BTreeMap;
@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use locket::schema::declaration::Declaration;
 use locket::schema::edge::Table;
 use locket::schema::{Hostname, Name};
+
+use crate::egress::Tokens;
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 
@@ -21,6 +23,8 @@ pub(crate) struct Served {
     /// Its table. A declaration whose table conflicts is served as an empty table: the command
     /// signs no such declaration.
     pub(crate) table: Table,
+    /// The token of each unit the declaration lists for this host.
+    pub(crate) tokens: Tokens,
 }
 
 impl Served {

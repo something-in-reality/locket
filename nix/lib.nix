@@ -277,9 +277,9 @@ let
     );
 
   # The host `host` of the locket `locket` as the command reads it: its system's store path and
-  # derivation, its platform, the records of `locket.hostnames`, the
-  # forwards of `locket.serve`, each sealed file it reads with its owner, `locket.buckets`, and the
-  # ports its own firewall admits.
+  # derivation, its platform, the records of `locket.hostnames`, the forwards of `locket.serve`,
+  # the destinations of each unit of `locket.egress`, each sealed file it reads with its owner,
+  # `locket.buckets`, and the ports its own firewall admits.
   evaluated =
     locket: host:
     let
@@ -303,6 +303,7 @@ let
           inherit (forward) port tls proxy;
         }) served.tcp
       ) config.locket.serve;
+      egress = lib.mapAttrs (_: unit: unit.to) config.locket.egress;
       secrets = lib.mapAttrs (_: secret: secret.owner) config.locket.secrets;
       buckets = lib.mapAttrs (_: bucket: {
         inherit (bucket) vendor account directory;

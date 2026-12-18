@@ -2,13 +2,16 @@
 //! app's hostname with a certificate the first edge orders over ACME, redirects HTTP to HTTPS,
 //! carries a module's hostname to the module's port behind a PROXY header, on its own host or on
 //! another, writes a module's certificate to files on the module's host, answers the relay's
-//! access check, and lets host software reach the internet through its proxy from an edge.
+//! access check, and lets each unit of a host's software that its host lists reach the
+//! destinations listed for it through its proxy, from an edge.
 
-use std::collections::BTreeMap;
+use std::assert_matches;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use base64::Engine as _;
 use bytes::Bytes;
 use http::header::{HOST, LOCATION};
 use http::{Method, Request, StatusCode};
@@ -17,6 +20,7 @@ use manifest::{Locket, Role};
 use proxy_header::{ParseConfig, ProxyHeader};
 use schema::certificate::Certificate;
 use schema::declaration::{Forward, Tls};
+use schema::edge::Destination;
 use schema::test::{CLOUD, GUEST, HOSTNAME};
 use schema::{Hostname, Name};
 use tests::acme::{self, First};
@@ -343,23 +347,129 @@ fn the_relay_admits_the_locket_and_each_declared_host() {
     });
 }
 
+/// A unit of `guest`'s software that reaches the internet through the proxy.
+const UNIT: Name = Name::from_static("stalwart");
+
+/// Starts the canonical locket, its edge on a machine a person provides, with [`UNIT`] of `guest`
+/// listed to reach each of `to` through the proxy.
+async fn egress(to: &[&str]) -> Sim {
+    let to: BTreeSet<Destination> = (to.iter())
+        .map(|destination| destination.parse().expect("a destination"))
+        .collect();
+    let builder = Sim::builder(brought()).evaluate(&GUEST, move |evaluation| {
+        evaluation.egress.insert(UNIT, to);
+    });
+    builder.start().await
+}
+
+/// Returns the token the edge of `guest` writes for [`UNIT`], once it is written.
+async fn token(sim: &Sim) -> String {
+    let written = async || {
+        let files = sim.host(&GUEST).state("edge/egress");
+        files.get(&PathBuf::from(UNIT.as_str())).cloned()
+    };
+    String::from_utf8(sim.until(written).await).expect("a token is text")
+}
+
+/// Returns the `Proxy-Authorization` field of `user` and `password`.
+fn authorization(user: &str, password: &str) -> String {
+    let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"));
+    format!("Proxy-Authorization: Basic {encoded}\r\n")
+}
+
+/// Sends `head`, an HTTP `CONNECT` request's, to the proxy of `guest`, and returns its status
+/// line and the connection.
+async fn connect(sim: &Sim, head: &str) -> (String, Tcp) {
+    let mut proxy = sim.loopback(&GUEST, PROXY).await;
+    proxy.write(head.as_bytes()).await;
+    let mut line = Vec::new();
+    while !line.ends_with(b"\r\n") {
+        line.extend(proxy.read(1).await);
+    }
+    (String::from_utf8(line).expect("a status line"), proxy)
+}
+
 #[test]
-fn host_software_reaches_the_internet_through_the_proxy_from_an_edge() {
+fn a_unit_reaches_a_listed_destination_through_the_proxy_from_an_edge() {
     each_seed(async || {
-        let sim = Sim::new(brought()).await;
-        let mut proxy = sim.loopback(&GUEST, PROXY).await;
-        proxy
-            .write(b"CONNECT api.github.com:443 HTTP/1.1\r\n\r\n")
-            .await;
-        let established = b"HTTP/1.1 200 Connection Established\r\n\r\n";
-        assert_eq!(proxy.read(established.len()).await, established);
+        let sim = egress(&["api.github.com:443"]).await;
+        let token = token(&sim).await;
+        let authorized = authorization(UNIT.as_str(), &token);
+        let head = format!("CONNECT api.github.com:443 HTTP/1.1\r\n{authorized}\r\n");
+        let (status, mut proxy) = connect(&sim, &head).await;
+        assert_eq!(status, "HTTP/1.1 200 Connection Established\r\n");
+        assert_eq!(proxy.read(2).await, b"\r\n");
         let tls = proxy.tls("api.github.com").await;
         assert!(tls.expect("the vendor answers TLS").presented().is_some());
-        let mut refused = sim.loopback(&GUEST, PROXY).await;
-        refused
-            .write(b"CONNECT 127.0.0.1:22 HTTP/1.1\r\n\r\n")
-            .await;
-        let unreached = b"HTTP/1.1 502 Bad Gateway\r\n\r\n";
-        assert_eq!(refused.read(unreached.len()).await, unreached);
+    });
+}
+
+#[test]
+fn a_socks_client_authenticates_with_its_units_name_and_token() {
+    each_seed(async || {
+        let sim = egress(&["api.github.com:443"]).await;
+        let token = token(&sim).await;
+        let mut proxy = sim.loopback(&GUEST, PROXY).await;
+        proxy.write(&[5, 1, 2]).await;
+        assert_eq!(proxy.read(2).await, [5, 2]);
+        let mut negotiation = vec![1, 8];
+        negotiation.extend_from_slice(UNIT.as_str().as_bytes());
+        negotiation.push(u8::try_from(token.len()).expect("a short token"));
+        negotiation.extend_from_slice(token.as_bytes());
+        proxy.write(&negotiation).await;
+        assert_eq!(proxy.read(2).await, [1, 0]);
+        let mut request = vec![5, 1, 0, 3, 14];
+        request.extend_from_slice(b"api.github.com");
+        request.extend_from_slice(&443_u16.to_be_bytes());
+        proxy.write(&request).await;
+        assert_eq!(proxy.read(10).await, [5, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+        let tls = proxy.tls("api.github.com").await;
+        assert!(tls.expect("the vendor answers TLS").presented().is_some());
+    });
+}
+
+#[test]
+fn the_proxy_reaches_nothing_for_a_client_that_is_no_unit_of_its_host() {
+    each_seed(async || {
+        let sim = egress(&["api.github.com:443"]).await;
+        let token = token(&sim).await;
+        let refused = [
+            String::new(),
+            authorization("rustic", &token),
+            authorization(UNIT.as_str(), &"0".repeat(token.len())),
+        ];
+        for authorized in refused {
+            let head = format!("CONNECT api.github.com:443 HTTP/1.1\r\n{authorized}\r\n");
+            let (status, proxy) = connect(&sim, &head).await;
+            assert_eq!(status, "HTTP/1.1 407 Proxy Authentication Required\r\n");
+            assert_matches!(proxy.tls("api.github.com").await, Err(_));
+        }
+        let sent = sim.dns().sent.clone();
+        assert!(sent.iter().all(|(name, _)| name != "api.github.com"));
+    });
+}
+
+#[test]
+fn the_proxy_reaches_nothing_a_unit_is_not_listed_to_reach() {
+    each_seed(async || {
+        let sim = egress(&["api.cloudflare.com:443"]).await;
+        let authorized = authorization(UNIT.as_str(), &token(&sim).await);
+        let head = format!("CONNECT api.github.com:443 HTTP/1.1\r\n{authorized}\r\n");
+        let (status, proxy) = connect(&sim, &head).await;
+        assert_eq!(status, "HTTP/1.1 403 Forbidden\r\n");
+        assert_matches!(proxy.tls("api.github.com").await, Err(_));
+        let sent = sim.dns().sent.clone();
+        assert!(sent.iter().all(|(name, _)| name != "api.github.com"));
+    });
+}
+
+#[test]
+fn a_listed_local_address_is_unreached_through_the_proxy() {
+    each_seed(async || {
+        let sim = egress(&["127.0.0.1:22"]).await;
+        let authorized = authorization(UNIT.as_str(), &token(&sim).await);
+        let head = format!("CONNECT 127.0.0.1:22 HTTP/1.1\r\n{authorized}\r\n");
+        let (status, _) = connect(&sim, &head).await;
+        assert_eq!(status, "HTTP/1.1 502 Bad Gateway\r\n");
     });
 }
