@@ -380,7 +380,7 @@ fn a_component_whose_file_has_not_arrived_is_missing_until_it_arrives() {
         };
         let (deployed, missing) = tokio::join!(sim.run(deploy()), missing);
         let file = sim.host(&CLOUD).directories().root;
-        let file = file.join(path.0.trim_start_matches('/'));
+        let file = file.join(path.as_str().trim_start_matches('/'));
         let file = file.join(schema::declaration::WASM);
         assert_eq!(
             missing,

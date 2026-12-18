@@ -1,7 +1,7 @@
 package locket:nixos-component;
 
 /// Switches a NixOS host to the declaration: its `run` subscribes to `locket:declaration@6` and
-/// to the host's switches on `locket:switch@3` through `locket:database`, and publishes each switch
+/// to the host's switches on `locket:switch@4` through `locket:database`, and publishes each switch
 /// there; fetches what the host holds through `locket:kernel/proc` and the builder's `locket:nix/store`,
 /// reads each system's layout from the store, and tries, confirms, commits or reboots through
 /// `locket:kernel/proc`.

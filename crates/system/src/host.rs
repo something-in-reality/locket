@@ -1,7 +1,7 @@
 //! Code shared by `nixos` and `nix-darwin` for switching a host to the declaration: the round
 //! that performs the switch ([`switch`]) on a [`Platform`], the switch's target and the stage it
 //! has reached, the commands that set the system profile and read the system the host runs, the
-//! roots for the host's apps, and the host's switches on `locket:switch@3`.
+//! roots for the host's apps, and the host's switches on `locket:switch@4`.
 //!
 //! Each switch belongs to a declaration's serial. A switch at an older serial that has fetched
 //! and not ended is finished first, because it is changing the host. Otherwise, [`due`] decides
@@ -300,7 +300,7 @@ async fn fetch(declaration: &Declaration, host: &str) -> Result<()> {
 pub fn set_profile(system: &StorePath) -> Command {
     Command::new(
         NIX_ENV,
-        ["--profile", PROFILE, "--set", &system.0].map(str::to_owned),
+        ["--profile", PROFILE, "--set", system.as_str()].map(str::to_owned),
     )
 }
 
@@ -348,7 +348,7 @@ impl Links {
     }
 }
 
-/// The host's switches on `locket:switch@3`, folded as they change. The fold keeps the host's
+/// The host's switches on `locket:switch@4`, folded as they change. The fold keeps the host's
 /// newest switch, on which the next published switch is conditional.
 #[derive(Debug)]
 struct Switches {
@@ -362,7 +362,7 @@ impl Switches {
     /// # Errors
     ///
     /// Returns [`Error::Locket`] if the database cannot respond, or the component has no grant to
-    /// read `locket:switch@3`.
+    /// read `locket:switch@4`.
     async fn read(host: &Name) -> Result<Switches> {
         Ok(Switches {
             host: host.clone(),
@@ -383,7 +383,7 @@ impl Switches {
     /// # Errors
     ///
     /// Returns [`Error::Locket`] if the database cannot accept it because no member answers,
-    /// or the component has no grant to write `locket:switch@3`.
+    /// or the component has no grant to write `locket:switch@4`.
     async fn publish(&mut self, target: &Target, stage: Stage) -> Result<bool> {
         let switch = Switch {
             host: self.host.clone(),
@@ -403,6 +403,7 @@ impl Switches {
 
 #[cfg(test)]
 mod tests {
+    use locket::schema::kernel::Exit;
     use locket::schema::nix::Exited;
     use locket::schema::test::{GUEST, declaration, path};
 
@@ -451,7 +452,7 @@ mod tests {
     fn a_step_that_fails_for_good_ends_the_switch_and_one_that_may_pass_the_round() {
         let exited = Exited {
             program: "nix".to_owned(),
-            status: 1,
+            status: Exit::Exited(1),
             output: String::new(),
         };
         let failed = taken(Err(Error::Exited(exited.clone())));

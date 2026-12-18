@@ -58,8 +58,8 @@ interface probe {
     sign: async func(name: string, data: list<u8>) -> result<list<u8>, error>;
 
     /// `locket:kernel/proc`'s `run` of `program` with `arguments`, its standard input empty: its exit
-    /// status, once its standard output and error end.
-    run: async func(program: string, arguments: list<string>) -> result<s32, error>;
+    /// status, once its standard output and error end, or `reject` where a signal terminated it.
+    run: async func(program: string, arguments: list<string>) -> result<u8, error>;
 
     /// `locket:database`'s `append` of one put, `value` as the newest of `key` on `topic`: its
     /// offset.

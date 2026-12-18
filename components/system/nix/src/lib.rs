@@ -4,7 +4,7 @@
 //! Its `wasi:cli/run` subscribes to `locket:declaration@6` ([`system::reconcile`]). For each
 //! declaration that becomes the newest, it goes through the store paths this builder builds
 //! ([`Declaration::builds`]) that are missing from its store, one at a time, and acts on each as
-//! `build::next` decides from the path's newest build on `locket:build@2`. A failed build of the
+//! `build::next` decides from the path's newest build on `locket:build@3`. A failed build of the
 //! declaration's serial is left as it is. A build in progress is resumed. Any other build is
 //! started, including one that ended `Ok`, because the store no longer has its output (as happens
 //! when a builder is recreated). Each build it publishes is conditional on the one it read. It
@@ -193,7 +193,7 @@ fn parsed(paths: Vec<String>) -> std::result::Result<Vec<StorePath>, Error> {
 
 /// Returns `paths` as strings, the form `locket:nix/store` uses.
 fn strings(paths: Vec<StorePath>) -> Vec<String> {
-    paths.into_iter().map(|path| path.0).collect()
+    paths.into_iter().map(String::from).collect()
 }
 
 /// The wit-bindgen bindings for the world in `world.wit`, and the export of [`Nix`].

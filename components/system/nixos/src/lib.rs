@@ -107,7 +107,7 @@ impl Platform for Nixos {
             Act::Reset(units) => taken(ran(command::reset(&units)).await),
             Act::Try => taken(ran(command::trial(self.period)).await),
             Act::Activate(system) => {
-                taken(ran(command::activate(SWITCH, &system.0, Checks::Run)).await)
+                taken(ran(command::activate(SWITCH, system.as_str(), Checks::Run)).await)
             }
             Act::Revert => taken(revert().await),
             Act::Stop => taken(ran(command::stop()).await),

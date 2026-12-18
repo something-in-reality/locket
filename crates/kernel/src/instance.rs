@@ -565,7 +565,7 @@ fn file(inner: &Inner, name: &Name, source: &Source) -> std::result::Result<Path
             Ok(release.join(name.as_str()).join(WASM))
         }
         Source::Store(built) => {
-            let path = built.path.0.trim_start_matches('/');
+            let path = built.path.as_str().trim_start_matches('/');
             Ok(inner.directories.root.join(path).join(WASM))
         }
     }

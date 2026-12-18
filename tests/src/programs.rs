@@ -17,6 +17,7 @@ use identity::{Credential, Host};
 use kernel::{Command, Proc, Process};
 use manifest::Class;
 use schema::Name;
+use schema::kernel::Exit;
 use schema::nix::StorePath;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -33,7 +34,7 @@ pub(crate) struct Output {
     /// The program's standard error.
     pub(crate) stderr: Vec<u8>,
     /// The program's exit status.
-    pub(crate) status: i32,
+    pub(crate) status: u8,
 }
 
 impl Output {
@@ -46,7 +47,7 @@ impl Output {
     }
 
     /// Returns an output of `stderr` with `status`.
-    pub(crate) fn failed(stderr: &str, status: i32) -> Output {
+    pub(crate) fn failed(stderr: &str, status: u8) -> Output {
         Output {
             stderr: stderr.into(),
             status,
@@ -101,7 +102,7 @@ impl Proc for Programs {
                 tokio::join!(output.write_all(&ran.stdout), error.write_all(&ran.stderr));
             out?;
             err?;
-            io::Result::Ok(ran.status)
+            io::Result::Ok(Exit::Exited(ran.status))
         });
         Ok(Process {
             stdin: Box::pin(stdin),
@@ -141,9 +142,13 @@ async fn run(
                 hosts.machine(machine).run("nix-env", rest, root)
             }
             [activate] if activate.ends_with("/activate") => {
-                let system = StorePath(activate.trim_end_matches("/activate").to_owned());
-                hosts.machine(machine).activated(system);
-                Output::ok(Vec::new())
+                match activate.trim_end_matches("/activate").parse::<StorePath>() {
+                    Ok(system) => {
+                        hosts.machine(machine).activated(system);
+                        Output::ok(Vec::new())
+                    }
+                    Err(_) => Output::failed("sudo: not a system's activation", 1),
+                }
             }
             _ => Output::failed("sudo: an invocation not modelled", 1),
         },

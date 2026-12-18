@@ -288,11 +288,16 @@ impl Machine {
             ("readlink", ["-m", files @ ..]) => Output::ok(
                 files
                     .iter()
-                    .map(|file| format!("{}\n", file.replace(CURRENT, &held.state.current.0)))
+                    .map(|file| format!("{}\n", file.replace(CURRENT, held.state.current.as_str())))
                     .collect::<String>(),
             ),
             ("nix-env", ["--profile", PROFILE, "--set", system]) => {
-                let system = StorePath((*system).to_owned());
+                let Ok(system) = system.parse::<StorePath>() else {
+                    return Output::failed(
+                        &format!("error: path '{system}' is not in the Nix store"),
+                        1,
+                    );
+                };
                 held.state.profile = system.clone();
                 held.ops.push(Op::Profile(system));
                 Output::ok(String::new())
@@ -387,13 +392,12 @@ impl Machine {
         let after = options
             .iter()
             .find_map(|word| word.strip_prefix("--on-active="));
-        let system =
-            switch
-                .strip_suffix("/bin/switch-to-configuration")
-                .map(|system| match system {
-                    PROFILE => held.state.profile.clone(),
-                    system => StorePath(system.to_owned()),
-                });
+        let system = switch
+            .strip_suffix("/bin/switch-to-configuration")
+            .and_then(|system| match system {
+                PROFILE => Some(held.state.profile.clone()),
+                system => system.parse().ok(),
+            });
         let Some(system) = system else {
             return refused();
         };

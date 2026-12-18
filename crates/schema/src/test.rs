@@ -51,6 +51,10 @@ pub fn root(seed: u64) -> Seed<Root> {
 
 /// Returns the store path of `name`: `/nix/store/<digest>-<name>`, where the digest is 32
 /// characters of nix's base-32 alphabet derived from `name`.
+///
+/// # Panics
+///
+/// Panics if `name` is not the name of a store path.
 #[must_use]
 pub fn path(name: &str) -> StorePath {
     const ALPHABET: &[u8; 32] = b"0123456789abcdfghijklmnpqrsvwxyz";
@@ -58,7 +62,9 @@ pub fn path(name: &str) -> StorePath {
         .iter()
         .map(|byte| char::from(ALPHABET[usize::from(byte % 32)]))
         .collect();
-    StorePath(format!("/nix/store/{digest}-{name}"))
+    format!("/nix/store/{digest}-{name}")
+        .parse()
+        .expect("a digest of nix's base-32 alphabet and a name are a store path")
 }
 
 /// Returns the [`path`] of `name`, built by the derivation at the [`path`] of `{name}.drv` on

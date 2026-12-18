@@ -4,8 +4,8 @@
 //!
 //! The declaration lists each system and app as a store path and its derivation
 //! ([`Built`](crate::declaration::Built)). The first builder for a derivation's platform realises
-//! it and publishes its [`Build`] on `locket:build@2`; each host fetches its store paths through
-//! `locket:nix/store` and publishes its [`Switch`] on `locket:switch@3`. Each event carries the
+//! it and publishes its [`Build`] on `locket:build@3`; each host fetches its store paths through
+//! `locket:nix/store` and publishes its [`Switch`] on `locket:switch@4`. Each event carries the
 //! serial of the declaration that specified the work, and the serial identifies the attempt: a
 //! build or a switch that has ended is not started again for the same serial.
 
@@ -16,19 +16,43 @@ use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
 use crate::declaration::{Declaration, Platform};
+use crate::kernel::Exit;
 use crate::{Event, Name, ParseError, Result, TopicName};
 
-/// A store path: `/nix/store/<digest>-<name>`.
+/// A store path: `/nix/store/<hash part>-<name>`, where the hash part is 32 characters of nix's
+/// base-32 alphabet, and the name is characters of `A-Za-z0-9+-._?=` that does not start with a
+/// period.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
-#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
-pub struct StorePath(pub String);
+#[serde(try_from = "String", into = "String")]
+pub struct StorePath(String);
+
+/// The directory of every store path.
+pub const STORE: &str = "/nix/store";
+
+/// The characters of nix's base-32 alphabet, in order of value.
+pub const BASE32: &[u8; 32] = b"0123456789abcdfghijklmnpqrsvwxyz";
+
+/// The length of a store path's hash part.
+const HASH_PART: usize = 32;
 
 impl StorePath {
-    /// Returns the hash part: the `<digest>` of `/nix/store/<digest>-<name>`, or an empty string
-    /// for a path outside `/nix/store`.
+    /// Returns the hash part: the `<hash part>` of `/nix/store/<hash part>-<name>`, by which a
+    /// binary cache names the path's narinfo.
+    #[must_use]
     pub fn hash_part(&self) -> &str {
-        let name = self.0.strip_prefix("/nix/store/").unwrap_or_default();
-        name.split_once('-').map_or(name, |(digest, _)| digest)
+        &self.0[STORE.len() + 1..][..HASH_PART]
+    }
+
+    /// Returns the name: the `<name>` of `/nix/store/<hash part>-<name>`.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.0[STORE.len() + 1 + HASH_PART + 1..]
+    }
+
+    /// Returns the path as a string.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
@@ -38,17 +62,66 @@ impl fmt::Display for StorePath {
     }
 }
 
+impl AsRef<str> for StorePath {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<StorePath> for String {
+    fn from(path: StorePath) -> String {
+        path.0
+    }
+}
+
+impl TryFrom<String> for StorePath {
+    type Error = ParseError;
+
+    /// Parses a store path as [`FromStr`] does, keeping `path`'s allocation.
+    fn try_from(path: String) -> Result<StorePath, ParseError> {
+        let named = |name: &str| {
+            let allowed = |c: char| c.is_ascii_alphanumeric() || "+-._?=".contains(c);
+            !name.is_empty() && !name.starts_with('.') && name.chars().all(allowed)
+        };
+        let valid = (path.strip_prefix(STORE))
+            .and_then(|rest| rest.strip_prefix('/'))
+            .and_then(|rest| rest.split_at_checked(HASH_PART))
+            .is_some_and(|(hash, rest)| {
+                hash.bytes().all(|byte| BASE32.contains(&byte))
+                    && rest.strip_prefix('-').is_some_and(named)
+            });
+        if valid {
+            Ok(StorePath(path))
+        } else {
+            Err(ParseError::new("store path", &path))
+        }
+    }
+}
+
 impl FromStr for StorePath {
     type Err = ParseError;
 
-    /// Parses the path of a store object: `/nix/store/` followed by a single name.
+    /// Parses the path of a store object: `/nix/store/`, a hash part of 32 characters of nix's
+    /// base-32 alphabet, `-`, and a name.
     fn from_str(s: &str) -> Result<StorePath, ParseError> {
-        let named = |name: &str| !name.is_empty() && !name.contains('/');
-        if s.strip_prefix("/nix/store/").is_some_and(named) {
-            Ok(StorePath(s.into()))
-        } else {
-            Err(ParseError::new("store path", s))
-        }
+        StorePath::try_from(s.to_owned())
+    }
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+impl proptest::arbitrary::Arbitrary for StorePath {
+    type Parameters = ();
+    type Strategy = proptest::strategy::BoxedStrategy<StorePath>;
+
+    /// Generates store paths of any hash part and a name of up to 16 characters.
+    fn arbitrary_with((): ()) -> Self::Strategy {
+        use proptest::strategy::Strategy as _;
+        (
+            "[0-9a-df-np-sv-z]{32}",
+            "[A-Za-z0-9+_?=-][A-Za-z0-9+._?=-]{0,15}",
+        )
+            .prop_map(|(hash, name)| StorePath(format!("{STORE}/{hash}-{name}")))
+            .boxed()
     }
 }
 
@@ -84,18 +157,18 @@ pub enum BuildStage {
     Done(Result<(), BuildError>),
 }
 
-/// A program that exited with a nonzero status, and the last output it wrote to standard error.
+/// A program that did not exit with status 0, and the last output it wrote to standard error.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, thiserror::Error)]
 #[error(
-    "`{program}` exited with status {status}{}",
+    "`{program}` {status}{}",
     if output.is_empty() { String::new() } else { format!(": {output}") }
 )]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Exited {
     /// The program.
     pub program: String,
-    /// The exit status, or 128 plus the signal number if a signal terminated the program.
-    pub status: i32,
+    /// How it ended.
+    pub status: Exit,
     /// The last lines written to standard error: nix's error messages, and any other lines.
     pub output: String,
 }
@@ -131,7 +204,7 @@ impl Build {
 }
 
 impl Event for Build {
-    const TOPIC: TopicName = TopicName::from_static("locket:build@2");
+    const TOPIC: TopicName = TopicName::from_static("locket:build@3");
     type Key = StorePath;
 
     fn key(&self) -> StorePath {
@@ -235,7 +308,7 @@ impl Switch {
 }
 
 impl Event for Switch {
-    const TOPIC: TopicName = TopicName::from_static("locket:switch@3");
+    const TOPIC: TopicName = TopicName::from_static("locket:switch@4");
     type Key = Name;
 
     fn key(&self) -> Name {
@@ -271,10 +344,10 @@ mod tests {
         expect![[r#"
             StorePath 97b293b607ff250a
             Derivation e70e6298352fed90
-            Build 5caa8216892eaa58
-            BuildStage ab59269ee5053edb
-            Switch 82539f3ff4f63fea
-            Stage 8f687e5d00b86e8b
+            Build 245b156ddbb3d2a9
+            BuildStage ebdd51e17a51eb9b
+            Switch 86920dd069618cc1
+            Stage 8721631604e7eaab
             Requisites 284fee721931db8f
             Missing 1d26cfb5e7495bcb
             Export 284fee721931db8f

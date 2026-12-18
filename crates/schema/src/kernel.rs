@@ -17,6 +17,46 @@ use crate::{Event, Name, TopicName};
 
 include!(concat!(env!("OUT_DIR"), "/kernel/host.rs"));
 
+/// How a program that `locket:kernel/proc` ran ended: the `exit` of `locket:kernel/proc`, which
+/// every binding of the WIT takes as this type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Schema)]
+#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
+#[cfg_attr(
+    feature = "wasmtime",
+    derive(
+        wasmtime::component::ComponentType,
+        wasmtime::component::Lift,
+        wasmtime::component::Lower
+    ),
+    component(variant)
+)]
+pub enum Exit {
+    /// It exited with this status.
+    #[cfg_attr(feature = "wasmtime", component(name = "exited"))]
+    Exited(u8),
+    /// A signal of this number terminated it.
+    #[cfg_attr(feature = "wasmtime", component(name = "signaled"))]
+    Signaled(u8),
+}
+
+impl Exit {
+    /// Returns whether the program exited with status 0.
+    #[must_use]
+    pub fn success(self) -> bool {
+        self == Exit::Exited(0)
+    }
+}
+
+impl std::fmt::Display for Exit {
+    /// Writes how the program ended: `exited with status 1`, or `was terminated by signal 9`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Exit::Exited(status) => write!(f, "exited with status {status}"),
+            Exit::Signaled(signal) => write!(f, "was terminated by signal {signal}"),
+        }
+    }
+}
+
 /// The components that a host's kernel runs, and the addresses of its endpoint.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]

@@ -1,6 +1,7 @@
 package locket:kernel@3.0.0;
 
-/// The types every interface that one component exports to another shares.
+/// The types every interface that one component exports to another shares, and how a program
+/// that `proc` ran ended.
 interface types {
     /// Why a request has no response.
     variant error {
@@ -15,6 +16,15 @@ interface types {
     /// bytes are whole, or the error that cut them short. A stream dropped before the future
     /// resolves `ok` is a reset.
     type contents = tuple<stream<u8>, future<result<_, error>>>;
+
+    /// How a program that `proc` ran ended.
+    variant exit {
+        /// It exited with this status.
+        exited(u8),
+
+        /// A signal of this number terminated it.
+        signaled(u8),
+    }
 }
 
 /// The calling component's identity to what is outside the locket. The kernel signs with keys of
@@ -40,7 +50,7 @@ interface identity {
 
 /// Runs a program of the host. Served by every kernel, and scoped by the grant `proc`.
 interface proc {
-    use types.{error};
+    use types.{error, exit};
 
     /// A program to run, and how.
     record command {
@@ -57,10 +67,9 @@ interface proc {
         directory: option<string>,
     }
 
-    /// Runs `command`, fed `stdin`: its standard output, its standard error, and its exit status,
-    /// which is 128 and the signal's number where a signal ended it.
+    /// Runs `command`, fed `stdin`: its standard output, its standard error, and how it ended.
     run: async func(command: command, stdin: stream<u8>)
-        -> result<tuple<stream<u8>, stream<u8>, future<s32>>, error>;
+        -> result<tuple<stream<u8>, stream<u8>, future<exit>>, error>;
 }
 
 /// The kernel's own requests: a declaration handed over, and the one it keeps. Native in every

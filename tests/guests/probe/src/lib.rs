@@ -3,7 +3,7 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
-use ::locket::types::Error;
+use ::locket::types::{Error, Exit};
 use bindings::{exports, locket, wasi, wit_future, wit_stream};
 use exports::test::probe::probe::Guest;
 use locket::database::database;
@@ -235,7 +235,7 @@ impl Guest for Probe {
         identity::sign(name, data).await
     }
 
-    async fn run(program: String, arguments: Vec<String>) -> Result<i32, Error> {
+    async fn run(program: String, arguments: Vec<String>) -> Result<u8, Error> {
         let command = Command {
             program,
             arguments,
@@ -246,7 +246,10 @@ impl Guest for Probe {
         drop(input);
         let (stdout, stderr, status) = proc::run(command, stdin).await?;
         futures::join!(drain(stdout), drain(stderr));
-        Ok(status.await)
+        match status.await {
+            Exit::Exited(status) => Ok(status),
+            signaled @ Exit::Signaled(_) => Err(Error::Reject(format!("the program {signaled}"))),
+        }
     }
 
     async fn append(topic: String, key: String, value: Vec<u8>) -> Result<u64, Error> {

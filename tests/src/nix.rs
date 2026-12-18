@@ -430,11 +430,10 @@ impl Nix {
         let derivation = (installable.strip_suffix("^*"))
             .or_else(|| installable.strip_suffix("^out"))
             .filter(|derivation| derivation.ends_with(".drv"));
-        let Some(derivation) = derivation else {
+        let Some(derivation) = derivation.and_then(|derivation| derivation.parse().ok()) else {
             return Output::failed(&format!("error: '{installable}' is no installable"), 1);
         };
-        self.build(machine, &StorePath(derivation.to_owned()), printing)
-            .await
+        self.build(machine, &derivation, printing).await
     }
 
     /// Builds `derivation` in the store of `machine`, after paused builds are released.
@@ -478,7 +477,7 @@ impl Nix {
         let paths = |words: &[&str]| -> Vec<StorePath> {
             words
                 .iter()
-                .map(|word| StorePath((*word).to_owned()))
+                .map(|word| word.parse().expect("nix-store is given store paths"))
                 .collect()
         };
         let lines = |paths: &[StorePath]| -> String {
@@ -576,7 +575,7 @@ impl Nix {
                 let parent = file.parent().expect("a link has a directory");
                 std::fs::create_dir_all(parent).expect("the link's directory is made");
                 drop(std::fs::remove_file(&file));
-                std::os::unix::fs::symlink(&path.0, &file).expect("the root is linked");
+                std::os::unix::fs::symlink(path.as_str(), &file).expect("the root is linked");
             }
         }
     }
@@ -706,7 +705,7 @@ fn add(state: &mut State, machine: &Name, paths: impl IntoIterator<Item = StoreP
 ///
 /// Panics if a file cannot be written.
 fn realise(state: &State, root: &Path, path: &StorePath) {
-    let directory = root.join(path.0.trim_start_matches('/'));
+    let directory = root.join(path.as_str().trim_start_matches('/'));
     let written = match state.contents.get(path) {
         Some(Content::System) => {
             let kernel = state.kernels.get(path).map_or(KERNEL, String::as_str);

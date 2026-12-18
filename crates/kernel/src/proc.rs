@@ -17,6 +17,7 @@ use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use futures::{StreamExt as _, TryStreamExt as _, stream};
 use schema::Error;
+use schema::kernel::Exit;
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, BufReader};
 use tokio_util::io::ReaderStream;
 use tracing::Instrument as _;
@@ -53,9 +54,8 @@ pub struct Process {
     pub stdout: Pin<Box<dyn AsyncRead + Send>>,
     /// The standard error.
     pub stderr: Pin<Box<dyn AsyncRead + Send>>,
-    /// The exit status, once the program exits: its exit code, or 128 plus the number of the
-    /// signal that terminated it.
-    pub status: BoxFuture<'static, io::Result<i32>>,
+    /// How the program ended, once it ends.
+    pub status: BoxFuture<'static, io::Result<Exit>>,
 }
 
 impl Process {
@@ -93,12 +93,12 @@ impl Process {
     }
 }
 
-/// Returns the error that a program's output ends with after its last byte, based on its exit
-/// status, or `None` for status 0.
-fn exited(status: io::Result<i32>) -> Option<Error> {
+/// Returns the error that a program's output ends with after its last byte, based on how it
+/// ended, or `None` where it exited with status 0.
+fn exited(status: io::Result<Exit>) -> Option<Error> {
     match status {
-        Ok(0) => None,
-        Ok(status) => Some(Error::Reject(format!("exited with status {status}"))),
+        Ok(status) if status.success() => None,
+        Ok(status) => Some(Error::Reject(format!("the program {status}"))),
         Err(error) => Some(Error::Retry(format!(
             "failed to read the exit status: {error}"
         ))),
@@ -147,23 +147,29 @@ impl Proc for SystemProc {
             stdin: Box::pin(stdin),
             stdout: Box::pin(stdout),
             stderr: Box::pin(stderr),
-            status: Box::pin(async move { child.wait().await.map(exit_code) }),
+            status: Box::pin(async move { child.wait().await.and_then(exit) }),
         })
     }
 }
 
-/// Returns `status` as a shell reports it: the exit code, or 128 plus the number of the signal
-/// that terminated the process.
-fn exit_code(status: std::process::ExitStatus) -> i32 {
+/// Returns how the process that ended with `status` ended: its exit status, or the signal that
+/// terminated it.
+///
+/// # Errors
+///
+/// Returns an error if the status is neither, which a process that has ended does not report.
+fn exit(status: std::process::ExitStatus) -> io::Result<Exit> {
     use std::os::unix::process::ExitStatusExt as _;
-    status
-        .code()
-        .or_else(|| status.signal().map(|signal| 128 + signal))
-        .expect("a process ends by a code or a signal")
+    let byte = |number: i32| u8::try_from(number).map_err(io::Error::other);
+    match (status.code(), status.signal()) {
+        (Some(code), _) => byte(code).map(Exit::Exited),
+        (None, Some(signal)) => byte(signal).map(Exit::Signaled),
+        (None, None) => Err(io::Error::other(format!("no exit status in {status}"))),
+    }
 }
 
 /// The return type of `run`.
-type Ran = Result<(StreamReader<u8>, StreamReader<u8>, FutureReader<i32>), Error>;
+type Ran = Result<(StreamReader<u8>, StreamReader<u8>, FutureReader<Exit>), Error>;
 
 /// The state `proc` keeps for one importer: the programs listed in its grant, and the host's
 /// programs.

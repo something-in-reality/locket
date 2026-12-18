@@ -85,7 +85,7 @@ pub(crate) fn log(unit: &str) -> String {
 /// system and of `target`, fully resolved, one per line, whether or not each exists: the bootspec
 /// and then the fstab of each system.
 pub(crate) fn layouts(target: &StorePath) -> Command {
-    let files = [CURRENT, target.0.as_str()]
+    let files = [CURRENT, target.as_str()]
         .into_iter()
         .flat_map(|system| [BOOTSPEC, FSTAB].map(|file| format!("{system}/{file}")));
     let words = ["-m".to_owned()].into_iter().chain(files);
@@ -158,7 +158,10 @@ pub(crate) fn stop() -> Command {
 /// Returns the command that installs the boot entry of `system`, which the profile points to, as
 /// the default, with `checks`. The command returns once the entry is installed, with its output.
 pub(crate) fn boot(system: &StorePath, checks: Checks) -> Command {
-    let (unit, install) = (format!("--unit={BOOT}"), switch_to_configuration(&system.0));
+    let (unit, install) = (
+        format!("--unit={BOOT}"),
+        switch_to_configuration(system.as_str()),
+    );
     let options = [
         "--wait",
         "--pipe",

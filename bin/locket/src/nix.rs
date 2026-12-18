@@ -138,7 +138,7 @@ impl Nix<'_> {
         let input = (printed.apps.get(locket)).and_then(|apps| apps.get(name));
         let input = input.ok_or_else(unbuilt)?;
         let package = input.packages.get(&platform).ok_or_else(unbuilt)?;
-        let relative = Path::new(&input.source.0);
+        let relative = Path::new(input.source.as_str());
         let directory = &self
             .root
             .join(relative.strip_prefix("/").unwrap_or(relative));
@@ -298,7 +298,7 @@ impl Nix<'_> {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let (read, _) = tokio::join!(stdout.read_to_end(&mut out), stderr.read_to_end(&mut err));
         let status = status.await.map_err(failed)?;
-        if status != 0 {
+        if !status.success() {
             return Err(Error::Exited(Exited {
                 program: shown,
                 status,

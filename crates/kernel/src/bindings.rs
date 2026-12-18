@@ -44,8 +44,9 @@ mod linked {
     });
 }
 
-/// `locket:kernel/types`, which every bindgen of the kernel takes as this module: its `error` is
-/// [`schema::Error`] itself, which derives wasmtime's component traits.
+/// `locket:kernel/types`, which every bindgen of the kernel takes as this module: its `error` and
+/// `exit` are [`schema::Error`] and [`schema::kernel::Exit`] themselves, which derive wasmtime's
+/// component traits.
 #[expect(
     unreachable_pub,
     reason = "bindgen's `with` re-exports the module, which only a `pub` module allows"
@@ -55,6 +56,7 @@ pub mod types {
 
     pub use super::linked::locket::kernel::types::{Host, HostWithStore, add_to_linker};
     pub use schema::Error;
+    pub use schema::kernel::Exit;
 
     /// `contents`: bytes, and the future of their end.
     pub type Contents = (StreamReader<u8>, FutureReader<Result<(), Error>>);

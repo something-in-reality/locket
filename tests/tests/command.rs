@@ -313,21 +313,21 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + component secrets: on cloud, guest, laptop
             + component shell: on cloud, guest, laptop
             + component site: on cloud
-            + topic locket:build@2: kept 30 days
+            + topic locket:build@3: kept 30 days
             + topic locket:certificate@4: kept 90 days
             + topic locket:declaration@6: kept forever
             + topic locket:diagnostic@3: kept 30 days
             + topic locket:status@4: compacted to the newest event per key
-            + topic locket:switch@3: kept 30 days
+            + topic locket:switch@4: kept 30 days
             + bodies: each member's disk
             + builders: guest, laptop
             + databases: cloud
             + edges: cloud
             + grants edge: state; sockets; topics locket:certificate@4 write, locket:declaration@6 read
             + grants hypervisor: proc hypervisor
-            + grants nix: filesystem /nix/var/nix/gcroots write; proc nix, nix-store; topics locket:build@2 write, locket:declaration@6 read
-            + grants nix-darwin: filesystem /nix/var/nix/gcroots write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, launchctl; topics locket:declaration@6 read, locket:switch@3 write
-            + grants nixos: filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read, /run/locket write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, systemd-bless-boot; topics locket:declaration@6 read, locket:switch@3 write
+            + grants nix: filesystem /nix/var/nix/gcroots write; proc nix, nix-store; topics locket:build@3 write, locket:declaration@6 read
+            + grants nix-darwin: filesystem /nix/var/nix/gcroots write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, launchctl; topics locket:declaration@6 read, locket:switch@4 write
+            + grants nixos: filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read, /run/locket write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, systemd-bless-boot; topics locket:declaration@6 read, locket:switch@4 write
             + grants secrets: filesystem /run/secrets write
             + grants shell: state; proc sshd, chmod; keys host-key
             + grants site: none

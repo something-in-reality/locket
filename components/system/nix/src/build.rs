@@ -93,6 +93,7 @@ mod tests {
 
     use locket::schema::Error::{Reject, Retry};
     use locket::schema::declaration::Platform;
+    use locket::schema::kernel::Exit;
     use locket::schema::nix::Exited;
     use locket::schema::test::{CLOUD, GUEST, built, declaration, path};
 
@@ -102,7 +103,7 @@ mod tests {
     fn failure() -> BuildError {
         BuildError::Exited(Exited {
             program: "nix".to_owned(),
-            status: 1,
+            status: Exit::Exited(1),
             output: String::new(),
         })
     }

@@ -138,10 +138,10 @@ async fn open(
     wit_bindgen::spawn_local(async move {
         let errors = errors.collect().await;
         let status = status.await;
-        let exited = (status != 0).then(|| {
+        let exited = (!status.success()).then(|| {
             let errors = String::from_utf8_lossy(&errors);
             let last = errors.lines().last().unwrap_or_default();
-            Refusal::Reject(format!("sshd exited with status {status}: {last}"))
+            Refusal::Reject(format!("sshd {status}: {last}"))
         });
         drop(end.write(exited.map_or(Ok(()), Err)).await);
     });

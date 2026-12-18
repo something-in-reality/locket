@@ -109,7 +109,7 @@ fn a_failed_build_is_published_with_what_nix_wrote() {
         let serial = sim.declaration().serial;
         let failed = BuildError::Exited(Exited {
             program: "nix".to_owned(),
-            status: 1,
+            status: schema::kernel::Exit::Exited(1),
             output: format!("error: builder for '{derivation}' failed with exit code 1"),
         });
         let build = Build {
@@ -163,7 +163,7 @@ fn a_builder_roots_what_it_makes_and_unroots_the_rest() {
         let declaration = sim.declaration();
         let link = |built: &Built| {
             let name = PathBuf::from(format!("{BUILT}-{}", built.path.hash_part()));
-            (name, PathBuf::from(&built.path.0))
+            (name, PathBuf::from(built.path.as_str()))
         };
         let links: BTreeMap<PathBuf, PathBuf> =
             declaration.builds(GUEST.as_str()).map(link).collect();

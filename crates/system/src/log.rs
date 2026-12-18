@@ -15,6 +15,7 @@ use serde::Deserialize;
 use wit_bindgen::{FutureReader, JoinHandle, StreamReader, StreamResult};
 
 use crate::{Error, Result};
+use locket::schema::kernel::Exit;
 use locket::schema::nix::Exited;
 
 /// The prefix of each line that contains a nix event.
@@ -208,7 +209,7 @@ pub struct Child {
     /// The bytes of standard error read but not yet forming a complete line.
     read: Vec<u8>,
     log: Log,
-    status: FutureReader<i32>,
+    status: FutureReader<Exit>,
 }
 
 impl fmt::Debug for Child {
@@ -279,11 +280,11 @@ impl Child {
     /// # Errors
     ///
     /// Returns [`Error::Exited`], with the last lines reported on standard error, if the program
-    /// exits with a status other than 0.
+    /// does not exit with status 0.
     pub async fn wait(mut self) -> Result<()> {
         while self.next().await.is_some() {}
         let status = self.status.await;
-        if status == 0 {
+        if status.success() {
             return Ok(());
         }
         Err(Error::Exited(Exited {

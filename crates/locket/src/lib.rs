@@ -50,6 +50,7 @@ pub use schema;
 use schema::database::{Item, Start};
 use schema::declaration::{Declaration, Signed};
 use schema::identity::{Id, Locket};
+use schema::kernel::Exit;
 use schema::nix::Exited;
 use schema::{Error, Result};
 
@@ -73,6 +74,7 @@ mod bindings {
         with: {
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "locket:kernel/types@3.0.0/error": ::schema::Error,
+            "locket:kernel/types@3.0.0/exit": ::schema::kernel::Exit,
         },
         generate_all,
     });
@@ -82,10 +84,12 @@ pub use bindings::locket::database::database;
 pub use bindings::locket::kernel::{identity, proc};
 
 /// `locket:kernel/types`, which a component's bindings take with wit-bindgen's `with`: its `error`
-/// is [`Error`] itself, so an export returns a [`Result`] and `?` converts what it calls.
+/// is [`Error`] itself, so an export returns a [`Result`] and `?` converts what it calls, and its
+/// `exit` is [`schema::kernel::Exit`].
 pub mod types {
     pub use crate::bindings::locket::kernel::types::*;
     pub use schema::Error;
+    pub use schema::kernel::Exit;
 }
 pub use bindings::wasi::config;
 
@@ -264,7 +268,7 @@ impl proc::Command {
 }
 
 /// A program on the host, started through `locket:kernel/proc`: its standard output, its standard
-/// error, and its exit status, which is 128 plus the signal number if a signal terminated it.
+/// error, and how it ended.
 pub struct Process {
     /// The program.
     pub program: String,
@@ -272,8 +276,8 @@ pub struct Process {
     pub stdout: StreamReader<u8>,
     /// The standard error.
     pub stderr: StreamReader<u8>,
-    /// The exit status, available once the program exits.
-    pub status: FutureReader<i32>,
+    /// How the program ended, available once it ends.
+    pub status: FutureReader<Exit>,
 }
 
 impl fmt::Debug for Process {
@@ -317,8 +321,8 @@ impl Process {
     ///
     /// # Errors
     ///
-    /// Returns [`Exited`], with the last lines of standard error, if the program exits with a
-    /// nonzero status.
+    /// Returns [`Exited`], with the last lines of standard error, if the program does not exit
+    /// with status 0.
     pub async fn output(self) -> std::result::Result<Vec<u8>, Exited> {
         let Process {
             program,
@@ -330,7 +334,7 @@ impl Process {
         let stdout = stdout.collect().await;
         let stderr = stderr.await.unwrap_or_default();
         let status = status.await;
-        if status == 0 {
+        if status.success() {
             return Ok(stdout);
         }
         let stderr = String::from_utf8_lossy(&stderr);
