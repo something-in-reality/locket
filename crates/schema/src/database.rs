@@ -11,6 +11,12 @@
 //!
 //! An event of one of locket's topics is written with [`Put::set`], [`Put::publish`] and
 //! [`Put::delete`], and read back as its type with [`Record::decode`].
+//!
+//! [`Append`], [`Subscribe`] and [`Read`] are the requests of `locket:database/database`, as a
+//! kernel sends them to `database` in a message. The body of each put that has one is a stream of
+//! the message, in the order of the puts. The response to [`Subscribe`] has one stream, whose
+//! frames are the subscription's items, each [`Item`] as postcard, ending with the subscription's
+//! error if it ends with one; the response to [`Read`] has one stream, the body's bytes.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -27,6 +33,8 @@ use crate::{ParseError, Principal, Result, TopicName, Transient};
 mod topic;
 
 pub use topic::{Followed, Subscription, Topic};
+
+include!(concat!(env!("OUT_DIR"), "/database/database.rs"));
 
 /// The maximum size of an event's value, in bytes: 1 MiB.
 pub const VALUE: usize = 1 << 20;
@@ -581,9 +589,12 @@ mod tests {
             Conflict 41d2b06e1ae4bb7d
             Start 676f5c1fd20b5e7c
             Item 27fe4fd56e7e599a
+            Append 1f3a225f0197909e
+            Subscribe 1d902cd7e722878f
+            Read 4ee3c36702bed291
         "#]]
         .assert_eq(&schemas!(
-            Record, Put, Offset, Hash, Body, Conflict, Start, Item
+            Record, Put, Offset, Hash, Body, Conflict, Start, Item, Append, Subscribe, Read
         ));
     }
 }

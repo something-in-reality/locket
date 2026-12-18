@@ -1,7 +1,8 @@
-//! The requests of `locket:database/peer` an instance answers, and who may send each: Raft's
-//! messages, `hello`, `read-index`, `submit`, `fetch` and `store` come only from a member's
+//! The requests an instance answers. Those of `locket:database/peer`, and who may send each:
+//! Raft's messages, `hello`, `read-index`, `submit`, `fetch` and `store` come only from a member's
 //! `database`; `append`, `subscribe` and `read` from any host's `database`, for an author on its
-//! own host, or from the operator, for the operator.
+//! own host, or from the operator, for the operator. Those of `locket:database/database`
+//! ([`operation`]), each the operation of the principal that sent it.
 
 use std::io::Write as _;
 use std::sync::Arc;
@@ -9,11 +10,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures::StreamExt as _;
 use openraft::raft::{AppendEntriesRequest, StreamAppendResult, VoteRequest};
-use schema::{Error as Refused, Name, Principal, native};
+use schema::Request as _;
+use schema::database::{Append, Database as _, Read, Subscribe};
+use schema::{Error as Refused, Name, Principal, TopicName, native};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::client::Items;
+use crate::client::{Client, Items};
 use crate::error::Result;
 use crate::member::Member;
 use crate::network::Answered;
@@ -167,6 +170,65 @@ pub(crate) async fn handle(
             spoken(&speaker, &read.author)?;
             let member = member.ok_or_else(|| schema::Error::Retry("not a member".into()))?;
             Ok(streamed(member.read(read.author, read.hash).await, serial))
+        }
+        function => Err(refused(&format!("`database` has no function `{function}`"))),
+    }
+}
+
+/// Handles `message`, the values of the request `function` of `locket:database/database`, as an
+/// operation of `client`: an [`Append`], whose bodies are the message's streams in order, a
+/// [`Subscribe`] or a [`Read`].
+///
+/// # Errors
+///
+/// Returns [`schema::Error::Reject`] if the request does not decode, and the operation's error.
+pub(crate) async fn operation(
+    client: &Client,
+    function: &str,
+    message: Message,
+) -> schema::Result<Message> {
+    let Message { value, streams } = message;
+    match function {
+        Append::FUNCTION => {
+            let Append { batch } = schema::decode(&value)?;
+            let mut streams = streams.into_iter();
+            let mut missing = false;
+            let batch = (batch.into_iter())
+                .map(|put| {
+                    put.map_body(|()| {
+                        streams.next().unwrap_or_else(|| {
+                            missing = true;
+                            futures::stream::empty().boxed()
+                        })
+                    })
+                })
+                .collect();
+            if missing {
+                return Err(refused("a put's body has no bytes"));
+            }
+            let appended = client.append(batch).await?;
+            Ok(Message::from(schema::encode(&appended)))
+        }
+        Subscribe::FUNCTION => {
+            let Subscribe { topic, key, start } = schema::decode(&value)?;
+            let topic: TopicName = topic.parse()?;
+            let items = client.subscribe(&topic, key.as_deref(), start).await?;
+            let frames = items.flat_map(|item| match item {
+                Ok(item) => net::framed(futures::stream::iter([item])),
+                Err(error) => futures::stream::iter([Err(error.into())]).boxed(),
+            });
+            Ok(Message {
+                value: schema::encode(&()),
+                streams: vec![frames.boxed()],
+            })
+        }
+        Read::FUNCTION => {
+            let Read { hash } = schema::decode(&value)?;
+            let contents = client.read(&hash).await?;
+            Ok(Message {
+                value: schema::encode(&()),
+                streams: vec![contents],
+            })
         }
         function => Err(refused(&format!("`database` has no function `{function}`"))),
     }

@@ -2,7 +2,7 @@
 //! that fails is restarted, and a host runs exactly what the newest signed declaration specifies.
 
 use std::assert_matches;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -569,6 +569,21 @@ fn a_status_event_is_published_at_each_change() {
             (host, status)
         });
         assert_eq!(sim.table::<Status>().await, statuses.into());
+    });
+}
+
+#[test]
+fn the_kernels_status_is_authored_by_the_kernel_through_its_route() {
+    each_seed(async || {
+        let sim = Sim::builder(locket()).start().await;
+        sim.settled().await;
+        let records = sim.records(&Status::TOPIC).await;
+        let authors: BTreeSet<(String, Principal)> = records
+            .into_iter()
+            .map(|record| (record.key, record.author))
+            .collect();
+        let kernels = HOSTS.map(|host| (host.to_string(), Principal::Component(kernel(host))));
+        assert_eq!(authors, kernels.into());
     });
 }
 

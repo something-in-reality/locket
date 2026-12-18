@@ -104,14 +104,7 @@ impl crate::Native for Native {
             interface.to_owned(),
             function.to_owned(),
         );
-        Box::pin(async move {
-            if interface != PEER {
-                return Err(Error::Reject(format!(
-                    "`database` does not handle `{interface}`"
-                )));
-            }
-            database.handle(&from, &function, message).await
-        })
+        Box::pin(async move { database.handle(&from, &interface, &function, message).await })
     }
 
     fn state(&self) -> watch::Receiver<schema::kernel::State> {

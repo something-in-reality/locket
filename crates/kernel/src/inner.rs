@@ -140,8 +140,6 @@ pub(crate) struct Inner {
     pub(crate) stored: database::Database,
     /// The host's programs, which the grant `proc` runs.
     pub(crate) proc: Arc<dyn Proc>,
-    /// The database, as accessed by the kernel's principal.
-    pub(crate) database: database::Client,
     /// The applied declaration, the kernel's membership: who it admits, and which hosts store
     /// the database's members.
     applied: watch::Sender<Option<Arc<Declaration>>>,
@@ -228,7 +226,6 @@ impl Inner {
             randomness,
         );
         let stored = database.database.clone();
-        let own = stored.client(identity.principal(&Name::from_static(native::KERNEL)));
         natives.insert(Name::from_static(native::DATABASE), Arc::new(database));
         let (diagnostics, published) = mpsc::channel(DIAGNOSTICS);
         let inner = Arc::new_cyclic(|me: &Weak<Inner>| Inner {
@@ -246,7 +243,6 @@ impl Inner {
             natives,
             stored,
             proc,
-            database: own,
             applied,
             kept: Mutex::default(),
             declaring: Mutex::default(),

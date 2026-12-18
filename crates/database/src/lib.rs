@@ -36,7 +36,7 @@ use object_store::client::{HttpError, HttpRequest, HttpResponse};
 use parking_lot::Mutex;
 use schema::declaration::Declaration;
 use schema::kernel::State;
-use schema::{Name, Principal};
+use schema::{Name, Principal, interface};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -181,8 +181,9 @@ impl Database {
         Client::new(Arc::clone(&self.shared), author)
     }
 
-    /// Handles `message`, the values of the request `function` of `locket:database/peer`, which
-    /// `from` sent and its kernel admitted, and returns the response.
+    /// Handles `message`, the values of the request `function` of `interface`, which `from` sent
+    /// and its kernel admitted, and returns the response: a request of `locket:database/peer`
+    /// from another instance, or one of `locket:database/database`, the operations of `from`.
     ///
     /// # Errors
     ///
@@ -191,10 +192,20 @@ impl Database {
     pub async fn handle(
         &self,
         from: &Principal,
+        interface: &str,
         function: &str,
         message: Message,
     ) -> schema::Result<Message> {
-        serve::handle(&self.shared, from, function, message).await
+        match interface {
+            interface::database::PEER => serve::handle(&self.shared, from, function, message).await,
+            interface::database::DATABASE => {
+                let client = self.client(from.clone());
+                serve::operation(&client, function, message).await
+            }
+            interface => Err(schema::Error::Reject(format!(
+                "`database` does not handle `{interface}`"
+            ))),
+        }
     }
 
     /// Returns a receiver of the instance's state: running as a client, or as a member once its

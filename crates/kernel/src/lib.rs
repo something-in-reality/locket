@@ -428,11 +428,12 @@ impl Builder {
         engine::create().map_err(Error::Engine)?;
         let (inner, diagnostics) = Inner::start(self).await?;
         let weak = Arc::downgrade(&inner);
+        let routed = own::Routed::new(&inner);
         let mut tasks = vec![
             tokio::spawn(wire::accept(weak.clone(), inner.endpoint.clone())),
             tokio::spawn(own::read(
                 weak.clone(),
-                inner.database.clone(),
+                routed.clone(),
                 inner.declarations(),
             )),
         ];
@@ -440,12 +441,9 @@ impl Builder {
             tasks.push(tokio::spawn(own::publish_status(
                 weak,
                 inner.changed.clone(),
-                inner.database.clone(),
+                routed.clone(),
             )));
-            tasks.push(tokio::spawn(own::publish_diagnostics(
-                diagnostics,
-                inner.database.clone(),
-            )));
+            tasks.push(tokio::spawn(own::publish_diagnostics(diagnostics, routed)));
         }
         Ok(Kernel {
             inner,
