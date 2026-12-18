@@ -160,7 +160,8 @@ impl State {
             proc: proc::Granted::new(&grants.proc, inner.proc.clone()),
             sockets: Arc::clone(&inner.sockets),
             memory: Memory {
-                limit: usize::try_from(component.memory).unwrap_or(usize::MAX),
+                limit: (component.memory)
+                    .map_or(usize::MAX, |memory| usize::try_from(memory).unwrap_or(usize::MAX)),
                 used: 0,
             },
         })

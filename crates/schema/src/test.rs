@@ -130,7 +130,7 @@ pub fn declaration() -> Declaration {
         hostnames: vec![HOSTNAME],
         settings: BTreeMap::new(),
         grants: Grants::default(),
-        memory: MEMORY,
+        memory: Some(MEMORY),
     };
     components.insert(SITE, site);
     for (name, world, grants) in native::components() {
@@ -141,7 +141,7 @@ pub fn declaration() -> Declaration {
             hostnames: Vec::new(),
             settings: BTreeMap::new(),
             grants,
-            memory: 0,
+            memory: None,
         };
         components.insert(name, native);
     }

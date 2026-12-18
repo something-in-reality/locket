@@ -253,7 +253,7 @@ mod tests {
             hostnames: Vec::new(),
             settings: BTreeMap::new(),
             grants: Grants::default(),
-            memory: 0,
+            memory: None,
         }
     }
 

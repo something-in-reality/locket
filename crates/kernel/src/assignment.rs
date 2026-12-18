@@ -74,7 +74,7 @@ impl Assignment {
                 hostnames: Vec::new(),
                 settings: BTreeMap::new(),
                 grants,
-                memory: 0,
+                memory: None,
             });
         }
         let reachable = components.clone();
@@ -132,7 +132,7 @@ mod tests {
             hostnames: Vec::new(),
             settings: BTreeMap::new(),
             grants: Default::default(),
-            memory: 1 << 20,
+            memory: Some(1 << 20),
         }
     }
 

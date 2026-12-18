@@ -100,7 +100,7 @@ pub fn command(
             hostnames: Vec::new(),
             settings,
             grants,
-            memory: stated.component.memory,
+            memory: Some(stated.component.memory),
         };
         command.insert(name.clone(), component);
     }
@@ -275,7 +275,7 @@ impl Manifest<'_> {
                 hostnames: Vec::new(),
                 settings: BTreeMap::new(),
                 grants,
-                memory: 0,
+                memory: None,
             };
             components.insert(name, component);
         }
@@ -714,7 +714,7 @@ fn placed(
         hostnames: Vec::new(),
         settings,
         grants,
-        memory: stated.component.memory,
+        memory: Some(stated.component.memory),
     })
 }
 

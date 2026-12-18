@@ -328,9 +328,9 @@ pub struct Component {
     pub settings: BTreeMap<String, Setting>,
     /// What the component's imports may access.
     pub grants: Grants,
-    /// The maximum memory of an instance, in bytes. A native component uses the kernel's memory
-    /// and specifies 0.
-    pub memory: u64,
+    /// The maximum memory of an instance, in bytes, or `None` for a native component, which uses
+    /// the kernel's memory.
+    pub memory: Option<u64>,
 }
 
 impl Component {
@@ -1199,11 +1199,11 @@ mod tests {
     fn schemas() {
         expect![[r#"
             Signed f080ca28107b4521
-            Declaration 1a186379eb177d22
+            Declaration 57e49a34270b95ca
             Host 3d9f505c5c9abad6
             Platform 4ca45adfd164c8cd
             Machine b8be30b0b91c6c78
-            Component bbbad44db127cf03
+            Component a20ae93f4752114d
             Source 7b97a36c0cd0e7c5
             World 8f906a1f47187c91
             Setting 7abaeaeaa71feb77

@@ -731,7 +731,7 @@ mod tests {
             .remove(&SITE)
             .expect("the canonical locket states `site`");
         let restated = Component {
-            memory: 2 * site.memory,
+            memory: site.memory.map(|memory| 2 * memory),
             ..site.clone()
         };
         (site, restated)
