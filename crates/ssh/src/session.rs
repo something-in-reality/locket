@@ -455,3 +455,160 @@ fn threaded(mut input: impl io::Read + Send + 'static) -> io::Result<UnixStream>
     reader.set_nonblocking(true)?;
     UnixStream::from_std(reader)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+
+    use identity::{Locket, Name, Root, Seed};
+    use russh::server::{self, Auth, ChannelOpenHandle, VerifiedPublicKey};
+    use russh::{ChannelId, Sig};
+    use ssh_key::PrivateKey;
+    use ssh_key::private::{EcdsaKeypair, EcdsaPrivateKey};
+    use ssh_key::public::EcdsaPublicKey;
+    use tokio::io::DuplexStream;
+
+    use super::*;
+    use crate::keys::{HOST_KEY, SHELL};
+
+    /// The host whose sshd a test reaches.
+    const HOST: Name = Name::from_static("dev-3");
+
+    /// The one user the stand-in sshd admits.
+    const ROOT: &str = "root";
+
+    /// Returns the locket whose operator a test is.
+    fn locket() -> Seed<Locket> {
+        let root = Seed::<Root>::from_hex(&"07".repeat(32)).expect("64 hex characters");
+        root.child(&Name::from_static("dev"))
+    }
+
+    /// Returns the host key that `shell` on `host` is granted, as the host's sshd reads it.
+    fn host_key(locket: &Seed<Locket>, host: &Name) -> PrivateKey {
+        let key = locket
+            .child(host)
+            .component(&SHELL)
+            .named_p256_key(HOST_KEY);
+        let point = key.verifying_key().to_sec1_point(false);
+        let Ok(EcdsaPublicKey::NistP256(public)) =
+            EcdsaPublicKey::from_sec1_bytes(point.as_bytes())
+        else {
+            panic!("a P-256 key is a NIST P-256 point");
+        };
+        let private = EcdsaPrivateKey::from(<[u8; 32]>::from(key.to_bytes()));
+        PrivateKey::from(EcdsaKeypair::NistP256 { public, private })
+    }
+
+    /// A stand-in for the host's `sshd -i`: it presents its host key, admits [`ROOT`] by the
+    /// operator's key alone, and ends each command with `exit`.
+    struct Sshd {
+        operator: PublicKey,
+        exit: Exit,
+    }
+
+    impl server::Handler for Sshd {
+        type Error = russh::Error;
+
+        async fn auth_publickey(
+            &mut self,
+            user: &str,
+            key: VerifiedPublicKey<'_>,
+        ) -> Result<Auth, russh::Error> {
+            let admitted = user == ROOT && key.public_key.key_data() == self.operator.key_data();
+            Ok(if admitted {
+                Auth::Accept
+            } else {
+                Auth::reject()
+            })
+        }
+
+        async fn channel_open_session(
+            &mut self,
+            _: Channel<server::Msg>,
+            reply: ChannelOpenHandle,
+            _: &mut server::Session,
+        ) -> Result<(), russh::Error> {
+            reply.accept().await;
+            Ok(())
+        }
+
+        async fn exec_request(
+            &mut self,
+            channel: ChannelId,
+            _: &[u8],
+            session: &mut server::Session,
+        ) -> Result<(), russh::Error> {
+            session.channel_success(channel)?;
+            match self.exit.clone() {
+                Exit::Status(status) => session.exit_status_request(channel, status)?,
+                Exit::Signal(sig) => session.exit_signal_request(channel, sig, false, "", "")?,
+            }
+            session.eof(channel)?;
+            session.close(channel)
+        }
+    }
+
+    /// Returns a stream to a stand-in sshd that presents `host_key`, admits the operator of
+    /// `keys`, and ends each command with `exit`.
+    fn sshd(host_key: PrivateKey, keys: &ClientKeys, exit: Exit) -> DuplexStream {
+        let (client, served) = tokio::io::duplex(1 << 16);
+        let config = server::Config {
+            keys: vec![host_key],
+            auth_rejection_time: Duration::ZERO,
+            ..server::Config::default()
+        };
+        let sshd = Sshd {
+            operator: keys.operator_key().public_key().clone(),
+            exit,
+        };
+        tokio::spawn(async move {
+            if let Ok(running) = server::run_stream(Arc::new(config), served, sshd).await {
+                // The session ends when the client disconnects, refused or done.
+                drop(running.await);
+            }
+        });
+        client
+    }
+
+    /// Returns how `argv` exits in a session with a stand-in sshd that ends it with `exit`.
+    async fn run(argv: &[&str], exit: Exit) -> Result<Exit> {
+        let locket = locket();
+        let keys = ClientKeys::new(&locket, &HOST);
+        let stream = sshd(host_key(&locket, &HOST), &keys, exit);
+        let session = Session::connect(stream, &keys, ROOT).await?;
+        let argv: Vec<String> = argv.iter().map(|word| (*word).to_owned()).collect();
+        let (input, output, error) = (tokio::io::empty(), tokio::io::sink(), tokio::io::sink());
+        session.exec(&argv, input, output, error).await
+    }
+
+    #[tokio::test]
+    async fn a_host_key_other_than_the_derived_one_is_refused() {
+        let locket = locket();
+        let keys = ClientKeys::new(&locket, &HOST);
+        let another = host_key(&locket, &Name::from_static("dev-4"));
+        let stream = sshd(another, &keys, Exit::Status(0));
+        let connected = Session::connect(stream, &keys, ROOT).await;
+        assert_matches!(connected, Err(Error::HostKey));
+    }
+
+    #[tokio::test]
+    async fn a_user_the_host_does_not_admit_is_refused_by_name() {
+        let locket = locket();
+        let keys = ClientKeys::new(&locket, &HOST);
+        let stream = sshd(host_key(&locket, &HOST), &keys, Exit::Status(0));
+        let connected = Session::connect(stream, &keys, "nobody").await;
+        assert_matches!(connected, Err(Error::Refused { user }) if user == "nobody");
+    }
+
+    #[tokio::test]
+    async fn a_commands_exit_status_is_its_exit_code() {
+        let exit = run(&["false"], Exit::Status(3)).await;
+        assert_matches!(exit.map(|exit| exit.code()), Ok(3));
+    }
+
+    #[tokio::test]
+    async fn a_command_ended_by_a_signal_exits_128_plus_its_number() {
+        let exit = run(&["sleep", "60"], Exit::Signal(Sig::TERM)).await;
+        assert_matches!(exit.map(|exit| exit.code()), Ok(143));
+    }
+}

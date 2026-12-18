@@ -13,7 +13,7 @@ use ssh_key::{PrivateKey, PublicKey};
 use zeroize::Zeroizing;
 
 /// The name of the component whose granted key is a host's host key.
-const SHELL: Name = Name::from_static("shell");
+pub(crate) const SHELL: Name = Name::from_static("shell");
 
 /// The name of the host key in the grant `keys` of `shell`.
 pub(crate) const HOST_KEY: &str = "host-key";
