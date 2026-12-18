@@ -13,6 +13,7 @@ cargo-fuzz = true
 
 [dependencies]
 bytes = "1"
+cloudflare = { path = "../components/infrastructure/cloudflare" }
 futures = { version = "0.3", default-features = false, features = ["executor", "std"] }
 identity = { path = "../crates/identity" }
 libfuzzer-sys = "0.4"
@@ -30,6 +31,13 @@ bench = false
 [[bin]]
 name = "frames"
 path = "fuzz_targets/frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "record-data"
+path = "fuzz_targets/record_data.rs"
 test = false
 doc = false
 bench = false

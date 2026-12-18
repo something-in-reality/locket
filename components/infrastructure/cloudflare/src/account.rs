@@ -20,9 +20,10 @@ use std::str::FromStr;
 
 use infrastructure::account::resource;
 use locket::schema::provider::Resource;
-use locket::schema::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::error::Error;
 
 /// The kind of a zone's setting.
 pub(crate) const SETTING: &str = "setting";
@@ -48,10 +49,9 @@ impl FromStr for Settings {
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] naming the part of the settings that is malformed.
-    fn from_str(text: &str) -> Result<Settings> {
-        serde_json::from_str(text)
-            .map_err(|error| Error::Reject(format!("invalid zone settings: {error}")))
+    /// [`Error::Settings`], whose source names the part of the settings that is malformed.
+    fn from_str(text: &str) -> Result<Settings, Error> {
+        serde_json::from_str(text).map_err(Error::Settings)
     }
 }
 
@@ -258,4 +258,24 @@ pub(crate) fn put(held: &Value, from: &Value, to: &Value) -> Value {
         (field.clone(), value)
     });
     Value::Object(fields.collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+
+    use super::Settings;
+    use crate::error::Error;
+
+    #[test]
+    fn settings_with_a_field_or_value_the_reference_does_not_list_are_refused() {
+        let refused = [
+            r#"{ "settings": {}, "bots": {} }"#,
+            r#"{ "bot-management": { "fight_mode": true, "ai_scrapers": "block" } }"#,
+            r#"{ "bot-management": { "ai_training": "allow" } }"#,
+        ];
+        for settings in refused {
+            assert_matches!(settings.parse::<Settings>(), Err(Error::Settings(_)));
+        }
+    }
 }

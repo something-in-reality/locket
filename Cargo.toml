@@ -36,6 +36,8 @@ missing_docs = "warn"
 missing_debug_implementations = "warn"
 unreachable_pub = "warn"
 unused_qualifications = "warn"
+# cargo-fuzz sets `cfg(fuzzing)` for every crate it builds, which reaches a crate's parser.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [workspace.lints.rustdoc]
 broken_intra_doc_links = "warn"

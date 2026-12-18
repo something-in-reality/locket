@@ -25,13 +25,18 @@ use locket::setting;
 use locket::types;
 
 use crate::account::Settings;
+use crate::error::Error;
 use crate::zone::{Things, Zone};
 
 mod account;
 mod client;
 mod dns;
+mod error;
 mod wire;
 mod zone;
+
+#[cfg(fuzzing)]
+pub use dns::fuzz;
 
 /// The setting that contains the API token.
 pub(crate) const TOKEN: &str = "token";
@@ -81,8 +86,8 @@ impl Accounts for Component {
 ///
 /// # Errors
 ///
-/// [`Error::Reject`](locket::schema::Error::Reject) if a record's data does not match its type.
-fn canonical(records: &[Record]) -> Result<Vec<Record>> {
+/// [`Error::Data`] if a record's data does not match its type.
+fn canonical(records: &[Record]) -> std::result::Result<Vec<Record>, Error> {
     let mut canonical: Vec<Record> = Vec::with_capacity(records.len());
     for record in records {
         let record = dns::canonical(record)?;

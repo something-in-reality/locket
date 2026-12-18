@@ -4,16 +4,17 @@
 use std::cell::RefCell;
 
 use infrastructure::account::{read, resource, state};
-use infrastructure::{Held, Kind};
+use infrastructure::{Held, Kind, Refused};
+use locket::schema::Result;
 use locket::schema::identity::{Id, Locket};
 use locket::schema::provider::Resource;
 use locket::schema::provider::dns::Record;
-use locket::schema::{Error, Result};
 use serde_json::Value;
 
 use crate::account::{self, BOT_MANAGEMENT, SETTING};
 use crate::client::Client;
 use crate::dns;
+use crate::error::Error;
 use crate::wire::{DnsRecord, Setting};
 
 /// A zone for the duration of one request: the client, the zone's name, the locket's id, the
@@ -56,14 +57,17 @@ impl Zone {
     }
 
     /// Removes the locket's record `record` from the records read, and returns its id.
-    fn take(&self, record: &Record) -> Result<String> {
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Moved`] if the records read contain no record equal to `record` that the
+    /// locket owns.
+    fn take(&self, record: &Record) -> Result<String, Refused> {
         let mut records = self.records.borrow_mut();
         let found = records
             .iter()
             .position(|held| dns::is(held, record, &self.locket));
-        let found = found.ok_or_else(|| {
-            Error::Reject(format!("record `{record}` is not owned by this locket"))
-        })?;
+        let found = found.ok_or_else(|| Refused::Moved(dns::resource(record)))?;
         Ok(records.remove(found).id)
     }
 
@@ -104,12 +108,7 @@ impl Zone {
                 let put = self.client.put_bot_management(&id, &fields).await?;
                 account::bot_management(put)
             }
-            _ => {
-                return Err(Error::Reject(format!(
-                    "zone `{}` has no {} `{}`",
-                    self.name, to.kind, to.name
-                )));
-            }
+            _ => return Err(absent(&self.name, to).into()),
         };
         Ok(resource(&to.kind, &to.name, &value))
     }
@@ -130,15 +129,7 @@ impl Kind for Records {
     }
 
     async fn list(zone: &Zone, stated: &[Record]) -> Result<Vec<Held<Record>>> {
-        if let Some(record) = stated
-            .iter()
-            .find(|record| !dns::within(&zone.name, &record.name))
-        {
-            return Err(Error::Reject(format!(
-                "zone `{}` has no `{}`",
-                zone.name, record.name
-            )));
-        }
+        dns::within(&zone.name, stated)?;
         let records = zone.client.records(&zone.id().await?).await?;
         let held = records.iter().filter_map(|record| {
             Some(Held {
@@ -153,18 +144,20 @@ impl Kind for Records {
 
     async fn create(zone: &Zone, record: &Record, (): ()) -> Result<Record> {
         let write = dns::write(record, &infrastructure::owner(&zone.locket))?;
-        made(&zone.client.create_record(&zone.id().await?, &write).await?)
+        Ok(made(
+            &zone.client.create_record(&zone.id().await?, &write).await?,
+        )?)
     }
 
     async fn update(zone: &Zone, from: &Record, to: &Record) -> Result<Record> {
         let id = zone.take(from)?;
         let write = dns::write(to, &infrastructure::owner(&zone.locket))?;
-        made(
+        Ok(made(
             &zone
                 .client
                 .change_record(&zone.id().await?, &id, &write)
                 .await?,
-        )
+        )?)
     }
 
     async fn delete(zone: &Zone, record: &Record) -> Result<()> {
@@ -174,17 +167,45 @@ impl Kind for Records {
 }
 
 /// Returns the record that Cloudflare's response reports as stored.
-fn made(record: &DnsRecord) -> Result<Record> {
-    dns::held(record).ok_or_else(|| {
-        Error::Reject(format!(
-            "failed to read record `{}` in the response",
-            record.name
-        ))
+///
+/// # Errors
+///
+/// [`Error::Unread`] if the record does not read as data of its type.
+fn made(record: &DnsRecord) -> Result<Record, Error> {
+    dns::held(record).ok_or_else(|| Error::Unread {
+        name: record.name.clone(),
     })
 }
 
+/// Returns each thing of `stated` as it exists in a zone whose settings are `settings` and whose
+/// bot management is `bot` if it was read. A thing the zone does not have is omitted, so a plan
+/// creates it.
+fn existing(stated: &[Resource], settings: &[Setting], bot: Option<&Value>) -> Vec<Held<Resource>> {
+    let existing = stated.iter().filter_map(|thing| {
+        let value = match thing.kind.as_str() {
+            SETTING => (settings.iter())
+                .find(|setting| setting.id == thing.name)
+                .map(|setting| setting.value.clone().unwrap_or(Value::Null)),
+            BOT_MANAGEMENT => bot.cloned(),
+            _ => None,
+        };
+        Some(Held::owned(resource(&thing.kind, &thing.name, &value?)))
+    });
+    existing.collect()
+}
+
+/// Returns the error for `thing`, which the zone `zone` does not have.
+fn absent(zone: &str, thing: &Resource) -> Error {
+    Error::Absent {
+        zone: zone.to_owned(),
+        kind: thing.kind.clone(),
+        name: thing.name.clone(),
+    }
+}
+
 /// The things a zone's settings configure: each setting and the bot management. Each exists as
-/// long as the zone does, is read only if configured, and is never deleted.
+/// long as the zone does, is read only if configured, and is never created or deleted: a plan
+/// that configures a setting the zone does not have is refused.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Things;
 
@@ -211,17 +232,7 @@ impl Kind for Things {
         } else {
             None
         };
-        let held = stated.iter().filter_map(|thing| {
-            let value = match thing.kind.as_str() {
-                SETTING => settings
-                    .iter()
-                    .find(|setting| setting.id == thing.name)
-                    .map(|setting| setting.value.clone().unwrap_or(Value::Null)),
-                _ => bot.clone(),
-            }?;
-            Some(Held::owned(resource(&thing.kind, &thing.name, &value)))
-        });
-        Ok(held.collect())
+        Ok(existing(stated, &settings, bot.as_ref()))
     }
 
     async fn create(zone: &Zone, thing: &Resource, (): ()) -> Result<Resource> {
@@ -233,9 +244,101 @@ impl Kind for Things {
     }
 
     async fn delete(_: &Zone, thing: &Resource) -> Result<()> {
-        Err(Error::Reject(format!(
-            "{} `{}` belongs to the zone and cannot be deleted",
-            thing.kind, thing.name
-        )))
+        let undeletable = Error::Undeletable {
+            kind: thing.kind.clone(),
+            name: thing.name.clone(),
+        };
+        Err(undeletable.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+
+    use infrastructure::account::resource;
+    use infrastructure::{Kind as _, Refused};
+    use locket::schema::provider::dns::{Kind, Record};
+    use locket::schema::test;
+    use serde_json::json;
+
+    use super::{Things, Zone, existing, made};
+    use crate::account::{BOT_MANAGEMENT, SETTING};
+    use crate::dns;
+    use crate::error::Error;
+    use crate::wire::{DnsRecord, Setting};
+
+    /// Returns the zone `example.org` of the canonical locket.
+    fn zone() -> Zone {
+        let locket = test::root(0).child(&test::LOCKET).id();
+        Zone::new("token".to_owned(), "example.org", locket)
+    }
+
+    /// Returns the record of type `kind` named `name`, as Cloudflare stores it, with `content`
+    /// and no comment.
+    fn stored(kind: &str, name: &str, content: &str) -> DnsRecord {
+        DnsRecord {
+            id: "023e105f4ecef8ad9ca31a8372d0c353".to_owned(),
+            kind: kind.to_owned(),
+            name: name.to_owned(),
+            content: content.to_owned(),
+            priority: None,
+            data: None,
+            comment: None,
+        }
+    }
+
+    #[test]
+    fn a_change_to_a_record_the_locket_does_not_own_is_refused_as_moved() {
+        let zone = zone();
+        let record = Record {
+            name: "example.org".to_owned(),
+            kind: Kind::A,
+            value: "192.0.2.1".to_owned(),
+        };
+        *zone.records.borrow_mut() = vec![stored("A", "example.org", "192.0.2.1")];
+        assert_matches!(
+            zone.take(&record),
+            Err(Refused::Moved(moved)) if moved == dns::resource(&record)
+        );
+    }
+
+    #[test]
+    fn a_stored_record_that_does_not_read_as_its_type_is_refused() {
+        let srv = stored("SRV", "_sip._tcp.example.org", "");
+        assert_matches!(
+            made(&srv),
+            Err(Error::Unread { name }) if name == "_sip._tcp.example.org"
+        );
+    }
+
+    #[test]
+    fn a_setting_the_zone_does_not_have_is_not_held() {
+        let stated = [
+            resource(SETTING, "ssl", &json!("strict")),
+            resource(SETTING, "always_use_tls", &json!("on")),
+        ];
+        let settings = [Setting {
+            id: "ssl".to_owned(),
+            value: Some(json!("full")),
+        }];
+        let held = existing(&stated, &settings, None);
+        let names: Vec<&str> = held.iter().map(|held| held.thing.name.as_str()).collect();
+        assert_eq!(names, ["ssl"]);
+    }
+
+    #[tokio::test]
+    async fn the_bot_management_is_never_deleted() {
+        let thing = resource(
+            BOT_MANAGEMENT,
+            "example.org",
+            &json!({ "fight_mode": true }),
+        );
+        let undeletable = Error::Undeletable {
+            kind: BOT_MANAGEMENT.to_owned(),
+            name: "example.org".to_owned(),
+        };
+        let deleted = Things::delete(&zone(), &thing).await;
+        assert_eq!(deleted, Err(undeletable.into()));
     }
 }
