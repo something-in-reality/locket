@@ -1,7 +1,8 @@
 # The flake's checks, over the fixture locket in checks/fixture/ and the fixture chain in
 # checks/chain/: `evaluation` and `modules`, rules that span modules or a module and the locket's
-# files, each holding once it evaluates; and what a host installs, built: `package`, `image` on
-# Linux, and `app`, the app template built by `lib.app`. The gate's steps run cargo's formatting,
+# files, each holding once it evaluates; what a host installs, built: `package`, `image` on
+# Linux, and `app`, the app template built by `lib.app`; and `launcher`, the Mac's launcher,
+# which no cargo builds, linted as the workspace is. The gate's steps run cargo's formatting,
 # lints and tests; no check repeats them.
 #
 # `packages.deps` is what the checks reuse from one commit to the next, which the gate's step
@@ -326,6 +327,29 @@ in
       };
       inherit ((lib.importTOML ../Cargo.toml).workspace.package) repository;
 
+      # The workspace's lints, as rustc's flags in the order of their priorities.
+      lints =
+        let
+          declared = (lib.importTOML ../Cargo.toml).workspace.lints;
+          flags =
+            tool: prefix:
+            lib.mapAttrsToList (name: lint: {
+              priority = lint.priority or 0;
+              flag = "--${lint.level or lint}=${prefix}${name}";
+            }) declared.${tool};
+        in
+        map (lint: lint.flag) (
+          lib.sortOn (lint: lint.priority) (flags "rust" "" ++ flags "clippy" "clippy::")
+        );
+
+      # The launcher, a single file that `launcher-nixpkgs`'s rustc builds: clippy with the
+      # workspace's lints, warnings denied, as the gate runs it on the workspace.
+      launcher = pkgs.runCommand "launcher-clippy" { nativeBuildInputs = [ workspace.toolchain ]; } ''
+        clippy-driver --edition 2024 --crate-type bin --emit metadata -o "$TMPDIR/launcher" \
+          ${lib.escapeShellArgs lints} --deny=warnings ${../bin/launcher/main.rs}
+        touch $out
+      '';
+
       # The app template, with the workspace's sources in `locket/`, its dependency on the crate
       # `locket` of locket's repository that crate of them, and the Cargo.lock its first build
       # writes, resolved offline among the crates the workspace's Cargo.lock names.
@@ -346,7 +370,7 @@ in
         evaluation = verdict evaluation;
         modules = verdict modules;
         package = self'.packages.default;
-        inherit app;
+        inherit app launcher;
       }
       // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
         image = fixture.packages.${system}.image;
