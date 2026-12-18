@@ -315,7 +315,11 @@ impl Guest for Probe {
         reached?;
         let rows = table.iter().filter_map(|(key, event)| {
             let value = event.value.as_ref().map(schema::encode);
-            Some((key?.to_owned(), event.offset.into(), value.unwrap_or_default()))
+            Some((
+                key?.to_owned(),
+                event.offset.into(),
+                value.unwrap_or_default(),
+            ))
         });
         Ok(rows.collect())
     }

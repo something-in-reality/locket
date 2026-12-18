@@ -126,9 +126,10 @@ impl Refusal {
     pub(crate) fn of(error: &Error, serial: u64) -> Refusal {
         let report = schema::Report::new(error).to_string();
         match error {
-            Error::Unavailable(_) | Error::Behind { .. } | Error::Bucket { .. } | Error::Topic(_) => {
-                Refusal::Unavailable(report)
-            }
+            Error::Unavailable(_)
+            | Error::Behind { .. }
+            | Error::Bucket { .. }
+            | Error::Topic(_) => Refusal::Unavailable(report),
             Error::Denied { author, topic, how } => Refusal::Denied {
                 author: author.clone(),
                 topic: topic.clone(),

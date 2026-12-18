@@ -94,7 +94,12 @@ async fn followed(
         };
         let declaration = member.declaration()?;
         let (host, after) = (member.host.clone(), member.store.offset());
-        (member.kernel.clone(), host, declaration.database.clone(), after)
+        (
+            member.kernel.clone(),
+            host,
+            declaration.database.clone(),
+            after,
+        )
     };
     let follow = peer::Follow { after };
     let message = peer::message(&follow, Vec::new());
@@ -176,7 +181,10 @@ async fn fetched(member: &Member, hash: Hash) -> Result<()> {
     }
     let primary = member.declaration()?.database.clone();
     let message = peer::message(&hash, Vec::new());
-    let response = member.kernel.request(&primary, function::FETCH, message).await;
+    let response = member
+        .kernel
+        .request(&primary, function::FETCH, message)
+        .await;
     let ((), mut streams) = peer::answer::<()>(response, None)?;
     let contents = streams
         .pop()

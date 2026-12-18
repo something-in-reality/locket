@@ -15,8 +15,8 @@ use manifest::{Locket, Role};
 use parking_lot::Mutex;
 use schema::certificate::Certificate;
 use schema::database::{
-    Body, Conflict, Database as _, Expected, Hash, Item, Offset, Put, Record, Start,
-    Subscription, Table, VALUE,
+    Body, Conflict, Database as _, Expected, Hash, Item, Offset, Put, Record, Start, Subscription,
+    Table, VALUE,
 };
 use schema::declaration::{Mode, Platform, Signed};
 use schema::kernel::{Diagnostic, Status};
@@ -28,7 +28,6 @@ use tests::guests::probe::bindings::test::probe::probe as guest;
 use tests::guests::probe::{Append, Read};
 use tests::{EPOCH, Exit, Sim, Verb, app, each_seed, host, locket};
 use tokio_util::task::AbortOnDropHandle;
-
 
 /// The kernel, a native component of every host.
 const KERNEL: Name = Name::from_static(native::KERNEL);
@@ -340,7 +339,10 @@ fn a_batch_is_appended_whole_or_not_at_all() {
         appended.expect("no conflict");
         let before = sim.records(&NOTES).await;
         let batch = log
-            .append(vec![note("a", Some(vec![1])), b().expected(Expected::Absent)])
+            .append(vec![
+                note("a", Some(vec![1])),
+                b().expected(Expected::Absent),
+            ])
             .await;
         assert_matches!(batch, Ok(Err(Conflict { index: 1, .. })));
         assert_eq!(sim.records(&NOTES).await, before);
@@ -743,10 +745,7 @@ fn only_the_first_declaration_begins_the_database() {
         let sim = Sim::builder(replicated()).undeclared().start().await;
         let status = sim.component(&kernel(GUEST)).topic::<Status>();
         let unanswered = tokio::time::timeout(BEGUN, status.get(&GUEST)).await;
-        assert!(
-            unanswered.is_err(),
-            "no database answers within {BEGUN:?}"
-        );
+        assert!(unanswered.is_err(), "no database answers within {BEGUN:?}");
         sim.deploy().await;
         assert_matches!(status.get(&GUEST).await, Ok(Some(_)));
     });
@@ -772,7 +771,7 @@ fn a_stranger_reaches_no_member() {
     });
 }
 
-/// Starts the canonical locket with a probe granted to write `topics` on `cloud`, the leader, and
+/// Starts the canonical locket with a probe granted to write `topics` on `cloud`, the primary, and
 /// on `guest`, and returns the probe's placement on each.
 async fn writer(topics: &[TopicName]) -> (Sim, [Placement; 2]) {
     let topics: Vec<(&TopicName, Mode)> = topics.iter().map(|topic| (topic, Mode::Write)).collect();
@@ -908,8 +907,8 @@ fn promoted() -> Locket {
 
 /// Returns the count of each line of `records` that is among `acknowledged`, in order.
 fn counted(records: &[Record], acknowledged: &[u64]) -> Vec<u64> {
-    let lines = (records.iter().cloned())
-        .filter_map(|record| record.decode::<Diagnostic>().ok()?.value);
+    let lines =
+        (records.iter().cloned()).filter_map(|record| record.decode::<Diagnostic>().ok()?.value);
     let counts = lines.filter_map(|line| line.line.parse().ok());
     counts
         .filter(|count| acknowledged.contains(count))

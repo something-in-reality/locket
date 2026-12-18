@@ -446,9 +446,9 @@ mod tests {
         ) -> Result<Self::Items, Error> {
             let events = self.events.lock().expect("unpoisoned").clone();
             let bookmark = Offset::from(u64::try_from(events.len()).expect("few"));
-            let held = events
-                .into_iter()
-                .filter(|event| event.topic == *topic && key.is_none_or(|key| event.key.as_deref() == Some(key)));
+            let held = events.into_iter().filter(|event| {
+                event.topic == *topic && key.is_none_or(|key| event.key.as_deref() == Some(key))
+            });
             let items: Vec<_> = held
                 .map(Item::Event)
                 .chain([Item::Bookmark(bookmark)])

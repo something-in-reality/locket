@@ -216,11 +216,7 @@ impl Bodies {
     ///
     /// Returns the store's failure to begin the read.
     pub(crate) async fn read(place: &Place, hash: Hash) -> Result<Contents> {
-        let read = place
-            .store
-            .get(&path(&hash))
-            .await
-            .map_err(failed)?;
+        let read = place.store.get(&path(&hash)).await.map_err(failed)?;
         let bytes = read
             .into_stream()
             .map_err(|error| schema::Error::Retry(error.to_string()));
@@ -346,7 +342,9 @@ mod tests {
             }
         );
         let moving = bodies.lock().await;
-        Bodies::promote(&place, &staged, &moving).await.expect("promoted");
+        Bodies::promote(&place, &staged, &moving)
+            .await
+            .expect("promoted");
         drop(moving);
         let hash = staged.body.hash;
         assert!(Bodies::contains(&place, &hash).await.expect("listed"));

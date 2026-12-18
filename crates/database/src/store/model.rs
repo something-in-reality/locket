@@ -21,7 +21,10 @@ const KEYS: [Option<&str>; 3] = [None, Some("a"), Some("b")];
 
 /// Returns the topics of the model with their retention.
 fn topics() -> BTreeMap<TopicName, Retention> {
-    BTreeMap::from([(COMPACTED, Retention::Compact), (PERIOD, Retention::Period(60))])
+    BTreeMap::from([
+        (COMPACTED, Retention::Compact),
+        (PERIOD, Retention::Period(60)),
+    ])
 }
 
 /// An event the model keeps.
@@ -80,7 +83,10 @@ impl Model {
     fn append(&mut self, puts: &[Put<Body>]) -> Appended {
         for (index, put) in puts.iter().enumerate() {
             let newest = self.valued(&put.topic, put.key.as_deref());
-            if put.expected.is_some_and(|expected| expected != Expected::of(newest)) {
+            if put
+                .expected
+                .is_some_and(|expected| expected != Expected::of(newest))
+            {
                 let index = u32::try_from(index).expect("a few puts");
                 return Err(Conflict { index, newest });
             }
@@ -144,7 +150,13 @@ impl ReferenceStateMachine for Model {
     fn transitions(state: &Model) -> BoxedStrategy<Transition> {
         let model = state.clone();
         let last = u64::from(state.offset) + 1;
-        let put = (0..2_usize, 0..3_usize, any::<Option<u8>>(), 0..4_u8, 0..=last);
+        let put = (
+            0..2_usize,
+            0..3_usize,
+            any::<Option<u8>>(),
+            0..4_u8,
+            0..=last,
+        );
         let put = put.prop_map(move |(topic, key, value, condition, offset)| {
             let topic = [COMPACTED, PERIOD][topic].clone();
             let key = KEYS[key];

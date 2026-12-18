@@ -170,9 +170,10 @@ pub struct BucketOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
-    /// The host is a voter of the database.
+    /// The host is the database's primary, which one host is.
     Database,
-    /// The host keeps a full copy of the database, which never blocks a write.
+    /// The host follows the database's primary, keeps a copy of it that never blocks a write,
+    /// and can be declared the primary in its place.
     Replica,
     /// The host realises the derivations of its platform.
     Builder,

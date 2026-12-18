@@ -92,6 +92,12 @@ struct Position {
     time: u64,
 }
 
+/// A key of a topic: the topic, and the key, or `None` for its events without one.
+type Slot = (TopicName, Option<String>);
+
+/// The newest event of a [`Slot`]: its offset, and whether it has a value.
+type Newest = (Offset, bool);
+
 /// What expiry does with a key whose newest event, one with a value, expires.
 #[derive(Debug, Clone, Copy)]
 enum Expiry<'a> {
@@ -285,7 +291,7 @@ impl Store {
     }
 
     /// Returns the offset of the newest event of `key` of `topic`, and whether it has a value.
-    fn newest_of(&self, topic: &TopicName, key: Option<&str>) -> Result<Option<(Offset, bool)>> {
+    fn newest_of(&self, topic: &TopicName, key: Option<&str>) -> Result<Option<Newest>> {
         let value = self.newest.get(keyed(topic, key))?;
         value.map(|value| newest_value(&value)).transpose()
     }
@@ -464,7 +470,7 @@ struct Change<'a> {
     position: Option<Position>,
     log: BTreeMap<Offset, Option<(TopicName, bool)>>,
     events: BTreeMap<(TopicName, Offset), Option<Stored>>,
-    newest: BTreeMap<(TopicName, Option<String>), Option<(Offset, bool)>>,
+    newest: BTreeMap<Slot, Option<Newest>>,
     references: BTreeMap<(Hash, Offset), Option<TopicName>>,
     bodies: BTreeMap<Hash, bool>,
     released: BTreeMap<Hash, Option<u64>>,
@@ -495,7 +501,7 @@ impl<'a> Change<'a> {
     }
 
     /// Returns the offset of the newest event of `key` of `topic`, and whether it has a value.
-    fn newest(&self, topic: &TopicName, key: Option<&str>) -> Result<Option<(Offset, bool)>> {
+    fn newest(&self, topic: &TopicName, key: Option<&str>) -> Result<Option<Newest>> {
         match self.newest.get(&(topic.clone(), key.map(str::to_owned))) {
             Some(changed) => Ok(*changed),
             None => self.store.newest_of(topic, key),
@@ -708,8 +714,7 @@ impl<'a> Change<'a> {
         for guard in self.store.released.iter() {
             let (hash, released) = guard.into_inner()?;
             let hash = hash_of(&hash)?;
-            if u64_of(&released)?.saturating_add(GRACE) < time
-                && !self.released.contains_key(&hash)
+            if u64_of(&released)?.saturating_add(GRACE) < time && !self.released.contains_key(&hash)
             {
                 self.released.insert(hash, None);
                 self.bodies.insert(hash, false);
@@ -893,7 +898,7 @@ mod tests {
         }
 
         /// Returns every event of [`NOTES`] as its key, value and body.
-        fn notes(&self) -> Vec<(Option<String>, Option<Vec<u8>>, Option<Body>)> {
+        fn notes(&self) -> Vec<Note> {
             let view = self.store.view();
             let upto = view.offset().expect("an offset");
             let (records, ..) = view
@@ -918,6 +923,9 @@ mod tests {
             records
         }
     }
+
+    /// An event of [`NOTES`] as its key, value and body.
+    type Note = (Option<String>, Option<Vec<u8>>, Option<Body>);
 
     fn note(key: &str, value: Option<u8>) -> Put<Body> {
         Put {
@@ -954,7 +962,10 @@ mod tests {
         };
         assert_eq!(stale, Err(conflict));
         assert_eq!(
-            opened.append(0, &[note("a", None).expected(Expected::Newest(Offset::from(1)))]),
+            opened.append(
+                0,
+                &[note("a", None).expected(Expected::Newest(Offset::from(1)))]
+            ),
             Ok(Offset::from(2))
         );
         let created = opened.append(0, &[note("a", Some(3)).expected(Expected::Absent)]);
@@ -966,8 +977,12 @@ mod tests {
     fn a_period_deletes_what_it_outlives_and_removes_a_newest_value() {
         let opened = Opened::new();
         let topics = BTreeMap::from([(NOTES, Retention::Period(60))]);
-        opened.append(0, &[note("old", Some(1)), note("both", Some(1))]).expect("appended");
-        opened.append(50_000, &[note("both", Some(2))]).expect("appended");
+        opened
+            .append(0, &[note("old", Some(1)), note("both", Some(1))])
+            .expect("appended");
+        opened
+            .append(50_000, &[note("both", Some(2))])
+            .expect("appended");
         opened.retain(70_000, &topics);
         let kept = vec![
             (Some("both".to_owned()), Some(vec![2]), None),
@@ -1023,7 +1038,9 @@ mod tests {
             ..note("a", Some(1))
         };
         assert_matches!(
-            opened.store.append(&Principal::Operator, 0, &[named.clone()]),
+            opened
+                .store
+                .append(&Principal::Operator, 0, std::slice::from_ref(&named)),
             Err(Error::Unavailable(_)),
             "an unheld body is released"
         );
@@ -1048,7 +1065,9 @@ mod tests {
             body: Some(body()),
             ..note("a", Some(1))
         };
-        primary.append(5, &[named, note("b", Some(2))]).expect("appended");
+        primary
+            .append(5, &[named, note("b", Some(2))])
+            .expect("appended");
         primary.append(6, &[note("b", None)]).expect("appended");
         let follower = Opened::new();
         let named = follower
@@ -1068,7 +1087,11 @@ mod tests {
             Some(Offset::from(1))
         );
         let again = follower.store.receive(primary.log(), Offset::from(3));
-        assert_matches!(again, Err(Error::Unavailable(_)), "an offset received twice");
+        assert_matches!(
+            again,
+            Err(Error::Unavailable(_)),
+            "an offset received twice"
+        );
     }
 
     #[test]
@@ -1086,7 +1109,11 @@ mod tests {
     #[test]
     fn a_store_of_another_format_is_refused() {
         let opened = Opened::new();
-        opened.store.meta.insert(FORMAT_KEY, schema::encode(&(FORMAT + 1))).expect("written");
+        opened
+            .store
+            .meta
+            .insert(FORMAT_KEY, schema::encode(&(FORMAT + 1)))
+            .expect("written");
         let Opened { store, directory } = opened;
         drop(store);
         assert_matches!(Store::open(directory.path()), Err(Error::Corrupt(_)));

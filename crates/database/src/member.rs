@@ -7,10 +7,10 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use backon::BackoffBuilder as _;
-use schema::Transient as _;
 use kernel::Handle;
 use parking_lot::Mutex;
 use schema::Name;
+use schema::Transient as _;
 use schema::declaration::Declaration;
 use schema::kernel::{Ended, State};
 use tokio::sync::watch;
@@ -267,7 +267,9 @@ fn retain_topics(member: &Member) -> Result<()> {
     let topics = &declaration.topics;
     let now = member.now();
     crate::blocking(|| match member.role {
-        Role::Primary => member.store.retain(&crate::primary::author(&member.host), now, topics),
+        Role::Primary => member
+            .store
+            .retain(&crate::primary::author(&member.host), now, topics),
         Role::Follower => member.store.expire(now, topics),
     })
 }

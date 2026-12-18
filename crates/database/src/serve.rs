@@ -32,7 +32,9 @@ pub(crate) async fn handle(
 ) -> schema::Result<Message> {
     let speaker = speaker(from)?;
     let declaration = shared.declaration();
-    let serial = declaration.as_ref().map_or(0, |declaration| declaration.serial);
+    let serial = declaration
+        .as_ref()
+        .map_or(0, |declaration| declaration.serial);
     let member = shared.member();
     let primary = || -> schema::Result<Arc<Member>> {
         let primary = member.clone().filter(|member| member.role == Role::Primary);

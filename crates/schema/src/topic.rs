@@ -122,8 +122,8 @@ identity::text!(
 pub enum Retention {
     /// Every event is kept forever.
     Forever,
-    /// The latest event of each key, and every event of the empty key, is kept: an event is
-    /// removed when a newer event with the same key is published.
+    /// The newest event of each key, and the newest event without a key, is kept: an event is
+    /// removed once a newer event of its key, or without a key as it is, is published.
     Compact,
     /// The events within the period, in seconds, before the database's current time are kept.
     Period(u64),
@@ -184,10 +184,7 @@ mod tests {
             "verify.proof-request.v10",
             longest.as_str(),
         ] {
-            assert_eq!(
-                name.parse::<TopicName>().expect("a topic").as_str(),
-                name
-            );
+            assert_eq!(name.parse::<TopicName>().expect("a topic").as_str(), name);
         }
         for refused in [
             "",
