@@ -498,7 +498,9 @@ impl Declared {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::UnknownBucket`] for an access to a bucket that is not declared.
+    /// Returns [`Error::UnknownBucket`] for an access to a bucket that
+    /// [`buckets`](Declared::buckets) does not list, or lists with a host or a writer that the
+    /// declaration does not contain.
     pub fn declaration(
         &self,
         root: &Seed<Root>,
@@ -507,14 +509,15 @@ impl Declared {
         let mut declaration = self.declaration.clone();
         let seed = root.child(&declaration.locket);
         let stated = self.buckets.values().flatten();
-        let mut tokens: BTreeMap<(Name, Name), Vec<String>> = BTreeMap::new();
+        let mut tokens: BTreeMap<Name, BTreeMap<Name, Vec<String>>> = BTreeMap::new();
         for access in accessed {
+            let unknown = || Error::UnknownBucket {
+                host: access.host.clone(),
+                bucket: access.name.clone(),
+            };
             let bucket = (stated.clone())
                 .find(|bucket| bucket.host == access.host && bucket.name == access.name)
-                .ok_or_else(|| Error::UnknownBucket {
-                    host: access.host.clone(),
-                    bucket: access.name.clone(),
-                })?;
+                .ok_or_else(unknown)?;
             let Some(host) = &bucket.host else {
                 declaration.bucket = Some(declaration::Bucket {
                     url: access.url.clone(),
@@ -522,14 +525,13 @@ impl Declared {
                 });
                 continue;
             };
-            let host: Name = host.parse().expect("a declared bucket's host is a host");
-            let writer = match bucket.writer.parse() {
-                Ok(schema::Principal::Component(writer)) => writer.component,
-                _ => unreachable!("a declared bucket's writer is a component"),
+            let host: Name = host.parse().map_err(|_| unknown())?;
+            let Ok(schema::Principal::Component(writer)) = bucket.writer.parse() else {
+                return Err(unknown());
             };
+            let writer = writer.component;
             let host_seed = seed.child(&host);
-            let component = (declaration.components.get_mut(&writer))
-                .expect("a declared bucket's writer is a declared component");
+            let component = (declaration.components.get_mut(&writer)).ok_or_else(unknown)?;
             let directory = format!("buckets/{}", access.name);
             let environment: String = access
                 .environment
@@ -548,19 +550,20 @@ impl Declared {
                 seal(component, setting, host.clone(), sealed);
             }
             tokens
-                .entry((writer.clone(), host))
+                .entry(writer)
+                .or_default()
+                .entry(host)
                 .or_default()
                 .push(format!("{directory}/token {}", access.audience));
             if !component.grants.audiences.contains(&access.audience) {
                 component.grants.audiences.push(access.audience.clone());
             }
         }
-        for ((component, host), lines) in tokens {
-            let value = lines.join("\n");
-            let sealed = Setting::seal(&seed.child(&host), &component, TOKENS, &value);
-            let component = (declaration.components.get_mut(&component))
-                .expect("a declared bucket's writer is a declared component");
-            seal(component, TOKENS.to_owned(), host, sealed);
+        for (name, component) in &mut declaration.components {
+            for (host, lines) in tokens.remove(name).unwrap_or_default() {
+                let sealed = Setting::seal(&seed.child(&host), name, TOKENS, &lines.join("\n"));
+                seal(component, TOKENS.to_owned(), host, sealed);
+            }
         }
         Ok(declaration)
     }
