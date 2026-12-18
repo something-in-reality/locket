@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # `cg` and `nix/cg`: runs cargo with the given arguments in the dev shell of the worktree it is
-# called from, one run at a time on this machine. Every worktree shares one build directory, so a
-# dependency is compiled once for all of them; a worktree's own crates are kept apart by their
-# paths. A nextest command reads nix/nextest.toml.
+# called from: one run at a time on this machine, and a build directory per worktree. Cargo names
+# a workspace's own crates by their path within the workspace, so two worktrees sharing a build
+# directory would reuse each other's artifacts and build-script output. A nextest command reads
+# nix/nextest.toml.
 set -euo pipefail
 top=$(git rev-parse --show-toplevel)
 builds="$HOME/.cargo/build"
@@ -11,6 +12,6 @@ if [ "${1-}" = nextest ] && [ $# -ge 2 ]; then
   set -- "$1" "$2" --config-file "$top/nix/nextest.toml" "${@:3}"
 fi
 # The build directory is also the environment's, which cargo-nextest's own cargo reads.
-export CARGO_BUILD_BUILD_DIR="$builds/locket"
+export CARGO_BUILD_BUILD_DIR="$builds/locket-$(basename "$top")"
 exec flock "$builds/cargo.lock" direnv exec "$top" \
   cargo --config "build.build-dir='$CARGO_BUILD_BUILD_DIR'" "$@"
