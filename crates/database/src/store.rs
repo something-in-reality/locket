@@ -203,7 +203,7 @@ impl Store {
     /// Returns the store's node id.
     pub(crate) fn node(&self) -> Result<u64> {
         let node = self.get(&self.meta, NODE)?;
-        Ok(node.expect("a store holds its node id from its creation"))
+        node.ok_or_else(|| invalid_data("store has no node id"))
     }
 
     /// Returns a receiver of the offset of the last applied event.
@@ -374,13 +374,13 @@ impl Store {
     /// Returns the offset of the newest event of `key` of `topic`, and whether it has a value.
     fn newest_of(&self, topic: &TopicName, key: &str) -> Result<Option<(Offset, bool)>> {
         let value = self.newest.get(keyed(topic, key))?;
-        Ok(value.map(|value| newest_value(&value)))
+        value.map(|value| newest_value(&value)).transpose()
     }
 
     /// Returns the generation the body `hash` is stored under, if it is held.
     pub(crate) fn generation(&self, hash: &Hash) -> Result<Option<u64>> {
         let value = self.bodies.get(hash.0)?;
-        Ok(value.map(|value| u64_of(&value)))
+        value.map(|value| u64_of(&value)).transpose()
     }
 
     /// Returns the topics of the retained events that name the body `hash`.
@@ -398,7 +398,7 @@ impl Store {
         let held = self.bodies.iter().map(|guard| {
             let (hash, generation) = guard.into_inner()?;
             let hash = Hash::try_from(&hash[..]).map_err(io::Error::other)?;
-            Ok((hash, u64_of(&generation)))
+            Ok((hash, u64_of(&generation)?))
         });
         held.collect()
     }
@@ -528,7 +528,7 @@ impl View {
         let (mut bytes, mut found) = (0, false);
         for (scanned, guard) in self.snapshot.range(&self.events, range).enumerate() {
             let (stored_key, value) = guard.into_inner()?;
-            let offset = offset_of(&stored_key[stored_key.len() - 8..]);
+            let offset = offset_of(&stored_key)?;
             if scanned == PAGE || bytes > PAGE_BYTES {
                 return Ok((records, Offset::from(u64::from(offset) - 1), true));
             }
@@ -547,20 +547,21 @@ impl View {
     pub(crate) fn newest(&self, topic: &TopicName, key: Option<&str>) -> Result<Vec<Record>> {
         let mut offsets = Vec::new();
         let mut keep = |value: &[u8]| {
-            let (offset, valued) = newest_value(value);
+            let (offset, valued) = newest_value(value)?;
             if valued {
                 offsets.push(offset);
             }
+            Ok::<_, crate::Error>(())
         };
         match key {
             Some(key) => {
                 if let Some(value) = self.snapshot.get(&self.newest, keyed(topic, key))? {
-                    keep(&value);
+                    keep(&value)?;
                 }
             }
             None => {
                 for guard in self.snapshot.prefix(&self.newest, topic_prefix(topic)) {
-                    keep(&guard.into_inner()?.1);
+                    keep(&guard.into_inner()?.1)?;
                 }
             }
         }
@@ -585,8 +586,7 @@ impl View {
         write_frame(write, &Frame::Position(position.unwrap_or_default()))?;
         for guard in self.snapshot.iter(&self.events) {
             let (key, value) = guard.into_inner()?;
-            let topic = topic_of(&key[..key.len() - 9])?;
-            let offset = offset_of(&key[key.len() - 8..]);
+            let (topic, offset) = event_of(&key)?;
             write_frame(write, &Frame::Event(topic, offset, decode(&value)?))?;
         }
         for (keyspace, frame) in [
@@ -596,7 +596,7 @@ impl View {
             for guard in self.snapshot.iter(keyspace) {
                 let (hash, number) = guard.into_inner()?;
                 let hash = Hash::try_from(&hash[..]).map_err(io::Error::other)?;
-                write_frame(write, &frame(hash, u64_of(&number)))?;
+                write_frame(write, &frame(hash, u64_of(&number)?))?;
             }
         }
         Ok(())
@@ -681,7 +681,7 @@ impl<'a> Change<'a> {
         let removed: BTreeSet<Offset> = changed.map(|((_, offset), _)| *offset).collect();
         for guard in self.store.references.prefix(hash.0) {
             let key = guard.key()?;
-            if !removed.contains(&offset_of(&key[32..])) {
+            if !removed.contains(&offset_of(&key)?) {
                 return Ok(true);
             }
         }
@@ -801,7 +801,7 @@ impl<'a> Change<'a> {
                         if stored.time >= cutoff {
                             break;
                         }
-                        let offset = offset_of(&key[key.len() - 8..]);
+                        let offset = offset_of(&key)?;
                         self.delete(topic, offset, &stored, time)?;
                         let newest = self.newest(topic, &stored.key)?;
                         if newest.map(|(newest, _)| newest) == Some(offset) {
@@ -818,7 +818,7 @@ impl<'a> Change<'a> {
                     for guard in self.store.events.prefix(topic_prefix(topic)) {
                         let (key, value) = guard.into_inner()?;
                         let stored: Stored = decode(&value)?;
-                        let offset = offset_of(&key[key.len() - 8..]);
+                        let offset = offset_of(&key)?;
                         let newest = self.newest(topic, &stored.key)?;
                         if newest.map(|(newest, _)| newest) != Some(offset) {
                             self.delete(topic, offset, &stored, time)?;
@@ -845,7 +845,7 @@ impl<'a> Change<'a> {
                 let (hash, released) = guard.into_inner()?;
                 Ok((
                     Hash::try_from(&hash[..]).map_err(io::Error::other)?,
-                    u64_of(&released),
+                    u64_of(&released)?,
                 ))
             })
             .collect::<Result<Vec<_>>>()?
@@ -933,23 +933,45 @@ fn keyed(topic: &TopicName, key: &str) -> Vec<u8> {
     keyed
 }
 
-/// Returns the offset in the eight big-endian bytes `bytes`.
-fn offset_of(bytes: &[u8]) -> Offset {
-    Offset::from(u64_of(bytes))
+/// Returns the store's error for stored bytes that are not in the store's layout.
+fn invalid_data(message: &'static str) -> crate::Error {
+    crate::Error::Store(io::Error::new(io::ErrorKind::InvalidData, message))
 }
 
-/// Returns the number in the eight big-endian bytes `bytes`.
-fn u64_of(bytes: &[u8]) -> u64 {
-    u64::from_be_bytes(
-        bytes[..8]
-            .try_into()
-            .expect("a stored number is eight bytes"),
-    )
+/// Returns the offset in the last eight big-endian bytes of `key`, the key of an event or of a
+/// reference to a body.
+fn offset_of(key: &[u8]) -> Result<Offset> {
+    let offset = key
+        .last_chunk()
+        .ok_or_else(|| invalid_data("malformed stored key"))?;
+    Ok(Offset::from(u64::from_be_bytes(*offset)))
+}
+
+/// Returns the topic and the offset of the event whose key is `key`.
+fn event_of(key: &[u8]) -> Result<(TopicName, Offset)> {
+    let (prefix, offset) = key
+        .split_last_chunk()
+        .ok_or_else(|| invalid_data("malformed event key"))?;
+    let topic = prefix
+        .strip_suffix(&[0])
+        .ok_or_else(|| invalid_data("malformed event key"))?;
+    Ok((topic_of(topic)?, Offset::from(u64::from_be_bytes(*offset))))
+}
+
+/// Returns the number in the first eight big-endian bytes of `bytes`.
+fn u64_of(bytes: &[u8]) -> Result<u64> {
+    let number = bytes
+        .first_chunk()
+        .ok_or_else(|| invalid_data("malformed stored number"))?;
+    Ok(u64::from_be_bytes(*number))
 }
 
 /// Returns the offset and whether it has a value, of a value of `newest`.
-fn newest_value(value: &[u8]) -> (Offset, bool) {
-    (offset_of(&value[..8]), value[8] == 1)
+fn newest_value(value: &[u8]) -> Result<(Offset, bool)> {
+    let Some((offset, &[valued])) = value.split_first_chunk() else {
+        return Err(invalid_data("malformed newest value"));
+    };
+    Ok((Offset::from(u64::from_be_bytes(*offset)), valued == 1))
 }
 
 /// Returns the topic named by `bytes`.

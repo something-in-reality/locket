@@ -273,9 +273,8 @@ impl Stream for Unframed {
                     return Poll::Ready(Some(Err(cut)));
                 }
             }
-            while this.held.len() >= 4 {
-                let length = u32::from_le_bytes(this.held[..4].try_into().expect("four bytes"));
-                let length = usize::try_from(length).unwrap_or(usize::MAX);
+            while let Some(length) = this.held.first_chunk() {
+                let length = usize::try_from(u32::from_le_bytes(*length)).unwrap_or(usize::MAX);
                 if this.held.len() < 4 + length {
                     break;
                 }
