@@ -97,15 +97,30 @@ impl Envelope {
     #[must_use]
     pub fn seal(declaration: &Declaration, locket: &Seed<Locket>) -> (Envelope, Vec<u8>) {
         let body = crate::encode(declaration);
+        let systems = declaration.systems();
+        let envelope = Envelope::sign(declaration.serial, systems, FORMAT, &body, locket);
+        (envelope, body)
+    }
+
+    /// Returns the envelope of the declaration of `serial` that names `systems`, whose body
+    /// `body` is of `format`, signed by the locket seed `locket`.
+    #[must_use]
+    pub fn sign(
+        serial: u64,
+        systems: BTreeMap<Name, System>,
+        format: u32,
+        body: &[u8],
+        locket: &Seed<Locket>,
+    ) -> Envelope {
         let mut envelope = Envelope {
-            serial: declaration.serial,
-            systems: declaration.systems(),
-            format: FORMAT,
-            digest: Hash::of(&body).0.to_vec(),
+            serial,
+            systems,
+            format,
+            digest: Hash::of(body).0.to_vec(),
             signature: Vec::new(),
         };
         envelope.signature = locket.sign(&envelope.message()).to_bytes().to_vec();
-        (envelope, body)
+        envelope
     }
 
     /// Returns the message that the locket's key signs: [`ENVELOPE`], then the postcard encoding
@@ -950,9 +965,9 @@ mod tests {
     #[test]
     fn a_body_of_another_format_is_verified_and_not_read() {
         let locket = canonical();
-        let (mut envelope, body) = Envelope::seal(&declaration(), &locket);
-        envelope.format = FORMAT + 1;
-        envelope.signature = locket.sign(&envelope.message()).to_bytes().to_vec();
+        let body = crate::encode(&declaration());
+        let systems = declaration().systems();
+        let envelope = Envelope::sign(1, systems, FORMAT + 1, &body, &locket);
         assert_eq!(envelope.verify(&locket.id()).ok(), Some(()));
         let opened = envelope.open(&body, &locket.id());
         assert_matches!(opened, Err(Unopened::Format(format)) if format == FORMAT + 1);
@@ -978,9 +993,8 @@ mod tests {
     #[test]
     fn a_declaration_unlike_its_envelope_does_not_open() {
         let locket = canonical();
-        let (mut envelope, body) = Envelope::seal(&declaration(), &locket);
-        envelope.serial = 2;
-        envelope.signature = locket.sign(&envelope.message()).to_bytes().to_vec();
+        let body = crate::encode(&declaration());
+        let envelope = Envelope::sign(2, declaration().systems(), FORMAT, &body, &locket);
         let opened = envelope.open(&body, &locket.id());
         assert_matches!(opened, Err(Unopened::Mismatch));
     }

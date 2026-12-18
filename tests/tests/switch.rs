@@ -4,6 +4,9 @@
 use std::assert_matches;
 use std::time::Duration;
 
+use schema::declaration::{Envelope, FORMAT};
+use schema::kernel::{Declare, State};
+use schema::native;
 use schema::nix::Stage::{Confirming, Done, Fetching, Rebooting, Switching};
 use schema::nix::{Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE};
@@ -40,6 +43,37 @@ async fn stages(sim: &Sim, host: &Name, serial: u64) -> Vec<Stage> {
     let switches = records.filter_map(|record| record.decode::<Switch>().ok()?.value);
     let switches = switches.filter(|switch| switch.host == *host && switch.serial == serial);
     switches.map(|switch| switch.stage).collect()
+}
+
+#[test]
+fn a_kernel_installs_a_declaration_whose_format_it_cannot_read_through_the_system_its_envelope_names()
+{
+    each_seed(async || {
+        let sim = Sim::new(locket()).await;
+        let first = sim.declaration().systems()[&GUEST].clone();
+        sim.nix().change(&GUEST);
+        sim.deploy().await;
+        let running = sim.declaration();
+        let mut systems = running.systems();
+        systems.insert(GUEST, first.clone());
+        let body = b"a declaration of the next format".to_vec();
+        let locket = schema::test::root(sim.seed()).child(&schema::test::LOCKET);
+        let format = FORMAT + 1;
+        let envelope = Envelope::sign(running.serial + 1, systems, format, &body, &locket);
+        let next = Declare { envelope, body };
+        sim.operator().publish(&next).await.expect("published");
+        let guest = sim.host(&GUEST);
+        let installed = async || (guest.machine().state().current == first.path).then_some(());
+        sim.until(installed).await;
+        assert_eq!(guest.serial(), Some(running.serial));
+        let unread = State::Failed(format!("unsupported declaration format {format}"));
+        let failed = async || {
+            let status = sim.status(&GUEST).await?;
+            (status.components.get(&Name::from_static(native::KERNEL)) == Some(&unread))
+                .then_some(())
+        };
+        sim.until(failed).await;
+    });
 }
 
 #[test]
