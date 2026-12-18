@@ -106,6 +106,8 @@ tempfile = "3"
 proptest = "1"
 # `Arbitrary` for a type of `schema`, behind its feature `test-utils`.
 proptest-derive = "0.9"
+# The database's store against a model of it, over sequences of operations.
+proptest-state-machine = "0.9"
 expect-test = "1"
 tracing = "0.1"
 # A request answered `retry`, sent again with backoff.

@@ -857,6 +857,9 @@ fn topic_of(bytes: &[u8]) -> Result<TopicName> {
 }
 
 #[cfg(test)]
+mod model;
+
+#[cfg(test)]
 mod tests {
     use std::assert_matches;
 
