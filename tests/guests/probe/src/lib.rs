@@ -5,7 +5,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use ::locket::types::{Error, Exit};
 use bindings::{exports, locket, wasi, wit_future, wit_stream};
-use exports::test::probe::probe::Guest;
+use exports::test::probe::probe::{Body, Guest};
 use locket::database::database;
 use locket::kernel::identity;
 use locket::kernel::proc::{self, Command};
@@ -252,41 +252,39 @@ impl Guest for Probe {
         }
     }
 
-    async fn append(topic: String, key: String, value: Vec<u8>) -> Result<u64, Error> {
-        let put = database::Put {
-            topic,
-            key,
-            value: Some(value),
-            body: None,
-            expected: None,
-        };
-        let appended = database::append(vec![put]).await?;
-        appended.map_err(|_| Error::Reject("an unconditional append conflicted".to_owned()))
-    }
-
-    async fn attach(
+    async fn append(
         topic: String,
         key: String,
         value: Vec<u8>,
-        body: Vec<u8>,
-        finished: bool,
+        body: Option<Body>,
     ) -> Result<Result<u64, Error>, Error> {
-        let (mut stream, bytes) = wit_stream::new::<u8>();
-        let (end, ended) = wit_future::new::<Result<(), Error>>(unfinished);
+        let (contents, write) = match body {
+            Some(Body { bytes, finished }) => {
+                let (mut stream, read) = wit_stream::new::<u8>();
+                let (end, ended) = wit_future::new::<Result<(), Error>>(unfinished);
+                let write = async move {
+                    stream.write_all(bytes).await;
+                    drop(stream);
+                    if finished {
+                        drop(end.write(Ok(())).await);
+                    } else {
+                        drop(end);
+                    }
+                };
+                (Some((read, ended)), Some(write))
+            }
+            None => (None, None),
+        };
         let put = database::Put {
             topic,
             key,
             value: Some(value),
-            body: Some((bytes, ended)),
+            body: contents,
             expected: None,
         };
         let write = async move {
-            stream.write_all(body).await;
-            drop(stream);
-            if finished {
-                drop(end.write(Ok(())).await);
-            } else {
-                drop(end);
+            if let Some(write) = write {
+                write.await;
             }
         };
         let (appended, ()) = futures::join!(database::append(vec![put]), write);

@@ -24,7 +24,8 @@ use schema::native;
 use schema::nix::{Build, BuildError, BuildStage, Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, HOSTNAME};
 use schema::{Event as _, Hostname, Name, Placement, TopicName};
-use tests::guests::probe::{Append, Attach, Read};
+use tests::guests::probe::bindings::test::probe::probe as guest;
+use tests::guests::probe::{Append, Read};
 use tests::{EPOCH, Exit, Sim, Verb, app, each_seed, host, locket};
 use tokio_util::task::AbortOnDropHandle;
 
@@ -338,9 +339,14 @@ fn a_topic_is_read_and_written_only_as_granted() {
                 topic: NOTES.to_string(),
                 key: name.to_owned(),
                 value: vec![1],
+                body: None,
             };
             let appended = sim.operator().call(&probe, append).await;
-            assert_eq!(appended.is_ok(), writes, "{name}: {appended:?}");
+            assert_eq!(
+                matches!(appended, Ok(Ok(_))),
+                writes,
+                "{name}: {appended:?}"
+            );
             let author = schema::Principal::Component(probe.clone());
             let log = sim.component(&probe).database();
             match log.append(vec![note("a", Some(vec![1]))]).await {
@@ -928,13 +934,15 @@ async fn probed(mut locket: Locket, host: Name, mode: Mode) -> (Sim, Placement) 
 }
 
 /// Returns the probe's request to append `body` as the body of the note `key`.
-fn attach(key: &str, body: &[u8]) -> Attach {
-    Attach {
+fn attach(key: &str, body: &[u8]) -> Append {
+    Append {
         topic: NOTES.to_string(),
         key: key.to_owned(),
         value: vec![1],
-        body: body.to_vec(),
-        finished: true,
+        body: Some(guest::Body {
+            bytes: body.to_vec(),
+            finished: true,
+        }),
     }
 }
 
@@ -1013,8 +1021,11 @@ fn a_body_is_verified_against_its_hash_as_it_is_read() {
 fn an_unfinished_body_appends_nothing() {
     each_seed(async || {
         let (sim, probe) = probed(locket(), CLOUD, Mode::Write).await;
-        let unfinished = Attach {
-            finished: false,
+        let unfinished = Append {
+            body: Some(guest::Body {
+                bytes: OLD.to_vec(),
+                finished: false,
+            }),
             ..attach("a", OLD)
         };
         assert_matches!(sim.operator().call(&probe, unfinished).await, Ok(Err(_)));

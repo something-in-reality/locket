@@ -61,14 +61,15 @@ interface probe {
     /// status, once its standard output and error end, or `reject` where a signal terminated it.
     run: async func(program: string, arguments: list<string>) -> result<u8, error>;
 
-    /// `locket:database`'s `append` of one put, `value` as the newest of `key` on `topic`: its
-    /// offset.
-    append: async func(topic: string, key: string, value: list<u8>) -> result<u64, error>;
+    /// A put's body: its bytes, and whether its future is `ok`, or dropped unwritten.
+    record body {
+        bytes: list<u8>,
+        finished: bool,
+    }
 
     /// `locket:database`'s `append` of one put, `value` as the newest of `key` on `topic`, with
-    /// `body` as its body, whose future is `ok` where `finished` and dropped unwritten otherwise:
-    /// its offset.
-    attach: async func(topic: string, key: string, value: list<u8>, body: list<u8>, finished: bool) -> result<result<u64, error>, error>;
+    /// `body` as its body where it has one: its offset, or the database's error.
+    append: async func(topic: string, key: string, value: list<u8>, body: option<body>) -> result<result<u64, error>, error>;
 
     /// `locket:database`'s `read` of the body `hash`, read to its end: its bytes, or how its
     /// future ended.
