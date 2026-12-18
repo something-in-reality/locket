@@ -822,7 +822,7 @@ pub(crate) fn resource(machine: &Machine) -> Resource {
     Resource {
         kind: KIND.to_owned(),
         name: machine.host.clone(),
-        state,
+        state: Some(state),
     }
 }
 

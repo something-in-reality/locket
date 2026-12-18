@@ -351,6 +351,6 @@ pub(crate) fn resource(record: &Record) -> Resource {
     Resource {
         kind: KIND.to_owned(),
         name: format!("{} {}", record.name, record.kind),
-        state: record.value.clone(),
+        state: Some(record.value.clone()),
     }
 }

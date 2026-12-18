@@ -15,7 +15,7 @@ pub fn resource(kind: &str, name: &str, value: &Value) -> Resource {
     Resource {
         kind: kind.to_owned(),
         name: name.to_owned(),
-        state: value.to_string(),
+        state: Some(value.to_string()),
     }
 }
 
@@ -23,9 +23,11 @@ pub fn resource(kind: &str, name: &str, value: &Value) -> Resource {
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] if its state is not valid JSON.
+/// [`Error::Reject`] if it has no state, or its state is not valid JSON.
 pub fn state(resource: &Resource) -> Result<Value> {
-    serde_json::from_str(&resource.state).map_err(|_| {
+    let state = resource.state.as_deref();
+    let parsed = state.and_then(|state| serde_json::from_str(state).ok());
+    parsed.ok_or_else(|| {
         Error::Reject(format!(
             "state of {} `{}` is not valid JSON",
             resource.kind, resource.name

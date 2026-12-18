@@ -459,7 +459,7 @@ mod tests {
         Resource {
             kind: kind.into(),
             name: name.into(),
-            state: state.into(),
+            state: Some(state.into()),
         }
     }
 
@@ -530,7 +530,7 @@ mod tests {
             thing: &Resource,
             content: &'static str,
         ) -> Result<Resource> {
-            if thing.state == "refused" {
+            if thing.state.as_deref() == Some("refused") {
                 return Err(Error::Reject("refused".into()));
             }
             account.held.borrow_mut().push(Held::owned(thing.clone()));
@@ -552,7 +552,7 @@ mod tests {
         let setting = |state: &str| Resource {
             kind: "setting".into(),
             name: "ssl".into(),
-            state: state.into(),
+            state: Some(state.into()),
         };
         let held = vec![Held {
             thing: setting("full"),
@@ -567,7 +567,7 @@ mod tests {
         let setting = |name: &str| Resource {
             kind: "setting".into(),
             name: name.into(),
-            state: "on".into(),
+            state: Some("on".into()),
         };
         let unowned = Held {
             thing: setting("ipv6"),
@@ -583,7 +583,7 @@ mod tests {
         let thing = |kind: &str, state: &str| Resource {
             kind: kind.into(),
             name: "forge".into(),
-            state: state.into(),
+            state: Some(state.into()),
         };
         let update = |kind: &str| Update {
             from: thing(kind, "zone=a"),
@@ -610,7 +610,7 @@ mod tests {
         let stated = [Resource {
             kind: "setting".into(),
             name: "ssl".into(),
-            state: "strict".into(),
+            state: Some("strict".into()),
         }];
         let account = Memory::default();
         let planned = plan::<Things>(&account, &stated).await.expect("a plan");
@@ -627,7 +627,7 @@ mod tests {
         let stated = [Resource {
             kind: "record".into(),
             name: "a".into(),
-            state: "refused".into(),
+            state: Some("refused".into()),
         }];
         let account = Memory::default();
         let planned = plan::<Things>(&account, &stated).await.expect("a plan");
@@ -640,7 +640,7 @@ mod tests {
         let stated = [Resource {
             kind: "machine".into(),
             name: "forge".into(),
-            state: "zone=a".into(),
+            state: Some("zone=a".into()),
         }];
         let account = Memory::default();
         let planned = plan::<Things>(&account, &stated).await.expect("a plan");
