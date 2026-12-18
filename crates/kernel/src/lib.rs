@@ -137,6 +137,9 @@ use inner::{Identity, Inner};
 /// An error that prevents a kernel from starting.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// The WebAssembly engine cannot run on this host.
+    #[error("failed to create the WebAssembly engine")]
+    Engine(#[source] &'static (dyn std::error::Error + Send + Sync)),
     /// The kernel's state directory cannot be created.
     #[error("failed to create the kernel's state directory")]
     State(#[source] io::Error),
@@ -397,12 +400,14 @@ impl Builder {
     ///
     /// # Errors
     ///
-    /// Returns [`Error`] if a native component or the state directory cannot be created.
+    /// Returns [`Error`] if the engine, a native component or the state directory cannot be
+    /// created.
     ///
     /// # Panics
     ///
     /// Panics outside a tokio runtime.
     pub async fn start(self) -> std::result::Result<Kernel, Error> {
+        engine::create().map_err(Error::Engine)?;
         let (inner, diagnostics) = Inner::start(self).await?;
         let weak = Arc::downgrade(&inner);
         let mut tasks = vec![

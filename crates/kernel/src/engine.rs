@@ -27,8 +27,8 @@ use wasmtime::{Cache, CacheConfig, Config, Engine, Store, UpdateDeadline};
 const TICK: Duration = Duration::from_millis(10);
 
 /// The engine: components use the async ABI, are interrupted at each epoch, and have their
-/// compilations cached.
-static ENGINE: LazyLock<Engine> = LazyLock::new(|| {
+/// compilations cached. Its error is wasmtime's when this host cannot run that configuration.
+static ENGINE: LazyLock<wasmtime::Result<Engine>> = LazyLock::new(|| {
     let mut config = Config::new();
     config.wasm_component_model_async(true);
     config.epoch_interruption(true);
@@ -42,7 +42,7 @@ static ENGINE: LazyLock<Engine> = LazyLock::new(|| {
         }
         Err(error) => tracing::warn!("failed to open the wasmtime cache: {error:#}"),
     }
-    let engine = Engine::new(&config).expect("the engine's configuration is valid");
+    let engine = Engine::new(&config)?;
     let ticked = engine.weak();
     let ticker = std::thread::Builder::new()
         .name(String::from("epoch"))
@@ -58,15 +58,30 @@ static ENGINE: LazyLock<Engine> = LazyLock::new(|| {
     if let Err(error) = ticker {
         tracing::warn!("failed to advance the engine epoch: {error}");
     }
-    engine
+    Ok(engine)
 });
 
 /// Each compiled component, for as long as one of its users keeps a reference to it.
 static COMPILED: LazyLock<Mutex<HashMap<Hash, Weak<Component>>>> = LazyLock::new(Mutex::default);
 
+/// Creates the engine, unless it exists.
+///
+/// # Errors
+///
+/// Returns wasmtime's error if this host cannot run the engine's configuration.
+pub(crate) fn create() -> Result<(), &'static (dyn std::error::Error + Send + Sync)> {
+    ENGINE.as_ref().map(|_| ()).map_err(AsRef::as_ref)
+}
+
 /// Returns the engine.
+///
+/// # Panics
+///
+/// Panics if [`create`] returns an error. A kernel starts only once it has returned `Ok`.
 pub(crate) fn engine() -> &'static Engine {
-    &ENGINE
+    ENGINE
+        .as_ref()
+        .expect("a kernel starts once the engine is created")
 }
 
 /// Returns a store of the engine that contains `data`. At each epoch its WebAssembly yields to the
