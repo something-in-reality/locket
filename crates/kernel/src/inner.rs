@@ -31,6 +31,7 @@ use crate::instance::{self, Change, Jobs, Placed, Shown, Slot};
 use crate::link::Target;
 use crate::native::Natives;
 use crate::native::database::Bridge;
+use crate::refused::{self, Refused};
 use crate::signer::Signer;
 use crate::sockets::Sockets;
 use crate::wire::{self, Head};
@@ -492,8 +493,7 @@ impl Inner {
         message: Raw,
     ) -> Result<Raw> {
         let principal = self.principal(peer, &request.sender);
-        let principal =
-            principal.ok_or_else(|| Error::Retry(format!("`{peer}` is not a member")))?;
+        let principal = principal.ok_or(Refused::Stranger(peer))?;
         self.deliver(principal, request, message).await
     }
 
@@ -519,20 +519,14 @@ impl Inner {
     /// Returns [`Error::Retry`] if the kernel has no declaration to admit the request by, and
     /// [`Error::Reject`] if the request is not admitted.
     fn admit(&self, principal: &Principal, request: &Head) -> Result<()> {
-        let (target, interface) = (request.target.as_str(), request.interface.as_str());
-        let admits = |declaration: Option<Arc<Declaration>>| {
-            declaration.is_some_and(|declaration| declaration.admits(principal, target, interface))
-        };
-        let operator = *principal == Principal::Operator;
-        if operator || admits(self.declaration()) {
-            return Ok(());
-        }
-        if self.declaration().is_none() {
-            return Err(undeclared());
-        }
-        Err(Error::Reject(format!(
-            "permission denied: {principal} cannot send `{interface}` to `{target}`"
-        )))
+        let declaration = self.declaration();
+        let (target, interface) = (&request.target, &request.interface);
+        Ok(refused::admit(
+            declaration.as_deref(),
+            principal,
+            target,
+            interface,
+        )?)
     }
 
     /// Returns the target of the import `interface` of `sender`, a component of this kernel, for
@@ -552,8 +546,10 @@ impl Inner {
     ) -> Result<(Name, Option<Name>)> {
         let assignment = self.assignment().ok_or_else(undeclared)?;
         let route = assignment.route(sender, interface);
-        let route = route
-            .ok_or_else(|| Error::Reject(format!("no route for `{interface}` from `{sender}`")))?;
+        let route = route.ok_or_else(|| Refused::Unrouted {
+            sender: sender.clone(),
+            interface: interface.to_owned(),
+        })?;
         if route.target == *sender {
             return Ok((route.target.clone(), Some(self.peer(sender, message)?)));
         }
@@ -561,7 +557,7 @@ impl Inner {
             At::Here => None,
             At::Host(host) => Some(host.clone()),
             At::Nowhere => {
-                return Err(Error::Reject(format!("no host runs `{}`", route.target)));
+                return Err(Refused::Unplaced(route.target.to_string()).into());
             }
         };
         Ok((route.target.clone(), host))
@@ -577,13 +573,12 @@ impl Inner {
     fn peer(&self, component: &Name, message: &Raw) -> Result<Name> {
         let named = postcard::take_from_bytes::<String>(&message.value).ok();
         let host = named.and_then(|(host, _)| host.parse::<Name>().ok());
-        let host = host.ok_or_else(|| Error::Reject("the request names no host".into()))?;
+        let host = host.ok_or(Refused::Unnamed)?;
         let declaration = self.declaration().ok_or_else(undeclared)?;
         let component_runs = declaration.components.get(component);
         if !component_runs.is_some_and(|placed| placed.runs_on(&host)) {
-            return Err(Error::Reject(format!(
-                "`{component}` does not run on `{host}`"
-            )));
+            let component = component.clone();
+            return Err(Refused::Elsewhere { component, host }.into());
         }
         Ok(host)
     }
@@ -604,7 +599,7 @@ impl Inner {
         let declaration = self.declaration();
         let Some(peer) = self.identity.peer(declaration.as_deref(), host) else {
             return Err(match declaration {
-                Some(_) => Error::Reject(format!("no host `{host}`")),
+                Some(_) => Refused::Unknown(host.clone()).into(),
                 None => undeclared(),
             });
         };
@@ -693,7 +688,7 @@ impl Inner {
         let from = self.identity.host().map_or("", Name::as_str);
         let host = declaration.host(app, from);
         let host: Name = host
-            .ok_or_else(|| Error::Reject(format!("no host runs `{app}`")))?
+            .ok_or_else(|| Refused::Unplaced(app.to_owned()))?
             .parse()?;
         let head = Head {
             serial: Some(declaration.serial),
@@ -756,5 +751,5 @@ fn keep(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Returns the error for a request a kernel cannot route because it has no declaration yet.
 fn undeclared() -> Error {
-    Error::Retry("no declaration".into())
+    Refused::Undeclared.into()
 }

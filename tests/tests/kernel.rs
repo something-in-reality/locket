@@ -471,11 +471,13 @@ fn a_forged_declaration_is_refused() {
 fn a_declaration_not_above_the_kept_serial_is_refused() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
+        let kept = sim.host(&GUEST).declaration();
         let older = Declare {
             signed: sim.unstated(|declaration| declaration.serial -= 1),
         };
         let refused = sim.operator().call(&kernel(GUEST), older).await;
         assert_matches!(refused, Err(schema::Error::Reject(_)));
+        assert_eq!(sim.host(&GUEST).declaration(), kept);
     });
 }
 
