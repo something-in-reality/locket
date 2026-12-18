@@ -65,7 +65,7 @@ impl Client {
             "x-github-api-version",
             header::HeaderValue::from_static(VERSION),
         );
-        infrastructure::http::send(request).await
+        Ok(infrastructure::http::send(request).await?)
     }
 
     /// Returns the URL of `route` of the API.
@@ -91,7 +91,7 @@ impl Client {
             return serde_json::from_value(Value::Null)
                 .map_err(|_| Error::Reject(format!("empty response body from {}", answer.host)));
         }
-        answer.json()
+        Ok(answer.json()?)
     }
 
     /// Returns the object at `route`, or `None` if it does not exist on GitHub.
@@ -100,7 +100,7 @@ impl Client {
         if answer.status == StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        answer.success(wire::reason)?.json().map(Some)
+        Ok(Some(answer.success(wire::reason)?.json()?))
     }
 
     /// Returns every object of the list at `route`, page by page, following each page's `Link`
@@ -131,6 +131,7 @@ impl Client {
         if answer.status == StatusCode::UNPROCESSABLE_ENTITY && wire::unchanged(&answer.body) {
             return Ok(());
         }
-        answer.success(wire::reason).map(drop)
+        answer.success(wire::reason)?;
+        Ok(())
     }
 }

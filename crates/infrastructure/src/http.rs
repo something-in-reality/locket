@@ -1,17 +1,15 @@
 //! A vendor's REST API, called through `wasi:http/client` with a bearer token and JSON.
 //!
-//! [`send`] sends a request with [`USER_AGENT`] and returns its response with the whole body. If
-//! `wasi:http` does not send a request, the request is rejected if the component has no grant for
-//! its host, and should be sent again otherwise.
-//!
-//! An error response that the host may later resolve, which is a rate limit (429), a server
-//! error (5xx), or an error the response body marks as transient, becomes [`Error::Retry`]. Any
-//! other error response becomes [`Error::Reject`], with the host's reason ([`Answer::success`]).
+//! [`send`] sends a request with [`USER_AGENT`] and returns its response with the whole body.
+//! [`Answer::success`] returns a response whose status is a success, and [`Error::Status`] with
+//! the host's reason otherwise. Each failure is an [`Error`], whose cause is its source; it is
+//! transient ([`Transient`]) if the host may later answer the same request: no response, a rate
+//! limit (429), a server error (5xx), or a reason the host marks as transient.
 
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header};
 use http_body_util::{BodyExt as _, Full};
-use locket::schema::{Error, Result};
+use locket::schema::Transient;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use wasip3::http::types::ErrorCode;
@@ -20,12 +18,82 @@ use wasip3::http_compat::{http_from_wasi_response, http_into_wasi_request};
 /// The `User-Agent` of every request, which some hosts require.
 pub const USER_AGENT: &str = concat!("locket/", env!("CARGO_PKG_VERSION"));
 
+/// A request to a vendor's API that failed, or a response that is an error.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The request is not a valid HTTP request: its URI or a header's value is invalid.
+    #[error("invalid request to `{uri}`")]
+    Invalid {
+        /// The request's URI.
+        uri: String,
+        /// Why the request is invalid.
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+    /// The component has no grant for the request's host.
+    #[error("permission denied: `{host}` is not granted")]
+    Denied {
+        /// The host.
+        host: String,
+    },
+    /// The host did not respond, or its response did not arrive complete.
+    #[error("no response from {host}")]
+    Unanswered {
+        /// The host.
+        host: String,
+        /// The failure `wasi:http` reported.
+        #[source]
+        source: ErrorCode,
+    },
+    /// The host answered with a status that is not a success.
+    #[error("{host} answered {}: {}", .status.as_u16(), .reason.message)]
+    Status {
+        /// The host.
+        host: String,
+        /// The status.
+        status: StatusCode,
+        /// The host's reason.
+        reason: Reason,
+    },
+    /// The response's body is not the JSON of the expected type.
+    #[error("failed to decode response from {host}")]
+    Decode {
+        /// The host.
+        host: String,
+        /// Why the body does not decode.
+        #[source]
+        source: serde_json::Error,
+    },
+}
+
+impl Transient for Error {
+    /// Returns whether the host may later answer the same request: it did not respond, it
+    /// limited the rate (429), it failed (5xx), or its reason is transient.
+    fn is_transient(&self) -> bool {
+        match self {
+            Error::Unanswered { .. } => true,
+            Error::Status { status, reason, .. } => {
+                reason.transient
+                    || *status == StatusCode::TOO_MANY_REQUESTS
+                    || status.is_server_error()
+            }
+            Error::Invalid { .. } | Error::Denied { .. } | Error::Decode { .. } => false,
+        }
+    }
+}
+
 /// Returns a `method` request to `uri` with `body` and the bearer token `token`.
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] if `uri` is not a valid URI or `token` is not a valid header value.
-pub fn request(method: Method, uri: &str, token: &str, body: Bytes) -> Result<Request<Bytes>> {
+/// Returns [`Error::Invalid`] if `uri` is not a valid URI or `token` is not a valid header
+/// value.
+pub fn request(
+    method: Method,
+    uri: &str,
+    token: &str,
+    body: Bytes,
+) -> Result<Request<Bytes>, Error> {
     let mut request = Request::builder().method(method).uri(uri);
     if !body.is_empty() {
         request = request.header(header::CONTENT_TYPE, "application/json");
@@ -33,7 +101,10 @@ pub fn request(method: Method, uri: &str, token: &str, body: Bytes) -> Result<Re
     request
         .header(header::AUTHORIZATION, format!("Bearer {token}"))
         .body(body)
-        .map_err(|_| Error::Reject(format!("invalid request to `{uri}`")))
+        .map_err(|source| Error::Invalid {
+            uri: uri.to_owned(),
+            source: source.into(),
+        })
 }
 
 /// Returns `value` as a JSON body.
@@ -74,16 +145,21 @@ pub struct Reason {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Reject`] if the component has no grant for the request's host or the request
-/// is invalid, and [`Error::Retry`] if the host does not respond.
-pub async fn send(mut request: Request<Bytes>) -> Result<Answer> {
+/// Returns [`Error::Denied`] if the component has no grant for the request's host,
+/// [`Error::Invalid`] if `wasi:http` cannot carry the request, and [`Error::Unanswered`] if the
+/// host does not respond.
+pub async fn send(mut request: Request<Bytes>) -> Result<Answer, Error> {
     let host = request.uri().host().unwrap_or_default().to_owned();
     request
         .headers_mut()
         .insert(header::USER_AGENT, HeaderValue::from_static(USER_AGENT));
-    let failed = |code: ErrorCode| unsent(&host, &code);
-    let request = http_into_wasi_request(request.map(Full::new))
-        .map_err(|code| Error::Reject(format!("invalid request to {host}: {code:?}")))?;
+    let uri = request.uri().to_string();
+    let request =
+        http_into_wasi_request(request.map(Full::new)).map_err(|source| Error::Invalid {
+            uri,
+            source: source.into(),
+        })?;
+    let failed = |source: ErrorCode| unsent(&host, source);
     let response = wasip3::http::client::send(request).await.map_err(failed)?;
     let response = http_from_wasi_response(response).map_err(failed)?;
     let (parts, body) = response.into_parts();
@@ -97,14 +173,13 @@ pub async fn send(mut request: Request<Bytes>) -> Result<Answer> {
 }
 
 /// Returns the error for a request to `host` that `wasi:http` did not send, or whose response
-/// did not arrive complete: [`Error::Reject`] if the component has no grant for the host, and
-/// [`Error::Retry`] otherwise.
-fn unsent(host: &str, code: &ErrorCode) -> Error {
-    match code {
-        ErrorCode::HttpRequestDenied => {
-            Error::Reject(format!("permission denied: `{host}` is not granted"))
-        }
-        code => Error::Retry(format!("no response from {host}: {code:?}")),
+/// did not arrive complete: [`Error::Denied`] if the component has no grant for the host, and
+/// [`Error::Unanswered`] otherwise.
+fn unsent(host: &str, source: ErrorCode) -> Error {
+    let host = host.to_owned();
+    match source {
+        ErrorCode::HttpRequestDenied => Error::Denied { host },
+        source => Error::Unanswered { host, source },
     }
 }
 
@@ -113,14 +188,13 @@ impl Answer {
     ///
     /// # Errors
     ///
-    /// Returns the error that corresponds to the status, with the reason that `reason` parses
-    /// from the body, or the start of the body if it parses none. The error is [`Error::Retry`]
-    /// for a rate limit, a server error, or a transient reason, and [`Error::Reject`] otherwise.
-    pub fn success(self, reason: impl FnOnce(&[u8]) -> Option<Reason>) -> Result<Answer> {
+    /// Returns [`Error::Status`] with the reason that `reason` reads from the response, or the
+    /// start of the body if it reads none.
+    pub fn success(self, reason: impl FnOnce(&Answer) -> Option<Reason>) -> Result<Answer, Error> {
         if self.status.is_success() {
             return Ok(self);
         }
-        let reason = reason(&self.body).unwrap_or_else(|| Reason {
+        let reason = reason(&self).unwrap_or_else(|| Reason {
             message: String::from_utf8_lossy(&self.body)
                 .trim()
                 .chars()
@@ -128,31 +202,22 @@ impl Answer {
                 .collect(),
             transient: false,
         });
-        let text = format!(
-            "{} answered {}: {}",
-            self.host,
-            self.status.as_u16(),
-            reason.message
-        );
-        let status = self.status;
-        if reason.transient || status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
-            Err(Error::Retry(text))
-        } else {
-            Err(Error::Reject(text))
-        }
+        Err(Error::Status {
+            host: self.host,
+            status: self.status,
+            reason,
+        })
     }
 
     /// Parses the body as JSON of type `T`.
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] if the body is not valid JSON of type `T`.
-    pub fn json<T: DeserializeOwned>(&self) -> Result<T> {
-        serde_json::from_slice(&self.body).map_err(|error| {
-            Error::Reject(format!(
-                "failed to decode response from {}: {error}",
-                self.host
-            ))
+    /// Returns [`Error::Decode`] if the body is not valid JSON of type `T`.
+    pub fn json<T: DeserializeOwned>(&self) -> Result<T, Error> {
+        serde_json::from_slice(&self.body).map_err(|source| Error::Decode {
+            host: self.host.clone(),
+            source,
         })
     }
 }
@@ -173,13 +238,44 @@ mod tests {
         }
     }
 
+    /// Returns the error of a response with `status` and the reason `reason`.
+    fn refused(status: StatusCode, reason: Option<Reason>) -> Error {
+        let refused = answered(status).success(|_| reason);
+        refused.expect_err("a status that is not a success")
+    }
+
     #[test]
-    fn a_rate_limit_or_a_server_error_is_retried_and_another_error_rejected() {
-        let retried = [StatusCode::TOO_MANY_REQUESTS, StatusCode::BAD_GATEWAY];
-        for status in retried {
-            assert_matches!(answered(status).success(|_| None), Err(Error::Retry(_)));
-        }
-        let rejected = answered(StatusCode::FORBIDDEN).success(|_| None);
-        assert_matches!(rejected, Err(Error::Reject(_)));
+    fn a_rate_limit_or_a_server_error_is_transient() {
+        let statuses = [StatusCode::TOO_MANY_REQUESTS, StatusCode::BAD_GATEWAY];
+        let transient = statuses.map(|status| refused(status, None).is_transient());
+        assert_eq!(transient, [true, true]);
+    }
+
+    #[test]
+    fn a_client_error_is_not_transient() {
+        let refused = refused(StatusCode::FORBIDDEN, None);
+        assert_matches!(&refused, Error::Status { status, .. } if *status == StatusCode::FORBIDDEN);
+        assert!(!refused.is_transient());
+    }
+
+    #[test]
+    fn a_client_error_the_host_marks_transient_is_transient() {
+        let reason = Reason {
+            message: "slow down".to_owned(),
+            transient: true,
+        };
+        assert!(refused(StatusCode::FORBIDDEN, Some(reason)).is_transient());
+    }
+
+    #[test]
+    fn an_error_without_a_reason_reads_as_the_start_of_its_body() {
+        let refused = refused(StatusCode::BAD_REQUEST, None);
+        assert_matches!(refused, Error::Status { reason, .. } if reason.message == "{}");
+    }
+
+    #[test]
+    fn a_body_of_another_type_does_not_decode() {
+        let decoded = answered(StatusCode::OK).json::<Vec<u8>>();
+        assert_matches!(decoded, Err(Error::Decode { .. }));
     }
 }

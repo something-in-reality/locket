@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use infrastructure::http::Reason;
+use infrastructure::http::{Answer, Reason};
 use serde::Deserialize;
 
 /// A service account's key, in the JSON format Google writes.
@@ -56,10 +56,10 @@ const TRANSIENT_STATUSES: [&str; 2] = ["RESOURCE_EXHAUSTED", "UNAVAILABLE"];
 /// may report with status 403.
 const TRANSIENT_REASONS: [&str; 2] = ["rateLimitExceeded", "userRateLimitExceeded"];
 
-/// Returns the reason in the `body` of an error response. The reason is transient if Google's
-/// status or reason is one that it says to retry later.
-pub(crate) fn reason(body: &[u8]) -> Option<Reason> {
-    Some(match serde_json::from_slice(body).ok()? {
+/// Returns the reason in the body of the error response `answer`. The reason is transient if
+/// Google's status or reason is one that it says to retry later.
+pub(crate) fn reason(answer: &Answer) -> Option<Reason> {
+    Some(match serde_json::from_slice(&answer.body).ok()? {
         Refusal::Api { error } => {
             let status = error
                 .status

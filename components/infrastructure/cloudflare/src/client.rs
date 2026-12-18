@@ -52,7 +52,7 @@ impl Client {
             url.query_pairs_mut().extend_pairs(query);
         }
         let request = infrastructure::http::request(method, url.as_str(), &self.token, body)?;
-        infrastructure::http::send(request).await
+        Ok(infrastructure::http::send(request).await?)
     }
 
     /// Sends `method` to `path` with `query` and `body`, and returns the decoded response.
@@ -63,10 +63,8 @@ impl Client {
         query: &[(&str, &str)],
         body: Bytes,
     ) -> Result<Envelope<T>> {
-        self.send(method, path, query, body)
-            .await?
-            .success(wire::reason)?
-            .json()
+        let answer = self.send(method, path, query, body).await?;
+        Ok(answer.success(wire::reason)?.json()?)
     }
 
     /// Returns every object of the list at `path`, page by page.

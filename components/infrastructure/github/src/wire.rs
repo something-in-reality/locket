@@ -1,6 +1,6 @@
 //! The parts of GitHub's REST API used for owners, organizations, memberships and repositories.
 
-use infrastructure::http::Reason;
+use infrastructure::http::{Answer, Reason};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
@@ -31,10 +31,10 @@ fn detail(error: &Value) -> Option<String> {
     }
 }
 
-/// Returns the reason in the body `body` of an error response: its message, followed by its
+/// Returns the reason in the body of the error response `answer`: its message, followed by its
 /// errors if it has any. A rate limit, primary or secondary, is transient.
-pub(crate) fn reason(body: &[u8]) -> Option<Reason> {
-    let failure: Failure = serde_json::from_slice(body).ok()?;
+pub(crate) fn reason(answer: &Answer) -> Option<Reason> {
+    let failure: Failure = serde_json::from_slice(&answer.body).ok()?;
     let details: Vec<String> = failure.errors.iter().filter_map(detail).collect();
     let message = if details.is_empty() {
         failure.message
@@ -48,12 +48,8 @@ pub(crate) fn reason(body: &[u8]) -> Option<Reason> {
 /// Returns whether `body`, GitHub's 422 response to a change of a repository's visibility, says
 /// that the repository already has that visibility.
 pub(crate) fn unchanged(body: &[u8]) -> bool {
-    reason(body).is_some_and(|reason| {
-        reason
-            .message
-            .to_lowercase()
-            .contains("visibility is already")
-    })
+    let failure: Option<Failure> = serde_json::from_slice(body).ok();
+    failure.is_some_and(|failure| failure.message.to_lowercase().contains("visibility is already"))
 }
 
 /// Returns the `T` in a field, or `T`'s default if GitHub returns `null` or omits the field.

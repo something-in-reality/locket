@@ -1,6 +1,6 @@
 //! The parts of Cloudflare's API v4 used for zones, zone settings and DNS records.
 
-use infrastructure::http::Reason;
+use infrastructure::http::{Answer, Reason};
 use serde::{Deserialize, Serialize};
 
 /// A response: its result, and the paging information of a list.
@@ -30,10 +30,10 @@ struct Message {
     message: String,
 }
 
-/// Returns the reason in the body `body` of an error response, as `<code>: <message>` for each
+/// Returns the reason in the body of the error response `answer`, as `<code>: <message>` for each
 /// error. Only the response status determines whether the error is transient.
-pub(crate) fn reason(body: &[u8]) -> Option<Reason> {
-    let errors: Errors = serde_json::from_slice(body).ok()?;
+pub(crate) fn reason(answer: &Answer) -> Option<Reason> {
+    let errors: Errors = serde_json::from_slice(&answer.body).ok()?;
     let errors: Vec<String> = errors
         .errors
         .iter()

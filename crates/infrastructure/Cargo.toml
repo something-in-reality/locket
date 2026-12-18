@@ -23,8 +23,10 @@ fatfs.workspace = true
 gpt.workspace = true
 serde_json.workspace = true
 serde.workspace = true
-# A machine's settings: a TOML inline table.
+thiserror.workspace = true
 
 [dev-dependencies]
+# Properties of a plan over any account.
+proptest.workspace = true
 # The runtime of the tests of `apply`.
 tokio = { workspace = true, features = ["macros", "rt"] }

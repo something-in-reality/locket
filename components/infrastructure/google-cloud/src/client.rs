@@ -90,7 +90,7 @@ impl Client {
     async fn send(&self, method: Method, url: &str, body: Option<&Value>) -> Result<Answer> {
         let body = body.map_or_else(Bytes::new, infrastructure::http::json);
         let request = infrastructure::http::request(method, url, &self.token().await?, body)?;
-        infrastructure::http::send(request).await
+        Ok(infrastructure::http::send(request).await?)
     }
 
     /// Sends `method` to `url` with `body` as JSON, and returns the parsed response.
@@ -104,10 +104,8 @@ impl Client {
         url: &str,
         body: Option<&Value>,
     ) -> Result<T> {
-        self.send(method, url, body)
-            .await?
-            .success(wire::reason)?
-            .json()
+        let answer = self.send(method, url, body).await?;
+        Ok(answer.success(wire::reason)?.json()?)
     }
 
     /// Returns the object at `url`, or `None` if it does not exist.
@@ -116,7 +114,7 @@ impl Client {
         if answer.status == StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        answer.success(wire::reason)?.json().map(Some)
+        Ok(Some(answer.success(wire::reason)?.json()?))
     }
 
     /// Deletes `url`. Succeeds if it does not exist.

@@ -6,9 +6,9 @@
 //! locket owns it, and creates, updates and deletes them. [`plan`] reads the account and returns
 //! the changes needed to reach the configured state, without changing anything. The changes are
 //! the `diff` of the configured things and the things the locket owns, each as a [`Resource`]
-//! that a plan displays. Planning returns an error if the account contains a thing with a
-//! configured name that the locket does not own. [`apply`] plans again and applies the one
-//! consented change if the new plan still contains it. A change that creates a thing creates it
+//! that a plan displays. Planning is refused ([`Refused::Unowned`]) if the account contains a
+//! thing with a configured name that the locket does not own. [`apply`] plans again and applies
+//! the one consented change if the new plan still contains it. A change that creates a thing creates it
 //! from the [`Kind::Content`] carried by the request.
 //!
 //! A provider marks the things it creates as owned by the locket with a label or description
@@ -18,7 +18,7 @@
 //! vendor's type, and [`written`] serializes that type back to JSON.
 //!
 //! A provider sends requests to a vendor's API through [`http`], with a bearer token and JSON
-//! bodies; an error response from the vendor is read as a failure that is transient or not.
+//! bodies; each failure is an [`http::Error`], transient or not.
 //! [`image`] reads a machine's image, decompressed, from the stream of the request that creates
 //! the machine, and [`disk`] writes the host's credential, which the same request carries, to the
 //! ESP of that disk as the bytes pass through. [`account`] keeps an account in the state its settings configure: each thing they
@@ -26,7 +26,7 @@
 
 use locket::schema::identity::{Id, Locket};
 use locket::schema::provider::{Change, Outcome, Resource, Update};
-use locket::schema::{Error, Result};
+use locket::schema::{Error, Result, Transient};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -133,6 +133,25 @@ pub trait Kind {
     async fn delete(account: &Self::Account, thing: &Self::Resource) -> Result<()>;
 }
 
+/// A plan that the things in an account refuse.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Refused {
+    /// The account contains a thing with the name of a configured thing, and the locket does not
+    /// own it.
+    #[error("{} `{}` exists and is not owned by this locket", .0.kind, .0.name)]
+    Unowned(Resource),
+    /// A change names a thing that the plan does not compare: it changed since it was planned.
+    #[error("{} `{}` changed since it was planned", .0.kind, .0.name)]
+    Moved(Resource),
+}
+
+impl Transient for Refused {
+    /// Returns `false`: the same plan of the same things is refused again.
+    fn is_transient(&self) -> bool {
+        false
+    }
+}
+
 /// A thing that exists in an account, and whether the locket owns it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Held<T> {
@@ -199,14 +218,14 @@ fn named(a: &Resource, b: &Resource) -> bool {
 }
 
 /// Returns the thing in `things` whose resource is `resource`.
-fn thing<'t, T>(things: &'t [(Resource, T)], resource: &Resource) -> Result<&'t T> {
+///
+/// # Errors
+///
+/// Returns [`Refused::Moved`] if no thing has the resource.
+fn thing<'t, T>(things: &'t [(Resource, T)], resource: &Resource) -> Result<&'t T, Refused> {
     let found = things.iter().find(|(shown, _)| shown == resource);
-    found.map(|(_, thing)| thing).ok_or_else(|| {
-        Error::Reject(format!(
-            "{} `{}` changed since it was planned",
-            resource.kind, resource.name
-        ))
-    })
+    let moved = || Refused::Moved(resource.clone());
+    found.map(|(_, thing)| thing).ok_or_else(moved)
 }
 
 /// Returns the plan for `stated` in `account`, with the things it compares.
@@ -215,15 +234,19 @@ async fn planned<K: Kind>(
     stated: &[K::Resource],
 ) -> Result<Planned<K::Resource>> {
     let listed = K::list(account, stated).await?;
-    paired::<K>(stated, listed)
+    Ok(paired::<K>(stated, listed)?)
 }
 
 /// Returns the plan for `stated` in an account that contains `listed`, with the things it
 /// compares.
+///
+/// # Errors
+///
+/// Returns [`Refused::Unowned`] for a configured name that `listed` holds unowned.
 fn paired<K: Kind>(
     stated: &[K::Resource],
     listed: Vec<Held<K::Resource>>,
-) -> Result<Planned<K::Resource>> {
+) -> Result<Planned<K::Resource>, Refused> {
     let stated: Vec<(Resource, K::Resource)> = stated
         .iter()
         .map(|thing| (K::resource(thing), thing.clone()))
@@ -237,10 +260,7 @@ fn paired<K: Kind>(
             .then_some(resource)
     });
     if let Some(resource) = taken {
-        return Err(Error::Reject(format!(
-            "{} `{}` exists and is not owned by this locket",
-            resource.kind, resource.name
-        )));
+        return Err(Refused::Unowned(resource.clone()));
     }
     let held: Vec<(Resource, K::Resource)> = listed
         .into_iter()
@@ -301,12 +321,12 @@ pub async fn plan<K: Kind>(account: &K::Account, stated: &[K::Resource]) -> Resu
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] if `listed` contains a thing that the locket does not own with the name of
-/// a configured thing.
+/// Returns [`Refused::Unowned`] if `listed` contains a thing that the locket does not own with
+/// the name of a configured thing.
 pub fn changes<K: Kind>(
     stated: &[K::Resource],
     listed: Vec<Held<K::Resource>>,
-) -> Result<Vec<Change>> {
+) -> Result<Vec<Change>, Refused> {
     Ok(paired::<K>(stated, listed)?.changes)
 }
 
@@ -450,9 +470,12 @@ mod tests {
     use locket::schema::identity::{Root, Seed};
     use locket::schema::provider::{Change, Outcome, Resource, Update};
     use locket::schema::{Error, Result};
+    use proptest::collection::vec;
+    use proptest::prelude::*;
+    use proptest::sample::select;
     use serde::{Deserialize, Serialize};
 
-    use super::{Held, Kind, apply, changes, diff, is_owner, owner, plan, written};
+    use super::{Held, Kind, Refused, apply, changes, diff, is_owner, owner, plan, thing, written};
 
     /// Returns the resource of kind `kind` named `name` with the state `state`.
     fn resource(kind: &str, name: &str, state: &str) -> Resource {
@@ -505,7 +528,8 @@ mod tests {
     }
 
     /// Things stored as their resources, each created from a text. Any change to a `machine`
-    /// recreates it, and the account rejects creating a thing whose state is `refused`.
+    /// recreates it, and the account rejects creating a thing whose state is `refused`. An update
+    /// changes the first owned thing equal to `from`, and a deletion removes it.
     struct Things;
 
     impl Kind for Things {
@@ -538,11 +562,21 @@ mod tests {
             Ok(thing.clone())
         }
 
-        async fn update(_: &Memory, _: &Resource, to: &Resource) -> Result<Resource> {
+        async fn update(account: &Memory, from: &Resource, to: &Resource) -> Result<Resource> {
+            let mut held = account.held.borrow_mut();
+            let found = held
+                .iter_mut()
+                .find(|held| held.owned && held.thing == *from);
+            found.expect("a planned thing").thing = to.clone();
             Ok(to.clone())
         }
 
-        async fn delete(_: &Memory, _: &Resource) -> Result<()> {
+        async fn delete(account: &Memory, thing: &Resource) -> Result<()> {
+            let mut held = account.held.borrow_mut();
+            let found = held
+                .iter()
+                .position(|held| held.owned && held.thing == *thing);
+            held.remove(found.expect("a planned thing"));
             Ok(())
         }
     }
@@ -559,7 +593,14 @@ mod tests {
             owned: false,
         }];
         let planned = changes::<Things>(&[setting("strict")], held);
-        assert_matches!(planned, Err(Error::Reject(_)));
+        assert_eq!(planned, Err(Refused::Unowned(setting("strict"))));
+    }
+
+    #[test]
+    fn a_change_to_a_thing_the_plan_does_not_compare_is_refused_as_moved() {
+        let planned = [(resource("setting", "ssl", "full"), ())];
+        let moved = resource("setting", "ssl", "strict");
+        assert_eq!(thing(&planned, &moved), Err(Refused::Moved(moved)));
     }
 
     #[test]
@@ -647,6 +688,98 @@ mod tests {
         let outcome = apply::<Things>(&account, &stated, &planned[0], "image").await;
         assert_eq!(outcome, Ok(Outcome::Made(stated[0].clone())));
         assert_eq!(*account.made_from.borrow(), ["image"]);
+    }
+
+    /// Returns any thing of two kinds, three names and three states, or no state.
+    fn any_thing() -> impl Strategy<Value = Resource> {
+        let state = proptest::option::of(select(["1", "2", "3"].as_slice()));
+        let thing = (
+            select(["record", "machine"].as_slice()),
+            select(["a", "b", "c"].as_slice()),
+        );
+        (thing, state).prop_map(|((kind, name), state)| Resource {
+            kind: kind.into(),
+            name: name.into(),
+            state: state.map(Into::into),
+        })
+    }
+
+    /// Returns any account: things, each owned by the locket or not.
+    fn any_account() -> impl Strategy<Value = Vec<Held<Resource>>> {
+        let held = (any_thing(), any::<bool>()).prop_map(|(thing, owned)| Held { thing, owned });
+        vec(held, 0..6)
+    }
+
+    /// Returns the things `held` after `apply` has applied each change of the plan for `stated`,
+    /// and the outcome of each change.
+    fn applied(
+        stated: &[Resource],
+        held: Vec<Held<Resource>>,
+    ) -> (Vec<Held<Resource>>, Vec<Outcome>) {
+        let runtime = tokio::runtime::Builder::new_current_thread().build();
+        let account = Memory {
+            held: RefCell::new(held),
+            made_from: RefCell::default(),
+        };
+        let outcomes = runtime.expect("a runtime").block_on(async {
+            let planned = plan::<Things>(&account, stated).await.expect("a plan");
+            let mut outcomes = Vec::new();
+            for change in &planned {
+                let outcome = apply::<Things>(&account, stated, change, "image").await;
+                outcomes.push(outcome.expect("an outcome"));
+            }
+            outcomes
+        });
+        (account.held.into_inner(), outcomes)
+    }
+
+    /// Returns whether `held` contains a thing the locket does not own with the name of a thing
+    /// of `stated`.
+    fn taken(stated: &[Resource], held: &[Held<Resource>]) -> bool {
+        let mut unowned = held.iter().filter(|held| !held.owned);
+        unowned.any(|held| {
+            stated
+                .iter()
+                .any(|stated| super::named(stated, &held.thing))
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn a_plan_is_refused_exactly_when_a_foreign_thing_has_a_configured_name(
+            stated in vec(any_thing(), 0..6),
+            held in any_account(),
+        ) {
+            let refused = changes::<Things>(&stated, held.clone());
+            prop_assert_eq!(matches!(refused, Err(Refused::Unowned(_))), taken(&stated, &held));
+        }
+
+        #[test]
+        fn a_plan_after_its_changes_are_applied_is_empty(
+            stated in vec(any_thing(), 0..6),
+            held in any_account(),
+        ) {
+            prop_assume!(!taken(&stated, &held));
+            let (held, outcomes) = applied(&stated, held);
+            let left = outcomes.iter().filter(|outcome| matches!(outcome, Outcome::Left(_) | Outcome::Failed(_)));
+            prop_assert_eq!(left.count(), 0);
+            prop_assert_eq!(changes::<Things>(&stated, held), Ok(Vec::new()));
+        }
+
+        #[test]
+        fn applying_a_plan_changes_no_foreign_thing(
+            stated in vec(any_thing(), 0..6),
+            held in any_account(),
+        ) {
+            prop_assume!(!taken(&stated, &held));
+            let foreign = |held: &[Held<Resource>]| -> Vec<Resource> {
+                let unowned = held.iter().filter(|held| !held.owned);
+                unowned.map(|held| held.thing.clone()).collect()
+            };
+            let before = foreign(&held);
+            let (held, _) = applied(&stated, held);
+            prop_assert_eq!(foreign(&held), before);
+        }
     }
 
     #[test]

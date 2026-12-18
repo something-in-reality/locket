@@ -2522,9 +2522,11 @@ dependencies = [
  "http",
  "http-body-util",
  "locket",
+ "proptest",
  "ruzstd",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
  "tokio",
  "wasip3",
 ]
