@@ -32,6 +32,13 @@ blake3.workspace = true
 schema.workspace = true
 # The message of a request to another host's `database`, which the kernel delivers.
 net.workspace = true
+# The kernel that runs the database as a native component: `locket:database` linked into each
+# importer, the requests delivered to it, and the bucket reached through `edge`.
+kernel.workspace = true
+wasmtime.workspace = true
+wasmtime-wasi-http.workspace = true
+http-body.workspace = true
+http-body-util.workspace = true
 serde.workspace = true
 postcard.workspace = true
 bytes.workspace = true
@@ -45,6 +52,9 @@ tokio-util = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
 schema = { workspace = true, features = ["test-utils"] }
+# A lone kernel's credential, on the network in memory.
+identity.workspace = true
+net = { workspace = true, features = ["test-utils"] }
 tempfile.workspace = true
 expect-test.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }

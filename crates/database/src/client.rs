@@ -21,7 +21,7 @@ use tokio_util::task::AbortOnDropHandle;
 use crate::Shared;
 use crate::error::{Error, Result};
 use crate::member::Member;
-use crate::peer::{self, Appended, Delivery, function};
+use crate::peer::{self, Appended, Delivery, Peers as _, function};
 
 /// A body's bytes, as a [`Client`] writes and reads them: chunks, ending with the writer's or the
 /// reader's error where they are incomplete.
@@ -270,7 +270,7 @@ async fn forward_append(
         batch: puts,
     };
     let response = shared
-        .kernel
+        .kernel()?
         .request(&member, function::APPEND, peer::message(&append, streams))
         .await;
     answered(shared, &member, response.is_ok());
@@ -293,7 +293,7 @@ async fn forward_read(
             hash,
         };
         let response = shared
-            .kernel
+            .kernel()?
             .request(&member, function::READ, peer::message(&read, Vec::new()))
             .await;
         answered(shared, &member, response.is_ok());
@@ -416,7 +416,7 @@ async fn forwarded(shared: &Shared, request: &peer::Subscribe) -> Result<Served>
     let member = members(shared)?.remove(0);
     let message = peer::message(request, Vec::new());
     let response = shared
-        .kernel
+        .kernel()?
         .request(&member, function::SUBSCRIBE, message)
         .await;
     answered(shared, &member, response.is_ok());

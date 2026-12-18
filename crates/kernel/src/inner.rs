@@ -136,8 +136,6 @@ pub(crate) struct Inner {
     pub(crate) directories: Directories,
     /// The native components, by name.
     pub(crate) natives: Natives,
-    /// The native component `database`.
-    pub(crate) stored: database::Database,
     /// The host's programs, which the grant `proc` runs.
     pub(crate) proc: Arc<dyn Proc>,
     /// The applied declaration, the kernel's membership: who it admits, and which hosts store
@@ -179,13 +177,13 @@ impl fmt::Debug for Inner {
 }
 
 impl Inner {
-    /// Starts the kernel configured by `builder`: opens its native components, applies its stored
+    /// Starts the kernel configured by `builder`: starts its native components, applies its stored
     /// declaration, and runs the components that declaration assigns to it. Returns the kernel and
     /// the receiver of its diagnostics.
     ///
     /// # Errors
     ///
-    /// Returns an error if a native component or a state directory cannot be created.
+    /// Returns an error if the kernel's state directory cannot be created.
     pub(crate) async fn start(
         builder: Builder,
     ) -> std::result::Result<(Arc<Inner>, mpsc::Receiver<Diagnostic>), crate::Error> {
@@ -197,36 +195,13 @@ impl Inner {
             release,
             proc,
             clock,
-            bodies,
             seed,
             sockets,
-            mut natives,
+            natives,
         } = builder;
         let state = &directories.state;
         std::fs::create_dir_all(state.join(native::KERNEL)).map_err(crate::Error::State)?;
         let host = identity.host().cloned();
-        let directory = state.join(native::DATABASE);
-        let bodies: Arc<dyn object_store::ObjectStore> = match bodies {
-            Some(bodies) => bodies,
-            None if host.is_none() => Arc::new(object_store::memory::InMemory::new()),
-            None => {
-                let path = directory.join("bodies");
-                std::fs::create_dir_all(&path).map_err(crate::Error::State)?;
-                let disk = object_store::local::LocalFileSystem::new_with_prefix(&path);
-                Arc::new(disk.map_err(crate::Error::Bodies)?)
-            }
-        };
-        let applied = watch::Sender::new(None);
-        let randomness = u64::from_le_bytes(seed[..8].try_into().expect("8 bytes"));
-        let database = crate::native::database::Native::new(
-            host.clone(),
-            directory,
-            bodies,
-            applied.subscribe(),
-            randomness,
-        );
-        let stored = database.database.clone();
-        natives.insert(Name::from_static(native::DATABASE), Arc::new(database));
         let (diagnostics, published) = mpsc::channel(DIAGNOSTICS);
         let inner = Arc::new_cyclic(|me: &Weak<Inner>| Inner {
             me: me.clone(),
@@ -241,9 +216,8 @@ impl Inner {
             seed,
             directories,
             natives,
-            stored,
             proc,
-            applied,
+            applied: watch::Sender::new(None),
             kept: Mutex::default(),
             declaring: Mutex::default(),
             slots: Mutex::default(),

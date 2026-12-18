@@ -1,22 +1,25 @@
-//! The locket's bucket, through `object_store`: Google Cloud Storage, reached with the kernel's
-//! HTTP sender, and authorized by a token of this host's `database` that Google's Security Token
-//! Service exchanges for an access token.
+//! The locket's bucket, through `object_store`: Google Cloud Storage, reached through the
+//! kernel's `edge`, and authorized by a token of this host's `database` that Google's Security
+//! Token Service exchanges for an access token.
 
+use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::task::{Context, Poll};
+use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
+use http_body_util::BodyExt as _;
+use kernel::Handle;
 use object_store::ObjectStore;
 use object_store::client::{
-    ClientOptions, CredentialProvider, HttpClient, HttpConnector, HttpError, HttpRequest,
-    HttpResponse, HttpService,
+    ClientOptions, CredentialProvider, HttpClient, HttpConnector, HttpError, HttpErrorKind,
+    HttpRequest, HttpResponse, HttpResponseBody, HttpService,
 };
 use object_store::gcp::{GcpCredential, GoogleCloudStorageBuilder};
 use parking_lot::Mutex;
 use schema::declaration::Bucket;
 use serde::Deserialize;
 
-use crate::Kernel;
 use crate::error::{Error, Result};
 
 /// Google's Security Token Service, which exchanges a host's token for an access token.
@@ -30,14 +33,14 @@ const EARLY: Duration = Duration::from_secs(60);
 /// # Errors
 ///
 /// Returns [`Error::Invalid`] for a bucket whose URL is not `gs://<name>`.
-pub(crate) fn store(bucket: &Bucket, kernel: Arc<dyn Kernel>) -> Result<Arc<dyn ObjectStore>> {
+pub(crate) fn store(bucket: &Bucket, kernel: Handle) -> Result<Arc<dyn ObjectStore>> {
     let name = bucket
         .url
         .strip_prefix("gs://")
         .filter(|name| !name.is_empty());
     let name = name.ok_or_else(|| Error::Invalid(format!("unknown bucket `{}`", bucket.url)))?;
     let credentials = Federated {
-        kernel: Arc::clone(&kernel),
+        kernel: kernel.clone(),
         audience: bucket.audience.clone(),
         held: Mutex::new(None),
     };
@@ -50,8 +53,8 @@ pub(crate) fn store(bucket: &Bucket, kernel: Arc<dyn Kernel>) -> Result<Arc<dyn 
     Ok(Arc::new(store))
 }
 
-/// The kernel's HTTP sender, as `object_store` connects to it.
-struct Connector(Arc<dyn Kernel>);
+/// The kernel's `edge`, as `object_store` connects to it.
+struct Connector(Handle);
 
 impl std::fmt::Debug for Connector {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -61,12 +64,12 @@ impl std::fmt::Debug for Connector {
 
 impl HttpConnector for Connector {
     fn connect(&self, _: &ClientOptions) -> object_store::Result<HttpClient> {
-        Ok(HttpClient::new(Sender(Arc::clone(&self.0))))
+        Ok(HttpClient::new(Sender(self.0.clone())))
     }
 }
 
-/// The kernel's HTTP sender, as `object_store` sends a request through it.
-struct Sender(Arc<dyn Kernel>);
+/// The kernel's `edge`, as `object_store` sends a request through it.
+struct Sender(Handle);
 
 impl std::fmt::Debug for Sender {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -77,17 +80,78 @@ impl std::fmt::Debug for Sender {
 #[async_trait::async_trait]
 impl HttpService for Sender {
     async fn call(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
-        self.0.http(request).await
+        send(&self.0, request).await
     }
+}
+
+/// Sends `request` to the internet through `kernel`'s `edge`, and returns the response, whose
+/// body a task reads from the one `edge` returned.
+async fn send(kernel: &Handle, request: HttpRequest) -> Result<HttpResponse, HttpError> {
+    let request = request.map(|body| {
+        let body =
+            body.map_err(|error| wasmtime_wasi_http::Error::InternalError(Some(error.to_string())));
+        body.boxed_unsync()
+    });
+    let response = kernel.fetch(request).await.map_err(failed)?;
+    let (parts, mut body) = response.into_parts();
+    let (frames, received) = tokio::sync::mpsc::channel(4);
+    tokio::spawn(async move {
+        while let Some(frame) = body.frame().await {
+            if frames.send(frame.map_err(failed)).await.is_err() {
+                return;
+            }
+        }
+    });
+    Ok(http::Response::from_parts(
+        parts,
+        HttpResponseBody::new(Received(received)),
+    ))
+}
+
+/// A response's body, as the frames a task reads from the response `edge` returned.
+struct Received(tokio::sync::mpsc::Receiver<Result<http_body::Frame<Bytes>, HttpError>>);
+
+impl http_body::Body for Received {
+    type Data = Bytes;
+    type Error = HttpError;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<http_body::Frame<Bytes>, HttpError>>> {
+        self.0.poll_recv(cx)
+    }
+}
+
+/// Returns the error of a request that `edge` did not complete as the kind of error that
+/// `object_store` decides retries by: a failed connection is retried, a request that timed out
+/// is retried if it is idempotent, and no other failure is retried.
+fn failed(error: wasmtime_wasi_http::Error) -> HttpError {
+    use wasmtime_wasi_http::Error;
+
+    let kind = match &error {
+        Error::Connect(_)
+        | Error::DnsTimeout
+        | Error::DnsError { .. }
+        | Error::DestinationUnavailable
+        | Error::ConnectionRefused
+        | Error::ConnectionTimeout => HttpErrorKind::Connect,
+        Error::ConnectionReadTimeout
+        | Error::ConnectionWriteTimeout
+        | Error::HttpResponseTimeout => HttpErrorKind::Timeout,
+        Error::ConnectionTerminated | Error::HttpResponseIncomplete => HttpErrorKind::Interrupted,
+        _ => HttpErrorKind::Request,
+    };
+    HttpError::new(kind, error)
 }
 
 /// The access token of this host's `database`, exchanged at Google for its own token.
 struct Federated {
-    kernel: Arc<dyn Kernel>,
+    kernel: Handle,
     /// The audience of the host's token, which the exchange admits.
     audience: String,
     /// The access token, and when it expires on the kernel's clock.
-    held: Mutex<Option<(Arc<GcpCredential>, Duration)>>,
+    held: Mutex<Option<(Arc<GcpCredential>, SystemTime)>>,
 }
 
 impl std::fmt::Debug for Federated {
@@ -148,9 +212,7 @@ impl CredentialProvider for Federated {
             )
             .body(Bytes::from(form).into())
             .map_err(|error| failed(error.to_string()))?;
-        let response = self
-            .kernel
-            .http(request)
+        let response = send(&self.kernel, request)
             .await
             .map_err(|error| failed(error.to_string()))?;
         let status = response.status();

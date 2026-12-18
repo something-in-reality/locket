@@ -48,11 +48,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use database::Database;
 use futures::{FutureExt as _, StreamExt as _};
 use http_body_util::Full;
 use identity::{Credential, EndpointId, Names, RelayUrl, Root, Seed};
 use kernel::{Directories, Kernel, Message};
 use manifest::{Evaluation, Locket, SecretFile};
+use object_store::memory::InMemory;
 use parking_lot::{Mutex, MutexGuard};
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
@@ -61,7 +63,7 @@ use schema::database::{Record, Start, Subscription, Topic};
 use schema::declaration::{Declaration, Platform, Signed};
 use schema::kernel::{Diagnostic, State, Status};
 use schema::nix::{Attempt, Build, Switch};
-use schema::{Event, Name, Placement, TopicName};
+use schema::{Event, Name, Placement, Principal, TopicName};
 use schema::{Request, native};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio_rustls::TlsConnector;
@@ -421,7 +423,7 @@ impl Builder {
                 .await;
         }
         released(&release, &vendors.acme.ca_pem());
-        let operator = command
+        let (operator, database) = command
             .kernel(&locket, configured.relay_url(), &tokens)
             .await;
         let sim = Sim {
@@ -431,6 +433,7 @@ impl Builder {
             hosts,
             command,
             operator,
+            database,
             vendors,
             _internet: serving,
             directory,
@@ -637,7 +640,7 @@ impl Command {
         locket: &Name,
         relay: Option<RelayUrl>,
         tokens: &BTreeMap<Name, String>,
-    ) -> Kernel {
+    ) -> (Kernel, Database) {
         let configured = self.hosts.nix.locket();
         let release = cli::Release {
             components: self.hosts.release.clone(),
@@ -651,9 +654,13 @@ impl Command {
             root: self.root.clone(),
             state: self.root.join(OPERATOR).join(locket.as_str()),
         };
+        let directory = directories.state.join(native::DATABASE);
+        let database = Database::new(None, directory, Arc::new(InMemory::new()));
         let made = (self.kernels())(locket.clone(), seed, relay, components, directories);
         let builder = made.await.expect("the endpoint binds");
-        builder.start().await.expect("the operator's kernel starts")
+        let builder = builder.native(Name::from_static(native::DATABASE), database.clone());
+        let kernel = builder.start().await.expect("the operator's kernel starts");
+        (kernel, database)
     }
 }
 
@@ -772,8 +779,10 @@ pub struct Sim {
     hosts: Arc<Hosts>,
     /// The command, as a person runs it.
     command: Command,
-    /// The operator's kernel, which sends the simulation's requests and reads its database.
+    /// The operator's kernel, which sends the simulation's requests.
     operator: Kernel,
+    /// The database the operator's kernel runs, through which the simulation reads.
+    database: Database,
     vendors: Arc<Vendors>,
     /// The internet's services, served until the simulation ends.
     _internet: AbortOnDropHandle<()>,
@@ -802,6 +811,8 @@ pub struct Client {
     kernel: Kernel,
     /// The component on its kernel that it sends as.
     sender: Name,
+    /// The database as the component accesses it from its kernel.
+    database: database::Client,
 }
 
 /// The component a request is sent to: one placed on a host, or one run by the sending client's
@@ -867,7 +878,7 @@ impl Client {
     /// Returns the database as the client's component accesses it from its kernel.
     #[must_use]
     pub fn database(&self) -> database::Client {
-        self.kernel.database(&self.sender)
+        self.database.clone()
     }
 
     /// Returns the topic of `E` as the client's component accesses it from its kernel.
@@ -1076,6 +1087,7 @@ impl Sim {
         Client {
             kernel: self.operator.clone(),
             sender: Name::from_static(native::KERNEL),
+            database: self.database.client(Principal::Operator),
         }
     }
 
@@ -1086,12 +1098,16 @@ impl Sim {
     /// Panics if the host's kernel is not running.
     #[must_use]
     pub fn component(&self, placement: &Placement) -> Client {
+        let host = &placement.host;
+        let kernel = self.hosts.kernel(host);
+        let database = self.hosts.database(host);
+        let (Some(kernel), Some(database)) = (kernel, database) else {
+            panic!("`{host}`'s kernel does not run");
+        };
         Client {
-            kernel: self
-                .hosts
-                .kernel(&placement.host)
-                .unwrap_or_else(|| panic!("`{}`'s kernel does not run", placement.host)),
+            kernel,
             sender: placement.component.clone(),
+            database: database.client(Principal::Component(placement.clone())),
         }
     }
 
@@ -1172,7 +1188,7 @@ impl Sim {
     /// Panics if the database refuses the operator, or if [`WAIT`] passes first.
     async fn stood(&self, topic: &TopicName, start: Start) -> Vec<Record> {
         self.introduce();
-        let database = self.operator.database(&Name::from_static(native::KERNEL));
+        let database = self.database.client(Principal::Operator);
         let read = async {
             let subscription =
                 Subscription::<(), database::Client>::new(&database, topic, None, start);
@@ -1253,7 +1269,7 @@ impl Sim {
         self.introduce();
         let acknowledged: Arc<Mutex<Vec<u64>>> = Arc::default();
         let recorded = Arc::clone(&acknowledged);
-        let database = self.operator.database(&Name::from_static(native::KERNEL));
+        let database = self.database.client(Principal::Operator);
         let topic = Topic::<Diagnostic, database::Client>::from(database);
         let appending = tokio::spawn(async move {
             for count in 0..u64::MAX {
@@ -1350,7 +1366,10 @@ impl Sim {
             root: directory.join("root"),
             state: directory.join("state"),
         };
+        let directory = directories.state.join(native::DATABASE);
+        let database = Database::new(Some(host.clone()), directory, Arc::new(InMemory::new()));
         let kernel = Kernel::host(credential, endpoint, directories)
+            .native(Name::from_static(native::DATABASE), database.clone())
             .clock(self.hosts.clock)
             .seed(self.seed)
             .start()
@@ -1360,7 +1379,16 @@ impl Sim {
             .declare(self.sign(&self.declaration()))
             .expect("the stranger holds the declaration");
         let sender = Name::from_static(native::KERNEL);
-        Client { kernel, sender }
+        let principal = Principal::Component(Placement {
+            component: sender.clone(),
+            host,
+        });
+        let database = database.client(principal);
+        Client {
+            kernel,
+            sender,
+            database,
+        }
     }
 
     /// Connects to port `port` of `host`'s loopback address, as software of the host does, once

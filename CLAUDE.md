@@ -260,7 +260,9 @@ exactly what the newest signed declaration specifies.
   from members, and each member may hold a bounded number of connections. A request is admitted by
   its route, and a declaration by its signature.
 - The kernel is itself a component: it reads `locket:declaration`, and publishes
-  `locket:status` and its components' standard error as `locket:diagnostic`.
+  `locket:status` and its components' standard error as `locket:diagnostic`, through its route
+  to `database`, admitted like any component's requests. It knows no other native component:
+  `locketd`, the command and the tests register `database` by name.
 - The kernel knows nothing of nix, of vendors, or of what a topic contains. WIT is the boundary
   between a component and its kernel; iroh is the boundary between two kernels. WIT does not
   appear between kernels, and iroh does not appear between a component and its kernel.
@@ -440,22 +442,24 @@ a target for each decoder of bytes that a host reads from a file or a peer.
 | `crates/schema` | Everything signed, logged or sent; each request type, generated from the WIT by its build script | `identity` |
 | `crates/locket` | The API components are written against: the WIT, its bindings, typed topics, settings | `schema` |
 | `crates/net` | An iroh endpoint from a credential; messages and their streams; an in-memory network | `identity`, `schema` |
-| `crates/database` | The database: events, bodies, Raft between its members | `schema`, `net` |
+| `crates/kernel` | The kernel: wasmtime with grants, linking, admission, and native components registered by name | `identity`, `schema`, `net` |
+| `crates/database` | The database, a native component: events, bodies, Raft between its members | `schema`, `net`, `kernel` |
 | `crates/ssh` | The remote shell's client: SSH over a session that `shell` opens | `identity` |
-| `crates/kernel` | The kernel: wasmtime with grants, linking, admission, and the native `database` | All of the above except `locket` |
 | `crates/manifest` | Nix's output as types, and the declaration computed from it | `identity`, `schema` |
 | `crates/infrastructure`, `crates/system` | Code shared by the infrastructure components; code shared by the system components | `locket` |
 | `components/edge`, `components/secrets`, `components/shell` | One WebAssembly component each: `world.wit`, `component.toml`, `src/lib.rs` | `locket` |
 | `components/infrastructure/*`, `components/system/*` | The components of an area | `locket`, and the area's crate |
 | `bin/locket` | The command, package `cli` | `identity`, `schema`, `net`, `database`, `ssh`, `kernel`, `manifest` |
-| `bin/locketd` | `locketd`, a `main` over `kernel` | `identity`, `schema`, `net`, `kernel` |
+| `bin/locketd` | `locketd`, a `main` over `kernel` that registers `database` | `identity`, `schema`, `net`, `kernel`, `database` |
 | `tests` | A locket in one process, and the tests that involve more than one component | Any |
 | `tests/guests/*` | The components the tests run, built by `tests/guests/build` | `locket` |
 
 - A crate's interface is what its `lib.rs` exports. If a caller needs more, the interface is
   wrong. An item that is public only for a test is a defect.
 - When a crate needs something from the rest of the system, it defines a trait of its own, and
-  `kernel` implements it. `kernel` contains no component logic.
+  `kernel` implements it. `kernel` contains no component logic. The one exception: a native
+  component implements `kernel::Native`, and its program registers it by name, as a tower
+  `Service` depends on tower.
 - The WIT is one root, `crates/locket/wit`: `locket:kernel` in `kernel.wit`, and locket's other
   packages and WASI's in `deps/`. Every generator reads it through its path list, a component's
   as `[<root>, "world.wit"]`; the command resolves a component's `world.wit` against the root it

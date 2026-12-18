@@ -12,11 +12,13 @@
 //! The response to a request is the `ok` value of its function's `result<_, error>`, and the
 //! `error` value is the request's error.
 //!
-//! The kernel has one native component, `database`, whose store and bodies are under the
-//! kernel's state ([`database::Database`]), and which it links into each instance as it links
-//! `wasi:filesystem`. It also answers its own interface, which receives declarations and returns
-//! the one it has stored. Programs are a grant, as sockets are: an instance runs the host's
-//! programs its grant names ([`Proc`]).
+//! A native component is code in the program that runs the kernel, registered by name
+//! ([`Builder::native`], [`Native`]): an import that the declaration routes to it is linked by
+//! it, and a request whose target is its name is handled by it. The kernel knows no native
+//! component but itself: `locketd`, the command and the tests register `database`. The kernel
+//! also answers its own interface, which receives declarations and returns the one it has
+//! stored, and reaches the database through its own route, as any component does. Programs are a
+//! grant, as sockets are: an instance runs the host's programs its grant names ([`Proc`]).
 //!
 //! A kernel has two inputs: what it runs, and its membership. Its membership is the newest signed
 //! declaration it applies, whether passed to it directly or published on `locket:declaration`,
@@ -36,8 +38,9 @@
 //! `wasi:clocks`, `wasi:random`, `wasi:filesystem` and `wasi:config` within the component's
 //! grants. `wasi:sockets` is a grant, which only `edge` has: an instance with it is linked to the
 //! kernel's [`Sockets`], wasmtime-wasi's on a host ([`SystemSockets`]), and every other instance
-//! is refused every socket. An interface of `database` or `proc` is linked to that native
-//! component, within the component's grants. Any other interface is linked to the target of its
+//! is refused every socket. `locket:kernel/proc` and `locket:kernel/identity` are the kernel's,
+//! within the component's grants. An interface routed to a registered native component is linked
+//! by it ([`Native::add_to_linker`]). Any other interface is linked to the target of its
 //! route ([`Declaration::route`]), using only the component's types; a component that imports an
 //! interface it exports reaches its own instance on the host that each request's first value
 //! names. `wasi:http` is carried, not sent: `locket:kernel/apps`, which a kernel serves to the
@@ -127,6 +130,7 @@ mod web;
 mod wire;
 
 pub use bindings::proc::Command;
+pub use bindings::types;
 pub use native::{Handle, Native};
 pub use net::Message;
 pub use proc::{Proc, Process, SystemProc};
@@ -148,9 +152,6 @@ pub enum Error {
     /// The kernel's state directory cannot be created.
     #[error("failed to create the kernel's state directory")]
     State(#[source] io::Error),
-    /// The directory of the database's bodies cannot be opened.
-    #[error("failed to open the database's bodies")]
-    Bodies(#[source] object_store::Error),
 }
 
 /// The directories where a kernel stores its files.
@@ -159,8 +160,7 @@ pub struct Directories {
     /// The directory that the paths of a `filesystem` grant are relative to: `/` on a host.
     pub root: PathBuf,
     /// The directory containing each component's `/state`, by component name. The kernel's own
-    /// files, including its declaration, are under `kernel`'s directory, and the files of
-    /// `database` under its own.
+    /// files, including its declaration, are under `kernel`'s directory.
     pub state: PathBuf,
 }
 
@@ -237,16 +237,10 @@ impl Kernel {
         self.inner.declaration()
     }
 
-    /// Returns the time of the kernel's wall clock, which `database` uses to timestamp events.
+    /// Returns the time of the kernel's wall clock, which each native component reads
+    /// ([`Handle::now`]).
     pub fn now(&self) -> std::time::SystemTime {
         std::time::UNIX_EPOCH + HostWallClock::now(&self.inner.clock)
-    }
-
-    /// Returns the database as the component `component` of this kernel accesses it: as itself on
-    /// its host, or as the operator on the operator's kernel.
-    pub fn database(&self, component: &Name) -> database::Client {
-        let principal = self.inner.identity.principal(component);
-        self.inner.stored.client(principal)
     }
 
     /// Sends `request` as the component `sender` of this kernel to `target`, on this kernel if
@@ -302,11 +296,9 @@ pub struct Builder {
     proc: Arc<dyn Proc>,
     /// The kernel's single clock.
     clock: Clock,
-    /// Where `database` keeps bodies, or on disk under the kernel's state if `None`.
-    bodies: Option<Arc<dyn object_store::ObjectStore>>,
     /// The seed that every random value of the kernel and its components is derived from: each
-    /// component's WASI randomness, and `database`'s node ids and Raft timeouts. Taken from the operating
-    /// system's randomness if none is given.
+    /// component's WASI randomness, and each native component's seed ([`Handle::seed`]). Taken
+    /// from the operating system's randomness if none is given.
     seed: [u8; 32],
     /// What serves `wasi:sockets` to an instance with the `sockets` grant.
     sockets: Arc<dyn Sockets>,
@@ -342,7 +334,6 @@ impl Builder {
             release: None,
             proc: Arc::new(SystemProc),
             clock: Clock::new(SystemWall),
-            bodies: None,
             seed: system_seed(),
             sockets: Arc::new(SystemSockets),
             natives: Natives::new(),
@@ -378,18 +369,9 @@ impl Builder {
         }
     }
 
-    /// Keeps the database's bodies in `store` instead of on disk under the kernel's state, where
-    /// the locket has no bucket.
-    pub fn bodies(self, store: Arc<dyn object_store::ObjectStore>) -> Builder {
-        Builder {
-            bodies: Some(store),
-            ..self
-        }
-    }
-
     /// Derives every random value of the kernel and its components from `seed` instead of the
     /// operating system's randomness: each component's WASI randomness, derived from the seed,
-    /// the kernel and the component's name, and `database`'s node ids and Raft timeouts.
+    /// the kernel and the component's name, and each native component's seed.
     pub fn seed(self, seed: u64) -> Builder {
         Builder {
             seed: blake3::derive_key("locket 2026-12-11 kernel seed", &seed.to_le_bytes()),
@@ -413,13 +395,12 @@ impl Builder {
         self
     }
 
-    /// Starts the kernel: starts `database`, starts accepting on its endpoint, applies its stored
-    /// declaration, and runs the components the declaration assigns.
+    /// Starts the kernel: starts each native component, starts accepting on its endpoint, applies
+    /// its stored declaration, and runs the components the declaration assigns.
     ///
     /// # Errors
     ///
-    /// Returns [`Error`] if the engine, a native component or the state directory cannot be
-    /// created.
+    /// Returns [`Error`] if the engine or the state directory cannot be created.
     ///
     /// # Panics
     ///

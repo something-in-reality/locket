@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use backon::BackoffBuilder as _;
 use futures::StreamExt as _;
+use kernel::Handle;
 use openraft::ChangeMembers;
 use openraft::ReadPolicy;
 use openraft::type_config::async_runtime::watch::WatchReceiver as _;
@@ -23,10 +24,10 @@ use tokio_util::task::AbortOnDropHandle;
 use crate::bodies::{Bodies, Place, Staged};
 use crate::client::{Contents, Items, WAITS};
 use crate::error::{Error, Result};
-use crate::peer::{self, Appended, Hello, Submission, function};
+use crate::peer::{self, Appended, Hello, Peers as _, Submission, function};
 use crate::raft::Raft;
 use crate::store::{Applied, Command, Held, Store};
-use crate::{Kernel, Shared, admit};
+use crate::{Shared, admit, since_epoch};
 
 use crate::network::Network;
 
@@ -54,7 +55,7 @@ const CAUGHT_UP: u64 = 100;
 /// Starts and stops the member of the instance `shared` as the declarations it applies make its
 /// host one or not. Returns once the instance is dropped.
 pub(crate) async fn supervise(shared: Weak<Shared>) {
-    let Some(mut declarations) = shared.upgrade().map(|shared| shared.declaration.clone()) else {
+    let Some(mut declarations) = shared.upgrade().map(|shared| shared.declarations()) else {
         return;
     };
     let mut store: Option<Arc<Store>> = None;
@@ -116,7 +117,7 @@ fn member(declaration: &Declaration, host: Option<&Name>) -> bool {
 /// An instance's member of the group.
 pub(crate) struct Member {
     host: Name,
-    kernel: Arc<dyn Kernel>,
+    kernel: Handle,
     declarations: watch::Receiver<Option<Arc<Declaration>>>,
     pub(crate) raft: Raft,
     pub(crate) store: Arc<Store>,
@@ -149,12 +150,13 @@ impl Member {
             .host
             .clone()
             .expect("only a host's instance is a member");
+        let kernel = shared.kernel()?.clone();
         let store = match store {
             Some(store) => Arc::clone(store),
             None => {
                 let directory = shared.directory.join("store");
                 crate::blocking(|| std::fs::create_dir_all(&directory)).map_err(Error::Store)?;
-                let node = node(shared.seed, &host, shared.kernel.now());
+                let node = node(shared.seed(), &host, since_epoch(kernel.now()));
                 let opened = Arc::new(Store::open(&directory, node)?);
                 *store = Some(Arc::clone(&opened));
                 opened
@@ -164,22 +166,18 @@ impl Member {
         clear(&shared.directory)?;
         let (named, fetched) = mpsc::unbounded_channel();
         let network = Network {
-            kernel: Arc::clone(&shared.kernel),
+            kernel: kernel.clone(),
         };
-        let seed = shared.seed ^ node;
+        let seed = shared.seed() ^ node;
         let directory = shared.directory.clone();
         let raft =
             crate::raft::start(node, Arc::clone(&store), directory, network, named, seed).await;
         let raft = raft.map_err(|error| Error::unavailable(error.to_string()))?;
         let member = Arc::new(Member {
-            bodies: Bodies::new(
-                host.clone(),
-                Arc::clone(&shared.disk),
-                Arc::clone(&shared.kernel),
-            ),
+            bodies: Bodies::new(host.clone(), Arc::clone(&shared.disk)),
             host,
-            kernel: Arc::clone(&shared.kernel),
-            declarations: shared.declaration.clone(),
+            kernel: kernel.clone(),
+            declarations: shared.declarations(),
             raft,
             store,
             node,
@@ -217,7 +215,7 @@ impl Member {
     /// Returns where the declaration keeps bodies.
     fn place(&self) -> Result<(Arc<Declaration>, Place)> {
         let declaration = self.declaration()?;
-        let place = self.bodies.place(&declaration)?;
+        let place = self.bodies.place(&declaration, &self.kernel)?;
         Ok((declaration, place))
     }
 
@@ -346,7 +344,7 @@ impl Member {
     /// not lead or the entry is not applied in time.
     pub(crate) async fn lead(&self, submission: Submission) -> Result<Applied> {
         let declaration = self.declaration()?;
-        let time = millis(self.kernel.now());
+        let time = millis(since_epoch(self.kernel.now()));
         let command = match submission {
             Submission::Append { author, batch } => {
                 admit::append(&declaration, &author, &batch)?;
@@ -708,7 +706,7 @@ async fn lead(member: Weak<Member>) {
         let done = if retaining {
             let command = Command::Retain {
                 author: running.author(),
-                time: millis(running.kernel.now()),
+                time: millis(since_epoch(running.kernel.now())),
                 topics: declaration.topics.clone(),
             };
             let written = tokio::time::timeout(APPEND, running.raft.client_write(command)).await;

@@ -44,8 +44,8 @@ use tokio_util::io::ReaderStream;
 use crate::files::Directory;
 use crate::line::{Line, elapsed};
 use crate::nix::Nix;
-use crate::operator::Running;
 use crate::operator::{self, ASK, HANDED, REACH, reached, retried, send};
+use crate::operator::{Local, Running};
 use crate::plan::{self, Late, Plan, Planned, Providers};
 use crate::watch::{self, QUIET, Tables};
 use crate::{Address, Exit, Machine, Operator, Within, key};
@@ -137,11 +137,11 @@ pub(crate) async fn deploy(
     let prepared = Prepared::read(&root, within, locket, machine).await?;
     let operator = Operator::new(&root, Address::from(&prepared.directory.locket), machine);
     let _held = operator.lock()?;
-    let kernel = operator.kernel(prepared.command.clone()).await?;
-    let observed = Observed::read(&operator, &kernel).await?;
+    let local = operator.kernel(prepared.command.clone()).await?;
+    let observed = Observed::read(&operator, &local).await?;
     let accounts = manifest::accounts(&prepared.directory.locket);
     let providers = Providers {
-        kernel: &kernel,
+        kernel: &local.kernel,
         command: &prepared.command,
         accounts: &accounts,
     };
@@ -158,7 +158,7 @@ pub(crate) async fn deploy(
         writeln!(out, "{}", Line::note(text))?;
     }
     let mut deploy = Deploy {
-        kernel: &kernel,
+        local: &local,
         operator: &operator,
         plan,
         observed: &observed,
@@ -286,7 +286,7 @@ pub(crate) struct Observed {
 }
 
 impl Observed {
-    /// Reads the state through `operator`'s kernel `kernel`: the hosts and the database, and, if a
+    /// Reads the state through `operator`'s kernel `local`: the hosts and the database, and, if a
     /// declaration is running and the database responded, each status and rejected attempt in the
     /// database. Before the locket's first deploy the database has nothing to read.
     ///
@@ -294,12 +294,12 @@ impl Observed {
     ///
     /// Returns the errors of [`Operator::running`], and [`Refusal::Unreachable`] if the database
     /// does not respond.
-    async fn read(operator: &Operator<'_>, kernel: &Kernel) -> Result<Observed> {
-        let (running, serials) = operator.running(kernel).await?;
+    async fn read(operator: &Operator<'_>, local: &Local) -> Result<Observed> {
+        let (running, serials) = operator.running(local).await?;
         let logged = running.as_ref().filter(|running| running.logged.is_some());
         let (statuses, rejected) = match logged {
             Some(running) => {
-                let tables = reached(Tables::read(&operator::database(kernel)))
+                let tables = reached(Tables::read(&local.database()))
                     .await
                     .map_err(Refusal::Unreachable)?;
                 (tables.statuses(), tables.rejected(&running.declaration))
@@ -331,8 +331,8 @@ impl Observed {
 
 /// The state the actions of a deploy act on, and the results they record as they run.
 struct Deploy<'a> {
-    /// The operator's kernel.
-    kernel: &'a Kernel,
+    /// The operator's kernel and its database.
+    local: &'a Local,
     /// The operator.
     operator: &'a Operator<'a>,
     /// The plan shown, with its records as last planned again, and each late plan.
@@ -426,12 +426,12 @@ impl Deploy<'_> {
             let serial = self.current().declaration.serial;
             let line = Line::status("Publishing", format!("declaration (serial {serial})"));
             writeln!(out, "{line}")?;
-            publish(self.operator, self.kernel, self.current()).await?;
+            publish(self.operator, self.local, self.current()).await?;
         }
         let unmade = self.hand(&guests, &lost, |_| QUIET, out).await?;
         self.refused(&unmade, out)?;
         let unmade: BTreeSet<Name> = unmade.into_iter().chain(lost).collect();
-        let followed = watch::follow(self.kernel, &declaration, &unmade, out).await?;
+        let followed = watch::follow(self.local, &declaration, &unmade, out).await?;
         Ok(if failed { Exit::Failed } else { followed })
     }
 
@@ -611,7 +611,7 @@ impl Deploy<'_> {
             .and_then(|running| running.logged.clone());
         let declaration = &self.plan.declaration;
         let signed = Signed::sign(declaration, &self.operator.seed());
-        self.kernel
+        (self.local.kernel)
             .declare(signed.clone())
             .map_err(|error| anyhow!(error).context("kernel rejected the declaration"))?;
         self.running = Some(Running {
@@ -643,7 +643,7 @@ impl Deploy<'_> {
             writeln!(out, "{line}")?;
         }
         let signed = &self.current().signed;
-        let answered = operator::hand(self.kernel, &hosts, signed, within).await;
+        let answered = operator::hand(&self.local.kernel, &hosts, signed, within).await;
         let unanswered = hosts
             .into_iter()
             .filter(|host| !answered.contains_key(host));
@@ -705,7 +705,9 @@ impl Deploy<'_> {
             .map(|built| built.derivation.path.clone())
             .collect();
         let nix = self.operator.machine().nix();
-        if let Err(error) = copy_to(self.kernel, nix, declaration, builder, &derivations).await {
+        if let Err(error) =
+            copy_to(&self.local.kernel, nix, declaration, builder, &derivations).await
+        {
             let text = format!("failed to copy derivations to {builder}: {error:#}");
             writeln!(out, "{}", Line::error(text))?;
             return Ok(false);
@@ -763,13 +765,13 @@ fn behind<'d>(
 ///
 /// Returns [`Refusal::Superseded`] if another declaration was published after it,
 /// [`Refusal::Unreachable`] if the database does not respond, and the errors of the database.
-async fn publish(operator: &Operator<'_>, kernel: &Kernel, current: &Running) -> Result<()> {
-    let read = || async { operator::logged(kernel).await.map_err(Refusal::Unreachable) };
+async fn publish(operator: &Operator<'_>, local: &Local, current: &Running) -> Result<()> {
+    let read = || async { operator::logged(local).await.map_err(Refusal::Unreachable) };
     let mut logged = match &current.logged {
         Some(logged) => logged.clone(),
         None => read().await?,
     };
-    let database = operator::database(kernel);
+    let database = local.database();
     loop {
         let Some(expected) = operator::after(&operator.seed().id(), current, &logged)? else {
             return Ok(());

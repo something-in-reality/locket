@@ -6,24 +6,28 @@
 //! backoff while their error is transient ([`retried`]). A read of the database through its
 //! subscriptions has [`REACH`] to complete ([`reached`]).
 //!
-//! The operator's kernel is a client of the database and keeps none of it, so any number of
-//! commands can run at once. Only a deploy takes the lock on the locket's state
+//! The operator's kernel runs the database as its native component `database` ([`Local`]), a
+//! client of the members that keeps its bodies in memory and none of the database, so any number
+//! of commands can run at once. Only a deploy takes the lock on the locket's state
 //! ([`Operator::lock`]), so one deploy runs at a time.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use backon::{ExponentialBuilder, Retryable as _};
+use database::Database;
 use identity::{Id, Locket, RelayUrl, Root, Seed};
 use kernel::{Directories, Kernel, Message};
 use manifest::HostFile;
+use object_store::memory::InMemory;
 use schema::database::{Offset, Topic};
 use schema::declaration::{Component, Declaration, Signed};
 use schema::kernel::{Declare, Declared as Kept};
-use schema::{Name, Transient as _};
+use schema::{Name, Principal, Transient as _};
 use schema::{Request, native};
 
 use crate::Machine;
@@ -246,15 +250,15 @@ impl<'a> Operator<'a> {
         })
     }
 
-    /// Starts the operator's kernel running `components` of the release, after creating each
-    /// directory named by their `filesystem` grants under the machine's root. The kernel keeps
-    /// bodies in memory, and it takes no lock.
+    /// Starts the operator's kernel running `components` of the release and the database, after
+    /// creating each directory named by their `filesystem` grants under the machine's root. The
+    /// database keeps bodies in memory, and the kernel takes no lock.
     ///
     /// # Errors
     ///
     /// Returns the errors of the machine's release and directories, of creating a granted
     /// directory, of the endpoint and of the kernel.
-    pub(crate) async fn kernel(&self, components: BTreeMap<Name, Component>) -> Result<Kernel> {
+    pub(crate) async fn kernel(&self, components: BTreeMap<Name, Component>) -> Result<Local> {
         let release = self.machine.release.clone()?;
         let directories = self.directories()?;
         let granted = components.values();
@@ -265,10 +269,17 @@ impl<'a> Operator<'a> {
         }
         let name = self.address.locket.clone();
         let relay = self.address.relay.clone();
+        let directory = directories.state.join(native::DATABASE);
+        let database = Database::new(None, directory, Arc::new(InMemory::new()));
         let made = (self.machine.kernels)(name, self.seed(), relay, components, directories);
         let builder = made.await.context("failed to bind the endpoint")?;
-        let builder = builder.release(&release.components);
-        builder.start().await.context("failed to start the kernel")
+        let builder = (builder.release(&release.components))
+            .native(Name::from_static(native::DATABASE), database.clone());
+        let kernel = builder
+            .start()
+            .await
+            .context("failed to start the kernel")?;
+        Ok(Local { kernel, database })
     }
 
     /// Locks the locket's state for the duration of a deploy. Returns the locked file; the lock
@@ -317,8 +328,9 @@ impl<'a> Operator<'a> {
     /// rejects the read, and the kernel's error if it rejects a declaration.
     pub(crate) async fn running(
         &self,
-        kernel: &Kernel,
+        local: &Local,
     ) -> Result<(Option<Running>, BTreeMap<Name, Option<u64>>)> {
+        let kernel = &local.kernel;
         let id = self.seed().id();
         let held = kernel.declaration();
         let held = held.map(|held| Signed::sign(&held, &self.seed()));
@@ -328,7 +340,7 @@ impl<'a> Operator<'a> {
             return Ok((None, serials));
         };
         route(kernel, &kept)?;
-        let logged = match logged(kernel).await {
+        let logged = match logged(local).await {
             Ok(logged) => Some(logged),
             Err(error) if answers.is_empty() || !error.is_transient() => {
                 return Err(Refusal::Unreachable(error).into());
@@ -359,6 +371,20 @@ impl<'a> Operator<'a> {
     }
 }
 
+/// The operator's kernel, and the database it runs as its native component `database`.
+#[derive(Clone)]
+pub(crate) struct Local {
+    pub(crate) kernel: Kernel,
+    database: Database,
+}
+
+impl Local {
+    /// Returns the database as the operator accesses it.
+    pub(crate) fn database(&self) -> database::Client {
+        self.database.client(Principal::Operator)
+    }
+}
+
 /// The newest event of `locket:declaration` in the database.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Logged {
@@ -368,14 +394,14 @@ pub(crate) struct Logged {
     pub(crate) signed: Option<Signed>,
 }
 
-/// Returns the current newest event of `locket:declaration`, read through `kernel` within
-/// [`REACH`].
+/// Returns the current newest event of `locket:declaration`, read through `local`'s database
+/// within [`REACH`].
 ///
 /// # Errors
 ///
 /// Returns the database's error, which is transient if the database does not respond.
-pub(crate) async fn logged(kernel: &Kernel) -> std::result::Result<Logged, database::Error> {
-    let declarations = Topic::<Signed, database::Client>::from(database(kernel));
+pub(crate) async fn logged(local: &Local) -> std::result::Result<Logged, database::Error> {
+    let declarations = Topic::<Signed, database::Client>::from(local.database());
     let newest = reached(declarations.newest()).await?;
     Ok(Logged {
         after: newest.as_ref().map(|event| event.offset),
@@ -547,11 +573,6 @@ where
         .when(|error| transient(error) && tokio::time::Instant::now() < deadline)
         .notify(|error, _| tracing::debug!("retrying: {error}"))
         .await
-}
-
-/// Returns the database as the command accesses it: as the operator, through `kernel`.
-pub(crate) fn database(kernel: &Kernel) -> database::Client {
-    kernel.database(&Name::from_static(native::KERNEL))
 }
 
 #[cfg(test)]

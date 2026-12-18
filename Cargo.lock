@@ -712,6 +712,7 @@ dependencies = [
  "kernel",
  "manifest",
  "net",
+ "object_store",
  "rpassword",
  "schema",
  "serde",
@@ -1268,6 +1269,10 @@ dependencies = [
  "fjall",
  "futures",
  "http",
+ "http-body",
+ "http-body-util",
+ "identity",
+ "kernel",
  "net",
  "object_store",
  "openraft",
@@ -1283,6 +1288,8 @@ dependencies = [
  "tokio-util",
  "tracing",
  "url",
+ "wasmtime",
+ "wasmtime-wasi-http",
 ]
 
 [[package]]
@@ -3031,7 +3038,6 @@ dependencies = [
  "backon",
  "blake3",
  "bytes",
- "database",
  "futures",
  "getrandom 0.4.4",
  "http",
@@ -3039,7 +3045,6 @@ dependencies = [
  "http-body-util",
  "identity",
  "net",
- "object_store",
  "p256",
  "parking_lot",
  "postcard",
@@ -3131,9 +3136,11 @@ name = "locketd"
 version = "1.0.0"
 dependencies = [
  "clap",
+ "database",
  "identity",
  "kernel",
  "net",
+ "object_store",
  "schema",
  "sd-notify",
  "thiserror 2.0.21",

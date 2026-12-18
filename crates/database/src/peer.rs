@@ -8,16 +8,45 @@
 //! ([`net::framed`]), each a [`Delivery`].
 
 use bytes::Bytes;
+use futures::future::BoxFuture;
 use futures::stream::BoxStream;
+use kernel::Handle;
 use net::Message;
 use schema::database::{Conflict, Hash, Item, Offset, Put, Start};
 use schema::declaration::Mode;
-use schema::{Principal, TopicName};
+use schema::{Name, Principal, TopicName, interface};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::store::{Applied, Held};
+
+/// The requests of `locket:database/peer` an instance sends through its kernel.
+pub(crate) trait Peers {
+    /// Sends `message`, the values of the request `function`, to the instance on `host`, and
+    /// returns the response.
+    fn request(
+        &self,
+        host: &Name,
+        function: &'static str,
+        message: Message,
+    ) -> BoxFuture<'static, schema::Result<Message>>;
+}
+
+impl Peers for Handle {
+    fn request(
+        &self,
+        host: &Name,
+        function: &'static str,
+        message: Message,
+    ) -> BoxFuture<'static, schema::Result<Message>> {
+        let (kernel, host) = (self.clone(), host.clone());
+        Box::pin(async move {
+            let peer = interface::database::PEER;
+            kernel.send(&host, peer, function, message).await
+        })
+    }
+}
 
 /// The functions of `locket:database/peer`.
 pub(crate) mod function {

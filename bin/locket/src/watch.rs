@@ -12,7 +12,6 @@ use anyhow::Result;
 use database::Client;
 use futures::StreamExt as _;
 use jiff::{SignedDuration, Timestamp};
-use kernel::Kernel;
 use schema::database::{Database as _, Followed, Item, Record, Start, Topic};
 use schema::declaration::{Built, Declaration};
 use schema::kernel::{Diagnostic, State, Status};
@@ -22,7 +21,7 @@ use tokio::time::Instant;
 
 use crate::deploy::Refusal;
 use crate::line::Line;
-use crate::operator::{self, Within, reached};
+use crate::operator::{Local, Within, reached};
 use crate::{Exit, Machine, Operator, key};
 
 /// How long a deploy follows the hosts while none of them changes state. This is twice the
@@ -349,14 +348,14 @@ impl Tables {
 ///
 /// Returns the error of `out`, and [`Refusal::Unreachable`] if the database rejects the read.
 pub(crate) async fn follow(
-    kernel: &Kernel,
+    local: &Local,
     declaration: &Declaration,
     unmade: &BTreeSet<Name>,
     out: &mut (dyn Write + Send),
 ) -> Result<Exit> {
     let mut following = Following::default();
     let mut moved = Instant::now();
-    let database = operator::database(kernel);
+    let database = local.database();
     loop {
         let read = tokio::time::timeout_at(moved + QUIET, Tables::read(&database));
         let Ok(tables) = read.await else {
@@ -489,8 +488,8 @@ pub(crate) async fn status(
     let root = key::read(machine)?;
     let address = within.address(machine, locket).await?;
     let operator = Operator::new(&root, address, machine);
-    let (kernel, declaration) = published(&operator).await?;
-    let mut tables = reached(Tables::read(&operator::database(&kernel)))
+    let (local, declaration) = published(&operator).await?;
+    let mut tables = reached(Tables::read(&local.database()))
         .await
         .map_err(Refusal::Unreachable)?;
     let mut last = None;
@@ -509,7 +508,7 @@ pub(crate) async fn status(
             return Ok(verdict(progress).unwrap_or(Exit::Unfinished));
         }
         if !tables.changed().await {
-            tables = reached(Tables::read(&operator::database(&kernel)))
+            tables = reached(Tables::read(&local.database()))
                 .await
                 .map_err(Refusal::Unreachable)?;
         }
@@ -522,11 +521,11 @@ pub(crate) async fn status(
 ///
 /// Returns [`Refusal::Undeclared`] if no declaration has been published, and the errors of the
 /// kernel and of reading the declaration.
-async fn published(operator: &Operator<'_>) -> Result<(Kernel, Declaration)> {
-    let kernel = operator.kernel(BTreeMap::new()).await?;
-    let (running, _) = operator.running(&kernel).await?;
+async fn published(operator: &Operator<'_>) -> Result<(Local, Declaration)> {
+    let local = operator.kernel(BTreeMap::new()).await?;
+    let (running, _) = operator.running(&local).await?;
     let running = running.ok_or(Refusal::Undeclared)?;
-    Ok((kernel, running.declaration))
+    Ok((local, running.declaration))
 }
 
 /// A time given to `--since` or `--until`: a timestamp, or a span before now.
@@ -638,9 +637,9 @@ pub(crate) async fn logs(
     let root = key::read(machine)?;
     let address = within.address(machine, locket).await?;
     let operator = Operator::new(&root, address, machine);
-    let (kernel, _) = published(&operator).await?;
-    let database = operator::database(&kernel);
-    let now = || Timestamp::try_from(kernel.now()).unwrap_or(Timestamp::UNIX_EPOCH);
+    let (local, _) = published(&operator).await?;
+    let database = local.database();
+    let now = || Timestamp::try_from(local.kernel.now()).unwrap_or(Timestamp::UNIX_EPOCH);
     let (started, mut live) = (now(), false);
     let events = database
         .subscribe(&Diagnostic::TOPIC, None, Start::All)

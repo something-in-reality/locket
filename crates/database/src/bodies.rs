@@ -19,7 +19,8 @@ use schema::Name;
 use schema::database::{Body, Hash};
 use schema::declaration::Declaration;
 
-use crate::Kernel;
+use kernel::Handle;
+
 use crate::client::Contents;
 use crate::error::{Error, Result};
 use crate::store::Store;
@@ -31,7 +32,6 @@ const PART: usize = 8 << 20;
 pub(crate) struct Bodies {
     host: Name,
     disk: Arc<dyn ObjectStore>,
-    kernel: Arc<dyn Kernel>,
     /// The store of the last bucket the declaration named, by its URL.
     bucket: Mutex<Option<(String, Arc<dyn ObjectStore>)>>,
     /// The number of the next staged body.
@@ -60,23 +60,22 @@ fn path(hash: &Hash, generation: u64) -> Path {
 
 impl Bodies {
     /// Returns the bodies of the member on `host`, kept on `disk` unless the declaration names a
-    /// bucket, which is reached through `kernel`.
-    pub(crate) fn new(host: Name, disk: Arc<dyn ObjectStore>, kernel: Arc<dyn Kernel>) -> Bodies {
+    /// bucket.
+    pub(crate) fn new(host: Name, disk: Arc<dyn ObjectStore>) -> Bodies {
         Bodies {
             host,
             disk,
-            kernel,
             bucket: Mutex::new(None),
             staged: AtomicU64::new(0),
         }
     }
 
-    /// Returns where `declaration` keeps bodies.
+    /// Returns where `declaration` keeps bodies: a bucket is reached through `kernel`.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Invalid`] for a bucket `object_store` cannot reach.
-    pub(crate) fn place(&self, declaration: &Declaration) -> Result<Place> {
+    pub(crate) fn place(&self, declaration: &Declaration, kernel: &Handle) -> Result<Place> {
         let Some(bucket) = &declaration.bucket else {
             return Ok(Place {
                 store: Arc::clone(&self.disk),
@@ -92,7 +91,7 @@ impl Bodies {
                 shared: true,
             });
         }
-        let store = crate::bucket::store(bucket, Arc::clone(&self.kernel))?;
+        let store = crate::bucket::store(bucket, kernel.clone())?;
         *held = Some((bucket.url.clone(), Arc::clone(&store)));
         Ok(Place {
             store,
@@ -309,7 +308,6 @@ mod tests {
     use std::collections::BTreeMap;
 
     use bytes::Bytes;
-    use futures::future::BoxFuture;
     use object_store::memory::InMemory;
     use openraft::impls::leader_id_adv::LeaderId;
     use schema::Principal;
@@ -317,38 +315,6 @@ mod tests {
     use super::*;
     use crate::raft::LogId;
     use crate::store::{Applied, Command};
-
-    /// A kernel that answers nothing: a member whose bodies are on its disk needs none of it.
-    struct Nothing;
-
-    impl Kernel for Nothing {
-        fn request(
-            &self,
-            _: &Name,
-            _: &'static str,
-            _: net::Message,
-        ) -> BoxFuture<'static, schema::Result<net::Message>> {
-            Box::pin(async { Err(schema::Error::Retry("unreached".into())) })
-        }
-
-        fn now(&self) -> std::time::Duration {
-            std::time::Duration::ZERO
-        }
-
-        fn token(&self, _: &str) -> schema::Result<String> {
-            Err(schema::Error::Reject("no tokens".into()))
-        }
-
-        fn http(
-            &self,
-            _: object_store::client::HttpRequest,
-        ) -> BoxFuture<
-            'static,
-            Result<object_store::client::HttpResponse, object_store::client::HttpError>,
-        > {
-            unreachable!("a disk sends no request")
-        }
-    }
 
     /// Returns the bytes of `contents`, and how they ended.
     async fn drained(mut contents: Contents) -> (Vec<u8>, schema::Result<()>) {
@@ -369,7 +335,7 @@ mod tests {
     #[tokio::test]
     async fn a_body_is_staged_named_by_its_hash_and_read_back_verified() {
         let disk = Arc::new(InMemory::new());
-        let bodies = Bodies::new(Name::from_static("cloud"), disk.clone(), Arc::new(Nothing));
+        let bodies = Bodies::new(Name::from_static("cloud"), disk.clone());
         let place = Place {
             store: disk.clone(),
             shared: false,

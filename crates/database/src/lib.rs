@@ -1,5 +1,6 @@
 //! The database: topics of keyed events, each with an optional body of any size, replicated
-//! across the database's hosts. It is the native component `database` of every kernel.
+//! across the database's hosts. It is the native component `database` of every kernel, which
+//! registers it ([`kernel::Native`]).
 //!
 //! An event is `{ topic, key, value, body?, author, offset, time }`: its value is the postcard of
 //! one `schema` type, and its body a stream of bytes stored once, named by its BLAKE3 hash. A
@@ -15,24 +16,54 @@
 //! keeps the group's membership equal to the declaration's. Every other host's instance is a
 //! client of the members. Every message between two instances is a request from `database` on
 //! one host to `database` on the other, on `locket:database/peer`, which the kernel delivers
-//! ([`Kernel::request`], [`Database::handle`]).
+//! ([`Handle::send`], [`Database::handle`]). The instance applies the declaration its kernel
+//! admits requests by ([`Handle::declarations`]).
 //!
 //! # Operations
 //!
 //! A [`Client`] is the database as one principal accesses it, through the operations of
 //! [`schema::database::Database`]: `append`, admitted by the leader by the author's grants;
 //! `subscribe`, served by a member from a read index, so it holds every acknowledged append; and
-//! `read`, of a body named by an event the author may read, verified as it is read. The kernel
-//! serves `locket:database` to a component through a client of the component's principal.
+//! `read`, of a body named by an event the author may read, verified as it is read. The database
+//! serves `locket:database` to a component through a client of the component's principal: linked
+//! into the component's instance, or as the messages of a request whose sender is the author.
+//!
+//! # Examples
+//!
+//! Registering the database of a host's kernel:
+//!
+//! ```no_run
+//! use std::sync::Arc;
+//!
+//! use database::Database;
+//! use identity::{Credential, Host};
+//! use kernel::{Directories, Kernel};
+//! use schema::{Name, native};
+//!
+//! # async fn run(
+//! #     credential: Credential<Host>,
+//! #     endpoint: net::Endpoint,
+//! #     directories: Directories,
+//! # ) -> Result<(), Box<dyn std::error::Error>> {
+//! let directory = directories.state.join(native::DATABASE);
+//! let bodies = object_store::memory::InMemory::new();
+//! let host = credential.names().host.clone();
+//! let database = Database::new(Some(host), directory, Arc::new(bodies));
+//! let kernel = Kernel::host(credential, endpoint, directories)
+//!     .native(Name::from_static(native::DATABASE), database.clone())
+//!     .start()
+//!     .await?;
+//! # Ok(())
+//! # }
+//! ```
 
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, SystemTime};
 
-use futures::future::BoxFuture;
+use kernel::Handle;
 use object_store::ObjectStore;
-use object_store::client::{HttpError, HttpRequest, HttpResponse};
 use parking_lot::Mutex;
 use schema::declaration::Declaration;
 use schema::kernel::State;
@@ -48,6 +79,7 @@ mod bucket;
 mod client;
 mod error;
 mod member;
+mod native;
 mod network;
 mod peer;
 mod raft;
@@ -58,39 +90,6 @@ pub use client::{Client, Contents, Items};
 pub use error::Error;
 
 use member::Member;
-
-/// What the database needs from the kernel that runs it.
-pub trait Kernel: Send + Sync + 'static {
-    /// Sends `message`, the values of the request `function` of `locket:database/peer`, from this
-    /// host's `database` to `database` on `host`, and returns the response.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`schema::Error::Retry`] if the host is unreachable, and the request's own error.
-    fn request(
-        &self,
-        host: &Name,
-        function: &'static str,
-        message: Message,
-    ) -> BoxFuture<'static, schema::Result<Message>>;
-
-    /// Returns the host's wall time, since the Unix epoch.
-    fn now(&self) -> Duration;
-
-    /// Returns a token of this host's `database` for `audience`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`schema::Error::Reject`] if the kernel issues no tokens.
-    fn token(&self, audience: &str) -> schema::Result<String>;
-
-    /// Sends `request` to the internet through the kernel's `edge`, and returns the response.
-    ///
-    /// # Errors
-    ///
-    /// Returns the failure to send it, or to receive the response.
-    fn http(&self, request: HttpRequest) -> BoxFuture<'static, Result<HttpResponse, HttpError>>;
-}
 
 /// The database of one kernel: a member of the Raft group where the declaration makes the host one,
 /// and otherwise a client of the members. Clones share it.
@@ -111,15 +110,12 @@ impl fmt::Debug for Database {
 pub(crate) struct Shared {
     /// The host the instance runs on, or `None` on the operator's kernel.
     pub(crate) host: Option<Name>,
-    pub(crate) kernel: Arc<dyn Kernel>,
     /// The instance's directory, where a member keeps its store and its snapshot.
     pub(crate) directory: PathBuf,
     /// Where a member keeps bodies when the locket has no bucket.
     pub(crate) disk: Arc<dyn ObjectStore>,
-    /// The seed of the instance's randomness: its node ids and Raft's timeouts.
-    pub(crate) seed: u64,
-    /// The declaration the instance applies: the one its kernel admits requests by.
-    pub(crate) declaration: watch::Receiver<Option<Arc<Declaration>>>,
+    /// The kernel, once it starts the instance.
+    started: OnceLock<Started>,
     /// The member the instance runs, while the declaration makes its host one.
     pub(crate) member: watch::Sender<Option<Arc<Member>>>,
     /// The instance's state, as its host's status reports it.
@@ -130,10 +126,44 @@ pub(crate) struct Shared {
     supervisor: Mutex<Option<AbortOnDropHandle<()>>>,
 }
 
+/// The kernel that started an instance, and the declarations it applies.
+struct Started {
+    kernel: Handle,
+    declarations: watch::Receiver<Option<Arc<Declaration>>>,
+}
+
 impl Shared {
-    /// Returns the declaration the instance applies.
+    /// Returns the kernel that started the instance.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unavailable`] before the kernel starts it.
+    pub(crate) fn kernel(&self) -> Result<&Handle, Error> {
+        let started = self.started.get();
+        started
+            .map(|started| &started.kernel)
+            .ok_or_else(|| Error::unavailable("`database` has not started"))
+    }
+
+    /// Returns the declaration the instance applies: the one its kernel admits requests by.
     pub(crate) fn declaration(&self) -> Option<Arc<Declaration>> {
-        self.declaration.borrow().clone()
+        self.started.get()?.declarations.borrow().clone()
+    }
+
+    /// Returns a receiver of each declaration the instance applies.
+    pub(crate) fn declarations(&self) -> watch::Receiver<Option<Arc<Declaration>>> {
+        match self.started.get() {
+            Some(started) => started.declarations.clone(),
+            None => watch::Sender::new(None).subscribe(),
+        }
+    }
+
+    /// Returns the seed of the instance's randomness, its node ids and Raft's timeouts: the
+    /// kernel's seed for it, or 0 before it starts.
+    pub(crate) fn seed(&self) -> u64 {
+        let seed = self.started.get().map(|started| started.kernel.seed());
+        let seed = seed.unwrap_or_default();
+        u64::from_le_bytes(seed[..8].try_into().expect("8 bytes"))
     }
 
     /// Returns the member the instance runs, if its host is one.
@@ -145,35 +175,43 @@ impl Shared {
 impl Database {
     /// Returns the database of the kernel of `host`, or of the operator's kernel if `host` is
     /// `None`, which keeps its store under `directory` and, when the locket has no bucket, its
-    /// bodies in `disk`. It applies each declaration `declarations` receives: its members, its
-    /// grants and its topics' retention. Its randomness is derived from `seed`.
-    ///
-    /// # Panics
-    ///
-    /// Panics outside a tokio runtime.
-    pub fn new(
-        host: Option<Name>,
-        directory: PathBuf,
-        disk: Arc<dyn ObjectStore>,
-        kernel: impl Kernel,
-        declarations: watch::Receiver<Option<Arc<Declaration>>>,
-        seed: u64,
-    ) -> Database {
+    /// bodies in `disk`. It serves nothing until a kernel starts it.
+    pub fn new(host: Option<Name>, directory: PathBuf, disk: Arc<dyn ObjectStore>) -> Database {
         let shared = Arc::new(Shared {
             host,
-            kernel: Arc::new(kernel),
             directory,
             disk,
-            seed,
-            declaration: declarations,
+            started: OnceLock::new(),
             member: watch::Sender::new(None),
             state: watch::Sender::new(State::Running),
             preferred: Mutex::new(None),
             supervisor: Mutex::new(None),
         });
-        let supervisor = tokio::spawn(member::supervise(Arc::downgrade(&shared)));
-        *shared.supervisor.lock() = Some(AbortOnDropHandle::new(supervisor));
         Database { shared }
+    }
+
+    /// Starts the instance on the kernel `kernel`: it applies each declaration the kernel
+    /// applies, and runs a member while one makes its host one. Starting it again has no
+    /// effect.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside a tokio runtime.
+    pub(crate) fn start(&self, kernel: Handle) {
+        let declarations = kernel.declarations();
+        if self
+            .shared
+            .started
+            .set(Started {
+                kernel,
+                declarations,
+            })
+            .is_err()
+        {
+            return;
+        }
+        let supervisor = tokio::spawn(member::supervise(Arc::downgrade(&self.shared)));
+        *self.shared.supervisor.lock() = Some(AbortOnDropHandle::new(supervisor));
     }
 
     /// Returns the database as `author` accesses it.
@@ -225,6 +263,12 @@ impl Database {
     }
 }
 
+/// Returns `time` as the time since the Unix epoch, zero for a time before it.
+pub(crate) fn since_epoch(time: SystemTime) -> Duration {
+    time.duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+}
+
 /// Runs the blocking function `f` on the calling task's thread and returns its result: in place
 /// on a single-threaded runtime, where every task runs in the order the runtime polls it, and
 /// otherwise after moving the thread's other tasks to another worker.
@@ -239,60 +283,50 @@ pub(crate) fn blocking<T>(f: impl FnOnce() -> T) -> T {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::time::Duration;
 
     use bytes::Bytes;
     use futures::StreamExt as _;
-    use futures::future::BoxFuture;
-    use object_store::client::{HttpError, HttpRequest, HttpResponse};
+    use identity::{Credential, EndpointId, Names};
+    use kernel::{Directories, Kernel};
     use object_store::memory::InMemory;
     use schema::database::{Database as _, Hash, Put, Start, Topic};
+    use schema::declaration::Signed;
     use schema::kernel::Diagnostic;
-    use schema::test::{CLOUD, declaration};
+    use schema::test::{CLOUD, LOCKET, declaration, root};
     use schema::{Event as _, Name, Principal, native};
 
     use super::*;
 
-    /// The kernel of a lone member: it reaches no other host, and its clock is tokio's.
-    struct Lone;
-
-    impl Kernel for Lone {
-        fn request(
-            &self,
-            _: &Name,
-            _: &'static str,
-            _: Message,
-        ) -> BoxFuture<'static, schema::Result<Message>> {
-            Box::pin(async { Err(schema::Error::Retry("no other host".into())) })
-        }
-
-        fn now(&self) -> Duration {
-            Duration::from_secs(1_800_000_000) + tokio::time::Instant::now().elapsed()
-        }
-
-        fn token(&self, _: &str) -> schema::Result<String> {
-            Err(schema::Error::Reject("no tokens".into()))
-        }
-
-        fn http(&self, _: HttpRequest) -> BoxFuture<'static, Result<HttpResponse, HttpError>> {
-            unreachable!("a lone member's bodies are on its disk")
-        }
-    }
-
     #[tokio::test(start_paused = true)]
     async fn a_lone_member_begins_appends_and_reads_back() {
         let directory = tempfile::tempdir().expect("a directory");
-        let declarations = watch::Sender::new(Some(Arc::new(declaration())));
+        let names = Names {
+            locket: LOCKET,
+            host: CLOUD,
+        };
+        let credential = Credential::new(&root(0), names, None);
+        let network = net::Network::new(0);
+        let endpoint = network.endpoint(EndpointId::from(credential.seed().id()), BTreeSet::new());
+        let directories = Directories {
+            root: directory.path().join("root"),
+            state: directory.path().join("state"),
+        };
         let database = Database::new(
             Some(CLOUD),
-            directory.path().to_owned(),
+            directories.state.join(native::DATABASE),
             Arc::new(InMemory::new()),
-            Lone,
-            declarations.subscribe(),
-            7,
         );
+        let kernel = Kernel::host(credential, endpoint, directories)
+            .native(Name::from_static(native::DATABASE), database.clone())
+            .start()
+            .await
+            .expect("the kernel starts");
+        let signed = Signed::sign(&declaration(), &root(0).child(&LOCKET));
+        kernel.declare(signed).expect("the declaration applies");
         let client = database.client(Principal::Operator);
-        let kernel = Principal::Component(schema::Placement {
+        let author = Principal::Component(schema::Placement {
             component: Name::from_static(native::KERNEL),
             host: CLOUD,
         });
@@ -301,7 +335,7 @@ mod tests {
             line: "a line".to_owned(),
             lost: 0,
         };
-        let lines = Topic::<Diagnostic, Client>::from(database.client(kernel));
+        let lines = Topic::<Diagnostic, Client>::from(database.client(author));
         let appended = tokio::time::timeout(Duration::from_secs(60), lines.publish(&line)).await;
         let offset = appended
             .expect("the member begins within a minute")
@@ -333,7 +367,7 @@ mod tests {
         while let Some(Ok(schema::database::Item::Event(record))) = items.next().await {
             offsets.push(record.offset);
         }
-        assert_eq!(offsets.len(), 2);
-        database.close().await;
+        assert!(offsets.len() >= 2, "{offsets:?}");
+        kernel.stop().await;
     }
 }

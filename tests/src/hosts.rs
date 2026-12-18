@@ -6,13 +6,14 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
+use database::Database;
 use identity::{Credential, EndpointId, Names, RelayUrl, Root, SecretKey, Seed};
 use kernel::{Directories, Kernel};
 use net::{Loopback, Network};
 use object_store::memory::InMemory;
 use parking_lot::Mutex;
-use schema::Name;
 use schema::declaration::Declaration;
+use schema::{Name, native};
 
 use crate::clock::Paused;
 use crate::internet::{Internet, Net, Reach};
@@ -59,7 +60,8 @@ pub(crate) struct Hosts {
     /// The store in which each host's `database` keeps bodies, in place of its disk. It is in
     /// memory, so every read and write is ordered with the simulation's tasks.
     stores: Mutex<BTreeMap<Name, InMemory>>,
-    running: Mutex<BTreeMap<Name, Kernel>>,
+    /// Each running host's kernel, and the database it runs.
+    running: Mutex<BTreeMap<Name, (Kernel, Database)>>,
     me: Weak<Hosts>,
 }
 
@@ -144,12 +146,23 @@ impl Hosts {
 
     /// Returns the kernel of `host`, or `None` if it is not running.
     pub(crate) fn kernel(&self, host: &Name) -> Option<Kernel> {
-        self.running.lock().get(host).cloned()
+        let running = self.running.lock();
+        running.get(host).map(|(kernel, _)| kernel.clone())
+    }
+
+    /// Returns the database that the kernel of `host` runs, or `None` if it is not running.
+    pub(crate) fn database(&self, host: &Name) -> Option<Database> {
+        let running = self.running.lock();
+        running.get(host).map(|(_, database)| database.clone())
     }
 
     /// Returns the running kernels, by host.
     pub(crate) fn running(&self) -> BTreeMap<Name, Kernel> {
-        self.running.lock().clone()
+        let running = self.running.lock();
+        let kernels = running
+            .iter()
+            .map(|(host, (kernel, _))| (host.clone(), kernel.clone()));
+        kernels.collect()
     }
 
     /// Returns the endpoint of a kernel with the key `key` and the id `id`. With a loopback, the
@@ -248,17 +261,19 @@ impl Hosts {
             root: directories.root.clone(),
             hosts: self.me.clone(),
         };
+        let directory = directories.state.join(native::DATABASE);
+        let database = Database::new(Some(host.clone()), directory, Arc::new(self.store(host)));
         let kernel = Kernel::host(credential, endpoint, directories)
+            .native(Name::from_static(native::DATABASE), database.clone())
             .release(&self.release)
             .proc(programs)
             .clock(self.clock)
             .seed(self.seed)
-            .bodies(Arc::new(self.store(host)))
             .sockets(self.reach(host.as_str()))
             .start()
             .await
             .unwrap_or_else(|error| panic!("`{host}` does not start: {error}"));
-        self.running.lock().insert(host.clone(), kernel);
+        self.running.lock().insert(host.clone(), (kernel, database));
     }
 
     /// Stops the kernel of `host`, as if its machine were powered off. Returns whether it was
@@ -266,7 +281,7 @@ impl Hosts {
     pub(crate) async fn stop(&self, host: &Name) -> bool {
         let kernel = self.running.lock().remove(host);
         match kernel {
-            Some(kernel) => {
+            Some((kernel, _)) => {
                 kernel.stop().await;
                 true
             }

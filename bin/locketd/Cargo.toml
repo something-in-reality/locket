@@ -16,6 +16,9 @@ schema.workspace = true
 # The host's endpoint, which its kernel is built on.
 net.workspace = true
 kernel.workspace = true
+# The native component `database`, and the store of its bodies on the host's disk.
+database.workspace = true
+object_store.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
 tracing.workspace = true

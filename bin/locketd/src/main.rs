@@ -1,6 +1,9 @@
-//! `locketd`: the program a host runs. It runs the host's kernel until a signal stops it.
+//! `locketd`: the program a host runs. It runs the host's kernel, with the native component
+//! `database`, until a signal stops it.
 //!
-//! The endpoint binds the UDP port given by `--port`, or any port. The release is the directory
+//! The database keeps its store under `database` in the state directory, and its bodies in
+//! `database/bodies` where the locket has no bucket. The endpoint binds the UDP port given by
+//! `--port`, or any port. The release is the directory
 //! named by `LOCKET_COMPONENTS`, taken from the build if set there, otherwise from the
 //! environment. Once the kernel has started, it notifies systemd that it is ready (`READY=1`) if
 //! systemd runs it. On failure it prints `error:` and the error chain on one line, and exits 1.
@@ -8,11 +11,14 @@
 use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::Parser;
+use database::Database;
 use identity::{Credential, Host};
 use kernel::{Directories, Kernel};
-use schema::Report;
+use object_store::local::LocalFileSystem;
+use schema::{Name, Report, native};
 use tokio::signal::unix::{SignalKind, signal};
 
 /// Runs a host's kernel until a signal.
@@ -47,6 +53,20 @@ enum Failure {
     /// The endpoint fails to bind.
     #[error("failed to bind the endpoint")]
     Endpoint(#[source] net::Error),
+    /// The directory of the database's bodies cannot be created.
+    #[error("failed to create `{}`", path.display())]
+    Directory {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    /// The directory of the database's bodies cannot be opened.
+    #[error("failed to open the database's bodies at `{}`", path.display())]
+    Bodies {
+        path: PathBuf,
+        #[source]
+        source: object_store::Error,
+    },
     /// The kernel fails to start.
     #[error("failed to start the kernel")]
     Start(#[source] kernel::Error),
@@ -95,7 +115,20 @@ async fn run(arguments: Arguments) -> Result<(), Failure> {
         root: "/".into(),
         state: arguments.state,
     };
+    let host = credential.names().host.clone();
+    let directory = directories.state.join(native::DATABASE);
+    let path = directory.join("bodies");
+    std::fs::create_dir_all(&path).map_err(|source| Failure::Directory {
+        path: path.clone(),
+        source,
+    })?;
+    let bodies = LocalFileSystem::new_with_prefix(&path).map_err(|source| Failure::Bodies {
+        path: path.clone(),
+        source,
+    })?;
+    let database = Database::new(Some(host), directory, Arc::new(bodies));
     let kernel = Kernel::host(credential, endpoint, directories)
+        .native(Name::from_static(native::DATABASE), database)
         .release(release)
         .start()
         .await

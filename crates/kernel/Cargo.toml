@@ -1,6 +1,6 @@
 [package]
 name = "kernel"
-description = "A host's kernel: components run under grants, requests delivered, the native components joined"
+description = "A host's kernel: components run under grants, requests delivered, native components registered by name"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -16,9 +16,6 @@ identity.workspace = true
 schema = { workspace = true, features = ["wasmtime"] }
 # The endpoint a kernel reaches the others on, a request's message and its pipes.
 net.workspace = true
-database.workspace = true
-# The store a host's bodies are kept in.
-object_store.workspace = true
 serde.workspace = true
 # Each component's P-256 key, which `locket:kernel/identity` signs with.
 p256.workspace = true

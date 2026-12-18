@@ -27,8 +27,6 @@ use crate::state::State;
 use crate::web::{HttpRequest, HttpResponse};
 use crate::wire::Head;
 
-pub(crate) mod database;
-
 /// A native component: code that the kernel runs in its own process, which serves the instances
 /// whose imports are routed to it and handles the requests sent to it.
 ///

@@ -52,7 +52,7 @@ pub(crate) async fn ssh(
     let operator = Operator::new(&root, address, machine);
     let host = host.host;
     let keys = ::ssh::ClientKeys::new(&operator.seed(), &host);
-    let kernel = operator.kernel(BTreeMap::new()).await?;
+    let kernel = operator.kernel(BTreeMap::new()).await?.kernel;
     let (input, writer) = tokio::io::simplex(BUFFER);
     let input: BoxStream<'static, schema::Result<Bytes>> =
         Box::pin(ReaderStream::new(input).map_err(|error| schema::Error::Retry(error.to_string())));

@@ -2,7 +2,6 @@
 //! the kernel, naming the node so that a host whose store was replaced does not answer for it.
 
 use std::future::Future;
-use std::sync::Arc;
 use std::time::Duration;
 
 use openraft::RaftNetworkV2;
@@ -16,14 +15,15 @@ use schema::Name;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::Kernel;
-use crate::peer::{self, ToNode, function};
+use kernel::Handle;
+
+use crate::peer::{self, Peers as _, ToNode, function};
 use crate::raft::{Config, Snapshot, SnapshotFile, Vote};
 
 /// The network of a member: requests through the kernel.
 #[derive(Clone)]
 pub(crate) struct Network {
-    pub(crate) kernel: Arc<dyn Kernel>,
+    pub(crate) kernel: Handle,
 }
 
 impl RaftNetworkFactory<Config> for Network {
@@ -31,7 +31,7 @@ impl RaftNetworkFactory<Config> for Network {
 
     async fn new_client(&mut self, target: u64, node: &Name) -> Peer {
         Peer {
-            kernel: Arc::clone(&self.kernel),
+            kernel: self.kernel.clone(),
             host: node.clone(),
             target,
         }
@@ -40,7 +40,7 @@ impl RaftNetworkFactory<Config> for Network {
 
 /// The node `target`, on `host`.
 pub(crate) struct Peer {
-    kernel: Arc<dyn Kernel>,
+    kernel: Handle,
     host: Name,
     target: u64,
 }
