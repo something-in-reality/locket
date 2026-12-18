@@ -247,8 +247,8 @@ impl<'a> Operator<'a> {
     }
 
     /// Starts the operator's kernel running `components` of the release, after creating each
-    /// directory named by their `filesystem` grants under the machine's root. The kernel's blob
-    /// store is in memory, and it takes no lock.
+    /// directory named by their `filesystem` grants under the machine's root. The kernel keeps
+    /// bodies in memory, and it takes no lock.
     ///
     /// # Errors
     ///

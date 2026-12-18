@@ -140,7 +140,7 @@ impl Hosts {
         machine.clone()
     }
 
-    /// Returns the object store of `host`, creating it on first use.
+    /// Returns the store of the bodies of `host`, creating it on first use.
     pub(crate) fn store(&self, host: &Name) -> InMemory {
         self.stores.lock().entry(host.clone()).or_default().clone()
     }
@@ -300,7 +300,7 @@ impl Hosts {
         }
     }
 
-    /// Stops `host`, empties its directories and its object store, recreates its machine, and
+    /// Stops `host`, empties its directories and its bodies, recreates its machine, and
     /// starts it. The host then behaves as a new machine waiting for a declaration.
     pub(crate) async fn lose(&self, host: &Name) {
         self.stop(host).await;
@@ -339,7 +339,7 @@ impl Hosts {
 }
 
 /// A host of a simulation. A test can stop, start, reboot and lose its kernel, read and write its
-/// disk and object store, and read the kernel's status.
+/// disk and bodies, and read the kernel's status.
 #[derive(Debug, Clone)]
 pub struct Host {
     hosts: Arc<Hosts>,

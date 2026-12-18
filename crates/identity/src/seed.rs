@@ -183,12 +183,12 @@ impl<L: Level> Seed<L> {
     /// use identity::{Root, Seed};
     ///
     /// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
-    /// let proxy = host.component(&"reverse-proxy".parse()?);
+    /// let edge = host.component(&"edge".parse()?);
     /// let public = |key: p256::ecdsa::SigningKey| *key.verifying_key();
-    /// let one = public(proxy.named_p256_key("example.org"));
-    /// assert_eq!(one, public(proxy.named_p256_key("example.org")));
-    /// assert_ne!(one, public(proxy.named_p256_key("mail.example.org")));
-    /// assert_ne!(one, public(proxy.p256_key()));
+    /// let one = public(edge.named_p256_key("example.org"));
+    /// assert_eq!(one, public(edge.named_p256_key("example.org")));
+    /// assert_ne!(one, public(edge.named_p256_key("mail.example.org")));
+    /// assert_ne!(one, public(edge.p256_key()));
     /// # Ok::<(), identity::Error>(())
     /// ```
     #[must_use]
@@ -744,24 +744,24 @@ mod tests {
         let host = fixture::known_root()
             .child(&name("dev"))
             .child(&name("dev-3"));
-        let proxy = host.component(&name("reverse-proxy"));
+        let edge = host.component(&name("edge"));
         let named = (
-            "qxgunVgCEP2t5NuaG_9cr-8dYTH6_EQnmqM9uc15IBo".to_owned(),
-            "hzryR0oi3K1ScoRwQym8fBn_tbECyid3q7jHX-q61Ic".to_owned(),
+            "n15IcrIRME1DJvhJG2FF7h7NhtlipyxEg6wnN84C9u4".to_owned(),
+            "NCuFkrcPPEDiutIRv3UFcVeJkB64adNWQ6Y-5u8kyNY".to_owned(),
         );
-        assert_eq!(coordinates(&proxy.named_p256_key("example.org")), named);
+        assert_eq!(coordinates(&edge.named_p256_key("example.org")), named);
         let token = (
-            "4RfpYRXQ-_wy7L7v1hrA9Gn8EwUopVADKmbmiGSm6hE".to_owned(),
-            "SPWkOMsbS2V6AYKB-IyacXw_r-RLurRzf8T47-C6BxY".to_owned(),
+            "JDqFE3bMHl0_IqbMSQmj-h37IyPbYEU9ly1x_mW_IAA".to_owned(),
+            "BRsbwK0xsjOOymj8JTGgr6BsFAU5uJGHCB9Qr-Gggkg".to_owned(),
         );
-        assert_eq!(coordinates(&proxy.p256_key()), token);
+        assert_eq!(coordinates(&edge.p256_key()), token);
     }
 
     #[test]
     fn two_names_give_two_keys() {
-        let proxy = fixture::seed::<Component>([7; 32]);
+        let edge = fixture::seed::<Component>([7; 32]);
         let keys = ["example.org", "mail.example.org", "account", ""]
-            .map(|name| *proxy.named_p256_key(name).verifying_key());
+            .map(|name| *edge.named_p256_key(name).verifying_key());
         assert_eq!(
             BTreeSet::from(keys.map(|key| key.to_sec1_bytes())).len(),
             keys.len()
@@ -772,8 +772,8 @@ mod tests {
     fn one_name_on_two_hosts_gives_two_keys() {
         let locket = fixture::known_root().child(&name("dev"));
         let key = |host: &str| {
-            let proxy = locket.child(&name(host)).component(&name("reverse-proxy"));
-            *proxy.named_p256_key("example.org").verifying_key()
+            let edge = locket.child(&name(host)).component(&name("edge"));
+            *edge.named_p256_key("example.org").verifying_key()
         };
         assert_ne!(key("dev-3"), key("dev-4"));
     }
