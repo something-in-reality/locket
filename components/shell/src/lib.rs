@@ -20,10 +20,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bindings::exports::locket::shell::shell::Guest as Shell;
 use bindings::exports::wasi::cli::run::Guest as Run;
-use locket::types::Error as Refusal;
 use locket::proc::{self, Command};
 use locket::schema::identity::{Id, Locket};
 use locket::schema::{Error, Result, setting};
+use locket::types::Error as Refusal;
 use ssh_key::PublicKey;
 use ssh_key::public::Ed25519PublicKey;
 use wit_bindgen::{FutureReader, StreamReader};

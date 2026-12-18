@@ -36,7 +36,7 @@ fn main() {
         let types = requests::Types {
             request: "schema::Request",
             bindings: "bindings",
-            own: &[("locket:kernel/types@3.0.0", "error", "schema::Error")],
+            own: &[("locket:kernel/types", "error", "schema::Error")],
         };
         let own = resolve.interfaces.iter().filter(|(_, interface)| {
             let package = interface

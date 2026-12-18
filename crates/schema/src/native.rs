@@ -8,9 +8,8 @@
 use std::collections::BTreeMap;
 
 use crate::declaration::{Grants, Mode, Signed, World};
-use crate::interface;
-use crate::kernel::{Declare, Diagnostic, Status};
-use crate::{Event, Name, Request as _};
+use crate::kernel::{Diagnostic, Status};
+use crate::{Event, Name};
 
 /// The kernel, on every host.
 pub const KERNEL: &str = "kernel";
@@ -40,27 +39,4 @@ pub fn components() -> [(Name, World, Grants); 2] {
     ]
 }
 
-/// Returns the kernel's world: it reads `locket:declaration`, publishes `locket:status` and
-/// `locket:diagnostic`, handles and sends [`Declare`], and serves each component its identity and
-/// the host's programs its grant names.
-pub fn kernel() -> World {
-    world(
-        &[interface::DATABASE, Declare::INTERFACE],
-        &[Declare::INTERFACE, interface::IDENTITY, interface::PROC],
-    )
-}
-
-/// Returns the world of `database`: it serves the database's operations, and sends and handles
-/// the requests between its instances.
-pub fn database() -> World {
-    world(&[interface::PEER], &[interface::DATABASE, interface::PEER])
-}
-
-/// Returns the world that imports `imports` and exports `exports`.
-fn world(imports: &[&str], exports: &[&str]) -> World {
-    let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
-    World {
-        imports: names(imports),
-        exports: names(exports),
-    }
-}
+include!(concat!(env!("OUT_DIR"), "/native.rs"));

@@ -132,3 +132,56 @@ fn the_sources_hold_no_symbolic_link_so_every_generator_reads_the_one_wit_root()
         .collect();
     assert_eq!(found, Vec::<PathBuf>::new());
 }
+
+/// Returns each Rust source below `directory`, but not below a directory named `target`.
+fn sources(directory: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let entries = std::fs::read_dir(directory)
+        .unwrap_or_else(|error| panic!("`{}` does not read: {error}", directory.display()));
+    for entry in entries {
+        let entry = entry.expect("an entry of a directory");
+        let path = entry.path();
+        if path.is_dir() && entry.file_name() != "target" {
+            found.extend(sources(&path));
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// Returns each string literal of `text` that names one of locket's interfaces with its version,
+/// such as `locket:nix/store@3.0.0`, and is not a key of a bindgen's `with`, which a colon
+/// follows. `schema::interface` generates each such name from the WIT.
+fn versioned_names(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("\"locket:") {
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('"') else { break };
+        let literal = &after[..end];
+        let key = after[end + 1..].starts_with(':');
+        if literal.contains('/') && literal.contains('@') && !key {
+            found.push(literal.to_owned());
+        }
+        rest = &after[end + 1..];
+    }
+    found
+}
+
+#[test]
+fn no_source_writes_a_locket_interface_by_name_and_version_but_a_bindgen_with_key() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the crate `tests` is below the workspace's root");
+    let mut found = Vec::new();
+    for directory in ["bin", "components", "crates", "fuzz", "tests"] {
+        for path in sources(&top.join(directory)) {
+            let text = std::fs::read_to_string(&path).expect("a source reads");
+            for name in versioned_names(&text) {
+                found.push(format!("{}: {name}", relative(top, &path)));
+            }
+        }
+    }
+    assert_eq!(found, Vec::<String>::new());
+}

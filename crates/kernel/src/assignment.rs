@@ -115,7 +115,7 @@ impl Assignment {
 #[cfg(test)]
 mod tests {
     use schema::declaration::World;
-    use schema::interface::DATABASE;
+    use schema::interface::database::DATABASE;
     use schema::test::{CLOUD, GUEST, SITE, declaration};
 
     use super::*;

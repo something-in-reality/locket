@@ -18,12 +18,6 @@ use serde::{Deserialize, Serialize};
 use crate::declaration::{Declaration, Platform};
 use crate::{Event, Name, ParseError, Result, TopicName};
 
-/// The interface of a nix store, as a world names it.
-pub const STORE: &str = "locket:nix/store@3.0.0";
-
-/// The interface of a nix store that accepts store objects copied to it, as a world names it.
-pub const COPY: &str = "locket:nix/copy@3.0.0";
-
 /// A store path: `/nix/store/<digest>-<name>`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]

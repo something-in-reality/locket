@@ -14,11 +14,11 @@
 //! hypervisor applies while the guest runs or at its next start. A guest has no address.
 
 use bindings::exports::locket::infrastructure::machine::Guest;
-use locket::types;
 use locket::schema::Result;
 use locket::schema::provider::machine::{Held, Machine};
 use locket::schema::provider::{Account, Change, Outcome};
 use locket::setting;
+use locket::types;
 use wasip3::wit_bindgen::StreamReader;
 
 use crate::guests::{Guests, Mac};

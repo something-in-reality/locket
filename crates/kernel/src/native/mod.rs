@@ -27,7 +27,7 @@ pub(crate) struct Natives {
 /// Returns whether the kernel handles requests of `interface` itself: the kernel's own, and the
 /// requests between the database's instances.
 pub(crate) fn handles(interface: &str) -> bool {
-    interface == Declare::INTERFACE || interface == interface::PEER
+    interface == Declare::INTERFACE || interface == interface::database::PEER
 }
 
 /// Handles `message`, the values of `request`, which `principal` sent and `inner` admitted, by

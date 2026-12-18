@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use identity::{Root, Seed};
 use schema::declaration::{Declaration, Platform, World};
-use schema::interface::HTTP_HANDLER;
+use schema::interface::http::HANDLER as HTTP_HANDLER;
 use schema::{Hostname, Name};
 
 use crate::*;

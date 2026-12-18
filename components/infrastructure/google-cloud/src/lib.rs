@@ -28,12 +28,12 @@
 
 use bindings::exports::locket::infrastructure::bucket::Guest as Buckets;
 use bindings::exports::locket::infrastructure::machine::Guest as Machines;
-use locket::types;
 use locket::schema::Result;
 use locket::schema::provider::bucket::{Bucket, BucketAccess};
 use locket::schema::provider::machine::{Held, Machine};
 use locket::schema::provider::{Account, Change, Outcome};
 use locket::setting;
+use locket::types;
 use wasip3::wit_bindgen::StreamReader;
 
 use crate::account::Settings;

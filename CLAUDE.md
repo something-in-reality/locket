@@ -436,7 +436,9 @@ a target for each decoder of bytes that a host reads from a file or a peer.
 - The WIT is one root, `crates/locket/wit`: `locket:kernel` in `kernel.wit`, and locket's other
   packages and WASI's in `deps/`. Every generator reads it through its path list, a component's
   as `[<root>, "world.wit"]`; the command resolves a component's `world.wit` against the root it
-  embeds. No source is a symbolic link.
+  embeds. No source is a symbolic link. `schema`'s build script generates from it each
+  interface's name (`schema::interface`), and each native component's world from its crate's
+  `world.wit`; no source writes a locket interface's name and version by hand.
 - No interface type is written by hand: use `wit-bindgen` in a component, wasmtime's `bindgen!`
   in a native crate, and `schema`'s build script for request types. Where a native crate's types
   must derive `postcard_schema::Schema` (a request's), it uses `wit-bindgen` instead, with

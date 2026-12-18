@@ -7,7 +7,7 @@ use identity::{Credential, Names, Root, Seed};
 use p256::pkcs8::{EncodePrivateKey as _, LineEnding};
 use schema::declaration::{self, Declaration, Platform, Setting};
 use schema::edge::{self, Table};
-use schema::interface::OPENER;
+use schema::interface::secrets::OPENER;
 use schema::provider::dns::Kind;
 use schema::provider::{bucket, machine};
 use schema::{Hostname, Name, Retention, TopicName, native, setting};
@@ -1002,7 +1002,7 @@ mod tests {
     #[test]
     fn an_import_is_routed_to_one_exporter() {
         let mut fixture = Fixture::new();
-        let interface = "locket:absent/absent@1.0.0".to_owned();
+        let interface = "test:absent/absent@1.0.0".to_owned();
         let secrets = fixture.release.get_mut(&SECRETS).expect("secrets");
         secrets.world.imports.push(interface.clone());
         let unrouted = Error::Unrouted {

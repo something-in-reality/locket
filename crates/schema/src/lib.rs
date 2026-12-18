@@ -59,39 +59,10 @@ pub mod test;
 mod topic;
 pub mod wire;
 
-/// The interfaces that locket uses, each as a world names it, with its version.
+/// The interfaces of locket's WIT root, each as a world names it, with its version: a module
+/// for each package, with a constant for each of its interfaces, generated from the WIT.
 pub mod interface {
-    /// `wasi:http/handler`: a component that exports it serves names, and `edge` imports it.
-    pub const HTTP_HANDLER: &str = "wasi:http/handler@0.3.2";
-    /// `wasi:http/client`: `edge` exports it, and a component that imports it sends requests to
-    /// the internet.
-    pub const HTTP_CLIENT: &str = "wasi:http/client@0.3.2";
-    /// `locket:edge/edge`: the requests between the instances of `edge`.
-    pub const EDGE: &str = "locket:edge/edge@1.0.0";
-    /// `locket:database/database`: the database's operations, `append`, `subscribe` and `read`.
-    /// `database` exports it.
-    pub const DATABASE: &str = crate::database::INTERFACE;
-    /// `locket:database/peer`: the requests between the instances of `database`.
-    pub const PEER: &str = crate::database::PEER;
-    /// `locket:kernel/proc`: runs a program on the host.
-    pub const PROC: &str = "locket:kernel/proc@3.0.0";
-    /// `locket:infrastructure/machine`: a provider of machines.
-    pub const MACHINE: &str = "locket:infrastructure/machine@2.0.0";
-    /// `locket:infrastructure/dns`: a provider of DNS records.
-    pub const DNS: &str = "locket:infrastructure/dns@2.0.0";
-    /// `locket:infrastructure/bucket`: a provider of buckets.
-    pub const BUCKET: &str = "locket:infrastructure/bucket@2.0.0";
-    /// `locket:infrastructure/account`: a provider that keeps an account in the state its
-    /// settings configure.
-    pub const ACCOUNT: &str = "locket:infrastructure/account@2.0.0";
-    /// `locket:kernel/identity`: the calling component's key, tokens and signatures, served by
-    /// the kernel.
-    pub const IDENTITY: &str = "locket:kernel/identity@3.0.0";
-    /// `locket:nix/store`: a nix store, read in nix's export format.
-    pub const NIX_STORE: &str = crate::nix::STORE;
-    /// `locket:secrets/opener`: exported by the component that installs its host's secrets,
-    /// which it receives as its settings.
-    pub const OPENER: &str = "locket:secrets/opener@1.0.0";
+    include!(concat!(env!("OUT_DIR"), "/interface.rs"));
 }
 
 /// A call to one function of an interface, and the type of its response.

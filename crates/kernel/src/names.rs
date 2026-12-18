@@ -1,4 +1,6 @@
-//! Functions on the names of the WASI interfaces a component imports and exports.
+//! Functions on the names of the interfaces a component imports and exports.
+
+use schema::interface;
 
 /// Returns whether `name` is the WASI interface `interface` at any version. For example,
 /// `wasi:http/handler@0.3.0` is `wasi:http/handler`.
@@ -7,19 +9,24 @@ pub(crate) fn is(name: &str, interface: &str) -> bool {
         .is_some_and(|version| version.starts_with('@'))
 }
 
-/// The interfaces, each at any version, that the kernel serves itself rather than a route: every
-/// WASI interface; `locket:kernel/identity` and `locket:kernel/proc`, within the importer's grants; and
-/// `locket:database`, through the one native component.
-const SERVED: [&str; 4] = [
-    "wasi:",
-    "locket:kernel/identity@",
-    "locket:kernel/proc@",
-    "locket:database/database@",
+/// The interfaces, each at any version, that the kernel serves itself rather than a route, besides
+/// every WASI interface: `locket:kernel/identity` and `locket:kernel/proc`, within the importer's
+/// grants, and `locket:database/database`, through the one native component.
+const SERVED: [&str; 3] = [
+    interface::kernel::IDENTITY,
+    interface::kernel::PROC,
+    interface::database::DATABASE,
 ];
 
 /// Returns whether the kernel serves `name`, an interface with its version, itself.
 pub(crate) fn served(name: &str) -> bool {
-    SERVED.iter().any(|served| name.starts_with(served))
+    name.starts_with("wasi:")
+        || (SERVED.iter()).any(|served| unversioned(served) == unversioned(name))
+}
+
+/// Returns `name`, an interface with its version, without its version.
+fn unversioned(name: &str) -> &str {
+    name.split_once('@').map_or(name, |(name, _)| name)
 }
 
 /// Returns whether `name` is an interface, at any version, of a WASI package that the kernel

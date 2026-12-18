@@ -28,12 +28,6 @@ mod topic;
 
 pub use topic::{Followed, Subscription, Topic};
 
-/// The interface components import the database by, as a world names it.
-pub const INTERFACE: &str = "locket:database/database@1.0.0";
-
-/// The interface between the instances of `database` on different hosts.
-pub const PEER: &str = "locket:database/peer@1.0.0";
-
 /// The maximum size of an event's value, in bytes: 1 MiB.
 pub const VALUE: usize = 1 << 20;
 

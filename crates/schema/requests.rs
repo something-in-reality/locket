@@ -18,7 +18,8 @@ pub(crate) struct Types<'a> {
     pub(crate) request: &'a str,
     /// The module in which bindgen generates the types of the WIT.
     pub(crate) bindings: &'a str,
-    /// The WIT types defined elsewhere, by interface and name, with the Rust type of each.
+    /// The WIT types defined elsewhere, by interface at any version and name, with the Rust type
+    /// of each.
     pub(crate) own: &'a [(&'a str, &'a str, &'a str)],
 }
 
@@ -103,8 +104,11 @@ impl Types<'_> {
                     TypeOwner::Interface(owner) => resolve.id_of(owner),
                     TypeOwner::World(_) | TypeOwner::None => None,
                 };
+                let owner = owner
+                    .as_deref()
+                    .map(|owner| owner.split('@').next().unwrap_or(owner));
                 if let Some((_, _, own)) = self.own.iter().find(|(interface, name, _)| {
-                    owner.as_deref() == Some(*interface) && def.name.as_deref() == Some(*name)
+                    owner == Some(*interface) && def.name.as_deref() == Some(*name)
                 }) {
                     return Some((*own).to_owned());
                 }

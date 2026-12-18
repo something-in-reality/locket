@@ -10,8 +10,8 @@ use schema::{Error, Name};
 use wasmtime::component::{Accessor, HasData, Linker};
 use wasmtime_wasi::HostWallClock;
 
-use crate::bindings::types::Error as Failed;
 use crate::bindings::identity as served;
+use crate::bindings::types::Error as Failed;
 use crate::clock::Clock;
 use crate::inner::{Identity, Inner};
 use crate::state::State;

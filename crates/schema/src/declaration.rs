@@ -745,7 +745,7 @@ mod tests {
 
     use super::*;
     use crate::certificate::Certificate;
-    use crate::interface::{self, HTTP_HANDLER};
+    use crate::interface::{self, http::HANDLER as HTTP_HANDLER};
     use crate::kernel::{Diagnostic, Status};
     use crate::native::{DATABASE, KERNEL};
     use crate::nix::{Build, Switch};
@@ -850,7 +850,7 @@ mod tests {
     #[test]
     fn a_route_binds_an_import_to_its_one_exporter() {
         let mut declaration = declaration();
-        let database = interface::DATABASE;
+        let database = interface::database::DATABASE;
         assert_eq!(declaration.route(KERNEL, database), Some(DATABASE));
         assert_eq!(declaration.route(&SITE, database), None);
         let exporter = declaration.components[DATABASE].clone();

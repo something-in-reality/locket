@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use identity::{Root, Seed};
 
 use crate::declaration::{Built, Component, Declaration, Grants, Host, Platform, Source, World};
-use crate::interface::HTTP_HANDLER;
+use crate::interface::http::HANDLER as HTTP_HANDLER;
 use crate::kernel::{State, Status};
 use crate::nix::{Derivation, StorePath};
 use crate::{Hostname, Name, native};

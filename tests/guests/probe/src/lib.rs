@@ -5,10 +5,10 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use bindings::{exports, locket, wasi, wit_future, wit_stream};
 use exports::test::probe::probe::Guest;
-use locket::kernel::types::Error;
 use locket::database::database;
 use locket::kernel::identity;
 use locket::kernel::proc::{self, Command};
+use locket::kernel::types::Error;
 use wasi::clocks::system_clock::{self, Instant};
 use wasi::config::store as config;
 use wasi::filesystem::preopens;

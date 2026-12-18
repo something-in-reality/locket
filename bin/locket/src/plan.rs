@@ -21,7 +21,7 @@ use schema::Request;
 use schema::declaration::{
     Built, Component, Declaration, Forward, Grants, Host, Mode, Platform, Source,
 };
-use schema::interface::{ACCOUNT, BUCKET, MACHINE};
+use schema::interface::infrastructure::{ACCOUNT, BUCKET, MACHINE};
 use schema::provider::{Change, Outcome, Resources, Update, bucket, dns, machine};
 use schema::{Name, Retention};
 use serde::Serialize;

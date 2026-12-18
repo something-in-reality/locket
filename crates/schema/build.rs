@@ -1,19 +1,29 @@
-//! Generates, from locket's WIT root (`crates/locket/wit`), the request type of each function of
-//! the interfaces of [`REQUESTS`], as [`requests`] writes them. The requests of an interface are
-//! written to `<package>/<interface>.rs` in `OUT_DIR`, as the module `<interface>_requests`,
-//! whose items are re-exported by the module that includes the file.
+//! Generates, from locket's WIT root (`crates/locket/wit`), each name and request type the crate
+//! carries:
+//!
+//! - `interface.rs`: a module for each package of the root, with the name of each of its
+//!   interfaces as a constant, as a world names it with its version.
+//! - `<package>/<interface>.rs`: the request type of each function of the interfaces of the
+//!   packages of [`REQUESTS`], as [`requests`] writes them, in the module `<interface>_requests`,
+//!   whose items are re-exported by the module that includes the file.
+//! - `native.rs`: for each native component of [`NATIVE`], a function named after it that returns
+//!   the world its `world.wit` declares.
 
 #![expect(clippy::panic, reason = "a build script fails the build by panicking")]
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use heck::ToSnakeCase;
-use wit_parser::Resolve;
+use heck::{ToShoutySnakeCase, ToSnakeCase};
+use wit_parser::{InterfaceId, Resolve, WorldId, WorldItem};
 
 mod requests;
 
 /// The packages of the root whose functions are requests that the crate carries.
 const REQUESTS: [&str; 4] = ["kernel", "infrastructure", "shell", "nix"];
+
+/// The native components, each with the crate directory that holds its `world.wit`.
+const NATIVE: [(&str, &str); 2] = [("kernel", "../kernel"), ("database", "../database")];
 
 /// Where the requests find their types: each record, variant, enum and flags is wit-bindgen's,
 /// in `crate::provider::bindings`, except the types `schema` defines itself.
@@ -21,27 +31,36 @@ const TYPES: requests::Types<'static> = requests::Types {
     request: "crate::Request",
     bindings: "crate::provider::bindings",
     own: &[
-        (
-            "locket:kernel/host@3.0.0",
-            "signed",
-            "crate::declaration::Signed",
-        ),
-        (
-            "locket:nix/store@3.0.0",
-            "store-path",
-            "crate::nix::StorePath",
-        ),
+        ("locket:kernel/host", "signed", "crate::declaration::Signed"),
+        ("locket:nix/store", "store-path", "crate::nix::StorePath"),
     ],
 };
 
 fn main() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../locket/wit");
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest.join("../locket/wit");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets `OUT_DIR`"));
     println!("cargo::rerun-if-changed={}", root.display());
     let mut resolve = Resolve::default();
     resolve
         .push_dir(&root)
         .unwrap_or_else(|error| panic!("the WIT root does not resolve: {error:#}"));
+
+    let mut interfaces = String::new();
+    for (_, package) in &resolve.packages {
+        let mut module = String::new();
+        for interface in package.interfaces.values() {
+            module.push_str(&constant(&resolve, *interface));
+        }
+        let name = &package.name;
+        writeln!(
+            interfaces,
+            "/// The interfaces of `{name}`.\npub mod {} {{\n{module}}}\n",
+            name.name.to_snake_case(),
+        )
+        .expect("a string is written");
+    }
+    write(&out.join("interface.rs"), &interfaces);
 
     for (_, package) in &resolve.packages {
         if package.name.namespace != "locket" || !REQUESTS.contains(&package.name.name.as_str()) {
@@ -57,6 +76,65 @@ fn main() {
             write(&directory.join(format!("{name}.rs")), &written);
         }
     }
+
+    let mut native = String::new();
+    for (name, directory) in NATIVE {
+        let path = manifest.join(directory).join("world.wit");
+        println!("cargo::rerun-if-changed={}", path.display());
+        let package = resolve
+            .push_file(&path)
+            .unwrap_or_else(|error| panic!("`{}` does not resolve: {error:#}", path.display()));
+        let world = resolve
+            .select_world(&[package], None)
+            .unwrap_or_else(|error| panic!("`{}` has no one world: {error:#}", path.display()));
+        native.push_str(&world_function(&resolve, world, name, directory));
+    }
+    write(&out.join("native.rs"), &native);
+}
+
+/// Returns the constant named after `interface` whose value is its name with its version.
+fn constant(resolve: &Resolve, interface: InterfaceId) -> String {
+    let id = resolve.id_of(interface).expect("an interface of a package");
+    let name = resolve.interfaces[interface]
+        .name
+        .as_deref()
+        .expect("a named interface");
+    format!(
+        "/// `{id}`.\npub const {}: &str = {id:?};\n",
+        name.to_shouty_snake_case()
+    )
+}
+
+/// Returns the function `name` that returns the world `world` of `resolve`: each interface it
+/// imports, except one that defines types and no functions, and each interface it exports.
+fn world_function(resolve: &Resolve, world: WorldId, name: &str, directory: &str) -> String {
+    let world = &resolve.worlds[world];
+    let interface = |item: &WorldItem| match item {
+        WorldItem::Interface { id, .. } => Some(&resolve.interfaces[*id]),
+        WorldItem::Function(_) | WorldItem::Type { .. } => None,
+    };
+    let imports = (world.imports.iter())
+        .filter(|(_, item)| {
+            interface(item).is_some_and(|i| !i.functions.is_empty() || i.types.is_empty())
+        })
+        .map(|(key, _)| format!("{:?}", resolve.name_world_key(key)));
+    let exports = (world.exports.iter())
+        .filter(|(_, item)| interface(item).is_some())
+        .map(|(key, _)| format!("{:?}", resolve.name_world_key(key)));
+    let list = |names: Vec<String>| names.join(", ");
+    format!(
+        "/// Returns the world of the native component `{name}`, as `crates/{}/world.wit`\n\
+         /// declares it.\n\
+         pub fn {name}() -> World {{\n    \
+         let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();\n    \
+         World {{\n        \
+         imports: names(&[{}]),\n        \
+         exports: names(&[{}]),\n    \
+         }}\n}}\n\n",
+        directory.trim_start_matches("../"),
+        list(imports.collect()),
+        list(exports.collect()),
+    )
 }
 
 /// Writes `contents` to `path`.

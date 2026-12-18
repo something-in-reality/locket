@@ -297,7 +297,7 @@ impl database::Kernel for Bridge {
                 serial: inner.serial(),
                 sender: database.clone(),
                 target: database,
-                interface: schema::interface::PEER.to_owned(),
+                interface: schema::interface::database::PEER.to_owned(),
                 function: function.to_owned(),
             };
             inner.send(head, Some(&host), message).await

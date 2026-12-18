@@ -18,11 +18,11 @@
 
 use bindings::exports::locket::infrastructure::account::Guest as Accounts;
 use bindings::exports::locket::infrastructure::dns::Guest as Records;
-use locket::types;
 use locket::schema::Result;
 use locket::schema::provider::dns::Record;
 use locket::schema::provider::{Account, Change, Outcome};
 use locket::setting;
+use locket::types;
 
 use crate::account::Settings;
 use crate::zone::{Things, Zone};

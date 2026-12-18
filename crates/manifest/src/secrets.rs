@@ -13,7 +13,7 @@ use std::fmt;
 use identity::Seed;
 use schema::Name;
 use schema::declaration::Setting;
-use schema::interface::OPENER;
+use schema::interface::secrets::OPENER;
 use zeroize::Zeroizing;
 
 use crate::{Error, Host, Manifest, SecretFile, SecretName, UserName, declare};

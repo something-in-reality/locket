@@ -396,7 +396,7 @@ mod tests {
     fn every_function_of_locket_returns_a_component_error() {
         let resolve = &resolved();
         let types = interfaces(resolve).find(|interface| {
-            resolve.id_of(*interface).as_deref() == Some("locket:kernel/types@3.0.0")
+            resolve.id_of(*interface).as_deref() == Some(schema::interface::kernel::TYPES)
         });
         let error = resolve.interfaces[types.expect("locket:kernel/types")].types["error"];
         let returns_error = |result: Option<Type>| {

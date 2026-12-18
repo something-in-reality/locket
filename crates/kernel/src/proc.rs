@@ -23,8 +23,8 @@ use tracing::Instrument as _;
 use wasmtime::AsContextMut;
 use wasmtime::component::{Accessor, FutureReader, HasData, Linker, StreamReader};
 
-use crate::bindings::types::Error as Failed;
 use crate::bindings::proc::Command;
+use crate::bindings::types::Error as Failed;
 use crate::pipe::WriteConsumer;
 use crate::state::State;
 use crate::{bindings, pipe};

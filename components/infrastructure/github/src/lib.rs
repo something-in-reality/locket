@@ -8,9 +8,9 @@
 //! the locket declares. A rate limit results in `retry`.
 
 use bindings::exports::locket::infrastructure::account::Guest;
-use locket::types;
 use locket::schema::provider::{Account, Change, Outcome};
 use locket::setting;
+use locket::types;
 
 use crate::account::Settings;
 use crate::owner::{Owner, Things};

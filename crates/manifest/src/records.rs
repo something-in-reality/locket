@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
-use schema::interface::DNS;
+use schema::interface::infrastructure::DNS;
 use schema::provider::dns::{Kind, Record};
 use schema::{Hostname, Name};
 
