@@ -7,7 +7,7 @@
 //! The component's run writes sshd's files into its directory, `/state`, which sshd reads at the
 //! path on the host that the kernel gives as the setting `state`:
 //!
-//! - the host key, the setting [`HOST_KEY`] that the grant `keys` names, a P-256 key in PKCS #8;
+//! - the host key, the P-256 key that `locket:kernel/identity` derives for `ssh-host`, in PKCS #8;
 //! - `authorized_keys`, the operator's key, which is the locket's id, for every user;
 //! - `sshd_config`, which admits each user, and root, by that key alone, and opens each session
 //!   through PAM where sshd has it.
@@ -20,16 +20,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bindings::exports::locket::shell::shell::Guest as Shell;
 use bindings::exports::wasi::cli::run::Guest as Run;
+use locket::identity::{self, Purpose};
 use locket::proc::{self, Command};
 use locket::schema::identity::{Id, Locket};
 use locket::schema::{Error, Result, setting};
 use locket::types::Error as Refusal;
+use p256::pkcs8::{EncodePrivateKey as _, LineEnding};
 use ssh_key::PublicKey;
 use ssh_key::public::Ed25519PublicKey;
 use wit_bindgen::{FutureReader, StreamReader};
-
-/// The setting that holds the host key, as the grant `keys` names it.
-pub const HOST_KEY: &str = "host-key";
 
 /// The file of the host key in the directory.
 const KEY: &str = "ssh_host_ecdsa_key";
@@ -83,7 +82,7 @@ impl Shell for Component {
 /// every user search the directory and read the authorized key. The directory is closed to other
 /// users while the files are written, since a file is created readable by every user.
 async fn write() -> Result<()> {
-    let key: String = locket::setting(HOST_KEY)?;
+    let key = host_key(&identity::derive(Purpose::SshHost).await?)?;
     let locket: String = locket::setting(setting::LOCKET_ID)?;
     let directory: String = locket::setting(setting::STATE)?;
     let authorized = authorized_keys(&locket)?;
@@ -96,6 +95,24 @@ async fn write() -> Result<()> {
     chmod("0600", [path(KEY)]).await?;
     chmod("0644", [path(AUTHORIZED_KEYS), path(CONFIG)]).await?;
     chmod("0755", [directory]).await
+}
+
+/// Returns sshd's host key, the P-256 key whose secret scalar is `scalar`, as PKCS #8 in PEM.
+///
+/// # Errors
+///
+/// Returns [`Error::Reject`] if `scalar` is not a scalar of the curve.
+///
+/// # Panics
+///
+/// Never panics: a P-256 key encodes as PKCS #8.
+fn host_key(scalar: &[u8]) -> Result<String> {
+    let key = p256::SecretKey::from_slice(scalar)
+        .map_err(|_| Error::Reject("the derived host key is not a P-256 key".into()))?;
+    let pem = key
+        .to_pkcs8_pem(LineEnding::LF)
+        .expect("a P-256 key encodes as PKCS #8");
+    Ok(pem.to_string())
 }
 
 /// Sets the mode of each of `paths` on the host to `mode`.
@@ -204,6 +221,7 @@ mod bindings {
             "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
             "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
             "locket:kernel/types@3.0.0": ::locket::types,
+            "locket:kernel/identity@3.0.0": ::locket::identity,
             "locket:kernel/proc@3.0.0": ::locket::proc,
             "wasi:cli/run@0.3.2": generate,
             "locket:shell/shell@1.0.0": generate,

@@ -10,7 +10,7 @@
 //! # Authentication
 //!
 //! Each key belongs to a principal ([`ClientKeys`]): the host key is the key the host's component
-//! `shell` is granted, and the user key is the operator's key. The client accepts only that host
+//! `shell` derives for its sshd, and the user key is the operator's key. The client accepts only that host
 //! key, checked before a user authenticates, so no `known_hosts` file exists. It authenticates
 //! with the operator's key, which the host's sshd accepts for each of the host's users.
 //!

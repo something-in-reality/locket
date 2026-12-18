@@ -42,7 +42,7 @@
 #   other destination.
 #
 # It states, read-only, what nixos.nix and darwin.nix read of the sealed files:
-# `locket.secretsDirectory`, the one directory the `secrets` component's grant names, and
+# `locket.secretsDirectory`, the directory the `secrets` component writes, and
 # `locket.secretOwners`; and `locket.proxy`, the address of the edge's proxy for host software on
 # the host's loopback, which a module points its software at to reach the internet through an
 # edge.
@@ -378,11 +378,8 @@ in
     secretsDirectory = mkOption {
       type = types.str;
       readOnly = true;
-      default = lib.head (
-        lib.attrNames (lib.importTOML ../../components/secrets/component.toml).grants.filesystem
-      );
-      defaultText = lib.literalExpression ''"/run/secrets"'';
-      description = "The directory the `secrets` component places each file of `locket.secrets` in: the one directory its grant names.";
+      default = "/run/secrets";
+      description = "The directory the `secrets` component places each file of `locket.secrets` in.";
     };
 
     secretOwners = mkOption {

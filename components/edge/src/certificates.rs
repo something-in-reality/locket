@@ -187,7 +187,7 @@ async fn deliver(name: &Hostname, key: &Key, chain: &Chain) -> Result<()> {
     if written.as_deref() == Some(chain.pem.as_bytes()) {
         return Ok(());
     }
-    let state = locket::filesystem::directory("/state")?;
+    let state = locket::filesystem::directory("/state").await?;
     write(&state, &directory, "key.pem", key.pem.as_bytes()).await?;
     write(&state, &directory, "chain.pem", chain.pem.as_bytes()).await
 }

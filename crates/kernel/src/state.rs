@@ -11,8 +11,8 @@ use std::task::{Context, Poll};
 
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
-use schema::Name;
-use schema::declaration::{Component, Mode};
+use schema::declaration::Component;
+use schema::{Name, interface};
 use tokio::io::AsyncWrite;
 use wasmtime::component::{Linker, ResourceTable};
 use wasmtime::{ResourceLimiter, bail, format_err};
@@ -24,6 +24,7 @@ use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 use crate::assignment::Assignment;
 use crate::inner::Inner;
 use crate::native::Natives;
+use crate::proc::Proc;
 use crate::signer::{self, Signer};
 use crate::sockets::{self, Sockets, SocketsView};
 use crate::{engine, link, names, proc, web};
@@ -45,8 +46,8 @@ pub struct State {
     extensions: http::Extensions,
     /// The signer of `locket:kernel/identity`: the component's key, limited to its grant's audiences.
     pub(crate) identity: Signer,
-    /// The context of `proc`: the programs listed in the grant.
-    pub(crate) proc: proc::Granted,
+    /// The host's programs, which `locket:kernel/proc` runs for a component granted `unsafe`.
+    pub(crate) proc: Arc<dyn Proc>,
     /// What serves `wasi:sockets` to the instance, if its grant allows sockets.
     sockets: Arc<dyn Sockets>,
     pub(crate) memory: Memory,
@@ -55,13 +56,9 @@ pub struct State {
 /// An error that prevents an instance's state from being created.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
-    /// A directory of a `filesystem` grant cannot be opened.
-    #[error("failed to open granted directory `{path}`")]
-    Grant {
-        path: String,
-        #[source]
-        source: Box<dyn std::error::Error + Send + Sync>,
-    },
+    /// The host's root, which the grant `unsafe` opens at `/`, cannot be opened.
+    #[error("failed to open the host's root")]
+    Root(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The component's state directory cannot be created or opened.
     #[error("failed to open the state directory")]
     State(#[source] Box<dyn std::error::Error + Send + Sync>),
@@ -111,17 +108,9 @@ impl State {
         wasi.insecure_random_seed(u128::from_le_bytes(
             seed[..16].try_into().expect("16 bytes"),
         ));
-        for (path, mode) in &grants.filesystem {
-            let host = inner.directories.root.join(path.trim_start_matches('/'));
-            let perms = match mode {
-                Mode::Read => FsPerms::ReadOnly,
-                Mode::Write => FsPerms::ReadWrite,
-            };
-            wasi.preopened_dir(&host, path, perms)
-                .map_err(|error| Error::Grant {
-                    path: path.clone(),
-                    source: error.into(),
-                })?;
+        if grants.r#unsafe {
+            wasi.preopened_dir(&inner.directories.root, "/", FsPerms::ReadWrite)
+                .map_err(|error| Error::Root(error.into()))?;
         }
         let state = grants
             .state
@@ -157,7 +146,7 @@ impl State {
             config: crate::setting::variables(&inner.identity, name, component, state.as_deref())?,
             extensions,
             identity: Signer::new(inner, name, Some(grants.audiences.clone())),
-            proc: proc::Granted::new(&grants.proc, inner.proc.clone()),
+            proc: inner.proc.clone(),
             sockets: Arc::clone(&inner.sockets),
             memory: Memory {
                 limit: (component.memory).map_or(usize::MAX, |memory| {
@@ -212,17 +201,19 @@ impl WasiHttpView for State {
 /// Returns the linker for the imports of `component`, the component `name` of `assignment` on
 /// `inner`'s host. An interface that contains only types is linked as an empty instance. Every
 /// other import must be in the component's world or belong to a package provided without a
-/// grant. A `wasi:` interface is linked to the kernel's implementation: `wasi:sockets` to the kernel's [`Sockets`] for a component with the grant and
-/// to wasmtime-wasi's, which refuse every use, for any other ([`sockets`]), and `wasi:http/client`
-/// to the exporter of `wasi:http/client` on this kernel. `locket:kernel/identity` and
-/// `locket:kernel/proc` are the kernel's, within the component's grants, as is
-/// `locket:kernel/apps` ([`names::served`]). An import routed to a registered native component is
-/// linked by that component. Any other import is linked to its route.
+/// grant. A `wasi:` interface is linked to the kernel's implementation: `wasi:sockets` to the
+/// kernel's [`Sockets`] for a component with the grant and to wasmtime-wasi's, which refuse every
+/// use, for any other ([`sockets`]), and `wasi:http/client` to the exporter of `wasi:http/client`
+/// on this kernel. `locket:kernel/identity` and `locket:kernel/apps` are the kernel's
+/// ([`names::served`]), as is `locket:kernel/proc`, which only a component granted `unsafe`
+/// links. An import routed to a registered native component is linked by that component. Any
+/// other import is linked to its route.
 ///
 /// # Errors
 ///
 /// Returns an error if an import is not in the component's world, no single component exports
-/// it, or it cannot be defined.
+/// it, or it cannot be defined, and [`proc::Ungranted`] if the component imports
+/// `locket:kernel/proc` without the grant `unsafe`.
 pub(crate) fn linker(
     inner: &Arc<Inner>,
     assignment: &Assignment,
@@ -238,7 +229,6 @@ pub(crate) fn linker(
     wasmtime_wasi_http::p3::add_to_linker(&mut linker)?;
     wasmtime_wasi_config::add_to_linker(&mut linker, State::config)?;
     signer::add_to_linker(&mut linker)?;
-    proc::add_to_linker(&mut linker)?;
     web::add_to_linker(&mut linker)?;
     for native in natives(inner, assignment, name).into_values() {
         native.add_to_linker(&mut linker)?;
@@ -247,6 +237,9 @@ pub(crate) fn linker(
         .components
         .get(name)
         .ok_or_else(|| format_err!("no component `{name}`"))?;
+    if stated.grants.r#unsafe {
+        proc::add_to_linker(&mut linker)?;
+    }
     sockets::add_to_linker(&mut linker, &*inner.sockets, stated.grants.sockets)?;
     for (import, item) in component.component_type().imports(engine) {
         if link::types_only(&item.ty, engine) {
@@ -256,6 +249,9 @@ pub(crate) fn linker(
         let listed = stated.world.imports.iter().any(|listed| listed == import);
         if !(names::ungranted(import) || listed) {
             bail!("`{import}` is not in its world");
+        }
+        if names::same(import, interface::kernel::PROC) && !stated.grants.r#unsafe {
+            return Err(proc::Ungranted.into());
         }
         if names::served(import) {
             continue;

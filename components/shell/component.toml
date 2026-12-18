@@ -2,6 +2,5 @@ memory = "32 MiB"
 runs = ["nixos", "darwin"]
 
 [grants]
+unsafe = true
 state = true
-proc = ["sshd", "chmod"]
-keys = ["host-key"]

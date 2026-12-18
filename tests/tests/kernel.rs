@@ -55,16 +55,16 @@ fn proving() -> Locket {
     with(&["prover"], &[GUEST])
 }
 
-/// The directory, below a host's root, where the guest `run` appends a line on each run and
-/// reads how to exit, as defined in `tests/guests/run`.
-const DATA: &str = "data";
+/// The component's directory, below a host's state directory, where the guest `run` appends a
+/// line on each run and reads how to exit, as defined in `tests/guests/run`.
+const RUN: &str = "run";
 
-/// The `component.toml` of the guest `run`, granted to write `/data`.
+/// The `component.toml` of the guest `run`, granted its directory.
 const RUNS: &str = r#"
 memory = "64 MiB"
 
 [grants]
-filesystem = { "/data" = "write" }
+state = true
 "#;
 
 /// The assertion message that the guest `prover`'s `check` writes to standard error when it traps
@@ -171,20 +171,24 @@ async fn started(apps: &[(&str, &str)]) -> (Sim, Placement) {
     (builder.start().await, placed("prover", GUEST))
 }
 
-/// Starts the canonical locket with the app `run` on `guest`, granted `/data`, which exists on
-/// the host's disk.
+/// Starts the canonical locket with the app `run` on `guest`, granted its directory.
 async fn running() -> Sim {
     let sim = Sim::builder(with(&["run"], &[GUEST])).app("github:test/run", "run", RUNS);
-    let sim = sim.undeclared().start().await;
-    let data = sim.host(&GUEST).directories().root.join(DATA);
-    std::fs::create_dir_all(data).expect("the host's directory is made");
-    sim.deploy().await;
-    sim
+    sim.start().await
 }
 
-/// Returns the number of lines in `guest`'s `/data/runs`, one for each run of the guest `run`.
+/// Writes `how` as the file `exit` in the directory of `run` on `guest`, which the guest `run`
+/// reads to decide how it exits.
+fn exits(sim: &Sim, how: &str) {
+    let directory = sim.host(&GUEST).directories().state.join(RUN);
+    std::fs::create_dir_all(&directory).expect("the directory is made");
+    std::fs::write(directory.join("exit"), how).expect("the exit is written");
+}
+
+/// Returns the number of lines in the file `runs` in the directory of `run` on `guest`, one for
+/// each run of the guest `run`.
 fn runs(sim: &Sim) -> usize {
-    let file = sim.host(&GUEST).directories().root.join(DATA).join("runs");
+    let file = sim.host(&GUEST).directories().state.join(RUN).join("runs");
     std::fs::read_to_string(file)
         .unwrap_or_default()
         .lines()
@@ -317,10 +321,8 @@ fn the_operator_is_whoever_holds_the_lockets_key() {
 fn a_trapped_instance_restarts_after_one_two_four_seconds() {
     each_seed(async || {
         let sim = running().await;
-        let guest = sim.host(&GUEST);
-        let exit = guest.directories().root.join(DATA).join("exit");
-        std::fs::write(exit, "trap").expect("the exit is written");
-        guest.reboot().await;
+        exits(&sim, "trap");
+        sim.host(&GUEST).reboot().await;
         let run = placed("run", GUEST);
         let restarting = state(&sim, &run, |state| matches!(state, State::Restarting(_)));
         assert_matches!(restarting.await, State::Restarting(Ended::Trap(_)));
@@ -359,10 +361,8 @@ fn requests_in_flight_at_a_trap_are_answered_retry() {
 fn a_run_that_returns_an_error_is_restarted() {
     each_seed(async || {
         let sim = running().await;
-        let guest = sim.host(&GUEST);
-        let exit = guest.directories().root.join(DATA).join("exit");
-        std::fs::write(exit, "err").expect("the exit is written");
-        guest.reboot().await;
+        exits(&sim, "err");
+        sim.host(&GUEST).reboot().await;
         let run = placed("run", GUEST);
         let restarting = state(&sim, &run, |state| matches!(state, State::Restarting(_)));
         assert_matches!(restarting.await, State::Restarting(Ended::Trap(_)));

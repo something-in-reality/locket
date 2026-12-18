@@ -50,7 +50,7 @@ impl Tokens {
             if written.as_deref() == Some(token.as_bytes()) {
                 continue;
             }
-            let state = locket::filesystem::directory("/state")?;
+            let state = locket::filesystem::directory("/state").await?;
             let name = unit.as_str();
             crate::certificates::write(&state, DIRECTORY, name, token.as_bytes()).await?;
         }

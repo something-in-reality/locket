@@ -50,7 +50,7 @@ pub use bindings::locket::nix;
 /// The program that queries the store, dumps its paths and adds roots.
 pub const NIX_STORE: &str = "nix-store";
 
-/// The directory of nix's GC roots. The grant of a component that adds roots names it.
+/// The directory of nix's GC roots, which a component granted `unsafe` adds roots to.
 pub const GCROOTS: &str = "/nix/var/nix/gcroots";
 
 /// The name of the directory in [`GCROOTS`] that contains locket's roots.
@@ -239,7 +239,8 @@ async fn followed(serial: u64, lacking: &[StorePath]) -> Result<BTreeMap<StorePa
 /// Returns the error of creating [`ROOTS`] if it does not exist, and the error of
 /// `nix-store --realise --add-root`.
 pub async fn root(name: &str, path: &StorePath) -> Result<()> {
-    match directory(GCROOTS)?
+    match directory(GCROOTS)
+        .await?
         .create_directory_at(LOCKET.to_owned())
         .await
     {
@@ -319,7 +320,8 @@ pub async fn keep(prefix: &str, stated: &[StorePath]) -> Result<()> {
 
 /// Opens [`ROOTS`], or returns `None` if it does not exist.
 async fn opened() -> Result<Option<Descriptor>> {
-    let opened = directory(GCROOTS)?
+    let opened = directory(GCROOTS)
+        .await?
         .open_at(
             PathFlags::empty(),
             LOCKET.to_owned(),

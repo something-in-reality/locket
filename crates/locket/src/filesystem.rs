@@ -1,5 +1,9 @@
-//! The directories named in a component's `filesystem` grant, a file written whole into one, and
+//! A directory below the component's preopened directories, a file written whole into one, and
 //! the conversion of `wasi:filesystem` failures to [`Error`]s.
+//!
+//! A component has at most two preopened directories: `/state`, its private directory, with the
+//! grant `state`, and `/`, the host's whole filesystem, with the grant `unsafe`. A path is opened
+//! below the preopened directory that contains it, the longer where both do.
 
 use wasip3::filesystem::preopens;
 use wasip3::filesystem::types::{Descriptor, DescriptorFlags, ErrorCode, OpenFlags, PathFlags};
@@ -7,29 +11,49 @@ use wasip3::wit_stream;
 
 use schema::{Error, Result};
 
-/// Returns the directory at `path` that the component has a grant for.
+/// Returns the directory at `path`, an absolute path, opened below the preopened directory that
+/// contains it for reading and changing its entries.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Reject`] if the component has no grant for a directory at `path`.
-pub fn directory(path: &str) -> Result<Descriptor> {
-    preopens::get_directories()
-        .into_iter()
-        .find_map(|(directory, granted)| (granted == path).then_some(directory))
-        .ok_or_else(|| Error::Reject(format!("permission denied: `{path}` is not granted")))
+/// Returns [`Error::Reject`] if no preopened directory contains `path`, and the error from
+/// [`failed`] if the directory cannot be opened.
+pub async fn directory(path: &str) -> Result<Descriptor> {
+    let preopens = preopens::get_directories().into_iter();
+    let containing = preopens.filter_map(|(directory, preopened)| {
+        let below = path.strip_prefix(preopened.trim_end_matches('/'))?;
+        let below = match below.strip_prefix('/') {
+            Some(below) => below.trim_end_matches('/'),
+            None if below.is_empty() => below,
+            None => return None,
+        };
+        Some((preopened.len(), directory, below.to_owned()))
+    });
+    let (_, directory, below) = containing
+        .max_by_key(|(length, ..)| *length)
+        .ok_or_else(|| Error::Reject(format!("permission denied: `{path}` is not granted")))?;
+    if below.is_empty() {
+        return Ok(directory);
+    }
+    let flags = DescriptorFlags::READ | DescriptorFlags::MUTATE_DIRECTORY;
+    directory
+        .open_at(PathFlags::empty(), below, OpenFlags::DIRECTORY, flags)
+        .await
+        .map_err(|code| failed(&format!("open `{path}`"), code))
 }
 
-/// Returns the contents of the file `path` in the granted directory `granted`, or `None` if
-/// there is no such file. `path` is relative to `granted`, and symbolic links are not followed.
+/// Returns the contents of the file `path` in the directory at `directory`, or `None` if there
+/// is no such file. `path` is relative to `directory`, and symbolic links are not followed.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Reject`] if the component has no grant for `granted`, and the error from
-/// [`failed`] if the file cannot be read.
-pub async fn read(granted: &str, path: &str) -> Result<Option<Vec<u8>>> {
-    let unread = |code| failed(&format!("read `{granted}/{path}`"), code);
+/// Returns the errors of [`directory`] for `directory`, and the error from [`failed`] if the file
+/// cannot be read.
+pub async fn read(directory: &str, path: &str) -> Result<Option<Vec<u8>>> {
+    let unread = |code| failed(&format!("read `{directory}/{path}`"), code);
     let (flags, read) = (PathFlags::empty(), DescriptorFlags::READ);
-    let opened = directory(granted)?
+    let opened = self::directory(directory)
+        .await?
         .open_at(flags, path.to_owned(), OpenFlags::empty(), read)
         .await;
     let file = match opened {
@@ -43,19 +67,19 @@ pub async fn read(granted: &str, path: &str) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-/// Writes `content` as the file `name` in the granted directory `granted`, whole: to a hidden file
+/// Writes `content` as the file `name` in the directory at `directory`, whole: to a hidden file
 /// beside it, then renamed over it.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Reject`] if the component has no grant for `granted`, and the error from
-/// [`failed`] if the file cannot be written.
-pub async fn write(granted: &str, name: &str, content: &[u8]) -> Result<()> {
-    let refused = |code| failed(&format!("write `{granted}/{name}`"), code);
-    let directory = directory(granted)?;
+/// Returns the errors of [`directory`] for `directory`, and the error from [`failed`] if the file
+/// cannot be written.
+pub async fn write(directory: &str, name: &str, content: &[u8]) -> Result<()> {
+    let refused = |code| failed(&format!("write `{directory}/{name}`"), code);
+    let opened = self::directory(directory).await?;
     let partial = format!(".{name}");
     let flags = OpenFlags::CREATE | OpenFlags::TRUNCATE;
-    let file = directory
+    let file = opened
         .open_at(
             PathFlags::empty(),
             partial.clone(),
@@ -76,12 +100,12 @@ pub async fn write(granted: &str, name: &str, content: &[u8]) -> Result<()> {
     done.map_err(refused)?;
     if !whole {
         return Err(Error::Retry(format!(
-            "`{granted}/{name}` was not fully written"
+            "`{directory}/{name}` was not fully written"
         )));
     }
     drop(file);
-    directory
-        .rename_at(partial, &directory, name.to_owned())
+    opened
+        .rename_at(partial, &opened, name.to_owned())
         .await
         .map_err(refused)
 }

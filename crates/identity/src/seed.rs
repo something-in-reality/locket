@@ -198,12 +198,13 @@ impl<L: Level> Seed<L> {
     }
 
     /// Returns the secret of the seed's key for `purpose`: for [`Purpose::NixCache`], the 32
-    /// bytes of an ed25519 key's secret, and for [`Purpose::Egress`], the 32 bytes of a unit's
-    /// token.
+    /// bytes of an ed25519 key's secret; for [`Purpose::Egress`], the 32 bytes of a unit's
+    /// token; and for [`Purpose::SshHost`], the 32 bytes of a P-256 key's secret scalar.
     ///
     /// The secret is derived under a context specific to the purpose from the context of the
     /// seed's level and the seed, so it differs for each purpose, seed and level, and is none of
-    /// the seed's other keys.
+    /// the seed's other keys. A P-256 key is derived as [`Seed::p256_key`] derives one: the first
+    /// derivation, counting a round byte up from 0, that is a scalar of the curve.
     ///
     /// # Examples
     ///
@@ -216,6 +217,9 @@ impl<L: Level> Seed<L> {
     /// assert_ne!(*nix.derive(Purpose::NixCache), *host.derive(Purpose::NixCache));
     /// let unit = |name: &str| Ok::<_, identity::Error>(Purpose::Egress(name.parse()?));
     /// assert_ne!(*nix.derive(unit("stalwart")?), *nix.derive(unit("rustic")?));
+    /// let shell = host.component(&"shell".parse()?);
+    /// let scalar = shell.derive(Purpose::SshHost);
+    /// assert!(p256::ecdsa::SigningKey::from_slice(scalar.as_slice()).is_ok());
     /// # Ok::<(), identity::Error>(())
     /// ```
     #[must_use]
@@ -232,6 +236,10 @@ impl<L: Level> Seed<L> {
                     unit.as_str().as_bytes(),
                 ];
                 derive(EGRESS_TOKEN, &material)
+            }
+            Purpose::SshHost => {
+                let key = self.p256(SSH_HOST_KEY, &[]);
+                Zeroizing::new(key.to_bytes().into())
             }
         }
     }
@@ -360,6 +368,10 @@ const NIX_CACHE_KEY: &str = "locket 2026-12-19 nix cache key";
 /// level's context and the unit's name are also part of the input.
 const EGRESS_TOKEN: &str = "locket 2026-12-20 egress token";
 
+/// The context of a seed's host key for the host's sshd. The level's context and a round byte are
+/// also part of the input.
+const SSH_HOST_KEY: &str = "locket 2026-12-20 ssh host key";
+
 /// What a key that a seed derives for its principal is for ([`Seed::derive`]). Each purpose
 /// derives a different key.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -369,6 +381,8 @@ pub enum Purpose {
     /// The token with which the unit of this name, of the host's software, authenticates to the
     /// edge's proxy for host software.
     Egress(Name),
+    /// The host key of the host's sshd, a P-256 key.
+    SshHost,
 }
 
 impl Seed<Locket> {

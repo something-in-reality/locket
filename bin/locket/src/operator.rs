@@ -284,23 +284,16 @@ impl<'a> Operator<'a> {
         })
     }
 
-    /// Starts the operator's kernel running `components` of the release and the database, after
-    /// creating each directory named by their `filesystem` grants under the machine's root. The
+    /// Starts the operator's kernel running `components` of the release and the database. The
     /// database keeps bodies in memory, and the kernel takes no lock.
     ///
     /// # Errors
     ///
-    /// Returns the errors of the machine's release and directories, of creating a granted
-    /// directory, of the endpoint and of the kernel.
+    /// Returns the errors of the machine's release and directories, of the endpoint and of the
+    /// kernel.
     pub(crate) async fn kernel(&self, components: BTreeMap<Name, Component>) -> Result<Local> {
         let release = self.machine.release.clone()?;
         let directories = self.directories()?;
-        let granted = components.values();
-        for path in granted.flat_map(|component| component.grants.filesystem.keys()) {
-            let directory = self.machine.root.join(path.trim_start_matches('/'));
-            std::fs::create_dir_all(&directory)
-                .with_context(|| format!("failed to create `{}`", directory.display()))?;
-        }
         let name = self.address.locket.clone();
         let relay = self.address.relay.clone();
         let directory = directories.state.join(native::DATABASE);

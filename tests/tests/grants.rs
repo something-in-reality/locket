@@ -4,14 +4,18 @@
 use std::assert_matches;
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::Method;
-use identity::{Claims, Credential, Names, Seed};
+use identity::{Claims, Credential, Names, Purpose, Seed};
 use manifest::Locket;
+use p256::pkcs8::DecodePrivateKey as _;
+use schema::declaration::Grants;
+use schema::kernel::{Ended, State};
+use schema::native;
 use schema::test::{CLOUD, GUEST};
 use schema::{Hostname, Name, Placement, Principal};
 use tests::guests::probe::bindings::wasi::filesystem::types::ErrorCode as FilesystemError;
@@ -19,24 +23,21 @@ use tests::guests::probe::bindings::wasi::http::types::ErrorCode as HttpError;
 use tests::guests::probe::bindings::wasi::sockets::ip_name_lookup::ErrorCode as LookupError;
 use tests::guests::probe::bindings::wasi::sockets::types::ErrorCode as SocketError;
 use tests::guests::probe::{
-    Bind, Connect, Directories, Fetch, Key, Resolve, Run, Sign, Token, Write,
+    Bind, Connect, Directories, Fetch, Key, ReadFile, Resolve, Sign, Token, Write,
 };
 use tests::{Sim, app, each_seed, locket};
 
-/// A directory a test grants the probe write access to.
-const DATA: &str = "/data";
+/// The component that runs sshd, which is granted `unsafe`.
+const SHELL: Name = Name::from_static("shell");
 
-/// A directory a test grants the probe read access to.
-const CONFIG: &str = "/config";
+/// The file in which `shell` writes sshd's host key, in its directory.
+const HOST_KEY: &str = "ssh_host_ecdsa_key";
 
 /// The host of GitHub's API, which the GitHub stand-in serves.
 const GITHUB: &str = "api.github.com";
 
 /// The host of Cloudflare's API, which the Cloudflare stand-in serves.
 const CLOUDFLARE: &str = "api.cloudflare.com";
-
-/// A host program the probe is granted, which the stand-in machine runs.
-const PROGRAM: &str = "readlink";
 
 /// The audience a test grants the probe tokens for.
 const AUDIENCE: &str = "https://sts.example.org";
@@ -84,37 +85,99 @@ async fn placed(locket: Locket, grants: &str) -> (Sim, Placement) {
     (sim, probe(GUEST))
 }
 
+/// Returns the state of `placement` in its host's status once `holds` returns true for it.
+async fn state(sim: &Sim, placement: &Placement, holds: impl Fn(&State) -> bool) -> State {
+    sim.until(async || {
+        let status = sim.status(&placement.host).await?;
+        let state = status.components.get(&placement.component)?;
+        holds(state).then(|| state.clone())
+    })
+    .await
+}
+
+/// Hands the host of `placement` the running declaration at the next serial, with the grants of
+/// its component edited by `edit` into grants that the files cannot state.
+async fn unstated_grants(sim: &Sim, placement: &Placement, edit: impl FnOnce(&mut Grants)) {
+    let handed = sim.unstated(|declaration| {
+        declaration.serial += 1;
+        let component = declaration.components.get_mut(&placement.component);
+        edit(&mut component.expect("the component is declared").grants);
+    });
+    let kernel = Placement {
+        component: Name::from_static(native::KERNEL),
+        host: placement.host.clone(),
+    };
+    let handed = sim.operator().call(&kernel, handed).await;
+    assert_matches!(handed, Ok(_));
+}
+
+/// Returns the probe's `write` of `written` as the file `path`.
+fn write(path: &str) -> Write {
+    Write {
+        path: path.to_owned(),
+        contents: b"written".to_vec(),
+    }
+}
+
 #[test]
-fn a_filesystem_import_sees_only_granted_directories() {
+fn a_filesystem_import_sees_only_the_components_own_directory() {
     each_seed(async || {
-        let grants = format!("filesystem = {{ \"{DATA}\" = \"write\", \"{CONFIG}\" = \"read\" }}");
-        let sim = Sim::builder(probing(locket(), [GUEST]))
-            .app(PROBE, "probe", &granted(&grants))
-            .undeclared()
-            .start()
-            .await;
-        let guest = sim.host(&GUEST);
-        for directory in [DATA, CONFIG] {
-            let directory = guest
-                .directories()
-                .root
-                .join(directory.trim_start_matches('/'));
-            std::fs::create_dir_all(directory).expect("the host's directory is made");
-        }
-        sim.deploy().await;
-        let (operator, probe) = (sim.operator(), probe(GUEST));
+        let (sim, probe) = started("state = true").await;
+        let operator = sim.operator();
         let given = operator.call(&probe, Directories).await;
-        assert_eq!(given, Ok(vec![CONFIG.to_owned(), DATA.to_owned()]));
-        let write = |path: &str| Write {
-            path: path.to_owned(),
-            contents: b"written".to_vec(),
-        };
-        assert_eq!(operator.call(&probe, write("/data/file")).await, Ok(Ok(())));
-        let refused = operator.call(&probe, write("/config/file")).await;
-        assert_eq!(refused, Ok(Err(FilesystemError::NotPermitted)));
+        assert_eq!(given, Ok(vec!["/state".to_owned()]));
+        assert_eq!(
+            operator.call(&probe, write("/state/file")).await,
+            Ok(Ok(()))
+        );
+        let refused = operator.call(&probe, write("/etc/file")).await;
+        assert_eq!(refused, Ok(Err(FilesystemError::NoEntry)));
         let written = BTreeMap::from([(PathBuf::from("file"), b"written".to_vec())]);
-        assert_eq!(guest.files(DATA), written);
-        assert_eq!(guest.files(CONFIG), BTreeMap::new());
+        let guest = sim.host(&GUEST);
+        assert_eq!(guest.state(probe.component.as_str()), written);
+        assert_eq!(guest.files("etc"), BTreeMap::new());
+    });
+}
+
+// An app cannot be granted `unsafe`, so the probe is granted it by a declaration of its own.
+#[test]
+fn a_component_with_unsafe_reads_any_host_path() {
+    each_seed(async || {
+        let (sim, probe) = started("").await;
+        let guest = sim.host(&GUEST);
+        let etc = guest.directories().root.join("etc");
+        std::fs::create_dir_all(&etc).expect("the host's directory is made");
+        std::fs::write(etc.join("hostname"), "guest").expect("the host's file is written");
+        unstated_grants(&sim, &probe, |grants| grants.r#unsafe = true).await;
+        let operator = sim.operator();
+        let root = async || {
+            let given = operator.call(&probe, Directories).await.ok()?;
+            (given == ["/"]).then_some(())
+        };
+        sim.until(root).await;
+        let read = ReadFile {
+            path: "/etc/hostname".to_owned(),
+        };
+        assert_eq!(operator.call(&probe, read).await, Ok(Ok(b"guest".to_vec())));
+    });
+}
+
+// The files refuse a component that imports `locket:kernel/proc` without `unsafe`, so `shell` is
+// stripped of the grant by a declaration of its own.
+#[test]
+fn a_component_without_unsafe_cannot_link_proc() {
+    each_seed(async || {
+        let sim = Sim::new(locket()).await;
+        let shell = Placement {
+            component: SHELL,
+            host: GUEST,
+        };
+        unstated_grants(&sim, &shell, |grants| grants.r#unsafe = false).await;
+        let failed = state(&sim, &shell, |state| {
+            matches!(state, State::Replacing(Some(_)))
+        });
+        let unlinked = Ended::Link("`locket:kernel/proc` requires the grant `unsafe`".to_owned());
+        assert_eq!(failed.await, State::Replacing(Some(unlinked)));
     });
 }
 
@@ -251,21 +314,6 @@ fn a_component_without_the_sockets_grant_opens_no_socket() {
     });
 }
 
-#[test]
-fn a_program_runs_only_where_the_grant_names_it() {
-    each_seed(async || {
-        let (sim, probe) = started(&format!("proc = [\"{PROGRAM}\"]")).await;
-        let run = |program: &str| Run {
-            program: program.to_owned(),
-            arguments: vec!["-m".to_owned(), "/run/current-system".to_owned()],
-        };
-        let operator = sim.operator();
-        assert_eq!(operator.call(&probe, run(PROGRAM)).await, Ok(0));
-        let refused = operator.call(&probe, run("systemctl")).await;
-        assert_matches!(refused, Err(schema::Error::Reject(_)));
-    });
-}
-
 /// The `[grants]` line that grants the probe tokens for [`AUDIENCE`].
 fn audiences() -> String {
     format!("audiences = [\"{AUDIENCE}\"]")
@@ -324,16 +372,16 @@ fn a_locket_that_states_no_relay_issues_no_token() {
     });
 }
 
-/// Returns the seed of the probe on `host` in the canonical locket, derived from `sim`'s root.
-fn probes_seed(sim: &Sim, probe: &Placement, host: Name) -> Seed<identity::Component> {
+/// Returns the seed of `placement` in the canonical locket, derived from `sim`'s root.
+fn seed(sim: &Sim, placement: &Placement) -> Seed<identity::Component> {
     let names = Names {
         locket: schema::test::LOCKET,
-        host,
+        host: placement.host.clone(),
     };
     let root = schema::test::root(sim.seed());
     Credential::new(&root, names, None)
         .seed()
-        .component(&probe.component)
+        .component(&placement.component)
 }
 
 /// Returns whether the JWK `key` verifies `signature` (the ES256 `r` and `s`) over `data`.
@@ -368,7 +416,7 @@ fn key(name: &str) -> Key {
 fn the_kernel_signs_by_name_with_the_callers_derived_key() {
     each_seed(async || {
         let (sim, probe) = started("").await;
-        let named = probes_seed(&sim, &probe, GUEST).named_p256_key("example.org");
+        let named = seed(&sim, &probe).named_p256_key("example.org");
         let operator = sim.operator();
         let held = operator.call(&probe, key("example.org")).await;
         assert_eq!(held, Ok(identity::jwk(&named)));
@@ -417,14 +465,14 @@ fn one_name_on_two_hosts_gives_two_keys() {
 fn a_signature_under_any_name_is_not_a_token_the_issuers_key_set_verifies() {
     each_seed(async || {
         let (sim, probe) = started("").await;
-        let tokens = identity::jwk(&probes_seed(&sim, &probe, GUEST).p256_key());
+        let tokens = identity::jwk(&seed(&sim, &probe).p256_key());
         let claims = Claims::new(
             format!("https://{RELAY}"),
             Principal::Component(probe.clone()).to_string(),
             AUDIENCE.to_owned(),
             0,
         );
-        let signed = identity::token(&probes_seed(&sim, &probe, GUEST).p256_key(), &claims);
+        let signed = identity::token(&seed(&sim, &probe).p256_key(), &claims);
         let (input, _) = signed.rsplit_once('.').expect("a signed token");
         let subject = Principal::Component(probe.clone()).to_string();
         let operator = sim.operator();
@@ -433,5 +481,24 @@ fn a_signature_under_any_name_is_not_a_token_the_issuers_key_set_verifies() {
             let forged = forged.expect("a signature");
             assert!(!verifies(&tokens, input.as_bytes(), &forged), "{name:?}");
         }
+    });
+}
+
+#[test]
+fn the_shells_host_key_is_the_one_the_client_expects() {
+    each_seed(async || {
+        let sim = Sim::new(locket()).await;
+        let shell = Placement {
+            component: SHELL,
+            host: GUEST,
+        };
+        let guest = sim.host(&GUEST);
+        let written = sim
+            .until(async || guest.state(SHELL.as_str()).remove(Path::new(HOST_KEY)))
+            .await;
+        let written = String::from_utf8(written).expect("PEM");
+        let written = p256::SecretKey::from_pkcs8_pem(&written).expect("a P-256 key");
+        let derived = seed(&sim, &shell).derive(Purpose::SshHost);
+        assert_eq!(written.to_bytes().as_slice(), derived.as_slice());
     });
 }

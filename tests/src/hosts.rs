@@ -21,7 +21,7 @@ use crate::machine::Machine;
 use crate::nix::Nix;
 use crate::programs::Programs;
 
-/// The directories every host's image contains, which the release's grants refer to.
+/// The directories every host's image contains, which the release's components read and write.
 const IMAGE: [&str; 7] = [
     "nix/store",
     "nix/var/nix/gcroots",

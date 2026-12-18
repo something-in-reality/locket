@@ -85,14 +85,6 @@ pub enum Error {
     /// A topic is declared twice, by two components or by a component and locket itself.
     #[error("topic `{0}` is defined more than once")]
     StatedTwice(TopicName),
-    /// A component's grant names a setting that has no value.
-    #[error("grant of `{component}` refers to unset setting `{setting}`")]
-    Unset {
-        /// The component.
-        component: Name,
-        /// The setting.
-        setting: String,
-    },
     /// An app's grant includes `sockets`, which only `edge` holds.
     #[error("app `{0}` is granted `sockets`, which only `edge` holds")]
     Sockets(Name),

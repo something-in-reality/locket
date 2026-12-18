@@ -157,6 +157,7 @@ impl<T> served::HostWithStore<T> for Served {
                 Ok(unit) => Purpose::Egress(unit),
                 Err(error) => return Ok(Err(Error::from(error))),
             },
+            served::Purpose::SshHost => Purpose::SshHost,
         };
         Ok(Ok(named.derive(purpose)))
     }

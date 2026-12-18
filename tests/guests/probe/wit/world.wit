@@ -30,6 +30,10 @@ interface probe {
     /// that `path` begins with; `no-entry` where none is.
     write: async func(path: string, contents: list<u8>) -> result<result<_, filesystem-error>, error>;
 
+    /// Reads the file `path` whole, through the directory whose path is the longest that `path`
+    /// begins with; `no-entry` where none is.
+    read-file: async func(path: string) -> result<result<list<u8>, filesystem-error>, error>;
+
     /// `wasi:http/client`'s `send` of a `GET` of `url`: the status of the response.
     fetch: async func(url: string) -> result<result<u16, http-error>, error>;
 
@@ -57,10 +61,6 @@ interface probe {
     /// `locket:kernel/identity`'s `sign` of `data` by the key named `name`.
     sign: async func(name: string, data: list<u8>) -> result<list<u8>, error>;
 
-    /// `locket:kernel/proc`'s `run` of `program` with `arguments`, its standard input empty: its exit
-    /// status, once its standard output and error end, or `reject` where a signal terminated it.
-    run: async func(program: string, arguments: list<string>) -> result<u8, error>;
-
     /// A put's body: its bytes, and whether its future is `ok`, or dropped unwritten.
     record body {
         bytes: list<u8>,
@@ -81,7 +81,8 @@ interface probe {
     fold: async func(offset: u64) -> result<list<tuple<string, u64, list<u8>>>, error>;
 }
 
-/// Imports every interface a grant governs, and the ones every component has; exports `probe`.
+/// Imports every interface a grant governs that an app may have, and the ones every component
+/// has; exports `probe`.
 world guest {
     import wasi:clocks/system-clock@0.3.2;
     import wasi:random/random@0.3.2;
@@ -92,7 +93,6 @@ world guest {
     import wasi:http/client@0.3.2;
     import wasi:config/store@0.2.0-rc.1;
     import locket:kernel/identity@3.0.0;
-    import locket:kernel/proc@3.0.0;
     import locket:database/database@2.0.0;
 
     export probe;

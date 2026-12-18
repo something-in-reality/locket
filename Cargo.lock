@@ -5262,6 +5262,7 @@ version = "1.0.0"
 dependencies = [
  "futures",
  "locket",
+ "p256",
  "ssh-key",
  "wasip3",
  "wit-bindgen",
@@ -5410,6 +5411,7 @@ name = "ssh"
 version = "1.0.0"
 dependencies = [
  "identity",
+ "p256",
  "russh",
  "rustix",
  "shlex",
@@ -5671,6 +5673,7 @@ dependencies = [
  "manifest",
  "net",
  "object_store",
+ "p256",
  "parking_lot",
  "percent-encoding",
  "postcard-schema",

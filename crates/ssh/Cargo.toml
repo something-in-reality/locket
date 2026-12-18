@@ -13,6 +13,8 @@ workspace = true
 [dependencies]
 # The SSH keys a host's seed derives.
 identity.workspace = true
+# The host key, from the scalar that the shell's seed derives.
+p256.workspace = true
 # The SSH client: a session over a stream to a host's sshd.
 russh.workspace = true
 # The signals and the terminal a session attaches.

@@ -519,32 +519,27 @@ fn associated<'a>(component: &'a str, setting: &'a str) -> [&'a [u8]; 2] {
     [component.as_bytes(), setting.as_bytes()]
 }
 
-/// What a component's imports may access. An import without a grant has no access.
+/// What a component may reach outside itself. An import without a grant reaches nothing.
 ///
-/// `component.toml` configures it as the table `grants`, with each mode and use as a word.
+/// Two grants are escapes, which no app may have: `unsafe`, the host, and `sockets`, the host's
+/// network. The others are scoped. `component.toml` configures it as the table `grants`, with
+/// each mode as a word.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Grants {
-    /// `wasi:filesystem`: paths on the host, each with read or write access.
-    #[serde_as(as = "BTreeMap<_, IfIsHumanReadable<DisplayFromStr>>")]
-    pub filesystem: BTreeMap<String, Mode>,
+    /// The host: `locket:kernel/proc`, which runs any program as the kernel's user, and
+    /// `wasi:filesystem` of the host's whole filesystem at `/`, read and write.
+    pub r#unsafe: bool,
+    /// `wasi:sockets`: listening on any port and connecting to any address. Only `edge` has it.
+    pub sockets: bool,
     /// `wasi:filesystem`: a private directory of the component at `/state`, which its host
     /// persists.
     pub state: bool,
-    /// `wasi:sockets`: listening on any port and connecting to any address. Only `edge` has it.
-    pub sockets: bool,
     /// `wasi:http/client`: the authorities that the component sends requests to, each over
     /// `https`, at the specified port or at 443 if none is specified.
     #[serde_as(as = "Vec<DisplayFromStr>")]
     pub http: Vec<Authority>,
-    /// `locket:kernel/proc`: the programs that the component runs, by name.
-    pub proc: Vec<String>,
-    /// The names of the P-256 keys that the component keeps itself. Each key is sealed to each of
-    /// its hosts as the setting with the key's name, as PKCS #8 in PEM, and is the key that
-    /// `locket:kernel/identity` signs with for that name. A component keeps a key only if a library it
-    /// uses can sign only with a key in memory; `locket:kernel/identity` creates every other signature.
-    pub keys: Vec<String>,
     /// `locket:kernel/identity`: the audiences that the component requests tokens for.
     pub audiences: Vec<String>,
     /// `locket:database`: the topics that the component reads or writes. Reading an event grants
@@ -557,12 +552,10 @@ impl Default for Grants {
     /// Returns grants that allow no access.
     fn default() -> Grants {
         Grants {
-            filesystem: BTreeMap::new(),
-            state: false,
+            r#unsafe: false,
             sockets: false,
+            state: false,
             http: Vec::new(),
-            proc: Vec::new(),
-            keys: Vec::new(),
             audiences: Vec::new(),
             topics: BTreeMap::new(),
         }
@@ -575,11 +568,7 @@ impl Schema for Grants {
         name: "Grants",
         ty: &DataModelType::Struct(&[
             &NamedValue {
-                name: "filesystem",
-                ty: <BTreeMap<String, Mode>>::SCHEMA,
-            },
-            &NamedValue {
-                name: "state",
+                name: "unsafe",
                 ty: bool::SCHEMA,
             },
             &NamedValue {
@@ -587,15 +576,11 @@ impl Schema for Grants {
                 ty: bool::SCHEMA,
             },
             &NamedValue {
+                name: "state",
+                ty: bool::SCHEMA,
+            },
+            &NamedValue {
                 name: "http",
-                ty: <Vec<String>>::SCHEMA,
-            },
-            &NamedValue {
-                name: "proc",
-                ty: <Vec<String>>::SCHEMA,
-            },
-            &NamedValue {
-                name: "keys",
                 ty: <Vec<String>>::SCHEMA,
             },
             &NamedValue {
@@ -620,7 +605,7 @@ impl Grants {
     }
 }
 
-/// The access mode of a component to a path or a topic.
+/// The access mode of a component to a topic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum Mode {
     /// Read access.
@@ -882,12 +867,10 @@ mod tests {
     #[test]
     fn the_grants_schema_names_each_field_of_the_grants() {
         let Grants {
-            filesystem: _,
-            state: _,
+            r#unsafe: _,
             sockets: _,
+            state: _,
             http: _,
-            proc: _,
-            keys: _,
             audiences: _,
             topics: _,
         } = Grants::default();
@@ -895,16 +878,7 @@ mod tests {
             panic!("the grants are a struct");
         };
         let names: Vec<&str> = fields.iter().map(|field| field.name).collect();
-        let stated = [
-            "filesystem",
-            "state",
-            "sockets",
-            "http",
-            "proc",
-            "keys",
-            "audiences",
-            "topics",
-        ];
+        let stated = ["unsafe", "sockets", "state", "http", "audiences", "topics"];
         assert_eq!(names, stated);
     }
 
@@ -1383,7 +1357,7 @@ mod tests {
     #[test]
     fn the_format_belongs_to_the_declarations_shape() {
         let shape = hex(&crate::schema_hash::<Declaration>());
-        expect!["format 1: 57e49a34270b95ca"].assert_eq(&format!("format {FORMAT}: {shape}"));
+        expect!["format 1: 3782f7f57ab250c3"].assert_eq(&format!("format {FORMAT}: {shape}"));
     }
 
     #[test]
@@ -1391,15 +1365,15 @@ mod tests {
         expect![[r#"
             Envelope 508384c7573d03f6
             System 041a81326827d4dc
-            Declaration 57e49a34270b95ca
+            Declaration 3782f7f57ab250c3
             Host 3d9f505c5c9abad6
             Platform 4ca45adfd164c8cd
             Machine b8be30b0b91c6c78
-            Component a20ae93f4752114d
+            Component 189b2f95198ad700
             Source 7b97a36c0cd0e7c5
             World 8f906a1f47187c91
             Setting 7abaeaeaa71feb77
-            Grants 778bc73dcd4383da
+            Grants 09689e0622243617
             Mode 1d104b3630824737
             Forward 536f9e577be55cad
             Tls 768569c6ee8816d3

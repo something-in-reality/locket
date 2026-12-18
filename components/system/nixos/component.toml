@@ -7,6 +7,5 @@ runs = ["nixos"]
 confirm-timeout = "600"
 
 [grants]
-filesystem = { "/nix/store" = "read", "/proc/sys/kernel/random" = "read", "/nix/var/nix/gcroots" = "write", "/run/locket" = "write", "/var/log/locket" = "read", "/var/cache/locket/nix" = "write" }
-proc = ["nix", "nix-store", "nix-env", "readlink", "systemctl", "systemd-run", "systemd-bless-boot"]
+unsafe = true
 topics = { "locket.switch.v4" = "write" }

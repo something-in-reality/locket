@@ -3,17 +3,16 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
-use ::locket::types::{Error, Exit};
+use ::locket::types::Error;
 use bindings::{exports, locket, wasi, wit_future, wit_stream};
 use exports::test::probe::probe::{Body, Guest};
 use locket::database::database;
 use locket::kernel::identity;
-use locket::kernel::proc::{self, Command};
 use wasi::clocks::system_clock::{self, Instant};
 use wasi::config::store as config;
 use wasi::filesystem::preopens;
 use wasi::filesystem::types::{
-    DescriptorFlags, ErrorCode as FilesystemError, OpenFlags, PathFlags,
+    Descriptor, DescriptorFlags, ErrorCode as FilesystemError, OpenFlags, PathFlags,
 };
 use wasi::http::types::{ErrorCode as HttpError, Fields, Method, Request, Scheme};
 use wasi::sockets::ip_name_lookup::{self, ErrorCode as LookupError};
@@ -104,6 +103,19 @@ async fn drain(mut stream: StreamReader<u8>) -> Vec<u8> {
     }
 }
 
+/// Returns the preopened directory whose path is the longest that `path` begins with, and the
+/// rest of `path` below it, or `None` where no preopened directory contains `path`.
+fn below(path: &str) -> Option<(Descriptor, String)> {
+    let directories = preopens::get_directories().into_iter();
+    let under = directories.filter_map(|(directory, base)| {
+        let below = path.strip_prefix(base.trim_end_matches('/'))?;
+        let below = below.strip_prefix('/')?.to_owned();
+        Some((base.len(), directory, below))
+    });
+    let (_, directory, below) = under.max_by_key(|(length, _, _)| *length)?;
+    Some((directory, below))
+}
+
 /// Returns the end of a body whose future was dropped without being written.
 fn unfinished() -> Result<(), Error> {
     Err(Error::Reject("the body is unfinished".to_owned()))
@@ -138,13 +150,7 @@ impl Guest for Probe {
     }
 
     async fn write(path: String, contents: Vec<u8>) -> Result<Result<(), FilesystemError>, Error> {
-        let directories = preopens::get_directories().into_iter();
-        let under = directories.filter_map(|(directory, base)| {
-            let below = path.strip_prefix(base.trim_end_matches('/'))?;
-            let below = below.strip_prefix('/')?.to_owned();
-            Some((base.len(), directory, below))
-        });
-        let Some((_, directory, below)) = under.max_by_key(|(length, _, _)| *length) else {
+        let Some((directory, below)) = below(&path) else {
             return Ok(Err(FilesystemError::NoEntry));
         };
         let opened = directory
@@ -164,6 +170,27 @@ impl Guest for Probe {
         stream.write_all(contents).await;
         drop(stream);
         Ok(written.await)
+    }
+
+    async fn read_file(path: String) -> Result<Result<Vec<u8>, FilesystemError>, Error> {
+        let Some((directory, below)) = below(&path) else {
+            return Ok(Err(FilesystemError::NoEntry));
+        };
+        let opened = directory
+            .open_at(
+                PathFlags::empty(),
+                below,
+                OpenFlags::empty(),
+                DescriptorFlags::READ,
+            )
+            .await;
+        let file = match opened {
+            Ok(file) => file,
+            Err(error) => return Ok(Err(error)),
+        };
+        let (contents, end) = file.read_via_stream(0);
+        let contents = drain(contents).await;
+        Ok(end.await.map(|()| contents))
     }
 
     async fn fetch(url: String) -> Result<Result<u16, HttpError>, Error> {
@@ -233,23 +260,6 @@ impl Guest for Probe {
 
     async fn sign(name: String, data: Vec<u8>) -> Result<Vec<u8>, Error> {
         identity::sign(name, data).await
-    }
-
-    async fn run(program: String, arguments: Vec<String>) -> Result<u8, Error> {
-        let command = Command {
-            program,
-            arguments,
-            environment: Vec::new(),
-            directory: None,
-        };
-        let (input, stdin) = wit_stream::new::<u8>();
-        drop(input);
-        let (stdout, stderr, status) = proc::run(command, stdin).await?;
-        futures::join!(drain(stdout), drain(stderr));
-        match status.await {
-            Exit::Exited(status) => Ok(status),
-            signaled @ Exit::Signaled(_) => Err(Error::Reject(format!("the program {signaled}"))),
-        }
     }
 
     async fn append(

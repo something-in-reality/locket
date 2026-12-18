@@ -24,8 +24,8 @@ const PREFIX: &str = "@nix ";
 /// The number of lines [`Log::cause`] keeps, and [`last`] returns.
 pub const LINES: usize = 25;
 
-/// The directory to which a switch's units and jobs write their output, one file each; the grant
-/// of a component that reads them allows reading it, and the host's module creates it.
+/// The directory to which a switch's units and jobs write their output, one file each, which a
+/// component granted `unsafe` reads; the host's module creates it.
 pub const LOGS: &str = "/var/log/locket";
 
 /// nix's `ActivityType` for a realisation's builds, whose progress is reported.
@@ -227,8 +227,7 @@ impl Child {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Locket`] if the program does not start because the component's grant
-    /// does not name it, or `proc` currently rejects it.
+    /// Returns [`Error::Locket`] if the program does not start, or `proc` currently rejects it.
     pub async fn start(command: Command) -> Result<(Child, StreamReader<u8>)> {
         Ok(Child::of(Process::start(command).await?))
     }
@@ -332,8 +331,8 @@ pub async fn output(command: Command) -> Result<Vec<u8>> {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Locket`] if the component has no grant to read [`LOGS`], or the file cannot
-/// be read.
+/// Returns [`Error::Locket`] if the component is not granted `unsafe`, or the file cannot be
+/// read.
 pub async fn last(name: &str) -> Result<String> {
     let written = locket::filesystem::read(LOGS, name).await?;
     let written = String::from_utf8_lossy(written.as_deref().unwrap_or_default());

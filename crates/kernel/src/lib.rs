@@ -17,8 +17,10 @@
 //! it, and a request whose target is its name is handled by it. The kernel knows no native
 //! component but itself: `locketd`, the command and the tests register `database`. The kernel
 //! also answers its own interface, `locket:kernel/host`, which receives declarations and returns
-//! the ones it has stored, and reaches the database through its own route, as any component does. Programs are a
-//! grant, as sockets are: an instance runs the host's programs its grant names ([`Proc`]).
+//! the ones it has stored, and reaches the database through its own route, as any component does.
+//! `unsafe` is the grant of the host, as `sockets` is the grant of the network: an instance with it
+//! runs any of the host's programs ([`Proc`]) and reads and writes the host's whole filesystem, at
+//! `/`.
 //!
 //! A kernel has two inputs: what it runs, and its membership. Its membership is the newest signed
 //! declaration it applies, whether passed to it directly or published on `locket.declaration.v8`,
@@ -40,15 +42,15 @@
 //! `wasi:clocks`, `wasi:random`, `wasi:filesystem` and `wasi:config` within the component's
 //! grants. `wasi:sockets` is a grant, which only `edge` has: an instance with it is linked to the
 //! kernel's [`Sockets`], wasmtime-wasi's on a host ([`SystemSockets`]), and every other instance
-//! is refused every socket. `locket:kernel/proc` and `locket:kernel/identity` are the kernel's,
-//! within the component's grants. An interface routed to a registered native component is linked
-//! by it ([`Native::add_to_linker`]). Any other interface is linked to the target of its
-//! route ([`Declaration::route`]), using only the component's types; a component that imports an
-//! interface it exports reaches its own instance on the host that each request's first value
-//! names. `wasi:http` is carried, not sent: `locket:kernel/apps`, which a kernel serves to the
-//! components of its own host, reaches the `wasi:http/handler` of the app it names, and an
-//! imported `wasi:http/client`, within the component's `http` grant, reaches the exporter of
-//! `wasi:http/client` on its kernel, `edge`.
+//! is refused every socket. `locket:kernel/identity` is the kernel's, as is `locket:kernel/proc`,
+//! which only an instance granted `unsafe` links. An interface routed to a registered native
+//! component is linked by it ([`Native::add_to_linker`]). Any other interface is linked to the
+//! target of its route ([`Declaration::route`]), using only the component's types; a component
+//! that imports an interface it exports reaches its own instance on the host that each request's
+//! first value names. `wasi:http` is carried, not sent: `locket:kernel/apps`, which a kernel
+//! serves to the components of its own host, reaches the `wasi:http/handler` of the app it names,
+//! and an imported `wasi:http/client`, within the component's `http` grant, reaches the exporter
+//! of `wasi:http/client` on its kernel, `edge`.
 //! The kernel has no HTTP client and no TLS.
 //!
 //! # Instances
@@ -159,7 +161,8 @@ pub enum Error {
 /// The directories where a kernel stores its files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Directories {
-    /// The directory that the paths of a `filesystem` grant are relative to: `/` on a host.
+    /// The directory that a component granted `unsafe` sees at `/`, and that store paths are
+    /// relative to: `/` on a host.
     pub root: PathBuf,
     /// The directory containing each component's `/state`, by component name. The kernel's own
     /// files, including its declaration, are under `kernel`'s directory.
@@ -353,7 +356,7 @@ impl Builder {
         }
     }
 
-    /// Runs the host's programs, which the grant `proc` names, through `proc`.
+    /// Runs the host's programs, for each component granted `unsafe`, through `proc`.
     pub fn proc(self, proc: impl Proc) -> Builder {
         Builder {
             proc: Arc::new(proc),

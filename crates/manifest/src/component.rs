@@ -9,7 +9,7 @@ use std::str::FromStr;
 
 use bytesize::ByteSize;
 use schema::declaration::{Grants, Platform, World};
-use schema::{Name, Retention, TopicName};
+use schema::{Retention, TopicName};
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IntoDeserializer as _};
 use serde_with::{DeserializeFromStr, DisplayFromStr, serde_as};
@@ -27,19 +27,17 @@ use crate::{Error, Role, parse};
 /// port = "5000"
 ///
 /// [grants]
-/// filesystem = { "/var/lib/site" = "read", "uploads" = "write" }
-/// state = true
+/// state = true                            # a private directory at `/state`
 /// http = ["api.example.org"]             # over https, on 443 or the port given as `host:port`
-/// proc = ["git"]
-/// keys = ["account-key"]                 # kept in memory, for a library that signs no other way
 /// topics = { "verify:proof" = "read", "verify:request" = "write" }
 ///
 /// [topics."verify:request"]               # a topic this component writes
 /// retention = "30 days"                   # a period, or `forever`; or `compact = true`
 /// ```
 ///
-/// A `filesystem` grant names a path, or a setting whose value is the directory. `sockets = true`
-/// is `edge`'s alone: an app with it is refused.
+/// `unsafe = true` grants the host: any program, run as the kernel's user, and the host's whole
+/// filesystem at `/`. `sockets = true` grants the host's network, and is `edge`'s alone: an app
+/// with it is refused.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -54,8 +52,7 @@ pub struct Component {
     /// The component's settings, each with its value.
     #[serde(default)]
     pub settings: BTreeMap<String, String>,
-    /// The resources its imports can reach, as written in the file. [`Component::grants`]
-    /// resolves the settings these name.
+    /// What the component may reach outside itself.
     #[serde(default)]
     pub grants: Grants,
     /// Each topic the component produces, with the topic's retention.
@@ -286,56 +283,6 @@ impl Component {
             topics: BTreeMap::new(),
         }
     }
-
-    /// Returns the grants of the component `component`, whose settings are `settings`. Each
-    /// `filesystem` grant that names a setting instead of a path grants the directory in the
-    /// setting's value.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Unset`] if a grant names a setting missing from `settings`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::collections::BTreeMap;
-    ///
-    /// use schema::Name;
-    /// use manifest::Component;
-    ///
-    /// let component: Component =
-    ///     "memory = \"1 MiB\"\n[grants]\nfilesystem = { \"guests\" = \"write\" }\n".parse()?;
-    /// let settings = BTreeMap::from([("guests".to_owned(), "/var/lib/guests".to_owned())]);
-    /// let grants = component.grants(&Name::from_static("google-cloud"), &settings)?;
-    /// assert!(grants.filesystem.contains_key("/var/lib/guests"));
-    /// # Ok::<(), manifest::Error>(())
-    /// ```
-    pub fn grants(
-        &self,
-        component: &Name,
-        settings: &BTreeMap<String, String>,
-    ) -> Result<Grants, Error> {
-        let mut filesystem = BTreeMap::new();
-        for (path, &mode) in &self.grants.filesystem {
-            let path = if path.starts_with('/') {
-                path.clone()
-            } else {
-                value(component, settings, path)?.to_owned()
-            };
-            filesystem.insert(path, mode);
-        }
-        let grants = &self.grants;
-        Ok(Grants {
-            filesystem,
-            state: grants.state,
-            sockets: grants.sockets,
-            http: grants.http.clone(),
-            proc: grants.proc.clone(),
-            keys: grants.keys.clone(),
-            audiences: grants.audiences.clone(),
-            topics: grants.topics.clone(),
-        })
-    }
 }
 
 impl FromStr for Component {
@@ -353,27 +300,13 @@ impl FromStr for Component {
     /// ```
     /// use manifest::Component;
     ///
-    /// let component: Component = "memory = \"64 MiB\"\n[grants]\nproc = [\"git\"]\n".parse()?;
+    /// let component: Component = "memory = \"64 MiB\"\n[grants]\nstate = true\n".parse()?;
     /// assert_eq!(component.memory, 64 << 20);
     /// # Ok::<(), manifest::Error>(())
     /// ```
     fn from_str(text: &str) -> Result<Component, Error> {
         parse(text, Component::FILE)
     }
-}
-
-/// Returns the value of the setting `name`, named by a grant of the component `component`, whose
-/// settings are `settings`.
-fn value<'a>(
-    component: &Name,
-    settings: &'a BTreeMap<String, String>,
-    name: &str,
-) -> Result<&'a str, Error> {
-    let value = settings.get(name).ok_or_else(|| Error::Unset {
-        component: component.clone(),
-        setting: name.to_owned(),
-    });
-    value.map(String::as_str)
 }
 
 /// Reads a component's `memory`, a size, as a number of bytes.
@@ -422,11 +355,10 @@ mod tests {
     use std::assert_matches;
     use std::collections::BTreeMap;
 
-    use schema::declaration::{Grants, Mode, World};
+    use schema::declaration::{Grants, World};
     use schema::{Retention, TopicName};
     use wit_parser::Resolve;
 
-    use crate::fixture::*;
     use crate::*;
 
     /// The interfaces of a package: one with only types, and two that each have a function.
@@ -493,7 +425,7 @@ mod tests {
 
     #[test]
     fn component_toml_states_memory_grants_and_retention() {
-        let text = "memory = \"64 MiB\"\n[grants]\nproc = [\"git\"]\n\
+        let text = "memory = \"64 MiB\"\n[grants]\nunsafe = true\n\
                     [topics.\"site.request.v1\"]\nretention = \"30 days\"\n\
                     [topics.\"site.state.v1\"]\ncompact = true\n";
         let stated = Component {
@@ -501,7 +433,7 @@ mod tests {
             runs: Runs::Placed,
             settings: BTreeMap::new(),
             grants: Grants {
-                proc: vec!["git".to_owned()],
+                r#unsafe: true,
                 ..Grants::default()
             },
             topics: BTreeMap::from([
@@ -531,28 +463,8 @@ mod tests {
             ],
             ..Grants::default()
         };
-        let grants = component.grants(&GOOGLE_CLOUD, &BTreeMap::new());
-        assert_eq!(grants.expect("its grants"), granted);
+        assert_eq!(component.grants, granted);
         let refused = "memory = \"1 MiB\"\n[grants]\nhttp = [\"https://api.example.org/\"]\n";
         assert_matches!(refused.parse::<Component>(), Err(Error::Value { .. }));
-    }
-
-    #[test]
-    fn a_grant_naming_a_setting_takes_its_value() {
-        let text = "memory = \"1 MiB\"\n[grants]\nfilesystem = { guests = \"write\" }\n\
-                    sockets = true\n";
-        let component: Component = text.parse().expect("a `component.toml`");
-        let settings = BTreeMap::from([("guests".to_owned(), "/var/lib/guests".to_owned())]);
-        let granted = Grants {
-            filesystem: BTreeMap::from([("/var/lib/guests".to_owned(), Mode::Write)]),
-            sockets: true,
-            ..Grants::default()
-        };
-        let grants = component.grants(&GOOGLE_CLOUD, &settings);
-        assert_eq!(grants.expect("its grants"), granted);
-        assert_matches!(
-            component.grants(&GOOGLE_CLOUD, &BTreeMap::new()),
-            Err(Error::Unset { component, setting }) if component == GOOGLE_CLOUD && setting == "guests"
-        );
     }
 }

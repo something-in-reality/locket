@@ -115,7 +115,7 @@ mod tests {
 
     #[test]
     fn invalid_toml_is_refused_at_its_line() {
-        let refused = "memory = \"64 MiB\"\n[grants\nproc = []\n".parse::<Component>();
+        let refused = "memory = \"64 MiB\"\n[grants\nstate = true\n".parse::<Component>();
         assert_matches!(refused, Err(Error::Syntax { line: 2, .. }));
     }
 }

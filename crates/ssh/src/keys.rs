@@ -1,22 +1,19 @@
 //! [`ClientKeys`]: the operator's keys for a session with a host's sshd.
 //!
 //! The user key is the operator's ed25519 key, which is the locket's key. The host key is the
-//! P-256 key that the host's component `shell` is granted as [`HOST_KEY`], derived from the host's
-//! seed. The operator derives both from the locket's seed, so no key is generated or copied.
+//! P-256 key that the host's component `shell` derives for [`Purpose::SshHost`] from its seed. The
+//! operator derives both from the locket's seed, so no key is generated or copied.
 
 use std::fmt;
 
-use identity::{Locket, Name, SecretKey, Seed};
+use identity::{Locket, Name, Purpose, SecretKey, Seed};
 use ssh_key::private::Ed25519Keypair;
 use ssh_key::public::{EcdsaPublicKey, KeyData};
 use ssh_key::{PrivateKey, PublicKey};
 use zeroize::Zeroizing;
 
-/// The name of the component whose granted key is a host's host key.
+/// The name of the component whose key for [`Purpose::SshHost`] is a host's host key.
 pub(crate) const SHELL: Name = Name::from_static("shell");
-
-/// The name of the host key in the grant `keys` of `shell`.
-pub(crate) const HOST_KEY: &str = "host-key";
 
 /// The operator's keys for a host's sshd: the operator's own key, used to authenticate, and the
 /// only host key it accepts from that host.
@@ -30,10 +27,13 @@ impl ClientKeys {
     ///
     /// # Panics
     ///
-    /// Never panics: a P-256 key is a NIST P-256 point.
+    /// Never panics: a key derived for [`Purpose::SshHost`] is a scalar of P-256, and a P-256
+    /// key is a NIST P-256 point.
     #[must_use]
     pub fn new(seed: &Seed<Locket>, host: &Name) -> ClientKeys {
-        let key = seed.child(host).component(&SHELL).named_p256_key(HOST_KEY);
+        let scalar = seed.child(host).component(&SHELL).derive(Purpose::SshHost);
+        let key = p256::ecdsa::SigningKey::from_slice(scalar.as_slice())
+            .expect("a key derived for `ssh-host` is a scalar of P-256");
         let point = key.verifying_key().to_sec1_point(false);
         let host = EcdsaPublicKey::from_sec1_bytes(point.as_bytes())
             .expect("a P-256 key is a NIST P-256 point");

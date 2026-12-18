@@ -2,6 +2,5 @@ memory = "64 MiB"
 runs = ["darwin"]
 
 [grants]
-filesystem = { "/var/log/locket" = "read", "/nix/var/nix/gcroots" = "write", "/var/cache/locket/nix" = "write" }
-proc = ["nix", "nix-store", "nix-env", "readlink", "launchctl"]
+unsafe = true
 topics = { "locket.switch.v4" = "write" }

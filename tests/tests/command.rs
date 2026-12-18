@@ -321,11 +321,11 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + database: cloud
             + edges: cloud
             + grants edge: state; sockets; topics locket.certificate.v4 write
-            + grants nix: filesystem /nix/var/nix/gcroots write, /var/cache/locket/nix write; proc nix, nix-store; topics locket.build.v3 write
-            + grants nix-darwin: filesystem /nix/var/nix/gcroots write, /var/cache/locket/nix write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, launchctl; topics locket.switch.v4 write
-            + grants nixos: filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read, /run/locket write, /var/cache/locket/nix write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, systemd-bless-boot; topics locket.switch.v4 write
-            + grants secrets: filesystem /run/secrets write
-            + grants shell: state; proc sshd, chmod; keys host-key
+            + grants nix: unsafe; topics locket.build.v3 write
+            + grants nix-darwin: unsafe; topics locket.switch.v4 write
+            + grants nixos: unsafe; topics locket.switch.v4 write
+            + grants secrets: unsafe
+            + grants shell: unsafe; state
             + grants site: none
             + google-cloud acme: machine cloud aarch64-linux {"zone":"australia-southeast1-b","machine-type":"c4a-standard-1"}
             + cloudflare example.org: example.org (planned after the hosts receive the declaration)

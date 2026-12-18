@@ -10,8 +10,8 @@ pub(crate) fn is(name: &str, interface: &str) -> bool {
 }
 
 /// The interfaces, each at any version, that the kernel serves itself rather than a route, besides
-/// every WASI interface: `locket:kernel/identity` and `locket:kernel/proc`, within the importer's
-/// grants, and `locket:kernel/apps`.
+/// every WASI interface: `locket:kernel/identity`, `locket:kernel/proc`, to an importer granted
+/// `unsafe`, and `locket:kernel/apps`.
 const SERVED: [&str; 3] = [
     interface::kernel::IDENTITY,
     interface::kernel::PROC,
@@ -20,8 +20,13 @@ const SERVED: [&str; 3] = [
 
 /// Returns whether the kernel serves `name`, an interface with its version, itself.
 pub(crate) fn served(name: &str) -> bool {
-    name.starts_with("wasi:")
-        || (SERVED.iter()).any(|served| unversioned(served) == unversioned(name))
+    name.starts_with("wasi:") || SERVED.iter().any(|served| same(served, name))
+}
+
+/// Returns whether `name` and `other`, each an interface with its version, are one interface at
+/// any versions.
+pub(crate) fn same(name: &str, other: &str) -> bool {
+    unversioned(name) == unversioned(other)
 }
 
 /// Returns `name`, an interface with its version, without its version.

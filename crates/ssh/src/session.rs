@@ -460,7 +460,7 @@ fn threaded(mut input: impl io::Read + Send + 'static) -> io::Result<UnixStream>
 mod tests {
     use std::assert_matches;
 
-    use identity::{Locket, Name, Root, Seed};
+    use identity::{Locket, Name, Purpose, Root, Seed};
     use russh::server::{self, Auth, ChannelOpenHandle, VerifiedPublicKey};
     use russh::{ChannelId, Sig};
     use ssh_key::PrivateKey;
@@ -469,7 +469,7 @@ mod tests {
     use tokio::io::DuplexStream;
 
     use super::*;
-    use crate::keys::{HOST_KEY, SHELL};
+    use crate::keys::SHELL;
 
     /// The host whose sshd a test reaches.
     const HOST: Name = Name::from_static("dev-3");
@@ -483,12 +483,13 @@ mod tests {
         root.child(&Name::from_static("dev"))
     }
 
-    /// Returns the host key that `shell` on `host` is granted, as the host's sshd reads it.
+    /// Returns the host key that `shell` on `host` derives, as the host's sshd reads it.
     fn host_key(locket: &Seed<Locket>, host: &Name) -> PrivateKey {
-        let key = locket
+        let scalar = locket
             .child(host)
             .component(&SHELL)
-            .named_p256_key(HOST_KEY);
+            .derive(Purpose::SshHost);
+        let key = p256::ecdsa::SigningKey::from_slice(scalar.as_slice()).expect("a scalar");
         let point = key.verifying_key().to_sec1_point(false);
         let Ok(EcdsaPublicKey::NistP256(public)) =
             EcdsaPublicKey::from_sec1_bytes(point.as_bytes())

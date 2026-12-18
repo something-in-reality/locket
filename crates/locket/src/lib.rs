@@ -32,7 +32,8 @@
 //! [`retry`] runs a round of a component's work again after each transient failure, with
 //! `backon`'s exponential backoff on `wasi:clocks` ([`sleep`]).
 //!
-//! [`filesystem`] accesses the directories that the component has grants for.
+//! [`filesystem`] opens a directory below the component's preopened directories: `/state`, with
+//! the grant `state`, and `/`, with the grant `unsafe`.
 //!
 //! The bindings compile on every target but call the host only on WebAssembly, so a component's
 //! logic and glue code can be checked and unit-tested natively.
@@ -377,8 +378,8 @@ impl Process {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] if the component's grant does not name the program, and
-    /// [`Error::Retry`] if the program cannot start now.
+    /// Returns [`Error::Reject`] if the program does not start, and [`Error::Retry`] if it cannot
+    /// start now.
     pub async fn fed(command: proc::Command, stdin: StreamReader<u8>) -> Result<Process> {
         let program = command.program.clone();
         let (stdout, stderr, status) = proc::run(command, stdin).await?;

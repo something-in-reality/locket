@@ -448,8 +448,8 @@ impl Builder {
     }
 }
 
-/// The world of the guest `run`, whose crate does not declare one. It opens the directories named
-/// by its grants and exports `wasi:cli/run`.
+/// The world of the guest `run`, whose crate does not declare one. It opens its directory,
+/// `/state`, and exports `wasi:cli/run`.
 const RUN: &str = "package test:run;
 
 world run {

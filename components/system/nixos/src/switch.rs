@@ -61,8 +61,7 @@ pub(crate) const REVERT: &str = "locket-rollback.service";
 /// The service that activates the system under the rollback.
 pub(crate) const ACTIVATION: &str = "locket-switch.service";
 
-/// The directory of the kernel's files for the current boot; the component's grant allows
-/// writing it, and the host's module creates it.
+/// The directory of the kernel's files for the current boot, which the host's module creates.
 pub(crate) const RUN: &str = "/run/locket";
 
 /// The file in [`RUN`] whose existence confirms the current boot; `locket-boot-check.service`

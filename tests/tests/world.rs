@@ -17,9 +17,9 @@ use schema::{Name, Placement};
 use tests::guests::probe::{Allocate, Arguments, Now, Random, Settings};
 use tests::{Sim, app, each_seed, locket};
 
-/// The directory, below a host's root, where the guest `run` appends a line on each run, as
-/// defined in `tests/guests/run`.
-const DATA: &str = "data";
+/// The component's directory, below a host's state directory, where the guest `run` appends a
+/// line on each run, as defined in `tests/guests/run`.
+const RUN: &str = "run";
 
 /// The memory limit a test sets on the probe's instance. It has room for the instance and for
 /// [`HELD`], but not for twice [`HELD`].
@@ -37,12 +37,12 @@ const DESCRIPTORS: &str = "wasi:filesystem/types@0.3.2";
 /// The `component.toml` of an app that configures only its memory.
 const PLAIN: &str = "memory = \"64 MiB\"\n";
 
-/// The `component.toml` of the guest `run`, granted to write `/data`.
+/// The `component.toml` of the guest `run`, granted its directory.
 const RUNS: &str = r#"
 memory = "64 MiB"
 
 [grants]
-filesystem = { "/data" = "write" }
+state = true
 "#;
 
 /// Returns the canonical locket with the app `name` on `guest`.
@@ -172,25 +172,20 @@ fn an_instance_is_bounded_by_its_memory() {
 }
 
 /// Starts the canonical locket with the app `run` on `guest`, from the flake `github:test/run`,
-/// with `github:test/run-again` also declared. Each flake is the guest `run` granted `/data`,
-/// which exists on the host's disk.
+/// with `github:test/run-again` also declared. Each flake is the guest `run` granted its
+/// directory.
 async fn running() -> Sim {
-    let sim = Sim::builder(with_app("run"))
+    Sim::builder(with_app("run"))
         .app("github:test/run", "run", RUNS)
         .app("github:test/run-again", "run", RUNS)
-        .undeclared()
         .start()
-        .await;
-    let data = sim.host(&GUEST).directories().root.join(DATA);
-    std::fs::create_dir_all(data).expect("the host's directory is made");
-    sim.deploy().await;
-    sim
+        .await
 }
 
-/// Returns the contents of `guest`'s `/data/runs`, which has one line for each run of the guest
-/// `run`.
+/// Returns the contents of the file `runs` in the directory of `run` on `guest`, which has one
+/// line for each run of the guest `run`.
 fn runs(sim: &Sim) -> Option<Vec<u8>> {
-    sim.host(&GUEST).files(DATA).remove(Path::new("runs"))
+    sim.host(&GUEST).state(RUN).remove(Path::new("runs"))
 }
 
 #[test]

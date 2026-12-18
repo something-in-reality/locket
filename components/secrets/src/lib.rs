@@ -3,11 +3,11 @@
 //!
 //! It exports `locket:secrets/opener`, so the `locket` command passes it, as its settings, each
 //! secret that the host's modules read; the kernel opens each secret sealed to the host. Each time
-//! it starts, it writes each setting as a file in the single directory it is granted, at the
-//! setting's name, which is a relative path: a service's secret at `<name>`, a user's at
-//! `<user>/<name>`. It writes a file only if its content differs from the setting's value, and
-//! removes every other file in the directory (`plan`), so a run that changes no setting changes
-//! no file. Each file is written completely before it is renamed to its final name.
+//! it starts, it writes each setting as a file in `/run/secrets`, which its grant `unsafe` reaches
+//! below `/`, at the setting's name, which is a relative path: a service's secret at `<name>`, a
+//! user's at `<user>/<name>`. It writes a file only if its content differs from the setting's
+//! value, and removes every other file in the directory (`plan`), so a run that changes no setting
+//! changes no file. Each file is written completely before it is renamed to its final name.
 //! The kernel restarts it when a declaration changes its settings, so the directory contains the
 //! settings of the newest declaration.
 //!
@@ -24,10 +24,13 @@ use locket::config::store;
 use locket::filesystem::failed;
 use locket::identity;
 use locket::schema::{Error, Result};
-use wasip3::filesystem::preopens;
 use wasip3::filesystem::types::{
     Descriptor, DescriptorFlags, DescriptorType, ErrorCode, OpenFlags, PathFlags,
 };
+
+/// The directory of the host's secrets, which the host's module reads as
+/// `locket.secretsDirectory`.
+pub(crate) const DIRECTORY: &str = "/run/secrets";
 
 /// The setting that lists the token files, one line per file with its path and audience.
 pub(crate) const TOKENS: &str = "tokens";
@@ -152,7 +155,7 @@ impl Guest for Secrets {
 
 /// Writes a fresh token to each file in `tokens`.
 async fn refresh(tokens: &[(String, String)]) -> Result<()> {
-    let directory = directory()?;
+    let directory = locket::filesystem::directory(DIRECTORY).await?;
     for (path, audience) in tokens {
         let token = identity::token(audience.clone()).await?;
         write(&directory, path, token.as_bytes()).await?;
@@ -162,7 +165,7 @@ async fn refresh(tokens: &[(String, String)]) -> Result<()> {
 
 /// Writes the settings to the directory, keeping the token files `kept`.
 async fn place(kept: &BTreeSet<String>) -> Result<()> {
-    let directory = directory()?;
+    let directory = locket::filesystem::directory(DIRECTORY).await?;
     let plan = plan(store::get_all()?, files(&directory).await?, kept)?;
     for (name, value) in &plan.writes {
         write(&directory, name, value.as_bytes()).await?;
@@ -172,17 +175,6 @@ async fn place(kept: &BTreeSet<String>) -> Result<()> {
         removed.map_err(|code| failed(&format!("remove `{name}`"), code))?;
     }
     Ok(())
-}
-
-/// Returns the single directory the component is granted.
-fn directory() -> Result<Descriptor> {
-    let mut granted = preopens::get_directories().into_iter();
-    match (granted.next(), granted.next()) {
-        (Some((directory, _)), None) => Ok(directory),
-        _ => Err(Error::Reject(
-            "expected exactly one granted directory".into(),
-        )),
-    }
 }
 
 /// Returns every file in `directory` or its subdirectories, keyed by path, with its content.

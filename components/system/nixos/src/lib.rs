@@ -37,10 +37,10 @@ use crate::switch::{
     SWITCH, TIMER, Unit,
 };
 
-/// The directory of the store; the component's grant allows reading it.
+/// The directory of the store.
 const STORE: &str = "/nix/store";
 
-/// The directory of Linux's random number interface; the component's grant allows reading it.
+/// The directory of Linux's random number interface.
 const RANDOM: &str = "/proc/sys/kernel/random";
 
 /// The file in [`RANDOM`] that contains the boot id.

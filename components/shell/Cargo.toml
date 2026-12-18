@@ -18,5 +18,7 @@ locket.workspace = true
 futures.workspace = true
 wasip3.workspace = true
 wit-bindgen.workspace = true
+# sshd's host key as PKCS #8.
+p256.workspace = true
 # The operator's key in an `authorized_keys` line.
 ssh-key.workspace = true

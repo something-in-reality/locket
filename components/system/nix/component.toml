@@ -2,6 +2,5 @@ memory = "64 MiB"
 runs = ["builder"]
 
 [grants]
-filesystem = { "/nix/var/nix/gcroots" = "write", "/var/cache/locket/nix" = "write" }
-proc = ["nix", "nix-store"]
+unsafe = true
 topics = { "locket.build.v3" = "write" }

@@ -20,8 +20,8 @@ use wit_bindgen::{StreamReader, StreamResult};
 use crate::log::{nix, output};
 use crate::{Error, Result};
 
-/// The directory of the caches; the grant of a component that writes one allows writing it, and
-/// the host's module creates it.
+/// The directory of the caches, which a component granted `unsafe` writes; the host's module
+/// creates it.
 pub const CACHES: &str = "/var/cache/locket/nix";
 
 /// The file that tells nix that a directory is a binary cache, and of which store.
@@ -57,10 +57,10 @@ impl Cache {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Locket`] if the component has no grant to write [`CACHES`], or a file of
-    /// the cache cannot be removed or written.
+    /// Returns [`Error::Locket`] if the component is not granted `unsafe`, or a file of the cache
+    /// cannot be removed or written.
     pub async fn create(name: &str) -> Result<Cache> {
-        let caches = directory(CACHES)?;
+        let caches = directory(CACHES).await?;
         removed(&caches, name, &format!("{CACHES}/{name}")).await?;
         let at = format!("{CACHES}/{name}");
         made(&caches, name, &at).await?;
@@ -162,7 +162,7 @@ impl Cache {
     ///
     /// Returns [`Error::Locket`] if a file cannot be removed.
     pub async fn remove(self) -> Result<()> {
-        let caches = directory(CACHES)?;
+        let caches = directory(CACHES).await?;
         removed(&caches, &self.name, &format!("{CACHES}/{}", self.name)).await
     }
 

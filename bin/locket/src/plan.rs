@@ -779,12 +779,8 @@ fn reached(grants: &Grants) -> String {
     };
     let listed = |items: Vec<String>| items.join(", ");
     let mut parts = Vec::new();
-    if !grants.filesystem.is_empty() {
-        let paths = grants
-            .filesystem
-            .iter()
-            .map(|(path, how)| format!("{path} {}", mode(how)));
-        parts.push(format!("filesystem {}", listed(paths.collect())));
+    if grants.r#unsafe {
+        parts.push("unsafe".to_owned());
     }
     if grants.state {
         parts.push("state".to_owned());
@@ -795,12 +791,6 @@ fn reached(grants: &Grants) -> String {
     if !grants.http.is_empty() {
         let authorities = grants.http.iter().map(ToString::to_string);
         parts.push(format!("http {}", listed(authorities.collect())));
-    }
-    if !grants.proc.is_empty() {
-        parts.push(format!("proc {}", grants.proc.join(", ")));
-    }
-    if !grants.keys.is_empty() {
-        parts.push(format!("keys {}", grants.keys.join(", ")));
     }
     if !grants.audiences.is_empty() {
         parts.push(format!("audiences {}", grants.audiences.join(", ")));
@@ -832,11 +822,11 @@ mod tests {
     #[test]
     fn a_plan_shows_the_audiences_of_a_components_tokens() {
         let grants = Grants {
-            keys: vec!["account-key".to_owned()],
+            r#unsafe: true,
             audiences: vec!["https://iam.googleapis.com/acme".to_owned()],
             ..Grants::default()
         };
-        let shown = "keys account-key; audiences https://iam.googleapis.com/acme";
+        let shown = "unsafe; audiences https://iam.googleapis.com/acme";
         assert_eq!(reached(&grants), shown);
     }
 

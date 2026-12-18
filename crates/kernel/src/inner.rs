@@ -136,7 +136,7 @@ pub(crate) struct Inner {
     pub(crate) directories: Directories,
     /// The native components, by name.
     pub(crate) natives: Natives,
-    /// The host's programs, which the grant `proc` runs.
+    /// The host's programs, which `locket:kernel/proc` runs for a component granted `unsafe`.
     pub(crate) proc: Arc<dyn Proc>,
     /// The applied declaration, the kernel's membership: who it admits, and which hosts store
     /// the database's members.

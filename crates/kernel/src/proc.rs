@@ -1,5 +1,6 @@
-//! [`Proc`]: the host's programs, and `locket:kernel/proc`, the grant through which a component
-//! runs the programs its grant lists.
+//! [`Proc`]: the host's programs, and `locket:kernel/proc`, through which a component granted
+//! `unsafe` runs any of them. A component that imports it without the grant does not link
+//! ([`Ungranted`]).
 //!
 //! A program runs with the environment specified by the command and the kernel's `PATH`. Its
 //! standard input is read from the component's stream, and its standard output, standard error
@@ -171,25 +172,14 @@ fn exit(status: std::process::ExitStatus) -> io::Result<Exit> {
 /// The return type of `run`.
 type Ran = Result<(StreamReader<u8>, StreamReader<u8>, FutureReader<Exit>), Error>;
 
-/// The state `proc` keeps for one importer: the programs listed in its grant, and the host's
-/// programs.
-#[derive(Clone)]
-pub(crate) struct Granted {
-    programs: Arc<[String]>,
-    proc: Arc<dyn Proc>,
-}
+/// The error of linking a component that imports `locket:kernel/proc` without the grant
+/// `unsafe`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("`locket:kernel/proc` requires the grant `unsafe`")]
+pub(crate) struct Ungranted;
 
-impl Granted {
-    /// Returns the state for an importer granted `programs`, which are run through `proc`.
-    pub(crate) fn new(programs: &[String], proc: Arc<dyn Proc>) -> Granted {
-        Granted {
-            programs: programs.into(),
-            proc,
-        }
-    }
-}
-
-/// Defines `locket:kernel/proc` in `linker`, backed by the [`Granted`] state of each importer.
+/// Defines `locket:kernel/proc` in `linker`, backed by the host's programs in each importer's
+/// [`State`]. Only the linker of a component granted `unsafe` defines it.
 ///
 /// # Errors
 ///
@@ -198,14 +188,14 @@ pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> 
     bindings::proc::add_to_linker::<State, Programs>(linker, |state: &mut State| &state.proc)
 }
 
-/// `locket:kernel/proc` as linked by bindgen, backed by the importer's [`Granted`] state.
+/// `locket:kernel/proc` as linked by bindgen, backed by the host's programs.
 struct Programs;
 
 impl HasData for Programs {
-    type Data<'a> = &'a Granted;
+    type Data<'a> = &'a Arc<dyn Proc>;
 }
 
-impl bindings::proc::Host for &Granted {}
+impl bindings::proc::Host for &Arc<dyn Proc> {}
 
 impl<T> bindings::proc::HostWithStore<T> for Programs {
     async fn run(
@@ -213,33 +203,25 @@ impl<T> bindings::proc::HostWithStore<T> for Programs {
         command: Command,
         stdin: StreamReader<u8>,
     ) -> wasmtime::Result<Ran> {
-        let granted = accessor.with(|mut access| access.get().clone());
-        run(accessor, &granted, command, stdin)
+        let proc = accessor.with(|mut access| Arc::clone(access.get()));
+        run(accessor, &*proc, command, stdin)
     }
 }
 
-/// Runs `command` through `proc` if `granted` lists its program, writing to its standard input
-/// what the guest writes to `stdin`.
+/// Runs `command` through `proc`, writing to its standard input what the guest writes to
+/// `stdin`.
 ///
 /// # Errors
 ///
 /// Returns an error if the streams cannot be created in the store.
 fn run<T>(
     accessor: &Accessor<T, Programs>,
-    granted: &Granted,
+    proc: &dyn Proc,
     command: Command,
     mut stdin: StreamReader<u8>,
 ) -> wasmtime::Result<Ran> {
-    if !granted.programs.contains(&command.program) {
-        stdin.close_with(accessor)?;
-        let refused = format!(
-            "permission denied: program `{}` is not granted",
-            command.program
-        );
-        return Ok(Err(Error::Reject(refused)));
-    }
     let program = command.program.clone();
-    let process = match granted.proc.spawn(command) {
+    let process = match proc.spawn(command) {
         Ok(process) => process,
         Err(error) => {
             stdin.close_with(accessor)?;

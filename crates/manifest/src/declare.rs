@@ -73,7 +73,7 @@ fn platforms(locket: &Locket) -> BTreeSet<Platform> {
 ///
 /// # Errors
 ///
-/// Returns the errors of [`Component::grants`](crate::Component::grants).
+/// Returns no error.
 pub fn command(
     locket: &Locket,
     release: &BTreeMap<Name, Definition>,
@@ -88,7 +88,7 @@ pub fn command(
         if let Some(token) = tokens.get(name) {
             values.insert(TOKEN.to_owned(), token.clone());
         }
-        let grants = stated.component.grants(name, &values)?;
+        let grants = stated.component.grants.clone();
         let settings = values
             .into_iter()
             .map(|(setting, value)| (setting, Setting::Value(value)))
@@ -178,8 +178,8 @@ impl Manifest<'_> {
     /// for an app granted sockets, the errors of `networks` for the served hostnames,
     /// [`Error::Served`] for hostnames that form no port table ([`Table::of`]),
     /// [`Error::StatedTwice`] for a topic declared twice, [`Error::Settled`] for a setting that
-    /// locket provides, [`Error::Unset`] for a grant of a setting that has no value, the errors of
-    /// [`secrets`](Manifest::secrets), [`Error::Unprovided`] for a machine whose vendor no component provides,
+    /// locket provides, the errors of [`secrets`](Manifest::secrets), [`Error::Unprovided`] for a
+    /// machine whose vendor no component provides,
     /// [`Error::Unhosted`] for a guest whose host is no Mac of the locket, [`Error::Unopened`]
     /// for a Mac with a guest that runs no component that places sealed files, and the errors of
     /// `routed`.
@@ -262,9 +262,6 @@ impl Manifest<'_> {
             )?;
             placed.hostnames = app.hostnames.clone();
             components.insert(name.clone(), placed);
-        }
-        for (name, component) in &mut components {
-            hold(&seed, name, component)?;
         }
         let every: Vec<Name> = locket.hosts.keys().cloned().collect();
         for (name, world, grants) in native::components() {
@@ -640,39 +637,6 @@ fn seal(component: &mut declaration::Component, setting: String, host: Name, sea
     }
 }
 
-/// Seals each key named by the `keys` grant of the component `name` (`component`) to each of
-/// its hosts, as the setting with the key's name. The value is the component's P-256 key with
-/// that name on the host, which `locket:kernel/identity` signs with under that name, encoded as PKCS #8
-/// in PEM.
-///
-/// # Errors
-///
-/// Returns [`Error::Settled`] for a key with the name of a setting the component already sets.
-fn hold(
-    seed: &Seed<identity::Locket>,
-    name: &Name,
-    component: &mut declaration::Component,
-) -> Result<(), Error> {
-    for key in component.grants.keys.clone() {
-        if component.settings.contains_key(&key) {
-            return Err(Error::Settled {
-                component: name.clone(),
-                setting: key,
-            });
-        }
-        for host in component.hosts.clone() {
-            let host_seed = seed.child(&host);
-            let held = host_seed.component(name).named_p256_key(&key);
-            let pem = held
-                .to_pkcs8_pem(LineEnding::LF)
-                .expect("a P-256 key encodes as PKCS #8");
-            let sealed = Setting::seal(&host_seed, name, &key, &pem);
-            seal(component, key.clone(), host, sealed);
-        }
-    }
-    Ok(())
-}
-
 /// The setting of a provider that contains its vendor's token.
 const TOKEN: &str = "token";
 
@@ -681,8 +645,7 @@ const TOKEN: &str = "token";
 ///
 /// # Errors
 ///
-/// Returns [`Error::Settled`] for a setting that the kernel provides, and the errors of
-/// [`Component::grants`].
+/// Returns [`Error::Settled`] for a setting that the kernel provides.
 fn placed(
     name: &Name,
     stated: &Definition,
@@ -697,7 +660,7 @@ fn placed(
             setting: setting.clone(),
         });
     }
-    let grants = stated.component.grants(name, &values)?;
+    let grants = stated.component.grants.clone();
     let mut settings: BTreeMap<String, Setting> = values
         .into_iter()
         .map(|(setting, value)| (setting, Setting::Value(value)))
@@ -1173,52 +1136,6 @@ mod tests {
         let buckets = declared.buckets.values().flatten();
         let issuers: BTreeSet<&str> = buckets.map(|bucket| bucket.issuer.as_str()).collect();
         assert_eq!(issuers, BTreeSet::from(["https://relay.example.org"]));
-    }
-
-    /// Returns the fixture with the grant of the key `account-key` to `secrets`.
-    fn keyed() -> Fixture {
-        let mut fixture = Fixture::new();
-        let secrets = fixture.release.get_mut(&SECRETS).expect("secrets");
-        secrets.component.grants.keys = vec!["account-key".to_owned()];
-        fixture
-    }
-
-    #[test]
-    fn a_granted_key_is_sealed_to_each_host_as_the_key_identity_signs_with_by_its_name() {
-        let fixture = keyed();
-        let declaration = fixture.declaration();
-        let secrets = &declaration.components[&SECRETS];
-        for key in &secrets.grants.keys {
-            let Some(Setting::Sealed(sealed)) = secrets.settings.get(key) else {
-                panic!("`{key}` is no sealed setting");
-            };
-            assert_eq!(
-                sealed.keys().collect::<Vec<_>>(),
-                secrets.hosts.iter().collect::<Vec<_>>()
-            );
-            for (host, bytes) in sealed {
-                let seed = fixture.seed(host);
-                let opened = Setting::open(&seed, SECRETS.as_str(), key, bytes).expect("it opens");
-                let held = p256::ecdsa::SigningKey::from_pkcs8_pem(&opened).expect("a P-256 key");
-                let named = seed.component(&SECRETS).named_p256_key(key);
-                assert_eq!(held.verifying_key(), named.verifying_key());
-            }
-        }
-    }
-
-    #[test]
-    fn a_key_is_not_named_as_a_stated_setting() {
-        let mut fixture = keyed();
-        let secrets = fixture.release.get_mut(&SECRETS).expect("secrets");
-        let key = secrets.component.grants.keys[0].clone();
-        secrets
-            .component
-            .settings
-            .insert(key.clone(), "stated".to_owned());
-        assert_matches!(
-            fixture.declare(),
-            Err(Error::Settled { component, setting }) if component == SECRETS && setting == key
-        );
     }
 
     /// Returns the setting `setting` of `edge` in `declaration`, sealed to each host.
