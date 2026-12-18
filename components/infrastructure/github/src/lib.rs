@@ -1,7 +1,7 @@
-//! `github`: keeps each GitHub owner the locket configures in line with its file.
+//! `github`: keeps each GitHub owner the locket configures in the state its settings configure.
 //!
 //! The component exports `locket:infrastructure/account`. An account is an owner, either a user or an
-//! organization, with the file `accounts/github/<login>.toml`, which configures the
+//! organization, `accounts.github.<login>`, whose settings configure the
 //! organization's settings, its members, and its repositories. The component calls GitHub's REST
 //! API through `wasi:http/client`, which is granted the hosts listed in `component.toml`. It
 //! authenticates with the setting `TOKEN`, a personal access token with access to every owner
@@ -12,11 +12,11 @@ use locket::component::types;
 use locket::schema::provider::{Account, Change, Outcome};
 use locket::setting;
 
-use crate::file::File;
+use crate::account::Settings;
 use crate::owner::{Owner, Things};
 
+mod account;
 mod client;
-mod file;
 mod owner;
 mod wire;
 
@@ -28,16 +28,16 @@ struct Component;
 
 impl Guest for Component {
     async fn plan(account: Account) -> Result<Vec<Change>, types::Error> {
-        let file: File = account.file.parse()?;
-        let stated = file.stated(&account.name);
-        let owner = Owner::new(setting(TOKEN)?, &account.name, file);
+        let settings: Settings = account.settings.parse()?;
+        let stated = settings.stated(&account.name);
+        let owner = Owner::new(setting(TOKEN)?, &account.name, settings);
         Ok(infrastructure::plan::<Things>(&owner, &stated).await?)
     }
 
     async fn apply(account: Account, consented: Change) -> Result<Outcome, types::Error> {
-        let file: File = account.file.parse()?;
-        let stated = file.stated(&account.name);
-        let owner = Owner::new(setting(TOKEN)?, &account.name, file);
+        let settings: Settings = account.settings.parse()?;
+        let stated = settings.stated(&account.name);
+        let owner = Owner::new(setting(TOKEN)?, &account.name, settings);
         Ok(infrastructure::apply::<Things>(&owner, &stated, &consented, ()).await?)
     }
 }

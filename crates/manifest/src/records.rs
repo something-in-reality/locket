@@ -16,7 +16,7 @@ use schema::interface::DNS;
 use schema::provider::dns::{Kind, Record};
 use schema::{Hostname, Name};
 
-use crate::{Account, Error, Manifest, Role, declare};
+use crate::{Account, Error, Manifest, Role, accounts, declare};
 
 /// A name that points at a host whose addresses are awaited.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -61,7 +61,6 @@ impl Manifest<'_> {
         awaited: &BTreeSet<Name>,
     ) -> Result<Addressed, Error> {
         let Manifest {
-            files,
             locket,
             release,
             printed,
@@ -75,7 +74,8 @@ impl Manifest<'_> {
             .filter(|(_, ports)| !ports.is_empty())
             .map(|(name, _)| name);
         let names: BTreeSet<&Hostname> = apps.chain(served).chain(&locket.relay).collect();
-        let zones: Vec<&Account> = (files.accounts.iter())
+        let accounts = accounts(locket);
+        let zones: Vec<&Account> = (accounts.iter())
             .filter(|account| {
                 (release.get(&account.vendor))
                     .is_some_and(|stated| stated.world.exports.iter().any(|export| export == DNS))
@@ -166,6 +166,7 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use schema::provider::dns::{Kind, Record};
+    use serde_json::json;
 
     use crate::fixture::*;
     use crate::*;
@@ -176,8 +177,8 @@ mod tests {
         let held = ["203.0.113.7", "2001:db8::7", "10.0.0.7", "fe80::7"];
         let addresses = BTreeMap::from([(EXETER, held.map(str::to_owned).to_vec())]);
         let addressed = fixture.manifest().records(&addresses, &BTreeSet::new());
-        let zone = fixture.files.account(&CLOUDFLARE, HOSTNAME.as_str());
-        let records = &addressed.expect("the records").records[zone.expect("the zone")];
+        let zone = fixture.account(&CLOUDFLARE, HOSTNAME.as_str());
+        let records = &addressed.expect("the records").records[&zone];
         let addressing = |record: &&Record| matches!(record.kind, Kind::A | Kind::Aaaa);
         let pointed: Vec<&Record> = records.iter().filter(addressing).collect();
         let record = |name: &str, kind, value: &str| Record {
@@ -207,14 +208,8 @@ mod tests {
     #[test]
     fn a_record_goes_to_its_longest_suffix_zone() {
         let mut fixture = Fixture::new();
-        let account = |name: &str| Account {
-            vendor: CLOUDFLARE,
-            name: name.to_owned(),
-            at: At::Command {
-                file: String::new(),
-            },
-        };
-        fixture.files.accounts.insert(account("mail.example.org"));
+        let zones = fixture.locket().accounts.entry(CLOUDFLARE).or_default();
+        zones.insert("mail.example.org".to_owned(), json!({}));
         let addresses = BTreeMap::from([(EXETER, vec!["203.0.113.7".to_owned()])]);
         let made = BTreeSet::new();
         let addressed = fixture
@@ -222,7 +217,7 @@ mod tests {
             .records(&addresses, &made)
             .expect("the records");
         let names = |zone: &str| {
-            let records = addressed.records[&account(zone)].iter();
+            let records = addressed.records[&fixture.account(&CLOUDFLARE, zone)].iter();
             records
                 .map(|record| record.name.as_str())
                 .collect::<BTreeSet<_>>()
@@ -239,7 +234,7 @@ mod tests {
             names("mail.example.org"),
             BTreeSet::from(["mail.example.org"])
         );
-        fixture.files.accounts.clear();
+        fixture.locket().accounts.clear();
         let unzoned = Error::Unzoned(HOSTNAME);
         assert_eq!(fixture.manifest().records(&addresses, &made), Err(unzoned));
     }
@@ -279,8 +274,8 @@ mod tests {
         let fixture = Fixture::new();
         let addresses = BTreeMap::from([(EXETER, vec!["203.0.113.7".to_owned()])]);
         let addressed = fixture.manifest().records(&addresses, &BTreeSet::new());
-        let zone = fixture.files.account(&CLOUDFLARE, HOSTNAME.as_str());
-        let records = &addressed.expect("the records").records[zone.expect("the zone")];
+        let zone = fixture.account(&CLOUDFLARE, HOSTNAME.as_str());
+        let records = &addressed.expect("the records").records[&zone];
         let dmarc = records
             .iter()
             .filter(|record| record.name == "_dmarc.example.org");

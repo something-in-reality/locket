@@ -13,10 +13,11 @@ use schema::provider::{bucket, machine};
 use schema::{Hostname, Name, Retention, TopicName, native, setting};
 use zeroize::Zeroizing;
 
+use crate::files::filed;
 use crate::secrets::{self, Note};
 use crate::{
-    Account, Class, Definition, Error, Evaluation, Files, Locket, Manifest, Place, Printed, Role,
-    SecretFile,
+    Account, Class, Definition, Error, Evaluation, Locket, Manifest, Place, Printed, Role,
+    SecretFile, accounts,
 };
 
 /// The declaration without the buckets' access, with the machines and buckets each vendor must
@@ -59,20 +60,20 @@ fn platforms(locket: &Locket) -> BTreeSet<Platform> {
 
 /// Returns the components that the operator's kernel runs, which no declaration contains. These
 /// are each component of `release` that lists `command`, and each that lists `account` if
-/// `files` contain an account of the vendor it is named after. A component receives its vendor's
-/// token from `tokens` as its setting `token`.
+/// `locket` configures an account of the vendor it is named after. A component receives its
+/// vendor's token from `tokens` as its setting `token`.
 ///
 /// # Errors
 ///
 /// Returns the errors of [`Component::grants`](crate::Component::grants).
 pub fn command(
-    files: &Files,
+    locket: &Locket,
     release: &BTreeMap<Name, Definition>,
     tokens: &BTreeMap<Name, String>,
 ) -> Result<BTreeMap<Name, declaration::Component>, Error> {
     let mut command = BTreeMap::new();
     for (name, stated) in release {
-        if !commands(files, name, stated) {
+        if !commands(locket, name, stated) {
             continue;
         }
         let mut values = stated.component.settings.clone();
@@ -99,13 +100,13 @@ pub fn command(
 }
 
 /// Returns whether the component `name` of the release, declared as `stated`, runs in the
-/// operator's kernel. It does if it lists `command`, or if it lists `account` and `files`
-/// contain an account for it.
-fn commands(files: &Files, name: &Name, stated: &Definition) -> bool {
+/// operator's kernel. It does if it lists `command`, or if it lists `account` and `locket`
+/// configures an account for it.
+fn commands(locket: &Locket, name: &Name, stated: &Definition) -> bool {
     let runs = &stated.component.runs;
     runs.contains(&Place::Command)
         || (runs.contains(&Place::Account)
-            && files.accounts.iter().any(|account| account.vendor == *name))
+            && (locket.accounts.get(name)).is_some_and(|accounts| !accounts.is_empty()))
 }
 
 /// Returns the evaluation in `printed` of each host of `locket`, keyed by the host's name. A
@@ -180,11 +181,11 @@ impl Manifest<'_> {
         opened: &BTreeMap<SecretFile, Zeroizing<String>>,
     ) -> Result<Declared, Error> {
         let Manifest {
-            files,
             locket,
             release,
             printed,
             apps,
+            ..
         } = *self;
         let databases: Vec<Name> = locket.with(Role::Database).cloned().collect();
         if databases.is_empty() {
@@ -273,6 +274,7 @@ impl Manifest<'_> {
             components.insert(name, component);
         }
         let mut hosts = BTreeMap::new();
+        let accounts = accounts(locket);
         let mut machines: BTreeMap<Account, Vec<machine::Machine>> = BTreeMap::new();
         for (name, host) in &locket.hosts {
             let evaluation = evaluations.get(name);
@@ -281,7 +283,7 @@ impl Manifest<'_> {
                 let vendor = &made.vendor;
                 let provided = release
                     .get(vendor)
-                    .is_some_and(|stated| commands(files, vendor, stated))
+                    .is_some_and(|stated| commands(locket, vendor, stated))
                     || placements
                         .get(vendor)
                         .is_some_and(|hosts| !hosts.is_empty());
@@ -302,10 +304,8 @@ impl Manifest<'_> {
                         udp: Vec::new(),
                     },
                 };
-                let account = locket.account(&files.accounts, name, made)?;
-                let settings = toml::Value::try_from(&made.options.settings)
-                    .expect("a machine's settings are TOML's values")
-                    .to_string();
+                let account = locket.account(&accounts, name, made)?;
+                let settings = serde_json::Value::Object(made.options.settings.clone()).to_string();
                 machines
                     .entry(account.clone())
                     .or_default()
@@ -334,7 +334,6 @@ impl Manifest<'_> {
             hosts.insert(name.clone(), declared);
         }
         let buckets = buckets(
-            files,
             locket,
             release,
             &placements,
@@ -384,7 +383,6 @@ impl Manifest<'_> {
 /// sealed files, and [`Error::Unissued`] if a host writes to a bucket and the locket declares no
 /// relay.
 fn buckets(
-    files: &Files,
     locket: &Locket,
     release: &BTreeMap<Name, Definition>,
     placements: &BTreeMap<Name, Vec<Name>>,
@@ -393,10 +391,11 @@ fn buckets(
     seed: &Seed<identity::Locket>,
 ) -> Result<BTreeMap<Account, Vec<bucket::Bucket>>, Error> {
     let issuer = locket.relay_url().as_ref().map(identity::issuer);
+    let accounts = accounts(locket);
     let provided = |host: &Name, vendor: &Name, account: &str| {
         let commanded = release
             .get(vendor)
-            .is_some_and(|stated| commands(files, vendor, stated));
+            .is_some_and(|stated| commands(locket, vendor, stated));
         let placed = placements
             .get(vendor)
             .is_some_and(|hosts| !hosts.is_empty());
@@ -406,7 +405,7 @@ fn buckets(
                 vendor: vendor.clone(),
             });
         }
-        let filed = files.account(vendor, account).cloned();
+        let filed = filed(&accounts, vendor, account).cloned();
         filed.ok_or_else(|| Error::Unaccounted {
             host: host.clone(),
             vendor: vendor.clone(),
@@ -1268,7 +1267,8 @@ mod tests {
             (CLOUDFLARE, "cloudflare-token".to_owned()),
             (GOOGLE_CLOUD, "google-token".to_owned()),
         ]);
-        let run = command(&fixture.files, &fixture.release, &tokens).expect("the command's");
+        let locket = &fixture.files.lockets[&FIXTURE];
+        let run = command(locket, &fixture.release, &tokens).expect("the command's");
         let token = |name: &Name| run[name].settings.get("token").cloned();
         assert_eq!(
             run.keys().collect::<Vec<_>>(),
@@ -1293,8 +1293,8 @@ mod tests {
             });
         }
         let declared = fixture.declare().expect("the fixture's declaration");
-        let acme = fixture.files.account(&GOOGLE_CLOUD, "acme").expect("acme");
-        let machines = declared.machines[acme].iter();
+        let acme = fixture.account(&GOOGLE_CLOUD, "acme");
+        let machines = declared.machines[&acme].iter();
         let ports: BTreeMap<&str, &Ports> = machines
             .map(|machine| (machine.host.as_str(), &machine.ports))
             .collect();

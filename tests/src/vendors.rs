@@ -6,7 +6,6 @@
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read as _};
 use std::net::IpAddr;
-use std::path::Path;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -40,9 +39,9 @@ pub(crate) fn service_account() -> String {
 }
 
 /// Returns each vendor's token, as stored in its `accounts/<vendor>/token.secret`, for each
-/// vendor that has an account in the locket's directory `files`. The tokens are Cloudflare's and
-/// GitHub's API tokens, and the key of Google's service account in the format Google writes.
-pub(crate) fn tokens(files: &Path) -> BTreeMap<Name, String> {
+/// vendor that `locket` configures an account of. The tokens are Cloudflare's and GitHub's API
+/// tokens, and the key of Google's service account in the format Google writes.
+pub(crate) fn tokens(locket: &manifest::Locket) -> BTreeMap<Name, String> {
     let google = json!({
         "type": "service_account",
         "client_email": service_account(),
@@ -56,8 +55,8 @@ pub(crate) fn tokens(files: &Path) -> BTreeMap<Name, String> {
     ];
     let held = tokens
         .into_iter()
-        .filter(|(vendor, _)| files.join("accounts").join(vendor).is_dir());
-    held.map(|(vendor, token)| (Name::from_static(vendor), token))
+        .map(|(vendor, token)| (Name::from_static(vendor), token));
+    held.filter(|(vendor, _)| (locket.accounts.get(vendor)).is_some_and(|held| !held.is_empty()))
         .collect()
 }
 

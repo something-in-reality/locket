@@ -27,7 +27,7 @@
 # A key of `locket.serve.<hostname>.tcp` that is no port's number is refused by the option's type,
 # which names the hostname.
 # - `locket.buckets.<name>`: a bucket of a vendor's account the host's services write, made by the
-#   provider of `accounts/<vendor>/<account>.toml`, whose one writer is `secrets` on the host. The
+#   provider of `accounts.<vendor>.<account>`, whose one writer is `secrets` on the host. The
 #   `secrets` component places at `locket.buckets.<name>.directory` the vendor's credential, its
 #   `environment` (`KEY=value` lines, which a unit reads by `EnvironmentFile=`) and `url`, and a
 #   token it keeps fresh, which the vendor's exchange takes in place of a stored key.
@@ -250,12 +250,12 @@ in
               vendor = mkOption {
                 type = types.str;
                 example = "google-cloud";
-                description = "The vendor whose provider makes the bucket: a directory of `accounts/`.";
+                description = "The vendor whose provider makes the bucket, of `accounts`.";
               };
               account = mkOption {
                 type = types.str;
                 example = "acme";
-                description = "The account of the vendor it is made in: `accounts/<vendor>/<account>.toml`.";
+                description = "The account of the vendor it is made in, of `accounts.<vendor>`.";
               };
               directory = mkOption {
                 type = types.str;

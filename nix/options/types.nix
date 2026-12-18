@@ -5,6 +5,16 @@ let
 
   label = "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?";
   word = pattern: description: types.strMatching pattern // { inherit description; };
+
+  # The module of each vendor that declares options of `kind`,
+  # `components/infrastructure/<vendor>/<kind>.nix`, by vendor.
+  declared =
+    kind:
+    lib.mapAttrs (vendor: _: ../../components/infrastructure + "/${vendor}/${kind}.nix") (
+      lib.filterAttrs (
+        vendor: _: builtins.pathExists (../../components/infrastructure + "/${vendor}/${kind}.nix")
+      ) (builtins.readDir ../../components/infrastructure)
+    );
 in
 {
   # A locket's, a host's, an app's or a module's name: a DNS label.
@@ -24,20 +34,30 @@ in
   vendor =
     kind:
     types.attrTag (
-      lib.mapAttrs
-        (
-          vendor: _:
-          lib.mkOption {
-            type = types.submodule (../../components/infrastructure + "/${vendor}/${kind}.nix");
-            description = "A ${kind} of `${vendor}`, which its provider creates.";
-          }
-        )
-        (
-          lib.filterAttrs (
-            vendor: _: builtins.pathExists (../../components/infrastructure + "/${vendor}/${kind}.nix")
-          ) (builtins.readDir ../../components/infrastructure)
-        )
+      lib.mapAttrs (
+        vendor: module:
+        lib.mkOption {
+          type = types.submodule module;
+          description = "A ${kind} of `${vendor}`, which its provider creates.";
+        }
+      ) (declared kind)
     );
+
+  # Each vendor's accounts by name, `{ <vendor> = { <account> = { … }; }; }`, with the options
+  # `components/infrastructure/<vendor>/account.nix` declares.
+  accounts = types.submodule {
+    options = lib.mapAttrs (
+      vendor: module:
+      lib.mkOption {
+        type = types.attrsWith {
+          placeholder = "account";
+          elemType = types.submodule module;
+        };
+        default = { };
+        description = "The accounts of `${vendor}` by name, which its provider keeps in the state they configure.";
+      }
+    ) (declared "account");
+  };
 
   # An attribute set of the submodule `module`'s values by name, shown as `<placeholder>`.
   named =

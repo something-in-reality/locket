@@ -6,14 +6,15 @@ interface types {
     // What every interface shares: the account a request reaches, and a plan's change and
     // its outcome.
 
-    /// An account of a vendor, `accounts/<vendor>/<name>.toml`; for a provider placed on hosts,
-    /// the host it runs on, with no file.
+    /// An account of a vendor, `accounts.<vendor>.<name>` of the locket's file; for a provider
+    /// placed on hosts, the host it runs on, with no settings.
     record account {
-        /// Its name: its file's stem, or the host's name.
+        /// Its name: the account's, or the host's.
         name: string,
 
-        /// Its file's text, in its vendor's grammar; empty for a host.
-        file: string,
+        /// Its options as the JSON nix writes them, which the vendor's provider alone reads; empty
+        /// for a host.
+        settings: string,
     }
 
     /// A resource an account holds, as a plan shows it.
@@ -103,9 +104,9 @@ interface types {
         platform: platform,
 
         /// The provider's settings for it: the options of `hosts.<host>.machine.<provider>` less
-        /// its `account`, as a TOML inline table,
-        /// `{ zone = "us-central1-a", machine-type = "c4a-standard-1" }`. The provider alone
-        /// reads it, in its own grammar.
+        /// its `account`, as the JSON nix writes them,
+        /// `{"machine-type":"c4a-standard-1","zone":"us-central1-a"}`. The provider alone reads
+        /// it.
         settings: string,
 
         /// The host's credential: it leaves the process of the host that makes the machine only
@@ -285,17 +286,15 @@ interface bucket {
     access: async func(account: account, buckets: list<bucket>) -> result<list<bucket-access>, error>;
 }
 
-/// A vendor's account, held to its file `accounts/<vendor>/<account>.toml`: plan, then apply each
-/// change.
+/// A vendor's account, kept in the state its settings configure: plan, then apply each change.
 ///
-/// The vendor's provider alone knows the file's grammar. It changes nothing its file does not
-/// state.
+/// The vendor's provider alone reads the settings. It changes nothing they do not configure.
 interface account {
     use locket:component/types@1.0.0.{error};
     use types.{account, change, outcome};
 
-    /// Reads what `account` holds and returns the changes that make it hold what its file states.
-    /// Returns none where it holds what is stated.
+    /// Reads what `account` holds and returns the changes that make it hold what its settings
+    /// configure. Returns none where it holds what they configure.
     plan: async func(account: account) -> result<list<change>, error>;
 
     /// Plans `account` again and makes `consented` where the plan holds it as consented; answers

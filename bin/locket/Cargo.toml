@@ -53,7 +53,6 @@ tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "r
 # A shell session's streams as the kernel's pipes.
 tokio-util.workspace = true
 # A guest's settings, a TOML inline table, as the plan shows them.
-toml.workspace = true
 
 [dev-dependencies]
 # The canonical locket as values.

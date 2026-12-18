@@ -73,7 +73,7 @@ pub enum Place {
     Role(Role),
     /// The operator's kernel.
     Command,
-    /// The operator's kernel, if `accounts/<component>/` contains an account.
+    /// The operator's kernel, if the locket configures an account in `accounts.<component>`.
     Account,
 }
 

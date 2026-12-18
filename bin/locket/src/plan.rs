@@ -64,14 +64,14 @@ pub(crate) struct Planned<S> {
 }
 
 /// The providers the operator's kernel asks: the kernel, the components it runs, and the
-/// accounts configured in the files.
+/// accounts the locket configures.
 #[derive(Clone, Copy)]
 pub(crate) struct Providers<'a> {
     /// The operator's kernel.
     pub(crate) kernel: &'a Kernel,
     /// The components it runs.
     pub(crate) command: &'a BTreeMap<Name, Component>,
-    /// Each vendor's account in the files.
+    /// Each account the locket configures.
     pub(crate) accounts: &'a BTreeSet<Account>,
 }
 

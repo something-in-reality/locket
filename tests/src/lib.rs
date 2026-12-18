@@ -252,8 +252,7 @@ impl Builder {
     }
 
     /// Writes `contents` to the file `path` in the locket's directory before anything starts, as
-    /// [`Sim::write`] does. Use it for a file read when the operator's kernel starts, such as an
-    /// account's file.
+    /// [`Sim::write`] does, such as a sealed file the first deploy reads.
     pub fn write(mut self, path: &str, contents: &str) -> Builder {
         self.written.push((path.to_owned(), contents.to_owned()));
         self
@@ -421,16 +420,15 @@ impl Builder {
         for (path, contents) in &self.written {
             command.write(path, contents).await;
         }
-        let tokens = vendors::tokens(&command.files);
+        let tokens = vendors::tokens(&configured);
         for (vendor, token) in &tokens {
             command
                 .write(&format!("accounts/{vendor}/token.secret"), token)
                 .await;
         }
-        let accounts = accounts(&command.files);
         released(&release, &vendors.acme.ca_pem());
         let operator = command
-            .kernel(&locket, configured.relay_url(), &accounts, &tokens)
+            .kernel(&locket, configured.relay_url(), &tokens)
             .await;
         let sim = Sim {
             seed,
@@ -632,33 +630,27 @@ impl Command {
 
     /// Returns the operator's kernel for the locket `locket`, started the way the command starts
     /// its own. The kernel is not a host; it uses the locket's key and the relay `relay`, and runs
-    /// the components the command's kernel runs for the accounts `accounts` with the vendors'
-    /// tokens `tokens`. Its state is in `operator` under the machine's root, separate from any
-    /// run's state.
+    /// the components the command's kernel runs for the locket's accounts with the vendors' tokens
+    /// `tokens`. Its state is in `operator` under the machine's root, separate from any run's
+    /// state.
     ///
     /// # Panics
     ///
-    /// Panics if the files or the release declare no components, or the kernel does not start.
+    /// Panics if the release declares no components, or the kernel does not start.
     async fn kernel(
         &self,
         locket: &Name,
         relay: Option<RelayUrl>,
-        accounts: &BTreeMap<String, String>,
         tokens: &BTreeMap<Name, String>,
     ) -> Kernel {
         let configured = self.hosts.nix.locket();
-        let lockets = BTreeMap::from([(configured.name.clone(), configured)]);
-        let accounts = accounts
-            .iter()
-            .map(|(path, text)| (path.as_str(), text.as_str()));
-        let files = manifest::Files::new(lockets, accounts, []).expect("the files");
         let release = cli::Release {
             components: self.hosts.release.clone(),
         };
         let release = release
             .definitions()
             .expect("the release defines its components");
-        let components = manifest::command(&files, &release, tokens).expect("the components");
+        let components = manifest::command(&configured, &release, tokens).expect("the components");
         let seed = schema::test::root(self.hosts.seed).child(locket);
         let directories = Directories {
             root: self.root.clone(),
@@ -668,29 +660,6 @@ impl Command {
         let builder = made.await.expect("the endpoint binds");
         builder.start().await.expect("the operator's kernel starts")
     }
-}
-
-/// Returns the text of each account file in the locket's directory `files`, keyed by its path
-/// relative to that directory: `accounts/<vendor>/<account>.toml`.
-///
-/// # Panics
-///
-/// Panics if a directory or a file cannot be read.
-fn accounts(files: &Path) -> BTreeMap<String, String> {
-    let mut accounts = BTreeMap::new();
-    let vendors = std::fs::read_dir(files.join("accounts")).expect("the accounts");
-    for vendor in vendors.flatten() {
-        let named = std::fs::read_dir(vendor.path()).expect("a vendor's accounts");
-        for file in named.flatten() {
-            let name = file.file_name().to_string_lossy().into_owned();
-            if name.ends_with(".toml") {
-                let vendor = vendor.file_name().to_string_lossy().into_owned();
-                let text = std::fs::read_to_string(file.path()).expect("an account's file");
-                accounts.insert(format!("accounts/{vendor}/{name}"), text);
-            }
-        }
-    }
-    accounts
 }
 
 /// Writes the release to `release`: each release component that `nix/gate` builds into

@@ -143,7 +143,7 @@ impl fmt::Display for Zone {
 /// A boot disk's snapshot schedule: a snapshot every `every` from midnight UTC, each kept for
 /// `keep`.
 ///
-/// A table configures it as `{ every, keep }`, each a period in jiff's span format. `every` is a
+/// Its settings configure it as `{ every, keep }`, each a period in jiff's span format. `every` is a
 /// whole number of hours that divides a day, or a day (`4h`, `1d`); `keep` is a whole number of
 /// days (`14d`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,7 +153,7 @@ pub(crate) struct Schedule {
     keep: SignedDuration,
 }
 
-/// A schedule as a table configures it.
+/// A schedule as its settings configure it.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Table {

@@ -1051,9 +1051,6 @@ fn a_body_named_twice_is_kept_once() {
     });
 }
 
-/// The file of the account `acme`: the project creates its buckets in `australia-southeast1`.
-const BUCKETS: &str = "[buckets]\nlocation = \"australia-southeast1\"\n";
-
 #[test]
 fn the_lockets_bucket_keeps_its_bodies() {
     each_seed(async || {
@@ -1066,7 +1063,6 @@ fn the_lockets_bucket_keeps_its_bodies() {
             .apps
             .insert(Name::from_static("probe"), app([CLOUD], []));
         let sim = Sim::builder(bucketed)
-            .write("accounts/google-cloud/acme.toml", BUCKETS)
             .app(
                 "github:test/probe",
                 "probe",

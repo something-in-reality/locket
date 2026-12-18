@@ -3,7 +3,7 @@
 //!
 //! The bucket `<name>` of the host `<host>` is `<project>-<locket>-<host>-<name>`, and the
 //! locket's bucket `<name>` is `<project>-<locket>-<name>`, in the location and with the default
-//! storage class configured in the project's file (`buckets`),
+//! storage class configured in the project's settings (`buckets`),
 //! both written as Cloud Storage names them. Its location is fixed when it is created. It is
 //! labelled with the locket's id; a staging bucket, which is also labelled with a host, is not one
 //! of the locket's buckets.
@@ -14,11 +14,11 @@ use locket::schema::provider::bucket::{Bucket, BucketAccess, KIND};
 use locket::schema::{Error, Result};
 use serde_json::{Value, json};
 
-use crate::file::Buckets;
+use crate::account::Buckets;
 use crate::machine::{HOST, LOCKET, Locket};
 use crate::wire;
 
-/// The storage class of a bucket if the project's file does not configure one.
+/// The storage class of a bucket if the project's settings do not configure one.
 const STANDARD: &str = "STANDARD";
 
 /// A Cloud Storage bucket, as configured or as it exists: its name, location and default storage
@@ -31,11 +31,11 @@ pub(crate) struct Stored {
 }
 
 /// Returns the Cloud Storage bucket for `bucket` in the project `project`, for the locket
-/// `locket`, whose file configures `buckets`.
+/// `locket`, where the project's settings `buckets` configure it.
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] if the project's file has no `buckets`.
+/// [`Error::Reject`] if the project's settings have no `buckets`.
 pub(crate) fn stated(
     bucket: &Bucket,
     project: &str,

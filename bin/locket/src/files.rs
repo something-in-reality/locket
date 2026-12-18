@@ -44,9 +44,8 @@ impl Directory {
     }
 
     /// Reads the locket's directory `path`, whose lockets nix has evaluated as `lockets`: the
-    /// text of each `accounts/<vendor>/<account>.toml` and the path of each sealed file under
-    /// `modules/`, `users/` and `accounts/`; and the locket named `locket` in them, or the only
-    /// one they declare if `locket` is `None`.
+    /// path of each sealed file under `modules/`, `users/` and `accounts/`; and the locket named
+    /// `locket` in them, or the only one they declare if `locket` is `None`.
     ///
     /// # Errors
     ///
@@ -57,15 +56,11 @@ impl Directory {
         lockets: BTreeMap<Name, manifest::Locket>,
         locket: Option<&Name>,
     ) -> Result<Directory> {
-        let mut toml = Vec::new();
         let mut sealed = Vec::new();
         for (vendor, directory) in entries(&path.join(Files::ACCOUNTS))? {
-            for (name, file) in entries(&directory)? {
-                let relative = format!("{}/{vendor}/{name}", Files::ACCOUNTS);
-                if name.ends_with(".toml") {
-                    toml.push((relative, text(&file)?));
-                } else if name.ends_with(SecretFile::SUFFIX) {
-                    sealed.push(relative);
+            for (name, _) in entries(&directory)? {
+                if name.ends_with(SecretFile::SUFFIX) {
+                    sealed.push(format!("{}/{vendor}/{name}", Files::ACCOUNTS));
                 }
             }
         }
@@ -84,11 +79,8 @@ impl Directory {
                 sealed.push(format!("users/{user}/{}/{name}", SecretFile::SECRETS));
             }
         }
-        let toml = toml
-            .iter()
-            .map(|(path, text)| (path.as_str(), text.as_str()));
-        let files = Files::new(lockets, toml, sealed.iter().map(String::as_str))
-            .map_err(Refusal::Manifest)?;
+        let files =
+            Files::new(lockets, sealed.iter().map(String::as_str)).map_err(Refusal::Manifest)?;
         let locket = files.locket(locket).map_err(Refusal::Manifest)?.clone();
         Ok(Directory {
             path: path.to_owned(),
@@ -112,14 +104,14 @@ impl Directory {
     }
 
     /// Returns each vendor's token, opened under `root`, from `accounts/<vendor>/token.secret`
-    /// for each vendor whose accounts the files configure.
+    /// for each vendor whose accounts the locket configures.
     ///
     /// # Errors
     ///
     /// As [`Directory::open`].
     pub(crate) fn tokens(&self, root: &Seed<Root>) -> Result<BTreeMap<Name, String>> {
         let mut tokens = BTreeMap::new();
-        for account in &self.files.accounts {
+        for account in manifest::accounts(&self.locket) {
             let vendor = &account.vendor;
             let file = SecretFile::Token {
                 vendor: vendor.clone(),
@@ -130,11 +122,6 @@ impl Directory {
         }
         Ok(tokens)
     }
-}
-
-/// Returns the text of the file at `path`.
-fn text(path: &Path) -> Result<String> {
-    std::fs::read_to_string(path).with_context(|| format!("failed to read `{}`", path.display()))
 }
 
 /// Returns each entry of the directory at `path` with its name, sorted. Returns no entries if

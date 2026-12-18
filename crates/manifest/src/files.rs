@@ -1,5 +1,5 @@
-//! A locket's directory: its lockets as nix evaluates them, the accounts under `accounts/`, and
-//! the names of the sealed files.
+//! A locket's directory: its lockets as nix evaluates them and the names of the sealed files; and
+//! the accounts a locket configures.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -8,13 +8,11 @@ use schema::Name;
 
 use crate::{Error, Locket, SecretFile};
 
-/// A locket's directory: each locket it declares, each vendor's account, and each sealed file.
+/// A locket's directory: each locket it declares, and each sealed file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Files {
     /// Each locket, keyed by name.
     pub lockets: BTreeMap<Name, Locket>,
-    /// Each vendor's account, with its file.
-    pub accounts: BTreeSet<Account>,
     /// Each sealed file.
     pub sealed: BTreeSet<SecretFile>,
 }
@@ -33,26 +31,26 @@ pub struct Account {
 /// Where an account's provider runs.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum At {
-    /// In the operator's kernel, with the text of the account's file.
+    /// In the operator's kernel, with the account's settings.
     Command {
-        /// The text of `accounts/<vendor>/<account>.toml`.
-        file: String,
+        /// The options of `accounts.<vendor>.<account>`, as JSON.
+        settings: String,
     },
     /// On a host of the locket.
     Host(Name),
 }
 
 impl Account {
-    /// Returns the account as its provider receives it. An account of a host has an empty file.
+    /// Returns the account as its provider receives it. An account of a host has empty settings.
     #[must_use]
     pub fn provided(&self) -> schema::provider::Account {
-        let file = match &self.at {
-            At::Command { file } => file.clone(),
+        let settings = match &self.at {
+            At::Command { settings } => settings.clone(),
             At::Host(_) => String::new(),
         };
         schema::provider::Account {
             name: self.name.clone(),
-            file,
+            settings,
         }
     }
 
@@ -80,43 +78,26 @@ impl Files {
     /// The directory that contains the files of a chain's lockets.
     pub const CHAIN: &'static str = "chain";
 
-    /// The directory that contains the vendors' accounts.
+    /// The directory that contains each vendor's sealed token.
     pub const ACCOUNTS: &'static str = "accounts";
 
-    /// Returns the files of a locket's directory: `lockets`, as nix evaluates them; `accounts`,
-    /// the text of each account's file by its path in the directory
-    /// (`accounts/<vendor>/<account>.toml`); and `sealed`, the path of each sealed file.
+    /// Returns the files of a locket's directory: `lockets`, as nix evaluates them, and `sealed`,
+    /// the path of each sealed file.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unknown`] for a path that is not a file of the locket,
-    /// [`Error::Unaccounted`] for a machine whose account is neither a file under
-    /// `accounts/<vendor>/` nor a host of its locket, and [`Error::Grammar`] for a sealed file at
+    /// Returns [`Error::Unaccounted`] for a machine whose account is neither an account of
+    /// `accounts.<vendor>` nor a host of its locket, and [`Error::Grammar`] for a sealed file at
     /// a path where no sealed file belongs.
     pub fn new<'a>(
         lockets: BTreeMap<Name, Locket>,
-        accounts: impl IntoIterator<Item = (&'a str, &'a str)>,
         sealed: impl IntoIterator<Item = &'a str>,
     ) -> Result<Files, Error> {
-        let mut accounted = BTreeSet::new();
-        for (path, text) in accounts {
-            let unknown = || Error::Unknown(path.to_owned());
-            let [Files::ACCOUNTS, vendor, file] = path.split('/').collect::<Vec<_>>()[..] else {
-                return Err(unknown());
-            };
-            let account = file.strip_suffix(".toml").ok_or_else(unknown)?;
-            accounted.insert(Account {
-                vendor: vendor.parse().map_err(|_| unknown())?,
-                name: account.to_owned(),
-                at: At::Command {
-                    file: text.to_owned(),
-                },
-            });
-        }
         for locket in lockets.values() {
+            let accounts = accounts(locket);
             for (host, configured) in &locket.hosts {
                 if let Some(machine) = &configured.machine {
-                    locket.account(&accounted, host, machine)?;
+                    locket.account(&accounts, host, machine)?;
                 }
             }
         }
@@ -124,17 +105,7 @@ impl Files {
             .into_iter()
             .map(str::parse)
             .collect::<Result<_, _>>()?;
-        Ok(Files {
-            lockets,
-            accounts: accounted,
-            sealed,
-        })
-    }
-
-    /// Returns the account `name` of `vendor`, or `None` if the files have no such account.
-    #[must_use]
-    pub fn account(&self, vendor: &Name, name: &str) -> Option<&Account> {
-        filed(&self.accounts, vendor, name)
+        Ok(Files { lockets, sealed })
     }
 
     /// Returns the locket `name`, or, if `name` is `None`, the only locket the files declare.
@@ -158,6 +129,24 @@ impl Files {
             }
         }
     }
+}
+
+/// Returns each account of `locket`'s `accounts`, whose provider runs in the operator's kernel
+/// with the account's options as its settings.
+#[must_use]
+pub fn accounts(locket: &Locket) -> BTreeSet<Account> {
+    let vendors = locket.accounts.iter();
+    vendors
+        .flat_map(|(vendor, accounts)| {
+            accounts.iter().map(move |(name, options)| Account {
+                vendor: vendor.clone(),
+                name: name.clone(),
+                at: At::Command {
+                    settings: options.to_string(),
+                },
+            })
+        })
+        .collect()
 }
 
 /// Returns the account `name` of `vendor` in `accounts`.
@@ -187,31 +176,20 @@ mod tests {
                 bucket: None,
                 hosts: BTreeMap::new(),
                 apps: BTreeMap::new(),
+                accounts: BTreeMap::new(),
             };
             (name, locket)
         };
         let (home, work) = (Name::from_static("home"), Name::from_static("work"));
         let lockets = BTreeMap::from([locket(home.clone()), locket(work.clone())]);
-        let files = Files::new(lockets, [], []).expect("a chain");
+        let files = Files::new(lockets, []).expect("a chain");
         assert_eq!(files.locket(None), Err(Error::Several(vec![home, work])));
         let other = Name::from_static("other");
         assert_eq!(files.locket(Some(&other)), Err(Error::NoLocket(other)));
     }
 
     #[test]
-    fn a_path_of_no_locket_file_is_refused() {
-        for path in [
-            "accounts/cloudflare/example.org.json",
-            "accounts/cloudflare.toml",
-        ] {
-            let lockets = Fixture::new().printed.lockets;
-            let refused = Files::new(lockets, [(path, "")], []);
-            assert_eq!(refused, Err(Error::Unknown(path.to_owned())));
-        }
-    }
-
-    #[test]
-    fn a_machines_account_is_a_file_or_a_host() {
+    fn a_machines_account_is_configured_or_a_host() {
         let guest = |host: Name| {
             let mut lockets = Fixture::new().printed.lockets;
             let fixture = lockets.get_mut(&FIXTURE).expect("the fixture");
@@ -223,7 +201,7 @@ mod tests {
                     settings: serde_json::Map::new(),
                 },
             });
-            Files::new(lockets, [], [])
+            Files::new(lockets, [])
         };
         let files = guest(EXETER).expect("the files");
         let machine = files.lockets[&FIXTURE].hosts[&MAC].machine.clone();

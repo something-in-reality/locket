@@ -41,9 +41,6 @@ pub enum Error {
     /// A word does not match its grammar.
     #[error("{0}")]
     Grammar(String),
-    /// A path in the files is not a file of the locket.
-    #[error("unexpected file `{0}` in the locket's directory")]
-    Unknown(String),
     /// The files declare no locket with the name.
     #[error("no locket `{0}`")]
     NoLocket(Name),
@@ -127,7 +124,7 @@ pub enum Error {
     #[error("`{0}` writes to a bucket, but the locket has no `relay` to issue its tokens")]
     Unissued(Name),
     /// A host's machine is created by a vendor that no component provides, because no provider
-    /// runs where the files declare an account of that vendor.
+    /// runs where the locket configures an account of that vendor.
     #[error("no account for `{vendor}`, the machine provider of `{host}`")]
     Unprovided {
         /// The host.
@@ -143,8 +140,8 @@ pub enum Error {
         /// The bucket the access names.
         bucket: String,
     },
-    /// A host's machine or bucket names an account that is neither a file under
-    /// `accounts/<vendor>/` nor, for a machine, a host of its locket.
+    /// A host's machine or bucket names an account that is neither an account of
+    /// `accounts.<vendor>` nor, for a machine, a host of its locket.
     #[error("unknown account `{vendor} {account}` for `{host}`")]
     Unaccounted {
         /// The host.
@@ -199,15 +196,15 @@ impl Error {
                 "run `locket seal modules/<module>/<part>/secrets/{secret}.secret`"
             )),
             Error::Unprovided { vendor, .. } => {
-                Some(format!("add an account under `accounts/{vendor}/`"))
+                Some(format!("configure an account in `accounts.{vendor}`"))
             }
             Error::Unaccounted {
                 vendor, account, ..
             } => Some(format!(
-                "add `accounts/{vendor}/{account}.toml`, or name a host of the locket"
+                "configure the account `{account}` in `accounts.{vendor}`, or name a host of the locket"
             )),
             Error::Unzoned(_) => {
-                Some("add the zone's account under `accounts/<vendor>/`".to_owned())
+                Some("configure the zone's account in `accounts.<vendor>`".to_owned())
             }
             _ => None,
         }

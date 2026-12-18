@@ -23,13 +23,6 @@ pub(crate) const SEALED: [&str; 4] = [
     "users/alice/secrets/token.secret",
 ];
 
-/// The accounts: Cloudflare's zone `example.org`, and Google Cloud's `acme`, which contains
-/// exeter's bucket `backup` as the fixture's module `mail` configures it.
-pub(crate) const ACCOUNTS: [(&str, &str); 2] = [
-    ("accounts/cloudflare/example.org.toml", ""),
-    ("accounts/google-cloud/acme.toml", ""),
-];
-
 /// The fixture locket's name, from its `locket.nix`.
 pub(crate) const FIXTURE: Name = Name::from_static("fixture");
 
@@ -75,12 +68,12 @@ pub(crate) struct Fixture {
 }
 
 impl Fixture {
-    /// Returns the fixture as nix prints it, with [`SEALED`] and [`ACCOUNTS`], the relay
+    /// Returns the fixture as nix prints it, with [`SEALED`], the relay
     /// [`RELAY`], the app [`SITE`] on exeter, and the release of `components/`.
     pub(crate) fn new() -> Fixture {
         let printed: Printed = serde_json::from_str(PRINTED).expect("what nix prints");
         let lockets = printed.lockets.clone();
-        let mut files = Files::new(lockets, ACCOUNTS, SEALED).expect("its files");
+        let mut files = Files::new(lockets, SEALED).expect("its files");
         let locket = files.lockets.get_mut(&FIXTURE).expect("the fixture");
         locket.relay = Some(Hostname::from_static(RELAY));
         let app = App {
@@ -111,6 +104,13 @@ impl Fixture {
     /// Returns the fixture locket.
     pub(crate) fn locket(&mut self) -> &mut Locket {
         self.files.lockets.get_mut(&FIXTURE).expect("the fixture")
+    }
+
+    /// Returns the account `name` of `vendor` that the fixture locket configures.
+    pub(crate) fn account(&self, vendor: &Name, name: &str) -> Account {
+        let accounts = accounts(&self.files.lockets[&FIXTURE]);
+        let account = files::filed(&accounts, vendor, name).cloned();
+        account.expect("an account of the fixture")
     }
 
     /// Returns `host` as the fixture's file declares it.

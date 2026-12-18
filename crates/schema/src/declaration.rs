@@ -272,10 +272,9 @@ impl FromStr for Platform {
 pub struct Machine {
     /// The component, such as `google-cloud` or `hypervisor`.
     pub provider: Name,
-    /// The account: the stem of a file under `accounts/<provider>/`, or, for a guest, the `host`
-    /// it runs on.
+    /// The account: a name of `accounts.<provider>`, or, for a guest, the `host` it runs on.
     pub account: String,
-    /// The provider's settings for the machine, as a TOML inline table: the options of
+    /// The provider's settings for the machine, as JSON: the options of
     /// `hosts.<host>.machine.<provider>` but its `account` or `host`, which only the provider
     /// reads.
     pub settings: String,

@@ -343,7 +343,8 @@ mod tests {
             (CLOUDFLARE, "cloudflare-token".to_owned()),
             (Name::from_static("github"), "github-token".to_owned()),
         ]);
-        let run = command(&fixture.files, &fixture.release, &tokens).expect("the command's");
+        let locket = &fixture.files.lockets[&FIXTURE];
+        let run = command(locket, &fixture.release, &tokens).expect("the command's");
         let tokened = run
             .iter()
             .filter(|(_, component)| component.settings.contains_key("token"));

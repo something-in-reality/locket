@@ -1,17 +1,19 @@
-//! A zone's file, `accounts/cloudflare/<zone>.toml`: its settings and bot management, the things
-//! they declare, and the request body for a change to the bot management.
+//! A zone's settings, `accounts.cloudflare.<zone>`: the zone's own settings and its bot
+//! management, the things they declare, and the request body for a change to the bot management.
 //!
-//! ```toml
-//! settings = { ssl = "strict", always_use_https = "on" }
-//! bot-management = { fight_mode = false, ai_training = "block" }
+//! ```nix
+//! accounts.cloudflare."example.org" = {
+//!   settings = { ssl = "strict"; always_use_https = "on"; };
+//!   bot-management = { fight_mode = false; ai_training = "block"; };
+//! };
 //! ```
 //!
-//! A setting is the thing `setting <id>`, keyed by Cloudflare's id. Its state is the value the
-//! file configures, in Cloudflare's JSON. The bot management is the thing
-//! `bot-management <zone>`. Its state is the fields the file configures, limited to those
-//! Cloudflare's reference documents as writable, each with the values the reference lists
-//! ([`BotManagement`]). Both exist as long as the zone does: neither is created or deleted, and
-//! one that the file does not configure is neither read nor changed.
+//! A setting is the thing `setting <id>`, keyed by Cloudflare's id. Its state is the value
+//! configured, in Cloudflare's JSON. The bot management is the thing `bot-management <zone>`. Its
+//! state is the fields configured, limited to those Cloudflare's reference documents as writable,
+//! each with the values the reference lists ([`BotManagement`]). Both exist as long as the zone
+//! does: neither is created or deleted, and one that is not configured is neither read nor
+//! changed.
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -28,32 +30,33 @@ pub(crate) const SETTING: &str = "setting";
 /// The kind of a zone's bot management.
 pub(crate) const BOT_MANAGEMENT: &str = "bot-management";
 
-/// A zone's file.
+/// A zone's settings.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub(crate) struct File {
+pub(crate) struct Settings {
     /// The value of each setting, keyed by Cloudflare's id.
     #[serde(default)]
     settings: BTreeMap<String, Value>,
-    /// The bot management fields, or `None` if the file configures none.
+    /// The bot management fields, or `None` if none are configured.
     bot_management: Option<BotManagement>,
 }
 
-impl FromStr for File {
+impl FromStr for Settings {
     type Err = Error;
 
-    /// Parses a zone's file.
+    /// Parses a zone's settings.
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] naming the part of the text that the grammar rejects.
-    fn from_str(text: &str) -> Result<File> {
-        toml::from_str(text).map_err(|error| Error::Reject(format!("invalid zone file: {error}")))
+    /// [`Error::Reject`] naming the part of the settings that is malformed.
+    fn from_str(text: &str) -> Result<Settings> {
+        serde_json::from_str(text)
+            .map_err(|error| Error::Reject(format!("invalid zone settings: {error}")))
     }
 }
 
-impl File {
-    /// Returns the things the file declares for the zone `zone`: each setting, then the bot
+impl Settings {
+    /// Returns the things the settings declare for the zone `zone`: each setting, then the bot
     /// management.
     pub(crate) fn stated(&self, zone: &str) -> Vec<Resource> {
         let settings = self
@@ -232,7 +235,7 @@ pub(crate) fn bot_management(held: Value) -> Value {
 }
 
 /// Returns the fields to send for a change of the bot management from `from` to `to`, both as
-/// the file configures them, to a zone whose current bot management is `held`. The result
+/// the settings configure them, to a zone whose current bot management is `held`. The result
 /// contains each field that changes. For an object field, it contains the members of `held`
 /// overlaid with the members configured in `to`.
 pub(crate) fn put(held: &Value, from: &Value, to: &Value) -> Value {

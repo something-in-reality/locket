@@ -138,10 +138,11 @@ pub(crate) async fn deploy(
     let _held = operator.lock()?;
     let kernel = operator.kernel(prepared.command.clone()).await?;
     let observed = Observed::read(&operator, &kernel).await?;
+    let accounts = manifest::accounts(&prepared.directory.locket);
     let providers = Providers {
         kernel: &kernel,
         command: &prepared.command,
-        accounts: &prepared.directory.files.accounts,
+        accounts: &accounts,
     };
     let plan = Plan::ask(providers, &root, &observed, &prepared)
         .await
@@ -230,9 +231,15 @@ impl Prepared {
         }
         let release = machine.release.clone()?.definitions()?;
         let tokens = directory.tokens(root)?;
-        let files = &directory.files;
-        let command = manifest::command(files, &release, &tokens).map_err(Refusal::Manifest)?;
-        let stated = Manifest::new(files, &directory.locket, &release, &printed, &apps);
+        let command =
+            manifest::command(&directory.locket, &release, &tokens).map_err(Refusal::Manifest)?;
+        let stated = Manifest::new(
+            &directory.files,
+            &directory.locket,
+            &release,
+            &printed,
+            &apps,
+        );
         let (secrets, _) = stated.secrets().map_err(Refusal::Manifest)?;
         let opened = (secrets.iter())
             .map(|secret| Ok((secret.file.clone(), directory.open(root, &secret.file)?)))

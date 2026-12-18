@@ -81,7 +81,8 @@ pub mod interface {
     pub const DNS: &str = "locket:infrastructure/dns@2.0.0";
     /// `locket:infrastructure/bucket`: a provider of buckets.
     pub const BUCKET: &str = "locket:infrastructure/bucket@2.0.0";
-    /// `locket:infrastructure/account`: a provider that keeps an account in line with its file.
+    /// `locket:infrastructure/account`: a provider that keeps an account in the state its
+    /// settings configure.
     pub const ACCOUNT: &str = "locket:infrastructure/account@2.0.0";
     /// `locket:identity/identity`: the calling component's key, tokens and signatures, served by
     /// the kernel.

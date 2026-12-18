@@ -1,36 +1,29 @@
-//! An owner's file, `accounts/github/<login>.toml`, the things it declares, and the plan.
+//! An owner's settings, `accounts.github.<login>`, the things they declare, and the plan.
 //!
-//! ```toml
-//! [organization]
-//! blog = "012.dev"
-//!
-//! [members.alice]
-//! role = "admin"
-//!
-//! [repository]            # the settings every repository shares
-//! visibility = "private"
-//!
-//! [repositories.website]  # a repository's own settings, over the shared ones
-//! description = "012.dev"
-//!
-//! [repositories.old]
-//! archived = true          # a repository's own table alone archives it
+//! ```nix
+//! accounts.github.example = {
+//!   organization.blog = "012.dev";
+//!   members.alice.role = "admin";
+//!   repository.visibility = "private";         # the settings every repository shares
+//!   repositories.website.description = "012.dev";  # a repository's own, over the shared ones
+//!   repositories.old.archived = true;          # a repository's own settings alone archive it
+//! };
 //! ```
 //!
-//! The state of each thing is the fields the file configures for it, with GitHub's field names.
-//! A field the file omits keeps GitHub's value.
+//! The state of each thing is the fields the settings configure for it, with GitHub's field
+//! names. A field the settings omit keeps GitHub's value.
 //!
-//! | Resource | Name | If the file declares the table but not the thing |
+//! | Resource | Name | If the settings declare the table but not the thing |
 //! |---|---|---|
 //! | `organization` | the owner's login | exists with the owner: never created or deleted |
 //! | `member` | the user's login | deleted |
 //! | `repository` | the repository's name | deleted |
 //!
-//! A table the file omits is neither read nor changed. Logins and repository names are compared
-//! case-insensitively. A repository is archived if its own table sets `archived = true`, and
-//! unarchived if it sets `archived = false` or omits the field. An archived repository is
-//! read-only, so a repository the file declares archived is compared by its `archived` field
-//! only.
+//! A table the settings omit is neither read nor changed. Logins and repository names are
+//! compared case-insensitively. A repository is archived if its own settings set
+//! `archived = true`, and unarchived if they set `archived = false` or omit the field. An
+//! archived repository is read-only, so a repository the settings declare archived is compared by
+//! its `archived` field only.
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -56,10 +49,10 @@ pub(crate) const ARCHIVED: &str = "archived";
 /// The field of a repository that specifies who can see it.
 pub(crate) const VISIBILITY: &str = "visibility";
 
-/// An owner's file.
+/// An owner's settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct File {
+pub(crate) struct Settings {
     /// The organization's settings.
     organization: Option<Organization>,
     /// The organization's members, by login.
@@ -71,40 +64,40 @@ pub(crate) struct File {
     repositories: Option<BTreeMap<String, Repository>>,
 }
 
-impl FromStr for File {
+impl FromStr for Settings {
     type Err = Error;
 
-    /// Parses an owner's file.
+    /// Parses an owner's settings.
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] naming the part of the text that the grammar rejects.
-    fn from_str(text: &str) -> Result<File> {
-        let file: File = toml::from_str(text)
-            .map_err(|error| Error::Reject(format!("invalid owner file: {error}")))?;
-        if file.repository.archived.is_some() {
+    /// [`Error::Reject`] naming the part of the settings that is malformed.
+    fn from_str(text: &str) -> Result<Settings> {
+        let settings: Settings = serde_json::from_str(text)
+            .map_err(|error| Error::Reject(format!("invalid owner settings: {error}")))?;
+        if settings.repository.archived.is_some() {
             return Err(Error::Reject(
-                "invalid owner file: `archived` is stated of a repository's own table, \
-                 `[repositories.<name>]`"
+                "invalid owner settings: `archived` is configured in a repository's own settings, \
+                 `repositories.<name>`"
                     .to_owned(),
             ));
         }
-        Ok(file)
+        Ok(settings)
     }
 }
 
-/// The tables an owner's file declares in full. An entry missing from such a table does not
+/// The tables an owner's settings declare in full. An entry missing from such a table does not
 /// belong to the locket.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Tables {
-    /// Whether the file declares the organization's members.
+    /// Whether the settings declare the organization's members.
     pub(crate) members: bool,
-    /// Whether the file declares the owner's repositories.
+    /// Whether the settings declare the owner's repositories.
     pub(crate) repositories: bool,
 }
 
-impl File {
-    /// Returns the things the file declares for the owner `login`: its organization, each member,
+impl Settings {
+    /// Returns the things the settings declare for the owner `login`: its organization, each member,
     /// and each repository with its own settings overriding the shared ones.
     pub(crate) fn stated(&self, login: &str) -> Vec<Resource> {
         let organization = (self.organization.iter())
@@ -118,7 +111,7 @@ impl File {
         organization.chain(members).chain(repositories).collect()
     }
 
-    /// Returns the tables the file declares.
+    /// Returns the tables the settings declare.
     pub(crate) fn tables(&self) -> Tables {
         Tables {
             members: self.members.is_some(),
@@ -126,13 +119,13 @@ impl File {
         }
     }
 
-    /// Returns whether the file configures anything that only an organization has.
+    /// Returns whether the settings configure anything that only an organization has.
     pub(crate) fn is_organization(&self) -> bool {
         self.organization.is_some() || self.members.is_some()
     }
 }
 
-/// Returns the fields of a thing, as the file configures them, as the JSON of its state.
+/// Returns the fields of a thing, as the settings configure them, as the JSON of its state.
 fn fields<T: Serialize>(fields: &T) -> Value {
     serde_json::to_value(fields).expect("a thing's fields serialize")
 }
@@ -239,14 +232,14 @@ impl Repository {
     }
 }
 
-/// The owner's current contents of the tables its file declares.
+/// The owner's current contents of the tables its settings declare.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Held {
-    /// The organization's settings, if the file configures them.
+    /// The organization's settings, if they are configured.
     pub(crate) organization: Option<Value>,
-    /// Each member and its role, if the file declares the members.
+    /// Each member and its role, if the settings declare the members.
     pub(crate) members: Vec<(String, Role)>,
-    /// Each repository and its settings, if the file declares the repositories.
+    /// Each repository and its settings, if the settings declare the repositories.
     pub(crate) repositories: Vec<(String, Value)>,
 }
 
@@ -263,8 +256,8 @@ fn archived(value: &Value) -> bool {
 }
 
 /// Returns the things that currently exist for an owner whose current contents are `held`, given
-/// `stated`, the things its file declares, and `tables`, the tables it declares. The result
-/// contains each declared thing that exists, under the name the file uses, and each member or
+/// `stated`, the things its settings declare, and `tables`, the tables they declare. The result
+/// contains each declared thing that exists, under the name the settings use, and each member or
 /// repository missing from a declared table.
 pub(crate) fn holds(stated: &[Resource], tables: Tables, held: &Held) -> Vec<Resource> {
     let mut holds = Vec::new();
@@ -297,9 +290,10 @@ pub(crate) fn holds(stated: &[Resource], tables: Tables, held: &Held) -> Vec<Res
     holds
 }
 
-/// Returns `held` as read through `stated`, the thing the file declares under the same name. A
-/// repository that is archived and that the file declares archived is compared by its `archived`
-/// field only, so `stated` is returned. Any other thing is read by the fields the file configures
+/// Returns `held` as read through `stated`, the thing the settings declare under the same name.
+/// A repository that is archived and that the settings declare archived is compared by its
+/// `archived` field only, so `stated` is returned. Any other thing is read by the fields the
+/// settings configure
 /// ([`read`]).
 pub(crate) fn as_stated(held: &Resource, stated: &Resource) -> Resource {
     let stated_archived = |thing: &Resource| state(thing).is_ok_and(|value| archived(&value));

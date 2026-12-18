@@ -8,16 +8,16 @@ use locket::schema::provider::Resource;
 use locket::schema::{Error, Result};
 use serde_json::{Map, Value, json};
 
+use crate::account::{self, ARCHIVED, MEMBER, ORGANIZATION, REPOSITORY, Settings, VISIBILITY};
 use crate::client::Client;
-use crate::file::{self, ARCHIVED, File, MEMBER, ORGANIZATION, REPOSITORY, VISIBILITY};
 use crate::wire;
 
-/// An owner for the duration of one request: the client, the owner's login, and its file.
+/// An owner for the duration of one request: the client, the owner's login, and its settings.
 #[derive(Debug)]
 pub(crate) struct Owner {
     client: Client,
     login: String,
-    file: File,
+    settings: Settings,
 }
 
 /// Returns the fields of `to` that differ from those of `from`.
@@ -32,12 +32,12 @@ fn changed(from: &Value, to: &Value) -> Map<String, Value> {
 }
 
 impl Owner {
-    /// Creates the owner `login`, accessed with the token `token` and configured by `file`.
-    pub(crate) fn new(token: String, login: &str, file: File) -> Owner {
+    /// Creates the owner `login`, accessed with the token `token` and configured by `settings`.
+    pub(crate) fn new(token: String, login: &str, settings: Settings) -> Owner {
         Owner {
             client: Client::new(token),
             login: login.to_owned(),
-            file,
+            settings,
         }
     }
 
@@ -55,10 +55,10 @@ impl Owner {
     /// Returns the members of the organization, listed by role. Each member in `stated` that is
     /// missing from those lists but has a pending invitation is included with the role of the
     /// invitation.
-    async fn members(&self, stated: &[Resource]) -> Result<Vec<(String, file::Role)>> {
+    async fn members(&self, stated: &[Resource]) -> Result<Vec<(String, account::Role)>> {
         let login = &self.login;
         let mut members = Vec::new();
-        for role in [file::Role::Admin, file::Role::Member] {
+        for role in [account::Role::Admin, account::Role::Member] {
             let route = format!("orgs/{login}/members?role={}", role.as_str());
             let users: Vec<wire::User> = self.client.list(&route).await?;
             members.extend(users.into_iter().map(|user| (user.login, role)));
@@ -101,27 +101,27 @@ impl Owner {
         self.client.list("user/repos?affiliation=owner").await
     }
 
-    /// Returns the owner's current contents of the tables that its file declares.
+    /// Returns the owner's current contents of the tables that its settings declare.
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] if the file declares organization tables for a user.
-    async fn read(&self, stated: &[Resource]) -> Result<file::Held> {
+    /// [`Error::Reject`] if the settings declare organization tables for a user.
+    async fn read(&self, stated: &[Resource]) -> Result<account::Held> {
         let owner = self.owner().await?;
-        if self.file.is_organization() && !owner.is_organization() {
+        if self.settings.is_organization() && !owner.is_organization() {
             return Err(Error::Reject(format!(
                 "`{}` is a user, not an organization",
                 self.login
             )));
         }
-        let mut held = file::Held::default();
+        let mut held = account::Held::default();
         if stated.iter().any(|thing| thing.kind == ORGANIZATION) {
             let route = format!("orgs/{}", self.login);
             let organization: wire::Organization =
                 self.client.call(Method::GET, &route, None).await?;
             held.organization = Some(organization.state());
         }
-        let tables = self.file.tables();
+        let tables = self.settings.tables();
         if tables.members {
             held.members = self.members(stated).await?;
         }
@@ -212,7 +212,7 @@ impl Owner {
     }
 }
 
-/// The things an owner's file declares: the organization, which exists as long as the owner does,
+/// The things an owner's settings declare: the organization, which exists as long as the owner does,
 /// each member and each repository. A member or repository missing from a declared table is
 /// deleted.
 #[derive(Debug, Clone, Copy)]
@@ -228,12 +228,12 @@ impl Kind for Things {
     }
 
     fn as_stated(held: &Resource, stated: &Resource) -> Resource {
-        file::as_stated(held, stated)
+        account::as_stated(held, stated)
     }
 
     async fn list(owner: &Owner, stated: &[Resource]) -> Result<Vec<Held<Resource>>> {
         let held = owner.read(stated).await?;
-        let holds = file::holds(stated, owner.file.tables(), &held);
+        let holds = account::holds(stated, owner.settings.tables(), &held);
         Ok(holds.into_iter().map(Held::owned).collect())
     }
 

@@ -9,6 +9,7 @@ let
     hostname
     named
     vendor
+    accounts
     ;
 in
 {
@@ -48,6 +49,15 @@ in
       type = named "app" ./app.nix { };
       default = { };
       description = "The locket's apps, each the flake input of its name.";
+    };
+
+    accounts = mkOption {
+      type = accounts;
+      default = { };
+      example = {
+        google-cloud.acme.buckets.location = "australia-southeast1";
+      };
+      description = "Each vendor's accounts by name, with the vendor's options; the vendor's token is the sealed file `accounts/<vendor>/token.secret`.";
     };
   };
 }

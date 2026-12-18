@@ -14,15 +14,15 @@
 //! A provider marks the things it creates as owned by the locket with a label or description
 //! that contains [`owner`], `locket <id>` with the locket's id in z-base-32. [`is_owner`]
 //! distinguishes this locket's owner text, alone or followed by more text, from another's.
-//! A machine's settings are a TOML inline table in the vendor's format: [`table`] parses them as
-//! the vendor's type, and [`written`] serializes that type back to a table.
+//! A machine's settings are the JSON of the vendor's options: [`settings`] parses them as the
+//! vendor's type, and [`written`] serializes that type back to JSON.
 //!
 //! A provider sends requests to a vendor's API through [`http`], with a bearer token and JSON
 //! bodies; an error response from the vendor is read as a failure that is transient or not.
 //! [`image`] reads a machine's image, decompressed, from the stream of the request that creates
 //! the machine, and [`disk`] writes a host's credential to the ESP of that disk as the bytes pass
-//! through. [`account`] keeps an account in the state its file configures: each thing in the
-//! file has a JSON state, compared in the form the file uses.
+//! through. [`account`] keeps an account in the state its settings configure: each thing they
+//! configure has a JSON state, compared in the form the settings use.
 
 use locket::schema::identity::{Id, Locket};
 use locket::schema::provider::{Change, Outcome, Resource, Update};
@@ -377,12 +377,12 @@ async fn make<K: Kind>(
     }
 }
 
-/// Parses `table`, the TOML inline table of the settings of `what`, as the vendor's type `T`.
+/// Parses `settings`, the JSON of the settings of `what`, as the vendor's type `T`.
 ///
 /// # Errors
 ///
-/// [`Error::Reject`], naming `what` and the problem, if the text is not a TOML inline table, has
-/// a field unknown to `T`, or has a value that `T` does not parse.
+/// [`Error::Reject`], naming `what` and the problem, if the text is not JSON, has a field unknown
+/// to `T`, or has a value that `T` does not parse.
 ///
 /// # Examples
 ///
@@ -393,32 +393,25 @@ async fn make<K: Kind>(
 ///     zone: String,
 /// }
 ///
-/// let settings: Settings = infrastructure::table("machine `forge`", r#"{ zone = "us-central1-a" }"#)?;
+/// let settings: Settings = infrastructure::settings("machine `forge`", r#"{"zone":"us-central1-a"}"#)?;
 /// assert_eq!(settings.zone, "us-central1-a");
-/// let refused = infrastructure::table::<Settings>("machine `forge`", r#"{ zone = "a", cores = 4 }"#);
+/// let refused = infrastructure::settings::<Settings>("machine `forge`", r#"{"zone":"a","cores":4}"#);
 /// assert!(refused.is_err());
 /// # Ok::<(), locket::schema::Error>(())
 /// ```
-pub fn table<T: DeserializeOwned>(what: &str, table: &str) -> Result<T> {
-    let refused = |error: toml::de::Error| {
-        Error::Reject(format!("invalid settings for {what}: {}", error.message()))
-    };
-    let value = toml::de::ValueDeserializer::parse(table).map_err(refused)?;
-    T::deserialize(value).map_err(refused)
+pub fn settings<T: DeserializeOwned>(what: &str, settings: &str) -> Result<T> {
+    serde_json::from_str(settings)
+        .map_err(|error| Error::Reject(format!("invalid settings for {what}: {error}")))
 }
 
-/// Returns `settings` in the form of a machine's `settings`: a TOML inline table of its fields,
-/// in declaration order.
+/// Returns `settings` in the form of a machine's `settings`: a JSON object of its fields, in
+/// declaration order.
 ///
 /// # Panics
 ///
-/// Panics if `T` is not a struct of TOML values. A vendor's settings always are.
+/// Panics if `T` does not serialize as JSON. A vendor's settings always do.
 pub fn written<T: Serialize>(settings: &T) -> String {
-    let mut table = String::new();
-    settings
-        .serialize(toml::ser::ValueSerializer::new(&mut table))
-        .expect("a vendor's settings are a struct of TOML's values");
-    table
+    serde_json::to_string(settings).expect("a vendor's settings serialize as JSON")
 }
 
 /// Returns the text that marks `locket` as the owner of the things a provider creates:
@@ -459,7 +452,7 @@ mod tests {
     use locket::schema::{Error, Result};
     use serde::{Deserialize, Serialize};
 
-    use super::{Held, Kind, apply, changes, diff, is_owner, owner, plan, table, written};
+    use super::{Held, Kind, apply, changes, diff, is_owner, owner, plan, written};
 
     /// Returns the resource of kind `kind` named `name` with the state `state`.
     fn resource(kind: &str, name: &str, state: &str) -> Resource {
@@ -671,7 +664,7 @@ mod tests {
     }
 
     #[test]
-    fn machine_settings_round_trip_as_a_toml_inline_table() {
+    fn machine_settings_round_trip_as_json() {
         /// A vendor's settings for a machine.
         #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
         #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -683,10 +676,10 @@ mod tests {
             zone: "us-central1-a".into(),
             machine_type: "c4a-standard-1".into(),
         };
-        let read = table::<Settings>("machine `forge`", &written(&settings));
+        let read = super::settings::<Settings>("machine `forge`", &written(&settings));
         assert_eq!(read, Ok(settings));
-        let unknown = r#"{ zone = "a", machine-type = "b", cores = 4 }"#;
-        let read = table::<Settings>("machine `forge`", unknown);
+        let unknown = r#"{"zone":"a","machine-type":"b","cores":4}"#;
+        let read = super::settings::<Settings>("machine `forge`", unknown);
         assert_matches!(read, Err(Error::Reject(_)));
     }
 }

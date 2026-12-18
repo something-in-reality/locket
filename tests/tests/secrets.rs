@@ -29,9 +29,6 @@ const REFRESH: Duration = Duration::from_secs(30 * 60);
 /// The path of a bucket's token file, as `manifest` names it for the bucket `backups`.
 const TOKEN: &str = "buckets/backups/token";
 
-/// The canonical project's file, which configures where the project creates a host's buckets.
-const BUCKETS: &str = "[buckets]\nlocation = \"australia-southeast1\"\n";
-
 /// The project number of the Google stand-in's project, which IAM uses to name it.
 const NUMBER: &str = "123456789";
 
@@ -133,7 +130,6 @@ fn a_buckets_token_file_is_kept_fresh() {
             directory: "/run/buckets/backups".to_owned(),
         };
         let sim = Sim::builder(relayed)
-            .write(&format!("accounts/google-cloud/{PROJECT}.toml"), BUCKETS)
             .evaluate(&CLOUD, move |evaluation| {
                 evaluation.buckets.insert("backups".to_owned(), backups);
             })

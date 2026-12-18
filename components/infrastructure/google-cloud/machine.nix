@@ -1,5 +1,5 @@
 # A machine of Google Cloud, `hosts.<host>.machine.google-cloud`: an instance in a project of
-# `accounts/google-cloud/`.
+# `accounts.google-cloud`.
 { lib, ... }:
 let
   inherit (lib) mkOption types;
@@ -9,7 +9,7 @@ in
     account = mkOption {
       type = types.str;
       example = "acme";
-      description = "The project the instance is created in, `accounts/google-cloud/<account>.toml`.";
+      description = "The project the instance is created in, of `accounts.google-cloud`.";
     };
 
     zone = mkOption {

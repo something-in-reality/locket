@@ -1,6 +1,6 @@
 [package]
 name = "cloudflare"
-description = "Publishes the locket's DNS records in a Cloudflare account, and holds its zones to their files"
+description = "Publishes the locket's DNS records in a Cloudflare account, and keeps its zones in the state their settings configure"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -18,7 +18,6 @@ locket.workspace = true
 infrastructure.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-toml.workspace = true
 bytes.workspace = true
 http.workspace = true
 idna.workspace = true

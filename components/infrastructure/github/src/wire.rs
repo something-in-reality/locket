@@ -4,7 +4,7 @@ use infrastructure::http::Reason;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
-use crate::file::Role;
+use crate::account::Role;
 
 /// The message of an error response, and the messages of its errors.
 #[derive(Debug, Deserialize)]

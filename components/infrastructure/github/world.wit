@@ -1,7 +1,7 @@
 package locket:github-component;
 
-/// Holds each GitHub owner the locket states to its file: exports `locket:infrastructure/account`, and
-/// reaches GitHub's API through `wasi:http/client`.
+/// Keeps each GitHub owner the locket configures in the state its settings configure: exports
+/// `locket:infrastructure/account`, and reaches GitHub's API through `wasi:http/client`.
 world github {
     import wasi:http/client@0.3.2;
     import wasi:config/store@0.2.0-rc.1;

@@ -1,8 +1,8 @@
 //! A locket's directory as types, and the declaration computed from it.
 //!
 //! Nix evaluates the directory once, into [`Printed`]: each [`Locket`], whose shape locket's
-//! options have checked, and each host and app as they evaluate. [`Files`] adds the vendors'
-//! accounts and the sealed files, and [`Definition::read`] each component's world and
+//! options have checked, and each host and app as they evaluate. [`Files`] adds the sealed
+//! files, and [`Definition::read`] each component's world and
 //! `component.toml`; [`Manifest`] computes from them, as pure functions that return an [`Error`]
 //! for what spans files or the world:
 //!
@@ -36,7 +36,7 @@ pub use component::{Class, Component, Definition, Place};
 pub use declare::{Declared, apps, command};
 pub use error::Error;
 pub use evaluated::{Bucket, Evaluation, Flake, Input, Printed, Record, System};
-pub use files::{Account, At, Files};
+pub use files::{Account, At, Files, accounts};
 pub use host_file::HostFile;
 pub use locket::{
     Accounted, App, BucketOptions, Host, InvalidPart, Locket, Machine, Part, Role, Vendored,

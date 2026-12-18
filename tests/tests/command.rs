@@ -25,10 +25,6 @@ const HOSTS: [Name; 3] = [LAPTOP, GUEST, CLOUD];
 /// unfinished.
 const TEN_MINUTES: Duration = Duration::from_secs(600);
 
-/// The file of the canonical project `acme`, `accounts/google-cloud/acme.toml`, which configures
-/// where the project creates a host's buckets.
-const BUCKETS: &str = "[buckets]\nlocation = \"australia-southeast1\"\n";
-
 /// Returns the canonical locket with the relay `relay.example.org`, which issues the tokens that
 /// bucket access is federated from.
 fn relayed() -> Locket {
@@ -304,7 +300,7 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
         let shown = sim.run(Verb::Diff { locket: None }).await;
         assert_matches!(shown.exit, Ok(Exit::Converged));
         expect![[r#"
-            + host cloud: aarch64-linux on google-cloud acme { machine-type = "c4a-standard-1", zone = "australia-southeast1-b" }
+            + host cloud: aarch64-linux on google-cloud acme {"machine-type":"c4a-standard-1","zone":"australia-southeast1-b"}
             + host guest: aarch64-linux
             + host laptop: aarch64-darwin
             + component database: on cloud, guest, laptop
@@ -335,7 +331,7 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + grants secrets: filesystem /run/secrets write
             + grants shell: state; proc sshd, chmod; keys host-key
             + grants site: none
-            + google-cloud acme: machine cloud aarch64-linux { zone = "australia-southeast1-b", machine-type = "c4a-standard-1" }
+            + google-cloud acme: machine cloud aarch64-linux {"zone":"australia-southeast1-b","machine-type":"c4a-standard-1"}
             + cloudflare example.org: example.org (planned after the hosts receive the declaration)
             + build app site: /nix/store/dpwr4m3frkjnzy0n4bmcyrd66kr74cgc-site.drv on aarch64-linux
             + build system for cloud: /nix/store/3j66va3v1jai8v16s7jh0hr3y56ryh5m-system-cloud-1.drv on aarch64-linux
@@ -376,7 +372,7 @@ fn a_macs_guest_is_created_once_the_mac_has_the_declaration() {
         let sim = Sim::builder(guested()).undeclared().start().await;
         let shown = sim.deploy().await;
         let line =
-            r#"+ host vm: aarch64-linux on hypervisor laptop { disk = "20GiB", memory = "4GiB" }"#;
+            r#"+ host vm: aarch64-linux on hypervisor laptop {"disk":"20GiB","memory":"4GiB"}"#;
         assert!(
             shown.text.lines().any(|shown| shown == line),
             "{}",
@@ -397,7 +393,6 @@ fn a_change_that_fails_stops_only_what_follows_from_it() {
             directory: "/run/buckets/backup".to_owned(),
         };
         let sim = Sim::builder(relayed())
-            .write("accounts/google-cloud/acme.toml", BUCKETS)
             .evaluate(&CLOUD, move |evaluation| {
                 evaluation.buckets.insert("backup".to_owned(), backup);
             })

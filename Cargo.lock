@@ -721,7 +721,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
- "toml",
  "tracing",
  "zeroize",
 ]
@@ -737,7 +736,6 @@ dependencies = [
  "locket",
  "serde",
  "serde_json",
- "toml",
  "url",
  "wasip3",
  "wit-bindgen",
@@ -1971,7 +1969,6 @@ dependencies = [
  "locket",
  "serde",
  "serde_json",
- "toml",
  "url",
  "wasip3",
  "wit-bindgen",
@@ -2013,7 +2010,6 @@ dependencies = [
  "serde_json",
  "serde_with",
  "tar",
- "toml",
  "url",
  "wasip3",
  "wit-bindgen",
@@ -2543,7 +2539,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "toml",
  "wasip3",
 ]
 

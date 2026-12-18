@@ -28,6 +28,8 @@ pub struct Locket {
     pub hosts: BTreeMap<Name, Host>,
     /// Each app, by name.
     pub apps: BTreeMap<Name, App>,
+    /// Each vendor's accounts, keyed by vendor and then by name, with the vendor's options.
+    pub accounts: BTreeMap<Name, BTreeMap<String, serde_json::Value>>,
 }
 
 /// A host, `hosts.<host>`.
@@ -102,7 +104,7 @@ pub struct Machine {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Accounted {
-    /// The vendor's account `accounts/<vendor>/<account>.toml`.
+    /// An account of `accounts.<vendor>`.
     Account(String),
     /// A host of the locket, which runs the vendor's provider.
     Host(Name),

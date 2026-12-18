@@ -1,9 +1,9 @@
-//! An account kept in the state its file configures. Each thing in the file is a [`Resource`]
-//! with a kind, a name and a JSON state, and a provider's [`Kind`](crate::Kind) for those things
-//! plans them.
+//! An account kept in the state its settings configure. Each thing they configure is a
+//! [`Resource`] with a kind, a name and a JSON state, and a provider's [`Kind`](crate::Kind) for
+//! those things plans them.
 //!
-//! An existing state is compared in the form the file uses ([`as_stated`], [`read`]): an object
-//! by the fields the file configures, a field missing from the vendor's response as configured,
+//! An existing state is compared in the form the settings use ([`as_stated`], [`read`]): an
+//! object by the fields they configure, a field missing from the vendor's response as configured,
 //! and a number by its value.
 
 use locket::schema::provider::Resource;

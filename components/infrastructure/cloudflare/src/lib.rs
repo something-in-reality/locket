@@ -1,12 +1,12 @@
 //! `cloudflare`: publishes the locket's DNS records in a Cloudflare zone, and keeps each zone the
-//! locket configures in line with its file.
+//! locket configures in the state its settings configure.
 //!
 //! The component exports `locket:infrastructure/dns` and `locket:infrastructure/account`. Its account is a
-//! zone, `accounts/cloudflare/<zone>.toml`, looked up by name; locket never creates or deletes a
+//! zone, `accounts.cloudflare.<zone>`, looked up by name; locket never creates or deletes a
 //! zone. The component calls Cloudflare's API through `wasi:http/client`, which is granted the
 //! hosts listed in `component.toml`. It authenticates with the setting `TOKEN`, an API token
 //! with Zone Read and DNS Write on each zone the locket names, and Zone Settings Write and Bot
-//! Management Write on a zone whose file configures either.
+//! Management Write on a zone whose settings configure either.
 //!
 //! A DNS record belongs to a zone if its name equals the zone's name or ends with it. Its TTL is
 //! automatic and Cloudflare does not proxy it. Each record the provider creates has the locket's
@@ -14,7 +14,7 @@
 //! the records whose comment is the mark, alone or followed by a host's name. A declared record is
 //! rejected if a record without the mark already has the same type and name.
 //!
-//! A zone's file configures the zone's settings and its bot management.
+//! A zone's settings configure the zone's own settings and its bot management.
 
 use bindings::exports::locket::infrastructure::account::Guest as Accounts;
 use bindings::exports::locket::infrastructure::dns::Guest as Records;
@@ -24,12 +24,12 @@ use locket::schema::provider::dns::Record;
 use locket::schema::provider::{Account, Change, Outcome};
 use locket::setting;
 
-use crate::file::File;
+use crate::account::Settings;
 use crate::zone::{Things, Zone};
 
+mod account;
 mod client;
 mod dns;
-mod file;
 mod wire;
 mod zone;
 
@@ -61,18 +61,18 @@ impl Records for Component {
 
 impl Accounts for Component {
     async fn plan(account: Account) -> std::result::Result<Vec<Change>, types::Error> {
-        let file: File = account.file.parse()?;
+        let settings: Settings = account.settings.parse()?;
         let zone = zone(&account)?;
-        Ok(infrastructure::plan::<Things>(&zone, &file.stated(zone.name())).await?)
+        Ok(infrastructure::plan::<Things>(&zone, &settings.stated(zone.name())).await?)
     }
 
     async fn apply(
         account: Account,
         consented: Change,
     ) -> std::result::Result<Outcome, types::Error> {
-        let file: File = account.file.parse()?;
+        let settings: Settings = account.settings.parse()?;
         let zone = zone(&account)?;
-        let stated = file.stated(zone.name());
+        let stated = settings.stated(zone.name());
         Ok(infrastructure::apply::<Things>(&zone, &stated, &consented, ()).await?)
     }
 }

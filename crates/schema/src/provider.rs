@@ -68,7 +68,7 @@ pub use bindings::locket::infrastructure::types::{
 
 /// The resources that a provider interface declares for an account, and the requests that plan
 /// and apply them: the machines, the records or the buckets, or `()` for
-/// `locket:infrastructure/account`, whose account file specifies the contents of the account.
+/// `locket:infrastructure/account`, whose settings configure the contents of the account.
 pub trait Resources: Clone {
     /// The interface's `plan`: the changes that would bring the account in line with the
     /// declared resources.
@@ -187,7 +187,7 @@ pub mod bucket {
     include!(concat!(env!("OUT_DIR"), "/infrastructure/bucket.rs"));
 }
 
-/// `locket:infrastructure/account`: an account, kept in line with its file.
+/// `locket:infrastructure/account`: an account, kept in the state its settings configure.
 pub mod account {
     include!(concat!(env!("OUT_DIR"), "/infrastructure/account.rs"));
 }

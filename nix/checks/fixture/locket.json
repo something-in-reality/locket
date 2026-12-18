@@ -113,6 +113,17 @@
   },
   "lockets": {
     "fixture": {
+      "accounts": {
+        "cloudflare": {
+          "example.org": {
+            "settings": {}
+          }
+        },
+        "github": {},
+        "google-cloud": {
+          "acme": {}
+        }
+      },
       "apps": {},
       "hosts": {
         "arm": {

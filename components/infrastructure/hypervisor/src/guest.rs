@@ -66,7 +66,7 @@ fn guest(machine: &Machine) -> Result<Guest> {
     if machine.platform != Platform::Aarch64Linux {
         return refused("must be `aarch64-linux`, the only platform for guests of a Mac");
     }
-    infrastructure::table(&format!("guest `{host}`"), &machine.settings)
+    infrastructure::settings(&format!("guest `{host}`"), &machine.settings)
 }
 
 /// Checks that `machine` is a guest the hypervisor can apply.
@@ -204,7 +204,7 @@ mod tests {
     #[test]
     fn a_guest_is_applied_with_its_memory_disk_and_owner_label_only() {
         let [home, _] = lockets();
-        let vm = guest("vm", r#"{ memory = "12GiB", disk = "100GiB" }"#);
+        let vm = guest("vm", r#"{"memory":"12GiB","disk":"100GiB"}"#);
         let label = format!("locket={}", infrastructure::owner(&home));
         let expected = [
             "apply", "vm", "--memory", "12GiB", "--disk", "100GiB", "--label", &label, "--image",
@@ -219,9 +219,9 @@ mod tests {
     fn a_guest_of_settings_other_than_its_memory_and_disk_is_refused() {
         let [home, _] = lockets();
         for settings in [
-            r#"{ memory = "1GiB", disk = "1GiB", cpus = 4 }"#,
-            r#"{ memory = "1GiB" }"#,
-            r#"{ memory = "12GiB", disk = 1 }"#,
+            r#"{"memory":"1GiB","disk":"1GiB","cpus":4}"#,
+            r#"{"memory":"1GiB"}"#,
+            r#"{"memory":"12GiB","disk":1}"#,
         ] {
             let refused = apply(&guest("vm", settings), &home, true);
             assert_matches!(refused, Err(Error::Reject(_)));
@@ -262,12 +262,12 @@ mod tests {
         ))
         .expect("`list --json`");
         let [held] = <[_; 1]>::try_from(held(listed, &home)).expect("one guest");
-        let stated = guest("vm", r#"{ memory = "4096MiB", disk = "20 GiB" }"#);
+        let stated = guest("vm", r#"{"memory":"4096MiB","disk":"20 GiB"}"#);
         assert_eq!(
             resource(&as_stated(&held.thing, &stated)),
             resource(&stated)
         );
-        let larger = guest("vm", r#"{ memory = "8GiB", disk = "20GiB" }"#);
+        let larger = guest("vm", r#"{"memory":"8GiB","disk":"20GiB"}"#);
         assert_ne!(
             resource(&as_stated(&held.thing, &larger)),
             resource(&larger)

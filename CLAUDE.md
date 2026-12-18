@@ -97,7 +97,7 @@ A locket is a directory that is also a standard flake.
 | `flake.nix`, `flake.lock` | Standard nix files; the outputs are computed by locket from the directory, and each app is an input |
 | `modules/<module>/<part>/` | A NixOS or nix-darwin module: `default.nix` (`{ nixos?; darwin?; }`), `secrets/`, `home/` |
 | `users/<user>/` | A user: `default.nix`, `secrets/`, `home/` |
-| `accounts/<vendor>/` | A vendor's accounts: `<account>.toml`, `token.secret` |
+| `accounts/<vendor>/` | A vendor's sealed `token.secret` |
 
 ```nix
 {
@@ -113,14 +113,17 @@ A locket is a directory that is also a standard flake.
     users = [ "alice" ];
   };
   apps.site = { hosts = [ "cloud" ]; hostnames = [ "example.org" ]; };          # the flake input `site`
+  accounts.cloudflare."example.org" = { };        # each vendor's accounts, by name, with its options
+  accounts.google-cloud."…" = { buckets.location = "…"; };
 }
 ```
 
 - `locket.nix` is a nix module, evaluated with locket's options (`nix/options/`); each vendor
   declares its own options beside its component
-  (`components/infrastructure/<vendor>/machine.nix`, `bucket.nix`). An unknown key or vendor, or
-  a value of the wrong type, fails `nix eval`, which names the option's path. Each locket's
-  file is evaluated the same way; a locket or host named twice in the directory fails `nix eval`.
+  (`components/infrastructure/<vendor>/machine.nix`, `bucket.nix`, `account.nix`). An unknown
+  key or vendor, or a value of the wrong type, fails `nix eval`, which names the option's path.
+  Each locket's file is evaluated the same way; a locket or host named twice in the directory
+  fails `nix eval`.
 - `nix build .#options` renders the reference of `locket.nix`, including what each *role* runs,
   and of the `locket.<attr>` options through which a module tells locket everything: its
   hostnames, sealed files, buckets and users.
@@ -452,8 +455,10 @@ checks cargo's dependency graph against it.
   where its cause is detected, and read through `is_transient()`; retries use backon. An outcome
   the database records is a typed value. Only the command uses `anyhow`.
 - The locket's file is nix; other configuration is TOML; the wire format and the store use
-  postcard. JSON is used only for what nix or a vendor speaks, never on a wire or in a store; an
-  in-memory `serde_json::Value` that diffs values generically is allowed.
+  postcard. JSON is used only for what nix or a vendor speaks: a vendor's options reach its
+  provider as the JSON nix emitted, opaque bytes on the wire that only the provider reads, and
+  JSON is otherwise never on a wire or in a store; an in-memory `serde_json::Value` that diffs
+  values generically is allowed.
 - No `unsafe` except in generated bindings. No `unwrap` outside tests; use `expect` with the
   invariant it relies on.
 

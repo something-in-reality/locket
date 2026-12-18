@@ -1,5 +1,5 @@
 //! A zone as an account, accessed for the duration of one request: its DNS records
-//! ([`Records`]), and the settings and bot management configured by its file ([`Things`]).
+//! ([`Records`]), and the settings and bot management configured by its settings ([`Things`]).
 
 use std::cell::RefCell;
 
@@ -11,9 +11,9 @@ use locket::schema::provider::dns::Record;
 use locket::schema::{Error, Result};
 use serde_json::Value;
 
+use crate::account::{self, BOT_MANAGEMENT, SETTING};
 use crate::client::Client;
 use crate::dns;
-use crate::file::{self, BOT_MANAGEMENT, SETTING};
 use crate::wire::{DnsRecord, Setting};
 
 /// A zone for the duration of one request: the client, the zone's name, the locket's id, the
@@ -97,12 +97,12 @@ impl Zone {
                 set.value.unwrap_or(Value::Null)
             }
             BOT_MANAGEMENT => {
-                let held = file::bot_management(self.client.bot_management(&id).await?);
+                let held = account::bot_management(self.client.bot_management(&id).await?);
                 let from = from.map(state).transpose()?;
                 let from = from.unwrap_or_else(|| Value::Object(serde_json::Map::new()));
-                let fields = file::put(&held, &from, &stated);
+                let fields = account::put(&held, &from, &stated);
                 let put = self.client.put_bot_management(&id, &fields).await?;
-                file::bot_management(put)
+                account::bot_management(put)
             }
             _ => {
                 return Err(Error::Reject(format!(
@@ -183,8 +183,8 @@ fn made(record: &DnsRecord) -> Result<Record> {
     })
 }
 
-/// The things a zone's file configures: each setting and the bot management. Each exists as long
-/// as the zone does, is read only if the file configures it, and is never deleted.
+/// The things a zone's settings configure: each setting and the bot management. Each exists as
+/// long as the zone does, is read only if configured, and is never deleted.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Things;
 
@@ -205,7 +205,9 @@ impl Kind for Things {
         let id = zone.id().await?;
         let settings = zone.settings(&id, stated).await?;
         let bot = if stated.iter().any(|thing| thing.kind == BOT_MANAGEMENT) {
-            Some(file::bot_management(zone.client.bot_management(&id).await?))
+            Some(account::bot_management(
+                zone.client.bot_management(&id).await?,
+            ))
         } else {
             None
         };

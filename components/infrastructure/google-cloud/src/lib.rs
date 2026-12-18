@@ -1,8 +1,8 @@
 //! `google-cloud`: creates machines and buckets in a Google Cloud project.
 //!
 //! It exports `locket:infrastructure/machine` and `locket:infrastructure/bucket`. Its account is a
-//! project, `accounts/google-cloud/<project>.toml`, whose file names the location where buckets
-//! are created (`File`). It calls Google's APIs through `wasi:http/client`, granted the hosts
+//! project, `accounts.google-cloud.<project>`, whose settings name the location where buckets
+//! are created (`Settings`). It calls Google's APIs through `wasi:http/client`, granted the hosts
 //! listed in `component.toml`, as the service account whose JSON key is stored in the setting
 //! `TOKEN`; the service account needs Compute Admin and Storage Admin in each project. It
 //! obtains the service account's access token for each request. A machine's image is the stream
@@ -36,16 +36,16 @@ use locket::schema::provider::{Account, Change, Outcome};
 use locket::setting;
 use wasip3::wit_bindgen::StreamReader;
 
+use crate::account::Settings;
 use crate::bucket::Stored;
-use crate::file::File;
 use crate::machine::Locket;
 use crate::project::{Instances, Project};
 
+mod account;
 mod archive;
 mod auth;
 mod bucket;
 mod client;
-mod file;
 mod machine;
 mod pool;
 mod project;
@@ -165,14 +165,14 @@ fn once(stored: &[Stored]) -> Vec<Stored> {
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] if the account's file is malformed, or if it has no `buckets` and `buckets`
-/// is not empty.
+/// [`Error::Reject`] if the account's settings are malformed, or if they have no `buckets` and
+/// `buckets` is not empty.
 fn stored(account: &Account, buckets: &[Bucket]) -> Result<(Project, Vec<Stored>)> {
-    let file: File = account.file.parse()?;
+    let settings: Settings = account.settings.parse()?;
     let locket = locket()?;
     let stored = buckets
         .iter()
-        .map(|stated| bucket::stated(stated, &account.name, &locket, file.buckets.as_ref()));
+        .map(|stated| bucket::stated(stated, &account.name, &locket, settings.buckets.as_ref()));
     Ok((project(account)?, stored.collect::<Result<_>>()?))
 }
 

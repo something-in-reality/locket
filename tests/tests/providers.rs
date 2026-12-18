@@ -19,25 +19,22 @@ static GOOGLE: Name = Name::from_static("google-cloud");
 /// The guest of the laptop, which its hypervisor creates.
 const VM: Name = Name::from_static("vm");
 
-/// The project's file, which configures where its buckets are created.
-const PROJECT_FILE: &str = r#"
-buckets = { location = "australia-southeast1" }
-"#;
-
-/// Returns the builder of `locket` with a file for each account: the zone's, which configures
-/// its setting `ssl`; the project's; and the GitHub owner's, which lists one member and one
-/// repository.
-fn accounts(locket: Locket) -> Builder {
+/// Returns the builder of `locket` with the zone's settings, which configure its setting `ssl`,
+/// and the GitHub owner's, which list one member and one repository.
+fn accounts(mut locket: Locket) -> Builder {
+    let zone = json!({ "settings": { "ssl": "strict" } });
+    let owner = json!({
+        "members": { "alice": { "role": "admin" } },
+        "repositories": { "site": { "description": "the site" } },
+    });
+    for (vendor, name, settings) in [("cloudflare", ZONE, zone), ("github", OWNER, owner)] {
+        let accounts = locket
+            .accounts
+            .entry(Name::from_static(vendor))
+            .or_default();
+        accounts.insert(name.to_owned(), settings);
+    }
     Sim::builder(locket)
-        .write(
-            &format!("accounts/cloudflare/{ZONE}.toml"),
-            r#"settings = { ssl = "strict" }"#,
-        )
-        .write(&format!("accounts/google-cloud/{PROJECT}.toml"), PROJECT_FILE)
-        .write(
-            &format!("accounts/github/{OWNER}.toml"),
-            "[members.alice]\nrole = \"admin\"\n\n[repositories.site]\ndescription = \"the site\"\n",
-        )
 }
 
 /// Returns the canonical locket with `cloud` in the zone `zone`, a relay, which bucket access is
@@ -147,7 +144,7 @@ fn a_project_with_no_bucket_is_asked_nothing_of_resource_manager() {
         let access = bucket::Access {
             account: Account {
                 name: PROJECT.into(),
-                file: PROJECT_FILE.into(),
+                settings: r#"{"buckets":{"location":"australia-southeast1"}}"#.into(),
             },
             buckets: Vec::new(),
         };

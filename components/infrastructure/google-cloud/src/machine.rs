@@ -523,13 +523,13 @@ pub(crate) fn stated(machine: &Machine) -> Result<Settings> {
     settings(machine)
 }
 
-/// Parses the settings of `machine` from its table ([`Settings`]).
+/// Parses the settings of `machine` ([`Settings`]).
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] naming the machine and the part of the table that is malformed.
+/// [`Error::Reject`] naming the machine and the part of its settings that is malformed.
 pub(crate) fn settings(machine: &Machine) -> Result<Settings> {
-    infrastructure::table(&format!("machine `{}`", machine.host), &machine.settings)
+    infrastructure::settings(&format!("machine `{}`", machine.host), &machine.settings)
 }
 
 /// Returns `ports` with each protocol's ports sorted and deduplicated.
@@ -948,10 +948,10 @@ mod tests {
     const LINK: &str = "https://www.googleapis.com/compute/v1/projects/acme";
 
     /// A machine in `us-central1-a`, snapshotted daily.
-    const DAILY: &str = r#"{ zone = "us-central1-a", machine-type = "c4a-standard-1", snapshots = { every = "1d", keep = "14d" } }"#;
+    const DAILY: &str = r#"{"zone":"us-central1-a","machine-type":"c4a-standard-1","snapshots":{"every":"1d","keep":"14d"}}"#;
 
     /// A machine in `us-central1-a`, not snapshotted.
-    const PLAIN: &str = r#"{ zone = "us-central1-a", machine-type = "c4a-standard-1" }"#;
+    const PLAIN: &str = r#"{"zone":"us-central1-a","machine-type":"c4a-standard-1"}"#;
 
     /// Returns the locket `test`.
     fn locket() -> Locket {
@@ -963,7 +963,7 @@ mod tests {
         }
     }
 
-    /// Returns the `aarch64-linux` machine of `forge` with the table `settings`, admitting TCP
+    /// Returns the `aarch64-linux` machine of `forge` with the settings `settings`, admitting TCP
     /// port 22.
     fn forge(settings: &str) -> Machine {
         Machine {
@@ -1185,7 +1185,7 @@ mod tests {
 
     #[test]
     fn a_disk_grows_and_does_not_shrink() {
-        let disk = |size: &str| forge(&PLAIN.replace(" }", &format!(r#", disk = "{size}" }}"#)));
+        let disk = |size: &str| forge(&PLAIN.replace('}', &format!(r#","disk":"{size}"}}"#)));
         let listed = made(&disk("50GiB"));
         let grown = steps(FORGE, Some(&disk("100GiB")), &listed, &locket());
         let resize = Step::Resize {
