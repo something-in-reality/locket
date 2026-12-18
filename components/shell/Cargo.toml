@@ -19,5 +19,4 @@ futures.workspace = true
 wasip3.workspace = true
 wit-bindgen.workspace = true
 # The operator's key in an `authorized_keys` line.
-base64.workspace = true
-hex.workspace = true
+ssh-key.workspace = true

@@ -18,12 +18,14 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use base64::Engine as _;
 use bindings::exports::locket::shell::shell::Guest as Shell;
 use bindings::exports::wasi::cli::run::Guest as Run;
 use locket::component::types::Error as Refusal;
 use locket::proc::proc::{self, Command};
+use locket::schema::identity::{Id, Locket};
 use locket::schema::{Error, Result, setting};
+use ssh_key::PublicKey;
+use ssh_key::public::Ed25519PublicKey;
 use wit_bindgen::{FutureReader, StreamReader};
 
 /// The setting that holds the host key, as the grant `keys` names it.
@@ -146,25 +148,19 @@ async fn open(
     Ok((output, ended))
 }
 
-/// Returns the `authorized_keys` of the locket whose id is `locket`, 64 hexadecimal digits: the
-/// locket's key, an ed25519 key, for every user.
+/// Returns the `authorized_keys` of the locket whose id is `locket`: the locket's key, an ed25519
+/// key, for every user.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Reject`] if `locket` is not 32 bytes in hexadecimal.
+/// Returns [`Error::Reject`] if `locket` is not an id.
 pub fn authorized_keys(locket: &str) -> Result<String> {
-    let key = hex::decode(locket.trim())
-        .ok()
-        .filter(|key| key.len() == 32)
-        .ok_or_else(|| Error::Reject(format!("invalid locket id `{locket}`")))?;
-    let mut wire = Vec::new();
-    for field in [b"ssh-ed25519".as_slice(), &key] {
-        let length = u32::try_from(field.len()).expect("a field is short");
-        wire.extend_from_slice(&length.to_be_bytes());
-        wire.extend_from_slice(field);
-    }
-    let encoded = base64::engine::general_purpose::STANDARD.encode(wire);
-    Ok(format!("ssh-ed25519 {encoded}\n"))
+    let id: Id<Locket> = locket.trim().parse()?;
+    let key = PublicKey::from(Ed25519PublicKey(*id.as_bytes()));
+    let line = key
+        .to_openssh()
+        .expect("an ed25519 key has an OpenSSH encoding");
+    Ok(format!("{line}\n"))
 }
 
 /// Returns the `sshd_config` of sshd's files in `directory`, the directory's path on the host.
@@ -218,18 +214,24 @@ mod bindings {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
+    // The key is RFC 8032's first public key, and the line its OpenSSH encoding, encoded by hand.
     #[test]
     fn the_operators_key_is_authorized_as_ssh_writes_an_ed25519_key() {
-        let locket = "00".repeat(31) + "01";
-        let wire_of_ed25519_with_key_one =
-            "AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB";
+        let locket = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+        let wire = "AAAAC3NzaC1lZDI1NTE5AAAAINdamAGCsQq31Uv+08lkBzoO4XLz2qYjJa8CGmj3B1Ea";
         assert_eq!(
-            authorized_keys(&locket).ok(),
-            Some(format!("ssh-ed25519 {wire_of_ed25519_with_key_one}\n"))
+            authorized_keys(locket).ok(),
+            Some(format!("ssh-ed25519 {wire}\n"))
         );
-        assert!(authorized_keys("00").is_err());
+    }
+
+    #[test]
+    fn text_that_is_no_locket_id_is_rejected() {
+        assert_matches!(authorized_keys("00"), Err(Error::Reject(_)));
     }
 
     #[test]

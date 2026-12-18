@@ -5339,10 +5339,9 @@ dependencies = [
 name = "shell"
 version = "1.0.0"
 dependencies = [
- "base64 0.23.1",
  "futures",
- "hex",
  "locket",
+ "ssh-key",
  "wasip3",
  "wit-bindgen",
 ]
