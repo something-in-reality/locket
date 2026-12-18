@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use backon::{BackoffBuilder as _, ExponentialBuilder};
+use backon::{BackoffBuilder as _, ExponentialBuilder, Retryable as _};
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
@@ -31,7 +31,8 @@ pub type Contents = BoxStream<'static, schema::Result<Bytes>>;
 const FORWARDED: Duration = Duration::from_secs(60);
 
 /// The waits between attempts to reach a member: from a quarter of a second, doubling to ten
-/// seconds.
+/// seconds, without end. An operation is attempted again after each while no member answers; a
+/// subscription that loses its member resumes after each, starting over once it yields an item.
 pub(crate) const WAITS: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_millis(250))
     .with_max_delay(Duration::from_secs(10))
@@ -277,16 +278,15 @@ async fn forward_append(
     Ok(peer::answer::<Appended>(response, serial)?.0)
 }
 
-/// Forwards the read of the body `hash` by `author` to a member, trying each until one answers,
-/// and returns the body, verified again as it is read here.
+/// Forwards the read of the body `hash` by `author` to a member, trying each after [`WAITS`]
+/// until one answers, and returns the body, verified again as it is read here.
 async fn forward_read(
     shared: &Shared,
     author: &Principal,
     hash: Hash,
     serial: Option<u64>,
 ) -> Result<Contents> {
-    let mut waits = WAITS.build();
-    loop {
+    let read = move || async move {
         let member = members(shared)?.remove(0);
         let read = peer::Read {
             author: author.clone(),
@@ -297,18 +297,17 @@ async fn forward_read(
             .request(&member, function::READ, peer::message(&read, Vec::new()))
             .await;
         answered(shared, &member, response.is_ok());
-        match peer::answer::<()>(response, serial) {
-            Ok(((), mut streams)) if !streams.is_empty() => {
-                return Ok(crate::bodies::verified(streams.remove(0), hash));
-            }
-            Ok(_) => return Err(Error::Invalid("a read answered no body".into())),
-            Err(error @ Error::Unavailable(_)) => {
-                tracing::debug!("failed to read body {hash} from `{member}`: {error}");
-                tokio::time::sleep(waits.next().expect("the waits are without end")).await;
-            }
-            Err(error) => return Err(error),
+        let ((), mut streams) = peer::answer::<()>(response, serial)?;
+        if streams.is_empty() {
+            return Err(Error::Invalid("a read answered no body".into()));
         }
-    }
+        Ok(crate::bodies::verified(streams.remove(0), hash))
+    };
+    read.retry(WAITS)
+        .sleep(tokio::time::sleep)
+        .when(Error::is_unavailable)
+        .notify(|error, _| tracing::debug!("failed to read body {hash}: {error}"))
+        .await
 }
 
 /// The items of a subscription, as one member serves them.
@@ -374,15 +373,14 @@ async fn subscribe(shared: Arc<Shared>, request: peer::Subscribe) -> Result<Item
 }
 
 /// Returns the items of `request` from the member of this host, or from the first other member
-/// that admits it, waiting while none does.
+/// that admits it, attempted again after each of [`WAITS`] while none does.
 ///
 /// # Errors
 ///
 /// Returns a refusal other than [`Error::Unavailable`].
 async fn serve(shared: &Shared, request: &peer::Subscribe) -> Result<Served> {
-    let mut waits = WAITS.build();
-    loop {
-        let served = match local(shared).await {
+    let served = move || async move {
+        match local(shared).await {
             Some(member) => {
                 let peer::Subscribe {
                     author,
@@ -395,16 +393,14 @@ async fn serve(shared: &Shared, request: &peer::Subscribe) -> Result<Served> {
                 items.map(|items| items.boxed())
             }
             None => forwarded(shared, request).await,
-        };
-        match served {
-            Ok(served) => return Ok(served),
-            Err(Error::Unavailable(error)) => {
-                tracing::debug!("failed to subscribe to `{}`: {error}", request.topic);
-                tokio::time::sleep(waits.next().expect("the waits are without end")).await;
-            }
-            Err(error) => return Err(error),
         }
-    }
+    };
+    served
+        .retry(WAITS)
+        .sleep(tokio::time::sleep)
+        .when(Error::is_unavailable)
+        .notify(|error, _| tracing::debug!("failed to subscribe to `{}`: {error}", request.topic))
+        .await
 }
 
 /// Sends `request` to the first other member, and returns the items it serves.

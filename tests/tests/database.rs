@@ -5,15 +5,18 @@
 
 use std::assert_matches;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
 use database::Contents;
 use futures::StreamExt as _;
 use manifest::{Locket, Role};
+use parking_lot::Mutex;
 use schema::certificate::Certificate;
 use schema::database::{
-    Body, Conflict, Database as _, Hash, Item, Offset, Put, Start, Subscription, Table, VALUE,
+    Body, Conflict, Database as _, Hash, Item, Offset, Put, Record, Start, Subscription, Table,
+    VALUE,
 };
 use schema::declaration::{Mode, Platform, Signed};
 use schema::kernel::{Diagnostic, Status};
@@ -23,6 +26,7 @@ use schema::test::{CLOUD, GUEST, HOSTNAME};
 use schema::{Event as _, Hostname, Name, Placement, TopicName};
 use tests::guests::probe::{Append, Attach, Read};
 use tests::{EPOCH, Exit, Sim, Verb, app, each_seed, host, locket};
+use tokio_util::task::AbortOnDropHandle;
 
 /// Returns a locket of three voters: `guest`, which builds, `cloud` and `store`.
 fn voters() -> Locket {
@@ -171,6 +175,58 @@ fn a_voter_lost_loses_nothing() {
         tokio::time::sleep(Duration::from_secs(30)).await;
         sim.host(&GUEST).stop().await;
         sim.held(ledger).await;
+    });
+}
+
+#[test]
+fn a_subscription_resumes_after_its_member_is_lost_without_repeating() {
+    each_seed(async || {
+        let sim = Sim::new(voters()).await;
+        let ledger = sim.ledger();
+        let log = sim.operator().database();
+        let mut items = (log.subscribe(&Diagnostic::TOPIC, None, Start::All))
+            .await
+            .expect("the operator reads every topic");
+        let read: Arc<Mutex<Vec<Record>>> = Arc::default();
+        let reading = Arc::clone(&read);
+        let _reader = AbortOnDropHandle::new(tokio::spawn(async move {
+            while let Some(item) = items.next().await {
+                match item.expect("the subscription resumes on its own") {
+                    Item::Event(record) => reading.lock().push(record),
+                    Item::Bookmark(_) => {}
+                }
+            }
+        }));
+        for voter in [CLOUD, GUEST, STORE] {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            sim.host(&voter).stop().await;
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            sim.host(&voter).start().await;
+            tokio::time::sleep(Duration::from_secs(15)).await;
+        }
+        let acknowledged = ledger.acknowledged();
+        drop(ledger);
+        assert!(
+            !acknowledged.is_empty(),
+            "the database acknowledged appends"
+        );
+        let counts = |read: &[Record]| -> Vec<u64> {
+            let lines = (read.iter().cloned())
+                .filter_map(|record| record.decode::<Diagnostic>().ok()?.value);
+            let counts = lines.filter_map(|line| line.line.parse().ok());
+            counts
+                .filter(|count| acknowledged.contains(count))
+                .collect()
+        };
+        sim.until(async || (counts(&read.lock()).len() == acknowledged.len()).then_some(()))
+            .await;
+        let read = read.lock().clone();
+        let offsets: Vec<Offset> = read.iter().map(|record| record.offset).collect();
+        assert!(
+            offsets.windows(2).all(|two| two[0] < two[1]),
+            "no item is repeated"
+        );
+        assert_eq!(counts(&read), acknowledged);
     });
 }
 

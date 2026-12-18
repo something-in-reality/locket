@@ -61,3 +61,5 @@ tokio-util.workspace = true
 schema = { workspace = true, features = ["test-utils"] }
 manifest = { workspace = true, features = ["test-utils"] }
 tempfile.workspace = true
+# Retries over tokio's paused clock.
+tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }

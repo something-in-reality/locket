@@ -1,2 +1,10 @@
 allow-unwrap-in-tests = true
 allow-panic-in-tests = true
+
+# A backoff's jitter is seeded, from the kernel's seed, so that a simulation's waits follow its
+# seed: fastrand's own seed is the process's.
+disallowed-methods = [
+  { path = "backon::ExponentialBuilder::with_jitter", reason = "use `with_jitter_seed` with a seed from the kernel's" },
+  { path = "backon::ConstantBuilder::with_jitter", reason = "use `with_jitter_seed` with a seed from the kernel's" },
+  { path = "backon::FibonacciBuilder::with_jitter", reason = "use `with_jitter_seed` with a seed from the kernel's" },
+]

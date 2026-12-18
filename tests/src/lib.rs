@@ -1606,6 +1606,14 @@ pub struct Ledger {
     _appending: AbortOnDropHandle<()>,
 }
 
+impl Ledger {
+    /// Returns the count of each line whose append the database acknowledged, in order.
+    #[must_use]
+    pub fn acknowledged(&self) -> Vec<u64> {
+        self.acknowledged.lock().clone()
+    }
+}
+
 impl fmt::Debug for Ledger {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Ledger")

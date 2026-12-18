@@ -40,6 +40,12 @@ pub enum Error {
 }
 
 impl Error {
+    /// Returns whether no instance that could perform the operation answered
+    /// ([`Error::Unavailable`]), so it is attempted again.
+    pub(crate) fn is_unavailable(&self) -> bool {
+        matches!(self, Error::Unavailable(_))
+    }
+
     /// Returns the error of `source`, which kept the database from answering.
     pub(crate) fn unavailable(
         source: impl Into<Box<dyn std::error::Error + Send + Sync>>,

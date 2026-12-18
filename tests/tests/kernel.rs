@@ -303,7 +303,7 @@ fn the_operator_is_whoever_holds_the_lockets_key() {
 }
 
 #[test]
-fn a_trapped_instance_is_restarted_with_doubling_backoff() {
+fn a_trapped_instance_restarts_after_one_two_four_seconds() {
     each_seed(async || {
         let sim = running().await;
         let guest = sim.host(&GUEST);

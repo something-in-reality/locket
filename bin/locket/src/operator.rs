@@ -553,12 +553,14 @@ pub(crate) async fn reached<T>(
     }
 }
 
-/// Calls `operation`, such as a request or an append, and retries it with [`BACKOFF`] while its
-/// error is `transient`, until `within` has passed. Returns its first other result.
+/// Calls `operation`, such as a request or an append, and retries it after each of [`BACKOFF`]
+/// while its error is `transient`, until the next wait would take the waits past `within`.
+/// Returns its first other result. The bound is on the waits, not the attempts: a caller that
+/// needs a deadline sets one.
 ///
 /// # Errors
 ///
-/// Returns the first error that is not transient, or the last error once `within` has passed.
+/// Returns the first error that is not transient, or the last error once the bound is reached.
 pub(crate) async fn retried<T, E: fmt::Display, F>(
     within: Duration,
     transient: impl Fn(&E) -> bool,
@@ -567,10 +569,10 @@ pub(crate) async fn retried<T, E: fmt::Display, F>(
 where
     F: Future<Output = std::result::Result<T, E>>,
 {
-    let deadline = tokio::time::Instant::now() + within;
     operation
-        .retry(BACKOFF)
-        .when(|error| transient(error) && tokio::time::Instant::now() < deadline)
+        .retry(BACKOFF.with_total_delay(Some(within)))
+        .sleep(tokio::time::sleep)
+        .when(transient)
         .notify(|error, _| tracing::debug!("retrying: {error}"))
         .await
 }
@@ -587,6 +589,33 @@ mod tests {
 
     use super::{Logged, Running, after, running};
     use crate::deploy::Refusal;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_answered_retry_is_sent_again_until_its_bound() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        let within = std::time::Duration::from_secs(10);
+        let sent = AtomicU32::new(0);
+        let started = tokio::time::Instant::now();
+        let answered = super::retried(within, schema::Error::is_transient, || async {
+            sent.fetch_add(1, Ordering::SeqCst);
+            Err::<(), _>(schema::Error::Retry("busy".to_owned()))
+        })
+        .await;
+        assert_matches!(answered, Err(schema::Error::Retry(_)));
+        let waited = started.elapsed();
+        let longest = std::time::Duration::from_secs(2);
+        assert!(waited <= within && waited + longest > within, "{waited:?}");
+        assert!(sent.load(Ordering::SeqCst) > 2);
+        let rejected = AtomicU32::new(0);
+        let answered = super::retried(within, schema::Error::is_transient, || async {
+            rejected.fetch_add(1, Ordering::SeqCst);
+            Err::<(), _>(schema::Error::Reject("refused".to_owned()))
+        })
+        .await;
+        assert_matches!(answered, Err(schema::Error::Reject(_)));
+        assert_eq!(rejected.load(Ordering::SeqCst), 1);
+    }
 
     /// Returns the seed of the canonical locket.
     fn locket() -> Seed<Locket> {
