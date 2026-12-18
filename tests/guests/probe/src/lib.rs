@@ -23,18 +23,25 @@ use wasi::sockets::types::{
 };
 use wit_bindgen::{StreamReader, StreamResult};
 
-/// The world's bindings, in a separate module because the package `locket` they reference is
-/// not the crate `locket`.
+/// The world's bindings and the exports of [`Probe`], in a separate module because the package
+/// `locket` they reference is not the crate `locket`.
+#[expect(
+    unsafe_code,
+    reason = "wit-bindgen generates the canonical ABI's unsafe glue"
+)]
 mod bindings {
+    use super::Probe;
+
     wit_bindgen::generate!({ path: "wit", world: "test:probe/guest", generate_all });
+
+    export!(Probe);
 }
 
 /// The number of bytes each read requests.
 const CHUNK: usize = 64 * 1024;
 
+/// The probe, which [`bindings`] exports.
 struct Probe;
-
-bindings::export!(Probe with_types_in bindings);
 
 /// Parses `text`, an IP address and a port, into the form `wasi:sockets` takes.
 fn address(text: &str) -> Result<IpSocketAddress, Error> {

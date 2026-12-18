@@ -4,10 +4,22 @@
 //! transcript. A workload tagged `reject` drops its input and ends its transcript with
 //! `err(reject(..))`. `check` traps on an empty digest.
 
-use exports::verify::prover::prover::{Error, Guest, Proof, Workload};
+use bindings::exports::verify::prover::prover::{Error, Guest, Proof, Workload};
+use bindings::{wit_future, wit_stream};
 use wit_bindgen::{FutureReader, FutureWriter, StreamReader, StreamResult, StreamWriter};
 
-wit_bindgen::generate!({ path: "wit", world: "link:prover/prover", generate_all });
+/// The world's bindings and the exports of [`Prover`].
+#[expect(
+    unsafe_code,
+    reason = "wit-bindgen generates the canonical ABI's unsafe glue"
+)]
+mod bindings {
+    use super::Prover;
+
+    wit_bindgen::generate!({ path: "wit", world: "link:prover/prover", generate_all });
+
+    export!(Prover);
+}
 
 /// The number of bytes each read requests.
 const CHUNK: usize = 64 * 1024;
@@ -15,9 +27,8 @@ const CHUNK: usize = 64 * 1024;
 /// A stream and the future that reports how it ended.
 type Bytes = (StreamReader<u8>, FutureReader<Result<(), Error>>);
 
+/// The prover, which [`bindings`] exports.
 struct Prover;
-
-export!(Prover);
 
 impl Guest for Prover {
     async fn prove(workload: Workload, input: Bytes) -> Result<(Proof, Bytes), Error> {

@@ -1,18 +1,29 @@
 //! Exports `run`, implementing each function by calling the imported `verify:prover/prover`.
 
-use exports::link::site::run::{Guest, Tally};
-use locket::component::types::Error;
-use verify::prover::prover::{self, Proof, Workload};
+use bindings::exports::link::site::run::{Guest, Tally};
+use bindings::locket::component::types::Error;
+use bindings::verify::prover::prover::{self, Proof, Workload};
+use bindings::{wit_future, wit_stream};
 use wit_bindgen::StreamResult;
 
-wit_bindgen::generate!({ path: "wit", world: "link:site/site", generate_all });
+/// The world's bindings and the exports of [`Site`].
+#[expect(
+    unsafe_code,
+    reason = "wit-bindgen generates the canonical ABI's unsafe glue"
+)]
+mod bindings {
+    use super::Site;
+
+    wit_bindgen::generate!({ path: "wit", world: "link:site/site", generate_all });
+
+    export!(Site);
+}
 
 /// The maximum number of bytes in one write or read.
 const CHUNK: usize = 64 * 1024;
 
+/// The site, which [`bindings`] exports.
 struct Site;
-
-export!(Site);
 
 impl Guest for Site {
     async fn prove(workload: Workload, size: u64) -> Result<Tally, Error> {

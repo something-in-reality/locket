@@ -5,8 +5,8 @@ edition.workspace = true
 version.workspace = true
 publish.workspace = true
 
-# A guest is generated bindings and a test's stand-in, held to none of the workspace's lints.
 [lints]
+workspace = true
 
 [lib]
 crate-type = ["cdylib"]
