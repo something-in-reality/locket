@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_with::{DeserializeFromStr, DisplayFromStr, SerializeDisplay, serde_as};
 
 use crate::files::filed;
-use crate::{Account, At, Error, UserName};
+use crate::{Account, Error, UserName};
 
 /// A locket's file as nix evaluates it with locket's options, which have checked its shape.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,8 +40,8 @@ pub struct Host {
     /// The nix system the host runs.
     #[serde_as(as = "DisplayFromStr")]
     pub platform: Platform,
-    /// The vendor that creates the host's machine, or `None` for a machine a person installs.
-    pub machine: Option<Vendored<Machine>>,
+    /// How the host's machine is made, or `None` for a machine a person installs.
+    pub machine: Option<Machine>,
     /// The host's roles.
     pub roles: BTreeSet<Role>,
     /// The platforms the host builds where it has the role `builder`: its own, unless the file
@@ -92,26 +92,40 @@ impl<T> From<Vendored<T>> for BTreeMap<Name, T> {
     }
 }
 
-/// A machine's options: the account it is created in, and the vendor's other options, its
+/// How a host's machine is made, `hosts.<host>.machine`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Machine {
+    /// A guest of a Mac of the locket, `{ hypervisor = { … }; }`, which the Mac's own
+    /// configuration states and its hypervisor makes and runs.
+    #[serde(rename = "hypervisor")]
+    Guest(Guest),
+    /// A machine a vendor's provider creates in one of its accounts, `{ <vendor> = { … }; }`.
+    #[serde(untagged)]
+    Provided(Vendored<Provided>),
+}
+
+/// A guest of a Mac: the Mac, and the guest's memory and disk. Its home and sound are the
+/// hypervisor's defaults.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Guest {
+    /// The Mac of the locket whose hypervisor runs the guest.
+    pub host: Name,
+    /// The guest's memory, a size in a binary unit: `12GiB`.
+    pub memory: String,
+    /// The size of the guest's disk, in a binary unit: `100GiB`.
+    pub disk: String,
+}
+
+/// A provider's machine: the account it is created in, and the vendor's other options, its
 /// settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Machine {
-    /// The account the machine is created in.
-    #[serde(flatten)]
-    pub account: Accounted,
+pub struct Provided {
+    /// The account of `accounts.<vendor>` the machine is created in.
+    pub account: String,
     /// The vendor's other options.
     #[serde(flatten)]
     pub settings: serde_json::Map<String, serde_json::Value>,
-}
-
-/// The account a machine is created in, as its options name it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Accounted {
-    /// An account of `accounts.<vendor>`.
-    Account(String),
-    /// A host of the locket, which runs the vendor's provider.
-    Host(Name),
 }
 
 /// A bucket's options: the account it is created in, and its name.
@@ -230,31 +244,44 @@ impl Locket {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unaccounted`] if the machine names neither an account in `accounts` nor a
-    /// host of the locket.
+    /// Returns [`Error::Unaccounted`] if the machine names no account in `accounts`.
     pub(crate) fn account(
         &self,
         accounts: &BTreeSet<Account>,
         host: &Name,
-        machine: &Vendored<Machine>,
+        machine: &Vendored<Provided>,
     ) -> Result<Account, Error> {
-        let vendor = &machine.vendor;
-        let account = match &machine.options.account {
-            Accounted::Account(name) => filed(accounts, vendor, name).cloned(),
-            Accounted::Host(name) => self.hosts.contains_key(name).then(|| Account {
-                vendor: vendor.clone(),
-                name: name.to_string(),
-                at: At::Host(name.clone()),
-            }),
-        };
-        account.ok_or_else(|| Error::Unaccounted {
+        let (vendor, account) = (&machine.vendor, &machine.options.account);
+        let filed = filed(accounts, vendor, account).cloned();
+        filed.ok_or_else(|| Error::Unaccounted {
             host: host.clone(),
             vendor: vendor.clone(),
-            account: match &machine.options.account {
-                Accounted::Account(name) => name.clone(),
-                Accounted::Host(name) => name.to_string(),
-            },
+            account: account.clone(),
         })
+    }
+
+    /// Returns the Mac that runs `guest`, the machine of the host `host`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unhosted`] if the guest's host is not a Mac of the locket.
+    pub(crate) fn mac(&self, host: &Name, guest: &Guest) -> Result<&Name, Error> {
+        let mac = self.hosts.get_key_value(&guest.host);
+        let mac = mac.filter(|(_, mac)| mac.platform == Platform::Aarch64Darwin);
+        let unhosted = || Error::Unhosted {
+            guest: host.clone(),
+            host: guest.host.clone(),
+        };
+        mac.map(|(name, _)| name).ok_or_else(unhosted)
+    }
+
+    /// Returns each guest of the Mac `mac`, by name.
+    pub fn guests<'a>(&'a self, mac: &'a Name) -> impl Iterator<Item = &'a Name> + 'a {
+        let guest = |(name, host): (&'a Name, &'a Host)| match &host.machine {
+            Some(Machine::Guest(guest)) if guest.host == *mac => Some(name),
+            _ => None,
+        };
+        self.hosts.iter().filter_map(guest)
     }
 }
 
@@ -289,20 +316,29 @@ mod tests {
     }
 
     #[test]
-    fn a_machine_is_its_vendors_account_or_host_and_other_options() {
+    fn a_machine_is_a_vendors_account_and_other_options_or_a_guest() {
         let printed = json!({
             "google-cloud": { "account": "acme", "zone": "australia-southeast1-b" },
         });
-        let machine: Vendored<Machine> = serde_json::from_value(printed.clone()).expect("read");
-        assert_eq!(machine.vendor, "google-cloud");
-        assert_eq!(
-            machine.options.account,
-            Accounted::Account("acme".to_owned())
-        );
-        assert_eq!(
-            machine.options.settings.keys().collect::<Vec<_>>(),
-            ["zone"]
-        );
+        let machine: Machine = serde_json::from_value(printed.clone()).expect("read");
+        let Machine::Provided(provided) = &machine else {
+            panic!("a provider's machine: {machine:?}");
+        };
+        assert_eq!(provided.vendor, "google-cloud");
+        assert_eq!(provided.options.account, "acme");
+        let settings: Vec<&String> = provided.options.settings.keys().collect();
+        assert_eq!(settings, ["zone"]);
+        assert_eq!(serde_json::to_value(&machine).expect("written"), printed);
+        let printed = json!({
+            "hypervisor": { "host": "laptop", "memory": "12GiB", "disk": "100GiB" },
+        });
+        let machine: Machine = serde_json::from_value(printed.clone()).expect("read");
+        let guest = Guest {
+            host: Name::from_static("laptop"),
+            memory: "12GiB".to_owned(),
+            disk: "100GiB".to_owned(),
+        };
+        assert_eq!(machine, Machine::Guest(guest));
         assert_eq!(serde_json::to_value(&machine).expect("written"), printed);
     }
 }

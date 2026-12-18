@@ -143,8 +143,8 @@ pub enum Error {
         /// The bucket the access names.
         bucket: String,
     },
-    /// A host's machine or bucket names an account that is neither an account of
-    /// `accounts.<vendor>` nor, for a machine, a host of its locket.
+    /// A host's machine or bucket names an account that is not an account of
+    /// `accounts.<vendor>`.
     #[error("unknown account `{vendor} {account}` for `{host}`")]
     Unaccounted {
         /// The host.
@@ -153,6 +153,14 @@ pub enum Error {
         vendor: Name,
         /// The account named by the machine.
         account: String,
+    },
+    /// A guest names as its host no Mac of its locket.
+    #[error("guest `{guest}` names `{host}`, which is no Mac of its locket")]
+    Unhosted {
+        /// The guest.
+        guest: Name,
+        /// The host it names.
+        host: Name,
     },
     /// A DNS name's records belong to no zone, because no account of a vendor that publishes
     /// names is a suffix of the name.
@@ -204,7 +212,10 @@ impl Error {
             Error::Unaccounted {
                 vendor, account, ..
             } => Some(format!(
-                "configure the account `{account}` in `accounts.{vendor}`, or name a host of the locket"
+                "configure the account `{account}` in `accounts.{vendor}`"
+            )),
+            Error::Unhosted { guest, .. } => Some(format!(
+                "name a host of platform `aarch64-darwin` in `hosts.{guest}.machine.hypervisor.host`"
             )),
             Error::Unzoned(_) => {
                 Some("configure the zone's account in `accounts.<vendor>`".to_owned())

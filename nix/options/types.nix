@@ -15,6 +15,18 @@ let
         vendor: _: builtins.pathExists (../../components/infrastructure + "/${vendor}/${kind}.nix")
       ) (builtins.readDir ../../components/infrastructure)
     );
+
+  # The option of each vendor that declares options of `kind`, as
+  # `components/infrastructure/<vendor>/<kind>.nix` declares them, by vendor.
+  vendors =
+    kind:
+    lib.mapAttrs (
+      vendor: module:
+      lib.mkOption {
+        type = types.submodule module;
+        description = "A ${kind} of `${vendor}`, which its provider creates.";
+      }
+    ) (declared kind);
 in
 {
   # A locket's, a host's, an app's or a module's name: a DNS label.
@@ -29,19 +41,10 @@ in
   # A module, `<module>`, or one of its parts, `<module>/<part>`.
   part = word "${label}(/${label})?" "`<module>` or `<module>/<part>`";
 
-  # One vendor's options of `kind`, as `components/infrastructure/<vendor>/<kind>.nix` declares them for each
-  # vendor that has them: `{ <vendor> = { … }; }`.
-  vendor =
-    kind:
-    types.attrTag (
-      lib.mapAttrs (
-        vendor: module:
-        lib.mkOption {
-          type = types.submodule module;
-          description = "A ${kind} of `${vendor}`, which its provider creates.";
-        }
-      ) (declared kind)
-    );
+  inherit vendors;
+
+  # One vendor's options of `kind`: `{ <vendor> = { … }; }`.
+  vendor = kind: types.attrTag (vendors kind);
 
   # Each vendor's accounts by name, `{ <vendor> = { <account> = { … }; }; }`, with the options
   # `components/infrastructure/<vendor>/account.nix` declares.

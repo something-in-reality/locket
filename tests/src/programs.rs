@@ -2,10 +2,9 @@
 //!
 //! `nix` and `nix-store` are run by [`Nix`](crate::Nix) against the machine's store; the programs
 //! of a switch are run by the machine's [`Machine`](crate::machine::Machine); `sshd -i` with a
-//! configuration echoes its standard input; on a Mac, `hypervisor` is run by its
-//! [`Hypervisor`](crate::hypervisor::Hypervisor); and, on the machine
-//! the command runs on, `sudo`
-//! writes the host's credential, sets the Mac's profile and activates its system. Any other
+//! configuration echoes its standard input; and, on the machine the command runs on, `sudo`
+//! writes the host's credential, sets the Mac's profile and activates its system. A Mac's
+//! activation makes its guests, as its hypervisor's module does ([`Hosts::made`]). Any other
 //! program is not found, and an invocation that a stand-in does not model exits unsuccessfully,
 //! as the real program would reject it.
 
@@ -15,16 +14,13 @@ use std::sync::Weak;
 
 use identity::{Credential, Host};
 use kernel::{Command, Proc, Process};
-use manifest::Class;
 use schema::Name;
 use schema::kernel::Exit;
 use schema::nix::StorePath;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::hosts::Hosts;
-
-/// The hypervisor's command line, on a Mac's `PATH`.
-const HYPERVISOR: &str = "hypervisor";
+use crate::machine::Op;
 
 /// The output of a program and its exit status.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -81,9 +77,7 @@ impl Proc for Programs {
             "sshd",
             "chmod",
         ];
-        let mac = hosts.nix.configured(&self.machine).map(Class::from) == Some(Class::Darwin);
-        let hypervisor = command.program == HYPERVISOR && mac;
-        if !known.contains(&command.program.as_str()) && !hypervisor {
+        if !known.contains(&command.program.as_str()) {
             return Err(io::ErrorKind::NotFound.into());
         }
         let (machine, root) = (self.machine.clone(), self.root.clone());
@@ -126,14 +120,6 @@ async fn run(
         "nix" => hosts.nix.nix(machine, &words).await,
         "nix-store" => hosts.nix.nix_store(machine, &words),
         "chmod" => chmod(&words),
-        HYPERVISOR => {
-            let hypervisor = hosts.hypervisor(machine);
-            let (output, created) = hypervisor.run(&words, stdin);
-            if let Some(guest) = created {
-                hosts.joined(&guest, hypervisor.guests()[&guest].image.clone());
-            }
-            output
-        }
         "sudo" => match words.as_slice() {
             ["/bin/sh", "-c", _, file] if *file == Credential::<Host>::DARWIN_PATH => {
                 write(&root.join(file.trim_start_matches('/')), &stdin)
@@ -145,6 +131,7 @@ async fn run(
                 match activate.trim_end_matches("/activate").parse::<StorePath>() {
                     Ok(system) => {
                         hosts.machine(machine).activated(system);
+                        hosts.made(machine, root);
                         Output::ok(Vec::new())
                     }
                     Err(_) => Output::failed("sudo: not a system's activation", 1),
@@ -154,9 +141,17 @@ async fn run(
         },
         program => {
             let machined = hosts.machine(machine);
+            let activations = |ops: Vec<Op>| {
+                let activated = ops.iter().filter(|op| matches!(op, Op::Activated(_)));
+                activated.count()
+            };
+            let before = activations(machined.ops());
             let output = machined.run(program, &words, root);
             if machined.rebooting() {
                 hosts.rebooted(machine);
+            }
+            if activations(machined.ops()) > before {
+                hosts.made(machine, root);
             }
             output
         }

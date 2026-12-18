@@ -279,7 +279,7 @@ impl Component {
     /// let component: Component =
     ///     "memory = \"1 MiB\"\n[grants]\nfilesystem = { \"guests\" = \"write\" }\n".parse()?;
     /// let settings = BTreeMap::from([("guests".to_owned(), "/var/lib/guests".to_owned())]);
-    /// let grants = component.grants(&Name::from_static("hypervisor"), &settings)?;
+    /// let grants = component.grants(&Name::from_static("google-cloud"), &settings)?;
     /// assert!(grants.filesystem.contains_key("/var/lib/guests"));
     /// # Ok::<(), manifest::Error>(())
     /// ```
@@ -504,7 +504,10 @@ mod tests {
             ],
             ..Grants::default()
         };
-        assert_eq!(component.grants(&HYPERVISOR, &BTreeMap::new()), Ok(granted));
+        assert_eq!(
+            component.grants(&GOOGLE_CLOUD, &BTreeMap::new()),
+            Ok(granted)
+        );
         let refused = "memory = \"1 MiB\"\n[grants]\nhttp = [\"https://api.example.org/\"]\n";
         assert_matches!(refused.parse::<Component>(), Err(Error::Value { .. }));
     }
@@ -520,11 +523,14 @@ mod tests {
             sockets: true,
             ..Grants::default()
         };
-        assert_eq!(component.grants(&HYPERVISOR, &settings), Ok(granted));
+        assert_eq!(component.grants(&GOOGLE_CLOUD, &settings), Ok(granted));
         let unset = Error::Unset {
-            component: HYPERVISOR,
+            component: GOOGLE_CLOUD,
             setting: "guests".to_owned(),
         };
-        assert_eq!(component.grants(&HYPERVISOR, &BTreeMap::new()), Err(unset));
+        assert_eq!(
+            component.grants(&GOOGLE_CLOUD, &BTreeMap::new()),
+            Err(unset)
+        );
     }
 }

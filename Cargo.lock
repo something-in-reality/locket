@@ -2296,19 +2296,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hypervisor"
-version = "1.0.0"
-dependencies = [
- "bytesize",
- "infrastructure",
- "locket",
- "serde",
- "serde_json",
- "wasip3",
- "wit-bindgen",
-]
-
-[[package]]
 name = "iana-time-zone"
 version = "0.1.65"
 source = "registry+https://github.com/rust-lang/crates.io-index"

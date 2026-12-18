@@ -2,7 +2,6 @@
 //! started, lost and recreated; and [`Host`], the handle a test uses to act on one host.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Cursor;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
@@ -16,7 +15,6 @@ use schema::Name;
 use schema::declaration::Declaration;
 
 use crate::clock::Paused;
-use crate::hypervisor::Hypervisor;
 use crate::internet::{Internet, Net, Reach};
 use crate::machine::Machine;
 use crate::nix::Nix;
@@ -62,8 +60,6 @@ pub(crate) struct Hosts {
     /// memory, so every read and write is ordered with the simulation's tasks.
     stores: Mutex<BTreeMap<Name, InMemory>>,
     running: Mutex<BTreeMap<Name, Kernel>>,
-    /// The hypervisor of each Mac.
-    hypervisors: Mutex<BTreeMap<Name, Hypervisor>>,
     me: Weak<Hosts>,
 }
 
@@ -113,7 +109,6 @@ impl Hosts {
             machines: Mutex::default(),
             stores: Mutex::default(),
             running: Mutex::default(),
-            hypervisors: Mutex::default(),
             me: me.clone(),
         })
     }
@@ -266,15 +261,6 @@ impl Hosts {
         self.running.lock().insert(host.clone(), kernel);
     }
 
-    /// Returns the hypervisor of the Mac `host`, created on first use.
-    pub(crate) fn hypervisor(&self, host: &Name) -> Hypervisor {
-        self.hypervisors
-            .lock()
-            .entry(host.clone())
-            .or_default()
-            .clone()
-    }
-
     /// Stops the kernel of `host`, as if its machine were powered off. Returns whether it was
     /// running.
     pub(crate) async fn stop(&self, host: &Name) -> bool {
@@ -309,29 +295,42 @@ impl Hosts {
         let directory = self.directory.join("hosts").join(host.as_str());
         std::fs::remove_dir_all(&directory).expect("the host's directory is removed");
         self.machines.lock().remove(host);
-        self.hypervisors.lock().remove(host);
         self.stores.lock().remove(host);
         self.nix.forget(host);
         self.start(host).await;
     }
 
-    /// Starts `host` in a separate task, as a machine starts once its vendor creates it from the
-    /// raw disk `disk`.
-    pub(crate) fn joined(&self, host: &Name, disk: Vec<u8>) {
-        if let Some(hosts) = self.me.upgrade() {
-            let host = host.clone();
-            tokio::spawn(async move { hosts.join(&host, disk).await });
+    /// Makes each guest of the Mac `mac`, whose root is `root`, as its hypervisor's module does at
+    /// an activation: a guest that does not run and whose credential the Mac's `secrets` placed
+    /// ([`manifest::guest_credential`]) starts with that credential on its ESP. A guest whose
+    /// credential is not placed is not made.
+    pub(crate) fn made(&self, mac: &Name, root: &Path) {
+        let locket = self.nix.locket();
+        for guest in locket.guests(mac) {
+            let placed = root
+                .join("run/secrets")
+                .join(manifest::guest_credential(guest));
+            if let Ok(credential) = std::fs::read(placed) {
+                self.joined(guest, credential);
+            }
         }
     }
 
-    /// Starts `host`, a machine a provider created from the raw disk `disk`, if the files declare
-    /// it and it is not running. It boots with the credential the provider wrote on the disk's
-    /// ESP.
-    async fn join(&self, host: &Name, disk: Vec<u8>) {
+    /// Starts `host` in a separate task, as a machine starts once it is made with `credential`
+    /// on its ESP: by its vendor, or by its Mac's hypervisor.
+    pub(crate) fn joined(&self, host: &Name, credential: Vec<u8>) {
+        if let Some(hosts) = self.me.upgrade() {
+            let host = host.clone();
+            tokio::spawn(async move { hosts.join(&host, credential).await });
+        }
+    }
+
+    /// Starts `host`, a machine made with `credential` on its ESP, if the files declare it and it
+    /// is not running. It boots with that credential.
+    async fn join(&self, host: &Name, credential: Vec<u8>) {
         if self.nix.configured(host).is_none() || self.kernel(host).is_some() {
             return;
         }
-        let credential = crate::vendors::credential(Cursor::new(crate::vendors::esp(disk)));
         let path = self.directories(host).root.join(Hosts::on_disk());
         let directory = path.parent().expect("the credential is in a directory");
         std::fs::create_dir_all(directory).expect("the ESP's directories are created");
@@ -391,12 +390,6 @@ impl Host {
     #[must_use]
     pub fn machine(&self) -> Machine {
         self.hosts.machine(&self.name)
-    }
-
-    /// Returns the hypervisor of the host, a Mac.
-    #[must_use]
-    pub fn hypervisor(&self) -> Hypervisor {
-        self.hosts.hypervisor(&self.name)
     }
 
     /// Returns the directories in which the host's kernel keeps its files, creating them if

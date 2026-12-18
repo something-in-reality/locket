@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
-use std::io;
+use std::io::{self, Cursor};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Weak};
@@ -392,7 +392,8 @@ impl Internet {
                 for instance in made {
                     let host = instance.strip_prefix(&prefix).map(str::parse::<Name>);
                     if let (Some(Ok(host)), Some(disk)) = (host, google.boot(instance)) {
-                        hosts.joined(&host, disk);
+                        let esp = Cursor::new(crate::vendors::esp(disk));
+                        hosts.joined(&host, crate::vendors::credential(esp));
                     }
                 }
                 Some(answer)

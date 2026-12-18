@@ -51,7 +51,6 @@ pub(crate) const NIXOS: Name = Name::from_static("nixos");
 pub(crate) const EDGE: Name = Name::from_static("edge");
 pub(crate) const CLOUDFLARE: Name = Name::from_static("cloudflare");
 pub(crate) const GOOGLE_CLOUD: Name = Name::from_static("google-cloud");
-pub(crate) const HYPERVISOR: Name = Name::from_static("hypervisor");
 
 /// The fixture locket as a deploy reads it.
 pub(crate) struct Fixture {

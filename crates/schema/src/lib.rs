@@ -256,6 +256,7 @@ impl Transient for identity::Error {
             | identity::Error::Signature
             | identity::Error::Version { .. }
             | identity::Error::Level { .. }
+            | identity::Error::Base64 { .. }
             | identity::Error::Decode { .. } => false,
         }
     }

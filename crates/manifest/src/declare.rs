@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 use crate::files::filed;
 use crate::secrets::{self, Note};
 use crate::{
-    Account, Class, Definition, Error, Evaluation, Locket, Manifest, Place, Printed, Role,
+    Account, Class, Definition, Error, Evaluation, Locket, Machine, Manifest, Place, Printed, Role,
     SecretFile, accounts,
 };
 
@@ -177,7 +177,9 @@ impl Manifest<'_> {
     /// [`Error::Served`] for hostnames that form no port table ([`Table::of`]),
     /// [`Error::StatedTwice`] for a topic declared twice, [`Error::Settled`] for a setting that
     /// locket provides, [`Error::Unset`] for a grant of a setting that has no value, the errors of
-    /// [`secrets`](Manifest::secrets), [`Error::Unprovided`] for a machine whose vendor no component provides, and the errors of
+    /// [`secrets`](Manifest::secrets), [`Error::Unprovided`] for a machine whose vendor no component provides,
+    /// [`Error::Unhosted`] for a guest whose host is no Mac of the locket, [`Error::Unopened`]
+    /// for a Mac with a guest that runs no component that places sealed files, and the errors of
     /// `routed`.
     pub fn declare(
         &self,
@@ -283,48 +285,66 @@ impl Manifest<'_> {
         for (name, host) in &locket.hosts {
             let evaluation = evaluations.get(name);
             let mut configured = None;
-            if let Some(made) = &host.machine {
-                let vendor = &made.vendor;
-                let provided = release
-                    .get(vendor)
-                    .is_some_and(|stated| commands(locket, vendor, stated))
-                    || placements
+            match &host.machine {
+                Some(Machine::Provided(made)) => {
+                    let vendor = &made.vendor;
+                    let provided = release
                         .get(vendor)
-                        .is_some_and(|hosts| !hosts.is_empty());
-                if !provided {
-                    return Err(Error::Unprovided {
-                        host: name.clone(),
-                        vendor: vendor.clone(),
+                        .is_some_and(|stated| commands(locket, vendor, stated))
+                        || placements
+                            .get(vendor)
+                            .is_some_and(|hosts| !hosts.is_empty());
+                    if !provided {
+                        return Err(Error::Unprovided {
+                            host: name.clone(),
+                            vendor: vendor.clone(),
+                        });
+                    }
+                    // For an edge, the vendor's firewall admits the same ports as the edge's own
+                    // firewall. For any other host, it admits nothing.
+                    let ports = match evaluation {
+                        Some(evaluation) if host.roles.contains(&Role::Edge) => {
+                            evaluation.firewall.clone()
+                        }
+                        _ => machine::Ports {
+                            tcp: Vec::new(),
+                            udp: Vec::new(),
+                        },
+                    };
+                    let account = locket.account(&accounts, name, made)?;
+                    let settings =
+                        serde_json::Value::Object(made.options.settings.clone()).to_string();
+                    machines
+                        .entry(account.clone())
+                        .or_default()
+                        .push(machine::Machine {
+                            host: name.to_string(),
+                            platform: host.platform,
+                            settings: settings.clone(),
+                            credential: credential(root, locket, name).to_bytes().to_vec(),
+                            ports,
+                        });
+                    configured = Some(declaration::Machine {
+                        provider: vendor.clone(),
+                        account: account.name,
+                        settings,
                     });
                 }
-                // For an edge, the vendor's firewall admits the same ports as the edge's own firewall.
-                // For any other host, it admits nothing.
-                let ports = match evaluation {
-                    Some(evaluation) if host.roles.contains(&Role::Edge) => {
-                        evaluation.firewall.clone()
-                    }
-                    _ => machine::Ports {
-                        tcp: Vec::new(),
-                        udp: Vec::new(),
-                    },
-                };
-                let account = locket.account(&accounts, name, made)?;
-                let settings = serde_json::Value::Object(made.options.settings.clone()).to_string();
-                machines
-                    .entry(account.clone())
-                    .or_default()
-                    .push(machine::Machine {
-                        host: name.to_string(),
-                        platform: host.platform,
-                        settings: settings.clone(),
-                        credential: credential(root, locket, name).to_bytes().to_vec(),
-                        ports,
+                Some(Machine::Guest(guest)) => {
+                    let mac = locket.mac(name, guest)?;
+                    let opener = (components.iter_mut()).find(|(_, component)| {
+                        let exports = &component.world.exports;
+                        component.runs_on(mac) && exports.iter().any(|export| export == OPENER)
                     });
-                configured = Some(declaration::Machine {
-                    provider: vendor.clone(),
-                    account: account.name,
-                    settings,
-                });
+                    let Some((placer, component)) = opener else {
+                        return Err(Error::Unopened(mac.clone()));
+                    };
+                    let setting = guest_credential(name);
+                    let value = credential(root, locket, name).to_base64();
+                    let sealed = Setting::seal(&seed.child(mac), placer.as_str(), &setting, &value);
+                    seal(component, setting, mac.clone(), sealed);
+                }
+                None => {}
             }
             let declared = declaration::Host {
                 id: seed.child(name).id(),
@@ -770,6 +790,14 @@ fn certify(declaration: &mut Declaration, table: &Table, locket: &Seed<identity:
     }
 }
 
+/// Returns the setting of the component that places sealed files on a Mac that holds the
+/// credential of its guest `guest`, which the component places at that name: `<guest>.cred`.
+/// The Mac's hypervisor writes it on the guest's ESP when it makes the guest's disk (lib.nix).
+#[must_use]
+pub fn guest_credential(guest: &Name) -> String {
+    format!("{guest}.cred")
+}
+
 /// Returns the credential of the host `host` of `locket`, minted from the root key `root`, on
 /// the locket's relay.
 fn credential(root: &Seed<Root>, locket: &Locket, host: &Name) -> Credential<identity::Host> {
@@ -829,6 +857,7 @@ fn routed(declaration: &Declaration) -> Result<(), Error> {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
+    use identity::Credential;
     use p256::pkcs8::DecodePrivateKey as _;
     use schema::declaration::{self, Declaration, Mode, Platform, Setting, World};
     use schema::edge::Conflict;
@@ -1031,14 +1060,14 @@ mod tests {
     fn a_machines_vendor_has_a_provider() {
         let mut fixture = Fixture::new();
         let vendor = Name::from_static("absent");
-        fixture.host(&MAC).machine = Some(Vendored {
+        fixture.host(&ARM).machine = Some(Machine::Provided(Vendored {
             vendor: vendor.clone(),
-            options: Machine {
-                account: Accounted::Host(EXETER),
+            options: Provided {
+                account: "acme".to_owned(),
                 settings: serde_json::Map::new(),
             },
-        });
-        let unprovided = Error::Unprovided { host: MAC, vendor };
+        }));
+        let unprovided = Error::Unprovided { host: ARM, vendor };
         assert_eq!(fixture.declare(), Err(unprovided));
     }
 
@@ -1097,7 +1126,6 @@ mod tests {
             .map(|(name, component)| (name, component.hosts))
             .collect();
         let stated = BTreeMap::from([
-            (HYPERVISOR, vec![MAC]),
             (Name::from_static("nix"), vec![ARM, EXETER, MAC]),
             (Name::from_static("nix-darwin"), vec![MAC]),
             (NIXOS, vec![ARM, EXETER]),
@@ -1327,16 +1355,57 @@ mod tests {
     }
 
     #[test]
+    fn a_guests_credential_is_sealed_to_its_mac_alone_and_no_provider_makes_it() {
+        let mut fixture = Fixture::new();
+        fixture.host(&ARM).machine = Some(Machine::Guest(Guest {
+            host: MAC,
+            memory: "4GiB".to_owned(),
+            disk: "20GiB".to_owned(),
+        }));
+        let declared = fixture.declare().expect("the fixture's declaration");
+        assert!(declared.machines.is_empty(), "{:?}", declared.machines);
+        let declaration = fixture.declaration();
+        assert_eq!(declaration.hosts[&ARM].machine, None);
+        let setting = guest_credential(&ARM);
+        assert_eq!(setting, "arm.cred");
+        let Some(Setting::Sealed(sealed)) = declaration.components[&SECRETS].settings.get(&setting)
+        else {
+            panic!("the guest's credential is no sealed setting of `secrets`");
+        };
+        assert_eq!(sealed.keys().collect::<Vec<_>>(), [&MAC]);
+        let opened = Setting::open(
+            &fixture.seed(&MAC),
+            SECRETS.as_str(),
+            &setting,
+            &sealed[&MAC],
+        );
+        let opened = opened.expect("it opens on the Mac");
+        let credential = Credential::<identity::Host>::try_from(opened.as_bytes());
+        let credential = credential.expect("the guest's credential, in base64");
+        assert_eq!(credential.seed().id(), fixture.seed(&ARM).id());
+        fixture.host(&ARM).machine = Some(Machine::Guest(Guest {
+            host: EXETER,
+            memory: "4GiB".to_owned(),
+            disk: "20GiB".to_owned(),
+        }));
+        let unhosted = Error::Unhosted {
+            guest: ARM,
+            host: EXETER,
+        };
+        assert_eq!(fixture.declare().map(|_| ()), Err(unhosted));
+    }
+
+    #[test]
     fn only_an_edge_admits_ports_from_the_internet() {
         let mut fixture = Fixture::new();
         for host in [ARM, EXETER] {
-            fixture.host(&host).machine = Some(Vendored {
+            fixture.host(&host).machine = Some(Machine::Provided(Vendored {
                 vendor: GOOGLE_CLOUD,
-                options: Machine {
-                    account: Accounted::Account("acme".to_owned()),
+                options: Provided {
+                    account: "acme".to_owned(),
                     settings: serde_json::Map::new(),
                 },
-            });
+            }));
         }
         let declared = fixture.declare().expect("the fixture's declaration");
         let acme = fixture.account(&GOOGLE_CLOUD, "acme");

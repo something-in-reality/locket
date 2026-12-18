@@ -171,6 +171,28 @@ in
               ];
             inherit got;
           };
+        "a Mac's guest is its `services.hypervisor.guests`: memory, disk, image and credential" =
+          let
+            guested = self.lib.outputs { self = ./checks/guest; };
+            guest = guested.darwinConfigurations.mac.config.services.hypervisor.guests.vm;
+            got = {
+              inherit (guest) memory disk credentials;
+              image = builtins.unsafeDiscardStringContext guest.image;
+              module = guested.nixosConfigurations.vm.options ? hypervisor;
+            };
+            image = guested.packages.aarch64-linux.image;
+          in
+          {
+            held =
+              got == {
+                memory = "4GiB";
+                disk = "20GiB";
+                credentials.locket = "/run/secrets/vm.cred";
+                image = builtins.unsafeDiscardStringContext "${image}/base-aarch64-linux.raw.zst";
+                module = true;
+              };
+            inherit got;
+          };
         "a host's name that two lockets of the directory declare is refused" =
           let
             got = builtins.tryEval (

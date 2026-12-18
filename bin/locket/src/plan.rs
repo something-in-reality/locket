@@ -2,7 +2,7 @@
 //! providers' changes it applies after consent.
 //!
 //! A plan contains the declaration's changes from the one the hosts run, every grant, each
-//! provider's plan for the resources the files configure in its accounts, each provider asked only
+//! provider's plan for the resources the files configure in its accounts, each zone asked only
 //! after the declaration is sent ([`Late`]), with what the person consents to it changing, and
 //! each store path a builder will build. The plan's [`Display`](fmt::Display) output is what the
 //! person reads.
@@ -83,7 +83,7 @@ impl Providers<'_> {
         request: &R,
     ) -> schema::Result<R::Response> {
         let message = || Message::from(request.clone());
-        send(self.kernel, asked.host(), &asked.vendor, message, ASK).await
+        send(self.kernel, None, &asked.vendor, message, ASK).await
     }
 
     /// Returns the plan of each account in `stated` for the resources configured in it.
@@ -182,7 +182,7 @@ impl Providers<'_> {
             value: request.clone(),
             streams: streams(),
         };
-        match send(self.kernel, asked.host(), &asked.vendor, message, ASK).await {
+        match send(self.kernel, None, &asked.vendor, message, ASK).await {
             Ok(outcome) => {
                 writeln!(out, "{}", self::outcome(asked, change, &outcome))?;
                 Ok(matches!(outcome, Outcome::Made(_) | Outcome::Deleted))
@@ -195,22 +195,21 @@ impl Providers<'_> {
     }
 }
 
-/// A provider asked for its plan only after the declaration is sent to the hosts: a machine
-/// provider whose host has no declaration, or a zone with a name that points at an edge whose
-/// addresses are not yet known. The person consents to the resources it names, and its plan may
-/// create or update those and change nothing else.
+/// A zone asked for its plan only after the declaration is sent to the hosts: a zone with a name
+/// that points at an edge whose addresses are not yet known. The person consents to the records
+/// it names, and its plan may create or update those and change nothing else.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Late {
     /// The account.
     pub(crate) asked: Account,
-    /// The names of the resources its plan may create or update.
+    /// The owner names of the records its plan may create or update.
     pub(crate) consented: BTreeSet<String>,
 }
 
 impl Late {
     /// Returns each change of `plan` that the person did not consent to: any but creating or
-    /// updating a resource of a name in [`consented`](Late::consented), which names a machine by
-    /// its host and a record by its owner name, its type after a space.
+    /// updating a record whose owner name, before the space and its type, is in
+    /// [`consented`](Late::consented).
     #[must_use]
     pub(crate) fn unconsented<'a>(&self, plan: &'a [Change]) -> Vec<&'a Change> {
         let named = |name: &str| {
@@ -251,8 +250,6 @@ pub(crate) struct Plan {
     pub(crate) declaration: Declaration,
     /// Each machine provider's plan.
     pub(crate) machines: Vec<Planned<Vec<machine::Machine>>>,
-    /// Each machine provider whose host has no declaration, asked after the hosts receive it.
-    pub(crate) late_machines: Vec<Late>,
     /// Each bucket provider's plan.
     pub(crate) buckets: Vec<Planned<Vec<bucket::Bucket>>>,
     /// Each account whose provider returned an error for its buckets' access, with the error.
@@ -270,9 +267,9 @@ pub(crate) struct Plan {
 
 impl Plan {
     /// Returns the plan for the files `prepared` and the state `observed`, with the root key
-    /// `root`, asking each provider through `providers`, except those that
-    /// are [`Late`]: a machine provider whose host has no declaration, and a zone with a name that
-    /// points at an edge whose machine the plan creates or whose addresses are not known.
+    /// `root`, asking each provider through `providers`, except each zone that is [`Late`]: one
+    /// with a name that points at an edge whose machine the plan creates or whose addresses are
+    /// not known.
     ///
     /// # Errors
     ///
@@ -285,18 +282,9 @@ impl Plan {
         prepared: &Prepared,
     ) -> Result<Plan, manifest::Error> {
         let declared = &prepared.declared;
-        let holding = observed.holding();
-        let waits =
-            |account: &Account| (account.host()).is_some_and(|host| !holding.contains(host));
-        let (late_machines, asked): (Vec<_>, Vec<_>) = (providers
-            .configured(MACHINE, &declared.machines))
-        .into_iter()
-        .partition(|(account, _)| waits(account));
-        let late_machines = late_machines.into_iter().map(|(asked, stated)| Late {
-            asked,
-            consented: stated.into_iter().map(|machine| machine.host).collect(),
-        });
-        let machines = providers.plan(asked).await;
+        let machines = providers
+            .plan(providers.configured(MACHINE, &declared.machines))
+            .await;
         let (listed, unlisted) = providers
             .listed(machines.iter().map(|planned| &planned.asked))
             .await;
@@ -338,7 +326,6 @@ impl Plan {
             running: observed.declaration().cloned(),
             declaration,
             machines,
-            late_machines: late_machines.collect(),
             buckets,
             unaccessed,
             records,
@@ -373,13 +360,6 @@ impl Plan {
             .is_some_and(|running| same(running, &self.declaration))
     }
 
-    /// Returns each host whose machine a late plan may create.
-    #[must_use]
-    pub(crate) fn late_hosts(&self) -> BTreeSet<Name> {
-        let consented = self.late_machines.iter().flat_map(|late| &late.consented);
-        consented.filter_map(|host| host.parse().ok()).collect()
-    }
-
     /// Returns whether the plan changes anything: the declaration, or a provider's account now
     /// or after the declaration is sent.
     #[must_use]
@@ -391,9 +371,7 @@ impl Plan {
             || self.buckets.iter().any(|planned_| planned(&planned_.plan))
             || self.records.iter().any(|planned_| planned(&planned_.plan))
             || self.accounts.iter().any(|planned_| planned(&planned_.plan))
-            || (self.late_machines.iter())
-                .chain(&self.late_records)
-                .any(|late| !late.consented.is_empty())
+            || (self.late_records.iter()).any(|late| !late.consented.is_empty())
     }
 
     /// Returns whether a provider failed to return a plan, a bucket access, or a list of its
@@ -437,7 +415,7 @@ impl Plan {
 
 impl fmt::Display for Plan {
     /// Writes the plan, one item per line: the notes from the files, the declaration's changes
-    /// and every grant, each provider's changes or its error, each late provider with what it may
+    /// and every grant, each provider's changes or its error, each late zone with what it may
     /// create or update, and each store path a builder will build.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut lines: Vec<Line> = self
@@ -456,7 +434,7 @@ impl fmt::Display for Plan {
         lines.extend(self.buckets.iter().flat_map(planned));
         lines.extend(self.records.iter().flat_map(planned));
         lines.extend(self.accounts.iter().flat_map(planned));
-        let late = self.late_machines.iter().chain(&self.late_records);
+        let late = self.late_records.iter();
         lines.extend(late.filter(|late| !late.consented.is_empty()).map(|late| {
             let names: Vec<&str> = late.consented.iter().map(String::as_str).collect();
             let text = format!(

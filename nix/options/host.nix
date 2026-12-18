@@ -7,7 +7,7 @@
 }:
 let
   inherit (lib) mkOption types;
-  inherit (import ./types.nix lib) part user vendor;
+  inherit (import ./types.nix lib) part user vendors;
 in
 {
   options = {
@@ -18,9 +18,19 @@ in
     };
 
     machine = mkOption {
-      type = types.nullOr (vendor "machine");
+      type = types.nullOr (
+        types.attrTag (
+          vendors "machine"
+          // {
+            hypervisor = mkOption {
+              type = types.submodule ./guest.nix;
+              description = "A guest of a Mac of the locket: the Mac's configuration, which the Mac's hypervisor makes and runs.";
+            };
+          }
+        )
+      );
       default = null;
-      description = "The vendor whose provider creates the host's machine, with that vendor's options; null for a machine a person installs.";
+      description = "The vendor whose provider creates the host's machine, with that vendor's options, or `hypervisor`, a guest of a Mac; null for a machine a person installs.";
     };
 
     roles = mkOption {

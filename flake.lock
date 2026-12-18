@@ -68,12 +68,13 @@
         ]
       },
       "locked": {
-        "lastModified": 1797145830,
-        "narHash": "sha256-l6rzqQumFN89pTSOwcyKl6swfW67tzOKWIbzguJ1raA=",
-        "owner": "something-in-reality",
-        "repo": "hypervisor",
-        "rev": "d8daa5c4f76d84b31c0890564f167c65e7a85c29",
-        "type": "github"
+        "lastModified": 1797622276,
+        "narHash": "sha256-snyAty+/DpSlJytEsISjmqlDtUw7einKHTCLSc8FVaQ=",
+        "ref": "main",
+        "rev": "0656c2ed94d0e5e3d61447db44f6f4987adf15ee",
+        "revCount": 356,
+        "type": "git",
+        "url": "file:///home/dyl/code/hypervisor"
       },
       "original": {
         "owner": "something-in-reality",

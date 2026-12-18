@@ -4,20 +4,15 @@
 use std::assert_matches;
 
 use manifest::{Bucket, Locket};
-use schema::declaration::Platform;
 use schema::provider::{Account, bucket};
-use schema::test::{CLOUD, LAPTOP};
+use schema::test::CLOUD;
 use schema::{Hostname, Name};
 use serde_json::{Value, json};
-use tests::hypervisor::Guest;
 use tests::vendors::{OWNER, PROJECT, ZONE};
-use tests::{Builder, Exit, Sim, Verb, each_seed, host, locket, machine};
+use tests::{Builder, Exit, Sim, Verb, each_seed, locket, machine};
 
 /// The provider of the project [`PROJECT`].
 static GOOGLE: Name = Name::from_static("google-cloud");
-
-/// The guest of the laptop, which its hypervisor creates.
-const VM: Name = Name::from_static("vm");
 
 /// Returns the builder of `locket` with the zone's settings, which configure its setting `ssl`,
 /// and the GitHub owner's, which list one member and one repository.
@@ -37,26 +32,21 @@ fn accounts(mut locket: Locket) -> Builder {
     Sim::builder(locket)
 }
 
-/// Returns the canonical locket with `cloud` in the zone `zone`, a relay, which bucket access is
-/// federated from, and the guest [`VM`] with `memory`.
-fn configured(zone: &str, memory: &str) -> Locket {
+/// Returns the canonical locket with `cloud` in the zone `zone` and a relay, which bucket access
+/// is federated from.
+fn configured(zone: &str) -> Locket {
     let mut locket = locket();
     locket.relay = Some(Hostname::from_static("relay.example.org"));
     let cloud = locket.hosts.get_mut(&CLOUD).expect("cloud");
     cloud.machine = Some(machine(json!({ "google-cloud": {
         "account": PROJECT, "zone": zone, "machine-type": "c4a-standard-1",
     }})));
-    let mut vm = host(Platform::Aarch64Linux, []);
-    vm.machine = Some(machine(json!({ "hypervisor": {
-        "host": LAPTOP.as_str(), "memory": memory, "disk": "20GiB",
-    }})));
-    locket.hosts.insert(VM, vm);
     locket
 }
 
-/// The things in the accounts that the locket did not create: a record of the zone, an instance
-/// and a bucket of the project, and a guest of the laptop.
-type Foreign = (Option<Value>, Option<Value>, Option<Value>, Option<Guest>);
+/// The things in the accounts that the locket did not create: a record of the zone, and an
+/// instance and a bucket of the project.
+type Foreign = (Option<Value>, Option<Value>, Option<Value>);
 
 /// Returns the things of [`Foreign`] in `sim`.
 fn foreign(sim: &Sim) -> Foreign {
@@ -65,12 +55,10 @@ fn foreign(sim: &Sim) -> Foreign {
         .into_iter()
         .find(|record| record["name"] == "www.example.org");
     let google = sim.google();
-    let guests = sim.host(&LAPTOP).hypervisor().guests();
     (
         record,
         google.resource("instances", "other").cloned(),
         google.buckets.get("other").cloned(),
-        guests.get(&Name::from_static("other")).cloned(),
     )
 }
 
@@ -82,7 +70,7 @@ fn a_plan_after_a_deploy_is_empty_and_nothing_foreign_changes() {
             account: PROJECT.to_owned(),
             directory: "/run/buckets/backup".to_owned(),
         };
-        let sim = accounts(configured("australia-southeast1-b", "4GiB"))
+        let sim = accounts(configured("australia-southeast1-b"))
             .evaluate(&CLOUD, move |evaluation| {
                 evaluation.buckets.insert("backup".to_owned(), backup);
             })
@@ -110,19 +98,10 @@ fn a_plan_after_a_deploy_is_empty_and_nothing_foreign_changes() {
             .insert("other".to_owned(), other);
         let other = json!({ "name": "other", "location": "US", "storageClass": "STANDARD" });
         sim.google().buckets.insert("other".to_owned(), other);
-        let other = Guest {
-            memory: "2GiB".to_owned(),
-            disk: "10GiB".to_owned(),
-            labels: [("locket".to_owned(), "another".to_owned())].into(),
-            image: Vec::new(),
-        };
-        sim.host(&LAPTOP)
-            .hypervisor()
-            .insert(Name::from_static("other"), other);
         let held = foreign(&sim);
         for locket in [
-            configured("australia-southeast1-b", "4GiB"),
-            configured("australia-southeast1-a", "8GiB"),
+            configured("australia-southeast1-b"),
+            configured("australia-southeast1-a"),
         ] {
             sim.configure(|configured| *configured = locket);
             sim.deploy().await;

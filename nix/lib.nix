@@ -81,6 +81,9 @@ let
   # The Mac whose hypervisor runs `host` as a guest, or null.
   guestOf = host: host.machine.hypervisor.host or null;
 
+  # The guests of the host `name` of the locket `locket`, by name.
+  guestsOf = locket: name: lib.filterAttrs (_: host: guestOf host == name) (hostsOf locket);
+
   # The parts the entry `entry` of a host's `modules` names, by their paths in the directory: the
   # part `<module>/<part>`, or each directory of the module `<module>`.
   parts =
@@ -154,15 +157,22 @@ let
 
   # The system of the host `name`, configured as `host` by the locket `locket`, read as `of`, whose
   # systems are `composed`, by host: on NixOS the profile `host`, on a Mac the kernel's module, with
-  # the kernel enabled, and its name, roles, users, locket and relay; on a Mac with a guest, the
-  # hypervisor on the kernel's PATH; on a guest, the hypervisor's guest module; on an edge, the
-  # firewall admitting HTTP, HTTPS and every host's `locket.serve` public ports; each part of its
-  # `modules` and of its users, refused by the module system where of another class; and, with
-  # users, hjem placing their parts' and their own `home/`.
+  # the kernel enabled, and its name, roles, users, locket and relay; on a Mac with guests, each
+  # guest as the hypervisor's `services.hypervisor.guests.<guest>`; on a guest, the hypervisor's
+  # guest module; on an edge, the firewall admitting HTTP, HTTPS and every host's `locket.serve`
+  # public ports; each part of its `modules` and of its users, refused by the module system where
+  # of another class; and, with users, hjem placing their parts' and their own `home/`.
+  #
+  # A guest's disk is made from its platform's image, and its credential is the systemd
+  # credential `locket` that its kernel loads from its ESP (nixos.nix). The command seals the
+  # credential to the Mac, whose `secrets` places it at `<guest>.cred` in
+  # `locket.secretsDirectory` (manifest's `guest_credential`); the hypervisor's activation reads
+  # it as root and writes it on the ESP of the disk it makes, and of no disk after.
   system =
     locket: of: composed: name: host:
     let
       class = classOf host.platform;
+      guests = guestsOf locket name;
       taken = lib.concatMap parts host.modules;
       # The public ports of every host's served hostnames, which an edge serves.
       forwarded = lib.concatMap (
@@ -204,19 +214,28 @@ let
             );
           })
         ]
-        ++
-          lib.optionals
-            (class == "darwin" && lib.any (other: guestOf other == name) (lib.attrValues (hostsOf locket)))
-            [
-              self.inputs.hypervisor.darwinModules.default
-              (
-                { config, ... }:
-                {
-                  services.hypervisor.enable = true;
-                  launchd.daemons.locket.path = [ (dirOf config.services.hypervisor.command) ];
-                }
-              )
-            ]
+        ++ lib.optionals (class == "darwin" && guests != { }) [
+          self.inputs.hypervisor.darwinModules.default
+          (lib.setDefaultModuleLocation of.file (
+            { config, ... }:
+            {
+              assertions = lib.mapAttrsToList (guest: _: {
+                assertion = !(config.locket.secrets ? "${guest}.cred");
+                message = "`locket.secrets.\"${guest}.cred\"` is where the credential of the guest `${guest}` is placed";
+              }) guests;
+              services.hypervisor = {
+                enable = true;
+                guests = lib.mapAttrs (guest: configured: {
+                  inherit (configured.machine.hypervisor) memory disk;
+                  image = "${
+                    import ./image.nix { inherit self; } configured.platform
+                  }/base-${configured.platform}.raw.zst";
+                  credentials.locket = "${config.locket.secretsDirectory}/${guest}.cred";
+                }) guests;
+              };
+            }
+          ))
+        ]
         ++ lib.optional (class == "nixos" && guestOf host != null) self.inputs.hypervisor.nixosModules.guest
         ++ lib.optional (class == "nixos" && lib.elem "edge" host.roles) (
           lib.setDefaultModuleLocation of.file {

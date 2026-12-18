@@ -6,7 +6,7 @@ use std::fmt;
 
 use schema::Name;
 
-use crate::{Error, Locket, SecretFile};
+use crate::{Error, Locket, Machine, SecretFile};
 
 /// A locket's directory: each locket it declares, and each sealed file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,49 +17,25 @@ pub struct Files {
     pub sealed: BTreeSet<SecretFile>,
 }
 
-/// A vendor's account: the vendor, the account's name, and where the vendor's provider runs.
+/// A vendor's account, `accounts.<vendor>.<account>`, whose provider runs in the operator's
+/// kernel.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Account {
     /// The vendor; its provider is the component with the same name.
     pub vendor: Name,
     /// The account's name.
     pub name: String,
-    /// Where the provider runs.
-    pub at: At,
-}
-
-/// Where an account's provider runs.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum At {
-    /// In the operator's kernel, with the account's settings.
-    Command {
-        /// The options of `accounts.<vendor>.<account>`, as JSON.
-        settings: String,
-    },
-    /// On a host of the locket.
-    Host(Name),
+    /// The account's options, as JSON.
+    pub settings: String,
 }
 
 impl Account {
-    /// Returns the account as its provider receives it. An account of a host has empty settings.
+    /// Returns the account as its provider receives it.
     #[must_use]
     pub fn provided(&self) -> schema::provider::Account {
-        let settings = match &self.at {
-            At::Command { settings } => settings.clone(),
-            At::Host(_) => String::new(),
-        };
         schema::provider::Account {
             name: self.name.clone(),
-            settings,
-        }
-    }
-
-    /// Returns the host that runs the account's provider, or `None` for the operator's kernel.
-    #[must_use]
-    pub fn host(&self) -> Option<&Name> {
-        match &self.at {
-            At::Command { .. } => None,
-            At::Host(host) => Some(host),
+            settings: self.settings.clone(),
         }
     }
 }
@@ -86,9 +62,9 @@ impl Files {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unaccounted`] for a machine whose account is neither an account of
-    /// `accounts.<vendor>` nor a host of its locket, and [`Error::Grammar`] for a sealed file at
-    /// a path where no sealed file belongs.
+    /// Returns [`Error::Unaccounted`] for a provider's machine whose account is not one of
+    /// `accounts.<vendor>`, [`Error::Unhosted`] for a guest whose host is not a Mac of its locket,
+    /// and [`Error::Grammar`] for a sealed file at a path where no sealed file belongs.
     pub fn new<'a>(
         lockets: BTreeMap<Name, Locket>,
         sealed: impl IntoIterator<Item = &'a str>,
@@ -96,8 +72,14 @@ impl Files {
         for locket in lockets.values() {
             let accounts = accounts(locket);
             for (host, configured) in &locket.hosts {
-                if let Some(machine) = &configured.machine {
-                    locket.account(&accounts, host, machine)?;
+                match &configured.machine {
+                    Some(Machine::Provided(machine)) => {
+                        locket.account(&accounts, host, machine)?;
+                    }
+                    Some(Machine::Guest(guest)) => {
+                        locket.mac(host, guest)?;
+                    }
+                    None => {}
                 }
             }
         }
@@ -141,9 +123,7 @@ pub fn accounts(locket: &Locket) -> BTreeSet<Account> {
             accounts.iter().map(move |(name, options)| Account {
                 vendor: vendor.clone(),
                 name: name.clone(),
-                at: At::Command {
-                    settings: options.to_string(),
-                },
+                settings: options.to_string(),
             })
         })
         .collect()
@@ -189,29 +169,25 @@ mod tests {
     }
 
     #[test]
-    fn a_machines_account_is_configured_or_a_host() {
+    fn a_guests_host_is_a_mac_of_its_locket() {
         let guest = |host: Name| {
             let mut lockets = Fixture::new().printed.lockets;
             let fixture = lockets.get_mut(&FIXTURE).expect("the fixture");
-            let mac = fixture.hosts.get_mut(&MAC).expect("the Mac");
-            mac.machine = Some(Vendored {
-                vendor: HYPERVISOR,
-                options: Machine {
-                    account: Accounted::Host(host),
-                    settings: serde_json::Map::new(),
-                },
-            });
+            let arm = fixture.hosts.get_mut(&ARM).expect("a Linux host");
+            arm.machine = Some(Machine::Guest(Guest {
+                host,
+                memory: "4GiB".to_owned(),
+                disk: "20GiB".to_owned(),
+            }));
             Files::new(lockets, [])
         };
-        let files = guest(EXETER).expect("the files");
-        let machine = files.lockets[&FIXTURE].hosts[&MAC].machine.clone();
-        let account = machine.map(|machine| machine.options.account);
-        assert_eq!(account, Some(Accounted::Host(EXETER)));
-        let unaccounted = Error::Unaccounted {
-            host: MAC,
-            vendor: HYPERVISOR,
-            account: "studio".to_owned(),
-        };
-        assert_eq!(guest(Name::from_static("studio")), Err(unaccounted));
+        assert!(guest(MAC).is_ok());
+        for host in [EXETER, Name::from_static("studio")] {
+            let unhosted = Error::Unhosted {
+                guest: ARM,
+                host: host.clone(),
+            };
+            assert_eq!(guest(host), Err(unhosted));
+        }
     }
 }

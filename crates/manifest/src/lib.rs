@@ -33,13 +33,13 @@ mod secrets;
 pub mod test;
 
 pub use component::{Class, Component, Definition, Place};
-pub use declare::{Declared, apps, command};
+pub use declare::{Declared, apps, command, guest_credential};
 pub use error::Error;
 pub use evaluated::{Bucket, Evaluation, Flake, Input, Printed, Record, System};
-pub use files::{Account, At, Files, accounts};
+pub use files::{Account, Files, accounts};
 pub use host_file::HostFile;
 pub use locket::{
-    Accounted, App, BucketOptions, Host, InvalidPart, Locket, Machine, Part, Role, Vendored,
+    App, BucketOptions, Guest, Host, InvalidPart, Locket, Machine, Part, Provided, Role, Vendored,
 };
 pub use records::{Addressed, Pending};
 pub use secret::{SecretFile, SecretName, UserName};

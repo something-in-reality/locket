@@ -354,17 +354,23 @@ which reaches the internet from the nearest edge, and answers the relay's access
 **Secrets.** The kernel decrypts what is encrypted for its host; `secrets` writes it to a memory
 filesystem, and keeps each bucket's token file current using `locket:kernel/identity`.
 
+**Guests.** A guest of a Mac, `hosts.<guest>.machine.hypervisor = { host, memory, disk }`, is
+no provider's machine but the Mac's configuration: lib.nix states it as the Mac's
+`services.hypervisor.guests.<guest>`, with its platform's image, and the hypervisor's own module
+applies it at each activation. Its home and sound are the hypervisor's defaults. The command
+seals the guest's credential to the Mac (in base64, as a setting is text), and the Mac's
+`secrets` places it at `/run/secrets/<guest>.cred`; the hypervisor reads it as root when it makes
+the guest's disk and writes it on the disk's ESP as the systemd credential `locket`. The
+credential is opened on the Mac alone, is in no plan and no store path, and the hypervisor knows
+nothing of locket.
+
 **Providers.** A *provider* is a component for one vendor *account*. Every resource interface
 of `locket:infrastructure` (`machine`, `dns`, `bucket`, `account`) has the same shape: `plan`
 returns the changes, computed by one diff of the configured resources against the existing ones;
 `apply` makes one change that a person approved and returns the outcome. `machine`'s `apply`
 receives the platform's image as a stream. A provider is granted only what it needs to
-reach its vendor: an API host and its token, or a program on the host it runs on. It records
-itself as the *owner* of each resource it creates and changes nothing it does not own. A guest
-of a Mac is a machine, and its provider runs on that Mac and runs the hypervisor's command line
-(`list --json`, `apply`, `delete`), with the owner as a label. A guest is configured with
-`{ host, memory, disk }` and no other key; its home and sound are the hypervisor's defaults. A
-bucket's access is federated where the vendor supports it: the vendor exchanges the host's own
+reach its vendor: an API host and its token. It records itself as the *owner* of each resource
+it creates and changes nothing it does not own. A bucket's access is federated where the vendor supports it: the vendor exchanges the host's own
 token, issued by the locket's relay, so no vendor key is stored.
 
 ## The command
@@ -381,13 +387,15 @@ when interrupted; `ssh` exits with the remote command's status.
 - The declaration is computed before the operator's kernel starts, so an error at that stage
   changes nothing.
 - A deploy applies its plan in a fixed sequence: machines, buckets, records and accounts; then
-  the declaration is signed and sent to each host. A provider that cannot plan before then, a
-  machine provider whose host has no declaration or a zone with a name whose edge's addresses
-  are not yet known, is *late*: the person consents to what it names, and once the hosts have
+  the declaration is signed and sent to each host. A zone with a name whose edge's addresses
+  are not yet known is *late*: the person consents to what it names, and once the hosts have
   the declaration it plans once and applies only creating or updating what was consented,
-  refusing the rest. Then the declaration is copied to the builders, published and followed. A
+  refusing the rest. Then the declaration is copied to the builders and published. A guest that
+  did not accept it is made when its Mac switches to the published declaration, so it is sent
+  the declaration again, given as long as a machine being made; then the hosts are followed. A
   failed action stops only the actions that need it: a host whose machine was not created is
-  not sent the declaration.
+  not sent the declaration. A guest whose Mac switches only to the published declaration cannot
+  hold the database of a locket's first deploy.
 - A declaration is sent to each host before it is published, because on a first deploy no host
   has a database until it has a declaration. Each host responds with its addresses, which is how
   the command learns the address of an edge that a person installed.
@@ -396,8 +404,8 @@ when interrupted; `ssh` exits with the remote command's status.
   confirmation.
 - A machine's image is built by nix when a plan creates the machine, and is sent with the change
   that creates it. The image is generic. A host's credential is a systemd credential stored in
-  one place, `/loader/credentials/locket.cred` on its ESP. The provider writes it into the disk
-  it creates.
+  one place, `/loader/credentials/locket.cred` on its ESP. The provider, or a guest's
+  hypervisor, writes it into the disk it creates.
 - A machine no provider creates, a Mac among them, is one a person installs:
   `locket key credential <host> <file>` writes its credential, which goes on its ESP or, on a
   Mac, at `/Library/Application Support/locket/locket`; then its first `nixos-rebuild` or
@@ -411,7 +419,7 @@ bin/locket  bin/locketd
 crates/{identity, schema, locket, net, kernel, database, manifest, infrastructure, system, ssh}
 components/edge  components/secrets  components/shell
 components/system/{nix, nixos, nix-darwin}
-components/infrastructure/{cloudflare, github, google-cloud, hypervisor}
+components/infrastructure/{cloudflare, github, google-cloud}
 tests  tests/guests/*  fuzz/  nix/
 ```
 

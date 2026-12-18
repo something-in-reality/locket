@@ -3,13 +3,12 @@
 //! hosts from the database.
 
 use std::assert_matches;
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use http::Method;
 use manifest::{Bucket, Locket, Role};
 use schema::database::Record;
-use schema::declaration::{Platform, Signed};
+use schema::declaration::{Platform, Setting, Signed};
 use schema::kernel::{Declare, Status};
 use schema::native;
 use schema::nix::Switch;
@@ -48,18 +47,19 @@ fn twice() -> Locket {
     locket
 }
 
-/// Returns a locket of a Mac, `laptop`, and its guest, `vm`, which the Mac's hypervisor creates.
+/// The guest of `laptop` in [`guested`].
+const VM: Name = Name::from_static("vm");
+
+/// Returns the canonical locket with [`VM`], a guest of `laptop`, which the Mac's hypervisor makes
+/// when the Mac switches to a system that states it.
 fn guested() -> Locket {
-    let mut vm = host(Platform::Aarch64Linux, [Role::Database, Role::Builder]);
+    let mut locket = locket();
+    let mut vm = host(Platform::Aarch64Linux, []);
     vm.machine = Some(machine(json!({ "hypervisor": {
         "host": "laptop", "memory": "4GiB", "disk": "20GiB",
     }})));
-    let laptop = host(Platform::Aarch64Darwin, [Role::Builder]);
-    Locket {
-        hosts: BTreeMap::from([(LAPTOP, laptop), (Name::from_static("vm"), vm)]),
-        apps: BTreeMap::new(),
-        ..locket()
-    }
+    locket.hosts.insert(VM, vm);
+    locket
 }
 
 /// Returns `locket deploy`, with `--yes` if `yes` is true.
@@ -305,7 +305,6 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + host laptop: aarch64-darwin
             + component database: on cloud, guest, laptop
             + component edge: on cloud, guest, laptop
-            + component hypervisor: on laptop
             + component kernel: on cloud, guest, laptop
             + component nix: on guest, laptop
             + component nix-darwin: on laptop
@@ -324,7 +323,6 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + databases: cloud
             + edges: cloud
             + grants edge: state; sockets; topics locket:certificate@4 write, locket:declaration@6 read
-            + grants hypervisor: proc hypervisor
             + grants nix: filesystem /nix/var/nix/gcroots write, /var/cache/locket/nix write; proc nix, nix-store; topics locket:build@3 write, locket:declaration@6 read
             + grants nix-darwin: filesystem /nix/var/nix/gcroots write, /var/cache/locket/nix write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, launchctl; topics locket:declaration@6 read, locket:switch@4 write
             + grants nixos: filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read, /run/locket write, /var/cache/locket/nix write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, systemd-bless-boot; topics locket:declaration@6 read, locket:switch@4 write
@@ -360,27 +358,31 @@ fn status_shows_each_hosts_serial_and_components() {
             HOST    VERSION  SERIAL  RUNNING
             cloud   1.0.0    1       7/7
             guest   1.0.0    1       7/7
-            laptop  1.0.0    1       8/8
+            laptop  1.0.0    1       7/7
         "#]]
         .assert_eq(&shown.text);
     });
 }
 
 #[test]
-fn a_macs_guest_is_created_once_the_mac_has_the_declaration() {
+fn a_macs_guest_is_made_when_the_mac_switches_and_then_receives_the_declaration() {
     each_seed(async || {
         let sim = Sim::builder(guested()).undeclared().start().await;
         let shown = sim.deploy().await;
-        let line =
-            r#"+ host vm: aarch64-linux on hypervisor laptop {"disk":"20GiB","memory":"4GiB"}"#;
+        let line = "+ host vm: aarch64-linux";
         assert!(
             shown.text.lines().any(|shown| shown == line),
             "{}",
             shown.text
         );
-        let vm = Name::from_static("vm");
-        let held = sim.host(&vm).declaration();
+        let held = sim.host(&VM).declaration();
         assert_eq!(held.map(|declaration| declaration.serial), Some(1));
+        let secrets = &sim.declaration().components[&Name::from_static("secrets")];
+        let setting = secrets.settings.get(&manifest::guest_credential(&VM));
+        let Some(Setting::Sealed(sealed)) = setting else {
+            panic!("the guest's credential is no sealed setting: {setting:?}");
+        };
+        assert_eq!(sealed.keys().collect::<Vec<_>>(), [&LAPTOP]);
     });
 }
 

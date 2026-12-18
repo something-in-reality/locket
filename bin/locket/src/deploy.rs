@@ -13,9 +13,9 @@
 //!    the database ([`Operator::running`]). It also reads each host's status, which shows the
 //!    addresses of hosts that no provider lists, and whether an attempt at the running
 //!    declaration's serial was rejected. The new declaration gets the serial after the running one.
-//! 3. [`Plan::ask`]: each provider is asked for its plan, except a machine provider whose host
-//!    has no declaration; that provider is asked after the host receives one. The [`Plan`] is
-//!    shown.
+//! 3. [`Plan::ask`]: each provider is asked for its plan, except a zone with a name whose edge's
+//!    addresses are not yet known; that zone is asked after the hosts receive the declaration.
+//!    The [`Plan`] is shown.
 //! 4. [`Deploy::run`]: applies the plan in a fixed sequence, unless the command is `diff` or a
 //!    provider returned no plan. An action that fails stops only the actions that need it, and
 //!    the deploy then ends failed.
@@ -319,12 +319,6 @@ impl Observed {
         self.running.as_ref().map(|running| &running.declaration)
     }
 
-    /// Returns the hosts that responded with a stored declaration.
-    pub(crate) fn holding(&self) -> BTreeSet<Name> {
-        let holding = self.serials.iter().filter(|(_, serial)| serial.is_some());
-        holding.map(|(host, _)| host.clone()).collect()
-    }
-
     /// Returns each host's addresses from its kernel's status.
     pub(crate) fn addresses(&self) -> BTreeMap<Name, Vec<String>> {
         let held = self.statuses.iter().map(|(host, status)| {
@@ -363,12 +357,12 @@ impl Deploy<'_> {
     /// Applies the plan, given the `observed` state and the person's `consent`, in one line: asks
     /// the person; creates the planned machines and applies the buckets', the records' and the
     /// accounts' changes; signs the declaration; sends it to each host that is behind; plans each
-    /// late machine provider once and creates what it was consented; sends the declaration to the
-    /// hosts those machines are; plans each late zone once, with the addresses now known, and
-    /// applies what it was consented; copies to each builder; publishes; and follows the hosts. A
-    /// host whose machine was not created is not sent the declaration, and the publish waits for
-    /// every copy. Returns [`Exit::Failed`] if an action failed or did not run, and otherwise how
-    /// following the hosts ended.
+    /// late zone once, with the addresses now known, and applies what it was consented; copies
+    /// to each builder; publishes; sends the declaration again to each guest that did not accept
+    /// it, which its Mac makes when it switches to the published declaration; and follows the
+    /// hosts. A host whose machine was not created is not sent the declaration, and the publish
+    /// waits for every copy. Returns [`Exit::Failed`] if an action failed or did not run, and
+    /// otherwise how following the hosts ended.
     ///
     /// # Errors
     ///
@@ -394,34 +388,23 @@ impl Deploy<'_> {
             self.sign()?;
         }
         let declaration = self.current().declaration.clone();
-        let late = self.plan.late_hosts();
         let held = observed.addresses();
         let unaddressed = (declaration.hosts.keys())
             .filter(|host| held.get(*host).is_none_or(Vec::is_empty))
             .cloned();
         let hosts: BTreeSet<Name> = behind(&declaration, &observed.serials)
             .chain(unaddressed)
-            .filter(|host| !late.contains(host))
             .collect();
         let made: BTreeSet<Name> = self.plan.makes().into_keys().collect();
         let within = |host: &Name| if made.contains(host) { QUIET } else { HANDED };
-        self.hand(&hosts, &lost, within, out).await?;
-        let mut created = Vec::new();
-        for late in self.plan.late_machines.clone() {
-            let stated = (self.prepared.declared.machines.get(&late.asked)).cloned();
-            let (planned, consented) = self.late(&late, stated.unwrap_or_default(), out).await?;
-            let made = self
-                .create(std::slice::from_ref(&planned), &mut lost, out)
-                .await?;
-            failed |= !consented || !made;
-            created.push(planned);
-        }
-        let created: BTreeSet<Name> = plan::makes(&created).into_keys().collect();
-        self.hand(&created, &lost, |_| QUIET, out).await?;
+        let unanswered = self.hand(&hosts, &lost, within, out).await?;
+        let (guests, refused): (BTreeSet<Name>, BTreeSet<Name>) = unanswered
+            .into_iter()
+            .partition(|host| self.mac(host).is_some());
+        self.refused(&refused, out)?;
         for late in self.plan.late_records.clone() {
             failed |= !self.records(&late, out).await?;
         }
-        let unmade: BTreeSet<Name> = late.difference(&created).chain(&lost).cloned().collect();
         let builders = (declaration.builders.iter())
             .map(|builder| &builder.host)
             .filter(|builder| declaration.builds(builder).next().is_some());
@@ -445,6 +428,9 @@ impl Deploy<'_> {
             writeln!(out, "{line}")?;
             publish(self.operator, self.kernel, self.current()).await?;
         }
+        let unmade = self.hand(&guests, &lost, |_| QUIET, out).await?;
+        self.refused(&unmade, out)?;
+        let unmade: BTreeSet<Name> = unmade.into_iter().chain(lost).collect();
         let followed = watch::follow(self.kernel, &declaration, &unmade, out).await?;
         Ok(if failed { Exit::Failed } else { followed })
     }
@@ -629,8 +615,7 @@ impl Deploy<'_> {
 
     /// Sends the declaration the hosts are moved to to each of `hosts` but those in `lost`, at
     /// once, giving each the time `within` returns for it, and stores the addresses in each
-    /// response. Writes a warning for each host that did not accept it, with how a person installs
-    /// a host that no provider creates; it may still read the declaration once it is published.
+    /// response. Returns the hosts that did not accept it.
     ///
     /// # Errors
     ///
@@ -641,7 +626,7 @@ impl Deploy<'_> {
         lost: &BTreeSet<Name>,
         within: impl Fn(&Name) -> Duration,
         out: &mut (dyn Write + Send),
-    ) -> Result<()> {
+    ) -> Result<BTreeSet<Name>> {
         let hosts: Vec<Name> = hosts.difference(lost).cloned().collect();
         for host in &hosts {
             let line = Line::status("Sending", format!("declaration to {host}"));
@@ -649,19 +634,51 @@ impl Deploy<'_> {
         }
         let signed = &self.current().signed;
         let answered = operator::hand(self.kernel, &hosts, signed, within).await;
+        let unanswered = hosts
+            .into_iter()
+            .filter(|host| !answered.contains_key(host));
+        let unanswered = unanswered.collect();
+        self.answered.extend(answered);
+        Ok(unanswered)
+    }
+
+    /// Writes a warning for each of `hosts`, which did not accept the declaration, with how a
+    /// person installs a host that no provider creates, or which Mac makes a guest; each may
+    /// still read the declaration once it is published.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `out`.
+    fn refused(&self, hosts: &BTreeSet<Name>, out: &mut (dyn Write + Send)) -> Result<()> {
         let declaration = &self.current().declaration;
-        for host in hosts.iter().filter(|host| !answered.contains_key(*host)) {
+        for host in hosts {
             let line = Line::warning(format!("{host} did not accept the declaration"));
             writeln!(out, "{line}")?;
             let installed =
                 (declaration.hosts.get(host)).is_some_and(|host| host.machine.is_none());
-            if installed {
-                let help = format!("a person installs {host}: see `locket key credential {host}`");
+            let help = match self.mac(host) {
+                Some(mac) => Some(format!(
+                    "{host} is a guest of {mac}, made when {mac} switches"
+                )),
+                None if installed => Some(format!(
+                    "a person installs {host}: see `locket key credential {host}`"
+                )),
+                None => None,
+            };
+            if let Some(help) = help {
                 writeln!(out, "{}", Line::help(help))?;
             }
         }
-        self.answered.extend(answered);
         Ok(())
+    }
+
+    /// Returns the Mac whose guest `host` is, or `None` for a host that is no guest.
+    fn mac(&self, host: &Name) -> Option<&Name> {
+        let configured = self.prepared.directory.locket.hosts.get(host)?;
+        match &configured.machine {
+            Some(manifest::Machine::Guest(guest)) => Some(&guest.host),
+            _ => None,
+        }
     }
 
     /// Copies to `builder`, from this machine's store, the derivations it builds for the
@@ -882,11 +899,11 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::net::IpAddr;
 
-    use manifest::{Account, At};
+    use manifest::Account;
     use schema::Name;
     use schema::declaration::{Declaration, Signed};
     use schema::kernel::Status;
-    use schema::provider::{Change, Resource, Update, machine};
+    use schema::provider::{Change, Resource, Update};
     use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET};
 
     use super::{Observed, behind, signs};
@@ -904,7 +921,6 @@ mod tests {
                 ..schema::test::declaration()
             },
             machines: Vec::new(),
-            late_machines: Vec::new(),
             buckets: Vec::new(),
             unaccessed: Vec::new(),
             records: Vec::new(),
@@ -931,15 +947,6 @@ mod tests {
             statuses: BTreeMap::new(),
             rejected: false,
         }
-    }
-
-    /// The change that creates the machine of `host`.
-    fn create(host: &Name) -> Change {
-        Change::Create(Resource {
-            kind: machine::KIND.to_owned(),
-            name: host.to_string(),
-            state: String::new(),
-        })
     }
 
     #[test]
@@ -973,24 +980,24 @@ mod tests {
     fn a_late_plan_creates_or_updates_only_what_was_consented() {
         let late = Late {
             asked: Account {
-                vendor: Name::from_static("hypervisor"),
-                name: LAPTOP.to_string(),
-                at: At::Host(LAPTOP),
+                vendor: Name::from_static("cloudflare"),
+                name: "example.org".to_owned(),
+                settings: "{}".to_owned(),
             },
-            consented: BTreeSet::from([GUEST.to_string()]),
+            consented: BTreeSet::from(["www.example.org".to_owned()]),
         };
-        let made = create(&GUEST);
-        let other = create(&CLOUD);
-        let resource = |host: &Name| Resource {
-            kind: machine::KIND.to_owned(),
-            name: host.to_string(),
-            state: String::new(),
+        let record = |name: &str| Resource {
+            kind: "record".to_owned(),
+            name: name.to_owned(),
+            state: "192.0.2.1".to_owned(),
         };
+        let made = Change::Create(record("www.example.org A"));
+        let other = Change::Create(record("mail.example.org A"));
         let updated = Change::Update(Update {
-            from: resource(&GUEST),
-            to: resource(&GUEST),
+            from: record("www.example.org AAAA"),
+            to: record("www.example.org AAAA"),
         });
-        let deleted = Change::Delete(resource(&GUEST));
+        let deleted = Change::Delete(record("www.example.org A"));
         let plan = [made, other.clone(), updated, deleted.clone()];
         assert_eq!(late.unconsented(&plan), [&other, &deleted]);
     }
