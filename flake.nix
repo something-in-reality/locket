@@ -52,6 +52,12 @@
       let
         # The attribute set of `f`'s value on each system, given the system's module arguments.
         each = f: inputs.nixpkgs.lib.genAttrs config.systems (system: withSystem system f);
+        # The module of `file`, a function of this flake, keyed by the file, so a system that
+        # imports it twice, as `nixosModules.host` imports `nixosModules.locket`, has it once.
+        keyed = file: {
+          key = toString file;
+          imports = [ (import file { inherit self; }) ];
+        };
       in
       {
         systems = [
@@ -102,8 +108,13 @@
               description = "An app: a component in its own repository";
             };
           };
-          # A host's kernel, on NixOS and on a Mac.
-          nixosModules.default = import ./nix/modules/nixos.nix { inherit self; };
+          # A host's kernel, on NixOS, changing nothing until `services.locket.enable`, and on a
+          # Mac; and `host`, the profile of a NixOS host of a locket: its disk, its boot and what
+          # persists.
+          nixosModules = {
+            locket = keyed ./nix/modules/nixos.nix;
+            host = keyed ./nix/modules/host.nix;
+          };
           darwinModules.default = import ./nix/modules/darwin.nix { inherit self; };
         };
       }

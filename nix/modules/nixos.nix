@@ -1,20 +1,22 @@
-# A NixOS host's kernel: `locketd`, the host's one locket process, the systemd service `locket`,
-# started at boot and restarted whenever it exits, on the disk disk.nix lays out. It runs as root:
-# the `nixos` component switches the host's system through `proc` with nix, systemctl and
-# systemd-bless-boot from the service's PATH. Each file it creates is root's alone; its state
-# directory holds the kernel's declaration and store and each component's state.
+# A NixOS host's kernel, `nixosModules.locket`: `locketd`, the host's one locket process, the
+# systemd service `locket`, started at boot and restarted whenever it exits. Importing the module
+# changes nothing until `services.locket.enable` is set; host.nix is the profile of the disk and
+# boot a host of a locket has. It runs as root: the `nixos` component switches the host's system
+# through `proc` with nix, systemctl and systemd-bless-boot from the service's PATH. Each file it
+# creates is root's alone; its state directory holds the kernel's declaration and store and each
+# component's state.
 #
 # Its credential is systemd's credential `locket`, which the unit loads (`LoadCredential=`) from
-# the one place a host holds it: /loader/credentials/locket.cred on the ESP, mounted at /boot,
-# where systemd keeps credentials on the ESP. The image is generic; a provider writes the file
-# into the disk it makes, and a person who brings a machine installs the same file. A unit that
-# starts before its credential is there exits and is started again.
+# `services.locket.credential`, by default /loader/credentials/locket.cred on the ESP, where
+# systemd keeps credentials on the ESP. The image is generic; a provider writes the file into the
+# disk it makes, and a person who brings a machine installs the same file. A unit that starts
+# before its credential is there exits and is started again.
 #
-# A counted boot (disk.nix) is confirmed by the `nixos` component, which starts
+# A counted boot (host.nix) is confirmed by the `nixos` component, which starts
 # locket-confirmed.service once the database has recorded the host running the system it booted.
 # locket-boot-check.service, which boot-complete.target requires, waits for it on a counted boot
 # not yet blessed; unconfirmed within the confirm timeout it fails, and the host reboots, so
-# systemd-boot falls back to the entry before.
+# systemd-boot falls back to the entry before. It exists only where systemd-boot counts boots.
 #
 # The `secrets` component writes each file of `locket.secrets` at its path below
 # `locket.secretsDirectory`, root's and listed by root alone; an owner's directory below it,
@@ -35,7 +37,7 @@
   ...
 }:
 let
-  locket = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+  cfg = config.services.locket;
   directory = config.locket.secretsDirectory;
   owners = config.locket.secretOwners;
 
@@ -60,69 +62,153 @@ let
 in
 {
   imports = [
-    ./common.nix
-    (import ./disk.nix { inherit self; })
+    (import ./common.nix { inherit self; })
     (import ./relay.nix { inherit self; })
   ];
 
-  config = {
-    locket.stateDirectory = "/var/lib/locket";
+  config = lib.mkMerge [
+    # Where a NixOS host keeps the kernel's state, and its credential.
+    {
+      services.locket = {
+        stateDirectory = "/var/lib/locket";
+        credential = lib.mkOptionDefault "${config.boot.loader.efi.efiSysMountPoint}/loader/credentials/locket.cred";
+      };
+    }
 
-    systemd.services = {
-      locket = {
-        description = "locket kernel";
-        wantedBy = [ "multi-user.target" ];
-        wants = [ "network-online.target" ];
-        after = [ "network-online.target" ];
-        unitConfig.RequiresMountsFor = [ "/boot" ];
-        # A switch that changes the unit restarts it in place.
-        stopIfChanged = false;
-        path = [
-          config.nix.package
-          bless
-          # The `shell` component's `sshd`.
-          pkgs.openssh
-        ];
-        startLimitIntervalSec = 0;
-        serviceConfig = {
-          # The kernel tells systemd once it serves, so a start within an activation succeeds only
-          # where the kernel started.
-          Type = "notify";
-          ExecStart = lib.concatStringsSep " " [
-            (lib.getExe' locket "locketd")
-            "--credential %d/locket"
-            "--state %S/locket"
-            "--port ${toString config.locket.port}"
+    (lib.mkIf cfg.enable {
+      systemd.services = {
+        locket = {
+          description = "locket kernel";
+          wantedBy = [ "multi-user.target" ];
+          wants = [ "network-online.target" ];
+          after = [ "network-online.target" ];
+          unitConfig.RequiresMountsFor = [ cfg.credential ];
+          # A switch that changes the unit restarts it in place.
+          stopIfChanged = false;
+          path = [
+            config.nix.package
+            bless
+            # The `shell` component's `sshd`.
+            pkgs.openssh
           ];
-          LoadCredential = [ "locket:/boot/loader/credentials/locket.cred" ];
-          # A user's sshd reads the authorized key under the state directory, so every user passes
-          # through it.
-          StateDirectory = "locket";
-          StateDirectoryMode = "0711";
-          # wasmtime's cache of each component compiled: `$CACHE_DIRECTORY`, which the kernel reads.
-          CacheDirectory = "locket";
-          UMask = "0077";
-          LimitNOFILE = 524288;
-          # A host that never receives its declaration is read on its console.
-          StandardOutput = "journal+console";
-          StandardError = "journal+console";
-          Restart = "always";
-          RestartSec = "5s";
+          startLimitIntervalSec = 0;
+          serviceConfig = {
+            # The kernel tells systemd once it serves, so a start within an activation succeeds only
+            # where the kernel started.
+            Type = "notify";
+            ExecStart = lib.concatStringsSep " " [
+              (lib.getExe' cfg.package "locketd")
+              "--credential %d/locket"
+              "--state %S/locket"
+              "--port ${toString cfg.port}"
+            ];
+            LoadCredential = [ "locket:${cfg.credential}" ];
+            # A user's sshd reads the authorized key under the state directory, so every user passes
+            # through it.
+            StateDirectory = "locket";
+            StateDirectoryMode = "0711";
+            # wasmtime's cache of each component compiled: `$CACHE_DIRECTORY`, which the kernel reads.
+            CacheDirectory = "locket";
+            UMask = "0077";
+            LimitNOFILE = 524288;
+            # A host that never receives its declaration is read on its console.
+            StandardOutput = "journal+console";
+            StandardError = "journal+console";
+            Restart = "always";
+            RestartSec = "5s";
+          };
         };
-      };
 
-      # Started by the `nixos` component to confirm a counted boot; it stays active for the boot.
-      locket-confirmed = {
-        description = "locket's confirmation of this boot";
-        restartIfChanged = false;
-        serviceConfig = {
-          Type = "oneshot";
-          RemainAfterExit = true;
-          ExecStart = "${pkgs.coreutils}/bin/true";
+        # Started by the `nixos` component to confirm a counted boot; it stays active for the boot.
+        locket-confirmed = {
+          description = "locket's confirmation of this boot";
+          restartIfChanged = false;
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+            ExecStart = "${pkgs.coreutils}/bin/true";
+          };
         };
-      };
 
-      locket-boot-check = {
+      }
+      // lib.mapAttrs' (
+        name: secret:
+        lib.nameValuePair "locket-secret-${name}" {
+          description = "restart of the units that read the sealed file ${name}";
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = "${config.systemd.package}/bin/systemctl restart ${lib.escapeShellArgs secret.restartUnits}";
+          };
+        }
+      ) restarting
+      // lib.mapAttrs' (
+        name: served:
+        lib.nameValuePair "locket-certificate-${name}" {
+          description = "restart of the units that read the certificate of ${name}";
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = "${config.systemd.package}/bin/systemctl restart ${lib.escapeShellArgs served.certificate.restartUnits}";
+          };
+        }
+      ) certified;
+
+      systemd.paths =
+        lib.mapAttrs' (
+          name: secret:
+          lib.nameValuePair "locket-secret-${name}" {
+            wantedBy = [ "paths.target" ];
+            pathConfig.PathChanged = secret.path;
+          }
+        ) restarting
+        // lib.mapAttrs' (
+          name: served:
+          lib.nameValuePair "locket-certificate-${name}" {
+            wantedBy = [ "paths.target" ];
+            pathConfig.PathChanged = served.certificate.chain;
+          }
+        ) certified;
+
+      systemd.tmpfiles.settings.locket = {
+        ${directory}.d = {
+          mode = "0711";
+          user = "root";
+          group = "root";
+        };
+      }
+      # Each owner's directory, root's, which the owner lists, and whose default ACL gives the owner
+      # each file written there to read. The ACL states its mask: tmpfiles sets the directory's mode
+      # again at each run, which sets the mask to the mode's group bits, none.
+      // lib.genAttrs (map (owner: "${directory}/${owner}") owners) (path: {
+        d = {
+          mode = "0700";
+          user = "root";
+          group = "root";
+        };
+        "a+".argument =
+          let
+            owner = lib.removePrefix "${directory}/" path;
+          in
+          "u:${owner}:rx,m::rx,d:u:${owner}:r,d:m::r";
+      });
+
+      # The host's own firewall admits its endpoint's port, so a peer reaches the endpoint directly
+      # wherever the network before the host admits it.
+      networking.firewall.allowedUDPPorts = [ cfg.port ];
+
+      # `ssh` runs `sshd -i` from locket's closure for each request: its privilege separation user,
+      # and PAM's `sshd` service opening a logind session for each login.
+      users.users.sshd = {
+        isSystemUser = true;
+        group = "sshd";
+        description = "SSH privilege separation user";
+      };
+      users.groups.sshd = { };
+      security.pam.services.sshd.startSession = true;
+    })
+
+    # The wait for a counted boot's confirmation, where systemd-boot counts boots.
+    (lib.mkIf (cfg.enable && config.boot.loader.systemd-boot.bootCounting.enable) {
+      systemd.services.locket-boot-check = {
         description = "locket's confirmation of a counted boot";
         requiredBy = [ "boot-complete.target" ];
         before = [ "boot-complete.target" ];
@@ -142,80 +228,6 @@ in
           until systemctl is-active --quiet locket-confirmed.service; do sleep 5; done
         '';
       };
-
-    }
-    // lib.mapAttrs' (
-      name: secret:
-      lib.nameValuePair "locket-secret-${name}" {
-        description = "restart of the units that read the sealed file ${name}";
-        serviceConfig = {
-          Type = "oneshot";
-          ExecStart = "${config.systemd.package}/bin/systemctl restart ${lib.escapeShellArgs secret.restartUnits}";
-        };
-      }
-    ) restarting
-    // lib.mapAttrs' (
-      name: served:
-      lib.nameValuePair "locket-certificate-${name}" {
-        description = "restart of the units that read the certificate of ${name}";
-        serviceConfig = {
-          Type = "oneshot";
-          ExecStart = "${config.systemd.package}/bin/systemctl restart ${lib.escapeShellArgs served.certificate.restartUnits}";
-        };
-      }
-    ) certified;
-
-    systemd.paths =
-      lib.mapAttrs' (
-        name: secret:
-        lib.nameValuePair "locket-secret-${name}" {
-          wantedBy = [ "paths.target" ];
-          pathConfig.PathChanged = secret.path;
-        }
-      ) restarting
-      // lib.mapAttrs' (
-        name: served:
-        lib.nameValuePair "locket-certificate-${name}" {
-          wantedBy = [ "paths.target" ];
-          pathConfig.PathChanged = served.certificate.chain;
-        }
-      ) certified;
-
-    systemd.tmpfiles.settings.locket = {
-      ${directory}.d = {
-        mode = "0711";
-        user = "root";
-        group = "root";
-      };
-    }
-    # Each owner's directory, root's, which the owner lists, and whose default ACL gives the owner
-    # each file written there to read. The ACL states its mask: tmpfiles sets the directory's mode
-    # again at each run, which sets the mask to the mode's group bits, none.
-    // lib.genAttrs (map (owner: "${directory}/${owner}") owners) (path: {
-      d = {
-        mode = "0700";
-        user = "root";
-        group = "root";
-      };
-      "a+".argument =
-        let
-          owner = lib.removePrefix "${directory}/" path;
-        in
-        "u:${owner}:rx,m::rx,d:u:${owner}:r,d:m::r";
-    });
-
-    # The host's own firewall admits its endpoint's port, so a peer reaches the endpoint directly
-    # wherever the network before the host admits it.
-    networking.firewall.allowedUDPPorts = [ config.locket.port ];
-
-    # `ssh` runs `sshd -i` from locket's closure for each request: its privilege separation user,
-    # and PAM's `sshd` service opening a logind session for each login.
-    users.users.sshd = {
-      isSystemUser = true;
-      group = "sshd";
-      description = "SSH privilege separation user";
-    };
-    users.groups.sshd = { };
-    security.pam.services.sshd.startSession = true;
-  };
+    })
+  ];
 }

@@ -40,7 +40,7 @@
       host =
         (lib.evalModules {
           modules = [
-            ./modules/common.nix
+            (import ./modules/common.nix { inherit self; })
             {
               _module.check = false;
               _module.args.pkgs = pkgs;

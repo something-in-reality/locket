@@ -1,7 +1,12 @@
 # What a host of either class states to locket, which nixos.nix and darwin.nix import.
 #
-# lib.outputs sets, as the locket's file configures them: `locket.roles`, `locket.users`,
-# `locket.name` and `locket.relay`. A system of no locket, as the base image, has no role, no user, no name and
+# `services.locket` is the kernel's service: `enable`, the `package` it runs, the UDP `port` its
+# endpoint binds, its `credential` and, read-only, its `stateDirectory`, below which `edge` keeps
+# the certificates it writes. nixos.nix and darwin.nix set the state directory and the
+# credential's default. Nothing below takes effect until `services.locket.enable` is set.
+#
+# lib.outputs sets `services.locket.enable` and, as the locket's file configures them,
+# `locket.roles`, `locket.users`, `locket.name` and `locket.relay`. A system of no locket, as the base image, has no role, no user, no name and
 # no relay. A system of a locket installs its host file at /etc/locket/host.toml: the
 # locket's name, the host's, and the relay's where the locket states one; the `locket` command
 # reads it on a machine that holds none of the locket's files.
@@ -22,7 +27,6 @@
 #   unit reads it by its own `LoadCredential=`. Each unit in its `restartUnits` is restarted each
 #   time the file is written: a systemd unit on NixOS (nixos.nix), a daemon of `launchd.daemons`
 #   on a Mac (darwin.nix).
-# - `locket.port`: the UDP port the host's endpoint binds.
 #
 # A key of `locket.serve.<hostname>.tcp` that is no port's number is refused by the option's type,
 # which names the hostname.
@@ -36,8 +40,8 @@
 # `locket.secretsDirectory`, the one directory the `secrets` component's grant names, and
 # `locket.secretOwners`; and `locket.proxy`, the address of the edge's proxy for host software on
 # the host's loopback, which a module points its software at to reach the internet through an
-# edge. nixos.nix and darwin.nix state `locket.stateDirectory`, the kernel's state directory, below
-# which `edge` keeps the certificates it writes.
+# edge.
+{ self }:
 {
   config,
   lib,
@@ -91,13 +95,36 @@ let
   };
 in
 {
-  options.locket = {
+  options.services.locket = {
+    enable = lib.mkEnableOption "locket's kernel, `locketd`";
+
+    package = mkOption {
+      type = types.package;
+      default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+      defaultText = lib.literalExpression "inputs.locket.packages.\${pkgs.stdenv.hostPlatform.system}.default";
+      description = "The package of `locketd`, `locket` and the release's components.";
+    };
+
     port = mkOption {
       type = types.port;
       default = 23566;
       description = "The UDP port the host's endpoint binds.";
     };
 
+    credential = mkOption {
+      type = types.externalPath;
+      defaultText = lib.literalMD "`/loader/credentials/locket.cred` on the ESP on NixOS, `/Library/Application Support/locket/locket` on a Mac";
+      description = "The path of the host's credential, which `locket key credential` writes, or the provider that creates the machine.";
+    };
+
+    stateDirectory = mkOption {
+      type = types.str;
+      readOnly = true;
+      description = "The kernel's state directory, which holds each component's own directory.";
+    };
+  };
+
+  options.locket = {
     roles = mkOption {
       type = types.listOf types.str;
       default = [ ];
@@ -194,15 +221,15 @@ in
                 chain = mkOption {
                   type = types.str;
                   readOnly = true;
-                  default = "${config.locket.stateDirectory}/edge/certificates/${name}/chain.pem";
-                  defaultText = lib.literalExpression ''"''${config.locket.stateDirectory}/edge/certificates/<hostname>/chain.pem"'';
+                  default = "${config.services.locket.stateDirectory}/edge/certificates/${name}/chain.pem";
+                  defaultText = lib.literalExpression ''"''${config.services.locket.stateDirectory}/edge/certificates/<hostname>/chain.pem"'';
                   description = "The hostname's certificate and its issuers, as PEM, root's, which `edge` writes after the key each time the certificate is renewed.";
                 };
                 key = mkOption {
                   type = types.str;
                   readOnly = true;
-                  default = "${config.locket.stateDirectory}/edge/certificates/${name}/key.pem";
-                  defaultText = lib.literalExpression ''"''${config.locket.stateDirectory}/edge/certificates/<hostname>/key.pem"'';
+                  default = "${config.services.locket.stateDirectory}/edge/certificates/${name}/key.pem";
+                  defaultText = lib.literalExpression ''"''${config.services.locket.stateDirectory}/edge/certificates/<hostname>/key.pem"'';
                   description = "The certificate's private key, PKCS #8 in PEM, root's alone, derived from the locket's key.";
                 };
               };
@@ -225,12 +252,6 @@ in
         };
       };
       description = "The hostnames the host's modules serve through the edges, by hostname.";
-    };
-
-    stateDirectory = mkOption {
-      type = types.str;
-      readOnly = true;
-      description = "The kernel's state directory, which holds each component's own directory.";
     };
 
     proxy = mkOption {
@@ -340,7 +361,7 @@ in
     };
   };
 
-  config = {
+  config = lib.mkIf config.services.locket.enable {
     assertions =
       map (owner: {
         assertion = lib.elem owner config.locket.users;

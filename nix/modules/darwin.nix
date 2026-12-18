@@ -1,8 +1,8 @@
 # A Mac's kernel: `locketd`, the host's one locket process, the launchd daemon `locket` running as
-# root with the umask 077, started at boot and again whenever it exits. Its credential is `locket`
-# in /Library/Application Support/locket, its state directory `state` beside it; each activation
-# creates both, mode 0711, and the kernel's umask makes each file it writes root's alone. Its
-# standard error is /Library/Logs/locket.log.
+# root with the umask 077, started at boot and again whenever it exits. Its credential is by
+# default `locket` in /Library/Application Support/locket, its state directory `state` beside it;
+# each activation creates the directory and the state directory, mode 0711, and the kernel's umask
+# makes each file it writes root's alone. Its standard error is /Library/Logs/locket.log.
 #
 # The `secrets` component writes each file of `locket.secrets` at its path below
 # `locket.secretsDirectory`, root's and listed by root alone. It is below /run, nix-darwin's link
@@ -36,8 +36,8 @@
   ...
 }:
 let
-  packages = self.packages.${pkgs.stdenv.hostPlatform.system};
-  launcher = lib.getExe packages.launcher;
+  cfg = config.services.locket;
+  launcher = lib.getExe self.packages.${pkgs.stdenv.hostPlatform.system}.launcher;
   support = "/Library/Application Support/locket";
   secrets = config.locket.secretsDirectory;
   output = "/var/log/locket";
@@ -81,87 +81,95 @@ let
   # The kernel, as the launcher runs it.
   kernel = lib.escapeShellArgs [
     launcher
-    (lib.getExe' packages.default "locketd")
+    (lib.getExe' cfg.package "locketd")
     "--credential"
-    "${support}/locket"
+    cfg.credential
     "--state"
-    config.locket.stateDirectory
+    cfg.stateDirectory
     "--port"
-    (toString config.locket.port)
+    (toString cfg.port)
   ];
 in
 {
-  imports = [ ./common.nix ];
+  imports = [ (import ./common.nix { inherit self; }) ];
 
-  config = {
-    locket.stateDirectory = "${support}/state";
-
-    # Each sealed file's and each certificate's restart of its daemons, started each time the file
-    # is written.
-    environment.launchDaemons =
-      lib.mapAttrs' (
-        name: secret: restarter "org.nixos.locket-secret-${name}" secret.restartUnits secret.path
-      ) restarting
-      // lib.mapAttrs' (
-        name: served:
-        restarter "org.nixos.locket-certificate-${name}" served.certificate.restartUnits
-          served.certificate.chain
-      ) certified;
-
-    # The support and state directories are searched by every user, as a user's sshd reads the
-    # authorized key under the state directory; what the kernel writes there is its own alone.
-    system.activationScripts.preActivation.text = ''
-      install -d -m 0711 "${support}" "${support}/state"
-      install -d -m 0700 "${output}"
-    '';
-
-    launchd.daemons.locket = {
-      script = lib.mkMerge [
-        (lib.mkBefore ''
-          /usr/bin/install -d -o root -g wheel -m 0711 ${secrets}
-        '')
-        # Each owner's directory, root's, made where it is absent, which the owner lists, and whose
-        # inherited entry gives the owner each file written there to read.
-        (lib.concatMapStrings (owner: ''
-          if [ ! -d ${secrets}/${owner} ]; then
-            /usr/bin/install -d -o root -g wheel -m 0700 ${secrets}/${owner}
-            /bin/chmod +a "user:${owner} allow list,search" ${secrets}/${owner}
-            /bin/chmod +a "user:${owner} allow read,file_inherit,only_inherit" ${secrets}/${owner}
-          fi
-        '') owners)
-        (lib.mkAfter ''
-          exec ${kernel}
-        '')
-      ];
-      # nix and the `shell` component's `sshd`, before launchd's own PATH.
-      path = [
-        config.nix.package
-        pkgs.openssh
-        "/usr/bin"
-        "/bin"
-        "/usr/sbin"
-        "/sbin"
-      ];
-      serviceConfig = {
-        RunAtLoad = true;
-        KeepAlive = true;
-        # 077: each file the kernel and its components write is root's alone.
-        Umask = 63;
-        StandardErrorPath = "/Library/Logs/locket.log";
+  config = lib.mkMerge [
+    # Where a Mac keeps the kernel's state, and its credential.
+    {
+      services.locket = {
+        stateDirectory = "${support}/state";
+        credential = lib.mkOptionDefault "${support}/locket";
       };
-    };
+    }
 
-    launchd.daemons.locket-activate = {
-      command = lib.escapeShellArgs [
-        launcher
-        "/nix/var/nix/profiles/system/activate"
-      ];
-      serviceConfig = {
-        RunAtLoad = false;
-        KeepAlive = false;
-        StandardOutPath = "${output}/activate.log";
-        StandardErrorPath = "${output}/activate.log";
+    {
+      # Each sealed file's and each certificate's restart of its daemons, started each time the file
+      # is written.
+      environment.launchDaemons =
+        lib.mapAttrs' (
+          name: secret: restarter "org.nixos.locket-secret-${name}" secret.restartUnits secret.path
+        ) restarting
+        // lib.mapAttrs' (
+          name: served:
+          restarter "org.nixos.locket-certificate-${name}" served.certificate.restartUnits
+            served.certificate.chain
+        ) certified;
+
+      # The support and state directories are searched by every user, as a user's sshd reads the
+      # authorized key under the state directory; what the kernel writes there is its own alone.
+      system.activationScripts.preActivation.text = ''
+        install -d -m 0711 "${support}" "${cfg.stateDirectory}"
+        install -d -m 0700 "${output}"
+      '';
+
+      launchd.daemons.locket = {
+        script = lib.mkMerge [
+          (lib.mkBefore ''
+            /usr/bin/install -d -o root -g wheel -m 0711 ${secrets}
+          '')
+          # Each owner's directory, root's, made where it is absent, which the owner lists, and whose
+          # inherited entry gives the owner each file written there to read.
+          (lib.concatMapStrings (owner: ''
+            if [ ! -d ${secrets}/${owner} ]; then
+              /usr/bin/install -d -o root -g wheel -m 0700 ${secrets}/${owner}
+              /bin/chmod +a "user:${owner} allow list,search" ${secrets}/${owner}
+              /bin/chmod +a "user:${owner} allow read,file_inherit,only_inherit" ${secrets}/${owner}
+            fi
+          '') owners)
+          (lib.mkAfter ''
+            exec ${kernel}
+          '')
+        ];
+        # nix and the `shell` component's `sshd`, before launchd's own PATH.
+        path = [
+          config.nix.package
+          pkgs.openssh
+          "/usr/bin"
+          "/bin"
+          "/usr/sbin"
+          "/sbin"
+        ];
+        serviceConfig = {
+          RunAtLoad = true;
+          KeepAlive = true;
+          # 077: each file the kernel and its components write is root's alone.
+          Umask = 63;
+          StandardErrorPath = "/Library/Logs/locket.log";
+        };
       };
-    };
-  };
+
+      launchd.daemons.locket-activate = {
+        command = lib.escapeShellArgs [
+          launcher
+          "/nix/var/nix/profiles/system/activate"
+        ];
+        serviceConfig = {
+          RunAtLoad = false;
+          KeepAlive = false;
+          StandardOutPath = "${output}/activate.log";
+          StandardErrorPath = "${output}/activate.log";
+        };
+      };
+    }
+  ];
 }

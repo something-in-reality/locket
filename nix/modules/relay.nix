@@ -27,6 +27,8 @@ let
   # The UDP port of QUIC address discovery, on every address.
   quic = 7842;
   certificate = config.locket.serve.${name}.certificate;
+  # Whether the host runs the relay: an edge of a locket that states one, running the kernel.
+  runs = config.services.locket.enable && name != null && lib.elem "edge" config.locket.roles;
 
   configuration = (pkgs.formats.toml { }).generate "iroh-relay.toml" {
     enable_relay = true;
@@ -47,7 +49,7 @@ let
   };
 in
 {
-  config = lib.mkIf (name != null && lib.elem "edge" config.locket.roles) {
+  config = lib.mkIf runs {
     locket.serve.${name}.tcp."443" = {
       port = https;
       tls = "passthrough";

@@ -153,12 +153,12 @@ let
     );
 
   # The system of the host `name`, configured as `host` by the locket `locket`, read as `of`, whose
-  # systems are `composed`, by host: locket's module of its class, with its name, roles, users,
-  # locket and relay; on a Mac with a guest, the hypervisor on the kernel's PATH; on a guest, the
-  # hypervisor's guest module; on an edge, the firewall admitting HTTP, HTTPS and every host's
-  # `locket.serve` public ports; each part of its `modules` and of its users, refused by the module
-  # system where of another class; and, with users, hjem placing their parts' and their own
-  # `home/`.
+  # systems are `composed`, by host: on NixOS the profile `host`, on a Mac the kernel's module, with
+  # the kernel enabled, and its name, roles, users, locket and relay; on a Mac with a guest, the
+  # hypervisor on the kernel's PATH; on a guest, the hypervisor's guest module; on an edge, the
+  # firewall admitting HTTP, HTTPS and every host's `locket.serve` public ports; each part of its
+  # `modules` and of its users, refused by the module system where of another class; and, with
+  # users, hjem placing their parts' and their own `home/`.
   system =
     locket: of: composed: name: host:
     let
@@ -180,10 +180,15 @@ let
       {
         specialArgs = { inherit inputs; };
         modules = [
-          self."${class}Modules".default
+          {
+            nixos = self.nixosModules.host;
+            darwin = self.darwinModules.default;
+          }
+          .${class}
           (lib.setDefaultModuleLocation of.file {
             nixpkgs.hostPlatform = host.platform;
             networking.hostName = name;
+            services.locket.enable = true;
             locket = {
               inherit (host) roles users;
               name = locket;

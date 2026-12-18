@@ -1,10 +1,14 @@
-# A NixOS host's disk, boot, and what persists. The root is tmpfs, so each boot starts it empty.
-# The disk holds two partitions, found by label: the ESP, mounted at /boot, and `persist`, mounted
-# at /persist. /nix and /etc/machine-id bind from the same paths under /persist, and impermanence
-# binds each path of `environment.persistence."/persist"`, which a module states: here, what a
-# tmpfs root needs kept (users' and groups' ids, systemd's state, the journal), /tmp, emptied at
-# each boot, the kernel's state and cache directories, and hjem's manifest where the host has a
-# user, and so hjem (lib.nix). A host's credential is on the ESP (nixos.nix).
+# The profile of a NixOS host of a locket, `nixosModules.host`: its disk, boot, and what persists.
+# It imports the kernel's service, `nixosModules.locket`, and impermanence, and enables neither:
+# lib.outputs and image.nix set `services.locket.enable`.
+#
+# The root is tmpfs, so each boot starts it empty. The disk holds two partitions, found by label:
+# the ESP, mounted at /boot, and `persist`, mounted at /persist. /nix and /etc/machine-id bind from
+# the same paths under /persist, and impermanence binds each path of
+# `environment.persistence."/persist"`, which a module states: here, what a tmpfs root needs kept
+# (users' and groups' ids, systemd's state, the journal), /tmp, emptied at each boot, the kernel's
+# state and cache directories where the service is enabled, and hjem's manifest where the host has
+# a user, and so hjem (lib.nix). A host's credential is on the ESP (nixos.nix).
 #
 # A switch is refused while /persist holds data no kept path holds, as a system that stops
 # keeping a path leaves it there (`system.preSwitchChecks.locket-persistence`).
@@ -35,7 +39,10 @@ let
     ) (lib.attrValues persisted.users);
 in
 {
-  imports = [ self.inputs.impermanence.nixosModules.default ];
+  imports = [
+    self.nixosModules.locket
+    self.inputs.impermanence.nixosModules.default
+  ];
 
   fileSystems = {
     "/" = {
@@ -81,13 +88,15 @@ in
       "/var/lib/nixos"
       "/var/lib/systemd"
       "/var/log"
-      "/var/lib/${config.systemd.services.locket.serviceConfig.StateDirectory}"
-      "/var/cache/${config.systemd.services.locket.serviceConfig.CacheDirectory}"
       # What a program writes to /tmp, as nix writes each NAR it exports, is not held in memory.
       {
         directory = "/tmp";
         mode = "1777";
       }
+    ]
+    ++ lib.optionals config.services.locket.enable [
+      config.services.locket.stateDirectory
+      "/var/cache/${config.systemd.services.locket.serviceConfig.CacheDirectory}"
     ]
     ++ lib.optional (config ? hjem) "/var/lib/hjem";
   };

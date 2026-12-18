@@ -226,7 +226,98 @@ in
       renews = exeter.systemd.services."locket-certificate-mail.example.org".serviceConfig.ExecStart;
       kickstart = mac.environment.launchDaemons."org.nixos.locket-secret-sync-key.plist".text;
 
+      # The configuration of a NixOS system of `modules` on the checks' platform.
+      nixos =
+        modules:
+        (self.inputs.nixpkgs.lib.nixosSystem {
+          modules = modules ++ [
+            {
+              nixpkgs.hostPlatform = system;
+              system.stateVersion = lib.trivial.release;
+            }
+          ];
+        }).config;
+
+      # The kernel's module alone, enabled, on a root of the system's own.
+      alone = nixos [
+        self.nixosModules.locket
+        {
+          services.locket.enable = true;
+          fileSystems."/" = {
+            device = "/dev/vda";
+            fsType = "ext4";
+          };
+        }
+      ];
+
+      # The profile alone.
+      profile = nixos [ self.nixosModules.host ];
+
+      # exeter where systemd-boot does not count boots.
+      uncounted =
+        (fixture.nixosConfigurations.exeter.extendModules {
+          modules = [ { boot.loader.systemd-boot.bootCounting.enable = lib.mkForce false; } ];
+        }).config;
+
+      # The names in `attrs` that contain `locket`.
+      named = attrs: lib.filter (lib.hasInfix "locket") (lib.attrNames attrs);
+
       modules = {
+        "the service module alone imposes no disk" =
+          let
+            got = {
+              kernel = alone.systemd.services ? locket;
+              fileSystems = lib.attrNames alone.fileSystems;
+              persistence = alone.environment ? persistence;
+              systemd-boot = alone.boot.loader.systemd-boot.enable;
+            };
+          in
+          {
+            held =
+              got == {
+                kernel = true;
+                fileSystems = [ "/" ];
+                persistence = false;
+                systemd-boot = false;
+              };
+            inherit got;
+          };
+        "the profile alone runs no kernel" =
+          let
+            got = {
+              units = named profile.systemd.services;
+              udp = profile.networking.firewall.allowedUDPPorts;
+              etc = named profile.environment.etc;
+              kept = lib.filter (lib.hasInfix "locket") (
+                map (directory: directory.dirPath) profile.environment.persistence."/persist".directories
+              );
+            };
+          in
+          {
+            held =
+              got == {
+                units = [ ];
+                udp = [ ];
+                etc = [ ];
+                kept = [ ];
+              };
+            inherit got;
+          };
+        "a host without boot counting has no boot check" =
+          let
+            got = map (config: config.systemd.services ? locket-boot-check) [
+              exeter
+              uncounted
+            ];
+          in
+          {
+            held =
+              got == [
+                true
+                false
+              ];
+            inherit got;
+          };
         "a NixOS host keeps the kernel's state and cache directories and, with users, hjem's manifest" = {
           held = lib.all (path: lib.elem path kept) [
             "/var/lib/locket"

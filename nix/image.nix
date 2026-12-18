@@ -1,8 +1,9 @@
 # The base image of the Linux platform `system`, which lib.outputs states as a locket's
-# `packages.<system>.image`: NixOS of the locket's nixpkgs with locket and no credential, generic
-# to every host of its platform, as the raw GPT disk systemd-repart writes in the build sandbox,
-# compressed with zstd into `base-<system>.raw.zst`. It boots and runs `locketd`, which takes
-# systemd's credential `locket` (nixos.nix) and waits for its declaration.
+# `packages.<system>.image`: NixOS of the locket's nixpkgs, the profile `host` with the kernel
+# enabled and no credential, generic to every host of its platform, as the raw GPT disk
+# systemd-repart writes in the build sandbox, compressed with zstd into `base-<system>.raw.zst`.
+# It boots and runs `locketd`, which takes systemd's credential `locket` (nixos.nix) and waits for
+# its declaration.
 #
 # The ESP holds systemd-boot at the fallback path, one entry booting the system, and its Linux
 # and initrd. No machine's credential is in it: a provider writes one on the ESP (nixos.nix).
@@ -66,6 +67,7 @@ let
 
       nixpkgs.hostPlatform = system;
       system.stateVersion = lib.trivial.release;
+      services.locket.enable = true;
 
       # systemd-repart's CopyFiles= follows a source that is a symlink, so a store path that is
       # a symlink would land as a copy of its target and fail its registered NAR hash. Each
@@ -134,7 +136,7 @@ let
 in
 (self.inputs.nixpkgs.lib.nixosSystem {
   modules = [
-    self.nixosModules.default
+    self.nixosModules.host
     image
   ];
 }).config.system.build.image
