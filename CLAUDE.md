@@ -503,9 +503,10 @@ diagnostics, and the standard library's documentation.
 **Building.**
 - `nix/check <paths>` prints the shared type-check's diagnostics for the given paths, such as
   `crates/kernel` or `components/system/nix`. Nothing else runs cargo while code is being written.
-- `nix/gate` is the proof: `fmt`, `tree`, `nix`, `wasm`, `clippy`, `test`. `--from <step>`
-  resumes at a step, and `--only <step>` runs one step; logs are in `target/gate/<step>.log`.
-- `nix build .#default` builds the package (`locket`, `locketd`, the release). `nix flake check`
-  builds what a host installs: the package, an image and the app template.
+- `nix run .#gate` proves a commit, one gate at a time per machine: `fmt`, `tree`, `wasm`, `clippy`,
+  `test`, `doc`. `--from <step>` resumes, `--only <step>` runs one; logs are in `target/gate/`.
+- `nix flake check` is the full proof, for CI and once per branch before it merges: the package, an
+  image, the app template and the nix checks. `nix run .#gate -- --full` runs it after the gate.
+- `nix build .#default` builds the package (`locket`, `locketd`, the release).
 - The journal is under `~/notes/transcripts/003-locket/claude/`: the newest numbered file is the
   checkpoint, and briefs and reports are under `agents/`.

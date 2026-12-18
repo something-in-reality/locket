@@ -1,15 +1,21 @@
-# The dev shell and the formatter. The shell holds the toolchain and the commands of nix/, each
-# run from the working tree it is called in: `locket-check`, the tree's one
-# type check; `locket-gate`, the whole build and every test; and `cg`, cargo in the dev shell, one
-# run at a time. A `locket` built by cargo there reads its components from target/components,
-# which the gate lays out. `nix fmt` formats the Rust with the toolchain's rustfmt in the
-# workspace's edition, and the nix with nixfmt.
+# The dev shell, the gate and the formatter. The shell holds the toolchain and the commands of
+# nix/, each run from the working tree it is called in: `locket-check`, the tree's one type check;
+# `locket-gate`, the gate, which is also the app `nix run .#gate`; and `cg`, cargo in the dev
+# shell, one run at a time. A `locket` built by cargo there reads its components from
+# target/components, which the gate lays out. `nix fmt`, and `treefmt` in the shell, format the
+# Rust with the toolchain's rustfmt in the workspace's edition, and the nix with nixfmt; the gate's
+# step `fmt` runs it, so the flake has no check of its own for it.
 { inputs, ... }:
 {
   imports = [ inputs.treefmt-nix.flakeModule ];
 
   perSystem =
-    { pkgs, workspace, ... }:
+    {
+      config,
+      pkgs,
+      workspace,
+      ...
+    }:
     let
       # The command `name`, which runs the command `script` of the working tree's nix/.
       command =
@@ -32,11 +38,17 @@
         };
     in
     {
+      apps.gate = {
+        program = command "locket-gate" "gate";
+        meta.description = "The proof of a commit: fmt, tree, wasm, clippy, test and doc";
+      };
+
       devShells.default = pkgs.mkShell {
         packages = [
           workspace.toolchain
           pkgs.cargo-nextest
           pkgs.wasm-tools
+          config.treefmt.build.wrapper
           (command "locket-check" "check")
           (command "locket-gate" "gate")
           (command "cg" "cg")
@@ -55,6 +67,7 @@
 
       treefmt = {
         projectRootFile = "flake.nix";
+        flakeCheck = false;
         programs.nixfmt.enable = true;
         programs.rustfmt = {
           enable = true;

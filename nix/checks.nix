@@ -1,7 +1,11 @@
 # The flake's checks, over the fixture locket in checks/fixture/ and the fixture chain in
 # checks/chain/: `evaluation` and `modules`, rules that span modules or a module and the locket's
 # files, each holding once it evaluates; and what a host installs, built: `package`, `image` on
-# Linux, and `app`, the app template built by `lib.app`.
+# Linux, and `app`, the app template built by `lib.app`. The gate's steps run cargo's formatting,
+# lints and tests; no check repeats them.
+#
+# `packages.deps` is what the checks reuse from one commit to the next, which the gate's step
+# `flake` pins: the workspace's dependency builds (package.nix) and the app template's.
 { self, config, ... }:
 let
   inherit (config) systems;
@@ -335,16 +339,20 @@ in
           --manifest-path app/Cargo.toml --config ${workspace.vendor}/config.toml
         mv app $out
       '';
+
+      app = (self.lib.app { self = written; }).packages.${system}.default;
     in
     {
       checks = {
         evaluation = verdict evaluation;
         modules = verdict modules;
         package = self'.packages.default;
-        app = (self.lib.app { self = written; }).packages.${system}.default;
+        inherit app;
       }
       // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
         image = fixture.packages.${system}.image;
       };
+
+      packages.deps = pkgs.linkFarm "locket-deps" (workspace.deps // { app = app.cargoArtifacts; });
     };
 }
