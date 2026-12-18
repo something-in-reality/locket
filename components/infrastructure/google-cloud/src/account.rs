@@ -2,8 +2,9 @@
 
 use std::str::FromStr;
 
-use locket::schema::{Error, Result};
 use serde::Deserialize;
+
+use crate::error::{Error, Result};
 
 /// A project's settings, `accounts.google-cloud.<project>`: where the buckets of hosts' services
 /// are created.
@@ -41,9 +42,8 @@ impl FromStr for Settings {
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] naming the part of the settings that is malformed.
+    /// Returns [`Error::Account`] with the error of the part of the settings that is malformed.
     fn from_str(text: &str) -> Result<Settings> {
-        serde_json::from_str(text)
-            .map_err(|error| Error::Reject(format!("invalid project settings: {error}")))
+        serde_json::from_str(text).map_err(Error::Account)
     }
 }

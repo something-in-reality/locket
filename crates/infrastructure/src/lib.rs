@@ -397,12 +397,30 @@ async fn make<K: Kind>(
     }
 }
 
+/// Settings that do not parse as the vendor's type.
+#[derive(Debug, thiserror::Error)]
+#[error("invalid settings for {what}")]
+pub struct InvalidSettings {
+    /// What the settings are of, such as ``machine `forge` ``.
+    pub what: String,
+    /// Why they do not parse.
+    #[source]
+    pub source: serde_json::Error,
+}
+
+impl Transient for InvalidSettings {
+    /// Returns `false`: the same settings are refused again.
+    fn is_transient(&self) -> bool {
+        false
+    }
+}
+
 /// Parses `settings`, the JSON of the settings of `what`, as the vendor's type `T`.
 ///
 /// # Errors
 ///
-/// [`Error::Reject`], naming `what` and the problem, if the text is not JSON, has a field unknown
-/// to `T`, or has a value that `T` does not parse.
+/// Returns [`InvalidSettings`] if the text is not JSON, has a field unknown to `T`, or has a value
+/// that `T` does not parse.
 ///
 /// # Examples
 ///
@@ -419,9 +437,11 @@ async fn make<K: Kind>(
 /// assert!(refused.is_err());
 /// # Ok::<(), locket::schema::Error>(())
 /// ```
-pub fn settings<T: DeserializeOwned>(what: &str, settings: &str) -> Result<T> {
-    serde_json::from_str(settings)
-        .map_err(|error| Error::Reject(format!("invalid settings for {what}: {error}")))
+pub fn settings<T: DeserializeOwned>(what: &str, settings: &str) -> Result<T, InvalidSettings> {
+    serde_json::from_str(settings).map_err(|source| InvalidSettings {
+        what: what.to_owned(),
+        source,
+    })
 }
 
 /// Returns `settings` in the form of a machine's `settings`: a JSON object of its fields, in
@@ -475,7 +495,10 @@ mod tests {
     use proptest::sample::select;
     use serde::{Deserialize, Serialize};
 
-    use super::{Held, Kind, Refused, apply, changes, diff, is_owner, owner, plan, thing, written};
+    use super::{
+        Held, InvalidSettings, Kind, Refused, apply, changes, diff, is_owner, owner, plan, thing,
+        written,
+    };
 
     /// Returns the resource of kind `kind` named `name` with the state `state`.
     fn resource(kind: &str, name: &str, state: &str) -> Resource {
@@ -810,9 +833,19 @@ mod tests {
             machine_type: "c4a-standard-1".into(),
         };
         let read = super::settings::<Settings>("machine `forge`", &written(&settings));
-        assert_eq!(read, Ok(settings));
-        let unknown = r#"{"zone":"a","machine-type":"b","cores":4}"#;
-        let read = super::settings::<Settings>("machine `forge`", unknown);
-        assert_matches!(read, Err(Error::Reject(_)));
+        assert_eq!(read.expect("the settings"), settings);
+    }
+
+    #[test]
+    fn settings_with_an_unknown_field_are_invalid() {
+        /// A vendor's settings for a machine.
+        #[derive(Debug, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Settings {
+            #[expect(dead_code, reason = "the field only shapes what parses")]
+            zone: String,
+        }
+        let read = super::settings::<Settings>("machine `forge`", r#"{"zone":"a","cores":4}"#);
+        assert_matches!(read, Err(InvalidSettings { what, .. }) if what == "machine `forge`");
     }
 }

@@ -8,9 +8,9 @@ use http::Method;
 use infrastructure::disk::Stamp;
 use infrastructure::image::Image;
 use infrastructure::{Held, Kind};
+use locket::schema;
 use locket::schema::provider::Resource;
 use locket::schema::provider::machine::{self as machines, Machine};
-use locket::schema::{Error, Result};
 use serde::de::IgnoredAny;
 use serde_json::json;
 
@@ -18,6 +18,7 @@ use crate::Provision;
 use crate::archive::Archive;
 use crate::bucket::Stored;
 use crate::client::{Client, STORAGE, Upload};
+use crate::error::{Error, Result};
 use crate::machine::{LOCKET, Locket, Step};
 use crate::wire::Key;
 use crate::{bucket, machine, wire};
@@ -35,11 +36,6 @@ pub(crate) struct Project {
     locket: Locket,
 }
 
-/// Returns the error of an archive that failed to write.
-fn archiving(error: std::io::Error) -> Error {
-    Error::Reject(format!("failed to archive a disk: {error}"))
-}
-
 /// An archive being uploaded as it is written.
 #[derive(Debug)]
 struct Staged {
@@ -52,7 +48,7 @@ struct Staged {
 impl Staged {
     /// Writes the disk's next `bytes`, and uploads each complete chunk of the archive.
     async fn write(&mut self, bytes: &[u8]) -> Result<()> {
-        self.archive.write(bytes).map_err(archiving)?;
+        self.archive.write(bytes).map_err(Error::Archive)?;
         self.written += bytes.len() as u64;
         while self.archive.pending() > CHUNK {
             self.upload.put(self.archive.take(CHUNK), false).await?;
@@ -72,7 +68,7 @@ impl Staged {
 
     /// Ends the archive, and uploads its rest.
     async fn finish(mut self) -> Result<()> {
-        let rest = self.archive.finish().map_err(archiving)?;
+        let rest = self.archive.finish().map_err(Error::Archive)?;
         self.upload.put(rest, true).await
     }
 }
@@ -92,7 +88,7 @@ impl Project {
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] if Resource Manager returns no project.
+    /// Returns [`Error::Project`] if Resource Manager has no project with the client's id.
     pub(crate) async fn number(&self) -> Result<String> {
         let url = format!(
             "https://cloudresourcemanager.googleapis.com/v3/projects/{}",
@@ -101,8 +97,8 @@ impl Project {
         let found: Option<serde_json::Value> = self.client.find(&url).await?;
         let name = found.as_ref().and_then(|found| found["name"].as_str());
         let number = name.and_then(|name| name.strip_prefix("projects/"));
-        number.map(str::to_owned).ok_or_else(|| {
-            Error::Reject(format!("project `{}` is not found", self.client.project()))
+        number.map(str::to_owned).ok_or_else(|| Error::Project {
+            project: self.client.project().to_owned(),
         })
     }
 
@@ -116,7 +112,7 @@ impl Project {
 
     /// Begins uploading the archive of a disk of `size` bytes as `object` in the bucket `bucket`.
     async fn stage(&self, bucket: &str, object: &str, size: u64) -> Result<Staged> {
-        let archive = Archive::new(size).map_err(archiving)?;
+        let archive = Archive::new(size).map_err(Error::Archive)?;
         let upload = self
             .client
             .upload(bucket, object, crate::archive::MEDIA_TYPE)
@@ -181,19 +177,20 @@ impl Project {
     ///
     /// # Errors
     ///
-    /// [`Error::Retry`] if the project does not list the machine yet.
+    /// Returns [`Error::Unlisted`] if the project does not list the machine yet.
     async fn machine(&self, host: &str) -> Result<Machine> {
         let held = machine::machines(&self.listed().await?, &self.locket);
         let held = held.into_iter().find(|machine| machine.host == host);
-        held.ok_or_else(|| Error::Retry(format!("the project lists no machine `{host}` yet")))
+        held.ok_or_else(|| Error::Unlisted {
+            host: host.to_owned(),
+        })
     }
 
     /// Returns each machine the locket created, with the addresses the project assigned to it.
     ///
     /// # Errors
     ///
-    /// [`Error::Retry`] if the project cannot respond now, and [`Error::Reject`] if it rejects
-    /// the read.
+    /// Returns [`Error::Http`] if the project cannot be read.
     pub(crate) async fn machines(&self) -> Result<Vec<machines::Held>> {
         Ok(machine::addressed(&self.listed().await?, &self.locket))
     }
@@ -228,8 +225,8 @@ impl Project {
     ///
     /// # Errors
     ///
-    /// [`Error::Retry`] if the step imports a boot image and `provision` is `None`. In that case
-    /// the change was planned without creating an instance, and a new plan creates it.
+    /// Returns [`Error::Replan`] if the step imports a boot image and `provision` is `None`. In
+    /// that case the change was planned without creating an instance, and a new plan creates it.
     ///
     /// # Panics
     ///
@@ -267,20 +264,23 @@ impl Project {
                 bucket,
                 architecture,
             } => {
-                let Provision { image, credential } = provision.take().ok_or_else(|| {
-                    Error::Retry(format!(
-                        "the request that makes `{name}` carries no provision"
-                    ))
-                })?;
-                let mut disk = Image::new(image).await?;
+                let Provision { image, credential } =
+                    provision.take().ok_or_else(|| Error::Replan {
+                        image: name.clone(),
+                    })?;
+                let unread = |source| Error::Image {
+                    image: name.clone(),
+                    source,
+                };
+                let mut disk = Image::new(image).await.map_err(unread)?;
                 let mut staged = self.stage(bucket, BOOT, disk.size()).await?;
                 let mut stamp = Stamp::new(&credential);
-                while let Some(bytes) = disk.next().await? {
-                    for (at, run) in stamp.take(bytes).map_err(archiving)? {
+                while let Some(bytes) = disk.next().await.map_err(unread)? {
+                    for (at, run) in stamp.take(bytes).map_err(Error::Archive)? {
                         staged.write_at(at, &run).await?;
                     }
                 }
-                stamp.finish().map_err(archiving)?;
+                stamp.finish().map_err(Error::Archive)?;
                 staged.write_at(disk.size(), &[]).await?;
                 staged.finish().await?;
                 let labels = json!({ LOCKET: self.locket.label() });
@@ -295,9 +295,12 @@ impl Project {
                 let zone = &settings.zone;
                 let url = compute(&format!("regions/{}/addresses/{name}", zone.region()));
                 let address: Option<wire::Address> = client.find(&url).await?;
-                let address = address.and_then(|held| held.address).ok_or_else(|| {
-                    Error::Retry(format!("address `{name}` holds no IP address yet"))
-                })?;
+                let address =
+                    address
+                        .and_then(|held| held.address)
+                        .ok_or_else(|| Error::Unaddressed {
+                            address: name.clone(),
+                        })?;
                 let instance = machine::insert(
                     stated(),
                     settings,
@@ -402,7 +405,7 @@ impl Kind for Instances {
         machine::replaced(from, to)
     }
 
-    async fn list(project: &Project, stated: &[Machine]) -> Result<Vec<Held<Machine>>> {
+    async fn list(project: &Project, stated: &[Machine]) -> schema::Result<Vec<Held<Machine>>> {
         let listed = project.listed().await?;
         machine::check(stated, &listed, &project.locket)?;
         let held = machine::machines(&listed, &project.locket);
@@ -413,13 +416,13 @@ impl Kind for Instances {
         project: &Project,
         machine: &Machine,
         provision: Option<Provision>,
-    ) -> Result<Machine> {
+    ) -> schema::Result<Machine> {
         let provision = machine::provided(machine, provision)?;
-        project.hold(machine, Some(provision)).await
+        Ok(project.hold(machine, Some(provision)).await?)
     }
 
-    async fn update(project: &Project, _: &Machine, to: &Machine) -> Result<Machine> {
-        project.hold(to, None).await
+    async fn update(project: &Project, _: &Machine, to: &Machine) -> schema::Result<Machine> {
+        Ok(project.hold(to, None).await?)
     }
 
     async fn replace(
@@ -427,13 +430,13 @@ impl Kind for Instances {
         _: &Machine,
         to: &Machine,
         provision: Option<Provision>,
-    ) -> Result<Machine> {
+    ) -> schema::Result<Machine> {
         let provision = machine::provided(to, provision)?;
-        project.hold(to, Some(provision)).await
+        Ok(project.hold(to, Some(provision)).await?)
     }
 
-    async fn delete(project: &Project, machine: &Machine) -> Result<()> {
-        project.converge(&machine.host, None, None).await
+    async fn delete(project: &Project, machine: &Machine) -> schema::Result<()> {
+        Ok(project.converge(&machine.host, None, None).await?)
     }
 }
 
@@ -450,7 +453,7 @@ impl Kind for Buckets {
         bucket::resource(stored)
     }
 
-    async fn list(project: &Project, _: &[Stored]) -> Result<Vec<Held<Stored>>> {
+    async fn list(project: &Project, _: &[Stored]) -> schema::Result<Vec<Held<Stored>>> {
         let buckets = project.client.buckets().await?;
         let held = buckets
             .iter()
@@ -458,14 +461,14 @@ impl Kind for Buckets {
         Ok(held.collect())
     }
 
-    async fn create(project: &Project, stored: &Stored, (): ()) -> Result<Stored> {
+    async fn create(project: &Project, stored: &Stored, (): ()) -> schema::Result<Stored> {
         let url = format!("{STORAGE}b?project={}", project.client.project());
         let body = bucket::insert(stored, &project.locket);
         let made: wire::Bucket = project.client.call(Method::POST, &url, Some(&body)).await?;
         Ok(bucket::held(&made, &project.locket).thing)
     }
 
-    async fn update(project: &Project, from: &Stored, to: &Stored) -> Result<Stored> {
+    async fn update(project: &Project, from: &Stored, to: &Stored) -> schema::Result<Stored> {
         let change = bucket::change(from, to)?;
         let url = format!("{STORAGE}b/{}", to.name);
         let made: wire::Bucket = project
@@ -475,8 +478,8 @@ impl Kind for Buckets {
         Ok(bucket::held(&made, &project.locket).thing)
     }
 
-    async fn delete(project: &Project, stored: &Stored) -> Result<()> {
+    async fn delete(project: &Project, stored: &Stored) -> schema::Result<()> {
         let url = format!("{STORAGE}b/{}", stored.name);
-        project.client.remove(&url).await
+        Ok(project.client.remove(&url).await?)
     }
 }

@@ -27,14 +27,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bytesize::ByteSize;
+use infrastructure::Refused;
 use jiff::SignedDuration;
 use locket::schema::identity::{self, Id};
 use locket::schema::provider::Resource;
 use locket::schema::provider::machine::{self as machines, KIND, Machine, Platform, Ports};
-use locket::schema::{Error, Result};
 use serde_json::{Value, json};
 
 use crate::Provision;
+use crate::error::{Error, Result};
 use crate::settings::{Schedule, Settings, Zone};
 use crate::wire::{Address, Bucket, Disk, Firewall, Image, Instance, Network, ResourcePolicy};
 
@@ -242,9 +243,9 @@ fn imported(held: Option<&Image>, import: Step) -> Vec<Step> {
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] if `stated` is not a machine that Compute Engine can run, if its disk would
-/// shrink, or if the project has a resource with one of its names that the locket did not create
-/// ([`check`]).
+/// Returns the errors of [`check`] if `stated` is not a machine that Compute Engine can run or the
+/// project has a resource with one of its names that the locket did not create, and
+/// [`Error::Shrink`] if its disk would shrink.
 pub(crate) fn steps(
     host: &str,
     stated: Option<&Machine>,
@@ -378,9 +379,11 @@ pub(crate) fn steps(
         if let (Some(held), Some(stated)) = (from.disk, to.disk)
             && stated < held
         {
-            return Err(Error::Reject(format!(
-                "cannot shrink the disk of machine `{host}` below {held}"
-            )));
+            return Err(Error::Shrink {
+                host: host.to_owned(),
+                from: held,
+                to: stated,
+            });
         }
         if let Some(gib) = to.disk_gib().filter(|_| from.disk != to.disk) {
             steps.push(Step::Resize {
@@ -480,14 +483,12 @@ pub(crate) fn boot(locket: &str, host: &str) -> String {
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] for a platform that Compute Engine does not run.
+/// Returns [`Error::Platform`] for a platform that Compute Engine does not run.
 pub(crate) fn architecture(platform: Platform) -> Result<&'static str> {
     match platform {
         Platform::Aarch64Linux => Ok("ARM64"),
         Platform::X8664Linux => Ok("X86_64"),
-        Platform::Aarch64Darwin => Err(Error::Reject(
-            "Compute Engine runs no `aarch64-darwin`".into(),
-        )),
+        Platform::Aarch64Darwin => Err(Error::Platform(platform)),
     }
 }
 
@@ -517,8 +518,8 @@ fn path(link: &str) -> &str {
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] naming the problem: a part of the settings that [`Settings`] does not
-/// accept, or the platform.
+/// Returns [`Error::Platform`] for a platform that Compute Engine does not run, and
+/// [`Error::Settings`] for settings that [`Settings`] does not accept.
 pub(crate) fn stated(machine: &Machine) -> Result<Settings> {
     architecture(machine.platform)?;
     settings(machine)
@@ -528,22 +529,21 @@ pub(crate) fn stated(machine: &Machine) -> Result<Settings> {
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] naming the machine and the part of its settings that is malformed.
+/// Returns [`Error::Settings`] naming the machine, with the error of the part of its settings
+/// that is malformed.
 pub(crate) fn settings(machine: &Machine) -> Result<Settings> {
-    infrastructure::settings(&format!("machine `{}`", machine.host), &machine.settings)
+    let what = format!("machine `{}`", machine.host);
+    Ok(infrastructure::settings(&what, &machine.settings)?)
 }
 
 /// Returns `provision`, which the request that creates or replaces `machine` carries.
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] if the request carries no provision.
+/// Returns [`Error::Unprovisioned`] if the request carries no provision.
 pub(crate) fn provided(machine: &Machine, provision: Option<Provision>) -> Result<Provision> {
-    provision.ok_or_else(|| {
-        let host = &machine.host;
-        Error::Reject(format!(
-            "the request that creates machine `{host}` carries no provision"
-        ))
+    provision.ok_or_else(|| Error::Unprovisioned {
+        host: machine.host.clone(),
     })
 }
 
@@ -845,9 +845,10 @@ pub(crate) fn as_stated(held: &Machine, stated: &Machine) -> Machine {
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] if a declared machine's settings are invalid ([`stated`]), or if the project
-/// has a network with the locket's name, or an instance, firewall rule, address or snapshot
-/// schedule with a declared machine's name, that the locket did not create.
+/// Returns the errors of [`stated`] if a declared machine's settings are invalid, and
+/// [`Refused::Unowned`] if the project has a network with the locket's name, or an instance,
+/// firewall rule, address or snapshot schedule with a declared machine's name, that the locket
+/// did not create.
 pub(crate) fn check(stated: &[Machine], listed: &Listed, locket: &Locket) -> Result<()> {
     for machine in stated {
         self::stated(machine)?;
@@ -856,9 +857,7 @@ pub(crate) fn check(stated: &[Machine], listed: &Listed, locket: &Locket) -> Res
     if (listed.networks.iter()).any(|held| held.name == *network && !networked(held, locket))
         && !stated.is_empty()
     {
-        return Err(Error::Reject(format!(
-            "network `{network}` exists and is not owned by this locket"
-        )));
+        return Err(unowned("network", network).into());
     }
     for machine in stated {
         let name = instance(&locket.name, &machine.host);
@@ -878,13 +877,21 @@ pub(crate) fn check(stated: &[Machine], listed: &Listed, locket: &Locket) -> Res
         } else {
             None
         };
-        if let Some(what) = taken {
-            return Err(Error::Reject(format!(
-                "{what} `{name}` exists and is not owned by this locket"
-            )));
+        if let Some(kind) = taken {
+            return Err(unowned(kind, &name).into());
         }
     }
     Ok(())
+}
+
+/// Returns the refusal of the resource `name` of `kind`, which the project contains and the
+/// locket did not create.
+fn unowned(kind: &str, name: &str) -> Refused {
+    Refused::Unowned(Resource {
+        kind: kind.to_owned(),
+        name: name.to_owned(),
+        state: None,
+    })
 }
 
 /// Returns the body of the creation of the instance of `machine`, whose settings are `settings`,
@@ -1134,7 +1141,7 @@ mod tests {
             scheduled_daily("us-central1-a"),
         ];
         let steps = steps(FORGE, Some(&machine), &listed, &locket);
-        assert_eq!(steps, Ok(expected.concat()));
+        assert_eq!(steps.expect("the machine's steps"), expected.concat());
     }
 
     #[test]
@@ -1165,7 +1172,7 @@ mod tests {
         ];
         let steps = steps(FORGE, Some(&machine), &listed, &locket);
         let expected = [finished.to_vec(), scheduled_daily("us-central1-a")];
-        assert_eq!(steps, Ok(expected.concat()));
+        assert_eq!(steps.expect("the machine's steps"), expected.concat());
     }
 
     #[test]
@@ -1173,14 +1180,14 @@ mod tests {
         for settings in [DAILY, PLAIN] {
             let machine = forge(settings);
             let steps = steps(FORGE, Some(&machine), &made(&machine), &locket());
-            assert_eq!(steps, Ok(Vec::new()));
+            assert_eq!(steps.expect("the machine's steps"), Vec::new());
         }
     }
 
     #[test]
     fn a_machine_is_not_created_without_a_provision() {
         let provided = provided(&forge(PLAIN), None);
-        assert_matches!(provided, Err(Error::Reject(_)));
+        assert_matches!(provided, Err(Error::Unprovisioned { host }) if host == FORGE);
     }
 
     #[test]
@@ -1201,12 +1208,16 @@ mod tests {
             Step::Start { zone, name },
         ];
         let steps = steps(FORGE, Some(&larger), &listed, &locket());
-        assert_eq!(steps, Ok(retyped));
+        assert_eq!(steps.expect("the machine's steps"), retyped);
+    }
+
+    /// Returns the machine of `forge` with a disk of `size`.
+    fn disk(size: &str) -> Machine {
+        forge(&PLAIN.replace('}', &format!(r#","disk":"{size}"}}"#)))
     }
 
     #[test]
-    fn a_disk_grows_and_does_not_shrink() {
-        let disk = |size: &str| forge(&PLAIN.replace('}', &format!(r#","disk":"{size}"}}"#)));
+    fn a_disk_grows_in_place() {
         let listed = made(&disk("50GiB"));
         let grown = steps(FORGE, Some(&disk("100GiB")), &listed, &locket());
         let resize = Step::Resize {
@@ -1214,9 +1225,15 @@ mod tests {
             name: NAME.to_owned(),
             gib: 100,
         };
-        assert_eq!(grown, Ok(vec![resize]));
+        assert_eq!(grown.expect("the machine's steps"), vec![resize]);
+    }
+
+    #[test]
+    fn a_disk_does_not_shrink() {
+        let listed = made(&disk("50GiB"));
         let shrunk = steps(FORGE, Some(&disk("20GiB")), &listed, &locket());
-        assert_matches!(shrunk, Err(Error::Reject(_)));
+        let (from, to) = (ByteSize::gib(50), ByteSize::gib(20));
+        assert_matches!(shrunk, Err(Error::Shrink { from: f, to: t, .. }) if (f, t) == (from, to));
     }
 
     #[test]
@@ -1236,7 +1253,7 @@ mod tests {
         ];
         let listed = made(&forge(DAILY));
         let steps = steps(FORGE, Some(&forge(&moved)), &listed, &locket());
-        assert_eq!(steps, Ok(expected.concat()));
+        assert_eq!(steps.expect("the machine's steps"), expected.concat());
     }
 
     #[test]
@@ -1261,7 +1278,10 @@ mod tests {
         made_in[0] = Step::MakeBucket(staging_bucket(&locket, FORGE, STAGING, "europe-west1"));
         let listed = made(&forge(PLAIN));
         let steps = steps(FORGE, Some(&forge(&moved)), &listed, &locket);
-        assert_eq!(steps, Ok([moved_out, made_in].concat()));
+        assert_eq!(
+            steps.expect("the machine's steps"),
+            [moved_out, made_in].concat()
+        );
     }
 
     #[test]
@@ -1280,19 +1300,19 @@ mod tests {
             },
         ];
         let last = Step::DeleteNetwork("test".to_owned());
-        let steps = |listed: &Listed| steps(FORGE, None, listed, &locket());
-        assert_eq!(steps(&listed), Ok([deleted.clone(), vec![last]].concat()));
+        let steps = |listed: &Listed| steps(FORGE, None, listed, &locket()).expect("the steps");
+        assert_eq!(steps(&listed), [deleted.clone(), vec![last]].concat());
         let mut other = listed.instances[0].clone();
         other.name = "test-other".to_owned();
         other.labels.insert(HOST.to_owned(), "other".to_owned());
         listed.instances.push(other);
-        assert_eq!(steps(&listed), Ok(deleted));
+        assert_eq!(steps(&listed), deleted);
     }
 
     #[test]
     fn nothing_the_locket_did_not_make_is_changed() {
         let machine = forge(DAILY);
-        let ours = steps(FORGE, None, &made(&machine), &locket());
+        let ours = steps(FORGE, None, &made(&machine), &locket()).expect("the machine's steps");
         let mut listed = made(&machine);
         let zone = format!("{LINK}/zones/us-central1-a");
         let machine_type = format!("{zone}/machineTypes/e2-small");
@@ -1307,9 +1327,24 @@ mod tests {
         let region = format!("{LINK}/regions/europe-west1");
         let taken = json!({ "name": NAME, "description": "theirs", "region": region });
         listed.addresses.push(wire(taken));
-        assert_eq!(steps(FORGE, None, &listed, &locket()), ours);
+        let theirs = steps(FORGE, None, &listed, &locket()).expect("the machine's steps");
+        assert_eq!(theirs, ours);
+    }
+
+    #[test]
+    fn a_machine_is_refused_where_an_address_the_locket_did_not_make_has_its_name() {
+        let machine = forge(DAILY);
+        let mut listed = made(&machine);
+        listed.addresses.clear();
+        let region = format!("{LINK}/regions/us-central1");
+        let taken = json!({ "name": NAME, "description": "theirs", "region": region });
+        listed.addresses.push(wire(taken));
         let stated = steps(FORGE, Some(&machine), &listed, &locket());
-        assert_matches!(stated, Err(Error::Reject(_)));
+        assert_matches!(
+            stated,
+            Err(Error::Refused(Refused::Unowned(resource)))
+                if resource.kind == "address" && resource.name == NAME
+        );
     }
 
     #[test]
@@ -1319,15 +1354,13 @@ mod tests {
         listed.instances.clear();
         listed.disks.clear();
         listed.images.push(labelled(BOOT, READY));
-        let steps = |listed: &Listed| steps(FORGE, Some(&machine), listed, &locket());
+        let steps =
+            |listed: &Listed| steps(FORGE, Some(&machine), listed, &locket()).expect("the steps");
         let deleted = [BOOT];
-        assert_eq!(
-            steps(&listed),
-            Ok(instance_made(PLAIN, Vec::new(), &deleted))
-        );
+        assert_eq!(steps(&listed), instance_made(PLAIN, Vec::new(), &deleted));
         listed.images[0].status = Some("PENDING".to_owned());
         let imported = vec![Step::DeleteImage(BOOT.to_owned()), import_boot()];
-        assert_eq!(steps(&listed), Ok(instance_made(PLAIN, imported, &deleted)));
+        assert_eq!(steps(&listed), instance_made(PLAIN, imported, &deleted));
     }
 
     #[test]
@@ -1340,6 +1373,6 @@ mod tests {
         let steps = steps(FORGE, Some(&machine), &listed, &locket());
         let deleted = ["test-0e5751c026e543b2", BOOT];
         let made = instance_made(PLAIN, vec![import_boot()], &deleted);
-        assert_eq!(steps, Ok(made));
+        assert_eq!(steps.expect("the machine's steps"), made);
     }
 }

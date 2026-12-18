@@ -2010,6 +2010,7 @@ dependencies = [
  "serde_json",
  "serde_with",
  "tar",
+ "thiserror 2.0.21",
  "url",
  "wasip3",
  "wit-bindgen",

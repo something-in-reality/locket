@@ -5,13 +5,13 @@ use std::cell::RefCell;
 use std::fmt;
 
 use bytes::Bytes;
-use http::{Method, StatusCode, header};
+use http::{HeaderValue, Method, StatusCode, Uri, header};
 use infrastructure::http::Answer;
-use locket::schema::{Error, Result};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::auth;
+use crate::error::{Error, Result};
 use crate::wire::{self, AggregatedInstances, Instance, Key, Operation, Token};
 
 /// Compute Engine's API.
@@ -75,8 +75,9 @@ impl Client {
             .uri(&self.key.token_uri)
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(Bytes::from(form))
-            .map_err(|_| {
-                Error::Reject(format!("invalid token endpoint `{}`", self.key.token_uri))
+            .map_err(|source| infrastructure::http::Error::Invalid {
+                uri: self.key.token_uri.clone(),
+                source: source.into(),
             })?;
         let token: Token = infrastructure::http::send(request)
             .await?
@@ -97,7 +98,8 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// The failure that corresponds to an error response.
+    /// Returns [`Error::Http`] if the request fails, or the response is an error or not JSON of
+    /// type `T`.
     pub(crate) async fn call<T: DeserializeOwned>(
         &self,
         method: Method,
@@ -130,7 +132,7 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] with the errors reported by the finished operation.
+    /// Returns [`Error::Operation`] with the errors reported by the finished operation.
     pub(crate) async fn operate(
         &self,
         method: Method,
@@ -154,7 +156,7 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] with the errors reported by the finished operation.
+    /// Returns [`Error::Operation`] with the errors reported by the finished operation.
     async fn done(&self, mut operation: Operation) -> Result<()> {
         while operation.status != Operation::DONE {
             let path = operation
@@ -167,7 +169,7 @@ impl Client {
         }
         operation
             .failure()
-            .map_or(Ok(()), |failure| Err(Error::Reject(failure)))
+            .map_or(Ok(()), |failure| Err(Error::Operation(failure)))
     }
 
     /// Returns every object in the list at `url`, reading it page by page. `page` extracts the
@@ -180,8 +182,10 @@ impl Client {
         let mut items = Vec::new();
         let mut token: Option<String> = None;
         loop {
-            let mut next =
-                url::Url::parse(url).map_err(|_| Error::Reject(format!("invalid URL `{url}`")))?;
+            let mut next = url::Url::parse(url).map_err(|source| Error::Url {
+                url: url.to_owned(),
+                source,
+            })?;
             if let Some(token) = &token {
                 next.query_pairs_mut().append_pair("pageToken", token);
             }
@@ -287,6 +291,10 @@ impl Client {
     }
 
     /// Begins a resumable upload of the object `object`, of `media_type`, to the bucket `bucket`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Session`] if Cloud Storage answers without a session URL that is a URI.
     pub(crate) async fn upload(
         &self,
         bucket: &str,
@@ -304,35 +312,32 @@ impl Client {
             &self.token().await?,
             Bytes::new(),
         )?;
-        let media_type = media_type
-            .parse()
-            .map_err(|_| Error::Reject(format!("invalid media type `{media_type}`")))?;
+        let media_type = HeaderValue::from_str(media_type).map_err(|source| {
+            infrastructure::http::Error::Invalid {
+                uri: url.to_string(),
+                source: source.into(),
+            }
+        })?;
         request
             .headers_mut()
             .insert("x-upload-content-type", media_type);
         let answer = infrastructure::http::send(request)
             .await?
             .success(wire::reason)?;
-        let session = answer
-            .headers
-            .get(header::LOCATION)
-            .and_then(|location| location.to_str().ok());
-        let session = session.ok_or_else(|| {
-            Error::Reject(format!(
-                "{} started an upload without a session",
-                answer.host
-            ))
-        })?;
-        Ok(Upload {
-            session: session.to_owned(),
-            sent: 0,
-        })
+        let location = answer.headers.get(header::LOCATION).ok_or(None);
+        let session = location
+            .and_then(|location| Uri::try_from(location.as_bytes()).map_err(Some))
+            .map_err(|source| Error::Session {
+                host: answer.host.clone(),
+                source,
+            })?;
+        Ok(Upload { session, sent: 0 })
     }
 }
 
 /// A resumable upload: its session URL and the number of bytes sent.
 pub(crate) struct Upload {
-    session: String,
+    session: Uri,
     sent: u64,
 }
 
@@ -350,16 +355,20 @@ impl Upload {
 
     /// Sends the upload's next `bytes`, which must not be empty. Unless `last` is set, their
     /// length must be a multiple of [`Upload::QUANTUM`]; if `last` is set, they end the upload.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Partial`] if Cloud Storage stores only part of the bytes.
     pub(crate) async fn put(&mut self, bytes: Vec<u8>, last: bool) -> Result<()> {
         let end = self.sent + bytes.len() as u64;
         let total = if last { end.to_string() } else { "*".into() };
         let range = format!("bytes {}-{}/{total}", self.sent, end - 1);
         let request = http::Request::builder()
             .method(Method::PUT)
-            .uri(&self.session)
+            .uri(self.session.clone())
             .header(header::CONTENT_RANGE, range)
             .body(Bytes::from(bytes))
-            .map_err(|_| Error::Reject("invalid upload session".into()))?;
+            .expect("an upload's session is a URI and its range is ASCII");
         let answer = infrastructure::http::send(request).await?;
         let accepted = |answer: &Answer| {
             let range = answer
@@ -370,12 +379,7 @@ impl Upload {
         };
         match answer.status {
             StatusCode::PERMANENT_REDIRECT if !last && accepted(&answer) => {}
-            StatusCode::PERMANENT_REDIRECT => {
-                return Err(Error::Retry(format!(
-                    "{} stored only part of an upload chunk",
-                    answer.host
-                )));
-            }
+            StatusCode::PERMANENT_REDIRECT => return Err(Error::Partial { host: answer.host }),
             _ => drop(answer.success(wire::reason)?),
         }
         self.sent = end;

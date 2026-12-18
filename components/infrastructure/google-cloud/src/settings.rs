@@ -16,9 +16,11 @@ use std::str::FromStr;
 
 use bytesize::ByteSize;
 use jiff::{SignedDuration, Span, SpanRelativeTo, SpanRound, Unit};
-use locket::schema::{Error, Result};
+use locket::schema::ParseError;
 use serde::{Deserialize, Serialize};
 use serde_with::{DeserializeFromStr, SerializeDisplay};
+
+use crate::error::{Error, Result};
 
 /// A machine's settings: the `zone` and `machine-type` of its instance, the size of its boot
 /// `disk`, and the `snapshots` of its boot disk. An unknown field is rejected.
@@ -100,20 +102,16 @@ impl Zone {
 }
 
 impl FromStr for Zone {
-    type Err = Error;
+    type Err = ParseError;
 
     /// Parses `<region>-<letter>`, where the region is lower-case words and digits joined by `-`
     /// and ending in a digit: `us-central1-a`.
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] for any other text.
-    fn from_str(text: &str) -> Result<Zone> {
-        let refused = || {
-            Error::Reject(format!(
-                "expected a zone such as `us-central1-a`, found `{text}`"
-            ))
-        };
+    /// Returns a [`ParseError`] for any other text.
+    fn from_str(text: &str) -> Result<Zone, ParseError> {
+        let refused = || ParseError::new("zone: `<region>-<letter>`, as `us-central1-a`", text);
         let (region, letter) = text.rsplit_once('-').ok_or_else(refused)?;
         let word = |part: &str| {
             !part.is_empty()
@@ -169,22 +167,17 @@ impl Schedule {
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] if `every` is neither a whole number of hours that divides a day nor a
-    /// day, or if `keep` is not a positive whole number of days.
+    /// Returns [`Error::Every`] if `every` is neither a whole number of hours that divides a day
+    /// nor a day, and [`Error::Keep`] if `keep` is not a positive whole number of days.
     pub(crate) fn new(every: SignedDuration, keep: SignedDuration) -> Result<Schedule> {
         let hours = every.as_hours();
         if !(hours > 0 && DAY % hours == 0 && every == SignedDuration::from_hours(hours)) {
-            return Err(Error::Reject(format!(
-                "expected `every` to be a whole number of hours that divides a day, or a day, \
-                 found `{every:#}`"
-            )));
+            return Err(Error::Every(every));
         }
         let days = keep.as_hours() / DAY;
         let whole = keep == SignedDuration::from_hours(days * DAY);
         if !(days > 0 && whole && u32::try_from(days).is_ok()) {
-            return Err(Error::Reject(format!(
-                "expected `keep` to be a whole number of days, found `{keep:#}`"
-            )));
+            return Err(Error::Keep(keep));
         }
         Ok(Schedule { every, keep })
     }
@@ -200,20 +193,21 @@ impl Schedule {
     }
 }
 
-/// Parses `text` as a period in jiff's span format, with days of 24 hours.
+/// Parses `text`, the period `name` of a schedule, as a period in jiff's span format, with days
+/// of 24 hours.
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] if `text` is not a span, or is a span of months or years.
-fn period(what: &str, text: &str) -> Result<SignedDuration> {
-    let refused = || {
-        Error::Reject(format!(
-            "expected `{what}` to be a period such as `1d`, found `{text}`"
-        ))
+/// Returns [`Error::Period`] if `text` is not a span, or is a span of months or years.
+fn period(name: &'static str, text: &str) -> Result<SignedDuration> {
+    let refused = |source| Error::Period {
+        name,
+        found: text.to_owned(),
+        source,
     };
-    let span: Span = text.parse().map_err(|_| refused())?;
+    let span: Span = text.parse().map_err(refused)?;
     span.to_duration(SpanRelativeTo::days_are_24_hours())
-        .map_err(|_| refused())
+        .map_err(refused)
 }
 
 /// Formats `period` as a jiff span in its largest units, with days of 24 hours: `1d`, `4h`.

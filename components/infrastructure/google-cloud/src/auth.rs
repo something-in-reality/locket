@@ -5,11 +5,11 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use locket::schema::{Error, Result};
 use rustls_pki_types::PrivatePkcs8KeyDer;
 use rustls_pki_types::pem::PemObject as _;
 use serde_json::json;
 
+use crate::error::{Error, Result};
 use crate::wire::Key;
 
 /// The scope of the token: every API of the project the service account may use.
@@ -25,10 +25,9 @@ pub(crate) const GRANT: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] if `json` is not a service account's key.
+/// Returns [`Error::Key`] if `json` is not a service account's key.
 pub(crate) fn key(json: &str) -> Result<Key> {
-    serde_json::from_str(json)
-        .map_err(|_| Error::Reject("setting `service-account` is not a service account key".into()))
+    serde_json::from_str(json).map_err(Error::Key)
 }
 
 /// Returns a JWT that asserts the service account of `key` at `now`, in seconds since the Unix
@@ -36,12 +35,11 @@ pub(crate) fn key(json: &str) -> Result<Key> {
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] if the private key in `key` is not an RSA key in PKCS #8 PEM.
+/// Returns [`Error::Pem`] if the private key in `key` is not in PKCS #8 PEM, [`Error::Rsa`] if
+/// it is not an RSA key, and [`Error::Sign`] if signing with it fails.
 pub(crate) fn assertion(key: &Key, now: u64) -> Result<String> {
-    let invalid = || Error::Reject("service account private key is not a PKCS #8 RSA key".into());
-    let der =
-        PrivatePkcs8KeyDer::from_pem_slice(key.private_key.as_bytes()).map_err(|_| invalid())?;
-    let pair = RsaKeyPair::from_pkcs8(der.secret_pkcs8_der()).map_err(|_| invalid())?;
+    let der = PrivatePkcs8KeyDer::from_pem_slice(key.private_key.as_bytes()).map_err(Error::Pem)?;
+    let pair = RsaKeyPair::from_pkcs8(der.secret_pkcs8_der()).map_err(Error::Rsa)?;
     let mut jwt = signing_input(key, now);
     let mut signature = vec![0; pair.public_modulus_len()];
     pair.sign(
@@ -50,7 +48,7 @@ pub(crate) fn assertion(key: &Key, now: u64) -> Result<String> {
         jwt.as_bytes(),
         &mut signature,
     )
-    .map_err(|_| Error::Reject("failed to sign with the service account key".into()))?;
+    .map_err(Error::Sign)?;
     jwt.push('.');
     jwt.push_str(&URL_SAFE_NO_PAD.encode(signature));
     Ok(jwt)
@@ -68,4 +66,45 @@ fn signing_input(key: &Key, now: u64) -> String {
     });
     let encode = |value: serde_json::Value| URL_SAFE_NO_PAD.encode(value.to_string());
     format!("{}.{}", encode(header), encode(claims))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+
+    use aws_lc_rs::signature::Ed25519KeyPair;
+    use base64::engine::general_purpose::STANDARD;
+
+    use super::*;
+
+    /// Returns the key of a service account whose private key is `private_key`.
+    fn key_of(private_key: &str) -> Key {
+        Key {
+            client_email: "locket@acme.iam.gserviceaccount.com".to_owned(),
+            private_key: private_key.to_owned(),
+            token_uri: "https://oauth2.googleapis.com/token".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_key_that_is_not_json_is_refused() {
+        assert_matches!(key("not json").err(), Some(Error::Key(_)));
+    }
+
+    #[test]
+    fn a_private_key_that_is_not_pem_is_refused() {
+        let assertion = assertion(&key_of("not a key"), 0);
+        assert_matches!(assertion, Err(Error::Pem(_)));
+    }
+
+    #[test]
+    fn a_private_key_that_is_not_rsa_is_refused() {
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).expect("an Ed25519 key");
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            STANDARD.encode(pkcs8.as_ref())
+        );
+        let assertion = assertion(&key_of(&pem), 0);
+        assert_matches!(assertion, Err(Error::Rsa(_)));
+    }
 }

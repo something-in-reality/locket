@@ -13,13 +13,14 @@ use std::collections::BTreeMap;
 
 use http::Method;
 use infrastructure::{Held, Kind};
+use locket::schema;
 use locket::schema::provider::Resource;
 use locket::schema::provider::bucket::Bucket;
-use locket::schema::{Error, Result};
 use serde_json::{Value, json};
 
 use crate::bucket::Stored;
 use crate::client::STORAGE;
+use crate::error::{Error, Result};
 use crate::machine::Locket;
 use crate::project::Project;
 
@@ -70,17 +71,17 @@ pub(crate) struct Pool {
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] if a bucket's key is not a JWK with a `kid`, or if the buckets name more
-/// than one issuer.
+/// Returns [`Error::Issuers`] if the buckets name more than one issuer, [`Error::Jwk`] if a
+/// bucket's key is not a JWK, and [`Error::Kid`] if it has no `kid`.
 pub(crate) fn stated(buckets: &[Bucket], locket: &Locket) -> Result<Vec<Pool>> {
     let Some(first) = buckets.first() else {
         return Ok(Vec::new());
     };
     if let Some(other) = buckets.iter().find(|bucket| bucket.issuer != first.issuer) {
-        return Err(Error::Reject(format!(
-            "buckets use different issuers: `{}` and `{}`",
-            first.issuer, other.issuer
-        )));
+        return Err(Error::Issuers {
+            first: first.issuer.clone(),
+            other: other.issuer.clone(),
+        });
     }
     let keys = buckets
         .iter()
@@ -95,12 +96,8 @@ pub(crate) fn stated(buckets: &[Bucket], locket: &Locket) -> Result<Vec<Pool>> {
 
 /// Returns the `kid` of the JWK `key`.
 fn kid(key: &str) -> Result<String> {
-    let value: Value = serde_json::from_str(key)
-        .map_err(|error| Error::Reject(format!("invalid JWK for a writer's key: {error}")))?;
-    value["kid"]
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| Error::Reject("missing `kid` in a writer's key".to_owned()))
+    let value: Value = serde_json::from_str(key).map_err(Error::Jwk)?;
+    value["kid"].as_str().map(str::to_owned).ok_or(Error::Kid)
 }
 
 /// A writer's binding to its bucket, as declared or as it exists: the bucket in Cloud Storage and
@@ -165,7 +162,7 @@ fn provider_body(pool: &Pool) -> Value {
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] with the error reported by the finished operation.
+/// Returns [`Error::Operation`] with the error reported by the finished operation.
 async fn done(project: &Project, mut operation: Value) -> Result<()> {
     while !operation["done"].as_bool().unwrap_or(false) {
         let name = operation["name"].as_str().unwrap_or_default().to_owned();
@@ -178,10 +175,9 @@ async fn done(project: &Project, mut operation: Value) -> Result<()> {
             .await?;
     }
     match operation.get("error") {
-        Some(error) => Err(Error::Reject(format!(
-            "workload identity: {}",
-            error["message"].as_str().unwrap_or("failed")
-        ))),
+        Some(error) => Err(Error::Operation(
+            (error["message"].as_str()).map_or_else(|| error.to_string(), str::to_owned),
+        )),
         None => Ok(()),
     }
 }
@@ -204,7 +200,7 @@ impl Kind for Pools {
         }
     }
 
-    async fn list(project: &Project, _: &[Pool]) -> Result<Vec<Held<Pool>>> {
+    async fn list(project: &Project, _: &[Pool]) -> schema::Result<Vec<Held<Pool>>> {
         let found: Option<Value> = project.client().find(&pool_url(project)).await?;
         let Some(found) = found.filter(|found| found["state"] != "DELETED") else {
             return Ok(Vec::new());
@@ -236,7 +232,7 @@ impl Kind for Pools {
         }])
     }
 
-    async fn create(project: &Project, pool: &Pool, (): ()) -> Result<Pool> {
+    async fn create(project: &Project, pool: &Pool, (): ()) -> schema::Result<Pool> {
         let url = format!(
             "{IAM}projects/{}/locations/global/workloadIdentityPools?workloadIdentityPoolId={}",
             project.client().project(),
@@ -260,7 +256,7 @@ impl Kind for Pools {
         Ok(pool.clone())
     }
 
-    async fn update(project: &Project, _: &Pool, to: &Pool) -> Result<Pool> {
+    async fn update(project: &Project, _: &Pool, to: &Pool) -> schema::Result<Pool> {
         let url = format!(
             "{}?updateMask=oidc.issuerUri,oidc.jwksJson",
             provider_url(project)
@@ -273,8 +269,8 @@ impl Kind for Pools {
         Ok(to.clone())
     }
 
-    async fn delete(project: &Project, _: &Pool) -> Result<()> {
-        project.client().remove(&pool_url(project)).await
+    async fn delete(project: &Project, _: &Pool) -> schema::Result<()> {
+        Ok(project.client().remove(&pool_url(project)).await?)
     }
 }
 
@@ -293,10 +289,17 @@ impl Bindings {
 
     /// Updates the policy of `bucket` so that `member` has [`ROLE`] if `held` is true, and does
     /// not have it otherwise.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unbucketed`] if the project has no bucket `bucket` yet.
     async fn bind(project: &Project, bucket: &str, member: &str, held: bool) -> Result<()> {
-        let mut policy = Bindings::policy(project, bucket)
-            .await?
-            .ok_or_else(|| Error::Retry(format!("bucket `{bucket}` does not exist yet")))?;
+        let mut policy =
+            Bindings::policy(project, bucket)
+                .await?
+                .ok_or_else(|| Error::Unbucketed {
+                    bucket: bucket.to_owned(),
+                })?;
         let bindings = policy["bindings"].as_array().cloned().unwrap_or_default();
         let mut bindings: Vec<Value> = bindings
             .into_iter()
@@ -340,7 +343,7 @@ impl Kind for Bindings {
 
     /// Lists the bindings of the buckets named in `stated`. The project's number is requested
     /// only if `stated` names at least one bucket.
-    async fn list(project: &Project, stated: &[Binding]) -> Result<Vec<Held<Binding>>> {
+    async fn list(project: &Project, stated: &[Binding]) -> schema::Result<Vec<Held<Binding>>> {
         let mut buckets: Vec<&str> = stated
             .iter()
             .map(|binding| binding.bucket.as_str())
@@ -372,18 +375,18 @@ impl Kind for Bindings {
         Ok(held)
     }
 
-    async fn create(project: &Project, binding: &Binding, (): ()) -> Result<Binding> {
+    async fn create(project: &Project, binding: &Binding, (): ()) -> schema::Result<Binding> {
         let number = project.number().await?;
         let member = principal(&number, project.locket(), &binding.subject);
         Bindings::bind(project, &binding.bucket, &member, true).await?;
         Ok(binding.clone())
     }
 
-    async fn update(project: &Project, _: &Binding, to: &Binding) -> Result<Binding> {
+    async fn update(project: &Project, _: &Binding, to: &Binding) -> schema::Result<Binding> {
         Bindings::create(project, to, ()).await
     }
 
-    async fn delete(project: &Project, binding: &Binding) -> Result<()> {
+    async fn delete(project: &Project, binding: &Binding) -> schema::Result<()> {
         let number = project.number().await?;
         let member = principal(&number, project.locket(), &binding.subject);
         if Bindings::policy(project, &binding.bucket).await?.is_some() {

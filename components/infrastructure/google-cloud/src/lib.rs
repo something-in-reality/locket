@@ -39,6 +39,7 @@ use locket::types;
 
 use crate::account::Settings;
 use crate::bucket::Stored;
+use crate::error::Error;
 use crate::machine::Locket;
 use crate::project::{Instances, Project};
 
@@ -47,6 +48,7 @@ mod archive;
 mod auth;
 mod bucket;
 mod client;
+mod error;
 mod machine;
 mod pool;
 mod project;
@@ -78,7 +80,7 @@ impl Machines for Component {
     }
 
     async fn machines(account: Account) -> std::result::Result<Vec<Held>, types::Error> {
-        project(&account)?.machines().await
+        Ok(project(&account)?.machines().await?)
     }
 }
 
@@ -166,15 +168,15 @@ fn once(stored: &[Stored]) -> Vec<Stored> {
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] if the account's settings are malformed, or if they have no `buckets` and
-/// `buckets` is not empty.
+/// Returns [`Error::Account`] if the account's settings are malformed, and [`Error::NoBuckets`]
+/// if they have no `buckets` and `buckets` is not empty.
 fn stored(account: &Account, buckets: &[Bucket]) -> Result<(Project, Vec<Stored>)> {
     let settings: Settings = account.settings.parse()?;
     let locket = locket()?;
     let stored = buckets
         .iter()
         .map(|stated| bucket::stated(stated, &account.name, &locket, settings.buckets.as_ref()));
-    Ok((project(account)?, stored.collect::<Result<_>>()?))
+    Ok((project(account)?, stored.collect::<Result<_, Error>>()?))
 }
 
 /// The wit-bindgen bindings for the world in `world.wit`, and the export of [`Component`].

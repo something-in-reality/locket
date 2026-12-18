@@ -11,10 +11,10 @@
 use infrastructure::Held;
 use locket::schema::provider::Resource;
 use locket::schema::provider::bucket::{Bucket, BucketAccess, KIND};
-use locket::schema::{Error, Result};
 use serde_json::{Value, json};
 
 use crate::account::Buckets;
+use crate::error::{Error, Result};
 use crate::machine::{HOST, LOCKET, Locket};
 use crate::wire;
 
@@ -35,18 +35,16 @@ pub(crate) struct Stored {
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] if the project's settings have no `buckets`.
+/// Returns [`Error::NoBuckets`] if the project's settings have no `buckets`.
 pub(crate) fn stated(
     bucket: &Bucket,
     project: &str,
     locket: &Locket,
     buckets: Option<&Buckets>,
 ) -> Result<Stored> {
-    let buckets = buckets.ok_or_else(|| {
-        Error::Reject(format!(
-            "no `buckets` in project `{project}` for bucket `{}`",
-            bucket.name
-        ))
+    let buckets = buckets.ok_or_else(|| Error::NoBuckets {
+        project: project.to_owned(),
+        bucket: bucket.name.clone(),
     })?;
     let class = buckets.storage_class.as_deref().unwrap_or(STANDARD);
     let name = match &bucket.host {
@@ -91,14 +89,15 @@ pub(crate) fn resource(bucket: &Stored) -> Resource {
 ///
 /// # Errors
 ///
-/// [`Error::Reject`] if `to` has a different location. A bucket's location is fixed when it is
-/// created.
+/// Returns [`Error::Relocate`] if `to` has a different location. A bucket's location is fixed
+/// when it is created.
 pub(crate) fn change(from: &Stored, to: &Stored) -> Result<Value> {
     if from.location != to.location {
-        return Err(Error::Reject(format!(
-            "cannot change the location of bucket `{}`",
-            to.name
-        )));
+        return Err(Error::Relocate {
+            bucket: to.name.clone(),
+            from: from.location.clone(),
+            to: to.location.clone(),
+        });
     }
     Ok(json!({ "storageClass": to.class }))
 }
@@ -219,10 +218,15 @@ mod tests {
     }
 
     #[test]
-    fn a_bucket_changes_its_storage_class_and_keeps_its_location() {
+    fn a_bucket_changes_its_storage_class_in_place() {
         let changed = change(&backup("EU", "STANDARD"), &backup("EU", "NEARLINE"));
-        assert_eq!(changed, Ok(json!({ "storageClass": "NEARLINE" })));
+        let changed = changed.expect("a change of storage class");
+        assert_eq!(changed, json!({ "storageClass": "NEARLINE" }));
+    }
+
+    #[test]
+    fn a_bucket_keeps_its_location() {
         let moved = change(&backup("EU", "STANDARD"), &backup("US", "STANDARD"));
-        assert_matches!(moved, Err(Error::Reject(_)));
+        assert_matches!(moved, Err(Error::Relocate { .. }));
     }
 }
