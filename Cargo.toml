@@ -223,10 +223,12 @@ sd-notify = "0.5"
 # A test runs a locket's hosts for days of its paused clock, so the workspace is optimised in
 # every profile, and the dependencies, which compile and run its components, more. Debug
 # information is line tables for the workspace, enough for a backtrace, and none for the
-# dependencies: full debug information was most of each worktree's build directory.
+# dependencies. There is no incremental cache: it was the largest part of a build directory, and
+# the gate rebuilds what a change touches either way.
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"
+incremental = false
 
 [profile.dev.package."*"]
 opt-level = 2
