@@ -125,8 +125,8 @@ A locket is a directory that is also a standard flake.
   Each locket's file is evaluated the same way; a locket or host named twice in the directory
   fails `nix eval`.
 - `nix build .#options` renders the reference of `locket.nix`, including what each *role* runs,
-  and of the `locket.<attr>` options through which a module tells locket everything: its
-  hostnames, sealed files, buckets and users.
+  of `services.locket`, and of the `locket.<attr>` options through which a module tells locket
+  everything: its hostnames, sealed files, buckets and users.
 - A secret is a file encrypted under the key by `locket seal PATH` and stored next to its owner
   (`modules/<module>/<part>/secrets/`, `users/<user>/secrets/`, `accounts/<vendor>/`). There is
   no other kind of secret. Each deploy encrypts it again for each host that reads it.
@@ -140,6 +140,12 @@ A locket is a directory that is also a standard flake.
   only this output. The other outputs are nix's standard `nixosConfigurations` and
   `darwinConfigurations`, and each platform's image as `packages.<platform>.image`, which nix's
   own tools can build without locket.
+- Locket's flake exports three modules. `nixosModules.locket` is the kernel as a NixOS service,
+  which changes nothing until `services.locket.enable` is set. `nixosModules.host` is the profile
+  of a NixOS host: a tmpfs root, its disk, systemd-boot with boot counting, and impermanence; it
+  imports the service and enables nothing. `darwinModules.locket` is the kernel on a Mac, which
+  has no profile, because macOS owns its disk and boot. `lib.outputs` builds each NixOS host, and
+  the image, from `host`, and each Mac from `darwinModules.locket`, with the service enabled.
 - An *app* is a WebAssembly component in its own repository: a flake over `lib.app`, as a
   locket's flake is over `lib.outputs`, with a `world.wit`, a `src/lib.rs` and an optional
   `component.toml` (settings, grants, memory, topics). Its world resolves against the WIT of its

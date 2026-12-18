@@ -1,5 +1,5 @@
-# `packages.<system>.options`: the reference of a locket's file and of the `locket` options a
-# host's modules set, as markdown.
+# `packages.<system>.options`: the reference of a locket's file and of the `services.locket` and
+# `locket` options a host's modules set, as markdown.
 { self, config, ... }:
 {
   perSystem =
@@ -57,7 +57,7 @@
           echo
           echo "# A host's modules"
           echo
-          cat ${reference { inherit (host) locket; }}
+          cat ${reference { inherit (host) services locket; }}
         } > $out
       '';
     };
