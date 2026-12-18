@@ -9,13 +9,14 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 
 use crate::tcp::{Duplex, Tcp};
-use locket::schema::{Error, Hostname, Name, Result};
+use locket::schema::{Hostname, Name, Result};
 use proxy_header::{ProxiedAddress, ProxyHeader, SslInfo, Tlv};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 use wit_bindgen::StreamReader;
 
 use crate::bindings::locket::edge::edge as peer;
 use crate::bindings::wit_stream;
+use crate::refusal::Refusal;
 use crate::state::{self, Served};
 
 /// Where a carried connection goes on the host that serves it.
@@ -90,12 +91,12 @@ fn same_family(one: SocketAddr, other: SocketAddr) -> (SocketAddr, SocketAddr) {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Reject`] if the host serves no such target, and [`Error::Retry`] if the target
-/// does not answer.
+/// Returns the [`Refusal`] of this host's edge or of `host`'s: `reject` if the host serves no such
+/// target, and `retry` if the target does not answer.
 pub(crate) async fn open(host: &Name, target: Target, header: Option<Vec<u8>>) -> Result<Opened> {
-    let served = state::served().ok_or_else(|| Error::Retry("no declaration yet".into()))?;
+    let served = state::served().ok_or(Refusal::Undeclared)?;
     if served.host.as_ref() == Some(host) {
-        return open_here(&served, target, header.as_deref()).await;
+        return Ok(open_here(&served, target, header.as_deref()).await?);
     }
     let (writer, reader) = wit_stream::new::<u8>();
     let target = match target {
@@ -109,30 +110,44 @@ pub(crate) async fn open(host: &Name, target: Target, header: Option<Vec<u8>>) -
 
 /// Connects to `target` on this host, as `served` allows it, and writes `header` to it, where
 /// there is one.
-async fn open_here(served: &Served, target: Target, header: Option<&[u8]>) -> Result<Opened> {
-    let refused = |reason: String| Err(Error::Reject(reason));
+///
+/// # Errors
+///
+/// Returns [`Refusal::Unforwarded`], [`Refusal::Unordering`] or [`Refusal::Inland`] for a target
+/// `served` does not allow, [`Refusal::Unreached`] for one that does not answer, and
+/// [`Refusal::Cut`] if the header cannot be written.
+async fn open_here(
+    served: &Served,
+    target: Target,
+    header: Option<&[u8]>,
+) -> std::result::Result<Opened, Refusal> {
     match target {
         Target::Port(port) if served.forwards_to(port) => {
             let address = SocketAddr::from(([127, 0, 0, 1], port));
             let mut socket = Tcp::connect(address)
                 .await
-                .map_err(|code| Error::Retry(format!("failed to connect to {address}: {code}")))?;
+                .map_err(|code| Refusal::Unreached {
+                    target: address.to_string(),
+                    source: Box::new(code),
+                })?;
             if let Some(header) = header {
-                socket.write_all(header).await.map_err(failed)?;
-                socket.flush().await.map_err(failed)?;
+                socket.write_all(header).await?;
+                socket.flush().await?;
             }
             Ok(Opened::Socket(socket))
         }
-        Target::Port(port) => refused(format!("no hostname of this host is forwarded to {port}")),
+        Target::Port(port) => Err(Refusal::Unforwarded(port)),
         Target::Challenge if served.orders() => Ok(Opened::Challenge),
-        Target::Challenge => refused("this host orders no certificate".into()),
+        Target::Challenge => Err(Refusal::Unordering),
         Target::Internet(name, port) if served.edge() => {
-            let socket = crate::out::connect(&name, port).await.map_err(|code| {
-                Error::Retry(format!("failed to connect to {name}:{port}: {code:?}"))
+            let socket = crate::out::connect(&name, port).await;
+            let socket = socket.map_err(|code| Refusal::Unreached {
+                target: format!("{name}:{port}"),
+                source: Box::new(code),
             })?;
             Ok(Opened::Socket(socket))
         }
-        Target::Internet(..) => refused("this host is no edge".into()),
+        Target::Internet(..) => Err(Refusal::Inland),
     }
 }
 
@@ -158,28 +173,23 @@ where
 ///
 /// # Errors
 ///
-/// Returns [`Error::Reject`] if `host` is not this host or this host serves no such target, and
-/// [`Error::Retry`] if the target does not answer.
+/// Returns [`Refusal::Elsewhere`] if `host` is not this host, and the refusal of
+/// [`open_here`].
 pub(crate) async fn accept(
     host: &str,
     target: Target,
     header: Option<Vec<u8>>,
     sent: StreamReader<u8>,
-) -> Result<StreamReader<u8>> {
-    let served = state::served().ok_or_else(|| Error::Retry("no declaration yet".into()))?;
+) -> std::result::Result<StreamReader<u8>, Refusal> {
+    let served = state::served().ok_or(Refusal::Undeclared)?;
     if served.host.as_ref().is_none_or(|here| here != host) {
-        return Err(Error::Reject(format!("this is not the edge of `{host}`")));
+        return Err(Refusal::Elsewhere(host.to_owned()));
     }
     let opened = open_here(&served, target, header.as_deref()).await?;
     let (writer, returned) = wit_stream::new::<u8>();
     // A connection that ends with an error is one its client or its target reset.
     wit_bindgen::spawn_local(async move { drop(join(Duplex::new(sent, writer), opened).await) });
     Ok(returned)
-}
-
-/// Returns the error of a connection that failed with `error`.
-fn failed(error: io::Error) -> Error {
-    Error::Retry(error.to_string())
 }
 
 #[cfg(test)]

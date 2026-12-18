@@ -19,6 +19,9 @@ wasip3 = { workspace = true, features = ["http-compat"] }
 wit-bindgen.workspace = true
 futures.workspace = true
 bytes.workspace = true
+# The waits between the polls of an order, between its failures, and before a port is listened on
+# again.
+backon.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
 # HTTP/1.1: the apps' requests in, the redirect, the relay's access check, and every request out.

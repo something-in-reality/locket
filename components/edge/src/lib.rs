@@ -37,6 +37,7 @@ mod inbound;
 mod io;
 pub mod out;
 pub mod proxy;
+pub mod refusal;
 mod relay;
 mod run;
 mod state;
@@ -106,6 +107,6 @@ impl Peer for Edge {
             Target::Challenge => carry::Target::Challenge,
             Target::Internet((name, port)) => carry::Target::Internet(name, port),
         };
-        carry::accept(&host, target, header, sent).await
+        Ok(carry::accept(&host, target, header, sent).await?)
     }
 }

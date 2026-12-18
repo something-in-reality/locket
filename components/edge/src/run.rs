@@ -6,6 +6,7 @@ use std::future::pending;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use backon::{BackoffBuilder as _, ConstantBuilder, ExponentialBackoff, ExponentialBuilder};
 use futures::StreamExt as _;
 use futures::channel::mpsc::{self, UnboundedReceiver};
 use futures::future::{Either, select};
@@ -19,19 +20,24 @@ use crate::certificates::{self, Key};
 use crate::state::{self, Served};
 use crate::{acme, proxy, relay};
 
-/// The wait before a port that could not be listened on is tried again.
-const AGAIN: Duration = Duration::from_secs(60);
+/// The waits before the ports that could not be listened on are tried again: a minute each.
+const LISTENS: ConstantBuilder = ConstantBuilder::new()
+    .with_delay(Duration::from_secs(60))
+    .without_max_times();
+
+/// The soonest a certificate issued due already is ordered again.
+const SOONEST: Duration = Duration::from_secs(60);
 
 /// The longest the orderer waits before it looks at its certificates again.
 const LOOK: Duration = Duration::from_secs(60 * 60);
 
-/// The wait after an order's first failure, doubled with each further failure up to
-/// [`LONGEST`]: at most three failures of a name in an hour, within Let's Encrypt's limit of
-/// five failed validations.
-const FIRST: Duration = Duration::from_secs(15 * 60);
-
-/// The longest wait after a failed order.
-const LONGEST: Duration = Duration::from_secs(24 * 60 * 60);
+/// The waits after the failed orders of a name, one after each failure in a row: a quarter of an
+/// hour, doubled with each further failure, up to a day. That is at most three failures of a name
+/// in an hour, within Let's Encrypt's limit of five failed validations.
+const ORDERS: ExponentialBuilder = ExponentialBuilder::new()
+    .with_min_delay(Duration::from_secs(15 * 60))
+    .with_max_delay(Duration::from_secs(24 * 60 * 60))
+    .without_max_times();
 
 /// Runs the component until it may no longer read the declarations: on a host, its loopback
 /// services, the public ports where it is an edge, the certificates, and the orders where it is
@@ -87,13 +93,14 @@ async fn serve(host: Name) -> Result<std::convert::Infallible> {
         let served = state::served().expect("a declaration is served");
         drop(wake.unbounded_send(()));
         let mut unbound = served.edge() && !listen(&served, &mut listening);
+        let mut listens = LISTENS.build();
         declaration = loop {
             certificates::apply(&served, certificates.table()).await;
-            let waiting = unbound;
+            let wait = if unbound { listens.next() } else { None };
             let again = async move {
-                match waiting {
-                    true => locket::sleep(AGAIN).await,
-                    false => pending().await,
+                match wait {
+                    Some(wait) => locket::sleep(wait).await,
+                    None => pending().await,
                 }
             };
             let changed = select(
@@ -126,7 +133,7 @@ fn listen(served: &Served, listening: &mut BTreeSet<u16>) -> bool {
                 listening.insert(port);
             }
             Err(code) => {
-                eprintln!("failed to listen on port {port}: {code}; again in {AGAIN:?}");
+                eprintln!("failed to listen on port {port}: {code}");
                 all = false;
             }
         }
@@ -165,9 +172,9 @@ async fn order(mut woken: UnboundedReceiver<()>) {
 #[derive(Default)]
 struct Orders {
     account: Option<Account>,
-    /// Each hostname whose last order failed: the number of failures in a row, and when it is
-    /// ordered again.
-    failed: BTreeMap<Hostname, (u32, SystemTime)>,
+    /// Each hostname whose last order failed: the waits of [`ORDERS`] after its further failures,
+    /// and when it is ordered again.
+    failed: BTreeMap<Hostname, (ExponentialBackoff, SystemTime)>,
 }
 
 impl Orders {
@@ -206,10 +213,9 @@ impl Orders {
             match self.issue(name, &key).await {
                 Ok(pem) => {
                     self.failed.remove(name);
-                    // A chain issued due already is ordered again no sooner than [`AGAIN`].
                     let issued = certificates::Chain::parse(&pem);
                     let next = certificates::renewal(issued.as_ref(), &key);
-                    wake = wake.min(next.max(SystemTime::now() + AGAIN));
+                    wake = wake.min(next.max(SystemTime::now() + SOONEST));
                     let certificate = Certificate {
                         name: name.clone(),
                         chain: pem,
@@ -227,13 +233,17 @@ impl Orders {
                     }
                 }
                 Err(error) => {
-                    let failures = self.failed.get(name).map_or(0, |(failures, _)| *failures);
-                    let again = SystemTime::now() + backoff(failures + 1);
-                    eprintln!(
-                        "failed to order `{name}`: {error}; again in {:?}",
-                        backoff(failures + 1)
-                    );
-                    self.failed.insert(name.clone(), (failures + 1, again));
+                    let mut waits = match self.failed.remove(name) {
+                        Some((waits, _)) => waits,
+                        None => ORDERS.build(),
+                    };
+                    let wait = waits
+                        .next()
+                        .expect("the waits after failed orders never end");
+                    let again = SystemTime::now() + wait;
+                    let error = Report::new(&error);
+                    eprintln!("failed to order `{name}`: {error}; again in {wait:?}");
+                    self.failed.insert(name.clone(), (waits, again));
                     wake = wake.min(again);
                 }
             }
@@ -242,25 +252,32 @@ impl Orders {
     }
 
     /// Orders the certificate of `name` for `key`, with the account, which it opens first.
-    async fn issue(&mut self, name: &Hostname, key: &Key) -> std::result::Result<String, String> {
-        let report = |error: acme::Error| Report::new(&error).to_string();
+    async fn issue(
+        &mut self,
+        name: &Hostname,
+        key: &Key,
+    ) -> std::result::Result<String, Unordered> {
+        let setting =
+            |name| locket::setting::<String>(name).map_err(|error| Unordered::Setting(name, error));
         if self.account.is_none() {
-            let directory: String =
-                locket::setting(acme::DIRECTORY).map_err(|error| error.to_string())?;
-            let pem: String =
-                locket::setting(acme::ACCOUNT_KEY).map_err(|error| error.to_string())?;
-            self.account = Some(acme::account(&directory, &pem).await.map_err(report)?);
+            let directory = setting(acme::DIRECTORY)?;
+            let pem = setting(acme::ACCOUNT_KEY)?;
+            self.account = Some(acme::account(&directory, &pem).await?);
         }
         let account = self.account.as_ref().expect("the account is open");
-        acme::order(account, name, key).await.map_err(report)
+        Ok(acme::order(account, name, key).await?)
     }
 }
 
-/// Returns the wait after `failures` failed orders in a row: [`FIRST`], doubled with each
-/// further failure, up to [`LONGEST`].
-fn backoff(failures: u32) -> Duration {
-    let doubled = FIRST.saturating_mul(1 << failures.saturating_sub(1).min(16));
-    doubled.min(LONGEST)
+/// Why the orderer ordered no certificate.
+#[derive(Debug, thiserror::Error)]
+enum Unordered {
+    /// A setting of the orderer's account is missing.
+    #[error("failed to read the setting `{0}`")]
+    Setting(&'static str, #[source] Error),
+    /// The order failed.
+    #[error(transparent)]
+    Acme(#[from] acme::Error),
 }
 
 #[cfg(test)]
@@ -269,7 +286,8 @@ mod tests {
 
     #[test]
     fn a_failed_order_waits_a_quarter_hour_doubling_to_a_day() {
-        let waits = [1, 2, 3, 7, 8, 40].map(backoff);
+        let waits: Vec<Duration> = ORDERS.build().take(40).collect();
+        let waits = [1, 2, 3, 7, 8, 40].map(|failures| waits[failures - 1]);
         let minutes = |count: u64| Duration::from_secs(60 * count);
         let day = minutes(24 * 60);
         assert_eq!(

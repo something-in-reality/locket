@@ -7,13 +7,14 @@ use std::time::Duration;
 use crate::tcp::{Listener, Tcp};
 use locket::schema::declaration::Tls;
 use locket::schema::edge::{Forwarded, HTTP, Port, Route};
-use locket::schema::{Error, Hostname, Result};
+use locket::schema::{Hostname, Result};
 use rustls::ServerConfig;
 use tokio::io::{AsyncRead, AsyncWrite};
 use wasip3::sockets::types::ErrorCode;
 
 use crate::carry::{self, Target};
 use crate::io::{Counted, within};
+use crate::refusal::Refusal;
 use crate::state;
 
 /// The longest a connection to a named port takes to send its ClientHello.
@@ -73,7 +74,7 @@ async fn route(port: u16, mut connection: Tcp) -> Result<()> {
         drop(crate::web::redirect(connection).await);
         return Ok(());
     }
-    let served = state::served().ok_or_else(|| Error::Retry("no declaration yet".into()))?;
+    let served = state::served().ok_or(Refusal::Undeclared)?;
     if !served.edge() {
         return Ok(());
     }
@@ -90,7 +91,7 @@ async fn route(port: u16, mut connection: Tcp) -> Result<()> {
     connection.unread(&hello.read);
     if hello.challenge() {
         let orderer = locket::schema::edge::orderer(&served.declaration).cloned();
-        let orderer = orderer.ok_or_else(|| Error::Reject("the locket has no edge".into()))?;
+        let orderer = orderer.ok_or(Refusal::Edgeless)?;
         let opened = carry::open(&orderer, Target::Challenge, None).await?;
         drop(carry::join(connection, opened).await);
         return Ok(());

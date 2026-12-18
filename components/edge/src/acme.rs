@@ -12,6 +12,7 @@ use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use backon::{BackoffBuilder as _, ConstantBuilder, ExponentialBuilder};
 use bytes::Bytes;
 use futures::channel::oneshot;
 use http::{Request, Response};
@@ -38,15 +39,23 @@ pub const ACCOUNT_KEY: &str = "account-key";
 /// The setting that holds the URL of the ACME directory.
 pub const DIRECTORY: &str = "directory";
 
-/// The longest an order waits for the CA to validate its challenge and then to issue its
-/// certificate.
-const PATIENCE: Duration = Duration::from_secs(5 * 60);
+/// The waits between two polls of an order whose challenge the CA has not validated yet: a
+/// second, doubled with each poll up to fifteen seconds, for five minutes in all. An order still
+/// pending then is unissued.
+pub const ORDER_POLLS: ExponentialBuilder = ExponentialBuilder::new()
+    .with_min_delay(Duration::from_secs(1))
+    .with_max_delay(Duration::from_secs(15))
+    .without_max_times()
+    .with_total_delay(Some(Duration::from_secs(5 * 60)));
+
+/// The waits between two polls of an order for its certificate: fifteen seconds, twenty times.
+/// An order with no certificate then is unissued.
+pub const CERTIFICATE_POLLS: ConstantBuilder = ConstantBuilder::new()
+    .with_delay(Duration::from_secs(15))
+    .with_max_times(20);
 
 /// The longest the CA's TLS-ALPN-01 handshake takes.
 const HANDSHAKE: Duration = Duration::from_secs(10);
-
-/// The longest wait between two polls of an order.
-const POLL: Duration = Duration::from_secs(15);
 
 /// Why an order ended without a certificate.
 #[derive(Debug, thiserror::Error)]
@@ -57,9 +66,9 @@ pub enum Error {
     /// The response to the challenge, or the request for the certificate, could not be made.
     #[error("failed to sign")]
     Signing(#[from] rcgen::Error),
-    /// The account key's setting is missing or holds no key.
-    #[error("no ACME account key: {0}")]
-    Unkeyed(String),
+    /// The account key's setting holds no PKCS #8 key in PEM.
+    #[error("the ACME account key is not PKCS #8 in PEM")]
+    Unkeyed(#[source] rustls::pki_types::pem::Error),
     /// The CA offers no TLS-ALPN-01 challenge for the hostname.
     #[error("no TLS-ALPN-01 challenge for `{0}`")]
     Unchallenged(Hostname),
@@ -71,7 +80,8 @@ pub enum Error {
         /// The authorization's status.
         status: AuthorizationStatus,
     },
-    /// The order became invalid, or did not end within `PATIENCE`.
+    /// The order became invalid, or did not end within the waits of [`ORDER_POLLS`] and
+    /// [`CERTIFICATE_POLLS`].
     #[error("the order of `{0}` did not end with a certificate")]
     Unissued(Hostname),
 }
@@ -84,8 +94,7 @@ pub enum Error {
 /// Returns [`Error::Unkeyed`] if `pem` holds no PKCS #8 key, and [`Error::Acme`] if the CA refuses
 /// the account.
 pub async fn account(directory: &str, pem: &str) -> Result<Account, Error> {
-    let der = PrivatePkcs8KeyDer::from_pem_slice(pem.as_bytes())
-        .map_err(|error| Error::Unkeyed(error.to_string()))?;
+    let der = PrivatePkcs8KeyDer::from_pem_slice(pem.as_bytes()).map_err(Error::Unkeyed)?;
     let key = instant_acme::Key::from_pkcs8_der(der.clone_key())?;
     let (account, _) = Account::builder_with_http(Box::new(Http))
         .create_from_key((key, PrivateKeyDer::Pkcs8(der)), directory.to_owned())
@@ -125,37 +134,27 @@ pub async fn order(account: &Account, name: &Hostname, key: &Key) -> Result<Stri
         }
     }
     let unissued = || Error::Unissued(name.clone());
-    let mut waited = Duration::ZERO;
-    let mut wait = Duration::from_secs(1);
+    let mut polls = ORDER_POLLS.build();
     loop {
-        let refreshed = order.refresh().await?;
-        match refreshed.status {
+        match order.refresh().await?.status {
             OrderStatus::Ready => break,
+            OrderStatus::Pending => locket::sleep(polls.next().ok_or_else(unissued)?).await,
             OrderStatus::Invalid | OrderStatus::Valid | OrderStatus::Processing => {
                 return Err(unissued());
             }
-            OrderStatus::Pending if waited >= PATIENCE => return Err(unissued()),
-            OrderStatus::Pending => {}
         }
-        locket::sleep(wait).await;
-        waited += wait;
-        wait = (wait * 2).min(POLL);
     }
     drop(answering);
     let mut params = CertificateParams::new(vec![name.to_string()])?;
     params.distinguished_name = DistinguishedName::new();
     let csr = params.serialize_request(&key.pair)?;
     order.finalize_csr(csr.der()).await?;
-    let mut waited = Duration::ZERO;
+    let mut polls = CERTIFICATE_POLLS.build();
     loop {
         if let Some(chain) = order.certificate().await? {
             return Ok(chain);
         }
-        if waited >= PATIENCE {
-            return Err(unissued());
-        }
-        locket::sleep(POLL).await;
-        waited += POLL;
+        locket::sleep(polls.next().ok_or_else(unissued)?).await;
     }
 }
 
@@ -231,14 +230,31 @@ impl HttpClient for Http {
                 Ok(Response::from_parts(parts, Full::new(body.to_bytes())))
             };
             let response: Result<_, wasip3::http::types::ErrorCode> = response.await;
-            drop(sender.send(response.map_err(|code| format!("{code:?}"))));
+            drop(sender.send(response));
         });
         Box::pin(async move {
             let response = received
                 .await
                 .map_err(|_| instant_acme::Error::Str("the request was dropped"))?;
-            let response = response.map_err(|code| instant_acme::Error::Other(code.into()))?;
+            let response = response.map_err(|code| instant_acme::Error::Other(Box::new(code)))?;
             Ok(BytesResponse::from(response))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_order_still_pending_after_five_minutes_is_unissued() {
+        let waited: Duration = ORDER_POLLS.build().sum();
+        assert_eq!(waited, Duration::from_secs(5 * 60));
+    }
+
+    #[test]
+    fn an_order_without_its_certificate_after_five_minutes_is_unissued() {
+        let waited: Duration = CERTIFICATE_POLLS.build().sum();
+        assert_eq!(waited, Duration::from_secs(5 * 60));
     }
 }
