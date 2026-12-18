@@ -23,6 +23,7 @@ use tests::guests::probe::{Fold, WriteStderr};
 use tests::guests::prover::bindings::verify::prover::prover::{Proof, Workload};
 use tests::guests::prover::{Check, Prove};
 use tests::{Exit, Sim, Verb, app, each_seed, host, locket};
+use tokio::time::timeout;
 
 /// The canonical locket's hosts.
 const HOSTS: [Name; 3] = [LAPTOP, GUEST, CLOUD];
@@ -35,6 +36,9 @@ const PLAIN: &str = "memory = \"64 MiB\"\n";
 
 /// The flake of the guest `prover`.
 const PROVER: &str = "github:test/prover";
+
+/// The longest a test on iroh waits on one step, in real time, starting the locket included.
+const STEP: Duration = Duration::from_secs(60);
 
 /// Returns the canonical locket with each app of `apps`, given by name, on `hosts`.
 fn with(apps: &[&str], hosts: &[Name]) -> Locket {
@@ -228,12 +232,17 @@ fn a_peer_that_is_no_member_is_refused_at_the_connection() {
 /// race.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_peer_that_is_no_member_is_refused_at_the_connection_on_iroh() {
-    let sim = Sim::builder(locket()).iroh().start().await;
-    let stranger = sim.stranger().await;
-    let sent = stranger.call(&kernel(GUEST), Declared).await;
+    let started = timeout(STEP, Sim::builder(locket()).iroh().start()).await;
+    let sim = started.expect("the locket starts in time");
+    let stranger = timeout(STEP, sim.stranger()).await;
+    let stranger = stranger.expect("the stranger starts in time");
+    let sent = timeout(STEP, stranger.call(&kernel(GUEST), Declared)).await;
+    let sent = sent.expect("the stranger's call is refused in time");
     assert_matches!(sent, Err(schema::Error::Retry(_)));
     let member = sim.component(&kernel(CLOUD));
-    assert_matches!(member.call(&kernel(GUEST), Declared).await, Ok(Some(_)));
+    let sent = timeout(STEP, member.call(&kernel(GUEST), Declared)).await;
+    let sent = sent.expect("the member's call is answered in time");
+    assert_matches!(sent, Ok(Some(_)));
 }
 
 #[test]
@@ -680,20 +689,24 @@ fn a_stopped_kernel_answers_its_requests_in_flight_retry() {
 /// race.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_and_its_streams_cross_iroh_whole() {
-    let sim = Sim::builder(proving())
+    let started = Sim::builder(proving())
         .app(PROVER, "prover", PLAIN)
         .iroh()
-        .start()
-        .await;
+        .start();
+    let sim = timeout(STEP, started)
+        .await
+        .expect("the locket starts in time");
     let prover = placed("prover", GUEST);
     let input: Vec<u8> = (0..=u8::MAX).cycle().take(1 << 20).collect();
     let chunks = input
         .chunks(CHUNK)
         .map(|chunk| Ok(Bytes::copy_from_slice(chunk)));
     let request = prove(&[], chunks.collect());
-    let proved = sim.operator().request::<Prove>(&prover, request).await;
+    let proved = timeout(STEP, sim.operator().request::<Prove>(&prover, request)).await;
+    let proved = proved.expect("the prover answers in time");
     let mut proved = proved.expect("the prover answers");
-    let transcript: Vec<schema::Result<Bytes>> = proved.streams.remove(0).collect().await;
+    let transcript = timeout(STEP, proved.streams.remove(0).collect::<Vec<_>>()).await;
+    let transcript: Vec<schema::Result<Bytes>> = transcript.expect("the transcript ends in time");
     let transcript: schema::Result<Vec<Bytes>> = transcript.into_iter().collect();
     let echoed: Vec<u8> = input.iter().map(|byte| byte.wrapping_add(1)).collect();
     assert_eq!(transcript.map(|chunks| chunks.concat()), Ok(echoed));

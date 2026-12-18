@@ -898,14 +898,21 @@ mod tests {
     use std::assert_matches;
 
     use identity::SecretKey;
+    use tokio::time::timeout;
 
     use super::*;
+
+    /// The longest a test waits on one step, in real time: a step on loopback takes milliseconds.
+    const STEP: Duration = Duration::from_secs(10);
 
     /// Returns an endpoint on `loopback` with a key made of `byte`, which admits `members`.
     async fn bound(loopback: &Loopback, byte: u8, members: impl Members) -> Iroh {
         let key = SecretKey::from_bytes(&[byte; 32]);
         let builder = crate::Endpoint::builder(key).loopback(loopback);
-        let iroh = Iroh::bind(builder).await.expect("the endpoint binds");
+        let bound = timeout(STEP, Iroh::bind(builder)).await;
+        let iroh = bound
+            .expect("the endpoint binds in time")
+            .expect("the endpoint binds");
         iroh.admit(members);
         iroh
     }
@@ -928,11 +935,13 @@ mod tests {
         let a = bound(&loopback, 1, |_| false).await;
         let b = Arc::new(bound(&loopback, 2, |_| false).await);
         echo(b.clone());
-        let refused = a.call(b.id(), Message::from(vec![1])).await;
+        let refused = timeout(STEP, a.call(b.id(), Message::from(vec![1]))).await;
+        let refused = refused.expect("the call is refused in time");
         assert_matches!(refused, Err(Error::Refused { peer }) if peer == b.id());
         let member = a.id();
         b.admit(move |peer| peer == member);
-        let called = a.call(b.id(), Message::from(vec![1])).await;
+        let called = timeout(STEP, a.call(b.id(), Message::from(vec![1]))).await;
+        let called = called.expect("the call is answered in time");
         assert_matches!(called, Ok(Message { value, .. }) if value == [1]);
     }
 
@@ -959,10 +968,11 @@ mod tests {
     /// Returns `a`'s message connection to `b`, which admits `a` and echoes its messages, after
     /// one message has been answered on it.
     async fn connected(a: &Iroh, b: EndpointId) -> Arc<Peer> {
-        let called = a.call(b, Message::from(vec![1])).await;
-        assert_matches!(called, Ok(_));
-        let Ok(peer) = a.peer(b).await else {
-            panic!("the connection is open");
+        let called = timeout(STEP, a.call(b, Message::from(vec![1]))).await;
+        assert_matches!(called, Ok(Ok(_)), "the call is answered in time");
+        let peer = timeout(STEP, a.peer(b)).await;
+        let Ok(Ok(peer)) = peer else {
+            panic!("the connection is open in time");
         };
         peer
     }
@@ -970,12 +980,13 @@ mod tests {
     /// Returns a new message connection from `a` to `b`, after one message has been answered on
     /// it.
     async fn another(a: &Iroh, b: EndpointId) -> Peer {
-        let connection = connect(&a.endpoint, b).await;
-        let Ok(connection) = connection else {
-            panic!("a second connection opens");
+        let connection = timeout(STEP, connect(&a.endpoint, b)).await;
+        let Ok(Ok(connection)) = connection else {
+            panic!("a second connection opens in time");
         };
         let peer = Peer::new(connection);
-        let called = peer.call(Message::from(vec![2])).await;
+        let called = timeout(STEP, peer.call(Message::from(vec![2]))).await;
+        let called = called.expect("the call is answered in time");
         assert_matches!(called, Ok(Message { value, .. }) if value == [2]);
         peer
     }
@@ -995,9 +1006,11 @@ mod tests {
         let (a, b) = pair(&loopback).await;
         let first = connected(&a, b.id()).await;
         let second = another(&a, b.id()).await;
-        let called = first.call(Message::from(vec![3])).await;
+        let called = timeout(STEP, first.call(Message::from(vec![3]))).await;
+        let called = called.expect("the first connection answers in time");
         assert_matches!(called, Ok(Message { value, .. }) if value == [3]);
-        let called = second.call(Message::from(vec![4])).await;
+        let called = timeout(STEP, second.call(Message::from(vec![4]))).await;
+        let called = called.expect("the second connection answers in time");
         assert_matches!(called, Ok(Message { value, .. }) if value == [4]);
         assert!(first.connection.close_reason().is_none());
         assert!(second.connection.close_reason().is_none());
@@ -1012,17 +1025,19 @@ mod tests {
         for _ in 0..CONNECTIONS {
             others.push(another(&a, b.id()).await);
         }
-        let closed = tokio::time::timeout(Duration::from_secs(10), first.connection.closed()).await;
+        let closed = timeout(STEP, first.connection.closed()).await;
+        let closed = closed.expect("the oldest connection closes in time");
         assert_matches!(
             closed,
-            Ok(ConnectionError::ApplicationClosed(close)) if close.error_code == EVICTED
+            ConnectionError::ApplicationClosed(close) if close.error_code == EVICTED
         );
         assert!(
             others
                 .iter()
                 .all(|other| other.connection.close_reason().is_none())
         );
-        let called = a.call(b.id(), Message::from(vec![5])).await;
+        let called = timeout(STEP, a.call(b.id(), Message::from(vec![5]))).await;
+        let called = called.expect("the call is answered in time");
         assert_matches!(called, Ok(Message { value, .. }) if value == [5]);
     }
 
@@ -1033,17 +1048,20 @@ mod tests {
         let member = a.id();
         let b = Arc::new(bound(&loopback, 2, move |peer| peer == member).await);
         echo(b.clone());
-        let called = a.call(b.id(), Message::from(vec![1])).await;
-        assert_matches!(called, Ok(_));
-        let Ok(peer) = a.peer(b.id()).await else {
-            panic!("the connection is open");
-        };
+        let peer = connected(&a, b.id()).await;
         let answered = StreamId::new(Side::Client, iroh::endpoint::Dir::Bi, 0);
-        let mut send = peer.connection.open_uni().await.expect("a stream opens");
+        let send = timeout(STEP, peer.connection.open_uni()).await;
+        let mut send = send
+            .expect("a stream opens in time")
+            .expect("a stream opens");
         let mut name = [0; NAME];
         name[..8].copy_from_slice(&u64::from(answered).to_le_bytes());
-        send.write_all(&name).await.expect("the name is written");
-        let stopped = tokio::time::timeout(Duration::from_secs(10), send.stopped()).await;
-        assert_matches!(stopped, Ok(Ok(Some(_))));
+        let written = timeout(STEP, send.write_all(&name)).await;
+        written
+            .expect("the name is written in time")
+            .expect("the name is written");
+        let stopped = timeout(STEP, send.stopped()).await;
+        let stopped = stopped.expect("the stream is stopped in time");
+        assert_matches!(stopped, Ok(Some(_)));
     }
 }

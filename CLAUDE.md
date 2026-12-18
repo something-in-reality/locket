@@ -513,6 +513,8 @@ diagnostics, and the standard library's documentation.
   `test`, `doc`. `--from <step>` resumes, `--only <step>` runs one; logs are in `target/gate/`.
 - `nix flake check` is the full proof, for CI and once per branch before it merges: the package, an
   image, the app template and the nix checks. `nix run .#gate -- --full` runs it after the gate.
+- `nix/soak [<rounds>] [<seconds>]` runs what the gate cannot afford: the tests of `tests` over
+  random seeds, printing the seeds of a round that fails, then each fuzz target beyond its corpus.
 - `nix build .#default` builds the package (`locket`, `locketd`, the release).
 - The journal is under `~/notes/transcripts/003-locket/claude/`: the newest numbered file is the
   checkpoint, and briefs and reports are under `agents/`.

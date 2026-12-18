@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# What the gate cannot afford: the tests of `tests` over random seeds, then each fuzz target of
+# fuzz/ beyond its corpus.
+#
+#   nix/soak [<rounds>] [<seconds>]
+#
+# Each of <rounds> rounds (10 if not given) runs the tests of `tests` with three random seeds in
+# LOCKET_SEEDS. A round that fails prints its seeds and ends the soak; each failing test has
+# printed the seed it failed with, which `LOCKET_SEEDS=<seed> nix/cg nextest run -p tests` runs
+# alone. Then each fuzz target runs for <seconds> (60 if not given), keeping the inputs it finds
+# in target/fuzz/<target>/ and writing an input that fails it to fuzz/artifacts/<target>/. The
+# output of the last round is in target/soak.log. Exits 1 where a round or a target failed.
+set -euo pipefail
+top=$(git rev-parse --show-toplevel)
+cd "$top"
+rounds=${1:-10}
+seconds=${2:-60}
+mkdir -p target
+
+for round in $(seq "$rounds"); do
+  seeds=$(od --address-radix=n --read-bytes=24 --format=u8 /dev/urandom | xargs | tr ' ' ,)
+  echo "round $round of $rounds: LOCKET_SEEDS=$seeds"
+  if ! LOCKET_SEEDS=$seeds nix/cg nextest run -p tests --locked --no-fail-fast >target/soak.log 2>&1; then
+    echo "round $round failed with LOCKET_SEEDS=$seeds: target/soak.log"
+    exit 1
+  fi
+done
+targets=$(nix/cg fuzz list)
+for target in $targets; do
+  mkdir -p "target/fuzz/$target"
+  echo "fuzzing $target for ${seconds}s"
+  nix/cg fuzz run --sanitizer none "$target" "target/fuzz/$target" "fuzz/corpus/$target" \
+    -- -max_total_time="$seconds"
+done
