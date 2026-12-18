@@ -29,15 +29,20 @@ pub enum Error {
     /// it.
     #[error("no builder has `{0}`")]
     Uncached(StorePath),
+    /// A derivation to build is not in the builder's store yet: the command copies it to the
+    /// builder after it sends the builder the declaration, so the build is attempted again.
+    #[error("derivation `{0}` is not in the store yet")]
+    Uncopied(StorePath),
 }
 
 impl schema::Transient for Error {
-    /// Returns whether the operation may succeed if retried: a transient request to locket, or
-    /// a fetch ([`Error::Fetch`]).
+    /// Returns whether the operation may succeed if retried: a transient request to locket, a
+    /// fetch ([`Error::Fetch`]), or a build whose derivation is not copied yet
+    /// ([`Error::Uncopied`]).
     fn is_transient(&self) -> bool {
         match self {
             Error::Locket(error) => error.is_transient(),
-            Error::Fetch(_) => true,
+            Error::Fetch(_) | Error::Uncopied(_) => true,
             Error::Exited(_) | Error::Invalid { .. } | Error::Uncached(_) => false,
         }
     }
@@ -62,6 +67,7 @@ impl From<Error> for SwitchError {
             },
             Error::Fetch(error) => SwitchError::from(*error),
             Error::Uncached(path) => SwitchError::Uncached { path },
+            error @ Error::Uncopied(_) => SwitchError::Rejected(error.to_string()),
         }
     }
 }
@@ -70,7 +76,7 @@ impl From<Error> for BuildError {
     /// Converts the error into the failure that ended a build.
     fn from(error: Error) -> BuildError {
         match error {
-            error @ (Error::Locket(_) | Error::Uncached(_)) => {
+            error @ (Error::Locket(_) | Error::Uncached(_) | Error::Uncopied(_)) => {
                 BuildError::Rejected(error.to_string())
             }
             Error::Exited(exited) => BuildError::Exited(exited),

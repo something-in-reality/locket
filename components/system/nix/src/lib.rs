@@ -84,6 +84,11 @@ async fn round(declaration: Arc<Declaration>) -> Result<()> {
 /// Builds `built`, which is missing from the store, for `declaration` as [`build::next`] decides
 /// from its newest build, and publishes the result. Each build is published conditional on the
 /// newest one read or published.
+///
+/// # Errors
+///
+/// Returns [`system::Error::Uncopied`] where the derivation to build is not in the store yet, and
+/// the errors of the database and of nix.
 async fn make(declaration: &Declaration, built: &Built) -> Result<()> {
     let builds = Topic::<Build>::new();
     let derivation = &built.derivation.path;
@@ -95,7 +100,15 @@ async fn make(declaration: &Declaration, built: &Built) -> Result<()> {
         serial: declaration.serial,
         stage,
     };
-    let expected = match build::next(declaration, Some(built), last) {
+    let act = build::next(declaration, Some(built), last);
+    if matches!(act, Act::Begin | Act::Resume)
+        && !store::missing(std::slice::from_ref(derivation))
+            .await?
+            .is_empty()
+    {
+        return Err(system::Error::Uncopied(derivation.clone()));
+    }
+    let expected = match act {
         Act::Unmade | Act::Failed(_) => return Ok(()),
         Act::Resume => expected,
         Act::Begin => {
