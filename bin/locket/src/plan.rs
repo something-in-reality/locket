@@ -703,7 +703,7 @@ fn parts(declaration: &Declaration) -> BTreeMap<(Kind, String), Part> {
     let named = |hosts: &[Name]| hosts.iter().map(ToString::to_string).collect::<Vec<_>>();
     let builders = (declaration.builders.iter()).map(ToString::to_string);
     let roles = [
-        ("databases", named(&declaration.databases)),
+        ("database", vec![declaration.database.to_string()]),
         ("replicas", named(&declaration.replicas)),
         ("builders", builders.collect()),
         ("edges", named(&declaration.edges)),

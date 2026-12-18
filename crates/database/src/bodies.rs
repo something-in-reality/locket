@@ -1,11 +1,11 @@
 //! Where a member keeps bodies, through `object_store`: the locket's bucket when the declaration
-//! names one, which every member shares, and otherwise the member's own disk.
+//! names one, which the primary writes and every member reads, and otherwise each member's own
+//! disk.
 //!
-//! A body is written to `staging/<host>/<n>` while it is hashed, then moved to
-//! `bodies/<hash>/<generation>` once a hold has given it a generation. A generation is the index
-//! of the Raft entry that held the body, so its name is never reused: once the store's state no
-//! longer holds a body under a generation, that object is dead, and any member may delete it at
-//! any time ([`Bodies::sweep`]).
+//! A body is written to `staging/<host>/<n>` while it is hashed, then moved to `bodies/<hash>`
+//! once the store holds it. A body the store no longer holds is deleted ([`Bodies::sweep`]). Moving
+//! a body into place and deleting one are each made under [`Bodies::lock`], with the store's state
+//! read under it, so that a body held again is never deleted.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -36,6 +36,8 @@ pub(crate) struct Bodies {
     bucket: Mutex<Option<(String, Arc<dyn ObjectStore>)>>,
     /// The number of the next staged body.
     staged: AtomicU64,
+    /// Held while a body is moved into place or deleted.
+    moving: tokio::sync::Mutex<()>,
 }
 
 /// The store a declaration keeps bodies in.
@@ -53,9 +55,9 @@ pub(crate) struct Staged {
     path: Path,
 }
 
-/// Returns the path of the body `hash` held under `generation`.
-fn path(hash: &Hash, generation: u64) -> Path {
-    Path::from(format!("bodies/{hash}/{generation}"))
+/// Returns the path of the body `hash`.
+fn path(hash: &Hash) -> Path {
+    Path::from(format!("bodies/{hash}"))
 }
 
 impl Bodies {
@@ -67,6 +69,7 @@ impl Bodies {
             disk,
             bucket: Mutex::new(None),
             staged: AtomicU64::new(0),
+            moving: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -172,44 +175,50 @@ impl Bodies {
         Ok(Staged { body, path })
     }
 
-    /// Moves `staged` to its name under `generation` in `place`.
+    /// Returns the guard under which a body is moved into place or deleted: holding it, a caller
+    /// that holds the body in the store and then moves it into place cannot have it deleted by a
+    /// sweep that read the store before.
+    pub(crate) async fn lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.moving.lock().await
+    }
+
+    /// Moves `staged` to its name in `place`, under the guard of [`Bodies::lock`].
     ///
     /// # Errors
     ///
     /// Returns the store's failure.
     pub(crate) async fn promote(
-        &self,
         place: &Place,
         staged: &Staged,
-        generation: u64,
+        _moving: &tokio::sync::MutexGuard<'_, ()>,
     ) -> Result<()> {
-        let to = path(&staged.body.hash, generation);
+        let to = path(&staged.body.hash);
         place.store.rename(&staged.path, &to).await.map_err(failed)
     }
 
-    /// Returns whether `place` keeps the body `hash` under `generation`.
+    /// Returns whether `place` keeps the body `hash`.
     ///
     /// # Errors
     ///
     /// Returns the store's failure.
-    pub(crate) async fn contains(place: &Place, hash: &Hash, generation: u64) -> Result<bool> {
-        match place.store.head(&path(hash, generation)).await {
+    pub(crate) async fn contains(place: &Place, hash: &Hash) -> Result<bool> {
+        match place.store.head(&path(hash)).await {
             Ok(_) => Ok(true),
             Err(object_store::Error::NotFound { .. }) => Ok(false),
             Err(error) => Err(failed(error)),
         }
     }
 
-    /// Returns the body `hash` kept in `place` under `generation`, verified against the hash as it
-    /// is read: the stream ends with [`schema::Error::Reject`] where its bytes do not match.
+    /// Returns the body `hash` kept in `place`, verified against the hash as it is read: the
+    /// stream ends with [`schema::Error::Reject`] where its bytes do not match.
     ///
     /// # Errors
     ///
     /// Returns the store's failure to begin the read.
-    pub(crate) async fn read(place: &Place, hash: Hash, generation: u64) -> Result<Contents> {
+    pub(crate) async fn read(place: &Place, hash: Hash) -> Result<Contents> {
         let read = place
             .store
-            .get(&path(&hash, generation))
+            .get(&path(&hash))
             .await
             .map_err(failed)?;
         let bytes = read
@@ -218,36 +227,30 @@ impl Bodies {
         Ok(verified(bytes.boxed(), hash))
     }
 
-    /// Writes the body `body`, whose bytes are `contents`, to `place` under `generation`,
-    /// verified against its hash first.
+    /// Writes the body `hash`, whose bytes are `contents`, to `place`, verified against its hash
+    /// first.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Body`] if the contents end incomplete or do not match the hash, and the
     /// store's failure.
-    pub(crate) async fn keep(
-        &self,
-        place: &Place,
-        hash: Hash,
-        generation: u64,
-        contents: Contents,
-    ) -> Result<()> {
+    pub(crate) async fn keep(&self, place: &Place, hash: Hash, contents: Contents) -> Result<()> {
         let staged = self.stage(place, contents).await?;
         if staged.body.hash != hash {
             drop(place.store.delete(&staged.path).await);
             let mismatch = format!("body {} does not match its hash {hash}", staged.body.hash);
             return Err(Error::Body(schema::Error::Reject(mismatch)));
         }
-        self.promote(place, &staged, generation).await
+        let moving = self.lock().await;
+        Bodies::promote(place, &staged, &moving).await
     }
 
-    /// Deletes each body in `place` that `store` no longer holds under the generation its name
-    /// states, where the store has applied the entry of that generation.
+    /// Deletes each body in `place` that `store` does not hold.
     ///
     /// # Errors
     ///
     /// Returns the store's failure.
-    pub(crate) async fn sweep(place: &Place, store: &Store, applied: u64) -> Result<()> {
+    pub(crate) async fn sweep(&self, place: &Place, store: &Store) -> Result<()> {
         let kept: Vec<Path> = place
             .store
             .list(Some(&Path::from("bodies")))
@@ -257,17 +260,14 @@ impl Bodies {
             .map_err(failed)?;
         for kept in kept {
             let parts: Vec<_> = kept.parts().collect();
-            let [_, hash, generation] = &parts[..] else {
+            let [_, hash] = &parts[..] else {
                 continue;
             };
-            let (Ok(hash), Ok(generation)) = (
-                hash.as_ref().parse::<Hash>(),
-                generation.as_ref().parse::<u64>(),
-            ) else {
+            let Ok(hash) = hash.as_ref().parse::<Hash>() else {
                 continue;
             };
-            let live = crate::blocking(|| store.generation(&hash))?;
-            if generation <= applied && live != Some(generation) {
+            let _moving = self.lock().await;
+            if !crate::blocking(|| store.holds(&hash))? {
                 place.store.delete(&kept).await.map_err(failed)?;
             }
         }
@@ -305,16 +305,10 @@ fn failed(error: object_store::Error) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use bytes::Bytes;
     use object_store::memory::InMemory;
-    use openraft::impls::leader_id_adv::LeaderId;
-    use schema::Principal;
 
     use super::*;
-    use crate::raft::LogId;
-    use crate::store::{Applied, Command};
 
     /// Returns the bytes of `contents`, and how they ended.
     async fn drained(mut contents: Contents) -> (Vec<u8>, schema::Result<()>) {
@@ -351,23 +345,16 @@ mod tests {
                 size: 4
             }
         );
-        bodies.promote(&place, &staged, 3).await.expect("promoted");
-        assert!(
-            Bodies::contains(&place, &staged.body.hash, 3)
-                .await
-                .expect("listed")
-        );
-        let read = Bodies::read(&place, staged.body.hash, 3)
-            .await
-            .expect("read");
+        let moving = bodies.lock().await;
+        Bodies::promote(&place, &staged, &moving).await.expect("promoted");
+        drop(moving);
+        let hash = staged.body.hash;
+        assert!(Bodies::contains(&place, &hash).await.expect("listed"));
+        let read = Bodies::read(&place, hash).await.expect("read");
         assert_eq!(drained(read).await, (b"body".to_vec(), Ok(())));
         let corrupted = PutPayload::from(Bytes::from_static(b"boda"));
-        disk.put(&path(&staged.body.hash, 3), corrupted)
-            .await
-            .expect("written");
-        let read = Bodies::read(&place, staged.body.hash, 3)
-            .await
-            .expect("read");
+        disk.put(&path(&hash), corrupted).await.expect("written");
+        let read = Bodies::read(&place, hash).await.expect("read");
         let (bytes, ended) = drained(read).await;
         assert_eq!(bytes, b"boda");
         assert!(matches!(ended, Err(schema::Error::Reject(_))));
@@ -375,56 +362,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_sweep_deletes_each_generation_the_store_no_longer_holds() {
+    async fn a_sweep_deletes_each_body_the_store_does_not_hold() {
         let directory = tempfile::tempdir().expect("a directory");
-        let store = Store::open(directory.path(), 7).expect("the store opens");
-        let id = |index| {
-            LogId::new(
-                LeaderId {
-                    term: 1,
-                    node_id: 7,
-                },
-                index,
-            )
-        };
-        let hash = Hash::of(b"body");
-        let held = store.apply(
-            &id(1),
-            &Command::Hold {
-                time: 0,
-                hashes: vec![hash],
-            },
-        );
-        assert_eq!(held.expect("held").0, Applied::Held(vec![1]));
+        let store = Store::open(directory.path()).expect("the store opens");
+        let (held, other) = (Hash::of(b"body"), Hash::of(b"other"));
+        store.hold(0, &[held]).expect("held");
         let disk = Arc::new(InMemory::new());
+        let bodies = Bodies::new(Name::from_static("cloud"), disk.clone());
         let place = Place {
             store: disk.clone(),
             shared: false,
         };
-        for generation in [1, 2, 9] {
-            disk.put(&path(&hash, generation), PutPayload::from_static(b"body"))
+        for hash in [held, other] {
+            disk.put(&path(&hash), PutPayload::from_static(b"body"))
                 .await
                 .expect("kept");
         }
-        Bodies::sweep(&place, &store, 3).await.expect("swept");
-        let left = |generation| Bodies::contains(&place, &hash, generation);
-        let left = (
-            left(1).await.expect("listed"),
-            left(2).await.expect("listed"),
-            left(9).await.expect("listed"),
-        );
-        assert_eq!(
-            left,
-            (true, false, true),
-            "a generation not yet applied is kept"
-        );
-        let forgotten = Command::Retain {
-            author: Principal::Operator,
-            time: crate::store::GRACE + 1,
-            topics: BTreeMap::new(),
-        };
-        store.apply(&id(2), &forgotten).expect("retained");
-        Bodies::sweep(&place, &store, 3).await.expect("swept");
-        assert!(!Bodies::contains(&place, &hash, 1).await.expect("listed"));
+        bodies.sweep(&place, &store).await.expect("swept");
+        assert!(Bodies::contains(&place, &held).await.expect("listed"));
+        assert!(!Bodies::contains(&place, &other).await.expect("listed"));
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "database"
-description = "Topics of keyed events with bodies of any size, replicated across the database's hosts"
+description = "Topics of keyed events with bodies of any size, on one primary and its followers"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -12,11 +12,8 @@ workspace = true
 
 [dependencies]
 parking_lot.workspace = true
-# The events, their indexes and the Raft log of a member, on its disk.
+# The events and their indexes, on a member's disk.
 fjall.workspace = true
-# The order of the events: Raft between the members, on tokio with seeded randomness.
-openraft.workspace = true
-openraft-rt-tokio.workspace = true
 # The bodies: a member's disk, or the locket's bucket.
 object_store.workspace = true
 # `object_store`'s `CredentialProvider` and `HttpService`.

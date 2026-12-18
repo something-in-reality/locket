@@ -2,9 +2,9 @@
 
 use std::io;
 
-use schema::database::Hash;
+use schema::database::{Hash, Offset};
 use schema::declaration::Mode;
-use schema::{Principal, TopicName, Transient};
+use schema::{Name, Principal, TopicName, Transient};
 
 /// Why the database did not perform an operation.
 #[derive(Debug, thiserror::Error)]
@@ -34,6 +34,21 @@ pub enum Error {
     /// The member's store failed.
     #[error("failed to access the database's store")]
     Store(#[source] io::Error),
+    /// The member's store holds bytes this version does not read: a store of another format, or
+    /// damaged data. It is refused, not read again.
+    #[error("the database's store is unreadable")]
+    Corrupt(#[source] io::Error),
+    /// A follower holds events the primary lacks: an empty primary does not begin, and the
+    /// follower does not follow, until a declaration makes one of the two another role.
+    #[error("follower `{follower}` holds events to offset {offset}, and the primary to {primary}")]
+    Behind {
+        /// The follower.
+        follower: Name,
+        /// The offset of the follower's last event.
+        offset: Offset,
+        /// The offset of the primary's last event.
+        primary: Offset,
+    },
     /// A typed topic failed on its own side.
     #[error(transparent)]
     Topic(#[from] schema::database::Error),
@@ -61,7 +76,12 @@ impl Transient for Error {
         match self {
             Error::Unavailable(_) | Error::Store(_) => true,
             Error::Body(error) => error.is_transient(),
-            Error::Denied { .. } | Error::Invalid(_) | Error::Unnamed(_) | Error::Topic(_) => false,
+            Error::Denied { .. }
+            | Error::Invalid(_)
+            | Error::Unnamed(_)
+            | Error::Corrupt(_)
+            | Error::Behind { .. }
+            | Error::Topic(_) => false,
         }
     }
 }

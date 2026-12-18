@@ -149,7 +149,7 @@ pub fn declaration() -> Declaration {
         locket: LOCKET,
         serial: 1,
         hosts,
-        databases: vec![CLOUD],
+        database: CLOUD,
         replicas: Vec::new(),
         bucket: None,
         builders: vec![

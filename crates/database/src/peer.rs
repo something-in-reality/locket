@@ -1,6 +1,7 @@
 //! The requests between the instances of `database` on different hosts, on
 //! `locket:database/peer`: each function's name, its values and its answer, and the way a
-//! subscription's items travel as the bytes of a stream.
+//! subscription's items travel as the bytes of a stream. They forward an author's operations to
+//! the primary, and replicate the primary's events and bodies to its followers.
 //!
 //! A request's value is the postcard of its type here, and its answer's value the postcard of a
 //! `Result` whose error is a [`Refusal`]. A body travels as a stream of the message, in the order
@@ -12,14 +13,13 @@ use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use kernel::Handle;
 use net::Message;
-use schema::database::{Conflict, Hash, Item, Offset, Put, Start};
+use schema::database::{Hash, Item, Offset, Put, Start};
 use schema::declaration::Mode;
 use schema::{Name, Principal, TopicName, interface};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::store::{Applied, Held};
 
 /// The requests of `locket:database/peer` an instance sends through its kernel.
 pub(crate) trait Peers {
@@ -50,61 +50,21 @@ impl Peers for Handle {
 
 /// The functions of `locket:database/peer`.
 pub(crate) mod function {
-    /// A Raft vote, to the node it names.
-    pub(crate) const VOTE: &str = "vote";
-    /// A Raft pre-vote, to the node it names.
-    pub(crate) const PRE_VOTE: &str = "pre-vote";
-    /// Raft's entries, to the node they name.
-    pub(crate) const APPEND_ENTRIES: &str = "append-entries";
-    /// A Raft snapshot, its file the message's stream, to the node it names.
-    pub(crate) const SNAPSHOT: &str = "snapshot";
-    /// The instance's node, and whether its store has begun the group.
-    pub(crate) const HELLO: &str = "hello";
-    /// The leader's read index.
-    pub(crate) const READ_INDEX: &str = "read-index";
-    /// An admitted command, to the leader.
-    pub(crate) const SUBMIT: &str = "submit";
-    /// An author's append, to a member.
+    /// An author's append, to the primary.
     pub(crate) const APPEND: &str = "append";
-    /// An author's subscription, to a member.
+    /// An author's subscription, to the primary.
     pub(crate) const SUBSCRIBE: &str = "subscribe";
-    /// An author's read of a body, to a member.
+    /// An author's read of a body, to the primary.
     pub(crate) const READ: &str = "read";
-    /// A body by its hash, from a member that keeps it.
+    /// The events after an offset, then each batch appended, to a follower from the primary.
+    pub(crate) const FOLLOW: &str = "follow";
+    /// A body by its hash, to a follower from the primary.
     pub(crate) const FETCH: &str = "fetch";
-    /// A body kept on another member, so that a majority of voters keeps it.
-    pub(crate) const STORE: &str = "store";
+    /// The offset of the last event a follower holds, to the primary.
+    pub(crate) const OFFSET: &str = "offset";
 }
 
-/// A Raft message to the node `target`, which the receiving instance checks is its own.
-#[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct ToNode<T> {
-    pub(crate) target: u64,
-    pub(crate) message: T,
-}
-
-/// The answer to `hello`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Hello {
-    /// The instance's node, if it is a member.
-    pub(crate) node: Option<u64>,
-    /// Whether its store has begun or joined the group.
-    pub(crate) initialized: bool,
-}
-
-/// A command an instance asks the leader to append, whose bodies are stored.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum Submission {
-    /// An append by `author`.
-    Append {
-        author: Principal,
-        batch: Vec<Put<Held>>,
-    },
-    /// A hold of the bodies `hashes`.
-    Hold { hashes: Vec<Hash> },
-}
-
-/// An author's append, forwarded to a member: each put says whether it carries a body, whose
+/// An author's append, forwarded to the primary: each put says whether it carries a body, whose
 /// bytes are the message's streams in order.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Append {
@@ -112,7 +72,7 @@ pub(crate) struct Append {
     pub(crate) batch: Vec<Put<()>>,
 }
 
-/// An author's subscription, forwarded to a member. A resumed subscription begins after the last
+/// An author's subscription, forwarded to the primary. A resumed subscription begins after the last
 /// offset its author read.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Subscribe {
@@ -123,18 +83,18 @@ pub(crate) struct Subscribe {
     pub(crate) after: Option<Offset>,
 }
 
-/// An author's read of a body, forwarded to a member.
+/// An author's read of a body, forwarded to the primary.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Read {
     pub(crate) author: Principal,
     pub(crate) hash: Hash,
 }
 
-/// A body kept on another member under `generation`, its bytes the message's stream.
-#[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct Keep {
-    pub(crate) hash: Hash,
-    pub(crate) generation: u64,
+/// A follower's request for the events after `after`: the stream ends at the first bookmark if
+/// the primary holds fewer.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct Follow {
+    pub(crate) after: Offset,
 }
 
 /// What a subscription's stream carries: each item, then how it ended.
@@ -166,7 +126,9 @@ impl Refusal {
     pub(crate) fn of(error: &Error, serial: u64) -> Refusal {
         let report = schema::Report::new(error).to_string();
         match error {
-            Error::Unavailable(_) | Error::Topic(_) => Refusal::Unavailable(report),
+            Error::Unavailable(_) | Error::Behind { .. } | Error::Topic(_) => {
+                Refusal::Unavailable(report)
+            }
             Error::Denied { author, topic, how } => Refusal::Denied {
                 author: author.clone(),
                 topic: topic.clone(),
@@ -176,7 +138,7 @@ impl Refusal {
             Error::Invalid(reason) => Refusal::Invalid(reason.clone()),
             Error::Unnamed(hash) => Refusal::Unnamed(*hash),
             Error::Body(error) => Refusal::Body(error.clone()),
-            Error::Store(_) => Refusal::Store(report),
+            Error::Store(_) | Error::Corrupt(_) => Refusal::Store(report),
         }
     }
 
@@ -242,28 +204,6 @@ pub(crate) fn answer<T: DeserializeOwned>(
     let response = response.map_err(Error::unavailable)?;
     let (answer, streams) = value::<Answer<T>>(response).map_err(Error::unavailable)?;
     Ok((answer.map_err(|refusal| refusal.error(serial))?, streams))
-}
-
-/// What a forwarded append answers.
-pub(crate) type Appended = std::result::Result<Offset, Conflict>;
-
-/// Returns the answer of `applied` to an append.
-///
-/// # Errors
-///
-/// Returns [`Error::Unavailable`] if a body was released before its event was appended, so the
-/// append may be asked again.
-pub(crate) fn appended(applied: Applied) -> Result<Appended> {
-    match applied {
-        Applied::Appended(offset) => Ok(Ok(offset)),
-        Applied::Conflict(conflict) => Ok(Err(conflict)),
-        Applied::Released(hash) => Err(Error::unavailable(format!(
-            "body {hash} was released before its event was appended"
-        ))),
-        Applied::Held(_) | Applied::Done => {
-            Err(Error::Invalid("an append answered another command".into()))
-        }
-    }
 }
 
 #[cfg(test)]

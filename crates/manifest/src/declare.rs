@@ -171,7 +171,8 @@ impl Manifest<'_> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NoDatabase`] if no host has the role `database`, [`Error::Unbuildable`] for a host
+    /// Returns [`Error::Databases`] unless exactly one host has the role `database`,
+    /// [`Error::Unbuildable`] for a host
     /// whose platform has no builder, [`Error::Reserved`] for an app with the name of a component of
     /// locket, [`Error::Runs`] for an app whose `component.toml` sets `runs`, [`Error::Sockets`]
     /// for an app granted sockets, the errors of `networks` for the served hostnames,
@@ -195,9 +196,7 @@ impl Manifest<'_> {
             ..
         } = *self;
         let databases: Vec<Name> = locket.with(Role::Database).cloned().collect();
-        if databases.is_empty() {
-            return Err(Error::NoDatabase);
-        }
+        let [database] = <[Name; 1]>::try_from(databases).map_err(Error::Databases)?;
         let builders = platforms(locket);
         if let Some((name, _)) =
             (locket.hosts.iter()).find(|(_, host)| !builders.contains(&host.platform))
@@ -375,10 +374,10 @@ impl Manifest<'_> {
             serial: 0,
             hosts,
             replicas: (locket.with(Role::Replica))
-                .filter(|host| !databases.contains(host))
+                .filter(|host| **host != database)
                 .cloned()
                 .collect(),
-            databases,
+            database,
             bucket: None,
             builders: (locket.with(Role::Builder))
                 .map(|name| {
@@ -895,13 +894,10 @@ mod tests {
             assert_eq!(host.platform, evaluation.platform);
             assert_eq!(host.system, Some(evaluation.built()));
         }
-        let roles = [
-            &declaration.databases,
-            &declaration.replicas,
-            &declaration.edges,
-        ];
+        let roles = [&declaration.replicas, &declaration.edges];
         let exeter = vec![EXETER];
-        assert_eq!(roles, [&exeter, &vec![], &exeter]);
+        assert_eq!(declaration.database, EXETER);
+        assert_eq!(roles, [&vec![], &exeter]);
         let builders: Vec<(&Name, Vec<Platform>)> = (declaration.builders.iter())
             .map(|builder| (&builder.host, builder.platforms.iter().copied().collect()))
             .collect();
@@ -921,10 +917,16 @@ mod tests {
     }
 
     #[test]
-    fn a_locket_needs_a_log_host() {
+    fn a_locket_has_one_database_host() {
         let mut fixture = Fixture::new();
         fixture.host(&EXETER).roles.remove(&Role::Database);
-        assert_matches!(fixture.declare(), Err(Error::NoDatabase));
+        assert_matches!(fixture.declare(), Err(Error::Databases(hosts)) if hosts.is_empty());
+        let mut fixture = Fixture::new();
+        fixture.host(&ARM).roles.insert(Role::Database);
+        assert_matches!(
+            fixture.declare(),
+            Err(Error::Databases(hosts)) if hosts == [ARM, EXETER]
+        );
     }
 
     #[test]

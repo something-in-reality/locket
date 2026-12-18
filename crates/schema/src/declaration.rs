@@ -100,11 +100,10 @@ pub struct Declaration {
     pub serial: u64,
     /// Each host, by name.
     pub hosts: BTreeMap<Name, Host>,
-    /// The hosts with the role `database`, the database's Raft voters, in the order listed in the
-    /// locket's file. The first one starts the database, and Raft elects the leader.
-    pub databases: Vec<Name>,
-    /// The hosts with the role `replica`, the database's Raft learners: each keeps a full copy
-    /// that never blocks a write.
+    /// The host with the role `database`, the database's primary: it appends every event.
+    pub database: Name,
+    /// The hosts with the role `replica`, the database's followers: each stores every event and
+    /// body of the primary, and can be declared the primary in its place.
     pub replicas: Vec<Name>,
     /// The bucket in which the database keeps bodies, or `None` to keep them on the disk of each
     /// host with the role `database` or `replica`.
@@ -1150,7 +1149,7 @@ mod tests {
             locket: name("home"),
             serial,
             hosts: BTreeMap::new(),
-            databases: Vec::new(),
+            database: name("home"),
             replicas: Vec::new(),
             bucket: None,
             builders: Vec::new(),

@@ -576,8 +576,8 @@ mod tests {
         assert_matches!(Hash::try_from(&hash.0[..31]), Err(ParseError { .. }));
     }
 
-    // An instance of `database` stores each put in its Raft log and each record in its store, and
-    // sends both to the other instances, so these schemas are pinned.
+    // An instance of `database` stores each record in its store, and sends puts and records to the
+    // other instances, so these schemas are pinned.
     #[test]
     fn schemas() {
         expect![[r#"

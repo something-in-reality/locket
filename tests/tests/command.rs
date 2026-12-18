@@ -320,7 +320,7 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + topic locket:switch@4: kept 30 days
             + bodies: each member's disk
             + builders: guest (aarch64-linux), laptop (aarch64-darwin)
-            + databases: cloud
+            + database: cloud
             + edges: cloud
             + grants edge: state; sockets; topics locket:certificate@4 write, locket:declaration@6 read
             + grants nix: filesystem /nix/var/nix/gcroots write, /var/cache/locket/nix write; proc nix, nix-store; topics locket:build@3 write, locket:declaration@6 read

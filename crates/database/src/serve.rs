@@ -1,37 +1,29 @@
 //! The requests an instance answers. Those of `locket:database/peer`, and who may send each:
-//! Raft's messages, `hello`, `read-index`, `submit`, `fetch` and `store` come only from a member's
-//! `database`; `append`, `subscribe` and `read` from any host's `database`, for an author on its
-//! own host, or from the operator, for the operator. Those of `locket:database/database`
-//! ([`operation`]), each the operation of the principal that sent it.
+//! `append`, `subscribe` and `read` from any host's `database`, for an author on its own host, or
+//! from the operator, for the operator, to the primary; `follow` and `fetch` from a follower's
+//! `database`, to the primary; and `offset` from the primary's `database`, to a follower. Those
+//! of `locket:database/database` ([`operation`]), each the operation of the principal that sent it.
 
-use std::io::Write as _;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures::StreamExt as _;
-use openraft::raft::{AppendEntriesRequest, StreamAppendResult, VoteRequest};
 use schema::Request as _;
 use schema::database::{Append, Database as _, Read, Subscribe};
 use schema::{Error as Refused, Name, Principal, TopicName, native};
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 
 use crate::client::{Client, Items};
 use crate::error::Result;
-use crate::member::Member;
-use crate::network::Answered;
-use crate::peer::{self, Answer, Delivery, Hello, Refusal, ToNode, function};
-use crate::raft::{Config, Snapshot, SnapshotFile, SnapshotMeta, Vote};
+use crate::member::{Member, Role};
+use crate::peer::{self, Answer, Delivery, Refusal, function};
 use crate::{Message, Shared};
-
-/// The number of the next snapshot received, which names its file.
-static RECEIVED: AtomicU64 = AtomicU64::new(0);
 
 /// Handles `message`, the values of the request `function`, which `from` sent.
 ///
 /// # Errors
 ///
-/// Returns [`schema::Error::Reject`] if `from` may not send it or it does not decode.
+/// Returns [`schema::Error::Reject`] if `from` may not send it or it does not decode, and
+/// [`schema::Error::Retry`] if this instance is not the member it is meant for.
 pub(crate) async fn handle(
     shared: &Arc<Shared>,
     from: &Principal,
@@ -39,101 +31,46 @@ pub(crate) async fn handle(
     message: Message,
 ) -> schema::Result<Message> {
     let speaker = speaker(from)?;
-    let serial = shared
-        .declaration()
-        .map_or(0, |declaration| declaration.serial);
+    let declaration = shared.declaration();
+    let serial = declaration.as_ref().map_or(0, |declaration| declaration.serial);
     let member = shared.member();
-    let members = || -> schema::Result<Arc<Member>> {
-        let declaration = shared.declaration();
+    let primary = || -> schema::Result<Arc<Member>> {
+        let primary = member.clone().filter(|member| member.role == Role::Primary);
+        primary.ok_or_else(|| Refused::Retry("`database` here is not the primary".into()))
+    };
+    let declared = |role: Role| -> schema::Result<()> {
         let host = speaker
             .as_ref()
             .ok_or_else(|| refused("the operator is not a member"))?;
-        let listed = declaration.is_some_and(|declaration| {
-            declaration.databases.contains(host) || declaration.replicas.contains(host)
-        });
-        if !listed {
-            return Err(refused(&format!("`{host}` is not a member")));
+        let declared = declaration.as_deref();
+        if declared.and_then(|declaration| Role::of(declaration, Some(host))) == Some(role) {
+            Ok(())
+        } else {
+            Err(refused(&format!("`{host}` is not the database's {role:?}")))
         }
-        member
-            .clone()
-            .ok_or_else(|| schema::Error::Retry("not a member".into()))
     };
     match function {
-        function::VOTE => {
-            let member = members()?;
-            let (request, _) = to_node::<VoteRequest<Config>>(&member, message)?;
-            Ok(answer(
-                member
-                    .raft
-                    .vote(request)
-                    .await
-                    .map_err(|error| error.to_string()),
-            ))
-        }
-        function::PRE_VOTE => {
-            let member = members()?;
-            let (request, _) = to_node::<VoteRequest<Config>>(&member, message)?;
-            Ok(answer(
-                member
-                    .raft
-                    .pre_vote(request)
-                    .await
-                    .map_err(|error| error.to_string()),
-            ))
-        }
-        function::APPEND_ENTRIES => {
-            let member = members()?;
-            let (request, _) = to_node::<AppendEntriesRequest<Config>>(&member, message)?;
-            let appended = member.raft.append_entries(request).await;
-            let appended: Answered<StreamAppendResult<Config>> = appended
-                .map(|appended| appended.map_err(Into::into))
-                .map_err(|error| error.to_string());
-            Ok(answer(appended))
-        }
-        function::SNAPSHOT => {
-            let member = members()?;
-            let ((vote, meta), streams) = to_node::<(Vote, SnapshotMeta)>(&member, message)?;
-            Ok(answer(install(shared, &member, vote, meta, streams).await))
-        }
-        function::HELLO => {
-            members()?;
-            let hello = match &member {
-                Some(member) => member.hello().await,
-                None => Hello {
-                    node: None,
-                    initialized: false,
-                },
-            };
-            Ok(answered(Ok(hello), serial))
-        }
-        function::READ_INDEX => {
-            let member = members()?;
-            Ok(answered(member.index().await, serial))
-        }
-        function::SUBMIT => {
-            let member = members()?;
-            let (submission, _) = peer::value(message)?;
-            Ok(answered(member.lead(submission).await, serial))
+        function::FOLLOW => {
+            declared(Role::Follower)?;
+            let member = primary()?;
+            let (follow, _) = peer::value::<peer::Follow>(message)?;
+            Ok(delivered(Ok(member.follow(follow.after)), serial))
         }
         function::FETCH => {
-            let member = members()?;
+            declared(Role::Follower)?;
+            let member = primary()?;
             let (hash, _) = peer::value(message)?;
             Ok(streamed(member.give(hash).await, serial))
         }
-        function::STORE => {
-            let member = members()?;
-            let (keep, mut streams) = peer::value::<peer::Keep>(message)?;
-            let contents = (!streams.is_empty()).then(|| streams.remove(0));
-            let contents = contents.ok_or_else(|| refused("a body to store has no bytes"))?;
-            Ok(answered(
-                member.keep(keep.hash, keep.generation, contents).await,
-                serial,
-            ))
+        function::OFFSET => {
+            declared(Role::Primary)?;
+            let member = member.ok_or_else(|| Refused::Retry("no store here".into()))?;
+            Ok(answered(Ok(member.store.offset()), serial))
         }
         function::APPEND => {
             let (append, streams) = peer::value::<peer::Append>(message)?;
             spoken(&speaker, &append.author)?;
-            let member = member.ok_or_else(|| schema::Error::Retry("not a member".into()))?;
+            let member = primary()?;
             let mut streams = streams.into_iter();
             let mut missing = false;
             let batch = (append.batch.into_iter())
@@ -154,7 +91,7 @@ pub(crate) async fn handle(
         function::SUBSCRIBE => {
             let (subscribe, _) = peer::value::<peer::Subscribe>(message)?;
             spoken(&speaker, &subscribe.author)?;
-            let member = member.ok_or_else(|| schema::Error::Retry("not a member".into()))?;
+            let member = primary()?;
             let peer::Subscribe {
                 author,
                 topic,
@@ -162,13 +99,13 @@ pub(crate) async fn handle(
                 start,
                 after,
             } = subscribe;
-            let items = member.subscribe(author, topic, key, start, after).await;
+            let items = member.subscribe(author, topic, key, start, after);
             Ok(delivered(items, serial))
         }
         function::READ => {
             let (read, _) = peer::value::<peer::Read>(message)?;
             spoken(&speaker, &read.author)?;
-            let member = member.ok_or_else(|| schema::Error::Retry("not a member".into()))?;
+            let member = primary()?;
             Ok(streamed(member.read(read.author, read.hash).await, serial))
         }
         function => Err(refused(&format!("`database` has no function `{function}`"))),
@@ -275,32 +212,6 @@ fn refused(reason: &str) -> Refused {
     Refused::Reject(format!("permission denied: {reason}"))
 }
 
-/// Returns the message of a Raft message to `member`'s node, and its streams.
-///
-/// # Errors
-///
-/// Returns [`schema::Error::Reject`] if it does not decode, and [`schema::Error::Retry`] if it
-/// names another node, which a store replaced on this host had.
-fn to_node<T: DeserializeOwned>(
-    member: &Member,
-    message: Message,
-) -> schema::Result<(T, Vec<crate::client::Contents>)> {
-    let (to, streams) = peer::value::<ToNode<T>>(message)?;
-    if to.target != member.node {
-        let other = format!(
-            "node {} is not on this host, node {} is",
-            to.target, member.node
-        );
-        return Err(Refused::Retry(other));
-    }
-    Ok((to.message, streams))
-}
-
-/// Returns the response of a Raft message's answer.
-fn answer<T: Serialize>(answered: Answered<T>) -> Message {
-    peer::message(&answered, Vec::new())
-}
-
 /// Returns the response of `result`, refused by the declaration of `serial`.
 fn answered<T: Serialize>(result: Result<T>, serial: u64) -> Message {
     let answer: Answer<T> = result.map_err(|error| Refusal::of(&error, serial));
@@ -330,33 +241,4 @@ fn delivered(items: Result<Items>, serial: u64) -> Message {
         }
     });
     peer::message(&Answer::Ok(()), vec![net::framed(deliveries)])
-}
-
-/// Installs the snapshot of `meta`, whose file is the first of `streams`, on `member`'s node, as
-/// the leader of `vote` sent it.
-async fn install(
-    shared: &Shared,
-    member: &Member,
-    vote: Vote,
-    meta: SnapshotMeta,
-    mut streams: Vec<crate::client::Contents>,
-) -> Answered<openraft::raft::SnapshotResponse<Config>> {
-    let mut bytes = (!streams.is_empty())
-        .then(|| streams.remove(0))
-        .ok_or("a snapshot has no file")?;
-    let number = RECEIVED.fetch_add(1, Ordering::Relaxed);
-    let path = shared.directory.join(format!("snapshot.received.{number}"));
-    let mut file =
-        crate::blocking(|| std::fs::File::create(&path)).map_err(|error| error.to_string())?;
-    while let Some(chunk) = bytes.next().await {
-        let chunk = chunk.map_err(|error| error.to_string())?;
-        crate::blocking(|| file.write_all(&chunk)).map_err(|error| error.to_string())?;
-    }
-    crate::blocking(|| file.sync_all()).map_err(|error| error.to_string())?;
-    let snapshot = Snapshot {
-        meta,
-        snapshot: SnapshotFile { path },
-    };
-    let installed = member.raft.install_full_snapshot(vote, snapshot).await;
-    installed.map_err(|error| error.to_string())
 }

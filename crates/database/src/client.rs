@@ -1,6 +1,6 @@
-//! [`Client`]: the database as one principal accesses it. On a member's host it is served by the
-//! member, once it has started; on any other host each operation is forwarded to a member. A
-//! subscription is resumed after the last item it yielded when the member serving it is lost.
+//! [`Client`]: the database as one principal accesses it. On the primary's host it is served by
+//! the primary, once it has started; on any other host each operation is forwarded to the
+//! primary. A subscription is resumed after the last item it yielded when the primary is lost.
 
 use std::fmt;
 use std::pin::Pin;
@@ -20,19 +20,21 @@ use tokio_util::task::AbortOnDropHandle;
 
 use crate::Shared;
 use crate::error::{Error, Result};
-use crate::member::Member;
-use crate::peer::{self, Appended, Delivery, Peers as _, function};
+use crate::member::{Member, Role};
+use crate::peer::{self, Delivery, Peers as _, function};
+use crate::store::Appended;
 
 /// A body's bytes, as a [`Client`] writes and reads them: chunks, ending with the writer's or the
 /// reader's error where they are incomplete.
 pub type Contents = BoxStream<'static, schema::Result<Bytes>>;
 
-/// The longest a forwarded append or read waits for a member.
+/// The longest an append or a read waits for the primary.
 const FORWARDED: Duration = Duration::from_secs(60);
 
-/// The waits between attempts to reach a member: from a quarter of a second, doubling to ten
-/// seconds, without end. An operation is attempted again after each while no member answers; a
-/// subscription that loses its member resumes after each, starting over once it yields an item.
+/// The waits between attempts to reach the primary: from a quarter of a second, doubling to ten
+/// seconds, without end. An operation is attempted again after each while the primary does not
+/// answer; a subscription that loses it resumes after each, starting over once it yields an item;
+/// and a follower follows it again after each.
 pub(crate) const WAITS: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_millis(250))
     .with_max_delay(Duration::from_secs(10))
@@ -173,23 +175,18 @@ impl schema::database::Database for Client {
     }
 }
 
-/// Returns the member of this host, waiting for it while the declaration makes the host a member
-/// whose member has not started yet; or `None` where the host is no member, so the operation is
-/// forwarded.
+/// Returns the primary of this host, waiting for it while the declaration makes the host the
+/// primary and it has not started; or `None` where the host is not the primary, so the operation
+/// is forwarded.
 async fn local(shared: &Shared) -> Option<Arc<Member>> {
     let mut members = shared.member.subscribe();
     loop {
-        if let Some(member) = members.borrow_and_update().clone() {
+        let member = members.borrow_and_update().clone();
+        if let Some(member) = member.filter(|member| member.role == Role::Primary) {
             return Some(member);
         }
-        let declaration = shared.declaration();
-        let host = shared.host.as_ref();
-        let wanted = declaration.is_some_and(|declaration| {
-            host.is_some_and(|host| {
-                declaration.databases.contains(host) || declaration.replicas.contains(host)
-            })
-        });
-        if !wanted {
+        let declaration = shared.declaration()?;
+        if Role::of(&declaration, shared.host.as_ref()) != Some(Role::Primary) {
             return None;
         }
         if members.changed().await.is_err() {
@@ -198,53 +195,20 @@ async fn local(shared: &Shared) -> Option<Arc<Member>> {
     }
 }
 
-/// Returns the members to forward to, the one that answered last first.
-fn members(shared: &Shared) -> Result<Vec<Name>> {
+/// Returns the host of the primary to forward to.
+///
+/// # Errors
+///
+/// Returns [`Error::Unavailable`] before the instance applies a declaration.
+fn primary(shared: &Shared) -> Result<Name> {
     let declaration = shared
         .declaration()
         .ok_or_else(|| Error::unavailable("no declaration"))?;
-    let mut members: Vec<Name> = (declaration.databases.iter())
-        .chain(&declaration.replicas)
-        .filter(|member| shared.host.as_ref() != Some(*member))
-        .cloned()
-        .collect();
-    let preferred = shared.preferred.lock().clone();
-    if let Some(at) =
-        preferred.and_then(|preferred| members.iter().position(|member| *member == preferred))
-    {
-        members.rotate_left(at);
-    }
-    if members.is_empty() {
-        return Err(Error::unavailable("no member"));
-    }
-    Ok(members)
+    Ok(declaration.database.clone())
 }
 
-/// Records whether `member` answered: the next request goes to it first if it did, and to the
-/// next member if it did not.
-fn answered(shared: &Shared, member: &Name, answered: bool) {
-    let mut preferred = shared.preferred.lock();
-    if answered {
-        *preferred = Some(member.clone());
-    } else if preferred.as_ref() == Some(member) {
-        *preferred = None;
-        if let Some(declaration) = shared.declaration() {
-            let all: Vec<&Name> = declaration
-                .databases
-                .iter()
-                .chain(&declaration.replicas)
-                .collect();
-            let next = all
-                .iter()
-                .position(|each| *each == member)
-                .map(|at| all[(at + 1) % all.len()]);
-            *preferred = next.cloned();
-        }
-    }
-}
-
-/// Forwards `batch` by `author` to a member, and returns its answer, as the instance holding the
-/// declaration of `serial` returns it. A failure to reach the member is not tried again: the
+/// Forwards `batch` by `author` to the primary, and returns its answer, as the instance holding
+/// the declaration of `serial` returns it. A failure to reach the primary is not tried again: the
 /// batch may have been appended.
 async fn forward_append(
     shared: &Shared,
@@ -256,7 +220,7 @@ async fn forward_append(
         .declaration()
         .ok_or_else(|| Error::unavailable("no declaration"))?;
     crate::admit::append(&declaration, author, &batch)?;
-    let member = members(shared)?.remove(0);
+    let primary = declaration.database.clone();
     let mut streams = Vec::new();
     let puts = batch
         .into_iter()
@@ -272,14 +236,13 @@ async fn forward_append(
     };
     let response = shared
         .kernel()?
-        .request(&member, function::APPEND, peer::message(&append, streams))
+        .request(&primary, function::APPEND, peer::message(&append, streams))
         .await;
-    answered(shared, &member, response.is_ok());
     Ok(peer::answer::<Appended>(response, serial)?.0)
 }
 
-/// Forwards the read of the body `hash` by `author` to a member, trying each after [`WAITS`]
-/// until one answers, and returns the body, verified again as it is read here.
+/// Forwards the read of the body `hash` by `author` to the primary, again after each of [`WAITS`]
+/// until it answers, and returns the body, verified again as it is read here.
 async fn forward_read(
     shared: &Shared,
     author: &Principal,
@@ -287,21 +250,20 @@ async fn forward_read(
     serial: Option<u64>,
 ) -> Result<Contents> {
     let read = move || async move {
-        let member = members(shared)?.remove(0);
+        let primary = primary(shared)?;
         let read = peer::Read {
             author: author.clone(),
             hash,
         };
         let response = shared
             .kernel()?
-            .request(&member, function::READ, peer::message(&read, Vec::new()))
+            .request(&primary, function::READ, peer::message(&read, Vec::new()))
             .await;
-        answered(shared, &member, response.is_ok());
         let ((), mut streams) = peer::answer::<()>(response, serial)?;
-        if streams.is_empty() {
-            return Err(Error::Invalid("a read answered no body".into()));
-        }
-        Ok(crate::bodies::verified(streams.remove(0), hash))
+        let contents = streams
+            .pop()
+            .ok_or_else(|| Error::unavailable("the primary answered no body"))?;
+        Ok(crate::bodies::verified(contents, hash))
     };
     read.retry(WAITS)
         .sleep(tokio::time::sleep)
@@ -310,12 +272,12 @@ async fn forward_read(
         .await
 }
 
-/// The items of a subscription, as one member serves them.
+/// The items of a subscription, as the primary serves them.
 type Served = BoxStream<'static, Result<Item>>;
 
-/// Subscribes as `request` asks, and returns the items once a member admits the subscription: the
-/// member of this host, or another. When the member serving them is lost, the items resume after
-/// the last one yielded, at a member that admits them.
+/// Subscribes as `request` asks, and returns the items once the primary admits the subscription.
+/// When the primary is lost, the items resume after the last one yielded, once it admits them
+/// again.
 async fn subscribe(shared: Arc<Shared>, request: peer::Subscribe) -> Result<Items> {
     let mut served = serve(&shared, &request).await?;
     let (sender, receiver) = Items::channel();
@@ -352,7 +314,7 @@ async fn subscribe(shared: Arc<Shared>, request: peer::Subscribe) -> Result<Item
                     drop(sender.send(Err(error)).await);
                     return;
                 }
-                None => "its member ended it".to_owned(),
+                None => "the primary ended it".to_owned(),
             };
             tracing::debug!("subscription to `{}` lost: {ended}", request.topic);
             tokio::time::sleep(waits.next().expect("the waits are without end")).await;
@@ -372,8 +334,8 @@ async fn subscribe(shared: Arc<Shared>, request: peer::Subscribe) -> Result<Item
     Ok(Items::new(receiver, task))
 }
 
-/// Returns the items of `request` from the member of this host, or from the first other member
-/// that admits it, attempted again after each of [`WAITS`] while none does.
+/// Returns the items of `request` from the primary, on this host or another, attempted again after
+/// each of [`WAITS`] while it does not answer.
 ///
 /// # Errors
 ///
@@ -389,7 +351,7 @@ async fn serve(shared: &Shared, request: &peer::Subscribe) -> Result<Served> {
                     start,
                     after,
                 } = request.clone();
-                let items = member.subscribe(author, topic, key, start, after).await;
+                let items = member.subscribe(author, topic, key, start, after);
                 items.map(|items| items.boxed())
             }
             None => forwarded(shared, request).await,
@@ -403,25 +365,24 @@ async fn serve(shared: &Shared, request: &peer::Subscribe) -> Result<Served> {
         .await
 }
 
-/// Sends `request` to the first other member, and returns the items it serves.
+/// Sends `request` to the primary on another host, and returns the items it serves.
 ///
 /// # Errors
 ///
-/// Returns the member's refusal, and [`Error::Unavailable`] where it does not answer.
+/// Returns the primary's refusal, and [`Error::Unavailable`] where it does not answer.
 async fn forwarded(shared: &Shared, request: &peer::Subscribe) -> Result<Served> {
-    let member = members(shared)?.remove(0);
+    let primary = primary(shared)?;
     let message = peer::message(request, Vec::new());
     let response = shared
         .kernel()?
-        .request(&member, function::SUBSCRIBE, message)
+        .request(&primary, function::SUBSCRIBE, message)
         .await;
-    answered(shared, &member, response.is_ok());
     let serial = shared.declaration().map(|declaration| declaration.serial);
     let ((), mut streams) = peer::answer::<()>(response, serial)?;
-    if streams.is_empty() {
-        return Err(Error::Invalid("a subscription answered no items".into()));
-    }
-    let deliveries = net::unframed::<Delivery>(streams.remove(0));
+    let items = streams
+        .pop()
+        .ok_or_else(|| Error::unavailable("the primary answered no items"))?;
+    let deliveries = net::unframed::<Delivery>(items);
     let items = deliveries.map(move |delivery| match delivery {
         Ok(Delivery::Item(item)) => Ok(item),
         Ok(Delivery::End(refusal)) => Err(refusal.error(serial)),

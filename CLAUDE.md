@@ -16,7 +16,7 @@ signed, logged or sent are in the crate `schema`; components are written against
 | kernel (`locketd`) | Runs the components the declaration places on its host; links each import to an export, here or on another host | systemd units and a service mesh | One runtime that grants a component only its world, and admits a request by its route and principal |
 | key (`identity`) | Derives every identity, credential, certificate key and sealed secret from one secret, by name | a CA, SSH host keys, a secrets manager's master key | Nothing is generated on a host, so any host is recreated from the key alone |
 | files (`manifest`) | Computes the declaration from `locket.nix`: nix checks its shape, a pure function its meaning | Terraform's configuration, Kubernetes manifests | One description of the whole locket, refused before anything changes |
-| database | Topics of keyed events with bodies of any size, replicated by Raft | etcd, Postgres, S3, NATS JetStream | All state is a fold of one log whose events carry their author and are granted per topic |
+| database | Topics of keyed events with bodies of any size, on one primary and its followers | etcd, Postgres, S3, NATS JetStream | All state is a fold of one log whose events carry their author and are granted per topic |
 | edge | The door: TLS and ACME in, HTTP out, and a CONNECT and SOCKS5 proxy for each unit of host software the declaration lists | nginx or Caddy, certbot, an egress proxy | The only component with sockets, so every byte to the internet passes one place; certificate keys derive from the key |
 | secrets | Places sealed files on a host and restarts the units that read them | sops-nix, agenix | Secrets are sealed under the key and delivered with the declaration |
 | system | `nix` builds; `nixos` and `nix-darwin` fetch and switch with rollback | Colmena, deploy-rs, a binary cache | Building and switching follow the signed declaration and are recorded as events |
@@ -213,7 +213,7 @@ same style.
   decides again, and records each action as an event. After a restart it folds again from each
   key's newest event.
 - A component is WebAssembly unless the ecosystem's standard solution is native: besides the
-  kernel itself, `database` (fjall, openraft, `object_store`) is the one native component. Callers
+  kernel itself, `database` (fjall, `object_store`) is the one native component. Callers
   cannot tell the difference. Programs are a grant, as sockets are: the kernel runs the programs a
   component's grant names, as `shell` runs OpenSSH's `sshd -i` for each session.
 
@@ -252,7 +252,7 @@ exactly what the newest signed declaration specifies.
 - Each kernel has one iroh endpoint, keyed by its host. A request is one QUIC stream carrying the
   sender, target, interface, function and values, encoded with postcard; each `stream` among the
   values is a separate QUIC stream. The instances of `database` reach each other this way too,
-  with the requests of `locket:database/peer`, Raft's among them. A component that imports an
+  with the requests of `locket:database/peer`: forwarding and replication. A component that imports an
   interface it also exports reaches its own instance on the host that its request's first value
   names.
 - An endpoint is a member if the declaration lists its key or its key is the locket's key. A
@@ -269,8 +269,9 @@ exactly what the newest signed declaration specifies.
 
 ## State
 
-**The database** guarantees one total order, that every acknowledged event and body is stored on
-a majority of its voters (or in its bucket), and that losing a minority of voters loses no data.
+**The database** guarantees one total order, that every acknowledged event and body is stored by
+its primary (a body in its bucket, where it has one), and that each follower holds the primary's
+events up to an offset, so that a follower declared the primary loses only the events after it.
 
 - An event belongs to a *topic*, at an offset (one sequence from 1; 0 is before every event), with
   a key, an optional body, an author and the database's time. The newest event for a key is the
@@ -290,17 +291,20 @@ a majority of its voters (or in its bucket), and that losing a minority of voter
 - An event's type defines which host may write a key, as a function of the declaration: a host
   writes its own status and switch, a platform's builder writes builds, and the first edge
   writes certificates. A put's value must be its topic's event type and its key the event's
-  own key; a removal is admitted by its key. The leader refuses any other put, and any put
+  own key; a removal is admitted by its key. The primary refuses any other put, and any put
   without a grant.
 - Each topic has a *retention*: forever, a period, or *compaction* (the newest event per key).
   When an event that is its key's newest value expires, a removal is appended for the key. A body
   lives while a retained event names it, and a day after.
-- Events are ordered by Raft (openraft) and stored in fjall; bodies are stored through
+- The declaration's one `database` host is the *primary*, and its `replica` hosts are
+  *followers*. The primary orders the events and stores them in fjall; bodies are stored through
   `object_store`, in the declaration's bucket, which `database` reaches through `edge` like any
-  request to the internet, or on each member's disk. The declaration's database hosts are the
-  voters and its replicas the learners; the leader keeps Raft's membership equal to them. The
-  first database host begins the database once every voter answers and none has one. Every other
-  host's `database` is a client of the members.
+  request to the internet, or on each member's disk. A follower follows the primary from the
+  offset of its last event, stores each event at its offset, and fetches each body it lacks by its
+  hash. Every other host's `database`, a follower's included, forwards each operation to the
+  primary. An empty primary begins once every follower answers and none holds an event; a
+  follower whose events the primary lacks does not follow it. Recovery is declaring a follower
+  the primary.
 - An event's value is the postcard encoding of one type from `schema`. A topic's name includes
   its major version, and a changed shape requires a new name. A test pins the structural hash of
   each type, along with those of the database's records and of the messages between kernels.
@@ -443,7 +447,7 @@ a target for each decoder of bytes that a host reads from a file or a peer.
 | `crates/locket` | The API components are written against: the WIT, its bindings, typed topics, settings | `schema` |
 | `crates/net` | An iroh endpoint from a credential; messages and their streams; an in-memory network | `identity`, `schema` |
 | `crates/kernel` | The kernel: wasmtime with grants, linking, admission, and native components registered by name | `identity`, `schema`, `net` |
-| `crates/database` | The database, a native component: events, bodies, Raft between its members | `schema`, `net`, `kernel` |
+| `crates/database` | The database, a native component: events, bodies, a primary and its followers | `schema`, `net`, `kernel` |
 | `crates/ssh` | The remote shell's client: SSH over a session that `shell` opens | `identity` |
 | `crates/manifest` | Nix's output as types, and the declaration computed from it | `identity`, `schema` |
 | `crates/infrastructure`, `crates/system` | Code shared by the infrastructure components; code shared by the system components | `locket` |

@@ -4,13 +4,13 @@
 use std::collections::BTreeSet;
 
 use schema::database::{BATCH, Hash, KEY, Put, VALUE};
-
-/// The most bytes of keys and values a batch holds: 16 MiB, the most one Raft entry carries.
-const BATCH_BYTES: usize = 16 << 20;
 use schema::declaration::{Declaration, Mode};
 use schema::{Principal, TopicName};
 
 use crate::error::{Error, Result};
+
+/// The most bytes of keys and values a batch holds: 16 MiB, which the store writes at once.
+const BATCH_BYTES: usize = 16 << 20;
 
 /// Returns whether `declaration` lets `author` append `batch`.
 ///

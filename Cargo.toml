@@ -206,12 +206,8 @@ tar = { version = "0.4", default-features = false }
 # The tree's layering test: the patterns of nix/tree.toml.
 glob = "0.3"
 
-# The database's store on a member: its events, their indexes, and openraft's log.
+# The database's store on a member: its events and their indexes.
 fjall = "3.1.13"
-# The database's replication between its members: Raft, on tokio.
-openraft = { version = "0.10.2", default-features = false, features = ["serde", "tokio-rt"] }
-# openraft's tokio runtime, which the database's Raft runs on with seeded randomness.
-openraft-rt-tokio = "0.10.2"
 
 # The command.
 clap = { version = "4", features = ["derive", "env"] }
@@ -238,11 +234,6 @@ incremental = false
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
-
-# openraft checks its whole state at each access of it under `debug_assertions`, through
-# `validit`; that check is openraft's own test of itself, and is off in every profile.
-[profile.dev.package.validit]
-debug-assertions = false
 
 [profile.release]
 lto = "thin"

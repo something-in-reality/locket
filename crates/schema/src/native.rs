@@ -14,8 +14,8 @@ use crate::{Event, Name};
 /// The kernel, on every host.
 pub const KERNEL: &str = "kernel";
 
-/// The database, on every host: a member of its Raft group on a host with the role `database`
-/// or `replica`, and a client of the members on any other.
+/// The database, on every host: its primary on the host with the role `database`, a follower on
+/// a host with the role `replica`, and a client of the primary on any other.
 pub const DATABASE: &str = "database";
 
 /// Returns the name, world and grants of each native component.

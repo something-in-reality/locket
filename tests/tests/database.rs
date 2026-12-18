@@ -1,5 +1,5 @@
-//! The database: a total order of events, each stored by a majority of the voters, with bodies
-//! named by their hash. Each event is stamped with its author and the database's time, is read
+//! The database: a total order of events, stored by one primary and followed by its followers, with
+//! bodies named by their hash. Each event is stamped with its author and the database's time, is read
 //! through a single subscription, and is kept according to its topic's retention; a body is read
 //! through an event that names it, verified against its hash.
 
@@ -29,24 +29,6 @@ use tests::guests::probe::{Append, Read};
 use tests::{EPOCH, Exit, Sim, Verb, app, each_seed, host, locket};
 use tokio_util::task::AbortOnDropHandle;
 
-/// Returns a locket of three voters: `guest`, which builds, `cloud` and `store`.
-fn voters() -> Locket {
-    Locket {
-        hosts: BTreeMap::from([
-            (
-                GUEST,
-                host(Platform::Aarch64Linux, [Role::Builder, Role::Database]),
-            ),
-            (CLOUD, host(Platform::Aarch64Linux, [Role::Database])),
-            (STORE, host(Platform::Aarch64Linux, [Role::Database])),
-        ]),
-        apps: BTreeMap::new(),
-        ..locket()
-    }
-}
-
-/// The third voter of [`voters`].
-const STORE: Name = Name::from_static("store");
 
 /// The kernel, a native component of every host.
 const KERNEL: Name = Name::from_static(native::KERNEL);
@@ -65,11 +47,11 @@ const OTHER: TopicName = TopicName::from_static("test:other@1");
 /// The `component.toml` of an app that configures only its memory.
 const PLAIN: &str = "memory = \"64 MiB\"\n";
 
-/// The time the voters take to converge on a declaration's membership and elect a leader. It is
-/// well above openraft's election timeout.
-const ELECTED: Duration = Duration::from_secs(30);
+/// The time the database takes to begin once a host has a declaration, and a follower to store
+/// what the primary appended.
+const BEGUN: Duration = Duration::from_secs(30);
 
-/// The time within which the leader applies each topic's retention: a minute, and a little.
+/// The time within which the primary applies each topic's retention: a minute, and a little.
 const RETAINED: Duration = Duration::from_secs(70);
 
 /// The number of appends made while a fold is resumed, one every [`BETWEEN`].
@@ -156,9 +138,9 @@ async fn notes(sim: &Sim) -> Vec<(String, Option<Vec<u8>>)> {
 #[test]
 fn every_acknowledged_append_is_held_once_in_order() {
     each_seed(async || {
-        let sim = Sim::new(voters()).await;
+        let sim = Sim::new(replicated()).await;
         let ledger = sim.ledger();
-        let faults = sim.faults(&[GUEST, CLOUD, STORE]);
+        let faults = sim.faults(&[GUEST, CLOUD]);
         tokio::time::sleep(Duration::from_secs(60)).await;
         faults.end().await;
         sim.held(ledger).await;
@@ -166,23 +148,69 @@ fn every_acknowledged_append_is_held_once_in_order() {
 }
 
 #[test]
-fn a_voter_lost_loses_nothing() {
+fn a_follower_catches_up_after_a_partition() {
     each_seed(async || {
-        let sim = Sim::new(voters()).await;
+        let sim = Sim::new(replicated()).await;
         let ledger = sim.ledger();
-        tokio::time::sleep(Duration::from_secs(10)).await;
-        sim.host(&STORE).lose().await;
-        sim.deploy().await;
+        sim.partition(&CLOUD, &GUEST);
         tokio::time::sleep(Duration::from_secs(30)).await;
-        sim.host(&GUEST).stop().await;
-        sim.held(ledger).await;
+        sim.heal(&CLOUD, &GUEST);
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let acknowledged = ledger.acknowledged();
+        drop(ledger);
+        assert!(!acknowledged.is_empty(), "the primary acknowledged appends");
+        tokio::time::sleep(BEGUN).await;
+        sim.host(&CLOUD).lose().await;
+        sim.configure(|locket| *locket = promoted());
+        sim.deploy().await;
+        let held = sim.records(&Diagnostic::TOPIC).await;
+        assert_eq!(counted(&held, &acknowledged), acknowledged);
     });
 }
 
 #[test]
-fn a_subscription_resumes_after_its_member_is_lost_without_repeating() {
+fn a_write_on_a_followers_host_is_appended_by_the_primary() {
     each_seed(async || {
-        let sim = Sim::new(voters()).await;
+        let sim = Sim::new(replicated()).await;
+        let lines = sim.component(&kernel(GUEST)).topic::<Diagnostic>();
+        let forwarded = line("forwarded");
+        let offset = lines.publish(&forwarded).await.expect("acknowledged");
+        let mut held = sim.records(&Diagnostic::TOPIC).await.into_iter();
+        let held = held.find(|record| record.offset == offset).expect("held");
+        let held = held.decode::<Diagnostic>().expect("a line");
+        let author = schema::Principal::Component(kernel(GUEST));
+        assert_eq!((held.author, held.value), (author, Some(forwarded)));
+    });
+}
+
+#[test]
+fn an_empty_primary_does_not_begin_while_a_follower_holds_events() {
+    each_seed(async || {
+        let sim = Sim::new(replicated()).await;
+        tokio::time::sleep(BEGUN).await;
+        sim.host(&CLOUD).lose().await;
+        let deploy = Verb::Deploy {
+            locket: None,
+            yes: true,
+        };
+        let deployed = sim.run(deploy).await;
+        assert!(
+            !matches!(deployed.exit, Ok(Exit::Converged)),
+            "{}",
+            deployed.text
+        );
+        let lines = sim.component(&kernel(GUEST)).topic::<Diagnostic>();
+        assert_matches!(
+            lines.publish(&line("refused")).await,
+            Err(database::Error::Unavailable(_))
+        );
+    });
+}
+
+#[test]
+fn a_subscription_resumes_after_the_primary_is_lost_without_repeating() {
+    each_seed(async || {
+        let sim = Sim::new(replicated()).await;
         let ledger = sim.ledger();
         let log = sim.operator().database();
         let mut items = (log.subscribe(&Diagnostic::TOPIC, None, Start::All))
@@ -198,11 +226,11 @@ fn a_subscription_resumes_after_its_member_is_lost_without_repeating() {
                 }
             }
         }));
-        for voter in [CLOUD, GUEST, STORE] {
+        for lost in [CLOUD, GUEST, CLOUD] {
             tokio::time::sleep(Duration::from_secs(5)).await;
-            sim.host(&voter).stop().await;
+            sim.host(&lost).stop().await;
             tokio::time::sleep(Duration::from_secs(15)).await;
-            sim.host(&voter).start().await;
+            sim.host(&lost).start().await;
             tokio::time::sleep(Duration::from_secs(15)).await;
         }
         let acknowledged = ledger.acknowledged();
@@ -211,14 +239,7 @@ fn a_subscription_resumes_after_its_member_is_lost_without_repeating() {
             !acknowledged.is_empty(),
             "the database acknowledged appends"
         );
-        let counts = |read: &[Record]| -> Vec<u64> {
-            let lines = (read.iter().cloned())
-                .filter_map(|record| record.decode::<Diagnostic>().ok()?.value);
-            let counts = lines.filter_map(|line| line.line.parse().ok());
-            counts
-                .filter(|count| acknowledged.contains(count))
-                .collect()
-        };
+        let counts = |read: &[Record]| counted(read, &acknowledged);
         sim.until(async || (counts(&read.lock()).len() == acknowledged.len()).then_some(()))
             .await;
         let read = read.lock().clone();
@@ -234,15 +255,15 @@ fn a_subscription_resumes_after_its_member_is_lost_without_repeating() {
 #[test]
 fn every_host_reads_one_order() {
     each_seed(async || {
-        let sim = Sim::new(voters()).await;
+        let sim = Sim::new(replicated()).await;
         let ledger = sim.ledger();
-        let faults = sim.faults(&[GUEST, CLOUD, STORE]);
+        let faults = sim.faults(&[GUEST, CLOUD]);
         tokio::time::sleep(Duration::from_secs(30)).await;
         faults.end().await;
         drop(ledger);
         tokio::time::sleep(Duration::from_secs(10)).await;
         let mut orders = Vec::new();
-        for host in [GUEST, CLOUD, STORE] {
+        for host in [GUEST, CLOUD] {
             let log = sim.component(&kernel(host)).database();
             let items = log.subscribe(&Diagnostic::TOPIC, None, Start::All).await;
             let mut items = items.expect("admitted");
@@ -253,15 +274,14 @@ fn every_host_reads_one_order() {
             orders.push(order);
         }
         assert_eq!(orders[1], orders[0]);
-        assert_eq!(orders[2], orders[0]);
     });
 }
 
 #[test]
 fn a_read_sees_every_acknowledged_append() {
     each_seed(async || {
-        let sim = Sim::new(voters()).await;
-        for (a, b) in [(GUEST, CLOUD), (CLOUD, STORE), (STORE, GUEST)] {
+        let sim = Sim::new(replicated()).await;
+        for (a, b) in [(GUEST, CLOUD), (CLOUD, GUEST)] {
             let line = line(b.as_str());
             let lines = sim.component(&kernel(a)).topic::<Diagnostic>();
             let offset = lines.publish(&line).await.expect("acknowledged");
@@ -574,34 +594,6 @@ fn a_fold_resumed_after_any_offset_equals_the_fold_from_the_start() {
 }
 
 #[test]
-fn a_subscription_outlasts_the_loss_of_a_database_host_without_a_repeat() {
-    each_seed(async || {
-        let sim = Sim::new(voters()).await;
-        let log = sim.operator().database();
-        let items = log.subscribe(&Diagnostic::TOPIC, None, Start::All).await;
-        let mut items = items.expect("admitted");
-        let mut read = Vec::new();
-        for (lost, writer) in [(GUEST, CLOUD), (CLOUD, STORE), (STORE, GUEST)] {
-            let lost = sim.host(&lost);
-            lost.stop().await;
-            tokio::time::sleep(ELECTED).await;
-            let lines = sim.component(&kernel(writer)).topic::<Diagnostic>();
-            let appended = lines.publish(&line("a line")).await.expect("acknowledged");
-            while read.last() != Some(&appended) {
-                let item = items.next().await.expect("an item").expect("admitted");
-                if let Item::Event(record) = item {
-                    read.push(record.offset);
-                }
-            }
-            lost.start().await;
-            tokio::time::sleep(ELECTED).await;
-        }
-        let held = sim.records(&Diagnostic::TOPIC).await.into_iter();
-        assert_eq!(read, held.map(|record| record.offset).collect::<Vec<_>>());
-    });
-}
-
-#[test]
 fn a_subscription_ends_rejected_once_its_grant_is_withdrawn() {
     each_seed(async || {
         let reads = granted(&[(&NOTES, Mode::Read)], STATED);
@@ -728,43 +720,15 @@ fn a_forever_topic_keeps_every_event() {
 #[test]
 fn only_the_first_declaration_begins_the_database() {
     each_seed(async || {
-        let sim = Sim::builder(voters()).undeclared().start().await;
+        let sim = Sim::builder(replicated()).undeclared().start().await;
         let status = sim.component(&kernel(GUEST)).topic::<Status>();
-        let unanswered = tokio::time::timeout(ELECTED, status.get(&GUEST)).await;
+        let unanswered = tokio::time::timeout(BEGUN, status.get(&GUEST)).await;
         assert!(
             unanswered.is_err(),
-            "no database answers within {ELECTED:?}"
+            "no database answers within {BEGUN:?}"
         );
         sim.deploy().await;
         assert_matches!(status.get(&GUEST).await, Ok(Some(_)));
-    });
-}
-
-#[test]
-fn the_voters_are_the_declarations_databases() {
-    each_seed(async || {
-        let sim = Sim::new(voters()).await;
-        sim.configure(|locket| {
-            let store = locket.hosts.get_mut(&STORE).expect("the store");
-            store.roles.remove(&Role::Database);
-        });
-        sim.deploy().await;
-        tokio::time::sleep(ELECTED).await;
-        sim.host(&GUEST).stop().await;
-        tokio::time::sleep(ELECTED).await;
-        let cloud = sim.component(&kernel(CLOUD)).topic::<Diagnostic>();
-        let line = line("");
-        assert_matches!(
-            cloud.publish(&line).await,
-            Err(database::Error::Unavailable(_))
-        );
-        sim.host(&GUEST).start().await;
-        sim.configure(|locket| *locket = voters());
-        sim.deploy().await;
-        tokio::time::sleep(ELECTED).await;
-        sim.host(&GUEST).stop().await;
-        tokio::time::sleep(ELECTED).await;
-        assert_matches!(cloud.publish(&line).await, Ok(_));
     });
 }
 
@@ -777,13 +741,13 @@ fn a_stranger_reaches_no_member() {
         let stranger = stranger.topic::<Status>();
         let guest = GUEST;
         let (member, stranger) = tokio::join!(
-            tokio::time::timeout(ELECTED, member.get(&guest)),
-            tokio::time::timeout(ELECTED, stranger.get(&guest)),
+            tokio::time::timeout(BEGUN, member.get(&guest)),
+            tokio::time::timeout(BEGUN, stranger.get(&guest)),
         );
         assert_matches!(member, Ok(Ok(Some(_))), "a member is answered");
         assert!(
             stranger.is_err(),
-            "no member answers a stranger within {ELECTED:?}"
+            "no member answers a stranger within {BEGUN:?}"
         );
     });
 }
@@ -893,7 +857,7 @@ fn a_host_that_is_not_the_orderer_cannot_publish_a_certificate() {
     });
 }
 
-/// Returns a locket of `cloud`, the voter, and `guest`, which builds and keeps a replica.
+/// Returns a locket of `cloud`, the primary, and `guest`, which builds and follows it.
 fn replicated() -> Locket {
     Locket {
         hosts: BTreeMap::from([
@@ -906,6 +870,30 @@ fn replicated() -> Locket {
         apps: BTreeMap::new(),
         ..locket()
     }
+}
+
+/// Returns [`replicated`] with `guest` declared the primary, and `cloud` its follower.
+fn promoted() -> Locket {
+    Locket {
+        hosts: BTreeMap::from([
+            (
+                GUEST,
+                host(Platform::Aarch64Linux, [Role::Builder, Role::Database]),
+            ),
+            (CLOUD, host(Platform::Aarch64Linux, [Role::Replica])),
+        ]),
+        ..replicated()
+    }
+}
+
+/// Returns the count of each line of `records` that is among `acknowledged`, in order.
+fn counted(records: &[Record], acknowledged: &[u64]) -> Vec<u64> {
+    let lines = (records.iter().cloned())
+        .filter_map(|record| record.decode::<Diagnostic>().ok()?.value);
+    let counts = lines.filter_map(|line| line.line.parse().ok());
+    counts
+        .filter(|count| acknowledged.contains(count))
+        .collect()
 }
 
 /// A body.
@@ -953,7 +941,7 @@ fn read(bytes: &[u8]) -> Read {
     }
 }
 
-/// Returns each body that `host` keeps, by its name in the store: `bodies/<hash>/<generation>`.
+/// Returns each body that `host` keeps, by its name in the store: `bodies/<hash>`.
 async fn kept(sim: &Sim, host: &Name) -> Vec<String> {
     use object_store::ObjectStore as _;
     let listed = sim.host(host).bodies().list(None);
@@ -966,11 +954,8 @@ async fn kept(sim: &Sim, host: &Name) -> Vec<String> {
 
 /// Returns whether `host` keeps the body of `bytes`.
 async fn keeps(sim: &Sim, host: &Name, bytes: &[u8]) -> bool {
-    let prefix = format!("bodies/{}/", Hash::of(bytes));
-    kept(sim, host)
-        .await
-        .iter()
-        .any(|name| name.starts_with(&prefix))
+    let name = format!("bodies/{}", Hash::of(bytes));
+    kept(sim, host).await.contains(&name)
 }
 
 #[test]
@@ -1091,22 +1076,6 @@ fn a_replica_fetches_each_body_it_lacks() {
 }
 
 #[test]
-fn an_acknowledged_body_is_kept_by_a_majority_of_the_voters() {
-    each_seed(async || {
-        let (sim, probe) = probed(voters(), CLOUD, Mode::Write).await;
-        for body in [OLD, NEW] {
-            let appended = sim.operator().call(&probe, attach("a", body)).await;
-            assert_matches!(appended, Ok(Ok(_)));
-            let mut keeping = 0;
-            for host in [GUEST, CLOUD, STORE] {
-                keeping += usize::from(keeps(&sim, &host, body).await);
-            }
-            assert!(keeping >= 2, "{keeping} of three voters keep the body");
-        }
-    });
-}
-
-#[test]
 fn a_body_named_twice_is_kept_once() {
     each_seed(async || {
         let (sim, probe) = probed(locket(), CLOUD, Mode::Write).await;
@@ -1147,11 +1116,11 @@ fn the_lockets_bucket_keeps_its_bodies() {
         let probe = placed("probe", CLOUD);
         let appended = sim.operator().call(&probe, attach("a", OLD)).await;
         assert_matches!(appended, Ok(Ok(_)));
-        let prefix = format!("bodies/{}/", Hash::of(OLD));
+        let named = format!("bodies/{}", Hash::of(OLD));
         let held = {
             let google = sim.google();
             let mut objects = google.objects.iter();
-            let held = objects.find(|((_, name), _)| name.starts_with(&prefix));
+            let held = objects.find(|((_, name), _)| *name == named);
             held.map(|(_, bytes)| bytes.clone())
         };
         assert_eq!(held.as_deref(), Some(OLD));

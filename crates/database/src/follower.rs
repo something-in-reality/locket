@@ -1,0 +1,185 @@
+//! What a follower does: it follows the primary from the offset of its last event, stores each
+//! page of events it receives, and fetches each body they name that it lacks, by its hash, while
+//! the declaration keeps bodies on each member's disk.
+
+use std::sync::{Arc, Weak};
+
+use backon::BackoffBuilder as _;
+use futures::StreamExt as _;
+use schema::database::{Hash, Item};
+use schema::kernel::{Ended, State};
+use tokio::sync::mpsc;
+
+use crate::Shared;
+use crate::client::WAITS;
+use crate::error::{Error, Result};
+use crate::member::Member;
+use crate::peer::{self, Delivery, Peers as _, function};
+
+/// Starts the tasks of the follower `member` of the instance `shared`: following the primary,
+/// and fetching bodies.
+pub(crate) fn start(
+    member: &Arc<Member>,
+    shared: Weak<Shared>,
+) -> [tokio::task::JoinHandle<()>; 2] {
+    let (named, fetched) = mpsc::unbounded_channel();
+    let held = crate::blocking(|| member.store.held()).unwrap_or_default();
+    for hash in held {
+        if named.send(hash).is_err() {
+            break;
+        }
+    }
+    let weak = Arc::downgrade(member);
+    [
+        tokio::spawn(follow(weak.clone(), shared, named)),
+        tokio::spawn(fetch(weak, fetched)),
+    ]
+}
+
+/// Follows the primary, again after each of [`WAITS`] while it does not answer, and reports the
+/// follower's state on `shared`: loading until a page is stored, then running. Sends each body
+/// the events name on `named`. Returns once the member is dropped.
+async fn follow(member: Weak<Member>, shared: Weak<Shared>, named: mpsc::UnboundedSender<Hash>) {
+    let report = |state: State| {
+        if let Some(shared) = shared.upgrade() {
+            shared.state.send_if_modified(|current| {
+                let modified = *current != state;
+                *current = state;
+                modified
+            });
+        }
+    };
+    let mut waits = WAITS.build();
+    loop {
+        let stored = || {
+            waits = WAITS.build();
+            report(State::Running);
+        };
+        let ended = followed(&member, &named, stored).await;
+        if member.upgrade().is_none() {
+            return;
+        }
+        match ended {
+            Err(error @ Error::Behind { .. }) => {
+                tracing::warn!("failed to follow the database's primary: {error}");
+                report(State::Restarting(Ended::State(
+                    schema::Report::new(&error).to_string(),
+                )));
+            }
+            Err(error) => {
+                tracing::debug!("the database's primary is lost: {error}");
+                report(State::Loading);
+            }
+            Ok(()) => return,
+        }
+        tokio::time::sleep(waits.next().expect("the waits are without end")).await;
+    }
+}
+
+/// Follows the primary from the store's last offset, storing each page of events it sends at
+/// its bookmark and calling `stored` after each, until the primary ends the stream.
+///
+/// # Errors
+///
+/// Returns [`Error::Behind`] if the primary holds fewer events than the follower, the primary's
+/// refusal, and [`Error::Unavailable`] once the stream ends.
+async fn followed(
+    member: &Weak<Member>,
+    named: &mpsc::UnboundedSender<Hash>,
+    mut stored: impl FnMut(),
+) -> Result<()> {
+    let (kernel, host, primary, after) = {
+        let Some(member) = member.upgrade() else {
+            return Ok(());
+        };
+        let declaration = member.declaration()?;
+        let (host, after) = (member.host.clone(), member.store.offset());
+        (member.kernel.clone(), host, declaration.database.clone(), after)
+    };
+    let follow = peer::Follow { after };
+    let message = peer::message(&follow, Vec::new());
+    let response = kernel.request(&primary, function::FOLLOW, message).await;
+    let ((), mut streams) = peer::answer::<()>(response, None)?;
+    let stream = streams
+        .pop()
+        .ok_or_else(|| Error::unavailable("the primary answered no events"))?;
+    let mut deliveries = net::unframed::<Delivery>(stream);
+    let (mut page, mut first) = (Vec::new(), true);
+    while let Some(delivery) = deliveries.next().await {
+        match delivery.map_err(Error::unavailable)? {
+            Delivery::Item(Item::Event(record)) => page.push(record),
+            Delivery::Item(Item::Bookmark(upto)) => {
+                if first && upto < after {
+                    return Err(Error::Behind {
+                        follower: host,
+                        offset: after,
+                        primary: upto,
+                    });
+                }
+                first = false;
+                let Some(member) = member.upgrade() else {
+                    return Ok(());
+                };
+                let records = std::mem::take(&mut page);
+                let hashes = crate::blocking(|| member.store.receive(records, upto))?;
+                if hashes.into_iter().any(|hash| named.send(hash).is_err()) {
+                    return Ok(());
+                }
+                stored();
+            }
+            Delivery::End(refusal) => return Err(refusal.error(None)),
+        }
+    }
+    Err(Error::unavailable("the primary ended its events"))
+}
+
+/// Fetches from the primary each body `named` that the store holds and the member's disk lacks,
+/// again after each of [`WAITS`] while the primary does not answer. Returns once the member is
+/// dropped.
+async fn fetch(member: Weak<Member>, mut named: mpsc::UnboundedReceiver<Hash>) {
+    while let Some(hash) = named.recv().await {
+        let mut waits = WAITS.build();
+        loop {
+            let Some(running) = member.upgrade() else {
+                return;
+            };
+            match fetched(&running, hash).await {
+                Err(error) if error.is_unavailable() => {
+                    tracing::debug!("failed to fetch body {hash}: {error}");
+                }
+                Err(error) => {
+                    tracing::warn!("failed to fetch body {hash}: {error}");
+                    break;
+                }
+                Ok(()) => break,
+            }
+            drop(running);
+            tokio::time::sleep(waits.next().expect("the waits are without end")).await;
+        }
+    }
+}
+
+/// Fetches the body `hash` from the primary and keeps it, unless the declaration keeps bodies in
+/// the bucket, the store no longer holds it, or the member's disk keeps it already.
+///
+/// # Errors
+///
+/// Returns the primary's refusal, [`Error::Unavailable`] where it does not answer, and the
+/// errors of [`crate::bodies::Bodies::keep`].
+async fn fetched(member: &Member, hash: Hash) -> Result<()> {
+    let place = member.place()?;
+    if place.shared
+        || !crate::blocking(|| member.store.holds(&hash))?
+        || crate::bodies::Bodies::contains(&place, &hash).await?
+    {
+        return Ok(());
+    }
+    let primary = member.declaration()?.database.clone();
+    let message = peer::message(&hash, Vec::new());
+    let response = member.kernel.request(&primary, function::FETCH, message).await;
+    let ((), mut streams) = peer::answer::<()>(response, None)?;
+    let contents = streams
+        .pop()
+        .ok_or_else(|| Error::unavailable("the primary answered no body"))?;
+    member.bodies.keep(&place, hash, contents).await
+}

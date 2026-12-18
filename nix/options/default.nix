@@ -36,7 +36,7 @@ in
           bucket = "bodies";
         };
       };
-      description = "The bucket the database keeps bodies in, which each host with the role `database` or `replica` writes; null to keep them on each such host's disk.";
+      description = "The bucket the database keeps bodies in, which the host with the role `database` writes and each host with the role `replica` reads; null to keep them on each such host's disk.";
     };
 
     hosts = mkOption {

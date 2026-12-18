@@ -50,9 +50,10 @@ pub enum Error {
     /// The files declare several lockets, and none was named.
     #[error("multiple lockets: {}", .0.iter().map(Name::as_str).collect::<Vec<_>>().join(", "))]
     Several(Vec<Name>),
-    /// The locket declares no host with the role `database`.
-    #[error("no host has the role `database`")]
-    NoDatabase,
+    /// The locket declares no host, or more than one, with the role `database`, the database's
+    /// primary; the hosts it declares with the role.
+    #[error("expected one host with the role `database`, found {}", found(.0))]
+    Databases(Vec<Name>),
     /// A host's platform has no builder, so its system is not built.
     #[error("no builder for the platform of `{0}`")]
     Unbuildable(Name),
@@ -226,4 +227,13 @@ impl Error {
             _ => None,
         }
     }
+}
+
+/// Returns `hosts` as a message names them: `none`, or their names.
+fn found(hosts: &[Name]) -> String {
+    if hosts.is_empty() {
+        return "none".to_owned();
+    }
+    let names: Vec<&str> = hosts.iter().map(Name::as_str).collect();
+    names.join(", ")
 }

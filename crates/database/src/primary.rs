@@ -1,0 +1,385 @@
+//! What the primary does: it begins once no follower holds an event its store lacks, appends
+//! every batch, serves every subscription and read, and serves its events and bodies to its
+//! followers.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use schema::database::{Hash, Item, Offset, Put, Record, Start};
+use schema::{Name, Placement, Principal, TopicName, native};
+use tokio::sync::{mpsc, watch};
+use tokio_util::sync::CancellationToken;
+
+use crate::admit;
+use crate::bodies::{Bodies, Staged};
+use crate::client::{Contents, Items};
+use crate::error::{Error, Result};
+use crate::member::Member;
+use crate::peer::{self, Peers as _, function};
+use crate::store::Appended;
+
+/// The longest the primary waits for a follower to answer which offset it holds.
+const ANSWER: Duration = Duration::from_secs(5);
+
+/// Returns the principal the database's own events are authored by: `database` on `host`.
+pub(crate) fn author(host: &Name) -> Principal {
+    Principal::Component(Placement {
+        component: Name::from_static(native::DATABASE),
+        host: host.clone(),
+    })
+}
+
+impl Member {
+    /// Returns once the primary may begin: at once if its store holds an event, and otherwise once
+    /// every follower answers that it holds none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Behind`] if a follower holds an event, and [`Error::Unavailable`] if a
+    /// follower does not answer.
+    pub(crate) async fn begin(&self) -> Result<()> {
+        if self.store.offset() > Offset::ZERO {
+            return Ok(());
+        }
+        let declaration = self.declaration()?;
+        for follower in &declaration.replicas {
+            let message = peer::message(&(), Vec::new());
+            let response = self.kernel.request(follower, function::OFFSET, message);
+            let response = tokio::time::timeout(ANSWER, response).await;
+            let response = response.unwrap_or_else(|elapsed| {
+                Err(schema::Error::Retry(format!("no answer: {elapsed}")))
+            });
+            let (offset, _) = peer::answer::<Offset>(response, None)?;
+            if offset > Offset::ZERO {
+                return Err(Error::Behind {
+                    follower: follower.clone(),
+                    offset,
+                    primary: Offset::ZERO,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Appends `batch` by `author`: stores its bodies, holds them, and appends its events.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`admit::append`], and the bodies' and the store's own.
+    pub(crate) async fn append(
+        &self,
+        author: Principal,
+        batch: Vec<Put<Contents>>,
+    ) -> Result<Appended> {
+        let declaration = self.declaration()?;
+        let place = self.bodies.place(&declaration, &self.kernel)?;
+        admit::append(&declaration, &author, &batch)?;
+        let mut staged: Vec<Staged> = Vec::new();
+        let mut puts = Vec::with_capacity(batch.len());
+        for put in batch {
+            let mut contents = None;
+            let put = put.map_body(|body| contents = Some(body));
+            let body = match contents {
+                Some(contents) => {
+                    let stored = self.bodies.stage(&place, contents).await?;
+                    let body = stored.body;
+                    staged.push(stored);
+                    Some(body)
+                }
+                None => None,
+            };
+            puts.push(put.map_body(|()| body.expect("a put with a body was staged")));
+        }
+        if !staged.is_empty() {
+            let hashes: Vec<Hash> = staged.iter().map(|staged| staged.body.hash).collect();
+            let moving = self.bodies.lock().await;
+            crate::blocking(|| self.store.hold(self.now(), &hashes))?;
+            for staged in &staged {
+                Bodies::promote(&place, staged, &moving).await?;
+            }
+        }
+        crate::blocking(|| self.store.append(&author, self.now(), &puts))
+    }
+
+    /// Subscribes `author` to `topic`, or its key `key`, from `start`, or after `after`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`admit::subscribe`].
+    pub(crate) fn subscribe(
+        self: &Arc<Self>,
+        author: Principal,
+        topic: TopicName,
+        key: Option<String>,
+        start: Start,
+        after: Option<Offset>,
+    ) -> Result<Items> {
+        let declaration = self.declaration()?;
+        admit::subscribe(&declaration, &author, &topic, key.as_deref())?;
+        let (sender, receiver) = Items::channel();
+        let subscription = Subscription {
+            member: Arc::downgrade(self),
+            author,
+            topic,
+            key,
+            start,
+        };
+        let task = tokio::spawn(async move {
+            if let Err(error) = subscription.serve(after, &sender).await {
+                drop(sender.send(Err(error)).await);
+            }
+        });
+        Ok(Items::new(receiver, task))
+    }
+
+    /// Returns the body `hash` to `author`, verified as it is read.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`admit::read`], and [`Error::Unnamed`] where the store does not
+    /// hold the body.
+    pub(crate) async fn read(&self, author: Principal, hash: Hash) -> Result<Contents> {
+        let declaration = self.declaration()?;
+        let naming = crate::blocking(|| self.store.naming(&hash))?;
+        admit::read(&declaration, &author, &hash, &naming)?;
+        self.give(hash).await
+    }
+
+    /// Returns the body `hash`, for a follower.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unnamed`] where the store does not hold it.
+    pub(crate) async fn give(&self, hash: Hash) -> Result<Contents> {
+        if !crate::blocking(|| self.store.holds(&hash))? {
+            return Err(Error::Unnamed(hash));
+        }
+        Bodies::read(&self.place()?, hash).await
+    }
+
+    /// Returns the events after `after`, for a follower: each page of the events the store
+    /// holds, then each batch appended, each followed by a bookmark at the offset it reaches. A
+    /// store that holds fewer events yields only its first bookmark.
+    pub(crate) fn follow(self: &Arc<Self>, after: Offset) -> Items {
+        let (sender, receiver) = Items::channel();
+        let (member, stored, stopped) = (
+            Arc::downgrade(self),
+            self.store.stored(),
+            self.stopped.clone(),
+        );
+        let task = tokio::spawn(async move {
+            if let Err(error) = followed(&member, after, stored, &stopped, &sender).await {
+                drop(sender.send(Err(error)).await);
+            }
+        });
+        Items::new(receiver, task)
+    }
+}
+
+/// Sends a follower the events after `after` on `sender`, as [`Member::follow`] describes, until
+/// it drops them or the member stops.
+///
+/// # Errors
+///
+/// Returns [`Error::Unavailable`] once the member stops, and the store's failure.
+async fn followed(
+    member: &Weak<Member>,
+    after: Offset,
+    mut stored: watch::Receiver<Offset>,
+    stopped: &CancellationToken,
+    sender: &mpsc::Sender<Result<Item>>,
+) -> Result<()> {
+    let mut last = after;
+    let mut upto = *stored.borrow_and_update();
+    if upto <= last && sender.send(Ok(Item::Bookmark(upto))).await.is_err() {
+        return Ok(());
+    }
+    loop {
+        while last < upto {
+            let member = member
+                .upgrade()
+                .ok_or_else(|| Error::unavailable("member stopped"))?;
+            let view = member.store.view();
+            drop(member);
+            let (records, reached) = crate::blocking(|| view.log(last, upto))?;
+            for record in records {
+                if sender.send(Ok(Item::Event(record))).await.is_err() {
+                    return Ok(());
+                }
+            }
+            if sender.send(Ok(Item::Bookmark(reached))).await.is_err() {
+                return Ok(());
+            }
+            last = reached;
+        }
+        tokio::select! {
+            () = stopped.cancelled() => return Err(Error::unavailable("member stopped")),
+            changed = stored.changed() => if changed.is_err() {
+                return Err(Error::unavailable("member stopped"));
+            },
+        }
+        upto = *stored.borrow_and_update();
+    }
+}
+
+/// A subscription the primary serves.
+struct Subscription {
+    member: Weak<Member>,
+    author: Principal,
+    topic: TopicName,
+    key: Option<String>,
+    start: Start,
+}
+
+impl Subscription {
+    /// Sends the subscription's items on `sender`: the events after `after`, or the held events,
+    /// a bookmark, then each batch and its bookmark, until the reader drops them or a declaration
+    /// withdraws the author's grant.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Denied`] once a declaration withdraws the grant, and the store's failure.
+    async fn serve(
+        &self,
+        after: Option<Offset>,
+        sender: &mpsc::Sender<Result<Item>>,
+    ) -> Result<()> {
+        let (mut stored, mut declarations, stopped, upto) = {
+            let member = self
+                .member
+                .upgrade()
+                .ok_or_else(|| Error::unavailable("member stopped"))?;
+            let view = member.store.view();
+            let upto = crate::blocking(|| view.offset())?;
+            let held = match (after, self.start) {
+                (Some(after), _) => self.batches(&member, after, upto)?.0,
+                (None, Start::All) => self.batches(&member, Offset::ZERO, upto)?.0,
+                (None, Start::Newest) => {
+                    let newest = crate::blocking(|| view.newest(&self.topic, self.key.as_deref()))?;
+                    vec![newest]
+                }
+            };
+            for records in held {
+                for record in records {
+                    if sender.send(Ok(Item::Event(record))).await.is_err() {
+                        return Ok(());
+                    }
+                }
+            }
+            (
+                member.store.stored(),
+                member.declarations.clone(),
+                member.stopped.clone(),
+                upto,
+            )
+        };
+        if sender.send(Ok(Item::Bookmark(upto))).await.is_err() {
+            return Ok(());
+        }
+        let mut last = upto;
+        loop {
+            tokio::select! {
+                () = stopped.cancelled() => return Err(Error::unavailable("member stopped")),
+                changed = stored.changed() => if changed.is_err() {
+                    return Err(Error::unavailable("member stopped"));
+                },
+                changed = declarations.changed() => {
+                    if changed.is_err() {
+                        return Err(Error::unavailable("member stopped"));
+                    }
+                    let declaration = declarations.borrow_and_update().clone();
+                    if let Some(declaration) = declaration {
+                        admit::subscribe(&declaration, &self.author, &self.topic, self.key.as_deref())?;
+                    }
+                    continue;
+                }
+            }
+            let now = *stored.borrow_and_update();
+            if now <= last {
+                continue;
+            }
+            let member = self
+                .member
+                .upgrade()
+                .ok_or_else(|| Error::unavailable("member stopped"))?;
+            let (batches, found) = self.batches(&member, last, now)?;
+            drop(member);
+            for records in batches {
+                for record in records {
+                    if sender.send(Ok(Item::Event(record))).await.is_err() {
+                        return Ok(());
+                    }
+                }
+            }
+            if found && sender.send(Ok(Item::Bookmark(now))).await.is_err() {
+                return Ok(());
+            }
+            last = now;
+        }
+    }
+
+    /// Returns the subscription's events after `after` and at or before `upto`, a page at a time;
+    /// from a subscription that starts from the newest events, less each event its page replaces.
+    /// Also returns whether the topic has any event in that range, of the subscription's key or
+    /// another, after which the subscription yields a bookmark.
+    fn batches(
+        &self,
+        member: &Member,
+        after: Offset,
+        upto: Offset,
+    ) -> Result<(Vec<Vec<Record>>, bool)> {
+        let view = member.store.view();
+        let (mut pages, mut found) = (Vec::new(), false);
+        let mut from = after;
+        while from < upto {
+            let (records, reached, any) =
+                crate::blocking(|| view.events(&self.topic, self.key.as_deref(), from, upto))?;
+            found |= any;
+            let records = match self.start {
+                Start::All => records,
+                Start::Newest => newest(records),
+            };
+            pages.push(records);
+            from = reached;
+        }
+        Ok((pages, found))
+    }
+}
+
+/// Returns `records` less each one a later record of its key replaces.
+fn newest(records: Vec<Record>) -> Vec<Record> {
+    let mut last: BTreeMap<&str, Offset> = BTreeMap::new();
+    for record in &records {
+        last.insert(&record.key, record.offset);
+    }
+    let kept: BTreeSet<Offset> = last.into_values().collect();
+    records
+        .into_iter()
+        .filter(|record| kept.contains(&record.offset))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_from_the_newest_events_omits_what_it_replaces() {
+        let record = |offset: u64, key: &str| Record {
+            topic: TopicName::from_static("test:notes@1"),
+            offset: Offset::from(offset),
+            key: key.to_owned(),
+            value: Some(vec![]),
+            body: None,
+            author: Principal::Operator,
+            time: 0,
+        };
+        let page = vec![record(1, "a"), record(2, "c"), record(3, "a")];
+        let kept: Vec<u64> = newest(page)
+            .iter()
+            .map(|record| u64::from(record.offset))
+            .collect();
+        assert_eq!(kept, [2, 3]);
+    }
+}

@@ -8,25 +8,27 @@
 //! for a period, or as the newest of each key ([`Retention`](schema::Retention)). A body lives
 //! while a retained event names it, and a day after.
 //!
-//! # Members
+//! # The primary and its followers
 //!
-//! The declaration's `databases` are the voters of one Raft group (openraft), and its `replicas`
-//! its learners: each member keeps every event in fjall, and the bodies in the locket's bucket or
-//! on its own disk. The first voter starts the group once every voter answers, and the leader
-//! keeps the group's membership equal to the declaration's. Every other host's instance is a
-//! client of the members. Every message between two instances is a request from `database` on
-//! one host to `database` on the other, on `locket:database/peer`, which the kernel delivers
+//! The declaration's `database` host is the primary, and its `replicas` are followers. The primary
+//! appends every event to its store, in fjall, and serves every operation; bodies are kept in the
+//! locket's bucket or on its own disk. Each follower follows the primary from the offset of its
+//! last event, stores the events at their offsets, and fetches each body it lacks by its hash. An
+//! empty primary begins only once no follower holds an event, and a follower is made the primary
+//! by declaring it so. Every other host's instance, and the operator's, forwards each operation
+//! to the primary. Every message between two instances is a request from `database` on one host
+//! to `database` on the other, on `locket:database/peer`, which the kernel delivers
 //! ([`Handle::send`], [`Database::handle`]). The instance applies the declaration its kernel
 //! admits requests by ([`Handle::declarations`]).
 //!
 //! # Operations
 //!
 //! A [`Client`] is the database as one principal accesses it, through the operations of
-//! [`schema::database::Database`]: `append`, admitted by the leader by the author's grants;
-//! `subscribe`, served by a member from a read index, so it holds every acknowledged append; and
-//! `read`, of a body named by an event the author may read, verified as it is read. The database
-//! serves `locket:database` to a component through a client of the component's principal: linked
-//! into the component's instance, or as the messages of a request whose sender is the author.
+//! [`schema::database::Database`]: `append`, admitted by the primary by the author's grants;
+//! `subscribe`, served by the primary, so it holds every acknowledged append; and `read`, of a
+//! body named by an event the author may read, verified as it is read. The database serves
+//! `locket:database` to a component through a client of the component's principal: linked into
+//! the component's instance, or as the messages of a request whose sender is the author.
 //!
 //! # Examples
 //!
@@ -78,11 +80,11 @@ mod bodies;
 mod bucket;
 mod client;
 mod error;
+mod follower;
 mod member;
 mod native;
-mod network;
 mod peer;
-mod raft;
+mod primary;
 mod serve;
 mod store;
 
@@ -91,8 +93,8 @@ pub use error::Error;
 
 use member::Member;
 
-/// The database of one kernel: a member of the Raft group where the declaration makes the host one,
-/// and otherwise a client of the members. Clones share it.
+/// The database of one kernel: the primary or a follower where the declaration makes the host one,
+/// and otherwise a client of the primary. Clones share it.
 #[derive(Clone)]
 pub struct Database {
     shared: Arc<Shared>,
@@ -110,7 +112,7 @@ impl fmt::Debug for Database {
 pub(crate) struct Shared {
     /// The host the instance runs on, or `None` on the operator's kernel.
     pub(crate) host: Option<Name>,
-    /// The instance's directory, where a member keeps its store and its snapshot.
+    /// The instance's directory, where a member keeps its store.
     pub(crate) directory: PathBuf,
     /// Where a member keeps bodies when the locket has no bucket.
     pub(crate) disk: Arc<dyn ObjectStore>,
@@ -120,8 +122,6 @@ pub(crate) struct Shared {
     pub(crate) member: watch::Sender<Option<Arc<Member>>>,
     /// The instance's state, as its host's status reports it.
     pub(crate) state: watch::Sender<State>,
-    /// The member a client forwards to first: the one that answered last.
-    pub(crate) preferred: Mutex<Option<Name>>,
     /// The task that starts and stops the member as declarations are applied.
     supervisor: Mutex<Option<AbortOnDropHandle<()>>>,
 }
@@ -158,14 +158,6 @@ impl Shared {
         }
     }
 
-    /// Returns the seed of the instance's randomness, its node ids and Raft's timeouts: the
-    /// kernel's seed for it, or 0 before it starts.
-    pub(crate) fn seed(&self) -> u64 {
-        let seed = self.started.get().map(|started| started.kernel.seed());
-        let seed = seed.unwrap_or_default();
-        u64::from_le_bytes(seed[..8].try_into().expect("8 bytes"))
-    }
-
     /// Returns the member the instance runs, if its host is one.
     pub(crate) fn member(&self) -> Option<Arc<Member>> {
         self.member.borrow().clone()
@@ -184,15 +176,14 @@ impl Database {
             started: OnceLock::new(),
             member: watch::Sender::new(None),
             state: watch::Sender::new(State::Running),
-            preferred: Mutex::new(None),
             supervisor: Mutex::new(None),
         });
         Database { shared }
     }
 
     /// Starts the instance on the kernel `kernel`: it applies each declaration the kernel
-    /// applies, and runs a member while one makes its host one. Starting it again has no
-    /// effect.
+    /// applies, and runs the primary or a follower while one makes its host one. Starting it
+    /// again has no effect.
     ///
     /// # Panics
     ///
@@ -246,14 +237,13 @@ impl Database {
         }
     }
 
-    /// Returns a receiver of the instance's state: running as a client, or as a member once its
-    /// group has a leader.
+    /// Returns a receiver of the instance's state: running as a client or as the primary, and as
+    /// a follower once it stores a page of the primary's events.
     pub fn state(&self) -> watch::Receiver<State> {
         self.shared.state.subscribe()
     }
 
-    /// Stops the instance: its member shuts down and closes its store, and nothing is served
-    /// again.
+    /// Stops the instance: its member stops, and nothing is served again.
     pub async fn close(&self) {
         drop(self.shared.supervisor.lock().take());
         let member = self.shared.member.send_replace(None);
@@ -300,7 +290,7 @@ mod tests {
     use super::*;
 
     #[tokio::test(start_paused = true)]
-    async fn a_lone_member_begins_appends_and_reads_back() {
+    async fn a_lone_primary_begins_appends_and_reads_back() {
         let directory = tempfile::tempdir().expect("a directory");
         let names = Names {
             locket: LOCKET,
@@ -338,7 +328,7 @@ mod tests {
         let lines = Topic::<Diagnostic, Client>::from(database.client(author));
         let appended = tokio::time::timeout(Duration::from_secs(60), lines.publish(&line)).await;
         let offset = appended
-            .expect("the member begins within a minute")
+            .expect("the primary begins within a minute")
             .expect("appended");
         let newest = lines.newest().await.expect("read");
         assert_eq!(
