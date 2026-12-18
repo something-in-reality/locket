@@ -56,6 +56,9 @@ pub enum Error {
     /// The locket has apps but no builder.
     #[error("apps are configured but no host has the role `builder`")]
     NoBuilder,
+    /// No component placed on a builder serves its builds: none exports `locket:nix/cache`.
+    #[error("no component on the builder `{0}` serves its builds")]
+    Uncached(Name),
     /// An app has the name of a component of locket's release, or of a native component.
     #[error("app name `{0}` is reserved for a component of locket")]
     Reserved(Name),

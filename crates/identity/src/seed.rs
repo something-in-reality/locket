@@ -197,6 +197,35 @@ impl<L: Level> Seed<L> {
         self.p256(NAMED_P256_KEY, &[&length, name.as_bytes()])
     }
 
+    /// Returns the secret of the seed's key for `purpose`: for [`Purpose::NixCache`], the 32
+    /// bytes of an ed25519 key's secret.
+    ///
+    /// The secret is derived under a context specific to the purpose from the context of the
+    /// seed's level and the seed, so it differs for each purpose, seed and level, and is none of
+    /// the seed's other keys.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Purpose, Root, Seed};
+    ///
+    /// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
+    /// let nix = host.component(&"nix".parse()?);
+    /// assert_eq!(*nix.derive(Purpose::NixCache), *nix.derive(Purpose::NixCache));
+    /// assert_ne!(*nix.derive(Purpose::NixCache), *host.derive(Purpose::NixCache));
+    /// # Ok::<(), identity::Error>(())
+    /// ```
+    #[must_use]
+    pub fn derive(&self, purpose: Purpose) -> Zeroizing<[u8; 32]> {
+        let context = match purpose {
+            Purpose::NixCache => NIX_CACHE_KEY,
+        };
+        derive(
+            context,
+            &[L::ENDPOINT_KEY.as_bytes(), self.bytes.as_slice()],
+        )
+    }
+
     /// Returns the P-256 key whose secret scalar is the first valid scalar of the curve derived
     /// under `context` from the level's context, the seed, `material` and a round byte counting
     /// up from 0.
@@ -312,6 +341,18 @@ const P256_KEY: &str = "locket 2026-12-11 p256 key";
 
 /// The context of a seed's named P-256 keys. The level's context is also part of the input.
 const NAMED_P256_KEY: &str = "locket 2026-12-12 named p256 key";
+
+/// The context of a seed's key that signs a nix binary cache. The level's context is also part of
+/// the input.
+const NIX_CACHE_KEY: &str = "locket 2026-12-19 nix cache key";
+
+/// What a key that a seed derives for its principal is for ([`Seed::derive`]). Each purpose
+/// derives a different key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Purpose {
+    /// Signing the narinfo of a nix binary cache, with an ed25519 key.
+    NixCache,
+}
 
 impl Seed<Locket> {
     /// Returns the locket's ed25519 signature of `message` by its endpoint key, which the

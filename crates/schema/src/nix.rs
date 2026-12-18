@@ -5,7 +5,7 @@
 //! The declaration lists each system and app as a store path and its derivation
 //! ([`Built`](crate::declaration::Built)). The first builder for a derivation's platform realises
 //! it and publishes its [`Build`] on `locket:build@3`; each host fetches its store paths through
-//! `locket:nix/store` and publishes its [`Switch`] on `locket:switch@4`. Each event carries the
+//! `locket:nix/cache` ([`narinfo`]) and publishes its [`Switch`] on `locket:switch@4`. Each event carries the
 //! serial of the declaration that specified the work, and the serial identifies the attempt: a
 //! build or a switch that has ended is not started again for the same serial.
 
@@ -18,6 +18,8 @@ use serde::{Deserialize, Serialize};
 use crate::declaration::{Declaration, Platform};
 use crate::kernel::Exit;
 use crate::{Event, Name, ParseError, Result, TopicName};
+
+pub mod narinfo;
 
 /// A store path: `/nix/store/<hash part>-<name>`, where the hash part is 32 characters of nix's
 /// base-32 alphabet, and the name is characters of `A-Za-z0-9+-._?=` that does not start with a
@@ -289,6 +291,13 @@ pub enum SwitchError {
         /// The system that the host runs.
         current: StorePath,
     },
+    /// No builder holds or builds `path`, which the host needs: the builder has no narinfo of
+    /// it.
+    #[error("no builder has `{path}`")]
+    Uncached {
+        /// The store path.
+        path: StorePath,
+    },
     /// The revert failed, so the host may run neither system. Contains systemd's result.
     #[error("revert failed: {result}")]
     Revert {
@@ -330,7 +339,7 @@ pub struct Attempt {
     pub ended: bool,
 }
 
-include!(concat!(env!("OUT_DIR"), "/nix/store.rs"));
+include!(concat!(env!("OUT_DIR"), "/nix/cache.rs"));
 include!(concat!(env!("OUT_DIR"), "/nix/copy.rs"));
 
 #[cfg(test)]
@@ -346,16 +355,15 @@ mod tests {
             Derivation e70e6298352fed90
             Build 245b156ddbb3d2a9
             BuildStage ebdd51e17a51eb9b
-            Switch 86920dd069618cc1
-            Stage 8721631604e7eaab
-            Requisites 284fee721931db8f
+            Switch e70a433ce0194ad1
+            Stage 84eb2bdea25934d4
+            Narinfo 2a2f8cfedbe48d7c
+            Nar 17a4eca78ffdbefd
             Missing 1d26cfb5e7495bcb
-            Export 284fee721931db8f
-            Import ae7e02864c3264af
+            Add 1817984f62863ef1
         "#]]
         .assert_eq(&schemas!(
-            StorePath, Derivation, Build, BuildStage, Switch, Stage, Requisites, Missing, Export,
-            Import
+            StorePath, Derivation, Build, BuildStage, Switch, Stage, Narinfo, Nar, Missing, Add
         ));
     }
 }

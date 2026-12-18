@@ -124,7 +124,7 @@ async fn run(
     let words: Vec<&str> = command.arguments.iter().map(String::as_str).collect();
     match command.program.as_str() {
         "nix" => hosts.nix.nix(machine, &words).await,
-        "nix-store" => hosts.nix.nix_store(machine, &words, &stdin),
+        "nix-store" => hosts.nix.nix_store(machine, &words),
         "chmod" => chmod(&words),
         HYPERVISOR => {
             let hypervisor = hosts.hypervisor(machine);

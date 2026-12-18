@@ -276,7 +276,7 @@ mod bindings {
             "locket:kernel/types@3.0.0": ::locket::types,
             "locket:database/database@1.0.0": ::locket::database,
             "locket:kernel/proc@3.0.0": ::locket::proc,
-            "locket:nix/store@3.0.0": ::system::store::nix::store,
+            "locket:nix/cache@4.0.0": ::system::store::nix::cache,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,

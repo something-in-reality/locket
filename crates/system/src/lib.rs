@@ -1,10 +1,12 @@
 //! Code shared by the system components, `nix`, `nixos` and `nix-darwin`: running nix and
-//! reading its log, moving store paths between hosts in nix's export format, and switching a host
-//! to the declaration.
+//! reading its log, moving store paths between hosts as a nix binary cache does, and switching a
+//! host to the declaration.
 //!
-//! - [`store`]: access to the host's store through `nix-store`, used by `locket:nix/store` and
-//!   `locket:nix/copy` to read and add paths; fetching paths through another host's store; and
-//!   the links that act as GC roots for the paths a component keeps.
+//! - [`store`]: access to the host's store through `nix-store`, which `locket:nix/cache` and
+//!   `locket:nix/copy` serve; fetching paths through a builder's cache; and the links that act as
+//!   GC roots for the paths a component keeps.
+//! - [`cache`]: a binary cache in a directory of the host, from which `nix copy` adds what a host
+//!   fetches or the operator copies.
 //! - [`log`]: nix's command line, and parsing its standard error under
 //!   `--log-format internal-json` for build progress and failures.
 //! - [`host`]: switching a host to the declaration, as one round that combines each
@@ -15,17 +17,19 @@
 //! # Examples
 //!
 //! Fetch a host's system for the declaration of serial 2, first from nix's substituters and then
-//! from the host's builder:
+//! from the host's builder, whose narinfos `key` signs:
 //!
 //! ```no_run
 //! use locket::schema::nix::StorePath;
+//! use locket::schema::nix::narinfo::CacheKey;
 //!
-//! # async fn fetched(system: StorePath) -> system::Result<()> {
-//! system::store::fetch(2, &[system]).await?;
+//! # async fn fetched(system: StorePath, key: CacheKey) -> system::Result<()> {
+//! system::store::fetch(2, &[system], &[key]).await?;
 //! # Ok(())
 //! # }
 //! ```
 
+pub mod cache;
 mod error;
 pub mod host;
 pub mod log;

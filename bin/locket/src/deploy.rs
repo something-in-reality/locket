@@ -35,7 +35,7 @@ use schema::database::{Database as _, Put};
 use schema::declaration::{Component, Declaration, Platform, Signed};
 use schema::interface::nix::COPY;
 use schema::kernel::Status;
-use schema::nix::{Import, Missing, StorePath};
+use schema::nix::{Add, Missing, StorePath};
 use schema::provider::{Change, Resources, machine};
 use schema::{Event as _, Name, Transient as _, native};
 use tokio::time::Instant;
@@ -767,8 +767,9 @@ async fn publish(operator: &Operator<'_>, kernel: &Kernel, current: &Running) ->
 }
 
 /// Copies to `builder` of `declaration` the part of the closure of `derivations` missing from
-/// its store. While the builder responds `retry`, asks again for the missing paths and sends
-/// them again, [`retried`] for up to [`ASK`].
+/// its store: the narinfo of each path as this machine's store registers it, and its NAR. While
+/// the builder responds `retry`, asks again for the missing paths and sends them again,
+/// [`retried`] for up to [`ASK`].
 ///
 /// # Errors
 ///
@@ -791,7 +792,7 @@ async fn copy_to(
     let derivations: Vec<StorePath> = derivations.iter().cloned().collect();
     let requisites = nix.requisites(&derivations).await?;
     let sender = Name::from_static(native::KERNEL);
-    let import = || async {
+    let add = || async {
         let request = Missing {
             paths: requisites.clone(),
         };
@@ -800,19 +801,36 @@ async fn copy_to(
         if missing.is_empty() {
             return Ok(());
         }
+        let narinfos = nix.registrations(&missing).await?;
+        let (mut written, nars) = futures::channel::mpsc::channel(1);
         let message = Message {
-            value: Import,
-            streams: vec![nix.export(&missing)?],
+            value: Add {
+                narinfos: narinfos.iter().map(ToString::to_string).collect(),
+            },
+            streams: vec![nars.boxed()],
         };
-        kernel
-            .request::<Import>(&sender, Some(builder), &store, message)
-            .await?;
+        let added = kernel.request::<Add>(&sender, Some(builder), &store, message);
+        let fed = async move {
+            for narinfo in &narinfos {
+                let mut nar = nix.dump(&narinfo.path)?;
+                while let Some(chunk) = nar.next().await {
+                    let failed = chunk.is_err();
+                    if futures::SinkExt::send(&mut written, chunk).await.is_err() || failed {
+                        return anyhow::Ok(());
+                    }
+                }
+            }
+            anyhow::Ok(())
+        };
+        let (added, fed) = tokio::join!(added, fed);
+        fed?;
+        added?;
         anyhow::Ok(())
     };
     let transient = |error: &anyhow::Error| {
         (error.downcast_ref::<schema::Error>()).is_some_and(schema::Error::is_transient)
     };
-    retried(ASK, transient, import).await
+    retried(ASK, transient, add).await
 }
 
 /// Builds the image of `platform` declared by the locket's flake in `directory`, with nix on

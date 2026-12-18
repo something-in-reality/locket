@@ -2,7 +2,7 @@ package locket:nix-darwin-component;
 
 /// Switches a Mac to the declaration: its `run` subscribes to `locket:declaration@6` and to the
 /// host's switches on `locket:switch@4` through `locket:database`, and publishes each switch there;
-/// fetches what the Mac holds through `locket:kernel/proc` and the builder's `locket:nix/store`, sets
+/// fetches what the Mac holds through `locket:kernel/proc` and the builder's `locket:nix/cache`, sets
 /// the profile and starts and observes the activation's launchd job through `locket:kernel/proc`, and
 /// reads the job's output.
 world nix-darwin {
@@ -10,7 +10,7 @@ world nix-darwin {
     import wasi:config/store@0.2.0-rc.1;
     import locket:database/database@1.0.0;
     import locket:kernel/proc@3.0.0;
-    import locket:nix/store@3.0.0;
+    import locket:nix/cache@4.0.0;
 
     export wasi:cli/run@0.3.2;
 }

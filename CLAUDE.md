@@ -163,7 +163,8 @@ A locket is a directory that is also a standard flake.
 
 `schema::Declaration` contains a serial number; each host with its key, platform, system (a store
 path and its derivation), machine and what its modules serve; the database's hosts and replicas,
-its bucket, the builders and the edges; each component with its source, world, hosts, hostnames,
+its bucket, the builders with the platforms they build and the keys that sign their caches, and
+the edges; each component with its source, world, hosts, hostnames,
 settings and grants; and each topic with its retention.
 
 - It is a function of the files and of the resources that exist. A declaration equal to the one
@@ -315,11 +316,14 @@ over a table that includes every event it appended itself. A single rule decides
 a declaration is attempted again: `due(serial, attempt)`, over the attempt the database records
 for that serial.
 
-**Building.** Locket has no cache besides nix's own substituters. `nix` on a builder realises
-what the declaration lists for its platform, records each build, and serves `locket:nix/store`
-(`requisites`, `missing`, `export`) in nix's own export format. A host fetches from its builder
-and trusts what it receives. No component imports `locket:nix/copy` (`import`): only the
-operator adds to a builder's store. A builder that is missing an output it recorded builds it
+**Building.** Locket has no cache besides nix's own substituters and its builders. `nix` on a
+builder realises what the declaration lists for the platforms it builds, records each build, and
+serves its store as a nix binary cache, `locket:nix/cache`: each path's narinfo, signed by an
+ed25519 key it derives through `locket:kernel/identity` and whose public half the declaration
+names, and its NAR. A host follows the narinfos of what it lacks through their references,
+writes the NARs it lacks to a binary cache in a directory, and adds them with `nix copy`, which
+checks each signature against the builders' keys. No component imports `locket:nix/copy`: only
+the operator adds to a builder's store. A builder that is missing an output it recorded builds it
 again.
 
 **Switching.** `nixos` reads the host's current system from the host itself, not from the database;

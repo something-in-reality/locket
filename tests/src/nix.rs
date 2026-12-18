@@ -9,8 +9,12 @@
 //! store of paths:
 //! - an evaluation instantiates derivations in the store of the machine that evaluates;
 //! - a build realises a derivation that is in the store;
-//! - `nix-store --export` and `--import` copy paths between stores, and an import rejects a path
-//!   whose references are in neither the store nor the export ([`Nix::refer`]);
+//! - `nix-store --dump-db` prints the registration of a path, with its references
+//!   ([`Nix::refer`]), and `--dump` its NAR, a few bytes that name it;
+//! - `nix copy --from file://<directory>` adds paths from a binary cache in a directory of the
+//!   machine, with the paths they refer to that the store lacks, and refuses a path whose narinfo
+//!   or NAR the cache lacks, whose NAR does not match its narinfo, or that no trusted key signed
+//!   ([`Nix::copied`]);
 //! - `--add-root` links each root under the machine's roots;
 //! - nothing is substituted.
 //!
@@ -26,9 +30,11 @@ use parking_lot::Mutex;
 use schema::Name;
 use schema::declaration::{Built, Platform};
 use schema::nix::StorePath;
+use schema::nix::narinfo::{CacheKey, Hash, NarInfo};
 use schema::provider::machine::Ports;
 use schema::test::path;
 use serde_json::json;
+use sha2::{Digest as _, Sha256};
 use tokio::sync::oneshot;
 
 use crate::programs::Output;
@@ -92,6 +98,8 @@ struct State {
     kernels: BTreeMap<StorePath, String>,
     /// The paths each path refers to, for paths that have references.
     references: BTreeMap<StorePath, Vec<StorePath>>,
+    /// Each path `nix copy` added, with the machine it added it to, in order.
+    copied: Vec<(Name, StorePath)>,
 }
 
 /// An in-memory nix. Clones share the same state.
@@ -210,6 +218,14 @@ impl Nix {
             .is_some_and(|store| store.contains(path))
     }
 
+    /// Returns each path that `nix copy` added to the store of `machine`, in order.
+    #[must_use]
+    pub fn copied(&self, machine: &Name) -> Vec<StorePath> {
+        let copied = self.0.lock().copied.clone().into_iter();
+        let copied = copied.filter(|(copier, _)| copier == machine);
+        copied.map(|(_, path)| path).collect()
+    }
+
     /// Returns each path in the store of `machine`.
     #[must_use]
     pub fn store(&self, machine: &Name) -> BTreeSet<StorePath> {
@@ -217,9 +233,8 @@ impl Nix {
         state.stores.get(machine).cloned().unwrap_or_default()
     }
 
-    /// Records that `path` refers to `references`. Its closure then contains them, an export
-    /// writes them before it, and an import rejects it if they are in neither the store nor the
-    /// export.
+    /// Records that `path` refers to `references`. Its closure and its registration then contain
+    /// them, and a copy adds them with it where the store lacks them.
     pub fn refer(&self, path: &StorePath, references: &[StorePath]) {
         let mut state = self.0.lock();
         state.references.insert(path.clone(), references.to_vec());
@@ -349,8 +364,9 @@ impl Nix {
     }
 
     /// Runs `nix` with `words` on `machine`. The modelled invocations, each after nix's global
-    /// options, are `eval --json` on the locket's flake, and `build --no-link` on a derivation's
-    /// outputs or on an image. Any other invocation exits unsuccessfully.
+    /// options, are `eval --json` on the locket's flake, `build --no-link` on a derivation's
+    /// outputs or on an image, and `copy --from` a binary cache in a directory. Any other
+    /// invocation exits unsuccessfully.
     pub(crate) async fn nix(&self, machine: &Name, words: &[&str]) -> Output {
         let mut words = words;
         while let [
@@ -367,6 +383,7 @@ impl Nix {
                 self.realise(machine, installable, true).await
             }
             ["build", "--no-link", installable] => self.realise(machine, installable, false).await,
+            ["copy", "--from", url, rest @ ..] => self.copy(machine, url, rest),
             _ => Output::failed("error: an invocation of nix not modelled", 1),
         }
     }
@@ -468,8 +485,8 @@ impl Nix {
         Output::ok(printed(printing, &output))
     }
 
-    /// Runs `nix-store` with `words` on `machine`, with `stdin` as standard input.
-    pub(crate) fn nix_store(&self, machine: &Name, words: &[&str], stdin: &[u8]) -> Output {
+    /// Runs `nix-store` with `words` on `machine`.
+    pub(crate) fn nix_store(&self, machine: &Name, words: &[&str]) -> Output {
         let words = match words {
             ["--log-format", _, words @ ..] => words,
             words => words,
@@ -515,20 +532,27 @@ impl Nix {
                 self.link(machine, link, &rooted);
                 Output::ok(lines(&rooted))
             }
-            ["--export", exported @ ..] => {
-                let exported = paths(exported);
-                if let Some(path) = exported.iter().find(|path| !self.holds(machine, path)) {
+            ["--dump-db", registered @ ..] => {
+                let mut registered = paths(registered);
+                if let Some(path) = registered.iter().find(|path| !self.holds(machine, path)) {
                     return invalid(path);
                 }
-                let named: BTreeSet<&StorePath> = exported.iter().collect();
-                let mut sorted = self.closure(&exported);
-                sorted.retain(|path| named.contains(path));
-                Output::ok(serde_json::to_vec(&sorted).expect("JSON"))
+                registered.sort();
+                registered.dedup();
+                Output::ok(
+                    registered
+                        .iter()
+                        .map(|path| self.registration(path))
+                        .collect::<String>(),
+                )
             }
-            ["--import"] => match serde_json::from_slice::<Vec<StorePath>>(stdin) {
-                Ok(imported) => self.import(machine, &imported),
-                Err(_) => Output::failed("error: input is no export", 1),
-            },
+            ["--dump", dumped] => {
+                let [dumped] = <[StorePath; 1]>::try_from(paths(&[dumped])).expect("one path");
+                if !self.holds(machine, &dumped) {
+                    return invalid(&dumped);
+                }
+                Output::ok(nar(&dumped))
+            }
             _ => Output::failed("error: unknown operation", 1),
         }
     }
@@ -580,36 +604,81 @@ impl Nix {
         }
     }
 
-    /// Adds each path of `imported` that is missing from the store of `machine`, in order, as
-    /// `nix-store --import` does. Fails at the first path that refers to a path that is neither
-    /// in the store nor earlier in `imported`.
-    fn import(&self, machine: &Name, imported: &[StorePath]) -> Output {
-        let mut state = self.0.lock();
-        let mut added = Vec::new();
-        for path in imported {
-            let references = state.references.get(path).cloned().unwrap_or_default();
-            let held = |reference: &StorePath| {
-                state
-                    .stores
-                    .get(machine)
-                    .is_some_and(|store| store.contains(reference))
-            };
-            if let Some(lacking) = references.iter().find(|reference| !held(reference)) {
-                let message =
-                    format!("error: path '{path}' refers to '{lacking}', which is not valid");
-                return Output::failed(&message, 1);
-            }
-            if !held(path) {
-                add(&mut state, machine, [path.clone()]);
-                added.push(path.clone());
-            }
+    /// Returns the registration of `path`, as `nix-store --dump-db` prints it: the path, the
+    /// SHA-256 of its NAR in hexadecimal, the NAR's size, its derivation, and its references.
+    fn registration(&self, path: &StorePath) -> String {
+        let state = self.0.lock();
+        let nar = nar(path);
+        let hash: String = Sha256::digest(&nar)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let deriver = (state.outputs.iter())
+            .find(|(_, output)| *output == path)
+            .map(|(derivation, _)| derivation.to_string())
+            .unwrap_or_default();
+        let references = state.references.get(path).cloned().unwrap_or_default();
+        let mut registration = format!(
+            "{path}\n{hash}\n{}\n{deriver}\n{}\n",
+            nar.len(),
+            references.len()
+        );
+        for reference in references {
+            registration.push_str(&format!("{reference}\n"));
         }
-        Output::ok(
-            added
-                .iter()
-                .map(|path| format!("{path}\n"))
-                .collect::<String>(),
-        )
+        registration
+    }
+
+    /// Adds `words`' paths to the store of `machine` from the binary cache at `url`, a directory
+    /// of the machine, as `nix copy --from` does: with each path they refer to that the store
+    /// lacks. `words` is `--no-check-sigs` or `--option trusted-public-keys <keys>`, then the
+    /// paths. Refuses the copy, adding nothing, at a path whose narinfo or NAR the cache lacks,
+    /// whose NAR does not match its narinfo, or which no trusted key signed.
+    fn copy(&self, machine: &Name, url: &str, words: &[&str]) -> Output {
+        let (trusted, copied) = match words {
+            ["--no-check-sigs", copied @ ..] => (None, copied),
+            ["--option", "trusted-public-keys", keys, copied @ ..] => {
+                let keys = keys.split_whitespace().map(str::parse::<CacheKey>);
+                match keys.collect::<Result<Vec<_>, _>>() {
+                    Ok(keys) => (Some(keys), copied),
+                    Err(_) => return Output::failed("error: invalid public key", 1),
+                }
+            }
+            _ => return Output::failed("error: an invocation of nix not modelled", 1),
+        };
+        let mut state = self.0.lock();
+        let root = state
+            .roots
+            .get(machine)
+            .and_then(|roots| roots.first())
+            .cloned();
+        let cache = url.strip_prefix("file://").zip(root);
+        let Some((directory, root)) = cache else {
+            return Output::failed(&format!("error: no binary cache at '{url}'"), 1);
+        };
+        let cache = root.join(directory.trim_start_matches('/'));
+        let mut pending: Vec<StorePath> = (copied.iter())
+            .map(|path| path.parse().expect("nix copy is given store paths"))
+            .collect();
+        let (mut adding, mut seen) = (Vec::new(), BTreeSet::new());
+        while let Some(path) = pending.pop() {
+            let held = state
+                .stores
+                .get(machine)
+                .is_some_and(|store| store.contains(&path));
+            if held || !seen.insert(path.clone()) {
+                continue;
+            }
+            match cached(&cache, &path, trusted.as_deref()) {
+                Ok(narinfo) => pending.extend(narinfo.references),
+                Err(refused) => return Output::failed(&refused, 1),
+            }
+            adding.push(path);
+        }
+        let copies = adding.iter().map(|path| (machine.clone(), path.clone()));
+        state.copied.extend(copies);
+        add(&mut state, machine, adding);
+        Output::ok(Vec::new())
     }
 
     /// Returns the platform of `host` in the locket's file, or `None` if it has no such host.
@@ -624,6 +693,38 @@ impl Nix {
         let platform = self.configured(host);
         platform.unwrap_or_else(|| panic!("the locket has no host `{host}`"))
     }
+}
+
+/// Returns the NAR of `path`: a few bytes that name it.
+fn nar(path: &StorePath) -> Vec<u8> {
+    format!("nix-archive-1 {path}\n").into_bytes()
+}
+
+/// Returns the narinfo of `path` in the binary cache in the directory `cache`, as `nix copy`
+/// reads it: one whose NAR is in the cache and matches it, signed by a key of `trusted` unless
+/// that is `None`. Otherwise, returns nix's error.
+fn cached(cache: &Path, path: &StorePath, trusted: Option<&[CacheKey]>) -> Result<NarInfo, String> {
+    let unavailable = || format!("error: path '{path}' is not available in the binary cache");
+    let file = cache.join(format!("{}.narinfo", path.hash_part()));
+    let text = std::fs::read_to_string(file).map_err(|_| unavailable())?;
+    let invalid = || format!("error: the narinfo of '{path}' is invalid");
+    let narinfo: NarInfo = text.parse().map_err(|_| invalid())?;
+    let written = std::fs::read(cache.join(&narinfo.url)).map_err(|_| unavailable())?;
+    let hash = Hash(Sha256::digest(&written).into());
+    let size = u64::try_from(written.len()).expect("a NAR's size fits in 64 bits");
+    let matches = narinfo.path == *path && hash == narinfo.nar_hash && size == narinfo.nar_size;
+    if !matches || written != nar(path) {
+        return Err(format!(
+            "error: the NAR of '{path}' does not match its narinfo"
+        ));
+    }
+    let signed = |keys: &[CacheKey]| keys.iter().any(|key| narinfo.verifies(key));
+    if trusted.is_some_and(|keys| !signed(keys)) {
+        return Err(format!(
+            "error: cannot add path '{path}' because it lacks a signature by a trusted key"
+        ));
+    }
+    Ok(narinfo)
 }
 
 /// Returns nix's error for the flake `reference`, which it cannot find.

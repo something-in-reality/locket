@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use locket::proc::Command;
 use locket::schema::declaration::Declaration;
+use locket::schema::nix::narinfo::CacheKey;
 use locket::schema::nix::{Stage, StorePath, Switch, SwitchError};
 use locket::schema::{Name, Transient as _};
 use locket::{Followed, Process, Topic, setting, sleep};
@@ -274,7 +275,8 @@ fn stage<'a>(target: &Target, last: Option<&'a Switch>, links: &Links) -> Option
         .map(|switch| &switch.stage)
 }
 
-/// Fetches the paths `declaration` assigns to `host` with [`store::fetch`], adds a root under
+/// Fetches the paths `declaration` assigns to `host` with [`store::fetch`], trusting the key of
+/// each of its builders, adds a root under
 /// [`APPS`] for each of the host's apps, and removes the links of all other apps.
 ///
 /// # Errors
@@ -285,7 +287,10 @@ async fn fetch(declaration: &Declaration, host: &str) -> Result<()> {
         .holds(host)
         .map(|built| built.path.clone())
         .collect();
-    store::fetch(declaration.serial, &held).await?;
+    let keys: Vec<CacheKey> = (declaration.builders.iter())
+        .map(|builder| builder.key.clone())
+        .collect();
+    store::fetch(declaration.serial, &held, &keys).await?;
     let apps: Vec<StorePath> = declaration
         .components
         .values()

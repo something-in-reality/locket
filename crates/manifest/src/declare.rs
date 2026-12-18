@@ -3,11 +3,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use identity::{Credential, Names, Root, Seed};
+use identity::{Credential, Names, Purpose, Root, Seed};
 use p256::pkcs8::{EncodePrivateKey as _, LineEnding};
 use schema::declaration::{self, Declaration, Platform, Setting};
 use schema::edge::{self, Table};
+use schema::interface::nix::CACHE;
 use schema::interface::secrets::OPENER;
+use schema::nix::narinfo::CacheKey;
 use schema::provider::dns::Kind;
 use schema::provider::{bucket, machine};
 use schema::{Hostname, Name, Retention, TopicName, native, setting};
@@ -354,11 +356,14 @@ impl Manifest<'_> {
             databases,
             bucket: None,
             builders: (locket.with(Role::Builder))
-                .map(|name| declaration::Builder {
-                    host: name.clone(),
-                    platforms: locket.hosts[name].builds.clone(),
+                .map(|name| {
+                    Ok(declaration::Builder {
+                        host: name.clone(),
+                        platforms: locket.hosts[name].builds.clone(),
+                        key: cache_key(&seed, locket, &components, name)?,
+                    })
                 })
-                .collect(),
+                .collect::<Result<_, Error>>()?,
             edges: locket.with(Role::Edge).cloned().collect(),
             components,
             topics,
@@ -374,6 +379,29 @@ impl Manifest<'_> {
             notes,
         })
     }
+}
+
+/// Returns the key of the cache of the builder `host`: the public half of the key that the
+/// component of `components` exporting `locket:nix/cache` on `host` derives for
+/// [`Purpose::NixCache`], named `<locket>-<host>`.
+///
+/// # Errors
+///
+/// Returns [`Error::Uncached`] if no component on `host` exports `locket:nix/cache`.
+fn cache_key(
+    seed: &Seed<identity::Locket>,
+    locket: &Locket,
+    components: &BTreeMap<Name, declaration::Component>,
+    host: &Name,
+) -> Result<CacheKey, Error> {
+    let serving = |component: &declaration::Component| {
+        component.runs_on(host) && component.world.exports.iter().any(|export| export == CACHE)
+    };
+    let (name, _) = (components.iter())
+        .find(|(_, component)| serving(component))
+        .ok_or_else(|| Error::Uncached(host.clone()))?;
+    let secret = seed.child(host).component(name).derive(Purpose::NixCache);
+    Ok(CacheKey::of(format!("{}-{host}", locket.name), &secret))
 }
 
 /// Returns each bucket that the hosts of `locket` write, keyed by its vendor and its account:

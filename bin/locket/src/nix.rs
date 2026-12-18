@@ -4,8 +4,9 @@
 //! - the attribute `locket` of the locket's flake, evaluated once ([`Nix::evaluate`]), or only
 //!   the files of its lockets ([`Nix::lockets`]);
 //! - each app's flake input, which that evaluation fetched, read from the store ([`Nix::app`]);
-//! - the derivations a builder is missing, as `nix-store --export` writes their closure
-//!   ([`Nix::requisites`], [`Nix::export`]).
+//! - the derivations a builder is missing, their closure ([`Nix::requisites`]), each one's
+//!   registration in the store as a narinfo ([`Nix::registrations`]) and its NAR
+//!   ([`Nix::dump`]).
 //!
 //! It also realises the base image that the flake specifies for a platform when a machine of that
 //! platform is created ([`Nix::image`]), instantiates locket's flake templates ([`Nix::init`]),
@@ -21,6 +22,7 @@ use kernel::{Command, Proc, Process};
 use manifest::{Definition, Flake, Locket, Printed};
 use schema::Name;
 use schema::declaration::{Built, Platform};
+use schema::nix::narinfo::NarInfo;
 use schema::nix::{Derivation, Exited, StorePath};
 use serde::de::DeserializeOwned;
 use tokio::io::AsyncReadExt as _;
@@ -181,22 +183,40 @@ impl Nix<'_> {
         parsed.collect()
     }
 
-    /// Returns `paths` from this machine's store, each after the paths it refers to, as
-    /// `nix-store --export` writes them. The stream ends with an error if the program exits
-    /// unsuccessfully.
+    /// Returns the narinfo of each of `paths` in this machine's store, as the store registers it
+    /// and `nix-store --dump-db` prints it: its NAR uncompressed, and no signature.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Run`] if the program does not start.
-    pub(crate) fn export(
-        self,
-        paths: &[StorePath],
-    ) -> Result<BoxStream<'static, schema::Result<Bytes>>, Error> {
-        let arguments = std::iter::once("--export".to_owned());
+    /// Returns nix's error, or [`Error::Printed`] if its output does not parse.
+    pub(crate) async fn registrations(self, paths: &[StorePath]) -> Result<Vec<NarInfo>, Error> {
+        let arguments = std::iter::once("--dump-db".to_owned());
         let command = program(
             "nix-store",
             arguments.chain(paths.iter().map(ToString::to_string)),
         );
+        let shown = shown(&command);
+        let (printed, _) = self.run(command).await?;
+        let printed = String::from_utf8_lossy(&printed);
+        NarInfo::registrations(&printed).map_err(|_| Error::Printed {
+            command: shown,
+            what: "registrations",
+            printed: printed.into_owned(),
+        })
+    }
+
+    /// Returns the NAR of `path` in this machine's store, as `nix-store --dump` writes it. The
+    /// stream ends with an error if the program exits unsuccessfully.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Run`] if the program does not start.
+    pub(crate) fn dump(
+        self,
+        path: &StorePath,
+    ) -> Result<BoxStream<'static, schema::Result<Bytes>>, Error> {
+        let arguments = ["--dump".to_owned(), path.to_string()];
+        let command = program("nix-store", arguments);
         let shown = shown(&command);
         let process = (self.proc.spawn(command)).map_err(|source| Error::Run {
             command: shown,

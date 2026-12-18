@@ -1,10 +1,12 @@
 //! `locket:kernel/identity`: each component's tokens, signed with the P-256 key of its principal, and
 //! its named keys and signatures ([`Signer`]). Each named key is a P-256 key derived from the
-//! component's seed and the name under a separate context, so no name yields the tokens' key.
+//! component's seed and the name under a separate context, so no name yields the tokens' key. A
+//! key for a purpose ([`identity::Purpose`]) is derived from the same seed under the purpose's
+//! context, and is the one key a component receives.
 
 use std::sync::Arc;
 
-use identity::{Claims, Component, Locket, Seed};
+use identity::{Claims, Component, Locket, Purpose, Seed};
 use p256::ecdsa::SigningKey;
 use schema::{Error, Name};
 use wasmtime::component::{Accessor, HasData, Linker};
@@ -28,6 +30,14 @@ impl Named {
         match self {
             Named::Component(seed) => seed.named_p256_key(name),
             Named::Operator(seed) => seed.named_p256_key(name),
+        }
+    }
+
+    /// Returns the secret of the key for `purpose`, as `locket:kernel/identity` returns it.
+    fn derive(&self, purpose: Purpose) -> Vec<u8> {
+        match self {
+            Named::Component(seed) => seed.derive(purpose).to_vec(),
+            Named::Operator(seed) => seed.derive(purpose).to_vec(),
         }
     }
 }
@@ -137,5 +147,13 @@ impl<T> served::HostWithStore<T> for Served {
     async fn sign(accessor: &Accessor<T, Self>, name: String, data: Vec<u8>) -> Answer<Vec<u8>> {
         let named = accessor.with(|mut access| Arc::clone(&access.get().named));
         Ok(Ok(identity::sign(&named.key(&name), &data).to_vec()))
+    }
+
+    async fn derive(accessor: &Accessor<T, Self>, purpose: served::Purpose) -> Answer<Vec<u8>> {
+        let named = accessor.with(|mut access| Arc::clone(&access.get().named));
+        let purpose = match purpose {
+            served::Purpose::NixCache => Purpose::NixCache,
+        };
+        Ok(Ok(named.derive(purpose)))
     }
 }

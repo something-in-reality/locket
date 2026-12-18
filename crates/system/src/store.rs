@@ -1,20 +1,25 @@
-//! Access to the host's nix store through `nix-store`, used by `locket:nix/store` to read it and
-//! by `locket:nix/copy` to add to it, and fetching paths through another host's store
-//! ([`fetch`]).
+//! Access to the host's nix store through `nix-store`, which a builder's `nix` serves as
+//! `locket:nix/cache` and `locket:nix/copy`; fetching paths through a builder's cache
+//! ([`fetch`]); and the links that act as GC roots for the paths a component keeps.
 //!
-//! A builder's `nix` component exports `locket:nix/store` using [`requisites`], [`missing`] and
-//! [`export`], and `locket:nix/copy` using [`import`]. A host fetches the paths it lacks first
-//! from nix's own substituters ([`substitute`]), then the rest from the store that
-//! `locket:nix/store` connects to, in the format `nix-store --export` writes.
-//! A component keeps the paths it needs as links in [`ROOTS`] ([`root`], [`roots`], [`unroot`]),
-//! each named by the component's prefix and the path's hash part.
+//! A builder describes each path it holds by the store's own registration of it
+//! ([`registrations`]), signed, and serves its NAR ([`dump`]). A host fetches the paths it lacks
+//! first from nix's own substituters ([`substitute`]), then the rest from its builder's cache:
+//! it follows the narinfos of what it lacks through their references, writes the NARs it lacks
+//! to a [`Cache`], and adds them with `nix copy`, which checks each narinfo's signature against
+//! the builders' keys. A component keeps the paths it needs as links in [`ROOTS`] ([`root`],
+//! [`roots`], [`unroot`]), each named by the component's prefix and the path's hash part.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use locket::filesystem::{directory, failed};
 use locket::proc::Command;
 use locket::schema::nix::StorePath;
+use locket::schema::nix::narinfo::{CacheKey, NarInfo};
 use wasip3::filesystem::types::{Descriptor, DescriptorFlags, ErrorCode, OpenFlags, PathFlags};
-use wit_bindgen::{JoinHandle, StreamReader};
+use wit_bindgen::StreamReader;
 
+use crate::cache::{Cache, Trust};
 use crate::log::{Child, output};
 use crate::{Error, Result};
 
@@ -25,24 +30,24 @@ use crate::{Error, Result};
 mod bindings {
     wit_bindgen::generate!({
         inline: r#"
-            package locket:nix-store;
+            package locket:nix-cache;
 
-            world nix-store {
-                import locket:nix/store@3.0.0;
+            world nix-cache {
+                import locket:nix/cache@4.0.0;
             }
         "#,
         path: ["../locket/wit"],
         with: {
             "locket:kernel/types@3.0.0": ::locket::types,
-            "locket:nix/store@3.0.0": generate,
+            "locket:nix/cache@4.0.0": generate,
         },
     });
 }
 
-/// The wit-bindgen bindings for calling `locket:nix/store` from a component that imports it.
+/// The wit-bindgen bindings for calling `locket:nix/cache` from a component that imports it.
 pub use bindings::locket::nix;
 
-/// The program that queries, exports and imports the store.
+/// The program that queries the store, dumps its paths and adds roots.
 pub const NIX_STORE: &str = "nix-store";
 
 /// The directory of nix's GC roots. The grant of a component that adds roots names it.
@@ -53,6 +58,9 @@ const LOCKET: &str = "locket";
 
 /// The directory of locket's roots, with one link per kept store path.
 pub const ROOTS: &str = "/nix/var/nix/gcroots/locket";
+
+/// The name of the [`Cache`] a host fetches through.
+const FETCH: &str = "fetch";
 
 /// The maximum number of paths passed to one command.
 const BATCH: usize = 1024;
@@ -88,24 +96,6 @@ pub fn paths(stdout: &[u8]) -> Result<Vec<StorePath>> {
         .collect()
 }
 
-/// Returns the closure of `paths`: each path and every path it refers to, directly or
-/// indirectly, without duplicates.
-///
-/// # Errors
-///
-/// Returns the error of `nix-store --query --requisites`, which is [`Error::Exited`] for a path
-/// not in the store.
-pub async fn requisites(paths: &[StorePath]) -> Result<Vec<StorePath>> {
-    let mut closure = Vec::new();
-    for batch in paths.chunks(BATCH) {
-        let printed = output(on(&["--query", "--requisites"], batch)).await?;
-        closure.extend(self::paths(&printed)?);
-    }
-    let mut seen = std::collections::BTreeSet::new();
-    closure.retain(|path| seen.insert(path.clone()));
-    Ok(closure)
-}
-
 /// Returns the paths in `paths` that are not in the store.
 ///
 /// # Errors
@@ -133,43 +123,53 @@ pub async fn substitute(paths: &[StorePath]) -> Result<()> {
     Ok(())
 }
 
-/// Returns `paths` in the format `nix-store --export` writes, each after the paths it refers to,
-/// and the program writing them, which the caller must wait for.
+/// Returns the narinfo of each path of `paths`, which must be in the store, as the store
+/// registers it: its NAR uncompressed, and no signature.
 ///
 /// # Errors
 ///
-/// Returns the error of starting `nix-store --export`.
-pub async fn export(paths: &[StorePath]) -> Result<(StreamReader<u8>, Child)> {
-    let (child, stdout) = Child::start(on(&["--export"], paths)).await?;
+/// Returns the error of `nix-store --dump-db`, which is [`Error::Exited`] for a path not in the
+/// store, and [`Error::Invalid`] if its output does not parse.
+pub async fn registrations(paths: &[StorePath]) -> Result<Vec<NarInfo>> {
+    let mut registered = Vec::new();
+    for batch in paths.chunks(BATCH) {
+        let printed = output(on(&["--dump-db"], batch)).await?;
+        let printed = String::from_utf8_lossy(&printed);
+        let parsed = NarInfo::registrations(&printed).map_err(|_| Error::Invalid {
+            what: "registration",
+            value: printed.clone().into_owned(),
+        })?;
+        registered.extend(parsed);
+    }
+    Ok(registered)
+}
+
+/// Returns the NAR of `path`, as `nix-store --dump` writes it, and the program writing it, which
+/// the caller must wait for.
+///
+/// # Errors
+///
+/// Returns the error of starting `nix-store --dump`.
+pub async fn dump(path: &StorePath) -> Result<(StreamReader<u8>, Child)> {
+    let (child, stdout) = Child::start(on(&["--dump"], std::slice::from_ref(path))).await?;
     Ok((stdout, child))
 }
 
-/// Adds each store object in `content`, written by `nix-store --export`, that is not already in
-/// the store.
-///
-/// # Errors
-///
-/// Returns the error of `nix-store --import`, which is [`Error::Exited`] if `content` ends before
-/// its last object, or an object refers to a path not in the store.
-pub async fn import(content: StreamReader<u8>) -> Result<()> {
-    let (child, stdout) = Child::fed(nix_store(["--import".to_owned()]), content).await?;
-    let printed: JoinHandle<Vec<u8>> = wit_bindgen::spawn_local(stdout.collect());
-    child.wait().await?;
-    drop(printed.await);
-    Ok(())
-}
-
 /// Adds `paths` and their closures to the host's store, for the declaration of `serial`. Paths
-/// that nix's own substituters have are substituted, and the rest are exported by the store that
-/// `locket:nix/store` connects to.
+/// that nix's own substituters have are substituted. For the rest, the host follows the
+/// narinfos of the builder's cache that `locket:nix/cache` connects to, from each path it lacks
+/// through the references to the paths it lacks; writes those narinfos and their NARs to a
+/// [`Cache`]; and adds them with `nix copy`, trusting signatures by `keys` alone.
 ///
 /// # Errors
 ///
-/// Returns the remote store's rejection, which ends the fetch; [`Error::Locket`] with
-/// [`Retry`](locket::schema::Error::Retry) if the remote store cannot respond now or its export
-/// ends with `retry`; and [`Error::Fetch`] if the host's store fails to add the fetched paths.
-/// Every error except the rejection is transient.
-pub async fn fetch(serial: u64, paths: &[StorePath]) -> Result<()> {
+/// Returns the builder's rejection or [`Error::Uncached`] for a path it has no narinfo of, which
+/// end the fetch; [`Error::Locket`] with [`Retry`](locket::schema::Error::Retry) if the builder
+/// cannot respond now or a NAR ends with `retry`; [`Error::Invalid`] for a narinfo that does not
+/// parse or names another path; and [`Error::Fetch`] if the host's store fails to add the
+/// fetched paths, as when a signature does not verify. Every error except the rejection,
+/// [`Error::Uncached`] and [`Error::Invalid`] is transient.
+pub async fn fetch(serial: u64, paths: &[StorePath], keys: &[CacheKey]) -> Result<()> {
     let local = |error: Error| match error {
         error @ Error::Locket(_) => error,
         error => Error::Fetch(Box::new(error)),
@@ -178,33 +178,57 @@ pub async fn fetch(serial: u64, paths: &[StorePath]) -> Result<()> {
     if lacking.is_empty() {
         return Ok(());
     }
-    let closure = nix::store::requisites(serial, strings(&lacking)).await;
-    let closure = closure?;
-    let closure: Vec<StorePath> = closure
-        .iter()
-        .map(|path| {
-            path.parse().map_err(|_| Error::Invalid {
-                what: "store path",
-                value: path.clone(),
-            })
-        })
-        .collect::<Result<_>>()?;
-    let lacking = missing(&closure).await.map_err(local)?;
     substitute(&lacking).await.map_err(local)?;
-    let rest = missing(&lacking).await.map_err(local)?;
-    if rest.is_empty() {
+    let lacking = missing(&lacking).await.map_err(local)?;
+    if lacking.is_empty() {
         return Ok(());
     }
-    let exported = nix::store::export(serial, strings(&rest)).await;
-    let (content, end) = exported?;
-    let imported = import(content).await;
-    end.await?;
-    imported.map_err(local)
+    let narinfos = followed(serial, &lacking).await?;
+    let cache = Cache::create(FETCH).await.map_err(local)?;
+    for narinfo in narinfos.values() {
+        let (nar, end) = nix::cache::nar(narinfo.path.to_string()).await?;
+        let added = cache.add(narinfo, nar).await;
+        end.await?;
+        added.map_err(local)?;
+    }
+    let copied = cache.copy(&lacking, Trust::Keys(keys)).await;
+    let removed = cache.remove().await;
+    copied.map_err(local)?;
+    removed.map_err(local)
 }
 
-/// Returns `paths` as strings, the form `locket:nix/store` uses.
-fn strings(paths: &[StorePath]) -> Vec<String> {
-    paths.iter().map(ToString::to_string).collect()
+/// Returns the narinfo of each path of `lacking`, and of each path one of them refers to,
+/// directly or not, that the store lacks, as the builder's cache serves them for the declaration
+/// of `serial`.
+///
+/// # Errors
+///
+/// As [`fetch`].
+async fn followed(serial: u64, lacking: &[StorePath]) -> Result<BTreeMap<StorePath, NarInfo>> {
+    let mut narinfos = BTreeMap::new();
+    let mut next = lacking.to_vec();
+    while !next.is_empty() {
+        let mut referred = BTreeSet::new();
+        for path in next {
+            let served = nix::cache::narinfo(serial, path.to_string()).await?;
+            let served = served.ok_or_else(|| Error::Uncached(path.clone()))?;
+            let narinfo: NarInfo = (served.parse().ok())
+                .filter(|narinfo: &NarInfo| narinfo.path == path)
+                .ok_or_else(|| Error::Invalid {
+                    what: "narinfo",
+                    value: served.clone(),
+                })?;
+            referred.extend(narinfo.references.iter().cloned());
+            narinfos.insert(path, narinfo);
+        }
+        let unread: Vec<StorePath> = (referred.into_iter())
+            .filter(|path| !narinfos.contains_key(path))
+            .collect();
+        next = missing(&unread)
+            .await
+            .map_err(|error| Error::Fetch(Box::new(error)))?;
+    }
+    Ok(narinfos)
 }
 
 /// Adds `path` as a root, the link `name` in [`ROOTS`], so nix's garbage collector keeps it and
@@ -278,7 +302,7 @@ pub async fn keep(prefix: &str, stated: &[StorePath]) -> Result<()> {
             root(&named(path), path).await?;
         }
     }
-    let stated: std::collections::BTreeSet<String> = stated.iter().map(named).collect();
+    let stated: BTreeSet<String> = stated.iter().map(named).collect();
     let own = |name: &&String| {
         name.strip_prefix(prefix)
             .is_some_and(|rest| rest.starts_with('-'))

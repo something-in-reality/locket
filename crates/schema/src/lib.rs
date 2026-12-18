@@ -545,7 +545,7 @@ mod tests {
 
                 world types {
                     import locket:kernel/host@3.0.0;
-                    import locket:nix/store@3.0.0;
+                    import locket:nix/cache@4.0.0;
                 }
             "#,
             path: ["../locket/wit"],
@@ -568,7 +568,7 @@ mod tests {
         };
         assert_eq!(postcard::to_allocvec(&signed), postcard::to_allocvec(&wit));
         let path = "/nix/store/0c0xg1fp4f8wg2nfz3dnp5z7jd9ddx0m-hello-2.12.1";
-        let wit: wit::locket::nix::store::StorePath = path.to_owned();
+        let wit: wit::locket::nix::cache::StorePath = path.to_owned();
         let store_path: nix::StorePath = path.parse().expect("a store path");
         assert_eq!(
             postcard::to_allocvec(&store_path),

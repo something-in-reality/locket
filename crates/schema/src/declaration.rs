@@ -121,7 +121,8 @@ pub struct Declaration {
     pub topics: BTreeMap<TopicName, Retention>,
 }
 
-/// A host with the role `builder`, and the platforms it builds.
+/// A host with the role `builder`, the platforms it builds, and the key that signs what it
+/// serves.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Builder {
     /// The host.
@@ -129,6 +130,10 @@ pub struct Builder {
     /// The platforms it builds: its own, or another whose builds nix's remote builders perform
     /// for it, as a Mac's `nix.linux-builder` does.
     pub platforms: BTreeSet<Platform>,
+    /// The public key of its binary cache, which signs each narinfo it serves through
+    /// `locket:nix/cache`: the key that the component exporting it derives for
+    /// [`Purpose::NixCache`](identity::Purpose::NixCache), named `<locket>-<host>`.
+    pub key: nix::narinfo::CacheKey,
 }
 
 impl fmt::Display for Builder {
@@ -1064,6 +1069,7 @@ mod tests {
         let cloud = Builder {
             host: CLOUD,
             platforms: BTreeSet::from([Platform::Aarch64Linux]),
+            key: crate::test::cache_key(&CLOUD),
         };
         declaration.builders.insert(0, cloud);
         assert!(writes(&declaration, &CLOUD, &linux));
@@ -1216,7 +1222,7 @@ mod tests {
     fn schemas() {
         expect![[r#"
             Signed f080ca28107b4521
-            Declaration 64261fa4beff90cd
+            Declaration 22d009c58fecc19b
             Host 673898708a9cc2a8
             Platform 4ca45adfd164c8cd
             Machine b8be30b0b91c6c78

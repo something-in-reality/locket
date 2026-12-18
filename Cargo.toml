@@ -91,6 +91,7 @@ fs-err = "3"
 atomic-write-file = "0.3"
 hex = "0.4"
 base64 = "0.23"
+ed25519-dalek = "3"
 getrandom = "0.4"
 blake3 = "1"
 # The SHA-256 of a NAR, which nix names a store path's content by.

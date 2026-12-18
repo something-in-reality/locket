@@ -325,9 +325,9 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + edges: cloud
             + grants edge: state; sockets; topics locket:certificate@4 write, locket:declaration@6 read
             + grants hypervisor: proc hypervisor
-            + grants nix: filesystem /nix/var/nix/gcroots write; proc nix, nix-store; topics locket:build@3 write, locket:declaration@6 read
-            + grants nix-darwin: filesystem /nix/var/nix/gcroots write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, launchctl; topics locket:declaration@6 read, locket:switch@4 write
-            + grants nixos: filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read, /run/locket write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, systemd-bless-boot; topics locket:declaration@6 read, locket:switch@4 write
+            + grants nix: filesystem /nix/var/nix/gcroots write, /var/cache/locket/nix write; proc nix, nix-store; topics locket:build@3 write, locket:declaration@6 read
+            + grants nix-darwin: filesystem /nix/var/nix/gcroots write, /var/cache/locket/nix write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, launchctl; topics locket:declaration@6 read, locket:switch@4 write
+            + grants nixos: filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read, /run/locket write, /var/cache/locket/nix write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, systemd-bless-boot; topics locket:declaration@6 read, locket:switch@4 write
             + grants secrets: filesystem /run/secrets write
             + grants shell: state; proc sshd, chmod; keys host-key
             + grants site: none

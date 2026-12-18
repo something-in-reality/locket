@@ -8,13 +8,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use identity::{Root, Seed};
+use identity::{Purpose, Root, Seed};
 
 use crate::declaration::{
     Builder, Built, Component, Declaration, Grants, Host, Platform, Source, World,
 };
 use crate::interface::http::HANDLER as HTTP_HANDLER;
 use crate::kernel::{State, Status};
+use crate::nix::narinfo::CacheKey;
 use crate::nix::{Derivation, StorePath};
 use crate::{Hostname, Name, native};
 
@@ -67,6 +68,19 @@ pub fn path(name: &str) -> StorePath {
     format!("/nix/store/{digest}-{name}")
         .parse()
         .expect("a digest of nix's base-32 alphabet and a name are a store path")
+}
+
+/// Returns the key of the cache of the builder `host` in the canonical locket: the key its `nix`
+/// derives under the root seed of the simulation with seed 0.
+///
+/// # Panics
+///
+/// Never panics: `nix` is a name.
+#[must_use]
+pub fn cache_key(host: &Name) -> CacheKey {
+    let nix = Name::from_static("nix");
+    let seed = root(0).child(&LOCKET).child(host).component(&nix);
+    CacheKey::of(format!("{LOCKET}-{host}"), &seed.derive(Purpose::NixCache))
 }
 
 /// Returns the [`path`] of `name`, built by the derivation at the [`path`] of `{name}.drv` on
@@ -141,10 +155,12 @@ pub fn declaration() -> Declaration {
             Builder {
                 host: GUEST,
                 platforms: BTreeSet::from([Platform::Aarch64Linux]),
+                key: cache_key(&GUEST),
             },
             Builder {
                 host: LAPTOP,
                 platforms: BTreeSet::from([Platform::Aarch64Darwin]),
+                key: cache_key(&LAPTOP),
             },
         ],
         edges: vec![CLOUD],

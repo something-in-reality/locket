@@ -18,6 +18,10 @@ locket.workspace = true
 system.workspace = true
 wit-bindgen.workspace = true
 wasip3.workspace = true
+# Each refusal of a request, typed.
+thiserror.workspace = true
+# The key that signs the cache, erased once it has signed.
+zeroize.workspace = true
 
 [dev-dependencies]
 # The canonical locket as values, `locket::schema::test`.

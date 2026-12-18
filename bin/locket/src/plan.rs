@@ -844,7 +844,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use schema::declaration::{Builder, Grants, Platform};
-    use schema::test::{GUEST, LAPTOP};
+    use schema::test::{GUEST, LAPTOP, cache_key};
 
     use super::{changes, reached};
     use crate::line::{Line, Mark};
@@ -869,6 +869,7 @@ mod tests {
         declaration.builders = vec![Builder {
             host: LAPTOP,
             platforms: BTreeSet::from([Platform::Aarch64Darwin]),
+            key: cache_key(&LAPTOP),
         }];
         let lines = changes(Some(&running), &declaration);
         let changed: Vec<&Line> = (lines.iter())

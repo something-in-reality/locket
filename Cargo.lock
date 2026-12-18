@@ -3573,8 +3573,10 @@ version = "1.0.0"
 dependencies = [
  "locket",
  "system",
+ "thiserror 2.0.21",
  "wasip3",
  "wit-bindgen",
+ "zeroize",
 ]
 
 [[package]]
@@ -4989,7 +4991,9 @@ dependencies = [
 name = "schema"
 version = "1.0.0"
 dependencies = [
+ "base64 0.23.1",
  "blake3",
+ "ed25519-dalek",
  "expect-test",
  "futures",
  "heck",
@@ -5777,6 +5781,7 @@ dependencies = [
  "schema",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tar",
  "tempfile",
  "tokio",

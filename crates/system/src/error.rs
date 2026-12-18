@@ -1,7 +1,7 @@
 //! [`Error`], the error returned when running a program, or reading nix's output, fails.
 
 use locket::schema;
-use locket::schema::nix::{BuildError, Exited, SwitchError};
+use locket::schema::nix::{BuildError, Exited, StorePath, SwitchError};
 
 /// An error from running a program or reading nix's output.
 #[derive(Debug, thiserror::Error)]
@@ -21,10 +21,14 @@ pub enum Error {
         /// The value.
         value: String,
     },
-    /// The host's store failed to add a fetched path: a substitution or an import failed. A
-    /// fetch does not change anything the host runs, so it is retried.
+    /// The host's store failed to add a fetched path: a substitution or a copy failed. A fetch
+    /// does not change anything the host runs, so it is retried.
     #[error("failed to fetch")]
     Fetch(#[source] Box<Error>),
+    /// The host's builder has no narinfo of a path the host needs: it neither holds nor builds
+    /// it.
+    #[error("no builder has `{0}`")]
+    Uncached(StorePath),
 }
 
 impl schema::Transient for Error {
@@ -34,7 +38,7 @@ impl schema::Transient for Error {
         match self {
             Error::Locket(error) => error.is_transient(),
             Error::Fetch(_) => true,
-            Error::Exited(_) | Error::Invalid { .. } => false,
+            Error::Exited(_) | Error::Invalid { .. } | Error::Uncached(_) => false,
         }
     }
 }
@@ -57,6 +61,7 @@ impl From<Error> for SwitchError {
                 printed: value,
             },
             Error::Fetch(error) => SwitchError::from(*error),
+            Error::Uncached(path) => SwitchError::Uncached { path },
         }
     }
 }
@@ -65,7 +70,9 @@ impl From<Error> for BuildError {
     /// Converts the error into the failure that ended a build.
     fn from(error: Error) -> BuildError {
         match error {
-            Error::Locket(error) => BuildError::Rejected(error.to_string()),
+            error @ (Error::Locket(_) | Error::Uncached(_)) => {
+                BuildError::Rejected(error.to_string())
+            }
             Error::Exited(exited) => BuildError::Exited(exited),
             Error::Invalid { what, value } => BuildError::Unreadable {
                 what: what.to_owned(),

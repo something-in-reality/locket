@@ -174,6 +174,13 @@ in
           user = "root";
           group = "root";
         };
+        # The binary caches the system components write, from which `nix copy` adds what a host
+        # fetches from its builder or the operator copies to a builder.
+        "/var/cache/locket/nix".d = {
+          mode = "0700";
+          user = "root";
+          group = "root";
+        };
       }
       # Each owner's directory, root's, which the owner lists, and whose default ACL gives the owner
       # each file written there to read. The ACL states its mask: tmpfiles sets the directory's mode

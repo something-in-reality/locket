@@ -29,7 +29,9 @@ interface types {
 
 /// The calling component's identity to what is outside the locket. The kernel signs with keys of
 /// the component on its host, each a function of the locket's key, the component's principal, a
-/// name and P-256; no component holds the private key of one.
+/// name and P-256; no component holds the private key of one. A component holds a key of its own
+/// only where a format it writes needs a signature the kernel does not make: `derive` returns it,
+/// by its purpose.
 interface identity {
     use types.{error};
 
@@ -46,6 +48,18 @@ interface identity {
     /// Returns the ES256 signature of `data` by the component's P-256 key named `name`: its `r`
     /// and `s`, 64 bytes (RFC 7518 §3.4).
     sign: async func(name: string, data: list<u8>) -> result<list<u8>, error>;
+
+    /// What a key that `derive` returns is for. Each purpose derives a different key.
+    enum purpose {
+        /// Signing the narinfo of a nix binary cache: an ed25519 key, as nix's
+        /// `nix key generate-secret` makes one.
+        nix-cache,
+    }
+
+    /// Returns the component's secret key for `purpose`, a function of its principal's seed and
+    /// the purpose: the 32 bytes of an ed25519 key's secret for `nix-cache`. The command derives
+    /// the same key, so the declaration names its public half.
+    derive: async func(purpose: purpose) -> result<list<u8>, error>;
 }
 
 /// Runs a program of the host. Served by every kernel, and scoped by the grant `proc`.

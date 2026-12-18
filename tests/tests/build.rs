@@ -1,16 +1,18 @@
 //! Building: `nix` on the first builder of each platform realises what the declaration
-//! specifies, publishes each build on `locket:build`, and serves its store to the hosts that
-//! fetch from it.
+//! specifies, publishes each build on `locket:build`, and serves its store as a binary cache,
+//! signed by its key, to the hosts that fetch from it.
 
 use std::assert_matches;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use kernel::Message;
 use schema::declaration::Built;
+use schema::declaration::Signed;
 use schema::nix::BuildStage::{Building, Done};
-use schema::nix::{Build, BuildError, Exited, Export, Import, Requisites, Switch};
+use schema::nix::Stage::Fetching;
+use schema::nix::narinfo::{CacheKey, NarInfo};
+use schema::nix::{Build, BuildError, Exited, Narinfo, Switch};
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE, path};
 use schema::{Event as _, Name, Placement};
 use tests::{Exit, Sim, Verb, each_seed, locket};
@@ -172,48 +174,7 @@ fn a_builder_roots_what_it_makes_and_unroots_the_rest() {
 }
 
 #[test]
-fn requisites_return_a_closure_each_path_once() {
-    each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        let declaration = sim.declaration();
-        let site = declaration.components[&SITE].built().expect("an app");
-        let system = declaration.hosts[&GUEST].system.clone().expect("a system");
-        sim.ended::<Build>(&site.derivation.path, 1).await;
-        let operator = sim.operator();
-        let paths = vec![system.path.clone(), site.path.clone(), system.path.clone()];
-        let serial = declaration.serial;
-        let closure = operator
-            .call(&nix(GUEST), Requisites { serial, paths })
-            .await;
-        assert_eq!(closure, Ok(vec![system.path, site.path.clone()]));
-        let unmade = Requisites {
-            serial,
-            paths: vec![path("unmade")],
-        };
-        let refused = operator.call(&nix(GUEST), unmade).await;
-        assert_matches!(refused, Err(schema::Error::Reject(_)));
-    });
-}
-
-#[test]
-fn a_builder_holding_an_older_declaration_than_the_requesters_answers_retry() {
-    each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        let serial = sim.declaration().serial;
-        let unmade = |serial| Requisites {
-            serial,
-            paths: vec![path("unmade")],
-        };
-        let operator = sim.operator();
-        let refused = operator.call(&nix(GUEST), unmade(serial)).await;
-        assert_matches!(refused, Err(schema::Error::Reject(_)));
-        let behind = operator.call(&nix(GUEST), unmade(serial + 1)).await;
-        assert_matches!(behind, Err(schema::Error::Retry(_)));
-    });
-}
-
-#[test]
-fn an_export_writes_each_path_after_its_references() {
+fn a_narinfo_signature_verifies_under_the_builders_key() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let declaration = sim.declaration();
@@ -222,45 +183,98 @@ fn an_export_writes_each_path_after_its_references() {
         sim.ended::<Build>(&site.derivation.path, 1).await;
         sim.nix()
             .refer(&site.path, std::slice::from_ref(&system.path));
-        let operator = sim.operator();
-        let paths = vec![site.path.clone(), system.path];
-        let export = Export {
+        let narinfo = Narinfo {
             serial: declaration.serial,
-            paths: paths.clone(),
+            path: site.path.clone(),
         };
-        let exported = operator.request::<Export>(&nix(GUEST), export).await;
-        let content = Message {
-            value: Import,
-            streams: exported.expect("held").streams,
+        let served = sim.operator().call(&nix(GUEST), narinfo).await;
+        let served: NarInfo = (served.expect("served").expect("held").parse()).expect("a narinfo");
+        assert_eq!(served.path, site.path);
+        assert_eq!(served.references, BTreeSet::from([system.path]));
+        let key = |host: &Name| {
+            let builder = declaration
+                .builders
+                .iter()
+                .find(|builder| builder.host == *host);
+            builder.expect("a builder").key.clone()
         };
-        let imported = operator.request::<Import>(&nix(LAPTOP), content).await;
-        assert_matches!(imported, Ok(_));
-        let held = paths.iter().map(|path| sim.nix().holds(&LAPTOP, path));
-        assert_eq!(held.collect::<Vec<_>>(), [true, true]);
+        assert!(served.verifies(&key(&GUEST)));
+        assert!(!served.verifies(&key(&LAPTOP)));
     });
 }
 
 #[test]
-fn an_import_adds_only_what_the_store_lacks() {
+fn a_path_the_builder_lacks_has_no_narinfo() {
+    each_seed(async || {
+        let sim = Sim::new(locket()).await;
+        let unmade = Narinfo {
+            serial: sim.declaration().serial,
+            path: path("unmade"),
+        };
+        let served = sim.operator().call(&nix(GUEST), unmade).await;
+        assert_eq!(served, Ok(None));
+    });
+}
+
+#[test]
+fn a_builder_holding_an_older_declaration_than_the_requesters_answers_retry() {
+    each_seed(async || {
+        let sim = Sim::new(locket()).await;
+        let serial = sim.declaration().serial;
+        let unmade = |serial| Narinfo {
+            serial,
+            path: path("unmade"),
+        };
+        let operator = sim.operator();
+        let behind = operator.call(&nix(GUEST), unmade(serial + 1)).await;
+        assert_matches!(behind, Err(schema::Error::Retry(_)));
+    });
+}
+
+#[test]
+fn a_host_writes_only_the_nars_it_lacks() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let declaration = sim.declaration();
         let site = declaration.components[&SITE].built().expect("an app");
-        let system = declaration.hosts[&GUEST].system.clone().expect("a system");
-        sim.ended::<Build>(&site.derivation.path, 1).await;
-        let store = sim.nix().store(&GUEST);
-        let operator = sim.operator();
-        let paths = vec![system.path, site.path.clone()];
-        let serial = declaration.serial;
-        let exported = operator
-            .request::<Export>(&nix(GUEST), Export { serial, paths })
-            .await;
-        let content = Message {
-            value: Import,
-            streams: exported.expect("held").streams,
+        assert!(sim.nix().holds(&CLOUD, &site.path));
+        let new = sim.nix().change(&CLOUD);
+        sim.nix().refer(&new.path, std::slice::from_ref(&site.path));
+        let before = sim.nix().copied(&CLOUD).len();
+        sim.deploy().await;
+        let copied = sim.nix().copied(&CLOUD);
+        assert_eq!(copied[before..], [new.path]);
+    });
+}
+
+#[test]
+fn a_nar_signed_by_another_key_is_refused() {
+    each_seed(async || {
+        let sim = Sim::new(locket()).await;
+        let serial = sim.declaration().serial;
+        let new = sim.nix().change(&CLOUD);
+        sim.nix().hold();
+        let forged = async {
+            sim.until(async || (sim.declaration().serial > serial).then_some(()))
+                .await;
+            let forged = sim.unstated(|declaration| {
+                declaration.serial += 1;
+                for builder in &mut declaration.builders {
+                    builder.key = CacheKey::of(builder.key.name.clone(), &[7; 32]);
+                }
+            });
+            let declarations = sim.operator().topic::<Signed>();
+            declarations.publish(&forged).await.expect("published");
+            sim.nix().release();
         };
-        let imported = operator.request::<Import>(&nix(GUEST), content).await;
-        assert_matches!(imported, Ok(_));
-        assert_eq!(sim.nix().store(&GUEST), store);
+        let (_unconverged, ()) = tokio::join!(sim.run(deploy()), forged);
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert!(!sim.nix().holds(&CLOUD, &new.path));
+        let switches = sim.records(&Switch::TOPIC).await.into_iter();
+        let mut switches = switches.filter_map(|record| record.decode::<Switch>().ok()?.value);
+        let last = switches.rfind(|switch| switch.host == CLOUD);
+        let fetching = (last.as_ref())
+            .is_some_and(|switch| switch.serial == serial + 2 && switch.stage == Fetching);
+        assert!(fetching, "{last:?}");
     });
 }

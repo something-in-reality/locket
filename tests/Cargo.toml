@@ -11,6 +11,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# The SHA-256 of each NAR the nix stand-in writes and reads.
+sha2.workspace = true
 parking_lot.workspace = true
 identity.workspace = true
 # The canonical locket as values, which the simulation's derive from.

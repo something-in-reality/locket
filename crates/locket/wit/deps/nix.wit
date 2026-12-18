@@ -1,42 +1,38 @@
-package locket:nix@3.0.0;
+package locket:nix@4.0.0;
 
-/// A nix store: what it holds, read as `nix-store --export` writes it. A builder's `nix` exports
-/// it; each host's `nixos` or `nix-darwin` fetches through it what its own store lacks.
-///
-/// A request that may be refused carries `serial`, the serial of the requester's declaration. A
-/// store refuses by the declaration it holds and names that declaration's serial; a store whose
-/// declaration is older than the requester's answers `retry` instead, as the database does.
-interface store {
-    use locket:kernel/types@3.0.0.{error};
+/// A builder's nix store, served as a nix binary cache: the narinfo of each store object, signed
+/// by the builder's key, and its NAR. A builder's `nix` exports it; each host's `nixos` or
+/// `nix-darwin` follows the narinfos of what it lacks through their references, and adds the
+/// NARs with `nix copy`, which checks each against the builder's key in the declaration.
+interface cache {
+    use locket:kernel/types@3.0.0.{error, contents};
 
-    /// A store path: `/nix/store/<digest>-<name>`.
+    /// A store path: `/nix/store/<hash part>-<name>`.
     type store-path = string;
 
-    /// Store objects as `nix-store --export` writes them, each after the paths it refers to, and
-    /// how the stream ended.
-    type exported = tuple<stream<u8>, future<result<_, error>>>;
+    /// Returns the narinfo of `path`, its NAR uncompressed and signed by the builder's key, or
+    /// none if the store does not hold `path` and the builder does not build it. `serial` is the
+    /// serial of the requester's declaration. Answers `retry` while the builder builds `path`, or
+    /// while its declaration is older than the requester's; and `reject`, naming the builder's
+    /// declaration, once the build failed.
+    narinfo: async func(serial: u64, path: store-path) -> result<option<string>, error>;
 
-    /// Returns the closure of `paths`: each path and every path it refers to, directly or not, as
-    /// `nix-store --query --requisites` prints it. Answers `retry` for a path the store is
-    /// making, and `reject` for one it does not hold and will not make.
-    requisites: async func(serial: u64, paths: list<store-path>)
-        -> result<list<store-path>, error>;
+    /// Returns the NAR of `path`, uncompressed. Answers `retry` for a path the store does not
+    /// hold.
+    nar: async func(path: store-path) -> result<contents, error>;
+}
+
+/// A builder's nix store, to which the operator copies the derivations it builds. A builder's
+/// `nix` exports it, and no component imports it: the operator alone adds to a builder's store.
+interface copy {
+    use locket:kernel/types@3.0.0.{error, contents};
+    use cache.{store-path};
 
     /// Returns those of `paths` the store does not hold.
     missing: async func(paths: list<store-path>) -> result<list<store-path>, error>;
 
-    /// Returns `paths`, each after the paths it refers to, answering as `requisites` does for a
-    /// path the store does not hold.
-    %export: async func(serial: u64, paths: list<store-path>) -> result<exported, error>;
-}
-
-/// A nix store that takes store objects copied to it, as `nix copy --to` copies them. A builder's
-/// `nix` exports it, and no component imports it: the operator alone copies to a builder the
-/// derivations it builds.
-interface copy {
-    use locket:kernel/types@3.0.0.{error};
-    use store.{exported};
-
-    /// Adds each store object of `content` the store does not hold.
-    %import: async func(content: exported) -> result<_, error>;
+    /// Adds each store object of `narinfos` that the store does not hold: `nars` is the NAR of
+    /// each, uncompressed, one after the other in the order of `narinfos`, each as long as its
+    /// narinfo's `NarSize`. Each path an object refers to is in the store or among `narinfos`.
+    add: async func(narinfos: list<string>, nars: contents) -> result<_, error>;
 }

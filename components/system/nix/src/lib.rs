@@ -1,5 +1,5 @@
 //! `nix`: builds the store paths that the declaration assigns to this builder's platforms, and
-//! serves its store.
+//! serves its store as a nix binary cache.
 //!
 //! Its `wasi:cli/run` subscribes to `locket:declaration@6` ([`system::reconcile`]). For each
 //! declaration that becomes the newest, it goes through the store paths this builder builds
@@ -13,31 +13,43 @@
 //! it owns in [`ROOTS`](system::store::ROOTS) to match what it builds, so that nix's garbage
 //! collector can delete paths that no declaration needs.
 //!
-//! It exports `locket:nix/store` over the host's store. A request for a path missing from the
-//! store is answered as `build::answer` decides under the newest declaration
-//! ([`locket::declaration`]): `retry` while the path is being built, if no declaration has been
-//! received, or if the requester's declaration is newer; and `reject` once its build has failed. It also exports `locket:nix/copy`, which no
-//! component imports, so only the operator can add to the store.
+//! It exports `locket:nix/cache` over the host's store. The narinfo of a path the store holds is
+//! the store's registration of it ([`store::registrations`]), its NAR uncompressed, signed by the
+//! key the component derives through `locket:kernel/identity` for `nix-cache`, under the name the
+//! newest declaration ([`locket::declaration`]) gives the builder's key; its NAR is
+//! `nix-store --dump`'s. A request for a path missing from the store is answered as
+//! `build::answer` decides under the newest declaration: no narinfo for a path the builder does
+//! not build; `retry` while the path is being built, if no declaration has been received, or if
+//! the requester's declaration is newer; and `reject` once its build has failed. It also exports
+//! `locket:nix/copy`, which no component imports, so only the operator can add to the store: it
+//! writes what the operator sends to a [`Cache`] and adds it with `nix copy`.
 
 mod build;
 
 use std::sync::Arc;
 
+use bindings::exports::locket::nix::cache::{self as served, Contents};
 use bindings::exports::locket::nix::copy;
-use bindings::exports::locket::nix::store::{self as served, Exported};
 use bindings::exports::wasi::cli::run;
+use locket::identity::{self, Purpose};
 use locket::schema::database::Offset;
 use locket::schema::declaration::{Built, Declaration};
+use locket::schema::nix::narinfo::NarInfo;
 use locket::schema::nix::{Build, BuildStage, StorePath};
 use locket::schema::{Name, Report, Transient as _};
 use locket::types::Error;
 use locket::{Topic, setting};
+use system::cache::{Cache, Trust};
 use system::log::{nix, output};
 use system::{Result, store};
+use zeroize::Zeroizing;
 
-use crate::build::{Act, BUILT};
+use crate::build::{Act, BUILT, Refusal};
 
-/// The component: it exports `wasi:cli/run`, `locket:nix/store` and `locket:nix/copy`.
+/// The name of the [`Cache`] that the operator's objects are written to.
+const ADDED: &str = "add";
+
+/// The component: it exports `wasi:cli/run`, `locket:nix/cache` and `locket:nix/copy`.
 struct Nix;
 
 impl run::Guest for Nix {
@@ -118,25 +130,43 @@ async fn realise(built: &Built) -> Result<()> {
 }
 
 impl served::Guest for Nix {
-    async fn requisites(
-        serial: u64,
-        paths: Vec<String>,
-    ) -> std::result::Result<Vec<String>, Error> {
-        let paths = parsed(paths)?;
-        serves(serial, &paths).await?;
-        let closure = store::requisites(&paths).await.map_err(answered)?;
-        Ok(strings(closure))
+    async fn narinfo(serial: u64, path: String) -> std::result::Result<Option<String>, Error> {
+        let path: StorePath = path.parse()?;
+        let lacking = store::missing(std::slice::from_ref(&path))
+            .await
+            .map_err(answered)?;
+        if !lacking.is_empty() {
+            refused(serial, &path).await?;
+            return Ok(None);
+        }
+        let host: Name = setting(locket::schema::setting::HOST)?;
+        let declaration = locket::declaration().ok_or(Refusal::Undeclared)?;
+        let builder = (declaration.builders.iter()).find(|builder| builder.host == host);
+        let builder = builder.ok_or(Refusal::Unbuilding {
+            held: declaration.serial,
+            serial,
+        })?;
+        let registered = store::registrations(std::slice::from_ref(&path)).await;
+        let mut narinfo = registered
+            .map_err(answered)?
+            .into_iter()
+            .find(|narinfo| narinfo.path == path)
+            .ok_or(Refusal::Absent { path })?;
+        let secret = Zeroizing::new(identity::derive(Purpose::NixCache).await?);
+        let secret: &[u8; 32] = secret.as_slice().try_into().map_err(|_| Refusal::Keyless)?;
+        narinfo.sign(&builder.key.name, secret);
+        Ok(Some(narinfo.to_string()))
     }
 
-    async fn missing(paths: Vec<String>) -> std::result::Result<Vec<String>, Error> {
-        let missing = store::missing(&parsed(paths)?).await.map_err(answered)?;
-        Ok(strings(missing))
-    }
-
-    async fn export(serial: u64, paths: Vec<String>) -> std::result::Result<Exported, Error> {
-        let paths = parsed(paths)?;
-        serves(serial, &paths).await?;
-        let (content, child) = store::export(&paths).await.map_err(answered)?;
+    async fn nar(path: String) -> std::result::Result<Contents, Error> {
+        let path: StorePath = path.parse()?;
+        let lacking = store::missing(std::slice::from_ref(&path))
+            .await
+            .map_err(answered)?;
+        if !lacking.is_empty() {
+            return Err(Refusal::Absent { path }.into());
+        }
+        let (content, child) = store::dump(&path).await.map_err(answered)?;
         let (end, ended) = bindings::wit_future::new::<std::result::Result<(), Error>>(cut);
         wit_bindgen::spawn_local(async move {
             drop(end.write(child.wait().await.map_err(answered)).await);
@@ -146,24 +176,49 @@ impl served::Guest for Nix {
 }
 
 impl copy::Guest for Nix {
-    async fn import(content: Exported) -> std::result::Result<(), Error> {
-        let (content, end) = content;
-        let imported = store::import(content).await;
+    async fn missing(paths: Vec<String>) -> std::result::Result<Vec<String>, Error> {
+        let missing = store::missing(&parsed(&paths)?).await.map_err(answered)?;
+        Ok(missing.into_iter().map(String::from).collect())
+    }
+
+    async fn add(narinfos: Vec<String>, nars: Contents) -> std::result::Result<(), Error> {
+        let (mut nars, end) = nars;
+        let narinfos = (narinfos.iter())
+            .map(|narinfo| narinfo.parse::<NarInfo>())
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let paths: Vec<StorePath> = narinfos
+            .iter()
+            .map(|narinfo| narinfo.path.clone())
+            .collect();
+        let lacking = store::missing(&paths).await.map_err(answered)?;
+        let cache = Cache::create(ADDED).await.map_err(answered)?;
+        for narinfo in &narinfos {
+            cache.take(narinfo, &mut nars).await.map_err(answered)?;
+        }
+        let rest = nars.collect().await;
         end.await?;
-        imported.map_err(answered)
+        if !rest.is_empty() {
+            return Err(answered(system::Error::Invalid {
+                what: "NARs",
+                value: format!("{} bytes after the last NAR", rest.len()),
+            }));
+        }
+        if !lacking.is_empty() {
+            cache
+                .copy(&lacking, Trust::Operator)
+                .await
+                .map_err(answered)?;
+        }
+        cache.remove().await.map_err(answered)
     }
 }
 
-/// Returns an error explaining why this builder cannot serve `paths` to a requester under the
-/// declaration of `serial` now, if one of them is missing from its store, as [`build::answer`]
-/// decides under the newest declaration.
-async fn serves(serial: u64, paths: &[StorePath]) -> std::result::Result<(), Error> {
-    let lacking = store::missing(paths).await.map_err(answered)?;
-    let Some(path) = lacking.first() else {
-        return Ok(());
-    };
+/// Returns the refusal of a request for `path`, missing from the store, made under the
+/// declaration of `serial`, as [`build::answer`] decides under the newest declaration; or
+/// nothing, where the builder does not build `path` and so has no narinfo of it.
+async fn refused(serial: u64, path: &StorePath) -> std::result::Result<(), Error> {
     let host: Name = setting(locket::schema::setting::HOST)?;
-    let declaration = locket::declaration().ok_or_else(|| Error::Retry("no declaration".into()))?;
+    let declaration = locket::declaration().ok_or(Refusal::Undeclared)?;
     let built = build::making(&declaration, &host, path);
     let last = match built {
         Some(built) => Topic::<Build>::new().get(&built.derivation.path).await?,
@@ -171,7 +226,7 @@ async fn serves(serial: u64, paths: &[StorePath]) -> std::result::Result<(), Err
     };
     let last = last.and_then(|event| event.value);
     let act = build::next(&declaration, built, last.as_ref());
-    Err(build::answer(&declaration, serial, &act, path))
+    Ok(build::answer(&declaration, serial, &act, path)?)
 }
 
 /// Converts `error` into the error a request returns.
@@ -179,21 +234,15 @@ fn answered(error: system::Error) -> Error {
     Error::from(error)
 }
 
-/// Returns the result of an export whose program ended without writing its result.
+/// Returns the result of a NAR whose program ended without writing its result.
 fn cut() -> std::result::Result<(), Error> {
-    Err(Error::Retry("export ended early".into()))
+    Err(Refusal::Cut.into())
 }
 
 /// Returns `paths` as store paths.
-fn parsed(paths: Vec<String>) -> std::result::Result<Vec<StorePath>, Error> {
+fn parsed(paths: &[String]) -> std::result::Result<Vec<StorePath>, Error> {
     let parsed = paths.iter().map(|path| path.parse::<StorePath>());
-    let parsed: locket::schema::Result<Vec<StorePath>> = parsed.map(|path| Ok(path?)).collect();
-    parsed
-}
-
-/// Returns `paths` as strings, the form `locket:nix/store` uses.
-fn strings(paths: Vec<StorePath>) -> Vec<String> {
-    paths.into_iter().map(String::from).collect()
+    Ok(parsed.collect::<std::result::Result<_, _>>()?)
 }
 
 /// The wit-bindgen bindings for the world in `world.wit`, and the export of [`Nix`].
@@ -212,6 +261,7 @@ mod bindings {
             "locket:kernel/types@3.0.0": ::locket::types,
             "locket:database/database@1.0.0": ::locket::database,
             "locket:kernel/proc@3.0.0": ::locket::proc,
+            "locket:kernel/identity@3.0.0": ::locket::identity,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,

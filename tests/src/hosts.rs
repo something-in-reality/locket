@@ -23,12 +23,13 @@ use crate::nix::Nix;
 use crate::programs::Programs;
 
 /// The directories every host's image contains, which the release's grants refer to.
-const IMAGE: [&str; 6] = [
+const IMAGE: [&str; 7] = [
     "nix/store",
     "nix/var/nix/gcroots",
     "proc/sys/kernel/random",
     "run/locket",
     "run/secrets",
+    "var/cache/locket/nix",
     "var/log/locket",
 ];
 
