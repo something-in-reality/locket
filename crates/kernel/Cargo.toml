@@ -57,3 +57,6 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
 # Components written as text, in the tests of the link, the codec and the instances.
 wasmtime = { workspace = true, features = ["wat"] }
+# The codec's values against their serde counterparts.
+proptest.workspace = true
+proptest-derive.workspace = true

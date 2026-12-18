@@ -98,11 +98,14 @@ pub(crate) fn functions(
             ComponentItem::ComponentFunc(func) => {
                 func.params()
                     .try_for_each(|(_, ty)| codec::carried(&ty))
+                    .map_err(wasmtime::Error::from)
                     .map_err(refused)?;
                 answers(&func).map_err(refused)?;
                 functions.push(name.to_owned());
             }
-            ComponentItem::Type(ty) => codec::carried(&ty).map_err(refused)?,
+            ComponentItem::Type(ty) => (codec::carried(&ty))
+                .map_err(wasmtime::Error::from)
+                .map_err(refused)?,
             ComponentItem::Resource(_) => {
                 bail!("`{interface}` has the resource `{name}`, which is not carried")
             }
@@ -121,7 +124,7 @@ fn answers(func: &ComponentFunc) -> wasmtime::Result<()> {
     if !result.err().as_ref().is_some_and(codec::is_error) {
         bail!("a linked function fails with `variant {{ retry(string), reject(string) }}`");
     }
-    codec::carried(&results[0])
+    Ok(codec::carried(&results[0])?)
 }
 
 /// Sends the request made of `params`, to `function`, to `target`, and writes the response, or

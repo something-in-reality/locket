@@ -3046,6 +3046,8 @@ dependencies = [
  "p256",
  "parking_lot",
  "postcard",
+ "proptest",
+ "proptest-derive",
  "rand",
  "schema",
  "serde",
