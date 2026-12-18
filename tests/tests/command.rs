@@ -252,24 +252,25 @@ fn one_deploy_runs_at_a_time_on_a_machine() {
 }
 
 #[test]
-fn a_deploy_after_another_published_is_superseded() {
+fn a_deploy_reserves_its_serial_before_it_hands_any_host_its_declaration() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let serial = sim.declaration().serial;
+        let serial = sim.declaration().serial + 1;
         let guest = sim.host(&GUEST);
         guest.stop().await;
         sim.nix().change(&CLOUD);
-        let another = async {
-            sim.until(async || (sim.declaration().serial > serial).then_some(()))
+        let handed = async {
+            let cloud = sim.host(&CLOUD);
+            sim.until(async || (cloud.serial() == Some(serial)).then_some(()))
                 .await;
-            let another = sim.unstated(|declaration| declaration.serial += 1);
-            sim.operator().publish(&another).await.expect("published");
-            sim.partition(&GUEST, &CLOUD);
+            let published = sim.records(&Envelope::TOPIC).await.into_iter();
+            let published = published.filter_map(|record| record.decode::<Envelope>().ok()?.value);
+            let serials: Vec<u64> = published.map(|envelope| envelope.serial).collect();
             guest.start().await;
+            serials
         };
-        let (deployed, ()) = tokio::join!(sim.run(deploy(true)), another);
-        sim.heal(&GUEST, &CLOUD);
-        assert_matches!(deployed.exit, Err(Refusal::Superseded));
+        let (_, published) = tokio::join!(sim.run(deploy(true)), handed);
+        assert!(published.contains(&serial), "{published:?}");
     });
 }
 

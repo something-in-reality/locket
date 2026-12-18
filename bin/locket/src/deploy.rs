@@ -356,13 +356,14 @@ struct Deploy<'a> {
 impl Deploy<'_> {
     /// Applies the plan, given the `observed` state and the person's `consent`, in one line: asks
     /// the person; creates the planned machines and applies the buckets', the records' and the
-    /// accounts' changes; signs the declaration; sends it to each host that is behind; plans each
-    /// late zone once, with the addresses now known, and applies what it was consented; copies
-    /// to each builder; publishes; sends the declaration again to each guest that did not accept
-    /// it, which its Mac makes when it switches to the published declaration; and follows the
-    /// hosts. A host whose machine was not created is not sent the declaration, and the publish
-    /// waits for every copy. Returns [`Exit::Failed`] if an action failed or did not run, and
-    /// otherwise how following the hosts ended.
+    /// accounts' changes; signs the declaration and, where the database answered, reserves its
+    /// serial by publishing it; sends it to each host that is behind; plans each late zone once,
+    /// with the addresses now known, and applies what it was consented; copies to each builder;
+    /// publishes a declaration not yet published; sends the declaration again to each guest that
+    /// did not accept it, which its Mac makes when it switches to the declaration; and follows
+    /// the hosts. A host whose machine was not created is not sent the declaration, and a publish
+    /// after the hosts waits for every copy. Returns [`Exit::Failed`] if an action failed or did
+    /// not run, and otherwise how following the hosts ended.
     ///
     /// # Errors
     ///
@@ -386,6 +387,11 @@ impl Deploy<'_> {
             let line = Line::status("Signing", format!("declaration (serial {serial})"));
             writeln!(out, "{line}")?;
             self.sign()?;
+        }
+        let published = (observed.running.as_ref()).is_some_and(|running| running.published);
+        let reserved = signs && self.current().logged.is_some();
+        if reserved {
+            self.publish(out).await?;
         }
         let declaration = self.current().declaration.clone();
         let held = observed.addresses();
@@ -421,18 +427,27 @@ impl Deploy<'_> {
         if !copied {
             return Ok(Exit::Failed);
         }
-        let published = (observed.running.as_ref()).is_some_and(|running| running.published);
-        if signs || !published {
-            let serial = self.current().declaration.serial;
-            let line = Line::status("Publishing", format!("declaration (serial {serial})"));
-            writeln!(out, "{line}")?;
-            publish(self.operator, self.local, self.current()).await?;
+        if !reserved && (signs || !published) {
+            self.publish(out).await?;
         }
         let unmade = self.hand(&guests, &lost, |_| QUIET, out).await?;
         self.refused(&unmade, out)?;
         let unmade: BTreeSet<Name> = unmade.into_iter().chain(lost).collect();
         let followed = watch::follow(self.local, &declaration, &unmade, out).await?;
         Ok(if failed { Exit::Failed } else { followed })
+    }
+
+    /// Publishes the declaration the hosts are moved to ([`publish`]), and writes that it does to
+    /// `out`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`publish`] and of `out`.
+    async fn publish(&self, out: &mut (dyn Write + Send)) -> Result<()> {
+        let serial = self.current().declaration.serial;
+        let line = Line::status("Publishing", format!("declaration (serial {serial})"));
+        writeln!(out, "{line}")?;
+        publish(self.operator, self.local, self.current()).await
     }
 
     /// Asks the person the plan's question at the terminal.

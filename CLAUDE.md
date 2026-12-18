@@ -80,7 +80,8 @@ files ──nix──▶ evaluation ──manifest──▶ declaration ──ke
 3. The command shows what will change and each provider's plan. Nothing outside the locket
    changes until a person approves.
 4. Providers apply their plans: machines, DNS records, buckets.
-5. The command signs the declaration, sends it to each host, and publishes it to the database.
+5. The command signs the declaration, sends it to each host, and publishes it to the database;
+   where the database answers, it publishes first, which reserves the serial.
 6. The builder of each platform builds what its hosts need. Each host fetches its system and
    switches to it. Each kernel loads the components assigned to its host.
 7. Every step is recorded as an event. The command follows the events until every host runs the
