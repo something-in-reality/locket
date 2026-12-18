@@ -169,9 +169,19 @@ settings and grants; and each topic with its retention.
 
 - It is a function of the files and of the resources that exist. A declaration equal to the one
   running is not signed again. A locket's first declaration has serial 1.
+- The command signs a declaration as its *envelope*: the serial, each host's system, the format
+  of the body (the declaration's encoding), the body's BLAKE3 hash, and the signature of these.
+  The envelope's layout never changes, and a test pins its bytes, so a kernel of any version
+  verifies any envelope and learns each host's system from it.
 - A host applies the newest declaration signed by the locket's key whose serial is higher than
   its current one, whether it reads it from the database or receives it from the operator or
-  another member. It stores the declaration on disk and can start without the database.
+  another member. It stores the declaration on disk and can start without the database. A
+  kernel that verifies an envelope whose format it cannot read stores it beside the declaration
+  it applies and reports itself failed (`unsupported declaration format N`); its `nixos` or
+  `nix-darwin` installs the system the envelope names, which the builders of the applied
+  declaration build. That is how version N installs N+1.
+- A component learns the declarations from its own kernel, through `locket:kernel/host`, so a
+  declaration handed to a host takes effect there before it is published.
 - The declaration determines every *route* (which export an import reaches), every admission
   (whether a request from another host is one the declaration allows), and every placement. No
   other code makes these decisions.
@@ -190,6 +200,7 @@ same style.
 | `wasi:filesystem` | The kernel | Directories on the host, or a private directory the host keeps for it |
 | `wasi:http/client` | `edge` | Authorities it calls over `https`, on 443 or a configured port, which the kernel admits each request by; `edge` refuses every local address |
 | `locket:kernel/apps` | The kernel, to the components of its own host | Nothing; it reaches the `wasi:http/handler` of the app it names |
+| `locket:kernel/host` | The kernel of its own host | Nothing; it answers the declarations that kernel stores |
 | `wasi:config/store` | The kernel | Its settings |
 | `locket:kernel/identity` | The kernel | Audiences it may request a token for |
 | `locket:database` | `database` | Topics, each for reading or writing; reading an event grants reading its body |
@@ -259,8 +270,9 @@ exactly what the newest signed declaration specifies.
   host with no declaration has the locket's key as its only member. Connections are accepted only
   from members, and each member may hold a bounded number of connections. A request is admitted by
   its route, and a declaration by its signature.
-- The kernel is itself a component: it reads `locket.declaration.v7`, and publishes
-  `locket.status.v4` and its components' standard error as `locket.diagnostic.v3`, through its route
+- The kernel is itself a component: it reads `locket.declaration.v8`, serves
+  `locket:kernel/host` (a declaration handed over, and the declarations it stores), and publishes
+  `locket.status.v5` and its components' standard error as `locket.diagnostic.v3`, through its route
   to `database`, admitted like any component's requests. It knows no other native component:
   `locketd`, the command and the tests register `database` by name.
 - The kernel knows nothing of nix, of vendors, or of what a topic contains. WIT is the boundary
@@ -313,10 +325,10 @@ events up to an offset, so that a follower declared the primary loses only the e
 
 | Topic | Key | Contents | Retention | Producer |
 |---|---|---|---|---|
-| `locket.declaration.v7` | none | The signed declaration | Forever | The command |
+| `locket.declaration.v8` | none | The envelope, with the declaration as its body | Forever | The command |
 | `locket.build.v3` | A derivation | A build's serial, stage and outcome | A period | `nix` |
 | `locket.switch.v4` | A host | A switch's serial, stage and outcome | A period | `nixos`, `nix-darwin` |
-| `locket.status.v4` | A host | What its kernel runs, and its addresses | Compacted | `kernel` |
+| `locket.status.v5` | A host | What its kernel runs, and its addresses | Compacted | `kernel` |
 | `locket.diagnostic.v3` | none | A line a component wrote to standard error, and the number of lines dropped before it; the host is the author's | A period | `kernel` |
 | `locket.certificate.v4` | A hostname | Its certificate chain | A certificate's lifetime | `edge` on the first edge |
 

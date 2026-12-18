@@ -144,7 +144,7 @@ impl Standing {
             Standing::Unbuilt { .. }
             | Standing::Reverted(_)
             | Standing::Waiting {
-                state: State::Restarting(_),
+                state: State::Restarting(_) | State::Failed(_),
                 ..
             } => Progress::Failed,
             Standing::Silent
@@ -198,6 +198,7 @@ fn serving(host: &Name, component: &Name, state: &State) -> Line {
         State::Restarting(ended) => Line::error(format!("{on} is restarting: {ended}")),
         State::Replacing(Some(ended)) => Line::status("Replacing", format!("{on}: {ended}")),
         State::Replacing(None) => Line::status("Replacing", on),
+        State::Failed(reason) => Line::error(format!("{on} failed: {reason}")),
     }
 }
 

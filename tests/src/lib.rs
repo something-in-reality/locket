@@ -59,9 +59,9 @@ use parking_lot::{Mutex, MutexGuard};
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use rustls::pki_types::{CertificateDer, ServerName};
-use schema::database::{Record, Start, Subscription, Topic};
-use schema::declaration::{Declaration, Platform, Signed};
-use schema::kernel::{Diagnostic, State, Status};
+use schema::database::{Database as _, Offset, Put, Record, Start, Subscription, Topic};
+use schema::declaration::{Declaration, Envelope, Platform};
+use schema::kernel::{Declare, Diagnostic, State, Status};
 use schema::nix::{Attempt, Build, Switch};
 use schema::{Event, Name, Placement, Principal, TopicName};
 use schema::{Request, native};
@@ -886,6 +886,25 @@ impl Client {
     pub fn topic<E>(&self) -> Topic<E, database::Client> {
         Topic::from(self.database())
     }
+
+    /// Publishes the declaration that `declare` hands over on `locket.declaration.v8`: its
+    /// envelope as the event's value, and its body. Returns the event's offset.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database's error.
+    pub async fn publish(&self, declare: &Declare) -> Result<Offset, database::Error> {
+        let body = Bytes::from(declare.body.clone());
+        let put = Put {
+            topic: Envelope::TOPIC,
+            key: None,
+            value: Some(schema::encode(&declare.envelope)),
+            body: Some(futures::StreamExt::boxed(futures::stream::iter([Ok(body)]))),
+            expected: None,
+        };
+        let appended = self.database.append(vec![put]).await?;
+        appended.map_err(|conflict| schema::database::Error::Conflict(conflict).into())
+    }
 }
 
 /// An event that records an attempt at finite work required by a declaration.
@@ -950,7 +969,9 @@ impl Sim {
         let kept = runs.flatten().flatten().filter_map(|run| {
             let file = run.path().join(self.locket.as_str()).join(native::KERNEL);
             let bytes = std::fs::read(file.join("declaration")).ok()?;
-            schema::decode::<Signed>(&bytes).ok()?.open(&id).ok()
+            let kept = schema::decode::<Vec<(Envelope, Vec<u8>)>>(&bytes).ok()?;
+            let mut opened = kept.iter().rev();
+            opened.find_map(|(envelope, body)| envelope.open(body, &id).ok())
         });
         let kernels = self
             .hosts
@@ -962,26 +983,28 @@ impl Sim {
             .max_by_key(|declaration| declaration.serial)
     }
 
-    /// Returns the running declaration edited by `edit` and signed by the locket's key, without
-    /// sending it anywhere. Use it only for a declaration that no files can produce, such as a
-    /// newer serial that changes nothing, an older serial, or a component that no flake builds. A
-    /// test whose declaration can be written as files writes them and deploys instead. A test
-    /// sends the result with the operator's [`Declare`](schema::kernel::Declare), or publishes it
-    /// on the operator's log.
+    /// Returns the running declaration edited by `edit` and signed by the locket's key, as the
+    /// request that hands it to a kernel, without sending it anywhere. Use it only for a
+    /// declaration that no files can produce, such as a newer serial that changes nothing, an
+    /// older serial, or a component that no flake builds. A test whose declaration can be written
+    /// as files writes them and deploys instead. A test sends the result to a kernel, or publishes
+    /// it with the operator's [`Client::publish`].
     ///
     /// # Panics
     ///
     /// Panics if no declaration is stored.
     #[must_use]
-    pub fn unstated(&self, edit: impl FnOnce(&mut Declaration)) -> Signed {
+    pub fn unstated(&self, edit: impl FnOnce(&mut Declaration)) -> Declare {
         let mut declaration = self.declaration();
         edit(&mut declaration);
         self.sign(&declaration)
     }
 
-    /// Returns `declaration` signed by the locket's key.
-    fn sign(&self, declaration: &Declaration) -> Signed {
-        Signed::sign(declaration, &self.root.child(&self.locket))
+    /// Returns `declaration` signed by the locket's key, as the request that hands it to a
+    /// kernel.
+    fn sign(&self, declaration: &Declaration) -> Declare {
+        let (envelope, body) = Envelope::seal(declaration, &self.root.child(&self.locket));
+        Declare { envelope, body }
     }
 
     /// Edits the locket's file, as nix evaluates it, as a person edits `locket.nix`.
@@ -1175,7 +1198,8 @@ impl Sim {
         if let Some(newest) = self.running() {
             let kept = self.operator.declaration().map(|kept| kept.serial);
             if kept.is_none_or(|kept| kept < newest.serial) {
-                drop(self.operator.declare(self.sign(&newest)));
+                let Declare { envelope, body } = self.sign(&newest);
+                drop(self.operator.declare(envelope, body));
             }
         }
     }
@@ -1375,8 +1399,9 @@ impl Sim {
             .start()
             .await
             .expect("the stranger's kernel starts");
+        let Declare { envelope, body } = self.sign(&self.declaration());
         kernel
-            .declare(self.sign(&self.declaration()))
+            .declare(envelope, body)
             .expect("the stranger holds the declaration");
         let sender = Name::from_static(native::KERNEL);
         let principal = Principal::Component(Placement {

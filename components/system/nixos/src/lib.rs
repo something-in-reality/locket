@@ -1,7 +1,7 @@
 //! `nixos`: switches a NixOS host to the system configured in the declaration, with a rollback
 //! that reverts an unconfirmed switch, and confirms each counted boot of the host.
 //!
-//! Its `wasi:cli/run` subscribes to `locket.declaration.v7` ([`system::reconcile`]). For each
+//! Its `wasi:cli/run` follows its kernel's declarations ([`system::reconcile`]). For each
 //! declaration that becomes the newest, it switches the host with [`host::switch`] on the
 //! platform `Nixos`. It observes the host (the systems its links point to, its boot id, the
 //! assessment of its boot and whether the boot is confirmed, the rollback's units, and the
@@ -23,7 +23,7 @@ mod switch;
 use std::sync::Arc;
 
 use bindings::exports::wasi::cli::run;
-use locket::schema::declaration::Declaration;
+use locket::Declared;
 use locket::schema::nix::{Stage, StorePath, SwitchError};
 use locket::schema::{Report, Transient as _};
 use locket::{Process, setting};
@@ -57,10 +57,10 @@ impl run::Guest for Component {
     }
 }
 
-/// Switches the host to the system configured in `declaration`, until no step remains.
-async fn round(declaration: Arc<Declaration>) -> Result<()> {
+/// Switches the host to the system configured in `declared`, until no step remains.
+async fn round(declared: Arc<Declared>) -> Result<()> {
     let period: ConfirmTimeout = setting(CONFIRM_TIMEOUT)?;
-    host::switch(Nixos { period }, &declaration).await
+    host::switch(Nixos { period }, &declared).await
 }
 
 /// The NixOS platform used by a round to switch a host, with the rollback's [`ConfirmTimeout`].
@@ -275,6 +275,7 @@ mod bindings {
         with: {
             "locket:kernel/types@3.0.0": ::locket::types,
             "locket:database/database@2.0.0": ::locket::database,
+            "locket:kernel/host@3.0.0": ::locket::host,
             "locket:kernel/proc@3.0.0": ::locket::proc,
             "locket:nix/cache@4.0.0": ::system::store::nix::cache,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,

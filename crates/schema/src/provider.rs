@@ -26,7 +26,7 @@ use std::str::FromStr;
 
 use crate::{ParseError, Request};
 
-/// The wit-bindgen types of `locket:infrastructure/types`.
+/// The wit-bindgen types of `locket:infrastructure/types` and `locket:kernel/host`.
 pub(crate) mod bindings {
     wit_bindgen::generate!({
         inline: r#"
@@ -34,6 +34,7 @@ pub(crate) mod bindings {
 
             world values {
                 import locket:infrastructure/types@3.0.0;
+                import locket:kernel/host@3.0.0;
             }
         "#,
         path: ["../locket/wit"],

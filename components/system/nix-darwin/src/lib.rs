@@ -1,7 +1,7 @@
 //! `nix-darwin`: switches a Mac to the declaration, as `darwin-rebuild switch` does, with no
 //! rollback.
 //!
-//! Its `wasi:cli/run` subscribes to `locket.declaration.v7` ([`system::reconcile`]). For each
+//! Its `wasi:cli/run` follows its kernel's declarations ([`system::reconcile`]). For each
 //! declaration that becomes the newest, it switches the Mac with [`host::switch`] on the
 //! platform `Darwin`. It observes the system the Mac is running and the activation's launchd
 //! job, performs the step returned by `switch::next` through `proc`, and observes again, until
@@ -19,10 +19,10 @@ mod switch;
 use std::sync::Arc;
 
 use bindings::exports::wasi::cli::run;
+use locket::Declared;
 use locket::Process;
 use locket::proc::Command;
 use locket::schema::Report;
-use locket::schema::declaration::Declaration;
 use locket::schema::nix::{Stage, StorePath};
 use system::Result;
 use system::host::{self, Acted, Links, Platform, Step, taken};
@@ -47,9 +47,9 @@ impl run::Guest for Component {
     }
 }
 
-/// Switches the Mac to the system configured in `declaration`, until no step remains.
-async fn round(declaration: Arc<Declaration>) -> Result<()> {
-    host::switch(Darwin::default(), &declaration).await
+/// Switches the Mac to the system configured in `declared`, until no step remains.
+async fn round(declared: Arc<Declared>) -> Result<()> {
+    host::switch(Darwin::default(), &declared).await
 }
 
 /// The nix-darwin platform used by a round to switch a Mac. It records the serial of the switch
@@ -144,6 +144,7 @@ mod bindings {
         with: {
             "locket:kernel/types@3.0.0": ::locket::types,
             "locket:database/database@2.0.0": ::locket::database,
+            "locket:kernel/host@3.0.0": ::locket::host,
             "locket:kernel/proc@3.0.0": ::locket::proc,
             "locket:nix/cache@4.0.0": ::system::store::nix::cache,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,

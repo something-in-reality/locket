@@ -13,7 +13,7 @@ use kernel::Message;
 use manifest::{Locket, Role};
 use schema::certificate::Certificate;
 use schema::database::{Start, Table};
-use schema::declaration::{Declaration, Platform, Signed};
+use schema::declaration::{Declaration, Envelope, Platform};
 use schema::kernel::{Declare, Declared, Diagnostic, Ended, State, Status};
 use schema::native;
 use schema::nix::{Stage, Switch};
@@ -130,12 +130,14 @@ fn stalled() -> Message<Prove> {
     held
 }
 
-/// Returns the running declaration edited by `edit`, signed by a key that is not the locket's.
-fn forged(sim: &Sim, edit: impl FnOnce(&mut Declaration)) -> Signed {
+/// Returns the running declaration edited by `edit`, signed by a key that is not the locket's, as
+/// the request that hands it to a kernel.
+fn forged(sim: &Sim, edit: impl FnOnce(&mut Declaration)) -> Declare {
     let mut declaration = sim.declaration();
     edit(&mut declaration);
     let other = schema::test::root(!sim.seed()).child(&schema::test::LOCKET);
-    Signed::sign(&declaration, &other)
+    let (envelope, body) = Envelope::seal(&declaration, &other);
+    Declare { envelope, body }
 }
 
 /// Returns the state of `placement` in its host's status once `holds` returns true for it.
@@ -218,9 +220,7 @@ fn a_peer_that_is_no_member_is_refused_at_the_connection() {
         let serial = sim.declaration().serial;
         let newer = sim.unstated(|declaration| declaration.serial += 1);
         for host in HOSTS {
-            let hand = Declare {
-                signed: newer.clone(),
-            };
+            let hand = newer.clone();
             let handed = stranger.call(&kernel(host.clone()), hand).await;
             assert_matches!(handed, Err(schema::Error::Retry(_)));
             assert_eq!(sim.host(&host).serial(), Some(serial));
@@ -236,13 +236,17 @@ async fn a_peer_that_is_no_member_is_refused_at_the_connection_on_iroh() {
     let sim = started.expect("the locket starts in time");
     let stranger = timeout(STEP, sim.stranger()).await;
     let stranger = stranger.expect("the stranger starts in time");
-    let sent = timeout(STEP, stranger.call(&kernel(GUEST), Declared)).await;
+    let sent = timeout(
+        STEP,
+        stranger.call(&kernel(GUEST), Declared { after: None }),
+    )
+    .await;
     let sent = sent.expect("the stranger's call is refused in time");
     assert_matches!(sent, Err(schema::Error::Retry(_)));
     let member = sim.component(&kernel(CLOUD));
-    let sent = timeout(STEP, member.call(&kernel(GUEST), Declared)).await;
+    let sent = timeout(STEP, member.call(&kernel(GUEST), Declared { after: None })).await;
     let sent = sent.expect("the member's call is answered in time");
-    assert_matches!(sent, Ok(Some(_)));
+    assert_matches!(sent, Ok(kept) if !kept.is_empty());
 }
 
 #[test]
@@ -253,15 +257,11 @@ fn a_declaration_is_handed_by_a_member_and_admitted_by_its_signature() {
         let serial = sim.declaration().serial + 1;
         let newer = sim.unstated(|declaration| declaration.serial = serial);
         for host in HOSTS {
-            let hand = Declare {
-                signed: newer.clone(),
-            };
+            let hand = newer.clone();
             assert_matches!(member.call(&kernel(host.clone()), hand).await, Ok(_));
             assert_eq!(sim.host(&host).serial(), Some(serial));
         }
-        let forge = Declare {
-            signed: forged(&sim, |declaration| declaration.serial += 1),
-        };
+        let forge = forged(&sim, |declaration| declaration.serial += 1);
         let forged = member.call(&kernel(CLOUD), forge).await;
         assert_matches!(forged, Err(schema::Error::Reject(_)));
         assert_eq!(sim.host(&CLOUD).serial(), Some(serial));
@@ -272,13 +272,21 @@ fn a_declaration_is_handed_by_a_member_and_admitted_by_its_signature() {
 fn a_host_with_no_declaration_takes_one_from_the_lockets_key_alone() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let kept = sim.operator().call(&kernel(GUEST), Declared).await;
-        let kept = kept.expect("the kernel answers").expect("it keeps one");
+        let kept = sim
+            .operator()
+            .call(&kernel(GUEST), Declared { after: None })
+            .await;
+        let kept = kept
+            .expect("the kernel answers")
+            .pop()
+            .expect("it keeps one");
+        let kept = Declare {
+            envelope: kept.0,
+            body: kept.1,
+        };
         let serial = sim.declaration().serial;
         sim.host(&CLOUD).lose().await;
-        let hand = || Declare {
-            signed: kept.clone(),
-        };
+        let hand = || kept.clone();
         let member = sim.component(&kernel(GUEST));
         let handed = member.call(&kernel(CLOUD), hand()).await;
         assert_matches!(handed, Err(schema::Error::Retry(_)));
@@ -293,10 +301,13 @@ fn the_operator_is_whoever_holds_the_lockets_key() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         for host in HOSTS {
-            let declared = sim.operator().call(&kernel(host), Declared).await;
-            assert_matches!(declared, Ok(Some(_)));
+            let declared = sim
+                .operator()
+                .call(&kernel(host), Declared { after: None })
+                .await;
+            assert_matches!(declared, Ok(kept) if !kept.is_empty());
         }
-        let records = sim.records(&Signed::TOPIC).await;
+        let records = sim.records(&Envelope::TOPIC).await;
         let authors: Vec<Principal> = records.into_iter().map(|record| record.author).collect();
         assert_eq!(authors, [Principal::Operator]);
     });
@@ -443,9 +454,7 @@ fn a_host_applies_a_newer_declaration_the_locket_signed() {
         let serial = sim.declaration().serial + 1;
         let newer = sim.unstated(|declaration| declaration.serial = serial);
         for host in HOSTS {
-            let hand = Declare {
-                signed: newer.clone(),
-            };
+            let hand = newer.clone();
             let handed = sim.operator().call(&kernel(host.clone()), hand).await;
             assert_matches!(handed, Ok(_));
             assert_eq!(sim.host(&host).serial(), Some(serial));
@@ -458,9 +467,7 @@ fn a_forged_declaration_is_refused() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let kept = sim.host(&GUEST).declaration();
-        let forge = Declare {
-            signed: forged(&sim, |declaration| declaration.serial += 1),
-        };
+        let forge = forged(&sim, |declaration| declaration.serial += 1);
         let forged = sim.operator().call(&kernel(GUEST), forge).await;
         assert_matches!(forged, Err(schema::Error::Reject(_)));
         assert_eq!(sim.host(&GUEST).declaration(), kept);
@@ -472,9 +479,7 @@ fn a_declaration_not_above_the_kept_serial_is_refused() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let kept = sim.host(&GUEST).declaration();
-        let older = Declare {
-            signed: sim.unstated(|declaration| declaration.serial -= 1),
-        };
+        let older = sim.unstated(|declaration| declaration.serial -= 1);
         let refused = sim.operator().call(&kernel(GUEST), older).await;
         assert_matches!(refused, Err(schema::Error::Reject(_)));
         assert_eq!(sim.host(&GUEST).declaration(), kept);
@@ -486,9 +491,15 @@ fn the_kept_declaration_handed_again_changes_nothing() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let status = sim.status(&GUEST).await;
-        let kept = sim.operator().call(&kernel(GUEST), Declared).await;
-        let kept = kept.expect("the kernel answers").expect("it keeps one");
-        let hand = Declare { signed: kept };
+        let kept = sim
+            .operator()
+            .call(&kernel(GUEST), Declared { after: None })
+            .await;
+        let (envelope, body) = kept
+            .expect("the kernel answers")
+            .pop()
+            .expect("it keeps one");
+        let hand = Declare { envelope, body };
         assert_matches!(sim.operator().call(&kernel(GUEST), hand).await, Ok(_));
         sim.settled().await;
         assert_eq!(sim.status(&GUEST).await, status);
@@ -501,8 +512,7 @@ fn a_host_applies_a_declaration_published_on_the_log() {
         let sim = Sim::new(locket()).await;
         let serial = sim.declaration().serial + 1;
         let newer = sim.unstated(|declaration| declaration.serial = serial);
-        let declarations = sim.operator().topic::<Signed>();
-        declarations.publish(&newer).await.expect("published");
+        sim.operator().publish(&newer).await.expect("published");
         for host in HOSTS {
             let host = sim.host(&host);
             sim.until(async || (host.serial() == Some(serial)).then_some(()))
@@ -546,10 +556,19 @@ fn a_host_runs_only_the_components_placed_on_it() {
 fn the_kernel_answers_the_declaration_it_keeps() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let declared = sim.operator().call(&kernel(GUEST), Declared).await;
-        let declared = declared.expect("the kernel answers").expect("it keeps one");
+        let declared = sim
+            .operator()
+            .call(&kernel(GUEST), Declared { after: None })
+            .await;
+        let (envelope, body) = declared
+            .expect("the kernel answers")
+            .pop()
+            .expect("it keeps one");
         let locket = schema::test::root(sim.seed()).child(&schema::test::LOCKET);
-        assert_eq!(declared.open(&locket.id()).ok(), Some(sim.declaration()));
+        assert_eq!(
+            envelope.open(&body, &locket.id()).ok(),
+            Some(sim.declaration())
+        );
     });
 }
 
@@ -675,9 +694,12 @@ fn a_request_to_an_unreached_host_is_answered_retry() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let guest = sim.component(&kernel(GUEST));
-        assert_matches!(guest.call(&kernel(CLOUD), Declared).await, Ok(_));
+        assert_matches!(
+            guest.call(&kernel(CLOUD), Declared { after: None }).await,
+            Ok(_)
+        );
         sim.partition(&GUEST, &CLOUD);
-        let unreached = guest.call(&kernel(CLOUD), Declared).await;
+        let unreached = guest.call(&kernel(CLOUD), Declared { after: None }).await;
         assert_matches!(unreached, Err(schema::Error::Retry(_)));
     });
 }
@@ -687,7 +709,7 @@ fn a_request_before_any_declaration_is_answered_retry() {
     each_seed(async || {
         let sim = Sim::builder(locket()).undeclared().start().await;
         let guest = sim.component(&kernel(GUEST));
-        let undeclared = guest.call(&kernel(CLOUD), Declared).await;
+        let undeclared = guest.call(&kernel(CLOUD), Declared { after: None }).await;
         assert_matches!(undeclared, Err(schema::Error::Retry(_)));
     });
 }
@@ -699,9 +721,7 @@ fn a_receiver_behind_the_senders_declaration_answers_retry_not_reject() {
         let unplaced = sim.component(&placed("verifier", CLOUD));
         let refused = unplaced.call(&prover, check(b"x")).await;
         assert_matches!(refused, Err(schema::Error::Reject(_)));
-        let newer = Declare {
-            signed: sim.unstated(|declaration| declaration.serial += 1),
-        };
+        let newer = sim.unstated(|declaration| declaration.serial += 1);
         assert_matches!(sim.operator().call(&kernel(CLOUD), newer).await, Ok(_));
         let behind = unplaced.call(&prover, check(b"x")).await;
         assert_matches!(behind, Err(schema::Error::Retry(_)));

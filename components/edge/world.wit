@@ -6,7 +6,8 @@ package locket:edge-component;
 /// each connection for a module's hostname to the edge of the host that serves it, through
 /// `locket:edge`. The first edge orders each certificate over ACME and publishes its chain on
 /// `locket.certificate.v4`. On every host it writes the certificates of its modules' hostnames to
-/// files, answers the relay's access check, and runs the proxy for host software, each unit
+/// files, follows its kernel's declarations through `locket:kernel/host`, answers the relay's
+/// access check, and runs the proxy for host software, each unit
 /// authenticated by the token it derives through `locket:kernel/identity`. It exports
 /// `wasi:http/client`, through which every component reaches the internet.
 world edge {
@@ -18,6 +19,7 @@ world edge {
     import wasi:filesystem/types@0.3.2;
     import wasi:filesystem/preopens@0.3.2;
     import locket:database/database@2.0.0;
+    import locket:kernel/host@3.0.0;
     import locket:kernel/identity@3.0.0;
     import locket:edge/edge@2.0.0;
 

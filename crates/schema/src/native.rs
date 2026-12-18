@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::declaration::{Grants, Mode, Signed, World};
+use crate::declaration::{Envelope, Grants, Mode, World};
 use crate::kernel::{Diagnostic, Status};
 use crate::{Event, Name};
 
@@ -20,7 +20,7 @@ pub const DATABASE: &str = "database";
 
 /// Returns the name, world and grants of each native component.
 ///
-/// The kernel reads `locket.declaration.v7` and publishes `locket.status.v4` and `locket.diagnostic.v3`.
+/// The kernel reads `locket.declaration.v8` and publishes `locket.status.v5` and `locket.diagnostic.v3`.
 pub fn components() -> [(Name, World, Grants); 2] {
     [
         (
@@ -28,7 +28,7 @@ pub fn components() -> [(Name, World, Grants); 2] {
             kernel(),
             Grants {
                 topics: BTreeMap::from([
-                    (Signed::TOPIC, Mode::Read),
+                    (Envelope::TOPIC, Mode::Read),
                     (Status::TOPIC, Mode::Write),
                     (Diagnostic::TOPIC, Mode::Write),
                 ]),

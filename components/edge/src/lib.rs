@@ -69,6 +69,7 @@ mod bindings {
             "locket:kernel/types@3.0.0": ::locket::types,
             "locket:kernel/identity@3.0.0": ::locket::identity,
             "locket:database/database@2.0.0": ::locket::database,
+            "locket:kernel/host@3.0.0": ::locket::host,
             "locket:kernel/apps@3.0.0": generate,
             "locket:edge/edge@2.0.0": generate,
             "wasi:cli/run@0.3.2": generate,

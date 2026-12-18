@@ -93,27 +93,79 @@ interface proc {
         -> result<tuple<stream<u8>, stream<u8>, future<exit>>, error>;
 }
 
-/// The kernel's own requests: a declaration handed over, and the one it keeps. Native in every
-/// kernel.
+/// The kernel's own requests: a declaration handed over, and the declarations it keeps. Native in
+/// every kernel. A kernel of each version serves the same functions with the same types, so that
+/// the operator hands a kernel the declaration that installs the next version.
 interface host {
     use types.{error};
 
-    /// A declaration as published.
-    record signed {
-        /// The encoding of the declaration.
-        declaration: list<u8>,
+    /// A host's system, as an envelope names it.
+    record system {
+        /// The store path of the system.
+        path: string,
 
-        /// The locket's key's signature of `declaration`.
+        /// The store path of the derivation that builds it.
+        derivation: string,
+    }
+
+    /// What every version of locket reads of a declaration: its serial, each host's system, the
+    /// format of its body, and the locket's key's signature of them. Its layout never changes.
+    record envelope {
+        /// The serial of the declaration.
+        serial: u64,
+
+        /// The system of each host that has one, by the host's name.
+        systems: list<tuple<string, system>>,
+
+        /// The format of the body, which a kernel reads only if it knows it.
+        format: u32,
+
+        /// The BLAKE3 hash of the body, 32 bytes.
+        digest: list<u8>,
+
+        /// The locket's key's signature of `serial`, `systems`, `format` and `digest`.
         signature: list<u8>,
     }
 
-    /// Applies `signed` where the locket's key signed it and its serial is above the one the
-    /// kernel keeps, and keeps it. The one kept, handed again, changes nothing. Returns the IP
-    /// addresses the kernel's endpoint holds, as its status states them.
-    declare: async func(signed: signed) -> result<list<string>, error>;
+    /// Whether a component runs as the declaration the kernel runs specifies.
+    variant state {
+        /// It serves requests.
+        running,
 
-    /// Returns the signed declaration the kernel keeps, or none.
-    declared: async func() -> result<option<signed>, error>;
+        /// Its instance is loading.
+        loading,
+
+        /// Its WebAssembly file, at this path, is not on the host yet.
+        missing(string),
+
+        /// It does not run, for this reason.
+        failed(string),
+    }
+
+    /// What a kernel runs.
+    record status {
+        /// The serial of the declaration it runs, or none.
+        serial: option<u64>,
+
+        /// Each component that declaration assigns to the host, with its state. The kernel itself
+        /// is `failed` while it keeps a newer declaration whose format it cannot read.
+        components: list<tuple<string, state>>,
+
+        /// The IP addresses of the kernel's endpoint.
+        addresses: list<string>,
+    }
+
+    /// Keeps the declaration whose envelope is `envelope` and whose body is `body`, where the
+    /// locket's key signed the envelope, `body` is the body it names, and its serial is above the
+    /// one the kernel keeps; and runs it, where its format is one the kernel reads. A kernel that
+    /// cannot read it keeps the declaration it runs beside it. The newest kept, handed again,
+    /// changes nothing. Returns the kernel's status.
+    declare: async func(envelope: envelope, body: list<u8>) -> result<status, error>;
+
+    /// Returns the declarations the kernel keeps, each an envelope and its body: the one it runs,
+    /// then a newer one whose format it cannot read, if any. With `after`, returns once the
+    /// serial of the newest is above it.
+    declared: async func(after: option<u64>) -> result<list<tuple<envelope, list<u8>>>, error>;
 }
 
 /// The locket's apps, each a component that exports `wasi:http/handler`, by name. Served by every

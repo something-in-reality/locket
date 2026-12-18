@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::pending;
-use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use backon::{BackoffBuilder as _, ConstantBuilder, ExponentialBackoff, ExponentialBuilder};
@@ -76,12 +75,12 @@ fn loopback(
 
 /// Serves each declaration and certificate as it arrives, as `host`.
 async fn serve(host: Name) -> Result<std::convert::Infallible> {
-    let mut declarations = locket::declarations().await?;
+    let mut declarations = locket::declarations()?;
     let mut certificates = Topic::<Certificate>::new().follow().await?;
     let (wake, woken) = mpsc::unbounded();
     wit_bindgen::spawn_local(order(woken));
     let mut listening = BTreeSet::new();
-    let mut declaration = declarations.next().await?;
+    let mut declaration = declarations.next().await?.declaration.clone();
     loop {
         let table = Table::of(&declaration).unwrap_or_else(|conflict| {
             eprintln!("serving no hostname: {conflict}");
@@ -90,7 +89,7 @@ async fn serve(host: Name) -> Result<std::convert::Infallible> {
         let tokens = tokens(&declaration, &host).await;
         state::serve(Served {
             host: Some(host.clone()),
-            declaration: Arc::new(declaration),
+            declaration: declaration.clone(),
             table,
             tokens,
         });
@@ -112,7 +111,7 @@ async fn serve(host: Name) -> Result<std::convert::Infallible> {
                 select(Box::pin(certificates.changed()), Box::pin(again)),
             );
             match changed.await {
-                Either::Left((newer, _)) => break newer?,
+                Either::Left((newer, _)) => break newer?.declaration.clone(),
                 Either::Right((Either::Left((changed, _)), _)) => changed?,
                 Either::Right((Either::Right(((), _)), _)) => {
                     unbound = !listen(&served, &mut listening);

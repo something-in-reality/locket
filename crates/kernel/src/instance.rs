@@ -135,6 +135,7 @@ fn why(state: &kernel::State) -> String {
             ended.to_string()
         }
         kernel::State::Replacing(None) => String::from("replacing"),
+        kernel::State::Failed(reason) => reason.clone(),
     }
 }
 

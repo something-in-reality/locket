@@ -18,7 +18,7 @@ use schema::database::{
     Body, Conflict, Database as _, Expected, Hash, Item, Offset, Put, Record, Start, Subscription,
     Table, VALUE,
 };
-use schema::declaration::{Mode, Platform, Signed};
+use schema::declaration::{Envelope, Mode, Platform};
 use schema::kernel::{Diagnostic, Status};
 use schema::native;
 use schema::nix::{Build, BuildError, BuildStage, Stage, Switch, SwitchError};
@@ -724,15 +724,13 @@ fn a_forever_topic_keeps_every_event() {
             sim.deploy().await;
         }
         let locket = schema::test::root(sim.seed()).child(&schema::test::LOCKET);
-        let records = sim.records(&Signed::TOPIC).await.into_iter();
+        let records = sim.records(&Envelope::TOPIC).await.into_iter();
         let serials: Vec<u64> = records
             .map(|record| {
-                let signed = record.decode::<Signed>().expect("a declaration").value;
-                let signed = signed.expect("a declaration is published");
-                signed
-                    .open(&locket.id())
-                    .expect("the locket signed it")
-                    .serial
+                let envelope = record.decode::<Envelope>().expect("an envelope").value;
+                let envelope = envelope.expect("a declaration is published");
+                envelope.verify(&locket.id()).expect("the locket signed it");
+                envelope.serial
             })
             .collect();
         assert_eq!(serials, [1, 2, 3, 4]);
@@ -1007,10 +1005,8 @@ fn a_body_is_verified_against_its_hash_as_it_is_read() {
         let (sim, probe) = probed(locket(), CLOUD, Mode::Write).await;
         let appended = sim.operator().call(&probe, attach("a", OLD)).await;
         assert_matches!(appended, Ok(Ok(_)));
-        let [name] = &kept(&sim, &CLOUD).await[..] else {
-            panic!("cloud keeps one body");
-        };
-        let path = object_store::path::Path::from(name.as_str());
+        assert!(keeps(&sim, &CLOUD, OLD).await, "cloud keeps the body");
+        let path = object_store::path::Path::from(format!("bodies/{}", Hash::of(OLD)));
         let corrupted = sim
             .host(&CLOUD)
             .bodies()
@@ -1098,11 +1094,12 @@ fn a_replica_fetches_each_body_it_lacks() {
 fn a_body_named_twice_is_kept_once() {
     each_seed(async || {
         let (sim, probe) = probed(locket(), CLOUD, Mode::Write).await;
+        let before = kept(&sim, &CLOUD).await.len();
         for key in ["a", "b"] {
             let appended = sim.operator().call(&probe, attach(key, OLD)).await;
             assert_matches!(appended, Ok(Ok(_)));
         }
-        assert_eq!(kept(&sim, &CLOUD).await.len(), 1);
+        assert_eq!(kept(&sim, &CLOUD).await.len(), before + 1);
     });
 }
 

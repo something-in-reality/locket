@@ -8,7 +8,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use schema::declaration::Built;
-use schema::declaration::Signed;
 use schema::nix::BuildStage::{Building, Done};
 use schema::nix::Stage::Fetching;
 use schema::nix::narinfo::{CacheKey, NarInfo};
@@ -263,8 +262,7 @@ fn a_nar_signed_by_another_key_is_refused() {
                     builder.key = CacheKey::of(builder.key.name.clone(), &[7; 32]);
                 }
             });
-            let declarations = sim.operator().topic::<Signed>();
-            declarations.publish(&forged).await.expect("published");
+            sim.operator().publish(&forged).await.expect("published");
             sim.nix().release();
         };
         let (_unconverged, ()) = tokio::join!(sim.run(deploy()), forged);

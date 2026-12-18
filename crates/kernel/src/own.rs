@@ -1,5 +1,5 @@
 //! The native component `kernel`: the requests it handles, [`Declare`] and [`Declared`], and its
-//! own work with the database. It applies each newer declaration published on `locket.declaration.v7`,
+//! own work with the database. It stores each newer declaration published on `locket.declaration.v8`,
 //! and on a host it publishes the kernel's status, including its endpoint's addresses, and its
 //! components' diagnostics. It reaches the database as any component does, through its route
 //! ([`Routed`]).
@@ -12,16 +12,16 @@ use bytes::Bytes;
 use futures::StreamExt as _;
 use futures::stream::BoxStream;
 use schema::database::{
-    Append, Conflict, Followed, Hash, Item, Offset, Put, Read, Record, Start, Subscribe, Table,
-    Topic,
+    Append, Conflict, Database as _, Followed, Hash, Item, Offset, Put, Read, Record, Start,
+    Subscribe, Table, Topic,
 };
-use schema::declaration::{Declaration, Signed};
-use schema::kernel::{Declare, Declared, Diagnostic, Status};
+use schema::declaration::Envelope;
+use schema::kernel::{Declare, Declared, Diagnostic, Status, host};
 use schema::{Error, Name, Request, Result, TopicName, native};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::MissedTickBehavior;
 
-use crate::inner::Inner;
+use crate::inner::{Inner, Kept};
 use crate::link::Target;
 use crate::wire::Head;
 use crate::{Message, message};
@@ -36,15 +36,16 @@ const WAITS: ExponentialBuilder = ExponentialBuilder::new()
     .with_max_delay(Duration::from_secs(60))
     .without_max_times();
 
-/// Handles `message`, the values of `request` to `kernel`. For [`Declare`], applies the
-/// declaration it contains and responds with the IP addresses of the kernel's endpoint. For
-/// [`Declared`], responds with the declaration the kernel has stored.
+/// Handles `message`, the values of `request` to `kernel`. For [`Declare`], stores the
+/// declaration it contains and responds with the kernel's status. For [`Declared`], responds with
+/// the declarations the kernel stores, once the newest one's serial is above its `after`.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Reject`] if the request is neither, if its values do not decode as the
-/// request's type, or if the declaration cannot be applied.
-pub(crate) fn handle(inner: &Inner, request: &Head, message: Message) -> Result<Message> {
+/// request's type, or if the declaration cannot be stored; and [`Error::Retry`] if the kernel
+/// is dropped while the request waits.
+pub(crate) async fn handle(inner: &Inner, request: &Head, message: Message) -> Result<Message> {
     if request.interface != Declare::INTERFACE {
         return Err(Error::Reject(format!(
             "`kernel` does not handle `{}`",
@@ -53,13 +54,20 @@ pub(crate) fn handle(inner: &Inner, request: &Head, message: Message) -> Result<
     }
     match request.function.as_str() {
         Declare::FUNCTION => {
-            let Declare { signed } = message::decode::<Declare>(message)?.value;
-            inner.declare(signed)?;
-            let addresses = inner.endpoint.addresses().into_iter();
-            let addresses: Vec<String> = addresses.map(|address| address.to_string()).collect();
-            message::encode(Message::from(addresses))
+            let Declare { envelope, body } = message::decode::<Declare>(message)?.value;
+            inner.declare(envelope, body)?;
+            message::encode(Message::from(host::Status::from(&inner.status())))
         }
-        Declared::FUNCTION => message::encode(Message::from(inner.kept())),
+        Declared::FUNCTION => {
+            let Declared { after } = message::decode::<Declared>(message)?.value;
+            if let Some(after) = after {
+                let newer = |kept: &Kept| kept.newest().is_some_and(|newest| newest.serial > after);
+                let mut kept = inner.watch_kept();
+                let waited = kept.wait_for(newer).await;
+                waited.map_err(|_| Error::Retry("kernel stopped".into()))?;
+            }
+            message::encode(Message::from(inner.kept()))
+        }
         function => Err(Error::Reject(format!(
             "`kernel` has no function `{function}`"
         ))),
@@ -139,21 +147,17 @@ impl schema::database::Database for Routed {
     }
 }
 
-/// Applies to `inner` each newer declaration published on `locket.declaration.v7`, as read from
-/// `database`, the kernel's route to it: first the newest, then each one as it is published. Subscribes
-/// again, with backoff, if the database refuses the subscription, or once the kernel applies another
-/// declaration, as reported by `declarations`. Returns once the kernel is dropped.
-pub(crate) async fn read(
-    inner: Weak<Inner>,
-    database: Routed,
-    mut declarations: watch::Receiver<Option<Arc<Declaration>>>,
-) {
-    let published = Topic::<Signed, Routed>::from(database);
+/// Stores in `inner` each newer declaration published on `locket.declaration.v8`, as read from
+/// `database`, the kernel's route to it: first the newest, then each one as it is published.
+/// Subscribes again, with backoff, if the database refuses the subscription, or once the kernel
+/// stores another declaration, as reported by `kept`. Returns once the kernel is dropped.
+pub(crate) async fn read(inner: Weak<Inner>, database: Routed, mut kept: watch::Receiver<Kept>) {
+    let published = Topic::<Envelope, Routed>::from(database.clone());
     let mut waits = WAITS.build();
     loop {
         let subscribed = tokio::select! {
             biased;
-            changed = declarations.changed() => match changed {
+            changed = kept.changed() => match changed {
                 Ok(()) => continue,
                 Err(_) => return,
             },
@@ -169,7 +173,7 @@ pub(crate) async fn read(
         while let Some(newest) = &mut newest {
             let item = tokio::select! {
                 biased;
-                changed = declarations.changed() => match changed {
+                changed = kept.changed() => match changed {
                     Ok(()) => continue,
                     Err(_) => return,
                 },
@@ -178,7 +182,7 @@ pub(crate) async fn read(
             match item {
                 Some(Ok(Item::Event(event))) => {
                     waits = WAITS.build();
-                    apply(&inner, event);
+                    apply(&inner, &database, event).await;
                 }
                 Some(Ok(Item::Bookmark(_))) => {}
                 Some(Err(error)) => tracing::debug!("failed to read the declaration: {error}"),
@@ -189,25 +193,50 @@ pub(crate) async fn read(
         tokio::select! {
             biased;
             () = tokio::time::sleep(wait) => {}
-            changed = declarations.changed() => if changed.is_err() {
+            changed = kept.changed() => if changed.is_err() {
                 return;
             },
         }
     }
 }
 
-/// Applies the declaration in `event` to `inner`, if the event contains one.
-fn apply(inner: &Weak<Inner>, event: Record) {
-    let signed = event.value;
-    if let Some(Ok(signed)) = signed.as_deref().map(schema::decode::<Signed>)
-        && let Some(inner) = inner.upgrade()
-        && let Err(error) = inner.declare(signed)
+/// Stores in `inner` the declaration in `event`: its envelope, and its body as read from
+/// `database`. Reads nothing for an event without both, or for a serial the kernel already
+/// stores or has passed.
+async fn apply(inner: &Weak<Inner>, database: &Routed, event: Record) {
+    let envelope = event.value.as_deref().map(schema::decode::<Envelope>);
+    let (Some(Ok(envelope)), Some(body)) = (envelope, event.body) else {
+        return;
+    };
+    let held = inner.upgrade().and_then(|inner| inner.newest());
+    if held.is_some_and(|held| envelope.serial <= held) {
+        return;
+    }
+    let body = match contents(database, &body.hash).await {
+        Ok(body) => body,
+        Err(error) => {
+            tracing::debug!("failed to read the published declaration: {error}");
+            return;
+        }
+    };
+    if let Some(inner) = inner.upgrade()
+        && let Err(error) = inner.declare(envelope, body)
     {
         tracing::debug!("failed to apply the published declaration: {error}");
     }
 }
 
-/// Publishes the status of `inner` on `locket.status.v4`, as the kernel, whenever the database's
+/// Returns the body whose hash is `hash`, read whole from `database`.
+async fn contents(database: &Routed, hash: &Hash) -> Result<Vec<u8>> {
+    let mut contents = database.read(hash).await?;
+    let mut body = Vec::new();
+    while let Some(chunk) = contents.next().await {
+        body.extend_from_slice(&chunk?);
+    }
+    Ok(body)
+}
+
+/// Publishes the status of `inner` on `locket.status.v5`, as the kernel, whenever the database's
 /// latest status for the host differs from the kernel's current status. It checks at start, at
 /// each change to what the kernel runs (signaled through `changed`), at each change to the
 /// endpoint's addresses or to the state of a native component, and at each later event for the
@@ -339,7 +368,6 @@ mod tests {
 
     use identity::{Credential, EndpointId, Names};
     use schema::Event as _;
-    use schema::database::Database as _;
     use schema::test::{CLOUD, LOCKET, declaration, root};
 
     use super::*;
@@ -363,8 +391,10 @@ mod tests {
             .start()
             .await
             .expect("the kernel starts");
-        let signed = Signed::sign(&declaration(), &root(0).child(&LOCKET));
-        kernel.declare(signed).expect("the declaration applies");
+        let (envelope, body) = Envelope::seal(&declaration(), &root(0).child(&LOCKET));
+        kernel
+            .declare(envelope, body)
+            .expect("the declaration applies");
         let routed = Routed::new(&kernel.inner);
         let line = Diagnostic {
             component: Name::from_static(native::KERNEL),
@@ -373,7 +403,9 @@ mod tests {
         };
         let appended = routed.append(vec![Put::publish(&line)]).await;
         assert_matches!(appended, Err(Error::Retry(_)));
-        let subscribed = routed.subscribe(&Signed::TOPIC, None, Start::Newest).await;
+        let subscribed = routed
+            .subscribe(&Envelope::TOPIC, None, Start::Newest)
+            .await;
         assert_matches!(subscribed.err(), Some(Error::Retry(_)));
     }
 }

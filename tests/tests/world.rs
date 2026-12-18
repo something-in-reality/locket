@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use manifest::Locket;
 use schema::declaration::{Declaration, World};
-use schema::kernel::{Declare, Ended, State};
+use schema::kernel::{Ended, State};
 use schema::native;
 use schema::test::GUEST;
 use schema::{Name, Placement};
@@ -84,7 +84,7 @@ async fn state(sim: &Sim, placement: &Placement, holds: impl Fn(&State) -> bool)
 /// Sends `guest` the running declaration at the next serial, with the probe's world edited by
 /// `edit` into a world that its `world.wit` does not declare.
 async fn unstated_world(sim: &Sim, probe: &Placement, edit: impl FnOnce(&mut World)) {
-    let signed = sim.unstated(|declaration: &mut Declaration| {
+    let handed = sim.unstated(|declaration: &mut Declaration| {
         declaration.serial += 1;
         let component = declaration.components.get_mut(&probe.component);
         edit(&mut component.expect("the probe is declared").world);
@@ -93,7 +93,7 @@ async fn unstated_world(sim: &Sim, probe: &Placement, edit: impl FnOnce(&mut Wor
         component: Name::from_static(native::KERNEL),
         host: GUEST,
     };
-    let handed = sim.operator().call(&kernel, Declare { signed }).await;
+    let handed = sim.operator().call(&kernel, handed).await;
     assert_matches!(handed, Ok(_));
 }
 

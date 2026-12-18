@@ -32,7 +32,7 @@ use identity::{Root, Seed};
 use kernel::{Kernel, Message};
 use manifest::{Flake, Manifest, Printed};
 use schema::database::{Database as _, Put};
-use schema::declaration::{Component, Declaration, Platform, Signed};
+use schema::declaration::{Component, Declaration, Envelope, Platform};
 use schema::interface::nix::COPY;
 use schema::kernel::Status;
 use schema::nix::{Add, Missing, StorePath};
@@ -45,7 +45,7 @@ use crate::files::Directory;
 use crate::line::{Line, elapsed};
 use crate::nix::Nix;
 use crate::operator::{self, ASK, HANDED, REACH, reached, retried, send};
-use crate::operator::{Local, Running};
+use crate::operator::{Local, Running, Signed};
 use crate::plan::{self, Late, Plan, Planned, Providers};
 use crate::watch::{self, QUIET, Tables};
 use crate::{Address, Exit, Machine, Operator, Within, key};
@@ -612,7 +612,7 @@ impl Deploy<'_> {
         let declaration = &self.plan.declaration;
         let signed = Signed::sign(declaration, &self.operator.seed());
         (self.local.kernel)
-            .declare(signed.clone())
+            .declare(signed.envelope.clone(), signed.body.clone())
             .map_err(|error| anyhow!(error).context("kernel rejected the declaration"))?;
         self.running = Some(Running {
             signed,
@@ -776,12 +776,15 @@ async fn publish(operator: &Operator<'_>, local: &Local, current: &Running) -> R
         let Some(expected) = operator::after(&operator.seed().id(), current, &logged)? else {
             return Ok(());
         };
-        let put = || Put {
-            topic: Signed::TOPIC,
-            key: None,
-            value: Some(schema::encode(&current.signed)),
-            body: None,
-            expected: Some(expected),
+        let put = || {
+            let body = Bytes::from(current.signed.body.clone());
+            Put {
+                topic: Envelope::TOPIC,
+                key: None,
+                value: Some(schema::encode(&current.signed.envelope)),
+                body: Some(stream::iter([Ok(body)]).boxed()),
+                expected: Some(expected),
+            }
         };
         match retried(REACH, database::Error::is_transient, || {
             database.append(vec![put()])
@@ -912,13 +915,13 @@ mod tests {
 
     use manifest::Account;
     use schema::Name;
-    use schema::declaration::{Declaration, Signed};
+    use schema::declaration::Declaration;
     use schema::kernel::Status;
     use schema::provider::{Change, Resource, Update};
     use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET};
 
     use super::{Observed, behind, signs};
-    use crate::operator::Running;
+    use crate::operator::{Running, Signed};
     use crate::plan::{self, Late, Plan};
 
     /// The plan of the canonical declaration at `serial`, replacing `running`, with no account

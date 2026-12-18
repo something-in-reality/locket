@@ -28,7 +28,7 @@ pub use identity::{self, Name};
 pub use report::Report;
 pub use topic::{Retention, TopicName};
 
-use declaration::{Declaration, Signed};
+use declaration::{Declaration, Envelope};
 
 /// Returns the name and [`schema_hash`] of each type, one per line, for a test to pin.
 #[cfg(test)]
@@ -395,7 +395,7 @@ impl Own {
 /// Returns each of locket's own topics.
 fn own() -> [Own; 6] {
     [
-        Own::keyless::<Signed>(Retention::Forever),
+        Own::keyless::<Envelope>(Retention::Forever),
         Own::keyed::<nix::Build>(Retention::Period(PERIOD)),
         Own::keyed::<nix::Switch>(Retention::Period(PERIOD)),
         Own::keyed::<kernel::Status>(Retention::Compact),
@@ -471,14 +471,14 @@ mod tests {
         // Each of locket's events decodes from its encoding as itself.
         #[test]
         fn each_event_decodes_from_its_encoding_as_itself(
-            signed in any::<Signed>(),
+            envelope in any::<Envelope>(),
             build in any::<nix::Build>(),
             switch in any::<nix::Switch>(),
             status in any::<kernel::Status>(),
             diagnostic in any::<kernel::Diagnostic>(),
             certificate in any::<certificate::Certificate>(),
         ) {
-            round_trips(&signed)?;
+            round_trips(&envelope)?;
             round_trips(&build)?;
             round_trips(&switch)?;
             round_trips(&status)?;
@@ -558,22 +558,39 @@ mod tests {
         });
     }
 
-    // The build script provides `signed` and `store-path` as `Signed` and `StorePath`, and each
-    // has the same encoding as the wit-bindgen type generated from the WIT.
+    // The build script provides `envelope` and `store-path` as `Envelope` and `StorePath`, and
+    // each has the same encoding as the wit-bindgen type generated from the WIT.
     #[test]
-    fn signed_and_a_store_path_encode_as_their_wit() {
-        let signed = Signed {
-            declaration: vec![1, 2],
-            signature: vec![3],
-        };
-        let wit = wit::locket::kernel::host::Signed {
-            declaration: vec![1, 2],
-            signature: vec![3],
-        };
-        assert_eq!(postcard::to_allocvec(&signed), postcard::to_allocvec(&wit));
+    fn an_envelope_and_a_store_path_encode_as_their_wit() {
         let path = "/nix/store/0c0xg1fp4f8wg2nfz3dnp5z7jd9ddx0m-hello-2.12.1";
-        let wit: wit::locket::nix::cache::StorePath = path.to_owned();
         let store_path: nix::StorePath = path.parse().expect("a store path");
+        let system = declaration::System {
+            path: store_path.clone(),
+            derivation: store_path.clone(),
+        };
+        let envelope = Envelope {
+            serial: 2,
+            systems: [(CLOUD, system)].into(),
+            format: 1,
+            digest: vec![1, 2],
+            signature: vec![3],
+        };
+        let wit_system = wit::locket::kernel::host::System {
+            path: path.to_owned(),
+            derivation: path.to_owned(),
+        };
+        let wit = wit::locket::kernel::host::Envelope {
+            serial: 2,
+            systems: vec![(CLOUD.to_string(), wit_system)],
+            format: 1,
+            digest: vec![1, 2],
+            signature: vec![3],
+        };
+        assert_eq!(
+            postcard::to_allocvec(&envelope),
+            postcard::to_allocvec(&wit)
+        );
+        let wit: wit::locket::nix::cache::StorePath = path.to_owned();
         assert_eq!(
             postcard::to_allocvec(&store_path),
             postcard::to_allocvec(&wit)

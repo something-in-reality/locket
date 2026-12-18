@@ -12,7 +12,10 @@
 //! - [`host`]: switching a host to the declaration, as one round that combines each
 //!   platform's own observation with a pure `next` function and steps.
 //! - [`reconcile`]: a controller's `wasi:cli/run`, which runs a round of work toward each
-//!   declaration once it becomes the newest.
+//!   declaration once it becomes the newest. A declaration whose format this version does not
+//!   read is known only by its envelope, which names each host's system: [`holds`] and
+//!   [`builds`] then return those systems, built by the builders of the declaration it reads, so
+//!   that this version installs the next.
 //!
 //! # Examples
 //!
@@ -40,33 +43,35 @@ use std::future::{Future, pending};
 use std::pin::pin;
 use std::sync::Arc;
 
+use std::collections::BTreeSet;
+
 use futures::future::{Either, select};
-use locket::schema::declaration::Declaration;
-use locket::schema::nix::Attempt;
+use locket::schema::declaration::Built;
+use locket::schema::nix::{Attempt, Derivation, StorePath};
 use locket::schema::{Report, Transient as _};
-use locket::{declarations, retry};
+use locket::{Declared, declarations, retry};
 
 pub use error::{Error, Result};
 
 /// Reconciles toward the newest declaration for as long as the component runs.
 ///
-/// Calls `round` with each declaration signed by the locket's key once it becomes the newest
-/// ([`declarations`]). After a transient failure, `round` is called again, as with [`retry`];
-/// once it ends, it is not called again for that declaration. A permanent failure is written
-/// to standard error as a failure of `what`. A running round is dropped once a newer
-/// declaration is published.
+/// Calls `round` with the host's declarations each time its kernel stores a newer one signed by
+/// the locket's key ([`declarations`]). After a transient failure, `round` is called again, as
+/// with [`retry`]; once it ends, it is not called again for those declarations. A permanent
+/// failure is written to standard error as a failure of `what`. A running round is dropped once
+/// the kernel stores a newer declaration.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Locket`] if the component has no grant to read `locket.declaration.v7`, or a
-/// newer declaration removes that grant.
+/// Returns [`Error::Locket`] if the component has no setting of the locket's id, or its kernel
+/// refuses to answer.
 pub async fn reconcile<F, Fut>(what: &str, round: F) -> Result<Infallible>
 where
-    F: Fn(Arc<Declaration>) -> Fut,
+    F: Fn(Arc<Declared>) -> Fut,
     Fut: Future<Output = Result<()>>,
 {
-    let mut declarations = declarations().await?;
-    let mut newest = Arc::new(declarations.next().await?);
+    let mut declarations = declarations()?;
+    let mut newest = declarations.next().await?;
     loop {
         let newer = {
             let reconciled = pin!(async {
@@ -81,8 +86,56 @@ where
                 Either::Right((never, _)) => match never {},
             }
         };
-        newest = Arc::new(newer);
+        newest = newer;
     }
+}
+
+/// Returns the store paths that `host` holds under `declared`: those its declaration assigns to
+/// it ([`Declaration::holds`]), or, where only the envelope of the newest declaration is read,
+/// the system it names for `host`.
+///
+/// [`Declaration::holds`]: locket::schema::declaration::Declaration::holds
+pub fn holds(declared: &Declared, host: &str) -> Vec<StorePath> {
+    if declared.unread() {
+        let system = declared.envelope.systems.get(host);
+        return system
+            .map(|system| system.path.clone())
+            .into_iter()
+            .collect();
+    }
+    let held = declared.declaration.holds(host);
+    held.map(|built| built.path.clone()).collect()
+}
+
+/// Returns what the builder `host` builds under `declared`: what its declaration assigns to it
+/// ([`Declaration::builds`]), or, where only the envelope of the newest declaration is read, each
+/// system the envelope names whose host's platform the declaration has `host` build.
+///
+/// [`Declaration::builds`]: locket::schema::declaration::Declaration::builds
+pub fn builds(declared: &Declared, host: &str) -> Vec<Built> {
+    let declaration = &declared.declaration;
+    if !declared.unread() {
+        return declaration.builds(host).cloned().collect();
+    }
+    let mut seen = BTreeSet::new();
+    let systems = declared
+        .envelope
+        .systems
+        .iter()
+        .filter_map(|(name, system)| {
+            let platform = declaration.hosts.get(name)?.platform;
+            let builder = declaration.builder(platform)?;
+            (builder.host == host).then(|| Built {
+                path: system.path.clone(),
+                derivation: Derivation {
+                    path: system.derivation.clone(),
+                    platform,
+                },
+            })
+        });
+    systems
+        .filter(|built| seen.insert(built.path.clone()))
+        .collect()
 }
 
 /// The next step for work specified by a declaration.
@@ -125,9 +178,81 @@ pub fn due(serial: u64, attempt: Option<Attempt>) -> Due {
 
 #[cfg(test)]
 mod tests {
-    use locket::schema::nix::Attempt;
+    use std::sync::Arc;
 
-    use super::{Due, due};
+    use locket::Declared;
+    use locket::schema::declaration::{Declaration, Envelope, FORMAT, System};
+    use locket::schema::nix::Attempt;
+    use locket::schema::test::{CLOUD, GUEST, LAPTOP, LOCKET, declaration, path, root};
+
+    use super::{Due, builds, due, holds};
+
+    /// Returns the canonical declarations, where the kernel also stores the envelope of a
+    /// declaration of serial 2 and a newer format that names `system` for `guest`.
+    fn unread(system: &str) -> Declared {
+        let declaration = declaration();
+        let newer = Declaration {
+            serial: 2,
+            ..declaration.clone()
+        };
+        let (mut envelope, _) = Envelope::seal(&newer, &root(0).child(&LOCKET));
+        envelope.format = FORMAT + 1;
+        let guest = envelope
+            .systems
+            .get_mut(&GUEST)
+            .expect("the guest's system");
+        *guest = System {
+            path: path(system),
+            derivation: path(&format!("{system}.drv")),
+        };
+        Declared {
+            envelope,
+            declaration: Arc::new(declaration),
+        }
+    }
+
+    #[test]
+    fn a_host_holds_only_the_system_an_unread_envelope_names() {
+        let declared = unread("system-guest-2");
+        assert_eq!(holds(&declared, GUEST.as_str()), [path("system-guest-2")]);
+        let read = Declared {
+            envelope: Envelope::seal(&declaration(), &root(0).child(&LOCKET)).0,
+            declaration: Arc::new(declaration()),
+        };
+        let held: Vec<_> = (declaration().holds(GUEST.as_str()))
+            .map(|built| built.path.clone())
+            .collect();
+        assert_eq!(holds(&read, GUEST.as_str()), held);
+    }
+
+    #[test]
+    fn an_unread_envelopes_system_is_built_by_its_hosts_builder_in_the_read_declaration() {
+        let declared = unread("system-guest-2");
+        let platform = declaration().hosts[&GUEST].platform;
+        let builder = declaration()
+            .builder(platform)
+            .expect("a builder")
+            .host
+            .clone();
+        let built = builds(&declared, builder.as_str());
+        let guest = built
+            .iter()
+            .find(|built| built.path == path("system-guest-2"));
+        let guest = guest.expect("the guest's system is built");
+        assert_eq!(guest.derivation.path, path("system-guest-2.drv"));
+        assert_eq!(guest.derivation.platform, platform);
+        let others = [CLOUD, GUEST, LAPTOP]
+            .into_iter()
+            .filter(|host| *host != builder);
+        for other in others {
+            let built = builds(&declared, other.as_str());
+            assert!(
+                built
+                    .iter()
+                    .all(|built| built.path != path("system-guest-2"))
+            );
+        }
+    }
 
     #[test]
     fn due_begins_resumes_or_stands_by_serial() {

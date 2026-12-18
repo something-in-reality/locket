@@ -34,7 +34,11 @@ const TYPES: requests::Types<'static> = requests::Types {
     request: "crate::Request",
     bindings: "crate::provider::bindings",
     own: &[
-        ("locket:kernel/host", "signed", "crate::declaration::Signed"),
+        (
+            "locket:kernel/host",
+            "envelope",
+            "crate::declaration::Envelope",
+        ),
         (
             "locket:infrastructure/machine",
             "provision",

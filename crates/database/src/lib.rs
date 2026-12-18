@@ -283,7 +283,7 @@ mod tests {
     use kernel::{Directories, Kernel};
     use object_store::memory::InMemory;
     use schema::database::{Database as _, Hash, Put, Start, Topic};
-    use schema::declaration::Signed;
+    use schema::declaration::Envelope;
     use schema::kernel::Diagnostic;
     use schema::test::{CLOUD, LOCKET, declaration, root};
     use schema::{Event as _, Name, Principal, native};
@@ -314,8 +314,10 @@ mod tests {
             .start()
             .await
             .expect("the kernel starts");
-        let signed = Signed::sign(&declaration(), &root(0).child(&LOCKET));
-        kernel.declare(signed).expect("the declaration applies");
+        let (envelope, body) = Envelope::seal(&declaration(), &root(0).child(&LOCKET));
+        kernel
+            .declare(envelope, body)
+            .expect("the declaration applies");
         let client = database.client(Principal::Operator);
         let author = Principal::Component(schema::Placement {
             component: Name::from_static(native::KERNEL),

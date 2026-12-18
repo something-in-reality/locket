@@ -1,10 +1,10 @@
 //! The requests a kernel handles and the events it publishes.
 //!
 //! The kernel is the native component [`native::KERNEL`](crate::native::KERNEL), on every host. It
-//! handles [`Declare`], which sends it a signed declaration, and [`Declared`], which requests the
-//! declaration it has stored. It publishes [`Status`], which lists what it runs and the addresses
-//! of its endpoint, on each change and on a timer, and [`Diagnostic`], one for each line that its
-//! components write to standard error.
+//! handles [`Declare`], which hands it a declaration's envelope and body and is answered with its
+//! [`host::Status`], and [`Declared`], which requests the declarations it keeps. It publishes
+//! [`Status`], which lists what it runs and the addresses of its endpoint, on each change and on a
+//! timer, and [`Diagnostic`], one for each line that its components write to standard error.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -16,6 +16,42 @@ use crate::declaration::Declaration;
 use crate::{Event, Name, TopicName};
 
 include!(concat!(env!("OUT_DIR"), "/kernel/host.rs"));
+
+/// The types of `locket:kernel/host`, which stay the same from version to version: what a kernel
+/// runs, as it answers [`Declare`].
+pub mod host {
+    pub use crate::provider::bindings::locket::kernel::host::{State, Status};
+}
+
+impl From<&Status> for host::Status {
+    /// Returns `status` as `locket:kernel/host` reports it: each component's state, and each
+    /// address as text.
+    fn from(status: &Status) -> host::Status {
+        let components = status.components.iter();
+        let components = components.map(|(name, state)| (name.to_string(), state.into()));
+        host::Status {
+            serial: status.serial,
+            components: components.collect(),
+            addresses: status.addresses.iter().map(ToString::to_string).collect(),
+        }
+    }
+}
+
+impl From<&State> for host::State {
+    /// Returns the state of the instance of the current declaration: an instance that ended,
+    /// whether another still serves or not, has failed for the reason it ended.
+    fn from(state: &State) -> host::State {
+        match state {
+            State::Running => host::State::Running,
+            State::Loading | State::Replacing(None) => host::State::Loading,
+            State::Missing { file } => host::State::Missing(file.clone()),
+            State::Restarting(ended) | State::Replacing(Some(ended)) => {
+                host::State::Failed(ended.to_string())
+            }
+            State::Failed(reason) => host::State::Failed(reason.clone()),
+        }
+    }
+}
 
 /// How a program that `locket:kernel/proc` ran ended: the `exit` of `locket:kernel/proc`, which
 /// every binding of the WIT takes as this type.
@@ -76,7 +112,7 @@ pub struct Status {
 }
 
 impl Event for Status {
-    const TOPIC: TopicName = TopicName::from_static("locket.status.v4");
+    const TOPIC: TopicName = TopicName::from_static("locket.status.v5");
     type Key = Name;
 
     fn key(&self) -> Name {
@@ -108,6 +144,9 @@ pub enum State {
     /// instance of the current declaration is loading, or has failed with the given error and is
     /// being loaded again with backoff.
     Replacing(Option<Ended>),
+    /// The component does not run as declared, for this reason: the kernel, while it keeps a
+    /// newer declaration whose format it cannot read.
+    Failed(String),
 }
 
 /// The reason an instance of a component ended or did not load, as reported by wasmtime or the
@@ -182,10 +221,10 @@ mod tests {
     #[test]
     fn schemas() {
         expect![[r#"
-            Declare 9107caf6f173e0f0
-            Declared ae7e02864c3264af
-            Status 61438d91ac416c8f
-            State 56b8b13f1cf2003e
+            Declare 27481106dca97253
+            Declared c897ad208232ccfc
+            Status 0a15dc566e0c9bae
+            State a7cc398a7e1257cb
             Diagnostic 484dfb3775eb8f8d
         "#]]
         .assert_eq(&schemas!(Declare, Declared, Status, State, Diagnostic));

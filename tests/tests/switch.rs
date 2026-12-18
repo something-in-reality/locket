@@ -4,7 +4,6 @@
 use std::assert_matches;
 use std::time::Duration;
 
-use schema::declaration::Signed;
 use schema::nix::Stage::{Confirming, Done, Fetching, Rebooting, Switching};
 use schema::nix::{Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE};
@@ -229,8 +228,10 @@ fn a_host_with_no_system_fetches_its_apps_and_runs_its_image() {
             let host = declaration.hosts.get_mut(&CLOUD).expect("cloud");
             host.system = None;
         });
-        let declarations = sim.operator().topic::<Signed>();
-        declarations.publish(&systemless).await.expect("published");
+        sim.operator()
+            .publish(&systemless)
+            .await
+            .expect("published");
         let switch = sim.ended::<Switch>(&CLOUD, serial).await;
         assert_eq!((switch.system, switch.stage), (None, Done(Ok(()))));
         let declaration = sim.declaration();

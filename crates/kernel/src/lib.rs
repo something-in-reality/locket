@@ -16,13 +16,15 @@
 //! ([`Builder::native`], [`Native`]): an import that the declaration routes to it is linked by
 //! it, and a request whose target is its name is handled by it. The kernel knows no native
 //! component but itself: `locketd`, the command and the tests register `database`. The kernel
-//! also answers its own interface, which receives declarations and returns the one it has
-//! stored, and reaches the database through its own route, as any component does. Programs are a
+//! also answers its own interface, `locket:kernel/host`, which receives declarations and returns
+//! the ones it has stored, and reaches the database through its own route, as any component does. Programs are a
 //! grant, as sockets are: an instance runs the host's programs its grant names ([`Proc`]).
 //!
 //! A kernel has two inputs: what it runs, and its membership. Its membership is the newest signed
-//! declaration it applies, whether passed to it directly or published on `locket.declaration.v7`,
-//! which it stores on disk, so a kernel can start without the database; it decides who the kernel
+//! declaration it applies, whether passed to it directly or published on `locket.declaration.v8`,
+//! which it stores on disk, so a kernel can start without the database. A declaration's envelope
+//! is the same in every version; a kernel stores a newer declaration whose format it cannot read
+//! beside the one it applies, and reports itself failed until a newer system replaces it; it decides who the kernel
 //! admits and which hosts are the database's members. A host's kernel ([`Kernel::host`]) also
 //! derives what it runs from that declaration: the components it assigns to the host, each acting
 //! as itself there. It publishes its status and its components' diagnostics. The operator's
@@ -102,7 +104,7 @@ use std::sync::Arc;
 
 use identity::{Credential, EndpointId, Host, Locket, Seed};
 use schema::Request;
-use schema::declaration::{Component, Declaration, Signed};
+use schema::declaration::{Component, Declaration, Envelope};
 use schema::{Name, Result};
 use tokio_util::task::AbortOnDropHandle;
 use wasmtime_wasi::HostWallClock;
@@ -220,16 +222,18 @@ impl Kernel {
         self.inner.endpoint.id()
     }
 
-    /// Applies `signed` if it is signed with the locket's key and its serial is greater than the
-    /// serial of the declaration the kernel has stored, and stores it on disk. Passing the stored
-    /// declaration again has no effect.
+    /// Stores the declaration whose envelope is `envelope` and whose body is `body` if the
+    /// envelope is signed with the locket's key, names `body`, and its serial is greater than the
+    /// newest serial the kernel has stored, and applies it if the kernel reads its format.
+    /// Passing the newest stored declaration again has no effect.
     ///
     /// # Errors
     ///
-    /// Returns [`schema::Error::Reject`] if the signature is not from the locket's key, or the
-    /// serial is not greater than the stored serial.
-    pub fn declare(&self, signed: Signed) -> Result<()> {
-        self.inner.declare(signed)
+    /// Returns [`schema::Error::Reject`] if the signature is not from the locket's key, `body` is
+    /// not the declaration the envelope names, or the serial is not greater than the stored
+    /// serial.
+    pub fn declare(&self, envelope: Envelope, body: Vec<u8>) -> Result<()> {
+        self.inner.declare(envelope, body)
     }
 
     /// Returns the declaration the kernel applies, or `None` before it has one.
@@ -412,11 +416,7 @@ impl Builder {
         let routed = own::Routed::new(&inner);
         let mut tasks = vec![
             tokio::spawn(wire::accept(weak.clone(), inner.endpoint.clone())),
-            tokio::spawn(own::read(
-                weak.clone(),
-                routed.clone(),
-                inner.declarations(),
-            )),
+            tokio::spawn(own::read(weak.clone(), routed.clone(), inner.watch_kept())),
         ];
         if inner.identity.host().is_some() {
             tasks.push(tokio::spawn(own::publish_status(

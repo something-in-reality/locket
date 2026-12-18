@@ -8,8 +8,8 @@ use std::time::Duration;
 use http::Method;
 use manifest::{Bucket, Locket, Role};
 use schema::database::Record;
-use schema::declaration::{Platform, Setting, Signed};
-use schema::kernel::{Declare, Status};
+use schema::declaration::{Envelope, Platform, Setting};
+use schema::kernel::Status;
 use schema::native;
 use schema::nix::Switch;
 use schema::test::{CLOUD, GUEST, HOSTNAME, LAPTOP};
@@ -87,7 +87,7 @@ async fn outside(sim: &Sim) -> Outside {
         sim.google().writes(),
     ];
     let ops = HOSTS.map(|host| sim.host(&host).machine().ops());
-    (writes, sim.records(&Signed::TOPIC).await, ops)
+    (writes, sim.records(&Envelope::TOPIC).await, ops)
 }
 
 #[test]
@@ -163,9 +163,9 @@ fn the_first_declaration_is_serial_one() {
 fn an_unchanged_declaration_is_not_signed_again() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let signed = sim.records(&Signed::TOPIC).await;
+        let signed = sim.records(&Envelope::TOPIC).await;
         sim.deploy().await;
-        assert_eq!(sim.records(&Signed::TOPIC).await, signed);
+        assert_eq!(sim.records(&Envelope::TOPIC).await, signed);
     });
 }
 
@@ -208,7 +208,7 @@ fn a_missed_first_hand_is_recovered() {
         for host in HOSTS {
             assert_eq!(kept(&host), Some(1));
         }
-        assert_eq!(sim.records(&Signed::TOPIC).await.len(), 1);
+        assert_eq!(sim.records(&Envelope::TOPIC).await.len(), 1);
     });
 }
 
@@ -263,8 +263,7 @@ fn a_deploy_after_another_published_is_superseded() {
             sim.until(async || (sim.declaration().serial > serial).then_some(()))
                 .await;
             let another = sim.unstated(|declaration| declaration.serial += 1);
-            let declarations = sim.operator().topic::<Signed>();
-            declarations.publish(&another).await.expect("published");
+            sim.operator().publish(&another).await.expect("published");
             sim.partition(&GUEST, &CLOUD);
             guest.start().await;
         };
@@ -281,9 +280,7 @@ fn the_command_learns_from_the_hosts_a_declaration_handed_to_them_alone() {
         let running = sim.declaration().serial + 1;
         let handed = sim.unstated(|declaration| declaration.serial = running);
         for host in HOSTS {
-            let hand = Declare {
-                signed: handed.clone(),
-            };
+            let hand = handed.clone();
             let taken = sim.operator().call(&kernel(host), hand).await;
             assert_matches!(taken, Ok(_));
         }
@@ -314,18 +311,18 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + component site: on cloud
             + topic locket.build.v3: kept 30 days
             + topic locket.certificate.v4: kept 90 days
-            + topic locket.declaration.v7: kept forever
+            + topic locket.declaration.v8: kept forever
             + topic locket.diagnostic.v3: kept 30 days
-            + topic locket.status.v4: compacted to the newest event per key
+            + topic locket.status.v5: compacted to the newest event per key
             + topic locket.switch.v4: kept 30 days
             + bodies: each member's disk
             + builders: guest (aarch64-linux), laptop (aarch64-darwin)
             + database: cloud
             + edges: cloud
-            + grants edge: state; sockets; topics locket.certificate.v4 write, locket.declaration.v7 read
-            + grants nix: filesystem /nix/var/nix/gcroots write, /var/cache/locket/nix write; proc nix, nix-store; topics locket.build.v3 write, locket.declaration.v7 read
-            + grants nix-darwin: filesystem /nix/var/nix/gcroots write, /var/cache/locket/nix write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, launchctl; topics locket.declaration.v7 read, locket.switch.v4 write
-            + grants nixos: filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read, /run/locket write, /var/cache/locket/nix write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, systemd-bless-boot; topics locket.declaration.v7 read, locket.switch.v4 write
+            + grants edge: state; sockets; topics locket.certificate.v4 write
+            + grants nix: filesystem /nix/var/nix/gcroots write, /var/cache/locket/nix write; proc nix, nix-store; topics locket.build.v3 write
+            + grants nix-darwin: filesystem /nix/var/nix/gcroots write, /var/cache/locket/nix write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, launchctl; topics locket.switch.v4 write
+            + grants nixos: filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read, /run/locket write, /var/cache/locket/nix write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, systemd-bless-boot; topics locket.switch.v4 write
             + grants secrets: filesystem /run/secrets write
             + grants shell: state; proc sshd, chmod; keys host-key
             + grants site: none

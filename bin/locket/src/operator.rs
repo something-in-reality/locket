@@ -20,13 +20,14 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow};
 use backon::{ExponentialBuilder, Retryable as _};
 use database::Database;
+use futures::StreamExt as _;
 use identity::{Id, Locket, RelayUrl, Root, Seed};
 use kernel::{Directories, Kernel, Message};
 use manifest::HostFile;
 use object_store::memory::InMemory;
-use schema::database::{Expected, Offset, Topic};
-use schema::declaration::{Component, Declaration, Signed};
-use schema::kernel::{Declare, Declared as Kept};
+use schema::database::{Database as _, Expected, Offset, Topic};
+use schema::declaration::{Component, Declaration, Envelope, Unopened};
+use schema::kernel::{Declare, Declared};
 use schema::{Name, Principal, Transient as _};
 use schema::{Request, native};
 
@@ -184,6 +185,39 @@ impl From<HostFile> for Address {
     }
 }
 
+/// A declaration as signed: its envelope, and its body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Signed {
+    /// The envelope, which the locket's key signs.
+    pub(crate) envelope: Envelope,
+    /// The body, the declaration's encoding.
+    pub(crate) body: Vec<u8>,
+}
+
+impl Signed {
+    /// Returns `declaration` signed by the locket seed `locket`.
+    pub(crate) fn sign(declaration: &Declaration, locket: &Seed<Locket>) -> Signed {
+        let (envelope, body) = Envelope::seal(declaration, locket);
+        Signed { envelope, body }
+    }
+
+    /// Returns the declaration, if the locket whose id is `locket` signed it and this version
+    /// reads its format.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason [`Envelope::open`] gives.
+    pub(crate) fn open(&self, locket: &Id<Locket>) -> std::result::Result<Declaration, Unopened> {
+        self.envelope.open(&self.body, locket)
+    }
+}
+
+impl From<(Envelope, Vec<u8>)> for Signed {
+    fn from((envelope, body): (Envelope, Vec<u8>)) -> Signed {
+        Signed { envelope, body }
+    }
+}
+
 /// The declaration the hosts run: the newest declaration signed by the locket that a host, the
 /// operator's kernel or the database has.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,7 +226,7 @@ pub(crate) struct Running {
     pub(crate) signed: Signed,
     /// The opened declaration.
     pub(crate) declaration: Declaration,
-    /// The contents of `locket.declaration.v7` in the database when it was read, on which a publish is
+    /// The contents of `locket.declaration.v8` in the database when it was read, on which a publish is
     /// conditional ([`after`]); `None` if the database did not respond.
     pub(crate) logged: Option<Logged>,
     /// Whether the newest event in the database contains this declaration; `false` if a deploy sent
@@ -354,16 +388,18 @@ impl<'a> Operator<'a> {
         Ok((running, serials))
     }
 
-    /// Returns the stored declaration, if any, of each host of the address that responds within
-    /// [`ASKED`].
+    /// Returns the newest declaration, if any, that each host of the address that responds within
+    /// [`ASKED`] stores.
     async fn kept(&self, kernel: &Kernel) -> BTreeMap<Name, Option<Signed>> {
         let component = Name::from_static(native::KERNEL);
         let asked = self.address.hosts.iter().map(|host| {
             let component = &component;
             async move {
-                let asked = kernel.request(component, Some(host), component, Kept);
+                let request = Declared { after: None };
+                let asked = kernel.request(component, Some(host), component, request);
                 let answered = tokio::time::timeout(ASKED, asked).await;
-                Some((host.clone(), answered.ok()?.ok()?.value))
+                let mut kept = answered.ok()?.ok()?.value;
+                Some((host.clone(), kept.pop().map(Signed::from)))
             }
         });
         let answers = futures::future::join_all(asked).await;
@@ -385,7 +421,7 @@ impl Local {
     }
 }
 
-/// The newest event of `locket.declaration.v7` in the database.
+/// The newest event of `locket.declaration.v8` in the database.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Logged {
     /// The offset of the newest event; `None` if the topic is empty.
@@ -394,18 +430,36 @@ pub(crate) struct Logged {
     pub(crate) signed: Option<Signed>,
 }
 
-/// Returns the current newest event of `locket.declaration.v7`, read through `local`'s database
-/// within [`REACH`].
+/// Returns the current newest event of `locket.declaration.v8`, with its body, read through
+/// `local`'s database within [`REACH`].
 ///
 /// # Errors
 ///
 /// Returns the database's error, which is transient if the database does not respond.
 pub(crate) async fn logged(local: &Local) -> std::result::Result<Logged, database::Error> {
-    let declarations = Topic::<Signed, database::Client>::from(local.database());
+    let database = local.database();
+    let declarations = Topic::<Envelope, database::Client>::from(database.clone());
     let newest = reached(declarations.newest()).await?;
+    let after = newest.as_ref().map(|event| event.offset);
+    let sealed = newest.and_then(|event| Some((event.value?, event.body?)));
+    let Some((envelope, body)) = sealed else {
+        return Ok(Logged {
+            after,
+            signed: None,
+        });
+    };
+    let read = async {
+        let mut contents = database.read(&body.hash).await?;
+        let mut body = Vec::new();
+        while let Some(chunk) = contents.next().await {
+            body.extend_from_slice(&chunk.map_err(database::Error::Body)?);
+        }
+        Ok(body)
+    };
+    let body = reached(read).await?;
     Ok(Logged {
-        after: newest.as_ref().map(|event| event.offset),
-        signed: newest.and_then(|event| event.value),
+        after,
+        signed: Some(Signed { envelope, body }),
     })
 }
 
@@ -452,7 +506,7 @@ pub(crate) fn running(
     (running, serials.collect())
 }
 
-/// Returns the value `locket.declaration.v7` must have for `running` to be published, given
+/// Returns the value `locket.declaration.v8` must have for `running` to be published, given
 /// `logged`, the newest event of the topic read earlier: if `running` supersedes the published
 /// declaration, that event's offset, or absent for an empty topic. Returns `None` if the
 /// database already holds `running`, which is then published.
@@ -483,7 +537,8 @@ pub(crate) fn after(
 ///
 /// Returns an error if the kernel rejects the declaration.
 fn route(kernel: &Kernel, running: &Running) -> Result<()> {
-    (kernel.declare(running.signed.clone()))
+    let Signed { envelope, body } = running.signed.clone();
+    (kernel.declare(envelope, body))
         .map_err(|error| anyhow!(error).context("kernel rejected the declaration"))
 }
 
@@ -498,15 +553,16 @@ pub(crate) async fn hand(
 ) -> BTreeMap<Name, Vec<String>> {
     let component = Name::from_static(native::KERNEL);
     let request = Declare {
-        signed: signed.clone(),
+        envelope: signed.envelope.clone(),
+        body: signed.body.clone(),
     };
     let handed = hosts.iter().map(|host| {
         let within = within(host);
         let message = || Message::from(request.clone());
         let handed = send(kernel, Some(host), &component, message, within);
         async move {
-            let addresses = tokio::time::timeout(within, handed).await.ok()?.ok()?;
-            Some((host.clone(), addresses))
+            let status = tokio::time::timeout(within, handed).await.ok()?.ok()?;
+            Some((host.clone(), status.addresses))
         }
     });
     let handed = futures::future::join_all(handed).await;
@@ -584,10 +640,10 @@ mod tests {
 
     use identity::{Locket, Seed};
     use schema::database::{Expected, Offset};
-    use schema::declaration::{Declaration, Signed};
+    use schema::declaration::Declaration;
     use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET, declaration, root};
 
-    use super::{Logged, Running, after, running};
+    use super::{Logged, Running, Signed, after, running};
     use crate::deploy::Refusal;
 
     #[tokio::test(start_paused = true)]

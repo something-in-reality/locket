@@ -174,7 +174,7 @@ mod tests {
 
     use identity::{Credential, EndpointId, Names};
     use parking_lot::Mutex;
-    use schema::declaration::{Component, Grants, Signed, Source, World};
+    use schema::declaration::{Component, Envelope, Grants, Source, World};
     use schema::kernel::State as Shown;
     use schema::test::{CLOUD, GUEST, LOCKET, declaration, root};
 
@@ -309,7 +309,7 @@ mod tests {
     async fn a_request_from_another_host_to_a_native_component_reaches_its_handle() {
         let mut declared = declaration();
         declared.components.insert(echo(), native(&[CLOUD, GUEST]));
-        let signed = Signed::sign(&declared, &root(0).child(&LOCKET));
+        let (envelope, body) = Envelope::seal(&declared, &root(0).child(&LOCKET));
         let network = net::Network::new(0);
         let directory = tempfile::tempdir().expect("a directory");
         let mut kernels = Vec::new();
@@ -333,7 +333,7 @@ mod tests {
                 .await
                 .expect("the kernel starts");
             kernel
-                .declare(signed.clone())
+                .declare(envelope.clone(), body.clone())
                 .expect("the declaration applies");
             echoes.insert(host, native);
             kernels.push(kernel);

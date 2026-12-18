@@ -7,10 +7,12 @@
 //! and not ended is finished first, because it is changing the host. Otherwise, [`due`] decides
 //! what is due for the declaration's serial: a switch at this serial that has ended, whether
 //! applied or rejected, remains final until a declaration with a newer serial. A switch begins
-//! at `Fetching`: the host fetches the paths the declaration assigns to it
-//! ([`Declaration::holds`]) and adds roots for its apps, then switches to its system if the
-//! declaration configures one that the host does not run. If the declaration configures no
-//! system, the switch ends once the host has fetched.
+//! at `Fetching`: the host fetches the paths the declaration assigns to it ([`holds`]) and adds
+//! roots for its apps, then switches to its system if the declaration configures one that the
+//! host does not run. If the declaration configures no system, the switch ends once the host has
+//! fetched. A declaration whose format this version does not read is switched to through its
+//! envelope: the host fetches and switches to the system it names, and the next version, once
+//! running, fetches the declaration's apps in a round whose switch has ended.
 //!
 //! A round observes the host, takes the step returned by a pure function of the observation, and
 //! observes again, until there is no step. The [`Platform`] defines what is observed for a
@@ -19,15 +21,15 @@
 use std::str::FromStr;
 use std::time::Duration;
 
+use locket::Declared;
 use locket::proc::Command;
-use locket::schema::declaration::Declaration;
 use locket::schema::nix::narinfo::CacheKey;
 use locket::schema::nix::{Stage, StorePath, Switch, SwitchError};
 use locket::schema::{Name, Transient as _};
 use locket::{Followed, Process, Topic, setting, sleep};
 
 use crate::store;
-use crate::{Due, Error, Result, due};
+use crate::{Due, Error, Result, due, holds};
 
 /// The delay before a round observes a host again while a unit or a job is changing it.
 const POLL: Duration = Duration::from_secs(5);
@@ -131,25 +133,29 @@ pub fn taken(ended: Result<()>) -> Result<Acted> {
     }
 }
 
-/// Switches the host on `platform` toward the configuration `declaration` specifies for it,
-/// until the round has no step to take.
+/// Switches the host on `platform` toward the configuration `declared` specifies for it, until
+/// the round has no step to take.
 ///
 /// Each iteration reads the host's links, the target of its switch and the stage reached;
 /// observes the host through `platform` if the target has a system; and takes the step returned
 /// by a pure function of what it read and observed. Each switch it publishes is conditional on
-/// the host's newest switch in the fold.
+/// the host's newest switch in the fold. A round that finds the switch ended without fetching
+/// fetches what the host holds, which adds what a switch through an unread envelope left out.
 ///
 /// # Errors
 ///
 /// Returns the errors of the setting [`HOST`](locket::schema::setting::HOST), of the database, of
 /// reading the host, and of a step that ends the round.
-pub async fn switch<P: Platform>(mut platform: P, declaration: &Declaration) -> Result<()> {
+pub async fn switch<P: Platform>(mut platform: P, declared: &Declared) -> Result<()> {
     let host: Name = setting(locket::schema::setting::HOST)?;
     let mut switches = Switches::read(&host).await?;
     let mut fetched = None;
     loop {
         let links = Links::read().await?;
-        let Some(target) = target(declaration, &host, switches.last(), &links) else {
+        let Some(target) = target(declared, &host, switches.last(), &links) else {
+            if fetched.is_none() {
+                fetch(declared, &host).await?;
+            }
             return Ok(());
         };
         let reached = stage(&target, switches.last(), &links).cloned();
@@ -174,7 +180,7 @@ pub async fn switch<P: Platform>(mut platform: P, declaration: &Declaration) -> 
                 switches.publish(&target, stage).await?;
                 continue;
             }
-            Step::Fetch => taken(fetch(declaration, &host).await.map(|()| {
+            Step::Fetch => taken(fetch(declared, &host).await.map(|()| {
                 fetched = Some(target.serial);
             }))?,
             Step::Act(act) => platform.act(target.serial, act).await?,
@@ -213,34 +219,28 @@ struct Target {
     system: Option<StorePath>,
 }
 
-/// Returns the target of `host`'s switch, given `declaration`, the host's newest switch `last`,
-/// and `links`, the systems the host runs and boots.
+/// Returns the target of `host`'s switch, given `declared`, the host's newest switch `last`, and
+/// `links`, the systems the host runs and boots. The newest envelope names the serial and the
+/// system.
 ///
 /// The target is an older switch that is past its fetch and has not ended. Otherwise it is the
 /// declaration, if a switch at its serial is due, or if one ended `Ok` but the host neither runs
 /// nor boots its system, as when a recreated machine runs its image. Returns `None` if there is
 /// no target.
-fn target(
-    declaration: &Declaration,
-    host: &str,
-    last: Option<&Switch>,
-    links: &Links,
-) -> Option<Target> {
-    if let Some(last) = last.filter(|last| last.serial < declaration.serial && changing(last)) {
+fn target(declared: &Declared, host: &str, last: Option<&Switch>, links: &Links) -> Option<Target> {
+    let serial = declared.envelope.serial;
+    if let Some(last) = last.filter(|last| last.serial < serial && changing(last)) {
         return Some(Target {
             serial: last.serial,
             system: last.system.clone(),
         });
     }
+    let system = declared.envelope.systems.get(host);
     let target = Target {
-        serial: declaration.serial,
-        system: declaration
-            .hosts
-            .get(host)
-            .and_then(|host| host.system.as_ref())
-            .map(|built| built.path.clone()),
+        serial,
+        system: system.map(|system| system.path.clone()),
     };
-    match due(declaration.serial, last.map(Switch::attempt)) {
+    match due(serial, last.map(Switch::attempt)) {
         Due::Done if !undone(&target, last, links) => None,
         Due::Done | Due::Begin | Due::Resume => Some(target),
     }
@@ -275,22 +275,22 @@ fn stage<'a>(target: &Target, last: Option<&'a Switch>, links: &Links) -> Option
         .map(|switch| &switch.stage)
 }
 
-/// Fetches the paths `declaration` assigns to `host` with [`store::fetch`], trusting the key of
-/// each of its builders, adds a root under
-/// [`APPS`] for each of the host's apps, and removes the links of all other apps.
+/// Fetches the paths `declared` assigns to `host` ([`holds`]) with [`store::fetch`], trusting the
+/// key of each builder of the declaration it reads. Where it reads the newest declaration, adds a
+/// root under [`APPS`] for each of the host's apps, and removes the links of all other apps.
 ///
 /// # Errors
 ///
 /// As [`store::fetch`] and [`store::keep`].
-async fn fetch(declaration: &Declaration, host: &str) -> Result<()> {
-    let held: Vec<StorePath> = declaration
-        .holds(host)
-        .map(|built| built.path.clone())
-        .collect();
+async fn fetch(declared: &Declared, host: &str) -> Result<()> {
+    let declaration = &declared.declaration;
     let keys: Vec<CacheKey> = (declaration.builders.iter())
         .map(|builder| builder.key.clone())
         .collect();
-    store::fetch(declaration.serial, &held, &keys).await?;
+    store::fetch(declared.envelope.serial, &holds(declared, host), &keys).await?;
+    if declared.unread() {
+        return Ok(());
+    }
     let apps: Vec<StorePath> = declaration
         .components
         .values()
@@ -408,11 +408,22 @@ impl Switches {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use locket::schema::declaration::{Declaration, Envelope};
     use locket::schema::kernel::Exit;
     use locket::schema::nix::Exited;
-    use locket::schema::test::{GUEST, declaration, path};
+    use locket::schema::test::{GUEST, LOCKET, declaration, path, root};
 
     use super::*;
+
+    /// Returns `declaration` as the host's kernel stores it, sealed by the canonical locket.
+    fn declared(declaration: Declaration) -> Declared {
+        Declared {
+            envelope: Envelope::seal(&declaration, &root(0).child(&LOCKET)).0,
+            declaration: Arc::new(declaration),
+        }
+    }
 
     /// A platform whose only step is its own platform-specific step.
     struct Own;
@@ -488,7 +499,7 @@ mod tests {
             serial: 1,
             system: Some(path("system-older")),
         };
-        let target = target(&declaration, GUEST.as_str(), Some(&older), &links);
+        let target = target(&declared(declaration), GUEST.as_str(), Some(&older), &links);
         assert_eq!(target, Some(finished));
     }
 
@@ -510,7 +521,7 @@ mod tests {
             profile: path("system-guest-0"),
         };
         let again = Target { serial: 1, system };
-        let target = target(&declaration, GUEST.as_str(), Some(&ended), &links);
+        let target = target(&declared(declaration), GUEST.as_str(), Some(&ended), &links);
         assert_eq!(target, Some(again));
     }
 }

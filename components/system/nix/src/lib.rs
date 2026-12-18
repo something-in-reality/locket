@@ -1,9 +1,9 @@
 //! `nix`: builds the store paths that the declaration assigns to this builder's platforms, and
 //! serves its store as a nix binary cache.
 //!
-//! Its `wasi:cli/run` subscribes to `locket.declaration.v7` ([`system::reconcile`]). For each
+//! Its `wasi:cli/run` follows its kernel's declarations ([`system::reconcile`]). For each
 //! declaration that becomes the newest, it goes through the store paths this builder builds
-//! ([`Declaration::builds`]) that are missing from its store, one at a time, and acts on each as
+//! ([`system::builds`]) that are missing from its store, one at a time, and acts on each as
 //! `build::next` decides from the path's newest build on `locket.build.v3`. A failed build of the
 //! declaration's serial is left as it is. A build in progress is resumed. Any other build is
 //! started, including one that ended `Ok`, because the store no longer has its output (as happens
@@ -31,9 +31,10 @@ use std::sync::Arc;
 use bindings::exports::locket::nix::cache::{self as served, Contents};
 use bindings::exports::locket::nix::copy;
 use bindings::exports::wasi::cli::run;
+use locket::Declared;
 use locket::identity::{self, Purpose};
 use locket::schema::database::Expected;
-use locket::schema::declaration::{Built, Declaration};
+use locket::schema::declaration::Built;
 use locket::schema::nix::narinfo::NarInfo;
 use locket::schema::nix::{Build, BuildStage, StorePath};
 use locket::schema::{Name, Report, Transient as _};
@@ -60,18 +61,15 @@ impl run::Guest for Nix {
     }
 }
 
-/// Builds each store path that `declaration` assigns to this builder and that is missing from
-/// its store, and roots the outputs.
-async fn round(declaration: Arc<Declaration>) -> Result<()> {
+/// Builds each store path that `declared` assigns to this builder ([`system::builds`]) and that
+/// is missing from its store, and roots the outputs.
+async fn round(declared: Arc<Declared>) -> Result<()> {
     let host: Name = setting(locket::schema::setting::HOST)?;
-    let made: Vec<&Built> = declaration.builds(&host).collect();
+    let made = system::builds(&declared, &host);
     let paths: Vec<StorePath> = made.iter().map(|built| built.path.clone()).collect();
     let lacking = store::missing(&paths).await?;
-    for built in made
-        .into_iter()
-        .filter(|built| lacking.contains(&built.path))
-    {
-        make(&declaration, built).await?;
+    for built in made.iter().filter(|built| lacking.contains(&built.path)) {
+        make(declared.envelope.serial, built).await?;
     }
     let held = store::missing(&paths).await?;
     let kept: Vec<StorePath> = paths
@@ -81,15 +79,15 @@ async fn round(declaration: Arc<Declaration>) -> Result<()> {
     store::keep(BUILT, &kept).await
 }
 
-/// Builds `built`, which is missing from the store, for `declaration` as [`build::next`] decides
-/// from its newest build, and publishes the result. Each build is published conditional on the
+/// Builds `built`, which is missing from the store, for the declaration of `serial` as
+/// [`build::next`] decides from its newest build, and publishes the result. Each build is published conditional on the
 /// newest one read or published.
 ///
 /// # Errors
 ///
 /// Returns [`system::Error::Uncopied`] where the derivation to build is not in the store yet, and
 /// the errors of the database and of nix.
-async fn make(declaration: &Declaration, built: &Built) -> Result<()> {
+async fn make(serial: u64, built: &Built) -> Result<()> {
     let builds = Topic::<Build>::new();
     let derivation = &built.derivation.path;
     let read = builds.get(derivation).await?;
@@ -97,10 +95,10 @@ async fn make(declaration: &Declaration, built: &Built) -> Result<()> {
     let last = read.as_ref().and_then(|event| event.value.as_ref());
     let publish = |stage| Build {
         derivation: derivation.clone(),
-        serial: declaration.serial,
+        serial,
         stage,
     };
-    let act = build::next(declaration, Some(built), last);
+    let act = build::next(serial, Some(built), last);
     if matches!(act, Act::Begin | Act::Resume)
         && !store::missing(std::slice::from_ref(derivation))
             .await?
@@ -231,15 +229,17 @@ impl copy::Guest for Nix {
 /// nothing, where the builder does not build `path` and so has no narinfo of it.
 async fn refused(serial: u64, path: &StorePath) -> std::result::Result<(), Error> {
     let host: Name = setting(locket::schema::setting::HOST)?;
-    let declaration = locket::declaration().ok_or(Refusal::Undeclared)?;
-    let built = build::making(&declaration, &host, path);
+    let declared = locket::declared().ok_or(Refusal::Undeclared)?;
+    let made = system::builds(&declared, &host);
+    let built = made.iter().find(|built| built.path == *path);
     let last = match built {
         Some(built) => Topic::<Build>::new().get(&built.derivation.path).await?,
         None => None,
     };
     let last = last.and_then(|event| event.value);
-    let act = build::next(&declaration, built, last.as_ref());
-    Ok(build::answer(&declaration, serial, &act, path)?)
+    let held = declared.envelope.serial;
+    let act = build::next(held, built, last.as_ref());
+    Ok(build::answer(held, serial, &act, path)?)
 }
 
 /// Converts `error` into the error a request returns.
@@ -273,6 +273,7 @@ mod bindings {
         with: {
             "locket:kernel/types@3.0.0": ::locket::types,
             "locket:database/database@2.0.0": ::locket::database,
+            "locket:kernel/host@3.0.0": ::locket::host,
             "locket:kernel/proc@3.0.0": ::locket::proc,
             "locket:kernel/identity@3.0.0": ::locket::identity,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,

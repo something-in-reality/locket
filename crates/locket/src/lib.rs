@@ -14,9 +14,10 @@
 //! `locket:kernel/types` and `wasi:config/store`. A component's own bindings refer to them with
 //! wit-bindgen's `with` option, so its exports use their types.
 //!
-//! [`setting`] reads and parses a setting from `wasi:config`. [`declarations`] subscribes to the
-//! declarations signed by the locket's key: the latest, then each newer one; [`declaration`]
-//! returns the latest declaration returned by any subscription of the component.
+//! [`setting`] reads and parses a setting from `wasi:config`. [`declarations`] follows the
+//! declarations that the host's kernel stores, signed by the locket's key, through
+//! `locket:kernel/host`: the newest, then each newer one; [`declaration`] returns the newest
+//! declaration returned to the component.
 //!
 //! [`Database`] is `locket:database`, the database's operations ([`schema::database::Database`]).
 //! On top of it, a [`Topic`] is a topic of one [`Event`](schema::Event) type: its events are
@@ -42,13 +43,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use backon::{ExponentialBuilder, Retryable as _};
-use futures::StreamExt as _;
 
 use wit_bindgen::{FutureReader, JoinHandle, StreamReader};
 
 pub use schema;
-use schema::database::{Item, Start};
-use schema::declaration::{Declaration, Signed};
+use schema::declaration::{Declaration, Envelope, System};
 use schema::identity::{Id, Locket};
 use schema::kernel::Exit;
 use schema::nix::Exited;
@@ -67,6 +66,7 @@ mod bindings {
                 import locket:database/database@2.0.0;
                 import locket:kernel/proc@3.0.0;
                 import locket:kernel/identity@3.0.0;
+                import locket:kernel/host@3.0.0;
                 import wasi:config/store@0.2.0-rc.1;
             }
         "#,
@@ -81,7 +81,7 @@ mod bindings {
 }
 
 pub use bindings::locket::database::database;
-pub use bindings::locket::kernel::{identity, proc};
+pub use bindings::locket::kernel::{host, identity, proc};
 
 /// `locket:kernel/types`, which a component's bindings take with wit-bindgen's `with`: its `error`
 /// is [`Error`] itself, so an export returns a [`Result`] and `?` converts what it calls, and its
@@ -182,72 +182,141 @@ where
     value.map(parse).transpose()
 }
 
-/// Subscribes to the declarations signed by the locket's key, starting from the latest one in
-/// `locket.declaration.v7`. The key is the one whose id is the setting
+/// Follows the declarations that the host's kernel stores and the locket's key signed, starting
+/// from the newest. The key is the one whose id is the setting
 /// [`LOCKET_ID`](schema::setting::LOCKET_ID).
 ///
 /// # Errors
 ///
-/// Returns the errors of [`setting`] and of [`Topic::subscribe`].
-pub async fn declarations() -> Result<Declarations> {
+/// Returns the errors of [`setting`].
+pub fn declarations() -> Result<Declarations> {
     Ok(Declarations {
         locket: setting(schema::setting::LOCKET_ID)?,
-        signed: Topic::new().subscribe(Start::Newest).await?,
         serial: None,
     })
 }
 
-/// The latest declaration returned by any [`Declarations`] of the component. This is a static
+/// The newest declarations returned by any [`Declarations`] of the component. This is a static
 /// and not a thread local, because each component-model task, `run` and each request, has its
 /// own thread locals.
-static NEWEST: Mutex<Option<Arc<Declaration>>> = Mutex::new(None);
+static NEWEST: Mutex<Option<Arc<Declared>>> = Mutex::new(None);
 
-/// Returns the latest declaration returned by any [`Declarations`] of the component, which each
-/// of its exports uses to respond, or `None` if none has been returned yet.
-pub fn declaration() -> Option<Arc<Declaration>> {
+/// Returns the newest declarations returned by any [`Declarations`] of the component, which each
+/// of its exports uses to respond, or `None` if none have been returned yet.
+pub fn declared() -> Option<Arc<Declared>> {
     NEWEST
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
 }
 
-/// A subscription to the declarations signed by the locket's key, returned by [`declarations`].
+/// Returns the newest declaration whose format the component reads, of those returned by any
+/// [`Declarations`] of the component, or `None` if none has been returned yet.
+pub fn declaration() -> Option<Arc<Declaration>> {
+    declared().map(|declared| declared.declaration.clone())
+}
+
+/// The declarations of the component's host, as [`Declarations::next`] returns them: the newest
+/// envelope the host's kernel stores, and the newest declaration the component reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Declared {
+    /// The envelope of the newest declaration. Its serial is above the declaration's where its
+    /// format is one this version does not read.
+    pub envelope: Envelope,
+    /// The newest declaration whose format this version reads: the one the kernel applies.
+    pub declaration: Arc<Declaration>,
+}
+
+impl Declared {
+    /// Returns whether the newest declaration is of a format this version does not read, so
+    /// that only its envelope is known.
+    pub fn unread(&self) -> bool {
+        self.envelope.serial != self.declaration.serial
+    }
+}
+
+/// The declarations that the host's kernel stores, as [`declarations`] follows them.
 #[derive(Debug)]
 pub struct Declarations {
     locket: Id<Locket>,
-    signed: Subscription<Signed>,
-    /// The serial of the last returned declaration.
+    /// The serial of the last returned envelope.
     serial: Option<u64>,
 }
 
 impl Declarations {
-    /// Returns the next declaration, once the topic has one. The first is the latest in the
-    /// topic, and each one after that supersedes the previous one. An event that the locket's key
-    /// did not sign is skipped. A returned declaration becomes the value of [`declaration`] if it
-    /// supersedes the one stored there. Cancel safe, like a [`Subscription`].
+    /// Returns the declarations once the kernel stores one that the locket's key signed whose
+    /// serial is above the last returned one, and that or an older one has a format this
+    /// version reads. They become the value of [`declared`] if they are newer than the ones
+    /// stored there. Cancel safe.
     ///
     /// # Errors
     ///
-    /// Returns the error that ends the subscription.
-    pub async fn next(&mut self) -> Result<Declaration> {
+    /// Returns the kernel's error, which is `retry` while it cannot answer.
+    pub async fn next(&mut self) -> Result<Arc<Declared>> {
         loop {
-            let item = self.signed.next().await;
-            let Item::Event(event) =
-                item.unwrap_or_else(|| Err(schema::database::Error::Ended.into()))?
-            else {
+            let kept = host::declared(self.serial).await?;
+            let kept = kept.into_iter().filter_map(|(envelope, body)| {
+                let envelope = Envelope::try_from(envelope).ok()?;
+                envelope.verify(&self.locket).ok()?;
+                Some((envelope, body))
+            });
+            let mut newest = None;
+            let mut read = None;
+            for (envelope, body) in kept {
+                if let Ok(declaration) = envelope.open(&body, &self.locket) {
+                    read = Some(declaration);
+                }
+                newest = Some(envelope);
+            }
+            let (Some(envelope), Some(declaration)) = (newest, read) else {
                 continue;
             };
-            let signed = event.decode::<Signed>().ok().and_then(|event| event.value);
-            let opened = signed.and_then(|signed| signed.open(&self.locket).ok());
-            if let Some(declaration) = opened.filter(|opened| opened.supersedes(self.serial)) {
-                self.serial = Some(declaration.serial);
-                let mut newest = NEWEST.lock().unwrap_or_else(PoisonError::into_inner);
-                if declaration.supersedes(newest.as_ref().map(|newest| newest.serial)) {
-                    *newest = Some(Arc::new(declaration.clone()));
-                }
-                return Ok(declaration);
+            if self.serial.is_some_and(|serial| envelope.serial <= serial) {
+                continue;
             }
+            self.serial = Some(envelope.serial);
+            let declared = Arc::new(Declared {
+                envelope,
+                declaration: Arc::new(declaration),
+            });
+            let mut stored = NEWEST.lock().unwrap_or_else(PoisonError::into_inner);
+            let serial = stored.as_ref().map(|stored| stored.envelope.serial);
+            if serial.is_none_or(|serial| declared.envelope.serial > serial) {
+                *stored = Some(declared.clone());
+            }
+            return Ok(declared);
         }
+    }
+}
+
+impl TryFrom<host::Envelope> for Envelope {
+    type Error = schema::ParseError;
+
+    /// Returns the envelope `locket:kernel/host` carries, with each host's name and each store
+    /// path parsed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseError`](schema::ParseError) for a name or a store path that does not
+    /// parse.
+    fn try_from(envelope: host::Envelope) -> std::result::Result<Envelope, schema::ParseError> {
+        let systems = envelope.systems.into_iter().map(|(host, system)| {
+            let system = System {
+                path: system.path.parse()?,
+                derivation: system.derivation.parse()?,
+            };
+            let name = host.parse();
+            let name =
+                name.map_err(|error| schema::ParseError::new("name", &host).with_source(error));
+            Ok((name?, system))
+        });
+        Ok(Envelope {
+            serial: envelope.serial,
+            systems: systems.collect::<std::result::Result<_, schema::ParseError>>()?,
+            format: envelope.format,
+            digest: envelope.digest,
+            signature: envelope.signature,
+        })
     }
 }
 
@@ -448,11 +517,11 @@ mod tests {
     #[test]
     fn every_handle_is_send_so_a_routers_handler_holds_it_across_an_await() {
         use super::{Contents, Process, Subscription, Topic, Writer};
-        use schema::declaration::Signed;
+        use schema::declaration::Envelope;
 
         fn send<T: Send>() {}
-        send::<Topic<Signed>>();
-        send::<Subscription<Signed>>();
+        send::<Topic<Envelope>>();
+        send::<Subscription<Envelope>>();
         send::<Contents>();
         send::<Writer>();
         send::<Process>();

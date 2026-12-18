@@ -3,7 +3,7 @@
 //! and how a request for that path is answered ([`answer`]), with each [`Refusal`] typed.
 
 use locket::schema::Transient;
-use locket::schema::declaration::{Built, Declaration};
+use locket::schema::declaration::Built;
 use locket::schema::nix::{Build, BuildError, BuildStage, Derivation, StorePath};
 use system::{Due, due};
 
@@ -33,21 +33,17 @@ pub(crate) enum Act<'a> {
     Resume,
 }
 
-/// Returns the action a builder takes under `declaration` for a store path missing from its
-/// store. `built` describes how the builder builds the path, or is `None` if it does not, and
+/// Returns the action a builder takes under the declaration of `serial` for a store path missing
+/// from its store. `built` describes how the builder builds the path, or is `None` if it does not, and
 /// `last` is the newest build of `built`'s derivation. The action follows what [`due`] returns
 /// for `last`, except that a build that ended `Ok` is started again, because the store no longer
 /// has its output.
-pub(crate) fn next<'a>(
-    declaration: &Declaration,
-    built: Option<&Built>,
-    last: Option<&'a Build>,
-) -> Act<'a> {
+pub(crate) fn next<'a>(serial: u64, built: Option<&Built>, last: Option<&'a Build>) -> Act<'a> {
     if built.is_none() {
         return Act::Unmade;
     }
     let stage = last.map(|build| &build.stage);
-    match (due(declaration.serial, last.map(Build::attempt)), stage) {
+    match (due(serial, last.map(Build::attempt)), stage) {
         (Due::Done, Some(BuildStage::Done(Err(error)))) => Act::Failed(error),
         (Due::Resume, _) => Act::Resume,
         (Due::Begin | Due::Done, _) => Act::Begin,
@@ -125,17 +121,16 @@ impl Transient for Refusal {
 }
 
 /// Returns the refusal of a request for `path`, made under the declaration of `serial`, which is
-/// missing from the builder's store and for which the builder takes `act` under `declaration`:
-/// [`Refusal::Behind`] while `declaration` is older than the requester's, [`Refusal::Building`]
+/// missing from the builder's store and for which the builder takes `act` under its declaration
+/// of serial `held`: [`Refusal::Behind`] while that is older than the requester's, [`Refusal::Building`]
 /// while the path is being built, and [`Refusal::Failed`] once its build failed. Returns nothing
 /// for a path the builder does not build, which has no narinfo.
 pub(crate) fn answer(
-    declaration: &Declaration,
+    held: u64,
     serial: u64,
     act: &Act<'_>,
     path: &StorePath,
 ) -> Result<(), Refusal> {
-    let held = declaration.serial;
     match act {
         _ if held < serial => Err(Refusal::Behind { held, serial }),
         Act::Unmade => Ok(()),
@@ -148,21 +143,12 @@ pub(crate) fn answer(
     }
 }
 
-/// Returns how the builder `host` builds `path` under `declaration`, or `None` if it does not.
-pub(crate) fn making<'a>(
-    declaration: &'a Declaration,
-    host: &str,
-    path: &StorePath,
-) -> Option<&'a Built> {
-    declaration.builds(host).find(|built| built.path == *path)
-}
-
 #[cfg(test)]
 mod tests {
-    use locket::schema::declaration::Platform;
+    use locket::schema::declaration::{Declaration, Platform};
     use locket::schema::kernel::Exit;
     use locket::schema::nix::Exited;
-    use locket::schema::test::{CLOUD, GUEST, built, declaration, path};
+    use locket::schema::test::{CLOUD, built, declaration, path};
 
     use super::*;
 
@@ -200,7 +186,7 @@ mod tests {
             Some(build(&made, 2, BuildStage::Done(Err(failed.clone())))),
         ];
         let acts: Vec<Act<'_>> = (builds.iter())
-            .map(|last| next(&declaration, Some(&made), last.as_ref()))
+            .map(|last| next(declaration.serial, Some(&made), last.as_ref()))
             .collect();
         let expected = [
             Act::Begin,
@@ -219,8 +205,8 @@ mod tests {
         let failed = failure();
         let answer = |built: Option<&Built>, stage: Option<BuildStage>| {
             let last = stage.map(|stage| build(&made, declaration.serial, stage));
-            let act = next(&declaration, built, last.as_ref());
-            answer(&declaration, declaration.serial, &act, &made.path)
+            let act = next(declaration.serial, built, last.as_ref());
+            answer(declaration.serial, declaration.serial, &act, &made.path)
         };
         let building = Err(Refusal::Building {
             path: made.path.clone(),
@@ -239,17 +225,14 @@ mod tests {
         });
         assert_eq!(answer(Some(&made), stands), refused);
         assert_eq!(answer(None, None), Ok(()));
-        let making = |path: &StorePath| making(&declaration, GUEST.as_str(), path);
-        assert_eq!(making(&made.path), Some(&made));
-        assert_eq!(making(&path("unmade")), None);
     }
 
     #[test]
     fn a_store_whose_declaration_is_older_than_the_requesters_refuses_for_now() {
         let declaration = declaration();
         let (unmade, held) = (path("unmade"), declaration.serial);
-        assert_eq!(answer(&declaration, held, &Act::Unmade, &unmade), Ok(()));
-        let behind = answer(&declaration, held + 1, &Act::Unmade, &unmade);
+        assert_eq!(answer(held, held, &Act::Unmade, &unmade), Ok(()));
+        let behind = answer(held, held + 1, &Act::Unmade, &unmade);
         let refusal = Refusal::Behind {
             held,
             serial: held + 1,
