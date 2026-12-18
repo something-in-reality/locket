@@ -76,7 +76,6 @@ pub struct Handle {
     /// The native component's name.
     name: Name,
     signer: Arc<Signer>,
-    seed: [u8; 32],
 }
 
 impl fmt::Debug for Handle {
@@ -91,16 +90,10 @@ impl Handle {
     /// Returns the handle of the native component `name` of `inner`.
     pub(crate) fn new(inner: &Arc<Inner>, name: &Name) -> Handle {
         let signer = Signer::of(&inner.identity, name, inner.clock.clone());
-        let mut seed = blake3::Hasher::new_derive_key("locket 2026-12-19 native seed");
-        seed.update(&inner.seed);
-        seed.update(inner.host.as_bytes());
-        seed.update(&[0]);
-        seed.update(name.as_bytes());
         Handle {
             inner: Arc::downgrade(inner),
             name: name.clone(),
             signer: Arc::new(signer),
-            seed: seed.finalize().into(),
         }
     }
 
@@ -167,12 +160,6 @@ impl Handle {
         let inner =
             (self.inner.upgrade()).ok_or(wasmtime_wasi_http::Error::DestinationUnavailable)?;
         inner.fetch(request).await
-    }
-
-    /// Returns the seed of the component's randomness, derived from the kernel's seed, its host
-    /// and the component's name.
-    pub fn seed(&self) -> [u8; 32] {
-        self.seed
     }
 }
 

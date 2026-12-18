@@ -297,8 +297,8 @@ pub struct Builder {
     /// The kernel's single clock.
     clock: Clock,
     /// The seed that every random value of the kernel and its components is derived from: each
-    /// component's WASI randomness, and each native component's seed ([`Handle::seed`]). Taken
-    /// from the operating system's randomness if none is given.
+    /// component's WASI randomness. Taken from the operating system's randomness if none is
+    /// given.
     seed: [u8; 32],
     /// What serves `wasi:sockets` to an instance with the `sockets` grant.
     sockets: Arc<dyn Sockets>,
