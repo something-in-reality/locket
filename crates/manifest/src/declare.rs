@@ -858,6 +858,7 @@ fn routed(declaration: &Declaration) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
     use std::collections::{BTreeMap, BTreeSet};
 
     use identity::Credential;
@@ -869,6 +870,10 @@ mod tests {
     use schema::provider::dns::Kind;
     use schema::provider::machine::Ports;
     use schema::{Event as _, Hostname, Name, Retention, TopicName, native};
+
+    use proptest::collection::{btree_set, vec};
+    use proptest::prelude::*;
+    use proptest::sample::select;
 
     use super::{ACCOUNT_KEY, certificate_key};
     use crate::fixture::*;
@@ -908,21 +913,22 @@ mod tests {
 
     #[test]
     fn the_declaration_is_a_function_of_the_files_and_what_exists() {
-        assert_eq!(Fixture::new().declare(), Fixture::new().declare());
+        let declared = || Fixture::new().declare().expect("the fixture's declaration");
+        assert_eq!(declared(), declared());
     }
 
     #[test]
     fn a_locket_needs_a_log_host() {
         let mut fixture = Fixture::new();
         fixture.host(&EXETER).roles.remove(&Role::Database);
-        assert_eq!(fixture.declare(), Err(Error::NoDatabase));
+        assert_matches!(fixture.declare(), Err(Error::NoDatabase));
     }
 
     #[test]
     fn each_hosts_platform_needs_a_builder() {
         let mut fixture = Fixture::new();
         fixture.host(&MAC).roles.remove(&Role::Builder);
-        assert_eq!(fixture.declare(), Err(Error::Unbuildable(MAC)));
+        assert_matches!(fixture.declare(), Err(Error::Unbuildable(host)) if host == MAC);
     }
 
     #[test]
@@ -931,16 +937,17 @@ mod tests {
         for host in [ARM, EXETER, MAC] {
             fixture.host(&host).roles.remove(&Role::Builder);
         }
-        assert_eq!(apps(fixture.locket()), Err(Error::NoBuilder));
+        assert_matches!(apps(fixture.locket()), Err(Error::NoBuilder));
     }
 
     #[test]
     fn an_app_is_built_on_the_first_platform_of_a_builder() {
         let mut fixture = Fixture::new();
-        let built = |platform| Ok(BTreeMap::from([(SITE, platform)]));
-        assert_eq!(apps(fixture.locket()), built(Platform::Aarch64Linux));
+        let built = |platform| BTreeMap::from([(SITE, platform)]);
+        let apps = |fixture: &mut Fixture| apps(fixture.locket()).expect("a builder");
+        assert_eq!(apps(&mut fixture), built(Platform::Aarch64Linux));
         fixture.host(&ARM).roles.remove(&Role::Builder);
-        assert_eq!(apps(fixture.locket()), built(Platform::X8664Linux));
+        assert_eq!(apps(&mut fixture), built(Platform::X8664Linux));
     }
 
     #[test]
@@ -949,7 +956,7 @@ mod tests {
             let mut fixture = Fixture::new();
             let site = fixture.locket().apps.remove(&SITE).expect("the app");
             fixture.locket().apps.insert(name.clone(), site);
-            assert_eq!(fixture.declare(), Err(Error::Reserved(name)));
+            assert_matches!(fixture.declare(), Err(Error::Reserved(app)) if app == name);
         }
     }
 
@@ -959,7 +966,7 @@ mod tests {
         let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
         let component = "memory = \"1 MiB\"\nruns = [\"nixos\"]\n".parse();
         flake.definition.component = component.expect("a `component.toml`");
-        assert_eq!(fixture.declare(), Err(Error::Runs(SITE)));
+        assert_matches!(fixture.declare(), Err(Error::Runs(app)) if app == SITE);
     }
 
     #[test]
@@ -983,7 +990,7 @@ mod tests {
             (modules, Hostname::from_static("site.example.org")),
             (both, Hostname::from_static("mail.example.org")),
         ] {
-            assert_eq!(fixture.declare(), Err(Error::Served(Conflict::Twice(name))));
+            assert_matches!(fixture.declare(), Err(Error::Served(conflict)) if conflict == Conflict::Twice(name));
         }
     }
 
@@ -991,8 +998,8 @@ mod tests {
     fn a_hostname_served_at_the_edge_needs_an_edge() {
         let mut fixture = Fixture::new();
         fixture.host(&EXETER).roles.remove(&Role::Edge);
-        let edgeless = Error::Edgeless(Hostname::from_static("site.example.org"));
-        assert_eq!(fixture.declare(), Err(edgeless));
+        let site = Hostname::from_static("site.example.org");
+        assert_matches!(fixture.declare(), Err(Error::Edgeless(name)) if name == site);
     }
 
     #[test]
@@ -1003,10 +1010,8 @@ mod tests {
         let forward = ports[&8443];
         ports.insert(80, forward);
         let name = Hostname::from_static("site.example.org");
-        assert_eq!(
-            fixture.declare(),
-            Err(Error::Served(Conflict::Redirect(name)))
-        );
+        let redirect = Conflict::Redirect(name);
+        assert_matches!(fixture.declare(), Err(Error::Served(conflict)) if conflict == redirect);
     }
 
     #[test]
@@ -1014,7 +1019,7 @@ mod tests {
         let mut fixture = Fixture::new();
         let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
         flake.definition.component.grants.sockets = true;
-        assert_eq!(fixture.declare(), Err(Error::Sockets(SITE)));
+        assert_matches!(fixture.declare(), Err(Error::Sockets(app)) if app == SITE);
     }
 
     #[test]
@@ -1029,8 +1034,8 @@ mod tests {
             value: "203.0.113.7".to_owned(),
         };
         mail.expect("exeter's hostname").push(address);
-        let addressed = Error::Addressed(Hostname::from_static("mail.example.org"));
-        assert_eq!(fixture.declare(), Err(addressed));
+        let mail = Hostname::from_static("mail.example.org");
+        assert_matches!(fixture.declare(), Err(Error::Addressed(name)) if name == mail);
     }
 
     #[test]
@@ -1041,7 +1046,7 @@ mod tests {
             .component
             .topics
             .insert(Status::TOPIC, Retention::Compact);
-        assert_eq!(fixture.declare(), Err(Error::StatedTwice(Status::TOPIC)));
+        assert_matches!(fixture.declare(), Err(Error::StatedTwice(topic)) if topic == Status::TOPIC);
     }
 
     #[test]
@@ -1052,11 +1057,10 @@ mod tests {
             .component
             .settings
             .insert("host".to_owned(), "exeter".to_owned());
-        let settled = Error::Settled {
-            component: NIXOS,
-            setting: "host".to_owned(),
-        };
-        assert_eq!(fixture.declare(), Err(settled));
+        assert_matches!(
+            fixture.declare(),
+            Err(Error::Settled { component, setting }) if component == NIXOS && setting == "host"
+        );
     }
 
     #[test]
@@ -1070,8 +1074,10 @@ mod tests {
                 settings: serde_json::Map::new(),
             },
         }));
-        let unprovided = Error::Unprovided { host: ARM, vendor };
-        assert_eq!(fixture.declare(), Err(unprovided));
+        assert_matches!(
+            fixture.declare(),
+            Err(Error::Unprovided { host, vendor: unprovided }) if host == ARM && unprovided == vendor
+        );
     }
 
     #[test]
@@ -1080,11 +1086,11 @@ mod tests {
         let interface = "test:absent/absent@1.0.0".to_owned();
         let secrets = fixture.release.get_mut(&SECRETS).expect("secrets");
         secrets.world.imports.push(interface.clone());
-        let unrouted = Error::Unrouted {
-            component: SECRETS,
-            interface,
-        };
-        assert_eq!(fixture.declare(), Err(unrouted));
+        assert_matches!(
+            fixture.declare(),
+            Err(Error::Unrouted { component, interface: unrouted })
+                if component == SECRETS && unrouted == interface
+        );
     }
 
     #[test]
@@ -1092,11 +1098,10 @@ mod tests {
         let mut fixture = Fixture::new();
         let studio = Name::from_static("studio");
         fixture.locket().apps.get_mut(&SITE).expect("the app").hosts = vec![studio.clone()];
-        let unknown = Error::UnknownHost {
-            component: SITE,
-            host: studio,
-        };
-        assert_eq!(fixture.declare(), Err(unknown));
+        assert_matches!(
+            fixture.declare(),
+            Err(Error::UnknownHost { component, host }) if component == SITE && host == studio
+        );
     }
 
     #[test]
@@ -1106,11 +1111,11 @@ mod tests {
         let nixos = fixture.release.get_mut(&NIXOS).expect("nixos");
         let granted = &mut nixos.component.grants.topics;
         granted.insert(topic.clone(), Mode::Read);
-        let unknown = Error::UnknownTopic {
-            component: NIXOS,
-            topic,
-        };
-        assert_eq!(fixture.declare(), Err(unknown));
+        assert_matches!(
+            fixture.declare(),
+            Err(Error::UnknownTopic { component, topic: unknown })
+                if component == NIXOS && unknown == topic
+        );
     }
 
     #[test]
@@ -1204,11 +1209,10 @@ mod tests {
             .component
             .settings
             .insert(key.clone(), "stated".to_owned());
-        let settled = Error::Settled {
-            component: SECRETS,
-            setting: key,
-        };
-        assert_eq!(fixture.declare(), Err(settled));
+        assert_matches!(
+            fixture.declare(),
+            Err(Error::Settled { component, setting }) if component == SECRETS && setting == key
+        );
     }
 
     /// Returns the setting `setting` of `edge` in `declaration`, sealed to each host.
@@ -1267,7 +1271,7 @@ mod tests {
     fn a_bucket_writer_needs_the_lockets_relay_to_issue_its_tokens() {
         let mut fixture = Fixture::new();
         fixture.locket().relay = None;
-        assert_eq!(fixture.declare(), Err(Error::Unissued(EXETER)));
+        assert_matches!(fixture.declare(), Err(Error::Unissued(host)) if host == EXETER);
     }
 
     #[test]
@@ -1282,11 +1286,10 @@ mod tests {
             environment: Vec::new(),
             files: Vec::new(),
         };
-        let unknown = Error::UnknownBucket {
-            host: Some(EXETER.to_string()),
-            bucket: "elsewhere".to_owned(),
-        };
-        assert_eq!(declared.declaration(&fixture.root, &[access]), Err(unknown));
+        assert_matches!(
+            declared.declaration(&fixture.root, &[access]),
+            Err(Error::UnknownBucket { host: Some(host), bucket }) if host == "exeter" && bucket == "elsewhere"
+        );
     }
 
     #[test]
@@ -1362,8 +1365,8 @@ mod tests {
         let mut fixture = Fixture::new();
         fixture.host(&ARM).machine = Some(Machine::Guest(Guest {
             host: MAC,
-            memory: "4GiB".to_owned(),
-            disk: "20GiB".to_owned(),
+            memory: bytesize::ByteSize::gib(4),
+            disk: bytesize::ByteSize::gib(20),
         }));
         let declared = fixture.declare().expect("the fixture's declaration");
         assert!(declared.machines.is_empty(), "{:?}", declared.machines);
@@ -1388,14 +1391,13 @@ mod tests {
         assert_eq!(credential.seed().id(), fixture.seed(&ARM).id());
         fixture.host(&ARM).machine = Some(Machine::Guest(Guest {
             host: EXETER,
-            memory: "4GiB".to_owned(),
-            disk: "20GiB".to_owned(),
+            memory: bytesize::ByteSize::gib(4),
+            disk: bytesize::ByteSize::gib(20),
         }));
-        let unhosted = Error::Unhosted {
-            guest: ARM,
-            host: EXETER,
-        };
-        assert_eq!(fixture.declare().map(|_| ()), Err(unhosted));
+        assert_matches!(
+            fixture.declare(),
+            Err(Error::Unhosted { guest, host }) if guest == ARM && host == EXETER
+        );
     }
 
     #[test]
@@ -1410,8 +1412,8 @@ mod tests {
         }));
         fixture.host(&ARM).machine = Some(Machine::Guest(Guest {
             host: MAC,
-            memory: "4GiB".to_owned(),
-            disk: "20GiB".to_owned(),
+            memory: bytesize::ByteSize::gib(4),
+            disk: bytesize::ByteSize::gib(20),
         }));
         let declared = fixture.declare().expect("the fixture's declaration");
         let acme = fixture.account(&GOOGLE_CLOUD, "acme");
@@ -1460,5 +1462,115 @@ mod tests {
     fn the_edge_runs_on_every_host() {
         let edge = &Fixture::new().declaration().components[&EDGE];
         assert_eq!(edge.hosts, [ARM, EXETER, MAC]);
+    }
+
+    /// Returns the name of any host of the fixture, or of a host it lacks.
+    fn any_host_name() -> impl Strategy<Value = Name> {
+        select(vec![ARM, EXETER, MAC, Name::from_static("studio")])
+    }
+
+    /// Returns any machine: none, a guest of any host, or a machine in any account of a vendor.
+    fn any_machine() -> impl Strategy<Value = Option<Machine>> {
+        let guest = any_host_name().prop_map(|host| {
+            let (memory, disk) = (bytesize::ByteSize::gib(4), bytesize::ByteSize::gib(20));
+            Machine::Guest(Guest { host, memory, disk })
+        });
+        let vendor = select(vec![GOOGLE_CLOUD, CLOUDFLARE, Name::from_static("github")]);
+        let account = select(vec!["acme", "example.org", "elsewhere"]);
+        let provided = (vendor, account).prop_map(|(vendor, account)| {
+            let account = account.to_owned();
+            let settings = serde_json::Map::new();
+            let options = Provided { account, settings };
+            Machine::Provided(Vendored { vendor, options })
+        });
+        prop_oneof![Just(None), guest.prop_map(Some), provided.prop_map(Some)]
+    }
+
+    /// A host of the fixture as a generated locket configures it, and whether nix evaluated it.
+    #[derive(Debug, Clone)]
+    struct Shape {
+        platform: Platform,
+        roles: BTreeSet<Role>,
+        machine: Option<Machine>,
+        evaluated: bool,
+    }
+
+    /// Returns any shape of a host.
+    fn any_shape() -> impl Strategy<Value = Shape> {
+        let platforms = [
+            Platform::Aarch64Linux,
+            Platform::X8664Linux,
+            Platform::Aarch64Darwin,
+        ];
+        let roles = [Role::Database, Role::Replica, Role::Builder, Role::Edge];
+        let roles = btree_set(select(roles.to_vec()), 0..=4);
+        let shape = (
+            select(platforms.to_vec()),
+            roles,
+            any_machine(),
+            any::<bool>(),
+        );
+        shape.prop_map(|(platform, roles, machine, evaluated)| Shape {
+            platform,
+            roles,
+            machine,
+            evaluated,
+        })
+    }
+
+    /// Returns any access a provider may return for a bucket, named by any host or none.
+    fn any_access() -> impl Strategy<Value = BucketAccess> {
+        let host = proptest::option::of(select(vec!["exeter", "arm", "studio", "no host"]));
+        let name = select(vec!["backup", "elsewhere"]);
+        (host, name).prop_map(|(host, name)| BucketAccess {
+            host: host.map(str::to_owned),
+            name: name.to_owned(),
+            url: "gs://bucket".to_owned(),
+            audience: "https://iam.googleapis.com/fixture".to_owned(),
+            environment: Vec::new(),
+            files: Vec::new(),
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn any_evaluated_locket_declares_or_is_refused(
+            shapes in vec(any_shape(), 3),
+            relay in any::<bool>(),
+            app in vec(any_host_name(), 0..3),
+            vendors in btree_set(select(vec![GOOGLE_CLOUD, CLOUDFLARE]), 0..=2),
+            bucket in proptest::option::of((select(vec![GOOGLE_CLOUD, CLOUDFLARE]), select(vec!["acme", "elsewhere"]))),
+            accessed in vec(any_access(), 0..3),
+        ) {
+            let mut fixture = Fixture::new();
+            for (name, shape) in [ARM, EXETER, MAC].into_iter().zip(shapes) {
+                let host = fixture.host(&name);
+                host.platform = shape.platform;
+                host.roles = shape.roles;
+                host.machine = shape.machine;
+                if !shape.evaluated {
+                    let hosts = fixture.printed.hosts.get_mut(&FIXTURE);
+                    hosts.expect("the fixture's hosts").remove(&name);
+                }
+            }
+            let locket = fixture.locket();
+            if !relay {
+                locket.relay = None;
+            }
+            locket.apps.get_mut(&SITE).expect("the app").hosts = app;
+            locket.accounts.retain(|vendor, _| vendors.contains(vendor));
+            locket.bucket = bucket.map(|(vendor, account)| {
+                let (account, bucket) = (account.to_owned(), "store".to_owned());
+                Vendored { vendor, options: BucketOptions { account, bucket } }
+            });
+            if let Ok(declared) = fixture.declare() {
+                prop_assert_eq!(declared.hosts().count(), 3);
+                let completed = declared.declaration(&fixture.root, &accessed);
+                let refused_only_by_bucket = matches!(completed, Ok(_) | Err(Error::UnknownBucket { .. }));
+                prop_assert!(refused_only_by_bucket);
+            }
+        }
     }
 }

@@ -243,6 +243,7 @@ pub(crate) fn settings(
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
     use std::collections::BTreeMap;
 
     use schema::Name;
@@ -257,11 +258,11 @@ mod tests {
             .parse()
             .expect("a sealed file");
         fixture.files.sealed.remove(&sync);
-        let unsealed = Error::Unsealed {
-            host: MAC,
-            secret: "sync-key".parse().expect("a secret's name"),
-        };
-        assert_eq!(fixture.declare(), Err(unsealed));
+        let sync: SecretName = "sync-key".parse().expect("a secret's name");
+        assert_matches!(
+            fixture.declare(),
+            Err(Error::Unsealed { host, secret }) if host == MAC && secret == sync
+        );
     }
 
     #[test]
@@ -289,19 +290,20 @@ mod tests {
         let file = |path: &str| path.parse::<SecretFile>().expect("a sealed file");
         let base = file("modules/base/host/secrets/resend-key.secret");
         fixture.files.sealed.insert(base.clone());
-        let twice = Error::SealedTwice {
-            host: EXETER,
-            secret: "resend-key".parse().expect("a secret's name"),
-            files: vec![base, file("modules/mail/server/secrets/resend-key.secret")],
-        };
-        assert_eq!(fixture.declare(), Err(twice));
+        let resend: SecretName = "resend-key".parse().expect("a secret's name");
+        let files = [base, file("modules/mail/server/secrets/resend-key.secret")];
+        assert_matches!(
+            fixture.declare(),
+            Err(Error::SealedTwice { host, secret, files: twice })
+                if host == EXETER && secret == resend && twice == files
+        );
     }
 
     #[test]
     fn a_host_with_secrets_needs_one_opener() {
         let mut fixture = Fixture::new();
         fixture.release.remove(&SECRETS);
-        assert_eq!(fixture.declare(), Err(Error::Unopened(EXETER)));
+        assert_matches!(fixture.declare(), Err(Error::Unopened(host)) if host == EXETER);
     }
 
     #[test]

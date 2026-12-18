@@ -37,4 +37,6 @@ zeroize.workspace = true
 wit-parser.workspace = true
 
 [dev-dependencies]
+# The property that every evaluated locket declares or is refused.
+proptest.workspace = true
 schema = { workspace = true, features = ["test-utils"] }

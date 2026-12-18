@@ -201,21 +201,22 @@ impl Definition {
     /// Returns [`Error::Unread`] if the WIT does not resolve to exactly one world or
     /// `component.toml` cannot be read, and the errors of parsing `component.toml`.
     pub fn read(directory: &Path) -> Result<Definition, Error> {
-        let unread = |path: &Path, message: String| Error::Unread {
-            path: path.display().to_string(),
-            message,
-        };
+        let unread =
+            |path: &Path, source: Box<dyn std::error::Error + Send + Sync>| Error::Unread {
+                path: path.to_owned(),
+                source,
+            };
         let mut resolve = root();
         let world = resolve
             .push_dir(directory)
             .and_then(|(package, _)| resolve.select_world(&[package], None))
-            .map_err(|error| unread(directory, format!("{error:#}")))?;
+            .map_err(|error| unread(directory, error.into()))?;
         let world = interfaces(&resolve, world);
         let path = directory.join(Component::FILE);
         let component = match std::fs::read_to_string(&path) {
             Ok(text) => text.parse()?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => Component::unstated(),
-            Err(error) => return Err(unread(&path, error.to_string())),
+            Err(error) => return Err(unread(&path, error.into())),
         };
         Ok(Definition { world, component })
     }
@@ -511,7 +512,7 @@ mod tests {
                 (TopicName::from_static("site:state"), Retention::Compact),
             ]),
         };
-        assert_eq!(text.parse(), Ok(stated));
+        assert_matches!(text.parse::<Component>(), Ok(parsed) if parsed == stated);
         let both = "memory = \"64 MiB\"\n[topics.\"site:state\"]\n\
                     retention = \"forever\"\ncompact = true\n";
         assert_matches!(both.parse::<Component>(), Err(Error::Value { .. }));
@@ -530,10 +531,8 @@ mod tests {
             ],
             ..Grants::default()
         };
-        assert_eq!(
-            component.grants(&GOOGLE_CLOUD, &BTreeMap::new()),
-            Ok(granted)
-        );
+        let grants = component.grants(&GOOGLE_CLOUD, &BTreeMap::new());
+        assert_eq!(grants.expect("its grants"), granted);
         let refused = "memory = \"1 MiB\"\n[grants]\nhttp = [\"https://api.example.org/\"]\n";
         assert_matches!(refused.parse::<Component>(), Err(Error::Value { .. }));
     }
@@ -549,14 +548,11 @@ mod tests {
             sockets: true,
             ..Grants::default()
         };
-        assert_eq!(component.grants(&GOOGLE_CLOUD, &settings), Ok(granted));
-        let unset = Error::Unset {
-            component: GOOGLE_CLOUD,
-            setting: "guests".to_owned(),
-        };
-        assert_eq!(
+        let grants = component.grants(&GOOGLE_CLOUD, &settings);
+        assert_eq!(grants.expect("its grants"), granted);
+        assert_matches!(
             component.grants(&GOOGLE_CLOUD, &BTreeMap::new()),
-            Err(unset)
+            Err(Error::Unset { component, setting }) if component == GOOGLE_CLOUD && setting == "guests"
         );
     }
 }

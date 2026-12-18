@@ -76,13 +76,13 @@ mod tests {
 
     #[test]
     fn a_host_file_refuses_unknown_keys() {
-        let read = "locket = \"fixture\"\nhost = \"mac\"\n".parse();
+        let read = "locket = \"fixture\"\nhost = \"mac\"\n".parse::<HostFile>();
         let file = HostFile {
             locket: FIXTURE,
             host: MAC,
             relay: None,
         };
-        assert_eq!(read, Ok(file));
+        assert_eq!(read.expect("a host file"), file);
         let refused =
             "locket = \"fixture\"\nhost = \"mac\"\ncolour = \"blue\"\n".parse::<HostFile>();
         assert_matches!(refused, Err(Error::Value { key, .. }) if key == "colour");

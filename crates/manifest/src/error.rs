@@ -1,5 +1,7 @@
 //! Errors that prevent the files from producing a declaration.
 
+use std::path::PathBuf;
+
 use schema::edge::Conflict;
 use schema::{Hostname, Name, TopicName};
 
@@ -7,16 +9,17 @@ use crate::{SecretFile, SecretName};
 
 /// An error that prevents the files from producing a declaration, or that means what they
 /// specify cannot be applied.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// A component's source does not read: its WIT does not resolve to one world, or a file
     /// cannot be read.
-    #[error("failed to read `{path}`: {message}")]
+    #[error("failed to read `{}`", .path.display())]
     Unread {
         /// The file or directory.
-        path: String,
-        /// Why it does not read.
-        message: String,
+        path: PathBuf,
+        /// Why it does not read: the WIT parser's error, or the file's.
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
     },
     /// A TOML file is not TOML.
     #[error("invalid TOML in `{file}` at line {line}: {message}")]

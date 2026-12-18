@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use identity::{Root, Seed};
 use schema::declaration::{Declaration, Platform, World};
@@ -94,7 +95,7 @@ impl Fixture {
         Fixture {
             printed,
             files,
-            release: release(),
+            release: RELEASE.clone(),
             apps: BTreeMap::from([(SITE, flake)]),
             root: schema::test::root(0),
         }
@@ -159,6 +160,9 @@ impl Fixture {
 
 /// Returns the definition of each component in `components/`, alone or in the directory of its
 /// area.
+/// The definition of each component of locket's release, read once for every test.
+static RELEASE: LazyLock<BTreeMap<Name, Definition>> = LazyLock::new(release);
+
 fn release() -> BTreeMap<Name, Definition> {
     let entries = |directory: &Path| -> Vec<PathBuf> {
         let entries = std::fs::read_dir(directory).expect("the release's components");

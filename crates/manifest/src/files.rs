@@ -140,6 +140,7 @@ pub(crate) fn filed<'a>(
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
     use std::collections::BTreeMap;
 
     use schema::Name;
@@ -163,9 +164,10 @@ mod tests {
         let (home, work) = (Name::from_static("home"), Name::from_static("work"));
         let lockets = BTreeMap::from([locket(home.clone()), locket(work.clone())]);
         let files = Files::new(lockets, []).expect("a chain");
-        assert_eq!(files.locket(None), Err(Error::Several(vec![home, work])));
+        let several = files.locket(None);
+        assert_matches!(several, Err(Error::Several(names)) if names == [home, work]);
         let other = Name::from_static("other");
-        assert_eq!(files.locket(Some(&other)), Err(Error::NoLocket(other)));
+        assert_matches!(files.locket(Some(&other)), Err(Error::NoLocket(name)) if name == other);
     }
 
     #[test]
@@ -176,18 +178,17 @@ mod tests {
             let arm = fixture.hosts.get_mut(&ARM).expect("a Linux host");
             arm.machine = Some(Machine::Guest(Guest {
                 host,
-                memory: "4GiB".to_owned(),
-                disk: "20GiB".to_owned(),
+                memory: bytesize::ByteSize::gib(4),
+                disk: bytesize::ByteSize::gib(20),
             }));
             Files::new(lockets, [])
         };
         assert!(guest(MAC).is_ok());
         for host in [EXETER, Name::from_static("studio")] {
-            let unhosted = Error::Unhosted {
-                guest: ARM,
-                host: host.clone(),
-            };
-            assert_eq!(guest(host), Err(unhosted));
+            assert_matches!(
+                guest(host.clone()),
+                Err(Error::Unhosted { guest, host: named }) if guest == ARM && named == host
+            );
         }
     }
 }

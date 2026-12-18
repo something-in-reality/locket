@@ -163,6 +163,7 @@ fn public(address: &str) -> Option<Kind> {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
     use std::collections::{BTreeMap, BTreeSet};
 
     use schema::provider::dns::{Kind, Record};
@@ -235,8 +236,8 @@ mod tests {
             BTreeSet::from(["mail.example.org"])
         );
         fixture.locket().accounts.clear();
-        let unzoned = Error::Unzoned(HOSTNAME);
-        assert_eq!(fixture.manifest().records(&addresses, &made), Err(unzoned));
+        let records = fixture.manifest().records(&addresses, &made);
+        assert_matches!(records, Err(Error::Unzoned(name)) if name == HOSTNAME);
     }
 
     #[test]
@@ -266,7 +267,7 @@ mod tests {
         let addressed = fixture
             .manifest()
             .records(&BTreeMap::new(), &BTreeSet::new());
-        assert_eq!(addressed, Err(Error::Unaddressed(HOSTNAME)));
+        assert_matches!(addressed, Err(Error::Unaddressed(name)) if name == HOSTNAME);
     }
 
     #[test]

@@ -3227,6 +3227,7 @@ dependencies = [
  "bytesize",
  "identity",
  "p256",
+ "proptest",
  "schema",
  "serde",
  "serde_json",

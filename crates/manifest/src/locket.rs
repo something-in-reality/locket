@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
+use bytesize::ByteSize;
 use identity::RelayUrl;
 use schema::declaration::Platform;
 use schema::{Hostname, Name};
@@ -111,10 +112,37 @@ pub enum Machine {
 pub struct Guest {
     /// The Mac of the locket whose hypervisor runs the guest.
     pub host: Name,
-    /// The guest's memory, a size in a binary unit: `12GiB`.
-    pub memory: String,
-    /// The size of the guest's disk, in a binary unit: `100GiB`.
-    pub disk: String,
+    /// The guest's memory, written in a binary unit: `12GiB`.
+    #[serde(with = "size")]
+    pub memory: ByteSize,
+    /// The size of the guest's disk, written in a binary unit: `100GiB`.
+    #[serde(with = "size")]
+    pub disk: ByteSize,
+}
+
+/// A size as nix writes it, `12GiB`, which is written back as its number of bytes, the form that
+/// reads back exactly.
+mod size {
+    use bytesize::ByteSize;
+    use serde::de::Error as _;
+    use serde::{Deserialize as _, Deserializer, Serializer};
+
+    /// Reads a size, such as `12GiB` or `12884901888`.
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<ByteSize, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse()
+            .map_err(|_| D::Error::custom(format!("invalid size `{text}`")))
+    }
+
+    /// Writes `size` as its number of bytes.
+    pub(super) fn serialize<S: Serializer>(
+        size: &ByteSize,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&size.as_u64())
+    }
 }
 
 /// A provider's machine: the account it is created in, and the vendor's other options, its
@@ -294,6 +322,7 @@ pub(crate) fn relay(hostname: &Hostname) -> RelayUrl {
 
 #[cfg(test)]
 mod tests {
+    use bytesize::ByteSize;
     use schema::Name;
     use serde_json::json;
 
@@ -332,13 +361,15 @@ mod tests {
         let printed = json!({
             "hypervisor": { "host": "laptop", "memory": "12GiB", "disk": "100GiB" },
         });
-        let machine: Machine = serde_json::from_value(printed.clone()).expect("read");
+        let machine: Machine = serde_json::from_value(printed).expect("read");
         let guest = Guest {
             host: Name::from_static("laptop"),
-            memory: "12GiB".to_owned(),
-            disk: "100GiB".to_owned(),
+            memory: ByteSize::gib(12),
+            disk: ByteSize::gib(100),
         };
         assert_eq!(machine, Machine::Guest(guest));
-        assert_eq!(serde_json::to_value(&machine).expect("written"), printed);
+        let written = serde_json::to_value(&machine).expect("written");
+        let read: Machine = serde_json::from_value(written).expect("read back");
+        assert_eq!(read, machine);
     }
 }
