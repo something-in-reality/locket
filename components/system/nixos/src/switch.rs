@@ -25,8 +25,9 @@
 //!    the boot entry is installed, and the switch's success is published. For a switch by reboot,
 //!    the success is published.
 //!
-//! In every round, a counted boot that is not yet confirmed is confirmed first: [`CONFIRMED`] is
-//! started. `locket-boot-check.service` waits for it before `boot-complete.target`, after which
+//! In every round, a counted boot that is not yet confirmed is confirmed first: the file
+//! [`CONFIRMED`] is written in [`RUN`], which holds files for the current boot only.
+//! `locket-boot-check.service` waits for the file before `boot-complete.target`, after which
 //! systemd marks the boot as good. If it is not confirmed within its period, the check fails, the
 //! host reboots, and systemd-boot falls back to the previous entry. The boot into a system that a
 //! switch rebooted into is confirmed once the database has acknowledged `Confirming`. Any other
@@ -60,8 +61,13 @@ pub(crate) const REVERT: &str = "locket-rollback.service";
 /// The service that activates the system under the rollback.
 pub(crate) const ACTIVATION: &str = "locket-switch.service";
 
-/// The service that confirms a counted boot when started; the host's module declares it.
-pub(crate) const CONFIRMED: &str = "locket-confirmed.service";
+/// The directory of the kernel's files for the current boot; the component's grant allows
+/// writing it, and the host's module creates it.
+pub(crate) const RUN: &str = "/run/locket";
+
+/// The file in [`RUN`] whose existence confirms the current boot; `locket-boot-check.service`
+/// waits for it.
+pub(crate) const CONFIRMED: &str = "confirmed";
 
 /// The setting that contains the [`ConfirmTimeout`], in seconds. The host's module uses it as the
 /// maximum time `locket-boot-check.service` waits for a counted boot to be confirmed.
@@ -92,15 +98,6 @@ pub(crate) enum Unit {
     Active,
     /// Failed. Contains the reason: the last lines it wrote, or systemd's result.
     Failed(String),
-}
-
-/// A unit as described by `systemctl show`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Shown {
-    /// Its state, with systemd's result if it failed, such as `exit-code`, `signal` or `timeout`.
-    pub(crate) unit: Unit,
-    /// The id of its newest invocation, which tags its lines in the journal.
-    pub(crate) invocation: Option<String>,
 }
 
 /// The assessment of the host's current boot, as printed by `systemd-bless-boot status`.
@@ -160,8 +157,8 @@ pub(crate) struct Observed {
     pub(crate) activation: Unit,
     /// The assessment of the host's current boot.
     pub(crate) boot: Assessment,
-    /// The service that confirms a counted boot when started, [`CONFIRMED`].
-    pub(crate) confirmed: Unit,
+    /// Whether the current boot is confirmed: the file [`CONFIRMED`] exists in [`RUN`].
+    pub(crate) confirmed: bool,
 }
 
 /// A step specific to a NixOS host.
@@ -177,7 +174,7 @@ pub(crate) enum Act {
     Revert,
     /// Stops the rollback's timer, so the switch no longer reverts.
     Stop,
-    /// Confirms the host's current counted boot by starting [`CONFIRMED`].
+    /// Confirms the host's current counted boot by writing the file [`CONFIRMED`].
     Confirm,
     /// Sets the profile to `system` and installs its boot entry, then publishes the switch's
     /// success. If either fails, sets the profile back to `previous` and activates it.
@@ -208,8 +205,7 @@ pub(crate) enum Act {
 pub(crate) fn next(target: &StorePath, stage: Option<&Stage>, observed: &Observed) -> Step<Act> {
     let running = observed.current == *target;
     let booted_into = running && matches!(stage, Some(Stage::Rebooting { .. }));
-    let unconfirmed =
-        observed.boot == Assessment::Indeterminate && observed.confirmed != Unit::Active;
+    let unconfirmed = observed.boot == Assessment::Indeterminate && !observed.confirmed;
     if unconfirmed && !booted_into {
         return Step::Act(Act::Confirm);
     }
@@ -337,9 +333,10 @@ fn failed(error: SwitchError, revert: &Unit) -> Step<Act> {
     }
 }
 
-/// Returns each unit described in `shown`, the output of
-/// `systemctl show --property=Id,ActiveState,Result,InvocationID`, keyed by name.
-pub(crate) fn units(shown: &str) -> BTreeMap<String, Shown> {
+/// Returns the state of each unit described in `shown`, the output of
+/// `systemctl show --property=Id,ActiveState,Result`, keyed by name. A failed unit carries
+/// systemd's result, such as `exit-code`, `signal` or `timeout`.
+pub(crate) fn units(shown: &str) -> BTreeMap<String, Unit> {
     let shown = shown.split("\n\n").filter_map(|block| {
         let property = |name: &str| {
             block
@@ -352,9 +349,7 @@ pub(crate) fn units(shown: &str) -> BTreeMap<String, Shown> {
             "failed" => Unit::Failed(property("Result").unwrap_or_default().to_owned()),
             _ => Unit::Inactive,
         };
-        let invocation = property("InvocationID").filter(|id| !id.is_empty());
-        let invocation = invocation.map(str::to_owned);
-        Some((id.to_owned(), Shown { unit, invocation }))
+        Some((id.to_owned(), unit))
     });
     shown.collect()
 }
@@ -387,7 +382,7 @@ mod tests {
             revert: Unit::Inactive,
             activation: Unit::Inactive,
             boot: Assessment::Clean,
-            confirmed: Unit::Inactive,
+            confirmed: false,
         }
     }
 

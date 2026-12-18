@@ -3,26 +3,24 @@
 //! [`layout`](crate::layout).
 //!
 //! A system is activated by its own `switch-to-configuration`, in a transient unit started by
-//! `systemd-run` as `nixos-rebuild` does, so an activation survives the kernel it restarts. A
-//! switch to a new system runs its pre-switch checks; a switch back to the previous system skips
-//! them ([`Checks`]), so the checks cannot block it.
+//! `systemd-run` as `nixos-rebuild` does, so an activation survives the kernel it restarts. The
+//! unit writes its output to its file in [`LOGS`], which the switch reads when the unit fails
+//! ([`log`]). A switch to a new system runs its pre-switch checks; a switch back to the previous
+//! system skips them ([`Checks`]), so the checks cannot block it.
 
 use locket::proc::Command;
 use locket::schema::nix::StorePath;
 use system::host::{CURRENT, PROFILE, READLINK};
-use system::log::LINES;
+use system::log::LOGS;
 
 use crate::layout::{BOOTSPEC, FSTAB};
-use crate::switch::{ACTIVATION, CONFIRMED, ConfirmTimeout, REVERT, ROLLBACK, TIMER};
+use crate::switch::{ACTIVATION, ConfirmTimeout, REVERT, ROLLBACK, TIMER};
 
 /// The systemd control program.
 pub(crate) const SYSTEMCTL: &str = "systemctl";
 
 /// The program that starts a transient unit.
 pub(crate) const SYSTEMD_RUN: &str = "systemd-run";
-
-/// The systemd journal reader.
-pub(crate) const JOURNALCTL: &str = "journalctl";
 
 /// The program that prints the assessment of the host's current boot. The kernel's unit finds it
 /// on its `PATH`.
@@ -62,13 +60,13 @@ fn switch_to_configuration(system: &str) -> String {
     format!("{system}/bin/switch-to-configuration")
 }
 
-/// Returns the command that describes the rollback's units and the service that confirms a counted
-/// boot, including the state, result and invocation of each.
+/// Returns the command that describes the rollback's units and the activation's unit, with the
+/// state and result of each.
 pub(crate) fn show() -> Command {
-    let property = "--property=Id,ActiveState,Result,InvocationID";
+    let property = "--property=Id,ActiveState,Result";
     Command::new(
         SYSTEMCTL,
-        arguments(["show", property, TIMER, REVERT, ACTIVATION, CONFIRMED]),
+        arguments(["show", property, TIMER, REVERT, ACTIVATION]),
     )
 }
 
@@ -77,20 +75,10 @@ pub(crate) fn assessment() -> Command {
     Command::new(SYSTEMD_BLESS_BOOT, arguments(["status"]))
 }
 
-/// Returns the command that confirms the host's current counted boot.
-pub(crate) fn confirm() -> Command {
-    Command::new(SYSTEMCTL, arguments(["start", CONFIRMED]))
-}
-
-/// Returns the command that prints the last lines written by the unit invocation `invocation`.
-pub(crate) fn journal(invocation: &str) -> Command {
-    let matched = format!("_SYSTEMD_INVOCATION_ID={invocation}");
-    let lines = format!("--lines={LINES}");
-    let options = ["--output=cat", "--no-pager", "--quiet", &lines];
-    Command::new(
-        JOURNALCTL,
-        arguments([matched.as_str()].into_iter().chain(options)),
-    )
+/// Returns the name of the file in [`LOGS`] to which the transient unit `unit` writes its
+/// standard output and standard error.
+pub(crate) fn log(unit: &str) -> String {
+    format!("{unit}.log")
 }
 
 /// Returns the command that prints the paths of the files declaring the layouts of the running
@@ -136,11 +124,18 @@ pub(crate) fn trial(period: ConfirmTimeout) -> Command {
 }
 
 /// Returns the command that activates `system`, a toplevel or a profile, in the transient unit
-/// `unit`, with `checks`, and returns once the unit has started.
+/// `unit`, with `checks`, and returns once the unit has started. The unit replaces its file in
+/// [`LOGS`] with its standard output and standard error.
 pub(crate) fn activate(unit: &str, system: &str, checks: Checks) -> Command {
+    let file = format!("{LOGS}/{}", log(unit));
+    let output = [
+        format!("--property=StandardOutput=truncate:{file}"),
+        format!("--property=StandardError=truncate:{file}"),
+    ];
     let (unit, activate) = (format!("--unit={unit}"), switch_to_configuration(system));
     let words = [unit.as_str(), "--service-type=exec", "--quiet"]
         .into_iter()
+        .chain(output.iter().map(String::as_str))
         .chain(checks.options().iter().copied())
         .chain([activate.as_str(), "test"]);
     Command::new(SYSTEMD_RUN, arguments(words))

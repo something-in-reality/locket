@@ -26,18 +26,14 @@ use locket::schema::declaration::Declaration;
 use locket::schema::nix::{Stage, StorePath};
 use system::Result;
 use system::host::{self, Acted, Links, Platform, Step, taken};
-use system::log::LINES;
 
 use crate::switch::{Act, Job, LABEL, Observed};
 
 /// The launchd control program.
 pub(crate) const LAUNCHCTL: &str = "launchctl";
 
-/// The directory to which the activation's job writes its output; the component's grant allows
-/// reading it.
-pub(crate) const OUTPUT: &str = "/var/log/locket";
-
-/// The file in [`OUTPUT`] to which the activation's job writes its standard output and error.
+/// The file in [`LOGS`](system::log::LOGS) to which the activation's job writes its standard
+/// output and error.
 pub(crate) const ACTIVATION: &str = "activate.log";
 
 /// The component: it exports `wasi:cli/run`.
@@ -129,15 +125,7 @@ async fn job() -> Result<Job> {
         Job::Failed(status) => status,
         job => return Ok(job),
     };
-    let written = locket::filesystem::read(OUTPUT, ACTIVATION)
-        .await?
-        .unwrap_or_default();
-    let written = String::from_utf8_lossy(&written);
-    let lines: Vec<&str> = written
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .collect();
-    let last = lines[lines.len().saturating_sub(LINES)..].join("\n");
+    let last = system::log::last(ACTIVATION).await?;
     Ok(Job::Failed(if last.is_empty() { status } else { last }))
 }
 

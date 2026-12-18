@@ -327,7 +327,7 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + grants hypervisor: proc hypervisor
             + grants nix: filesystem /nix/var/nix/gcroots write; proc nix, nix-store; topics locket:build@2 write, locket:declaration@6 read
             + grants nix-darwin: filesystem /nix/var/nix/gcroots write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, launchctl; topics locket:declaration@6 read, locket:switch@3 write
-            + grants nixos: filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, journalctl, systemd-bless-boot; topics locket:declaration@6 read, locket:switch@3 write
+            + grants nixos: filesystem /nix/store read, /nix/var/nix/gcroots write, /proc/sys/kernel/random read, /run/locket write, /var/log/locket read; proc nix, nix-store, nix-env, readlink, systemctl, systemd-run, systemd-bless-boot; topics locket:declaration@6 read, locket:switch@3 write
             + grants secrets: filesystem /run/secrets write
             + grants shell: state; proc sshd, chmod; keys host-key
             + grants site: none

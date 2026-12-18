@@ -72,7 +72,7 @@ pub use cli::{Exit, Refusal, Verb};
 pub use expect_test::expect;
 pub use hosts::Host;
 pub use internet::{CLIENT, Dns, STANDING};
-pub use machine::{Machine, Op};
+pub use machine::{FAILURE, Machine, Op};
 pub use nix::Nix;
 
 use crate::acme::{Directory, First, Trusted};

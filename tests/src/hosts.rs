@@ -23,10 +23,11 @@ use crate::nix::Nix;
 use crate::programs::Programs;
 
 /// The directories every host's image contains, which the release's grants refer to.
-const IMAGE: [&str; 5] = [
+const IMAGE: [&str; 6] = [
     "nix/store",
     "nix/var/nix/gcroots",
     "proc/sys/kernel/random",
+    "run/locket",
     "run/secrets",
     "var/log/locket",
 ];
@@ -134,8 +135,8 @@ impl Hosts {
     pub(crate) fn machine(&self, host: &Name) -> Machine {
         let mut machines = self.machines.lock();
         let machine = machines.entry(host.clone()).or_insert_with(|| {
-            let system = self.nix.image(host);
-            Machine::new(host.clone(), system, self.me.clone())
+            let (system, root) = (self.nix.image(host), self.directories(host).root);
+            Machine::new(host.clone(), system, root, self.me.clone())
         });
         machine.clone()
     }

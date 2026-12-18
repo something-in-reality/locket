@@ -9,7 +9,7 @@ use schema::nix::Stage::{Confirming, Done, Fetching, Rebooting, Switching};
 use schema::nix::{Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE};
 use schema::{Event as _, Name};
-use tests::{Exit, Op, Refusal, Sim, Verb, each_seed, locket};
+use tests::{Exit, FAILURE, Op, Refusal, Sim, Verb, each_seed, locket};
 
 /// The confirm timeout configured in `nixos`'s `component.toml`.
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(600);
@@ -91,7 +91,7 @@ fn an_unconfirmed_switch_reverts_by_itself() {
 }
 
 #[test]
-fn a_failed_activation_is_published_with_its_result() {
+fn a_failed_activation_reports_its_logs_last_lines() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let guest = sim.host(&GUEST).machine();
@@ -99,7 +99,10 @@ fn a_failed_activation_is_published_with_its_result() {
         guest.fail();
         let (deployed, switch) = switch(&sim, &GUEST).await;
         assert_matches!(deployed, Ok(Exit::Failed));
-        assert_matches!(switch.stage, Done(Err(SwitchError::Activation { .. })));
+        let failed = SwitchError::Activation {
+            result: FAILURE.to_owned(),
+        };
+        assert_eq!(switch.stage, Done(Err(failed)));
         assert_eq!(guest.state().current, old);
     });
 }
@@ -122,9 +125,25 @@ fn a_system_changing_linux_reboots_and_confirms() {
             Op::Profile(new.path.clone()),
             Op::Installed(new.path),
             Op::Rebooted,
-            Op::Confirmed,
         ];
         assert_eq!(guest.ops(), [started, ops.to_vec()].concat());
+    });
+}
+
+#[test]
+fn a_counted_boot_is_confirmed_by_its_file() {
+    each_seed(async || {
+        let sim = Sim::new(locket()).await;
+        let guest = sim.host(&GUEST).machine();
+        let new = sim.nix().change(&GUEST);
+        sim.nix().kernel(&new.path, NEW_LINUX);
+        sim.deploy().await;
+        let switch = sim.ended::<Switch>(&GUEST, sim.declaration().serial).await;
+        assert_eq!(switch.stage, Done(Ok(())));
+        assert!(guest.state().confirmed);
+        guest.boot().await;
+        assert!(!guest.state().confirmed);
+        assert_eq!(guest.state().current, new.path);
     });
 }
 

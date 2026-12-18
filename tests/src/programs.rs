@@ -74,7 +74,6 @@ impl Proc for Programs {
             "readlink",
             "systemctl",
             "systemd-run",
-            "journalctl",
             "systemd-bless-boot",
             "launchctl",
             "sudo",

@@ -322,7 +322,10 @@ again.
 **Switching.** `nixos` reads the host's current system from the host itself, not from the database;
 fetches the declared system; and switches under a rollback timer, so that a switch that is not
 confirmed reverts automatically. A system that changes the Linux kernel or a filesystem is booted
-into using systemd's boot counting. `nix-darwin` does the same without rollback. Each stage is
+into using systemd's boot counting; `nixos` confirms a counted boot by writing
+`/run/locket/confirmed`, which the host's module waits for before systemd marks the boot good.
+The unit that activates a system writes its output to `/var/log/locket`, from which a failed
+activation's last lines are read. `nix-darwin` does the same without rollback. Each stage is
 recorded as an event.
 
 **The edge.** `edge` is the only component with sockets, on every host and in the operator's

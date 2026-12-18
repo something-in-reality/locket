@@ -3,11 +3,12 @@
 //!
 //! Its `wasi:cli/run` subscribes to `locket:declaration@6` ([`system::reconcile`]). For each
 //! declaration that becomes the newest, it switches the host with [`host::switch`] on the
-//! platform `Nixos`. It observes the host (the systems its links point to, its boot id and the
-//! assessment of its boot, the rollback's units and the unit that confirms a counted boot, and the
+//! platform `Nixos`. It observes the host (the systems its links point to, its boot id, the
+//! assessment of its boot and whether the boot is confirmed, the rollback's units, and the
 //! layouts of the running system and the target system), performs the step returned by
 //! `switch::next` through `proc`, and observes again, until no step remains. A step that fails
-//! permanently fails the switch, which is published with the last output of the program. A switch
+//! permanently fails the switch, which is published with the last output of the program, or, for
+//! the activation's unit, the last lines of its file in `/var/log/locket`. A switch
 //! first fetches what the declaration installs on the host, from nix's substituters and then the
 //! builder. A fetch that fails transiently is retried after a backoff, with the switch still
 //! `Fetching`, and a rejection from the builder ends the switch. A failed confirmation ends the
@@ -32,8 +33,8 @@ use system::{Error, Result};
 use crate::command::Checks;
 use crate::layout::Layout;
 use crate::switch::{
-    ACTIVATION, Act, CONFIRM_TIMEOUT, CONFIRMED, ConfirmTimeout, Observed, REVERT, ROLLBACK,
-    SWITCH, Shown, TIMER, Unit,
+    ACTIVATION, Act, CONFIRM_TIMEOUT, CONFIRMED, ConfirmTimeout, Observed, REVERT, ROLLBACK, RUN,
+    SWITCH, TIMER, Unit,
 };
 
 /// The directory of the store; the component's grant allows reading it.
@@ -99,7 +100,7 @@ impl Platform for Nixos {
                 }
             }
             Act::Confirm => {
-                ran(command::confirm()).await?;
+                locket::filesystem::write(RUN, CONFIRMED, &[]).await?;
                 Ok(Acted::Observe)
             }
             Act::Restore { current } => taken(commit(&current, Checks::Skip).await),
@@ -173,16 +174,15 @@ async fn undone(
     }))
 }
 
-/// Observes the host: the systems its `links` point to, its boot, the rollback's units and the
-/// unit that confirms a counted boot, and whether switching to `target` requires a reboot.
+/// Observes the host: the systems its `links` point to, its boot and whether the boot is
+/// confirmed, the rollback's units, and whether switching to `target` requires a reboot.
 /// `fetched` is whether this round fetched everything the host needs.
 async fn observe(target: &StorePath, links: Links, fetched: bool) -> Result<Observed> {
     let Links { current, profile } = links;
     let shown = Process::start(command::show()).await?.output().await?;
     let mut units = switch::units(&String::from_utf8_lossy(&shown));
     let mut unit = |name: &str| units.remove(name).unwrap_or_default();
-    let (timer, revert, activation) = (unit(TIMER).unit, unit(REVERT).unit, unit(ACTIVATION));
-    let confirmed = unit(CONFIRMED).unit;
+    let (timer, revert, activation) = (unit(TIMER), unit(REVERT), unit(ACTIVATION));
     let assessment = Process::start(command::assessment())
         .await?
         .output()
@@ -197,26 +197,19 @@ async fn observe(target: &StorePath, links: Links, fetched: bool) -> Result<Obse
         revert,
         activation: failure(activation).await?,
         boot: String::from_utf8_lossy(&assessment).parse()?,
-        confirmed,
+        confirmed: locket::filesystem::read(RUN, CONFIRMED).await?.is_some(),
     })
 }
 
-/// Returns the unit `shown`. A failed unit carries the last lines its invocation wrote, if it
-/// wrote any.
-async fn failure(shown: Shown) -> Result<Unit> {
-    match shown {
-        Shown {
-            unit: Unit::Failed(result),
-            invocation: Some(invocation),
-        } => {
-            let lines = Process::start(command::journal(&invocation))
-                .await?
-                .output()
-                .await?;
-            let lines = String::from_utf8_lossy(&lines).trim().to_owned();
+/// Returns the activation's unit, which is `unit`. A failed activation carries the last lines
+/// of its log, if it wrote any.
+async fn failure(unit: Unit) -> Result<Unit> {
+    match unit {
+        Unit::Failed(result) => {
+            let lines = system::log::last(&command::log(SWITCH)).await?;
             Ok(Unit::Failed(if lines.is_empty() { result } else { lines }))
         }
-        Shown { unit, .. } => Ok(unit),
+        unit => Ok(unit),
     }
 }
 

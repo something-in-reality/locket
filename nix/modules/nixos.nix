@@ -12,11 +12,15 @@
 # disk it makes, and a person who brings a machine installs the same file. A unit that starts
 # before its credential is there exits and is started again.
 #
-# A counted boot (host.nix) is confirmed by the `nixos` component, which starts
-# locket-confirmed.service once the database has recorded the host running the system it booted.
-# locket-boot-check.service, which boot-complete.target requires, waits for it on a counted boot
-# not yet blessed; unconfirmed within the confirm timeout it fails, and the host reboots, so
+# A counted boot (host.nix) is confirmed by the `nixos` component, which writes
+# /run/locket/confirmed once the database has recorded the host running the system it booted.
+# locket-boot-check.service, which boot-complete.target requires, waits for the file on a counted
+# boot not yet blessed; unconfirmed within the confirm timeout it fails, and the host reboots, so
 # systemd-boot falls back to the entry before. It exists only where systemd-boot counts boots.
+# /run/locket is the service's runtime directory, kept until the next boot.
+#
+# Each transient unit that activates a system writes its output to /var/log/locket/<unit>.log, the
+# service's logs directory, which the `nixos` component reads when the unit fails.
 #
 # The `secrets` component writes each file of `locket.secrets` at its path below
 # `locket.secretsDirectory`, root's and listed by root alone; an owner's directory below it,
@@ -109,6 +113,13 @@ in
             StateDirectoryMode = "0711";
             # wasmtime's cache of each component compiled: `$CACHE_DIRECTORY`, which the kernel reads.
             CacheDirectory = "locket";
+            # The files of the current boot: the confirmation of a counted boot.
+            RuntimeDirectory = "locket";
+            RuntimeDirectoryMode = "0700";
+            RuntimeDirectoryPreserve = "yes";
+            # The output of each transient unit that activates a system.
+            LogsDirectory = "locket";
+            LogsDirectoryMode = "0700";
             UMask = "0077";
             LimitNOFILE = 524288;
             # A host that never receives its declaration is read on its console.
@@ -116,17 +127,6 @@ in
             StandardError = "journal+console";
             Restart = "always";
             RestartSec = "5s";
-          };
-        };
-
-        # Started by the `nixos` component to confirm a counted boot; it stays active for the boot.
-        locket-confirmed = {
-          description = "locket's confirmation of this boot";
-          restartIfChanged = false;
-          serviceConfig = {
-            Type = "oneshot";
-            RemainAfterExit = true;
-            ExecStart = "${pkgs.coreutils}/bin/true";
           };
         };
 
@@ -219,13 +219,10 @@ in
           RemainAfterExit = true;
           TimeoutStartSec = confirmTimeout;
         };
-        path = [
-          config.systemd.package
-          bless
-        ];
+        path = [ bless ];
         script = ''
           [ "$(systemd-bless-boot status)" = indeterminate ] || exit 0
-          until systemctl is-active --quiet locket-confirmed.service; do sleep 5; done
+          until [ -e /run/locket/confirmed ]; do sleep 5; done
         '';
       };
     })

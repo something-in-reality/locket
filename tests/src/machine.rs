@@ -2,13 +2,14 @@
 //!
 //! The machine runs a system, and its profile names the system it boots. It runs the programs a
 //! switch invokes: `readlink` on the system's links, `nix-env` on the profile, systemd's
-//! `systemd-run`, `systemctl`, `journalctl` and `systemd-bless-boot` on NixOS, and `launchctl` on
-//! the activation job on a Mac. systemd's units are modelled under the names the switch uses; the
-//! rollback timer elapses on tokio's clock. Each change is recorded as an [`Op`]. An invocation
-//! with operands other than the ones a switch passes exits unsuccessfully, as the real program
-//! rejects arguments it does not recognize.
+//! `systemd-run`, `systemctl` and `systemd-bless-boot` on NixOS, and `launchctl` on the
+//! activation job on a Mac. systemd's units are modelled under the names the switch uses; the
+//! rollback timer elapses on tokio's clock. A counted boot is blessed once the file that confirms
+//! it exists, and a boot empties `/run/locket`. Each change is recorded as an [`Op`]. An
+//! invocation with operands other than the ones a switch passes exits unsuccessfully, as the real
+//! program rejects arguments it does not recognize.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -38,17 +39,20 @@ const REVERT: &str = "locket-rollback.service";
 /// The unit an activation runs in.
 const ACTIVATION: &str = "locket-switch.service";
 
-/// The unit started after a boot is confirmed.
-const CONFIRMED: &str = "locket-confirmed.service";
+/// The file whose existence confirms the current boot, relative to the host's root.
+const CONFIRMED: &str = "run/locket/confirmed";
 
 /// The transient unit that installs a system's boot entry.
 const BOOT: &str = "locket-boot";
 
 /// The units that `systemctl` is invoked on.
-const UNITS: [&str; 4] = [TIMER, REVERT, ACTIVATION, CONFIRMED];
+const UNITS: [&str; 3] = [TIMER, REVERT, ACTIVATION];
 
 /// The properties of a unit that `systemctl show` prints.
-const SHOWN: &str = "--property=Id,ActiveState,Result,InvocationID";
+const SHOWN: &str = "--property=Id,ActiveState,Result";
+
+/// The directory to which a transient unit writes its output, relative to the host's root.
+const LOGS: &str = "var/log/locket";
 
 /// The options that `systemd-run` accepts in addition to `--unit=` and `--on-active=`.
 const OPTIONS: [&str; 7] = [
@@ -64,8 +68,8 @@ const OPTIONS: [&str; 7] = [
 /// The service target of nix-darwin's activation job.
 const JOB: &str = "system/org.nixos.locket-activate";
 
-/// The file that nix-darwin's activation job writes its output to, relative to the host's root.
-const OUTPUT: &str = "var/log/locket/activate.log";
+/// The file in [`LOGS`] that nix-darwin's activation job writes its output to.
+const OUTPUT: &str = "activate.log";
 
 /// The last line a failing activation writes.
 pub const FAILURE: &str = "error: the unit `sshd.service` failed to start";
@@ -87,8 +91,6 @@ pub enum Op {
     Installed(StorePath),
     /// The machine was told to reboot.
     Rebooted,
-    /// The current boot was confirmed.
-    Confirmed,
 }
 
 /// The systems a machine runs and boots.
@@ -100,7 +102,7 @@ pub struct State {
     pub profile: StorePath,
     /// The system being activated, while an activation is running.
     pub activating: Option<StorePath>,
-    /// Whether the current boot was confirmed.
+    /// Whether the current boot is confirmed: the file that confirms it exists.
     pub confirmed: bool,
     /// The number of times the machine has booted since it was created.
     pub boots: u32,
@@ -124,6 +126,10 @@ struct Held {
     activation: Activation,
     /// The system that the activation unit activates.
     activating: StorePath,
+    /// The file to which the activation unit writes its output.
+    log: Option<PathBuf>,
+    /// The host's root, below which its files are.
+    root: PathBuf,
     /// Whether an activation waits for [`Machine::finish`].
     holding: bool,
     /// Whether an activation fails and writes [`FAILURE`].
@@ -133,7 +139,7 @@ struct Held {
     /// Whether the current boot is counted, that is, booted from an entry not yet marked good.
     counted: bool,
     /// The exit status of the last run of nix-darwin's activation job.
-    exited: Option<i32>,
+    exited: Option<u8>,
     /// Whether the machine was told to reboot and has not booted since.
     rebooting: bool,
     /// Whether a counted boot fails and falls back to the previously blessed entry.
@@ -164,8 +170,9 @@ fn boot_id(boots: u32) -> String {
 }
 
 impl Machine {
-    /// Creates the machine of `host`, which runs and boots `system` from an uncounted boot.
-    pub(crate) fn new(host: Name, system: StorePath, hosts: Weak<Hosts>) -> Machine {
+    /// Creates the machine of `host`, whose files are below `root`, which runs and boots `system`
+    /// from an uncounted boot.
+    pub(crate) fn new(host: Name, system: StorePath, root: PathBuf, hosts: Weak<Hosts>) -> Machine {
         let state = State {
             current: system.clone(),
             profile: system.clone(),
@@ -178,6 +185,8 @@ impl Machine {
             state,
             activation: Activation::Inactive,
             activating: system,
+            log: None,
+            root,
             holding: false,
             failing: false,
             timer: None,
@@ -200,6 +209,7 @@ impl Machine {
         let held = self.held.lock();
         State {
             activating: (held.activation == Activation::Running).then(|| held.activating.clone()),
+            confirmed: held.root.join(CONFIRMED).exists(),
             ..held.state.clone()
         }
     }
@@ -287,9 +297,7 @@ impl Machine {
                 held.ops.push(Op::Profile(system));
                 Output::ok(String::new())
             }
-            ("systemctl", ["show", SHOWN, TIMER, REVERT, ACTIVATION, CONFIRMED]) => {
-                Output::ok(shown(&held))
-            }
+            ("systemctl", ["show", SHOWN, TIMER, REVERT, ACTIVATION]) => Output::ok(shown(&held)),
             ("systemctl", ["reset-failed", units @ ..])
                 if !units.is_empty() && units.iter().all(|unit| UNITS.contains(unit)) =>
             {
@@ -309,18 +317,14 @@ impl Machine {
                 }
                 None => Output::failed(&format!("Unit {TIMER} not loaded."), 5),
             },
-            ("systemctl", ["start", CONFIRMED]) => {
-                held.state.confirmed = true;
-                held.ops.push(Op::Confirmed);
-                Output::ok(String::new())
-            }
             ("systemctl", ["reboot"]) => {
                 held.rebooting = true;
                 held.ops.push(Op::Rebooted);
                 Output::ok(String::new())
             }
             ("systemd-bless-boot", ["status"]) => {
-                let assessment = match (held.counted, held.state.confirmed) {
+                let confirmed = root.join(CONFIRMED).exists();
+                let assessment = match (held.counted, confirmed) {
                     (false, _) => "clean",
                     (true, false) => "indeterminate",
                     (true, true) => "good",
@@ -328,19 +332,9 @@ impl Machine {
                 Output::ok(format!("{assessment}\n"))
             }
             ("systemd-run", _) => self.transient(&mut held, words),
-            ("journalctl", [matched, ..]) if matched.starts_with("_SYSTEMD_INVOCATION_ID=") => {
-                match held.failing {
-                    true => Output::ok(format!("{FAILURE}\n")),
-                    false => Output::ok(String::new()),
-                }
-            }
             ("launchctl", ["kickstart", JOB]) => {
                 if held.failing {
-                    let file = root.join(OUTPUT);
-                    if let Some(directory) = file.parent() {
-                        std::fs::create_dir_all(directory).expect("the job's directory");
-                    }
-                    std::fs::write(file, format!("{FAILURE}\n")).expect("the job's output");
+                    written(&root.join(LOGS).join(OUTPUT));
                     held.exited = Some(1);
                 } else {
                     let profile = held.state.profile.clone();
@@ -363,7 +357,9 @@ impl Machine {
     }
 
     /// Runs `systemd-run` with `words`, which starts the rollback timer, an activation, or the
-    /// installation of a boot entry.
+    /// installation of a boot entry. An activation writes its output to the file in [`LOGS`]
+    /// named after its unit where its options name that file for both its standard output and
+    /// its standard error.
     fn transient(&self, held: &mut Held, words: &[&str]) -> Output {
         let refused = || Output::failed("systemd-run: an invocation not modelled", 1);
         let [options @ .., switch, action] = words else {
@@ -373,6 +369,7 @@ impl Machine {
             OPTIONS.contains(option)
                 || option.starts_with("--unit=")
                 || option.starts_with("--on-active=")
+                || output(option).iter().any(Option::is_some)
         };
         if !options.iter().all(known) {
             return refused();
@@ -380,6 +377,13 @@ impl Machine {
         let Some(unit) = options.iter().find_map(|word| word.strip_prefix("--unit=")) else {
             return refused();
         };
+        let logs = options.iter().map(|option| output(option));
+        let [stdout, stderr] = logs.fold([None, None], |files, named| {
+            [files[0].or(named[0]), files[1].or(named[1])]
+        });
+        let named = format!("{LOGS}/{unit}.log");
+        let logged = [stdout, stderr] == [Some(named.as_str()); 2];
+        let log = logged.then(|| held.root.join(&named));
         let after = options
             .iter()
             .find_map(|word| word.strip_prefix("--on-active="));
@@ -419,6 +423,7 @@ impl Machine {
             (_, None) => {
                 held.activation = Activation::Running;
                 held.activating = system;
+                held.log = log;
                 if !held.holding {
                     end(held);
                 }
@@ -444,6 +449,9 @@ fn end(held: &mut Held) {
     }
     if held.failing {
         held.activation = Activation::Failed;
+        if let Some(log) = &held.log {
+            written(log);
+        }
         return;
     }
     let system = held.activating.clone();
@@ -463,41 +471,57 @@ fn reboot(held: &mut Held) {
     booted(held, true);
 }
 
-/// Starts a boot of `held`, counted if `counted` is true, with no transient units.
+/// Starts a boot of `held`, counted if `counted` is true, with no transient units and no file
+/// that confirms it.
 fn booted(held: &mut Held, counted: bool) {
     held.timer = None;
     held.activation = Activation::Inactive;
     held.counted = counted;
-    held.state.confirmed = false;
+    match std::fs::remove_file(held.root.join(CONFIRMED)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            panic!("the boot's confirmation is not removed: {error}")
+        }
+        Ok(()) | Err(_) => {}
+    }
     held.state.boots += 1;
     held.state.boot_id = boot_id(held.state.boots);
 }
 
-/// Returns the output of `systemctl show` for the rollback units, the activation unit and the
-/// unit that confirms a counted boot.
+/// Returns the output of `systemctl show` for the rollback units and the activation unit.
 fn shown(held: &Held) -> String {
     let timer = if held.timer.is_some() {
         "active"
     } else {
         "inactive"
     };
-    let (activation, result, invocation) = match held.activation {
-        Activation::Inactive => ("inactive", "success", ""),
-        Activation::Running => ("activating", "success", "1"),
-        Activation::Failed => ("failed", "exit-code", "1"),
-    };
-    let confirmed = if held.state.confirmed {
-        "active"
-    } else {
-        "inactive"
+    let (activation, result) = match held.activation {
+        Activation::Inactive => ("inactive", "success"),
+        Activation::Running => ("activating", "success"),
+        Activation::Failed => ("failed", "exit-code"),
     };
     [
-        format!("Id={TIMER}\nActiveState={timer}\nResult=success\nInvocationID=\n"),
-        format!("Id={REVERT}\nActiveState=inactive\nResult=success\nInvocationID=\n"),
-        format!(
-            "Id={ACTIVATION}\nActiveState={activation}\nResult={result}\nInvocationID={invocation}\n"
-        ),
-        format!("Id={CONFIRMED}\nActiveState={confirmed}\nResult=success\nInvocationID=\n"),
+        format!("Id={TIMER}\nActiveState={timer}\nResult=success\n"),
+        format!("Id={REVERT}\nActiveState=inactive\nResult=success\n"),
+        format!("Id={ACTIVATION}\nActiveState={activation}\nResult={result}\n"),
     ]
     .join("\n")
+}
+
+/// Returns the files that the `systemd-run` option `option` names for a unit's standard output
+/// and its standard error, relative to the root, each where it names one.
+fn output(option: &str) -> [Option<&str>; 2] {
+    ["StandardOutput", "StandardError"].map(|stream| {
+        option
+            .strip_prefix("--property=")
+            .and_then(|property| property.strip_prefix(stream))
+            .and_then(|property| property.strip_prefix("=truncate:/"))
+    })
+}
+
+/// Writes [`FAILURE`] as the last line of the file `log`, as a failing activation does.
+fn written(log: &Path) {
+    if let Some(directory) = log.parent() {
+        std::fs::create_dir_all(directory).expect("the log's directory is made");
+    }
+    std::fs::write(log, format!("{FAILURE}\n")).expect("the log is written");
 }

@@ -1,5 +1,6 @@
 //! nix's command line, and its standard error under `--log-format internal-json`, read one line
-//! at a time for the progress a build reports and the cause a failure reports.
+//! at a time for the progress a build reports and the cause a failure reports; and the last
+//! lines of a file in [`LOGS`], to which a unit or job of a switch writes its output ([`last`]).
 //!
 //! nix writes each event as `@nix ` followed by a JSON object. An event starts or stops an
 //! activity, reports a result of an activity, or writes a message at a verbosity level. Any
@@ -19,8 +20,12 @@ use locket::schema::nix::Exited;
 /// The prefix of each line that contains a nix event.
 const PREFIX: &str = "@nix ";
 
-/// The number of lines [`Log::cause`] keeps.
+/// The number of lines [`Log::cause`] keeps, and [`last`] returns.
 pub const LINES: usize = 25;
+
+/// The directory to which a switch's units and jobs write their output, one file each; the grant
+/// of a component that reads them allows reading it, and the host's module creates it.
+pub const LOGS: &str = "/var/log/locket";
 
 /// nix's `ActivityType` for a realisation's builds, whose progress is reported.
 const BUILDS: u64 = 104;
@@ -319,4 +324,20 @@ pub async fn output(command: Command) -> Result<Vec<u8>> {
     let stdout: JoinHandle<Vec<u8>> = wit_bindgen::spawn_local(stdout.collect());
     child.wait().await?;
     Ok(stdout.await.unwrap_or_default())
+}
+
+/// Returns the last [`LINES`] lines of the file `name` in [`LOGS`] that are not blank, one per
+/// line, or an empty string if there is no such file.
+///
+/// # Errors
+///
+/// Returns [`Error::Locket`] if the component has no grant to read [`LOGS`], or the file cannot
+/// be read.
+pub async fn last(name: &str) -> Result<String> {
+    let written = locket::filesystem::read(LOGS, name).await?;
+    let written = String::from_utf8_lossy(written.as_deref().unwrap_or_default());
+    let lines: Vec<&str> = (written.lines())
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    Ok(lines[lines.len().saturating_sub(LINES)..].join("\n"))
 }
