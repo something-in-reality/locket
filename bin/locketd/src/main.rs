@@ -3,10 +3,11 @@
 //!
 //! The database keeps its store under `database` in the state directory, and its bodies in
 //! `database/bodies` where the locket has no bucket. The endpoint binds the UDP port given by
-//! `--port`, or any port. The release is the directory
-//! named by `LOCKET_COMPONENTS`, taken from the build if set there, otherwise from the
-//! environment. Once the kernel has started, it notifies systemd that it is ready (`READY=1`) if
-//! systemd runs it. On failure it prints `error:` and the error chain on one line, and exits 1.
+//! `--port`, or any port. The release is the directory named by `LOCKET_COMPONENTS`, taken from the
+//! build if set there, otherwise from the environment. It handles SIGINT and SIGTERM before it
+//! starts the kernel. Once the kernel has started, it notifies systemd that it is ready (`READY=1`)
+//! if systemd runs it, and from then on it stops the kernel before it exits. On failure it prints
+//! `error:` and the error chain on one line, and exits 1.
 
 use std::io;
 use std::path::PathBuf;
@@ -97,6 +98,8 @@ async fn main() -> ExitCode {
 /// state under `arguments.state`, until SIGINT or SIGTERM, then stops it, which closes the
 /// database.
 async fn run(arguments: Arguments) -> Result<(), Failure> {
+    let mut interrupt = signal(SignalKind::interrupt()).map_err(Failure::Signal)?;
+    let mut terminate = signal(SignalKind::terminate()).map_err(Failure::Signal)?;
     let release = option_env!("LOCKET_COMPONENTS")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("LOCKET_COMPONENTS").map(PathBuf::from))
@@ -134,12 +137,13 @@ async fn run(arguments: Arguments) -> Result<(), Failure> {
         .start()
         .await
         .map_err(Failure::Start)?;
-    sd_notify::notify(&[sd_notify::NotifyState::Ready]).map_err(Failure::Ready)?;
-    let mut terminate = signal(SignalKind::terminate()).map_err(Failure::Signal)?;
-    tokio::select! {
-        interrupted = tokio::signal::ctrl_c() => interrupted.map_err(Failure::Signal)?,
-        _ = terminate.recv() => {}
+    let ready = sd_notify::notify(&[sd_notify::NotifyState::Ready]).map_err(Failure::Ready);
+    if ready.is_ok() {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+        }
     }
     kernel.stop().await;
-    Ok(())
+    ready
 }
