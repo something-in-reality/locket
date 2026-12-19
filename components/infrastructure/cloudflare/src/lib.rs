@@ -18,6 +18,7 @@
 
 use bindings::exports::locket::infrastructure::account::Guest as Accounts;
 use bindings::exports::locket::infrastructure::dns::Guest as Records;
+use infrastructure::InvalidSettings;
 use locket::schema::Result;
 use locket::schema::provider::dns::Record;
 use locket::schema::provider::{Account, Change, Outcome};
@@ -66,7 +67,7 @@ impl Records for Component {
 
 impl Accounts for Component {
     async fn plan(account: Account) -> std::result::Result<Vec<Change>, types::Error> {
-        let settings: Settings = account.settings.parse()?;
+        let settings = settings(&account)?;
         let zone = zone(&account)?;
         infrastructure::plan::<Things>(&zone, &settings.stated(zone.name())).await
     }
@@ -75,11 +76,21 @@ impl Accounts for Component {
         account: Account,
         consented: Change,
     ) -> std::result::Result<Outcome, types::Error> {
-        let settings: Settings = account.settings.parse()?;
+        let settings = settings(&account)?;
         let zone = zone(&account)?;
         let stated = settings.stated(zone.name());
         infrastructure::apply::<Things>(&zone, &stated, &consented, ()).await
     }
+}
+
+/// Returns the settings of the zone `account`.
+///
+/// # Errors
+///
+/// Returns [`InvalidSettings`] if they do not parse.
+fn settings(account: &Account) -> std::result::Result<Settings, InvalidSettings> {
+    let what = format!("zone `{}`", account.name);
+    infrastructure::settings(&what, &account.settings)
 }
 
 /// Returns `records` in canonical form, without duplicates.

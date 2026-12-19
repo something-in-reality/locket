@@ -66,6 +66,7 @@ impl Machines for Component {
         account: Account,
         machines: Vec<Machine>,
     ) -> std::result::Result<Vec<Change>, types::Error> {
+        let machines = stated(&machines)?;
         infrastructure::plan::<Instances>(&project(&account)?, &machines).await
     }
 
@@ -75,6 +76,7 @@ impl Machines for Component {
         consented: Change,
         provision: Option<Provision>,
     ) -> std::result::Result<Outcome, types::Error> {
+        let machines = stated(&machines)?;
         let project = project(&account)?;
         infrastructure::apply::<Instances>(&project, &machines, &consented, provision).await
     }
@@ -154,6 +156,15 @@ fn project(account: &Account) -> Result<Project> {
     Ok(Project::new(account.name.clone(), key, locket()?))
 }
 
+/// Returns `machines` with their settings parsed ([`machine::stated`]).
+///
+/// # Errors
+///
+/// Returns the error of the first machine that [`machine::stated`] refuses.
+fn stated(machines: &[Machine]) -> std::result::Result<Vec<machine::Machine>, Error> {
+    machines.iter().map(machine::stated).collect()
+}
+
 /// Returns each bucket of `stored` once: the locket's bucket has a record for each writer.
 fn once(stored: &[Stored]) -> Vec<Stored> {
     let mut seen = std::collections::BTreeSet::new();
@@ -168,10 +179,11 @@ fn once(stored: &[Stored]) -> Vec<Stored> {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Account`] if the account's settings are malformed, and [`Error::NoBuckets`]
-/// if they have no `buckets` and `buckets` is not empty.
+/// Returns [`infrastructure::InvalidSettings`] if the account's settings are malformed, and
+/// [`Error::NoBuckets`] if they have no `buckets` and `buckets` is not empty.
 fn stored(account: &Account, buckets: &[Bucket]) -> Result<(Project, Vec<Stored>)> {
-    let settings: Settings = account.settings.parse()?;
+    let what = format!("project `{}`", account.name);
+    let settings: Settings = infrastructure::settings(&what, &account.settings)?;
     let locket = locket()?;
     let stored = buckets
         .iter()

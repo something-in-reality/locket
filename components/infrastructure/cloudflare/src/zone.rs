@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 
 use infrastructure::account::{read, resource, state};
-use infrastructure::{Held, Kind, Refused};
+use infrastructure::{Held, Kind};
 use locket::schema::Result;
 use locket::schema::identity::{Id, Locket};
 use locket::schema::provider::Resource;
@@ -17,16 +17,14 @@ use crate::dns;
 use crate::error::Error;
 use crate::wire::{DnsRecord, Setting};
 
-/// A zone for the duration of one request: the client, the zone's name, the locket's id, the
-/// zone's id (looked up once), and the records read by a plan.
+/// A zone for the duration of one request: the client, the zone's name, the locket's id, and the
+/// zone's id (looked up once).
 #[derive(Debug)]
 pub(crate) struct Zone {
     client: Client,
     name: String,
     locket: Id<Locket>,
     id: RefCell<Option<String>>,
-    /// The records read, minus those already taken by a change.
-    records: RefCell<Vec<DnsRecord>>,
 }
 
 impl Zone {
@@ -37,7 +35,6 @@ impl Zone {
             name: name.trim_end_matches('.').to_ascii_lowercase(),
             locket,
             id: RefCell::default(),
-            records: RefCell::default(),
         }
     }
 
@@ -56,19 +53,18 @@ impl Zone {
         Ok(id)
     }
 
-    /// Removes the locket's record `record` from the records read, and returns its id.
+    /// Returns the id of the locket's record `record` among `records`, the records a plan read.
     ///
-    /// # Errors
+    /// # Panics
     ///
-    /// [`Refused::Moved`] if the records read contain no record equal to `record` that the
-    /// locket owns.
-    fn take(&self, record: &Record) -> Result<String, Refused> {
-        let mut records = self.records.borrow_mut();
+    /// Panics if `records` contain no record equal to `record` that the locket owns. A plan's
+    /// change names only a record its listing read.
+    fn id_of(&self, records: &[DnsRecord], record: &Record) -> String {
         let found = records
             .iter()
-            .position(|held| dns::is(held, record, &self.locket));
-        let found = found.ok_or_else(|| Refused::Moved(dns::resource(record)))?;
-        Ok(records.remove(found).id)
+            .find(|held| dns::is(held, record, &self.locket));
+        let found = found.expect("a plan's change names a record the listing read");
+        found.id.clone()
     }
 
     /// Returns the zone's value of each setting in `stated`. Settings missing from the zone's
@@ -123,12 +119,13 @@ impl Kind for Records {
     type Account = Zone;
     type Resource = Record;
     type Content = ();
+    type Listed = Vec<DnsRecord>;
 
     fn resource(record: &Record) -> Resource {
         dns::resource(record)
     }
 
-    async fn list(zone: &Zone, stated: &[Record]) -> Result<Vec<Held<Record>>> {
+    async fn list(zone: &Zone, stated: &[Record]) -> Result<(Vec<Held<Record>>, Vec<DnsRecord>)> {
         dns::within(&zone.name, stated)?;
         let records = zone.client.records(&zone.id().await?).await?;
         let held = records.iter().filter_map(|record| {
@@ -138,19 +135,23 @@ impl Kind for Records {
             })
         });
         let held = held.collect();
-        *zone.records.borrow_mut() = records;
-        Ok(held)
+        Ok((held, records))
     }
 
-    async fn create(zone: &Zone, record: &Record, (): ()) -> Result<Record> {
+    async fn create(zone: &Zone, _: &Vec<DnsRecord>, record: &Record, (): ()) -> Result<Record> {
         let write = dns::write(record, &infrastructure::owner(&zone.locket))?;
         Ok(made(
             &zone.client.create_record(&zone.id().await?, &write).await?,
         )?)
     }
 
-    async fn update(zone: &Zone, from: &Record, to: &Record) -> Result<Record> {
-        let id = zone.take(from)?;
+    async fn update(
+        zone: &Zone,
+        records: &Vec<DnsRecord>,
+        from: &Record,
+        to: &Record,
+    ) -> Result<Record> {
+        let id = zone.id_of(records, from);
         let write = dns::write(to, &infrastructure::owner(&zone.locket))?;
         Ok(made(
             &zone
@@ -160,8 +161,8 @@ impl Kind for Records {
         )?)
     }
 
-    async fn delete(zone: &Zone, record: &Record) -> Result<()> {
-        let id = zone.take(record)?;
+    async fn delete(zone: &Zone, records: &Vec<DnsRecord>, record: &Record) -> Result<()> {
+        let id = zone.id_of(records, record);
         zone.client.delete_record(&zone.id().await?, &id).await
     }
 }
@@ -204,8 +205,8 @@ fn absent(zone: &str, thing: &Resource) -> Error {
 }
 
 /// The things a zone's settings configure: each setting and the bot management. Each exists as
-/// long as the zone does, is read only if configured, and is never created or deleted: a plan
-/// that configures a setting the zone does not have is refused.
+/// long as the zone does, is read only if configured, and is never deleted. A thing the zone's
+/// list does not contain is planned as a create, which sets it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Things;
 
@@ -213,6 +214,7 @@ impl Kind for Things {
     type Account = Zone;
     type Resource = Resource;
     type Content = ();
+    type Listed = ();
 
     fn resource(thing: &Resource) -> Resource {
         thing.clone()
@@ -222,7 +224,7 @@ impl Kind for Things {
         read(held, stated)
     }
 
-    async fn list(zone: &Zone, stated: &[Resource]) -> Result<Vec<Held<Resource>>> {
+    async fn list(zone: &Zone, stated: &[Resource]) -> Result<(Vec<Held<Resource>>, ())> {
         let id = zone.id().await?;
         let settings = zone.settings(&id, stated).await?;
         let bot = if stated.iter().any(|thing| thing.kind == BOT_MANAGEMENT) {
@@ -232,18 +234,18 @@ impl Kind for Things {
         } else {
             None
         };
-        Ok(existing(stated, &settings, bot.as_ref()))
+        Ok((existing(stated, &settings, bot.as_ref()), ()))
     }
 
-    async fn create(zone: &Zone, thing: &Resource, (): ()) -> Result<Resource> {
+    async fn create(zone: &Zone, (): &(), thing: &Resource, (): ()) -> Result<Resource> {
         zone.set(None, thing).await
     }
 
-    async fn update(zone: &Zone, from: &Resource, to: &Resource) -> Result<Resource> {
+    async fn update(zone: &Zone, (): &(), from: &Resource, to: &Resource) -> Result<Resource> {
         zone.set(Some(from), to).await
     }
 
-    async fn delete(_: &Zone, thing: &Resource) -> Result<()> {
+    async fn delete(_: &Zone, (): &(), thing: &Resource) -> Result<()> {
         let undeletable = Error::Undeletable {
             kind: thing.kind.clone(),
             name: thing.name.clone(),
@@ -256,15 +258,13 @@ impl Kind for Things {
 mod tests {
     use std::assert_matches;
 
+    use infrastructure::Kind as _;
     use infrastructure::account::resource;
-    use infrastructure::{Kind as _, Refused};
-    use locket::schema::provider::dns::{Kind, Record};
     use locket::schema::test;
     use serde_json::json;
 
     use super::{Things, Zone, existing, made};
     use crate::account::{BOT_MANAGEMENT, SETTING};
-    use crate::dns;
     use crate::error::Error;
     use crate::wire::{DnsRecord, Setting};
 
@@ -286,21 +286,6 @@ mod tests {
             data: None,
             comment: None,
         }
-    }
-
-    #[test]
-    fn a_change_to_a_record_the_locket_does_not_own_is_refused_as_moved() {
-        let zone = zone();
-        let record = Record {
-            name: "example.org".to_owned(),
-            kind: Kind::A,
-            value: "192.0.2.1".to_owned(),
-        };
-        *zone.records.borrow_mut() = vec![stored("A", "example.org", "192.0.2.1")];
-        assert_matches!(
-            zone.take(&record),
-            Err(Refused::Moved(moved)) if moved == dns::resource(&record)
-        );
     }
 
     #[test]
@@ -338,7 +323,7 @@ mod tests {
             kind: BOT_MANAGEMENT.to_owned(),
             name: "example.org".to_owned(),
         };
-        let deleted = Things::delete(&zone(), &thing).await;
+        let deleted = Things::delete(&zone(), &(), &thing).await;
         assert_eq!(deleted, Err(undeletable.into()));
     }
 }

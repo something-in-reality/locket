@@ -5,10 +5,10 @@ use std::fmt;
 use bytes::Bytes;
 use http::{Method, StatusCode, header};
 use infrastructure::http::Answer;
-use locket::schema::{Error, Result};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::error::{Error, Result};
 use crate::wire;
 
 /// GitHub's REST API.
@@ -89,7 +89,7 @@ impl Client {
         let answer = answer.success(wire::reason)?;
         if answer.body.is_empty() {
             return serde_json::from_value(Value::Null)
-                .map_err(|_| Error::Reject(format!("empty response body from {}", answer.host)));
+                .map_err(|_| Error::Empty { host: answer.host });
         }
         Ok(answer.json()?)
     }
@@ -106,8 +106,10 @@ impl Client {
     /// Returns every object of the list at `route`, page by page, following each page's `Link`
     /// header.
     pub(crate) async fn list<T: DeserializeOwned>(&self, route: &str) -> Result<Vec<T>> {
-        let mut url = url::Url::parse(&Client::url(route))
-            .map_err(|_| Error::Reject(format!("invalid route `{route}`")))?;
+        let mut url = url::Url::parse(&Client::url(route)).map_err(|source| Error::Route {
+            route: route.to_owned(),
+            source,
+        })?;
         url.query_pairs_mut().append_pair("per_page", PER_PAGE);
         let mut page = Some(url.to_string());
         let mut items = Vec::new();

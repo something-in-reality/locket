@@ -9,7 +9,8 @@
 //! that a plan displays. Planning is refused ([`Refused::Unowned`]) if the account contains a
 //! thing with a configured name that the locket does not own. [`apply`] plans again and applies
 //! the one consented change if the new plan still contains it. A change that creates a thing creates it
-//! from the [`Kind::Content`] carried by the request.
+//! from the [`Kind::Content`] carried by the request. Each change also receives what that plan's
+//! listing read besides the things ([`Kind::Listed`]), so it acts on the account as planned.
 //!
 //! A provider marks the things it creates as owned by the locket with a label or description
 //! that contains [`owner`], `locket <id>` with the locket's id in z-base-32. [`is_owner`]
@@ -59,6 +60,11 @@ pub trait Kind {
     /// [`Kind::replace`] take it. It is `()` for a kind created from its state alone.
     type Content;
 
+    /// What [`Kind::list`] read of the account besides its things, such as the vendor's ids of
+    /// them. Each change of the plan receives it. It is `()` for a kind whose changes need
+    /// nothing more.
+    type Listed;
+
     /// Returns `thing` as a plan displays it, with its kind, name and state.
     fn resource(thing: &Self::Resource) -> Resource;
 
@@ -74,7 +80,8 @@ pub trait Kind {
     }
 
     /// Lists the things of this kind in `account` that `stated` may name or that the locket
-    /// created, each with whether it carries the locket's owner text.
+    /// created, each with whether it carries the locket's owner text, and what the changes need
+    /// of the listing.
     ///
     /// # Errors
     ///
@@ -83,7 +90,7 @@ pub trait Kind {
     async fn list(
         account: &Self::Account,
         stated: &[Self::Resource],
-    ) -> Result<Vec<Held<Self::Resource>>>;
+    ) -> Result<(Vec<Held<Self::Resource>>, Self::Listed)>;
 
     /// Creates `thing` from `content`, and returns it as it then exists in the account.
     ///
@@ -93,6 +100,7 @@ pub trait Kind {
     /// respond now.
     async fn create(
         account: &Self::Account,
+        listed: &Self::Listed,
         thing: &Self::Resource,
         content: Self::Content,
     ) -> Result<Self::Resource>;
@@ -105,6 +113,7 @@ pub trait Kind {
     /// As [`Kind::create`].
     async fn update(
         account: &Self::Account,
+        listed: &Self::Listed,
         from: &Self::Resource,
         to: &Self::Resource,
     ) -> Result<Self::Resource>;
@@ -117,12 +126,13 @@ pub trait Kind {
     /// As [`Kind::create`].
     async fn replace(
         account: &Self::Account,
+        listed: &Self::Listed,
         from: &Self::Resource,
         to: &Self::Resource,
         content: Self::Content,
     ) -> Result<Self::Resource> {
-        Self::delete(account, from).await?;
-        Self::create(account, to, content).await
+        Self::delete(account, listed, from).await?;
+        Self::create(account, listed, to, content).await
     }
 
     /// Deletes `thing`.
@@ -130,7 +140,11 @@ pub trait Kind {
     /// # Errors
     ///
     /// As [`Kind::create`].
-    async fn delete(account: &Self::Account, thing: &Self::Resource) -> Result<()>;
+    async fn delete(
+        account: &Self::Account,
+        listed: &Self::Listed,
+        thing: &Self::Resource,
+    ) -> Result<()>;
 }
 
 /// A plan that the things in an account refuse.
@@ -140,9 +154,6 @@ pub enum Refused {
     /// own it.
     #[error("{} `{}` exists and is not owned by this locket", .0.kind, .0.name)]
     Unowned(Resource),
-    /// A change names a thing that the plan does not compare: it changed since it was planned.
-    #[error("{} `{}` changed since it was planned", .0.kind, .0.name)]
-    Moved(Resource),
 }
 
 impl Transient for Refused {
@@ -219,22 +230,23 @@ fn named(a: &Resource, b: &Resource) -> bool {
 
 /// Returns the thing in `things` whose resource is `resource`.
 ///
-/// # Errors
+/// # Panics
 ///
-/// Returns [`Refused::Moved`] if no thing has the resource.
-fn thing<'t, T>(things: &'t [(Resource, T)], resource: &Resource) -> Result<&'t T, Refused> {
+/// Panics if no thing has the resource. A plan's changes name only the things it compares.
+fn thing<'t, T>(things: &'t [(Resource, T)], resource: &Resource) -> &'t T {
     let found = things.iter().find(|(shown, _)| shown == resource);
-    let moved = || Refused::Moved(resource.clone());
-    found.map(|(_, thing)| thing).ok_or_else(moved)
+    let (_, thing) = found.expect("a plan's change names a thing the plan compares");
+    thing
 }
 
-/// Returns the plan for `stated` in `account`, with the things it compares.
+/// Returns the plan for `stated` in `account`, with the things it compares, and what the changes
+/// need of the listing.
 async fn planned<K: Kind>(
     account: &K::Account,
     stated: &[K::Resource],
-) -> Result<Planned<K::Resource>> {
-    let listed = K::list(account, stated).await?;
-    Ok(paired::<K>(stated, listed)?)
+) -> Result<(Planned<K::Resource>, K::Listed)> {
+    let (held, listed) = K::list(account, stated).await?;
+    Ok((paired::<K>(stated, held)?, listed))
 }
 
 /// Returns the plan for `stated` in an account that contains `listed`, with the things it
@@ -286,7 +298,7 @@ fn paired<K: Kind>(
     for change in changes {
         replaced.push(match change {
             Change::Update(update) => {
-                let (from, to) = (thing(&held, &update.from)?, thing(&stated, &update.to)?);
+                let (from, to) = (thing(&held, &update.from), thing(&stated, &update.to));
                 if K::replaces(from, to) {
                     Change::Replace(update)
                 } else {
@@ -303,17 +315,8 @@ fn paired<K: Kind>(
     })
 }
 
-/// Returns the changes that bring the things of kind `K` in `account` to `stated`. These are the
-/// [`changes`] computed from the result of [`Kind::list`].
-///
-/// # Errors
-///
-/// As [`changes`], and the errors of [`Kind::list`].
-pub async fn plan<K: Kind>(account: &K::Account, stated: &[K::Resource]) -> Result<Vec<Change>> {
-    Ok(planned::<K>(account, stated).await?.changes)
-}
-
-/// Returns the changes that bring an account containing `listed` of kind `K` to `stated`.
+/// Returns the changes that bring the things of kind `K` in `account` to `stated`, computed from
+/// the result of [`Kind::list`].
 ///
 /// The changes are the `diff` of the configured things and the things the locket owns. Each
 /// existing thing is first converted to the form of the configured thing of the same name, and
@@ -321,13 +324,11 @@ pub async fn plan<K: Kind>(account: &K::Account, stated: &[K::Resource]) -> Resu
 ///
 /// # Errors
 ///
-/// Returns [`Refused::Unowned`] if `listed` contains a thing that the locket does not own with
-/// the name of a configured thing.
-pub fn changes<K: Kind>(
-    stated: &[K::Resource],
-    listed: Vec<Held<K::Resource>>,
-) -> Result<Vec<Change>, Refused> {
-    Ok(paired::<K>(stated, listed)?.changes)
+/// [`Refused::Unowned`] if the account contains a thing that the locket does not own with the
+/// name of a configured thing, and the errors of [`Kind::list`].
+pub async fn plan<K: Kind>(account: &K::Account, stated: &[K::Resource]) -> Result<Vec<Change>> {
+    let (planned, _) = planned::<K>(account, stated).await?;
+    Ok(planned.changes)
 }
 
 /// Plans `stated` in `account` again and applies `consented` if the new plan contains it, and
@@ -347,7 +348,7 @@ pub async fn apply<K: Kind>(
     consented: &Change,
     content: K::Content,
 ) -> Result<Outcome> {
-    let planned = match planned::<K>(account, stated).await {
+    let (planned, listed) = match planned::<K>(account, stated).await {
         Ok(planned) => planned,
         Err(Error::Reject(reason)) => return Ok(Outcome::Failed(reason)),
         Err(retry @ Error::Retry(_)) => return Err(retry),
@@ -359,7 +360,7 @@ pub async fn apply<K: Kind>(
             resource.kind, resource.name
         )));
     }
-    match make::<K>(account, &planned, consented, content).await {
+    match make::<K>(account, &listed, &planned, consented, content).await {
         Ok(outcome) => Ok(outcome),
         Err(Error::Reject(reason)) => Ok(Outcome::Failed(reason)),
         Err(retry @ Error::Retry(_)) => Err(retry),
@@ -370,6 +371,7 @@ pub async fn apply<K: Kind>(
 /// creation or a replacement creates the thing from `content`.
 async fn make<K: Kind>(
     account: &K::Account,
+    listed: &K::Listed,
     planned: &Planned<K::Resource>,
     change: &Change,
     content: K::Content,
@@ -379,19 +381,22 @@ async fn make<K: Kind>(
     };
     match change {
         Change::Create(resource) => {
-            let to = thing(&planned.stated, resource)?;
-            Ok(made(K::create(account, to, content).await?, to))
+            let to = thing(&planned.stated, resource);
+            Ok(made(K::create(account, listed, to, content).await?, to))
         }
         Change::Update(Update { from, to }) => {
-            let (from, to) = (thing(&planned.held, from)?, thing(&planned.stated, to)?);
-            Ok(made(K::update(account, from, to).await?, to))
+            let (from, to) = (thing(&planned.held, from), thing(&planned.stated, to));
+            Ok(made(K::update(account, listed, from, to).await?, to))
         }
         Change::Replace(Update { from, to }) => {
-            let (from, to) = (thing(&planned.held, from)?, thing(&planned.stated, to)?);
-            Ok(made(K::replace(account, from, to, content).await?, to))
+            let (from, to) = (thing(&planned.held, from), thing(&planned.stated, to));
+            Ok(made(
+                K::replace(account, listed, from, to, content).await?,
+                to,
+            ))
         }
         Change::Delete(resource) => {
-            K::delete(account, thing(&planned.held, resource)?).await?;
+            K::delete(account, listed, thing(&planned.held, resource)).await?;
             Ok(Outcome::Deleted)
         }
     }
@@ -496,9 +501,16 @@ mod tests {
     use serde::{Deserialize, Serialize};
 
     use super::{
-        Held, InvalidSettings, Kind, Refused, apply, changes, diff, is_owner, owner, plan, thing,
-        written,
+        Held, InvalidSettings, Kind, Refused, apply, diff, is_owner, owner, paired, plan, written,
     };
+
+    /// Returns the changes that bring an account containing `listed` to `stated`.
+    fn changes<K: Kind>(
+        stated: &[K::Resource],
+        listed: Vec<Held<K::Resource>>,
+    ) -> Result<Vec<Change>, Refused> {
+        Ok(paired::<K>(stated, listed)?.changes)
+    }
 
     /// Returns the resource of kind `kind` named `name` with the state `state`.
     fn resource(kind: &str, name: &str, state: &str) -> Resource {
@@ -559,6 +571,7 @@ mod tests {
         type Account = Memory;
         type Resource = Resource;
         type Content = &'static str;
+        type Listed = ();
 
         fn resource(thing: &Resource) -> Resource {
             thing.clone()
@@ -568,12 +581,13 @@ mod tests {
             from.kind == "machine"
         }
 
-        async fn list(account: &Memory, _: &[Resource]) -> Result<Vec<Held<Resource>>> {
-            Ok(account.held.borrow().clone())
+        async fn list(account: &Memory, _: &[Resource]) -> Result<(Vec<Held<Resource>>, ())> {
+            Ok((account.held.borrow().clone(), ()))
         }
 
         async fn create(
             account: &Memory,
+            (): &(),
             thing: &Resource,
             content: &'static str,
         ) -> Result<Resource> {
@@ -585,7 +599,12 @@ mod tests {
             Ok(thing.clone())
         }
 
-        async fn update(account: &Memory, from: &Resource, to: &Resource) -> Result<Resource> {
+        async fn update(
+            account: &Memory,
+            (): &(),
+            from: &Resource,
+            to: &Resource,
+        ) -> Result<Resource> {
             let mut held = account.held.borrow_mut();
             let found = held
                 .iter_mut()
@@ -594,7 +613,7 @@ mod tests {
             Ok(to.clone())
         }
 
-        async fn delete(account: &Memory, thing: &Resource) -> Result<()> {
+        async fn delete(account: &Memory, (): &(), thing: &Resource) -> Result<()> {
             let mut held = account.held.borrow_mut();
             let found = held
                 .iter()
@@ -617,13 +636,6 @@ mod tests {
         }];
         let planned = changes::<Things>(&[setting("strict")], held);
         assert_eq!(planned, Err(Refused::Unowned(setting("strict"))));
-    }
-
-    #[test]
-    fn a_change_to_a_thing_the_plan_does_not_compare_is_refused_as_moved() {
-        let planned = [(resource("setting", "ssl", "full"), ())];
-        let moved = resource("setting", "ssl", "strict");
-        assert_eq!(thing(&planned, &moved), Err(Refused::Moved(moved)));
     }
 
     #[test]

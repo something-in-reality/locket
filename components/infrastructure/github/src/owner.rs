@@ -4,12 +4,13 @@
 use http::Method;
 use infrastructure::account::{resource, state};
 use infrastructure::{Held, Kind};
+use locket::schema;
 use locket::schema::provider::Resource;
-use locket::schema::{Error, Result};
 use serde_json::{Map, Value, json};
 
 use crate::account::{self, ARCHIVED, MEMBER, ORGANIZATION, REPOSITORY, Settings, VISIBILITY};
 use crate::client::Client;
+use crate::error::{Error, Result};
 use crate::wire;
 
 /// An owner for the duration of one request: the client, the owner's login, and its settings.
@@ -45,11 +46,11 @@ impl Owner {
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] if GitHub has no owner with the login.
+    /// [`Error::NoOwner`] if GitHub has no owner with the login.
     async fn owner(&self) -> Result<wire::User> {
         let login = &self.login;
         let owner = self.client.find(&format!("users/{login}")).await?;
-        owner.ok_or_else(|| Error::Reject(format!("no GitHub owner `{login}`")))
+        owner.ok_or_else(|| Error::NoOwner(login.clone()))
     }
 
     /// Returns the members of the organization, listed by role. Each member in `stated` that is
@@ -82,7 +83,7 @@ impl Owner {
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] if the owner is a user other than the token's user.
+    /// [`Error::Foreign`] if the owner is a user other than the token's user.
     async fn repositories(&self, owner: &wire::User) -> Result<Vec<wire::Repository>> {
         let login = &self.login;
         if owner.is_organization() {
@@ -93,10 +94,10 @@ impl Owner {
         }
         let token: wire::User = self.client.call(Method::GET, "user", None).await?;
         if !token.login.eq_ignore_ascii_case(login) {
-            return Err(Error::Reject(format!(
-                "token of `{}` has no access to repositories of user `{login}`",
-                token.login
-            )));
+            return Err(Error::Foreign {
+                token: token.login,
+                owner: login.clone(),
+            });
         }
         self.client.list("user/repos?affiliation=owner").await
     }
@@ -105,14 +106,11 @@ impl Owner {
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] if the settings declare organization tables for a user.
+    /// [`Error::User`] if the settings declare organization tables for a user.
     async fn read(&self, stated: &[Resource]) -> Result<account::Held> {
         let owner = self.owner().await?;
         if self.settings.is_organization() && !owner.is_organization() {
-            return Err(Error::Reject(format!(
-                "`{}` is a user, not an organization",
-                self.login
-            )));
+            return Err(Error::User(self.login.clone()));
         }
         let mut held = account::Held::default();
         if stated.iter().any(|thing| thing.kind == ORGANIZATION) {
@@ -172,10 +170,9 @@ impl Owner {
         let from = from.map(state).transpose()?;
         match to.kind.as_str() {
             ORGANIZATION => {
-                let from = from.ok_or_else(|| {
-                    Error::Reject(format!(
-                        "organization `{login}` cannot be deleted while its owner exists"
-                    ))
+                let from = from.ok_or_else(|| Error::Lasting {
+                    change: "create",
+                    login: login.clone(),
                 })?;
                 let fields = Value::Object(changed(&from, &stated));
                 let route = format!("orgs/{login}");
@@ -207,7 +204,7 @@ impl Owner {
                 let answer: wire::Repository = self.client.call(Method::GET, &route, None).await?;
                 Ok(answer.state())
             }
-            kind => Err(Error::Reject(format!("no GitHub {kind} `{}`", to.name))),
+            kind => unreachable!("the settings configure no {kind}"),
         }
     }
 }
@@ -222,6 +219,7 @@ impl Kind for Things {
     type Account = Owner;
     type Resource = Resource;
     type Content = ();
+    type Listed = ();
 
     fn resource(thing: &Resource) -> Resource {
         thing.clone()
@@ -231,34 +229,55 @@ impl Kind for Things {
         account::as_stated(held, stated)
     }
 
-    async fn list(owner: &Owner, stated: &[Resource]) -> Result<Vec<Held<Resource>>> {
+    async fn list(owner: &Owner, stated: &[Resource]) -> schema::Result<(Vec<Held<Resource>>, ())> {
         let held = owner.read(stated).await?;
         let holds = account::holds(stated, owner.settings.tables(), &held);
-        Ok(holds.into_iter().map(Held::owned).collect())
+        Ok((holds.into_iter().map(Held::owned).collect(), ()))
     }
 
-    async fn create(owner: &Owner, thing: &Resource, (): ()) -> Result<Resource> {
+    async fn create(owner: &Owner, (): &(), thing: &Resource, (): ()) -> schema::Result<Resource> {
         let held = owner.make(None, thing).await?;
         Ok(resource(&thing.kind, &thing.name, &held))
     }
 
-    async fn update(owner: &Owner, from: &Resource, to: &Resource) -> Result<Resource> {
+    async fn update(
+        owner: &Owner,
+        (): &(),
+        from: &Resource,
+        to: &Resource,
+    ) -> schema::Result<Resource> {
         let held = owner.make(Some(from), to).await?;
         Ok(resource(&to.kind, &to.name, &held))
     }
 
-    async fn delete(owner: &Owner, thing: &Resource) -> Result<()> {
+    async fn delete(owner: &Owner, (): &(), thing: &Resource) -> schema::Result<()> {
         let route = match thing.kind.as_str() {
             MEMBER => format!("orgs/{}/memberships/{}", owner.login, thing.name),
             REPOSITORY => format!("repos/{}/{}", owner.login, thing.name),
             _ => {
-                return Err(Error::Reject(format!(
-                    "{} `{}` cannot be deleted",
-                    thing.kind, thing.name
-                )));
+                let lasting = Error::Lasting {
+                    change: "delete",
+                    login: owner.login.clone(),
+                };
+                return Err(lasting.into());
             }
         };
         let _: Value = owner.client.call(Method::DELETE, &route, None).await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::changed;
+
+    #[test]
+    fn an_update_sends_only_the_fields_that_differ() {
+        let from = json!({ "blog": "012.dev", "description": "old" });
+        let to = json!({ "blog": "012.dev", "description": "new", "name": "Acme" });
+        let fields = json!({ "description": "new", "name": "Acme" });
+        assert_eq!(serde_json::Value::Object(changed(&from, &to)), fields);
     }
 }

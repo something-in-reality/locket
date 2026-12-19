@@ -1,10 +1,6 @@
 //! A project's settings, `accounts.google-cloud.<project>`.
 
-use std::str::FromStr;
-
 use serde::Deserialize;
-
-use crate::error::{Error, Result};
 
 /// A project's settings, `accounts.google-cloud.<project>`: where the buckets of hosts' services
 /// are created.
@@ -33,17 +29,4 @@ pub(crate) struct Buckets {
     pub(crate) location: String,
     /// The buckets' default storage class.
     pub(crate) storage_class: Option<String>,
-}
-
-impl FromStr for Settings {
-    type Err = Error;
-
-    /// Parses a project's settings.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Account`] with the error of the part of the settings that is malformed.
-    fn from_str(text: &str) -> Result<Settings> {
-        serde_json::from_str(text).map_err(Error::Account)
-    }
 }

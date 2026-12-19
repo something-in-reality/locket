@@ -26,13 +26,13 @@
 //! its `archived` field only.
 
 use std::collections::BTreeMap;
-use std::str::FromStr;
 
 use infrastructure::account::{read, resource, state};
 use locket::schema::provider::Resource;
-use locket::schema::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use crate::error::{Error, Result};
 
 /// The kind of an owner's organization.
 pub(crate) const ORGANIZATION: &str = "organization";
@@ -64,23 +64,17 @@ pub(crate) struct Settings {
     repositories: Option<BTreeMap<String, Repository>>,
 }
 
-impl FromStr for Settings {
-    type Err = Error;
-
-    /// Parses an owner's settings.
+impl Settings {
+    /// Parses the settings of the owner `login`.
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] naming the part of the settings that is malformed.
-    fn from_str(text: &str) -> Result<Settings> {
-        let settings: Settings = serde_json::from_str(text)
-            .map_err(|error| Error::Reject(format!("invalid owner settings: {error}")))?;
+    /// [`Error::Settings`] if they do not parse, and [`Error::SharedArchived`] if the settings
+    /// every repository shares configure `archived`.
+    pub(crate) fn parse(login: &str, text: &str) -> Result<Settings> {
+        let settings: Settings = infrastructure::settings(&format!("owner `{login}`"), text)?;
         if settings.repository.archived.is_some() {
-            return Err(Error::Reject(
-                "invalid owner settings: `archived` is configured in a repository's own settings, \
-                 `repositories.<name>`"
-                    .to_owned(),
-            ));
+            return Err(Error::SharedArchived(login.to_owned()));
         }
         Ok(settings)
     }
@@ -130,7 +124,7 @@ fn fields<T: Serialize>(fields: &T) -> Value {
     serde_json::to_value(fields).expect("a thing's fields serialize")
 }
 
-/// `[organization]`: the fields of an organization that locket sets, with GitHub's names.
+/// `organization`: the fields of an organization that locket sets, with GitHub's names.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Organization {
@@ -176,7 +170,7 @@ impl Role {
     }
 }
 
-/// `[members.<user>]`: a membership.
+/// `members.<user>`: a membership.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Member {
@@ -301,4 +295,96 @@ pub(crate) fn as_stated(held: &Resource, stated: &Resource) -> Resource {
         return stated.clone();
     }
     read(held, stated)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+
+    use infrastructure::account::{resource, state};
+    use serde_json::json;
+
+    use super::{Held, MEMBER, REPOSITORY, Role, Settings, Tables, as_stated, holds};
+    use crate::error::Error;
+
+    /// Returns the settings of the owner `acme` from `json`.
+    fn settings(json: &serde_json::Value) -> Result<Settings, Error> {
+        Settings::parse("acme", &json.to_string())
+    }
+
+    #[test]
+    fn settings_with_an_unknown_field_are_invalid() {
+        let parsed = settings(&json!({ "teams": {} }));
+        assert_matches!(parsed, Err(Error::Settings(_)));
+    }
+
+    #[test]
+    fn the_shared_repository_settings_cannot_archive() {
+        let parsed = settings(&json!({ "repository": { "archived": true } }));
+        assert_matches!(parsed, Err(Error::SharedArchived(login)) if login == "acme");
+    }
+
+    #[test]
+    fn a_repositorys_own_settings_override_the_shared_ones_and_alone_archive_it() {
+        let parsed = settings(&json!({
+            "repository": { "visibility": "private", "has_wiki": false },
+            "repositories": { "site": { "visibility": "public" } },
+        }));
+        let stated = parsed.expect("valid settings").stated("acme");
+        let fields = json!({ "visibility": "public", "has_wiki": false, "archived": false });
+        assert_eq!(stated, [resource(REPOSITORY, "site", &fields)]);
+    }
+
+    #[test]
+    fn a_member_or_repository_missing_from_a_declared_table_is_held() {
+        let stated = [resource(MEMBER, "alice", &json!({ "role": "admin" }))];
+        let tables = Tables {
+            members: true,
+            repositories: false,
+        };
+        let held = Held {
+            organization: None,
+            members: vec![
+                ("Alice".to_owned(), Role::Admin),
+                ("bob".to_owned(), Role::Member),
+            ],
+            repositories: vec![("site".to_owned(), json!({ "archived": false }))],
+        };
+        let held = holds(&stated, tables, &held);
+        let names: Vec<(&str, &str)> = (held.iter())
+            .map(|thing| (thing.kind.as_str(), thing.name.as_str()))
+            .collect();
+        assert_eq!(names, [(MEMBER, "alice"), (MEMBER, "bob")]);
+    }
+
+    #[test]
+    fn an_archived_repository_configured_archived_is_compared_by_archived_alone() {
+        let held = resource(
+            REPOSITORY,
+            "old",
+            &json!({ "archived": true, "has_wiki": true }),
+        );
+        let stated = resource(
+            REPOSITORY,
+            "old",
+            &json!({ "archived": true, "has_wiki": false }),
+        );
+        assert_eq!(as_stated(&held, &stated), stated);
+    }
+
+    #[test]
+    fn a_repository_configured_unarchived_is_compared_by_its_fields() {
+        let held = resource(
+            REPOSITORY,
+            "site",
+            &json!({ "archived": true, "has_wiki": true }),
+        );
+        let stated = resource(
+            REPOSITORY,
+            "site",
+            &json!({ "archived": false, "has_wiki": false }),
+        );
+        let read = state(&as_stated(&held, &stated)).expect("a JSON state");
+        assert_eq!(read, json!({ "archived": true, "has_wiki": true }));
+    }
 }

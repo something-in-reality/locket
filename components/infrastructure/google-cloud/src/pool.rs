@@ -10,6 +10,9 @@
 //! change as the writers change.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
+
+use backon::{BackoffBuilder as _, ConstantBuilder};
 
 use http::Method;
 use infrastructure::{Held, Kind};
@@ -23,6 +26,7 @@ use crate::client::STORAGE;
 use crate::error::{Error, Result};
 use crate::machine::Locket;
 use crate::project::Project;
+use crate::wire::Longrunning;
 
 /// The kind of the pool, as a plan names it.
 pub(crate) const POOL: &str = "pool";
@@ -158,28 +162,31 @@ fn provider_body(pool: &Pool) -> Value {
     })
 }
 
+/// The waits between two polls of an operation of Workload Identity Federation's API: two
+/// seconds, ninety times. An operation that has not finished then is [`Error::Unfinished`].
+const POLLS: ConstantBuilder = ConstantBuilder::new()
+    .with_delay(Duration::from_secs(2))
+    .with_max_times(90);
+
 /// Waits for `operation`, an operation of Workload Identity Federation's API, to finish.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Operation`] with the error reported by the finished operation.
-async fn done(project: &Project, mut operation: Value) -> Result<()> {
-    while !operation["done"].as_bool().unwrap_or(false) {
-        let name = operation["name"].as_str().unwrap_or_default().to_owned();
-        if name.is_empty() {
-            return Ok(());
-        }
-        operation = project
-            .client()
-            .call(Method::GET, &format!("{IAM}{name}"), None)
-            .await?;
+/// Returns [`Error::Operation`] with the error reported by the finished operation, and
+/// [`Error::Unfinished`] if it has not finished after [`POLLS`].
+async fn done(project: &Project, mut operation: Longrunning) -> Result<()> {
+    let mut polls = POLLS.build();
+    while !operation.done {
+        let wait = polls
+            .next()
+            .ok_or_else(|| Error::Unfinished(operation.name.clone()))?;
+        locket::sleep(wait).await;
+        let url = format!("{IAM}{}", operation.name);
+        operation = project.client().call(Method::GET, &url, None).await?;
     }
-    match operation.get("error") {
-        Some(error) => Err(Error::Operation(
-            (error["message"].as_str()).map_or_else(|| error.to_string(), str::to_owned),
-        )),
-        None => Ok(()),
-    }
+    operation
+        .error
+        .map_or(Ok(()), |status| Err(Error::Operation(status.message)))
 }
 
 /// The locket's workload identity pool in the project, with its provider.
@@ -190,6 +197,7 @@ impl Kind for Pools {
     type Account = Project;
     type Resource = Pool;
     type Content = ();
+    type Listed = ();
 
     fn resource(pool: &Pool) -> Resource {
         let kids: Vec<&str> = pool.keys.keys().map(String::as_str).collect();
@@ -200,10 +208,10 @@ impl Kind for Pools {
         }
     }
 
-    async fn list(project: &Project, _: &[Pool]) -> schema::Result<Vec<Held<Pool>>> {
+    async fn list(project: &Project, _: &[Pool]) -> schema::Result<(Vec<Held<Pool>>, ())> {
         let found: Option<Value> = project.client().find(&pool_url(project)).await?;
         let Some(found) = found.filter(|found| found["state"] != "DELETED") else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), ()));
         };
         let owned = found["description"].as_str() == Some(project.locket().owner().as_str());
         let provider: Option<Value> = project.client().find(&provider_url(project)).await?;
@@ -222,17 +230,20 @@ impl Kind for Pools {
             .flatten()
             .filter_map(|key| Some((key["kid"].as_str()?.to_owned(), key.to_string())))
             .collect();
-        Ok(vec![Held {
-            thing: Pool {
-                id: id(project.locket()),
-                issuer,
-                keys,
-            },
-            owned,
-        }])
+        Ok((
+            vec![Held {
+                thing: Pool {
+                    id: id(project.locket()),
+                    issuer,
+                    keys,
+                },
+                owned,
+            }],
+            (),
+        ))
     }
 
-    async fn create(project: &Project, pool: &Pool, (): ()) -> schema::Result<Pool> {
+    async fn create(project: &Project, (): &(), pool: &Pool, (): ()) -> schema::Result<Pool> {
         let url = format!(
             "{IAM}projects/{}/locations/global/workloadIdentityPools?workloadIdentityPoolId={}",
             project.client().project(),
@@ -256,7 +267,7 @@ impl Kind for Pools {
         Ok(pool.clone())
     }
 
-    async fn update(project: &Project, _: &Pool, to: &Pool) -> schema::Result<Pool> {
+    async fn update(project: &Project, (): &(), _: &Pool, to: &Pool) -> schema::Result<Pool> {
         let url = format!(
             "{}?updateMask=oidc.issuerUri,oidc.jwksJson",
             provider_url(project)
@@ -269,7 +280,7 @@ impl Kind for Pools {
         Ok(to.clone())
     }
 
-    async fn delete(project: &Project, _: &Pool) -> schema::Result<()> {
+    async fn delete(project: &Project, (): &(), _: &Pool) -> schema::Result<()> {
         Ok(project.client().remove(&pool_url(project)).await?)
     }
 }
@@ -332,6 +343,7 @@ impl Kind for Bindings {
     type Account = Project;
     type Resource = Binding;
     type Content = ();
+    type Listed = ();
 
     fn resource(binding: &Binding) -> Resource {
         Resource {
@@ -343,14 +355,17 @@ impl Kind for Bindings {
 
     /// Lists the bindings of the buckets named in `stated`. The project's number is requested
     /// only if `stated` names at least one bucket.
-    async fn list(project: &Project, stated: &[Binding]) -> schema::Result<Vec<Held<Binding>>> {
+    async fn list(
+        project: &Project,
+        stated: &[Binding],
+    ) -> schema::Result<(Vec<Held<Binding>>, ())> {
         let mut buckets: Vec<&str> = stated
             .iter()
             .map(|binding| binding.bucket.as_str())
             .collect();
         buckets.dedup();
         if buckets.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), ()));
         }
         let number = project.number().await?;
         let prefix = principal(&number, project.locket(), "");
@@ -372,21 +387,31 @@ impl Kind for Bindings {
                 }))
             }));
         }
-        Ok(held)
+        Ok((held, ()))
     }
 
-    async fn create(project: &Project, binding: &Binding, (): ()) -> schema::Result<Binding> {
+    async fn create(
+        project: &Project,
+        (): &(),
+        binding: &Binding,
+        (): (),
+    ) -> schema::Result<Binding> {
         let number = project.number().await?;
         let member = principal(&number, project.locket(), &binding.subject);
         Bindings::bind(project, &binding.bucket, &member, true).await?;
         Ok(binding.clone())
     }
 
-    async fn update(project: &Project, _: &Binding, to: &Binding) -> schema::Result<Binding> {
-        Bindings::create(project, to, ()).await
+    async fn update(
+        project: &Project,
+        (): &(),
+        _: &Binding,
+        to: &Binding,
+    ) -> schema::Result<Binding> {
+        Bindings::create(project, &(), to, ()).await
     }
 
-    async fn delete(project: &Project, binding: &Binding) -> schema::Result<()> {
+    async fn delete(project: &Project, (): &(), binding: &Binding) -> schema::Result<()> {
         let number = project.number().await?;
         let member = principal(&number, project.locket(), &binding.subject);
         if Bindings::policy(project, &binding.bucket).await?.is_some() {

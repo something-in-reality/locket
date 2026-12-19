@@ -126,6 +126,21 @@ impl Operation {
     }
 }
 
+/// An operation of Workload Identity Federation's API, a `google.longrunning.Operation`.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct Longrunning {
+    pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) done: bool,
+    pub(crate) error: Option<Status>,
+}
+
+/// The error of a finished `google.longrunning.Operation`, a `google.rpc.Status`.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct Status {
+    pub(crate) message: String,
+}
+
 /// A page of a list of Compute Engine instances in every zone, grouped by zone.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

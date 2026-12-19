@@ -44,6 +44,10 @@ pub(crate) enum Error {
     /// A long-running operation finished with errors.
     #[error("operation failed: {0}")]
     Operation(String),
+    /// A long-running operation of Workload Identity Federation's API had not finished after
+    /// the polls allowed for it.
+    #[error("operation `{0}` did not finish in time")]
+    Unfinished(String),
     /// Cloud Storage started a resumable upload without a session URL, or with one that is not a
     /// URI.
     #[error("{host} started an upload without a valid session")]
@@ -98,16 +102,13 @@ pub(crate) enum Error {
         image: String,
         /// Why it could not be read.
         #[source]
-        source: locket::schema::Error,
+        source: infrastructure::image::Error,
     },
     /// The archive of a disk could not be written, or the credential could not be written on
     /// its ESP.
     #[error("failed to archive a disk")]
     Archive(#[source] io::Error),
-    /// The project's settings do not parse.
-    #[error("invalid project settings")]
-    Account(#[source] serde_json::Error),
-    /// A machine's settings do not parse.
+    /// A project's or a machine's settings do not parse.
     #[error(transparent)]
     Settings(#[from] InvalidSettings),
     /// A period of a snapshot schedule is not a span, or is a span of months or years.
@@ -193,7 +194,6 @@ impl Transient for Error {
     fn is_transient(&self) -> bool {
         match self {
             Error::Http(error) => error.is_transient(),
-            Error::Image { source, .. } => source.is_transient(),
             Error::Partial { .. }
             | Error::Unlisted { .. }
             | Error::Unaddressed { .. }
@@ -204,11 +204,12 @@ impl Transient for Error {
             | Error::Rsa(_)
             | Error::Sign(_)
             | Error::Url { .. }
+            | Error::Image { .. }
             | Error::Operation(_)
+            | Error::Unfinished(_)
             | Error::Session { .. }
             | Error::Project { .. }
             | Error::Archive(_)
-            | Error::Account(_)
             | Error::Settings(_)
             | Error::Period { .. }
             | Error::Every(_)

@@ -10,7 +10,7 @@ use infrastructure::image::Image;
 use infrastructure::{Held, Kind};
 use locket::schema;
 use locket::schema::provider::Resource;
-use locket::schema::provider::machine::{self as machines, Machine};
+use locket::schema::provider::machine as machines;
 use serde::de::IgnoredAny;
 use serde_json::json;
 
@@ -19,7 +19,7 @@ use crate::archive::Archive;
 use crate::bucket::Stored;
 use crate::client::{Client, STORAGE, Upload};
 use crate::error::{Error, Result};
-use crate::machine::{LOCKET, Locket, Step};
+use crate::machine::{LOCKET, Locket, Machine, Step};
 use crate::wire::Key;
 use crate::{bucket, machine, wire};
 
@@ -196,25 +196,30 @@ impl Project {
     }
 
     /// Creates or changes the machine of `host` to match `stated`, using `provision` if its
-    /// instance is created, or deletes the machine if `stated` is `None`. Lists the project and
-    /// performs each of [`machine::steps`] in order.
+    /// instance is created, or deletes the machine if `stated` is `None`. Performs each of
+    /// [`machine::steps`] from `listed`, the project's resources as the plan read them, in order.
     async fn converge(
         &self,
+        listed: &machine::Listed,
         host: &str,
         stated: Option<&Machine>,
         mut provision: Option<Provision>,
     ) -> Result<()> {
-        let listed = self.listed().await?;
-        for step in &machine::steps(host, stated, &listed, &self.locket)? {
+        for step in &machine::steps(host, stated, listed, &self.locket)? {
             self.take(step, stated, &mut provision).await?;
         }
         Ok(())
     }
 
-    /// Brings `machine` to its declared state, using `provision` if its instance is created, and
-    /// returns the machine as it then exists in the project.
-    async fn hold(&self, machine: &Machine, provision: Option<Provision>) -> Result<Machine> {
-        self.converge(&machine.host, Some(machine), provision)
+    /// Brings `machine` to its declared state from `listed`, using `provision` if its instance is
+    /// created, and returns the machine as it then exists in the project.
+    async fn hold(
+        &self,
+        listed: &machine::Listed,
+        machine: &Machine,
+        provision: Option<Provision>,
+    ) -> Result<Machine> {
+        self.converge(listed, &machine.host, Some(machine), provision)
             .await?;
         self.machine(&machine.host).await
     }
@@ -392,6 +397,7 @@ impl Kind for Instances {
     type Account = Project;
     type Resource = Machine;
     type Content = Option<Provision>;
+    type Listed = machine::Listed;
 
     fn resource(machine: &Machine) -> Resource {
         machine::resource(machine)
@@ -405,38 +411,52 @@ impl Kind for Instances {
         machine::replaced(from, to)
     }
 
-    async fn list(project: &Project, stated: &[Machine]) -> schema::Result<Vec<Held<Machine>>> {
+    async fn list(
+        project: &Project,
+        stated: &[Machine],
+    ) -> schema::Result<(Vec<Held<Machine>>, machine::Listed)> {
         let listed = project.listed().await?;
         machine::check(stated, &listed, &project.locket)?;
         let held = machine::machines(&listed, &project.locket);
-        Ok(held.into_iter().map(Held::owned).collect())
+        Ok((held.into_iter().map(Held::owned).collect(), listed))
     }
 
     async fn create(
         project: &Project,
+        listed: &machine::Listed,
         machine: &Machine,
         provision: Option<Provision>,
     ) -> schema::Result<Machine> {
         let provision = machine::provided(machine, provision)?;
-        Ok(project.hold(machine, Some(provision)).await?)
+        Ok(project.hold(listed, machine, Some(provision)).await?)
     }
 
-    async fn update(project: &Project, _: &Machine, to: &Machine) -> schema::Result<Machine> {
-        Ok(project.hold(to, None).await?)
+    async fn update(
+        project: &Project,
+        listed: &machine::Listed,
+        _: &Machine,
+        to: &Machine,
+    ) -> schema::Result<Machine> {
+        Ok(project.hold(listed, to, None).await?)
     }
 
     async fn replace(
         project: &Project,
+        listed: &machine::Listed,
         _: &Machine,
         to: &Machine,
         provision: Option<Provision>,
     ) -> schema::Result<Machine> {
         let provision = machine::provided(to, provision)?;
-        Ok(project.hold(to, Some(provision)).await?)
+        Ok(project.hold(listed, to, Some(provision)).await?)
     }
 
-    async fn delete(project: &Project, machine: &Machine) -> schema::Result<()> {
-        Ok(project.converge(&machine.host, None, None).await?)
+    async fn delete(
+        project: &Project,
+        listed: &machine::Listed,
+        machine: &Machine,
+    ) -> schema::Result<()> {
+        Ok(project.converge(listed, &machine.host, None, None).await?)
     }
 }
 
@@ -448,27 +468,33 @@ impl Kind for Buckets {
     type Account = Project;
     type Resource = Stored;
     type Content = ();
+    type Listed = ();
 
     fn resource(stored: &Stored) -> Resource {
         bucket::resource(stored)
     }
 
-    async fn list(project: &Project, _: &[Stored]) -> schema::Result<Vec<Held<Stored>>> {
+    async fn list(project: &Project, _: &[Stored]) -> schema::Result<(Vec<Held<Stored>>, ())> {
         let buckets = project.client.buckets().await?;
         let held = buckets
             .iter()
             .map(|held| bucket::held(held, &project.locket));
-        Ok(held.collect())
+        Ok((held.collect(), ()))
     }
 
-    async fn create(project: &Project, stored: &Stored, (): ()) -> schema::Result<Stored> {
+    async fn create(project: &Project, (): &(), stored: &Stored, (): ()) -> schema::Result<Stored> {
         let url = format!("{STORAGE}b?project={}", project.client.project());
         let body = bucket::insert(stored, &project.locket);
         let made: wire::Bucket = project.client.call(Method::POST, &url, Some(&body)).await?;
         Ok(bucket::held(&made, &project.locket).thing)
     }
 
-    async fn update(project: &Project, from: &Stored, to: &Stored) -> schema::Result<Stored> {
+    async fn update(
+        project: &Project,
+        (): &(),
+        from: &Stored,
+        to: &Stored,
+    ) -> schema::Result<Stored> {
         let change = bucket::change(from, to)?;
         let url = format!("{STORAGE}b/{}", to.name);
         let made: wire::Bucket = project
@@ -478,7 +504,7 @@ impl Kind for Buckets {
         Ok(bucket::held(&made, &project.locket).thing)
     }
 
-    async fn delete(project: &Project, stored: &Stored) -> schema::Result<()> {
+    async fn delete(project: &Project, (): &(), stored: &Stored) -> schema::Result<()> {
         let url = format!("{STORAGE}b/{}", stored.name);
         Ok(project.client.remove(&url).await?)
     }

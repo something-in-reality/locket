@@ -43,9 +43,6 @@ pub(crate) enum Error {
         /// The thing's name.
         name: String,
     },
-    /// The settings are not the JSON of a zone's settings.
-    #[error("invalid zone settings")]
-    Settings(#[source] serde_json::Error),
     /// A change deletes a thing that exists as long as the zone does.
     #[error("{kind} `{name}` exists as long as the zone and cannot be deleted")]
     Undeletable {

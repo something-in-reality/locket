@@ -1956,6 +1956,7 @@ dependencies = [
  "locket",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
  "url",
  "wasip3",
  "wit-bindgen",
@@ -1984,6 +1985,7 @@ name = "google-cloud"
 version = "1.0.0"
 dependencies = [
  "aws-lc-rs",
+ "backon",
  "base64 0.23.1",
  "bytes",
  "bytesize",

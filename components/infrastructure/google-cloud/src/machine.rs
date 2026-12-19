@@ -31,13 +31,26 @@ use infrastructure::Refused;
 use jiff::SignedDuration;
 use locket::schema::identity::{self, Id};
 use locket::schema::provider::Resource;
-use locket::schema::provider::machine::{self as machines, KIND, Machine, Platform, Ports};
+use locket::schema::provider::machine::{self as machines, KIND, Platform, Ports};
 use serde_json::{Value, json};
 
 use crate::Provision;
 use crate::error::{Error, Result};
 use crate::settings::{Schedule, Settings, Zone};
 use crate::wire::{Address, Bucket, Disk, Firewall, Image, Instance, Network, ResourcePolicy};
+
+/// A machine with its settings parsed: one the locket configures, or one the project has.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Machine {
+    /// The host the machine runs.
+    pub(crate) host: String,
+    /// The machine's platform.
+    pub(crate) platform: Platform,
+    /// The machine's settings.
+    pub(crate) settings: Settings,
+    /// The ports the machine admits from any address.
+    pub(crate) ports: Ports,
+}
 
 /// The label on the resources the locket creates. Its value is the locket's id in z-base-32.
 pub(crate) const LOCKET: &str = "locket";
@@ -243,9 +256,8 @@ fn imported(held: Option<&Image>, import: Step) -> Vec<Step> {
 ///
 /// # Errors
 ///
-/// Returns the errors of [`check`] if `stated` is not a machine that Compute Engine can run or the
-/// project has a resource with one of its names that the locket did not create, and
-/// [`Error::Shrink`] if its disk would shrink.
+/// Returns the errors of [`check`] if the project has a resource with one of the machine's names
+/// that the locket did not create, and [`Error::Shrink`] if its disk would shrink.
 pub(crate) fn steps(
     host: &str,
     stated: Option<&Machine>,
@@ -257,35 +269,36 @@ pub(crate) fn steps(
         listed,
         locket,
     )?;
-    let to = stated.map(settings).transpose()?;
+    let to = stated.map(|stated| &stated.settings);
     let name = instance(&locket.name, host);
     let mut held = machines(listed, locket).into_iter();
     let from = held.find(|held| held.host == host);
-    let from = from.as_ref().map(settings).transpose()?;
+    let from = from.map(|from| from.settings);
     let made = stated.is_some_and(|stated| makes(stated, listed, locket));
     let (in_place, removed) = match from {
         Some(from) if stated.is_some() && !made => (Some(from), None),
         from => (None, from),
     };
-    let region = to.as_ref().map(|to| to.zone.region());
-    let snapshots = to.as_ref().and_then(|to| to.snapshots);
+    let region = to.map(|to| to.zone.region());
+    let snapshots = to.and_then(|to| to.snapshots);
     let disk = in_place.as_ref().and_then(|held| {
         (listed.disks.iter())
             .find(|disk| disk.name == name && last(&disk.zone) == held.zone.as_str())
     });
     let policies = listed.policies.iter();
     let policies: Vec<&ResourcePolicy> = policies
-        .filter(|policy| policy.name == name && scheduled(policy, locket))
+        .filter(|policy| policy.name == name && locket.marks(policy.description.as_deref()))
         .collect();
     let keeps = |policy: &ResourcePolicy| {
         in_place.is_some() && snapshots.is_some() && Some(last(&policy.region)) == region
     };
     let addresses = listed.addresses.iter();
     let regions: Vec<&str> = addresses
-        .filter(|address| address.name == name && reserved(address, locket))
+        .filter(|address| address.name == name && locket.marks(address.description.as_deref()))
         .filter_map(|address| Some(last(address.region.as_deref()?)))
         .collect();
-    let rule = (listed.firewalls.iter()).find(|rule| rule.name == name && owned(rule, locket));
+    let rule = (listed.firewalls.iter())
+        .find(|rule| rule.name == name && locket.marks(rule.description.as_deref()));
     let opened = stated.and_then(|stated| firewall(stated, locket));
     let staging = staging(&listed.project, &locket.name, host);
     let staged = (listed.buckets.iter())
@@ -328,11 +341,11 @@ pub(crate) fn steps(
     }
 
     let network_held = (listed.networks.iter())
-        .any(|network| network.name == locket.name && networked(network, locket));
+        .any(|network| network.name == locket.name && locket.marks(network.description.as_deref()));
     if stated.is_some() && !network_held {
         steps.push(Step::MakeNetwork(auto_network(locket)));
     }
-    if let (Some(stated), Some(to)) = (stated.filter(|_| made), &to) {
+    if let (Some(stated), Some(to)) = (stated.filter(|_| made), to) {
         let region = to.zone.region();
         if !regions.contains(&region) {
             steps.push(Step::Reserve {
@@ -359,7 +372,7 @@ pub(crate) fn steps(
             boot: boot.clone(),
         });
     }
-    if let (Some(from), Some(to)) = (&in_place, &to) {
+    if let (Some(from), Some(to)) = (&in_place, to) {
         let zone = &to.zone;
         if from.machine_type != to.machine_type {
             steps.push(Step::Stop {
@@ -413,7 +426,7 @@ pub(crate) fn steps(
         }
         _ => {}
     }
-    if let (Some(to), Some(snapshots)) = (&to, snapshots) {
+    if let (Some(to), Some(snapshots)) = (to, snapshots) {
         let policy = policy(&locket.name, host, &to.zone);
         let held = policies.iter().copied().find(|policy| keeps(policy));
         match held {
@@ -436,8 +449,8 @@ pub(crate) fn steps(
         }
     }
 
-    let others =
-        (listed.instances.iter()).any(|instance| ours(instance, locket) && instance.name != name);
+    let others = (listed.instances.iter())
+        .any(|instance| locket.labels(&instance.labels) && instance.name != name);
     if stated.is_none() && !others && network_held {
         steps.push(Step::DeleteNetwork(locket.name.clone()));
     }
@@ -465,12 +478,6 @@ pub(crate) fn auto_network(locket: &Locket) -> Value {
         "autoCreateSubnetworks": true,
         "mtu": MTU,
     })
-}
-
-/// Returns whether `locket` created `network`, that is, whether its description is the locket's
-/// owner text.
-pub(crate) fn networked(network: &Network, locket: &Locket) -> bool {
-    locket.marks(network.description.as_deref())
 }
 
 /// Returns the name of the image that `host`'s boot disk is created from:
@@ -514,26 +521,22 @@ fn path(link: &str) -> &str {
     link.find("regions/").map_or(link, |start| &link[start..])
 }
 
-/// Returns the settings of `machine`, checking that its platform is one Compute Engine runs.
+/// Returns the configured `machine` with its settings parsed, checking that its platform is one
+/// Compute Engine runs.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Platform`] for a platform that Compute Engine does not run, and
-/// [`Error::Settings`] for settings that [`Settings`] does not accept.
-pub(crate) fn stated(machine: &Machine) -> Result<Settings> {
+/// [`Error::Settings`] naming the machine for settings that [`Settings`] does not accept.
+pub(crate) fn stated(machine: &machines::Machine) -> Result<Machine> {
     architecture(machine.platform)?;
-    settings(machine)
-}
-
-/// Parses the settings of `machine` ([`Settings`]).
-///
-/// # Errors
-///
-/// Returns [`Error::Settings`] naming the machine, with the error of the part of its settings
-/// that is malformed.
-pub(crate) fn settings(machine: &Machine) -> Result<Settings> {
     let what = format!("machine `{}`", machine.host);
-    Ok(infrastructure::settings(&what, &machine.settings)?)
+    Ok(Machine {
+        host: machine.host.clone(),
+        platform: machine.platform,
+        settings: infrastructure::settings(&what, &machine.settings)?,
+        ports: machine.ports.clone(),
+    })
 }
 
 /// Returns `provision`, which the request that creates or replaces `machine` carries.
@@ -602,29 +605,6 @@ pub(crate) fn firewall(machine: &Machine, locket: &Locket) -> Option<Value> {
             "allowed": allowed,
         })
     })
-}
-
-/// Returns whether `locket` created `instance`, that is, whether it has the locket's label.
-pub(crate) fn ours(instance: &Instance, locket: &Locket) -> bool {
-    locket.labels(&instance.labels)
-}
-
-/// Returns whether `locket` created `firewall`, that is, whether its description is the locket's
-/// owner text.
-pub(crate) fn owned(firewall: &Firewall, locket: &Locket) -> bool {
-    locket.marks(firewall.description.as_deref())
-}
-
-/// Returns whether `locket` reserved `address`, that is, whether its description is the locket's
-/// owner text.
-pub(crate) fn reserved(address: &Address, locket: &Locket) -> bool {
-    locket.marks(address.description.as_deref())
-}
-
-/// Returns whether `locket` created `policy`, that is, whether its description is the locket's
-/// owner text.
-pub(crate) fn scheduled(policy: &ResourcePolicy, locket: &Locket) -> bool {
-    locket.marks(policy.description.as_deref())
 }
 
 /// Returns whether `policy` is attached to `disk`.
@@ -710,7 +690,7 @@ pub(crate) fn held_schedule(policy: &ResourcePolicy) -> Option<Schedule> {
 /// ports that the locket's rule in `listed` admits for it, and the locket's snapshot schedule
 /// attached to its boot disk.
 pub(crate) fn held(instance: &Instance, locket: &Locket, listed: &Listed) -> Option<Machine> {
-    if !ours(instance, locket) {
+    if !locket.labels(&instance.labels) {
         return None;
     }
     let host = instance.labels.get(HOST)?.clone();
@@ -728,7 +708,9 @@ pub(crate) fn held(instance: &Instance, locket: &Locket, listed: &Listed) -> Opt
         });
     let snapshots = disk.and_then(|disk| {
         let mut policies = listed.policies.iter().filter(|policy| {
-            policy.name == instance.name && scheduled(policy, locket) && attached(disk, policy)
+            policy.name == instance.name
+                && locket.marks(policy.description.as_deref())
+                && attached(disk, policy)
         });
         policies.find_map(held_schedule)
     });
@@ -740,14 +722,13 @@ pub(crate) fn held(instance: &Instance, locket: &Locket, listed: &Listed) -> Opt
             .map(ByteSize::gib),
         snapshots,
     };
-    let firewall = listed
-        .firewalls
-        .iter()
-        .find(|firewall| firewall.name == instance.name && owned(firewall, locket));
+    let firewall = listed.firewalls.iter().find(|firewall| {
+        firewall.name == instance.name && locket.marks(firewall.description.as_deref())
+    });
     Some(Machine {
         host,
         platform,
-        settings: infrastructure::written(&settings),
+        settings,
         ports: admitted(firewall),
     })
 }
@@ -764,7 +745,7 @@ pub(crate) fn machines(listed: &Listed, locket: &Locket) -> Vec<Machine> {
 /// assigned to it.
 pub(crate) fn addressed(listed: &Listed, locket: &Locket) -> Vec<machines::Held> {
     let instances = listed.instances.iter();
-    let ours = instances.filter(|instance| ours(instance, locket));
+    let ours = instances.filter(|instance| locket.labels(&instance.labels));
     ours.filter_map(|instance| {
         Some(machines::Held {
             host: instance.labels.get(HOST)?.clone(),
@@ -800,17 +781,13 @@ pub(crate) fn internal(instance: &Instance) -> Option<String> {
 /// Returns whether changing `from` to `to` replaces the instance, that is, whether the zone or
 /// the platform differs.
 pub(crate) fn replaced(from: &Machine, to: &Machine) -> bool {
-    let zone = |machine: &Machine| settings(machine).ok().map(|settings| settings.zone);
-    zone(from) != zone(to) || from.platform != to.platform
+    from.settings.zone != to.settings.zone || from.platform != to.platform
 }
 
 /// Returns `machine` as a plan shows it: the kind `machine`, its host, and a state consisting of
 /// its platform, its settings in their canonical form, and its sorted ports.
 pub(crate) fn resource(machine: &Machine) -> Resource {
-    let table = settings(machine).map_or_else(
-        |_| machine.settings.clone(),
-        |settings| infrastructure::written(&settings),
-    );
+    let table = infrastructure::written(&machine.settings);
     let mut state = format!("{} {table}", machine.platform);
     let ports = sorted(&machine.ports);
     for (protocol, ports) in [("tcp", &ports.tcp), ("udp", &ports.udp)] {
@@ -829,32 +806,24 @@ pub(crate) fn resource(machine: &Machine) -> Resource {
 /// Returns `held`, a machine that exists in the project, in the form of `stated`: without a disk
 /// size if `stated` has none.
 pub(crate) fn as_stated(held: &Machine, stated: &Machine) -> Machine {
-    let (Ok(mut held_settings), Ok(stated_settings)) = (settings(held), settings(stated)) else {
-        return held.clone();
-    };
-    if stated_settings.disk.is_none() {
-        held_settings.disk = None;
+    let mut held = held.clone();
+    if stated.settings.disk.is_none() {
+        held.settings.disk = None;
     }
-    Machine {
-        settings: infrastructure::written(&held_settings),
-        ..held.clone()
-    }
+    held
 }
 
 /// Checks that `locket` can create `stated` in a project whose resources are `listed`.
 ///
 /// # Errors
 ///
-/// Returns the errors of [`stated`] if a declared machine's settings are invalid, and
-/// [`Refused::Unowned`] if the project has a network with the locket's name, or an instance,
+/// Returns [`Refused::Unowned`] if the project has a network with the locket's name, or an instance,
 /// firewall rule, address or snapshot schedule with a declared machine's name, that the locket
 /// did not create.
 pub(crate) fn check(stated: &[Machine], listed: &Listed, locket: &Locket) -> Result<()> {
-    for machine in stated {
-        self::stated(machine)?;
-    }
     let network = &locket.name;
-    if (listed.networks.iter()).any(|held| held.name == *network && !networked(held, locket))
+    if (listed.networks.iter())
+        .any(|held| held.name == *network && !locket.marks(held.description.as_deref()))
         && !stated.is_empty()
     {
         return Err(unowned("network", network).into());
@@ -863,16 +832,20 @@ pub(crate) fn check(stated: &[Machine], listed: &Listed, locket: &Locket) -> Res
         let name = instance(&locket.name, &machine.host);
         let named = |held: &str| held == name;
         let taken = if (listed.instances.iter())
-            .any(|held| named(&held.name) && !ours(held, locket))
+            .any(|held| named(&held.name) && !locket.labels(&held.labels))
         {
             Some("instance")
-        } else if (listed.addresses.iter()).any(|held| named(&held.name) && !reserved(held, locket))
+        } else if (listed.addresses.iter())
+            .any(|held| named(&held.name) && !locket.marks(held.description.as_deref()))
         {
             Some("address")
-        } else if (listed.policies.iter()).any(|held| named(&held.name) && !scheduled(held, locket))
+        } else if (listed.policies.iter())
+            .any(|held| named(&held.name) && !locket.marks(held.description.as_deref()))
         {
             Some("snapshot schedule")
-        } else if (listed.firewalls.iter()).any(|held| named(&held.name) && !owned(held, locket)) {
+        } else if (listed.firewalls.iter())
+            .any(|held| named(&held.name) && !locket.marks(held.description.as_deref()))
+        {
             Some("firewall rule")
         } else {
             None
@@ -989,7 +962,7 @@ mod tests {
     /// Returns the `aarch64-linux` machine of `forge` with the settings `settings`, admitting TCP
     /// port 22.
     fn forge(settings: &str) -> Machine {
-        Machine {
+        let machine = machines::Machine {
             host: FORGE.to_owned(),
             platform: Platform::Aarch64Linux,
             settings: settings.to_owned(),
@@ -997,7 +970,8 @@ mod tests {
                 tcp: vec![22],
                 udp: Vec::new(),
             },
-        }
+        };
+        stated(&machine).expect("valid settings")
     }
 
     /// Returns `value` parsed as the API type `T`.
@@ -1021,7 +995,7 @@ mod tests {
     /// schedule, each as configured by the request body that created it.
     fn made(machine: &Machine) -> Listed {
         let locket = locket();
-        let settings = settings(machine).expect("the machine's settings");
+        let settings = &machine.settings;
         let (zone, region) = (settings.zone.as_str(), settings.zone.region());
         let path = policy(&locket.name, FORGE, &settings.zone);
         let policies: Vec<ResourcePolicy> = (settings.snapshots.into_iter())
@@ -1088,7 +1062,7 @@ mod tests {
         let bucket = staging_bucket(&locket(), FORGE, STAGING, "us-central1");
         let insert = Step::Insert {
             name: NAME.to_owned(),
-            settings: super::settings(&forge(settings)).expect("the machine's settings"),
+            settings: forge(settings).settings,
             boot: BOOT.to_owned(),
         };
         let deleted = deleted
@@ -1104,7 +1078,7 @@ mod tests {
     /// Returns the steps that create and attach the daily snapshot schedule of the machine in
     /// `zone`.
     fn scheduled_daily(zone: &str) -> Vec<Step> {
-        let settings = settings(&forge(DAILY)).expect("the machine's settings");
+        let settings = forge(DAILY).settings;
         let snapshots = settings.snapshots.expect("a schedule");
         vec![
             Step::MakeSchedule {
@@ -1156,10 +1130,9 @@ mod tests {
         staging["storageClass"] = json!("STANDARD");
         listed.buckets.push(wire(staging));
         listed.images.push(labelled(BOOT, READY));
-        let settings = settings(&machine).expect("the machine's settings");
         let insert = Step::Insert {
             name: NAME.to_owned(),
-            settings,
+            settings: machine.settings.clone(),
             boot: BOOT.to_owned(),
         };
         let finished = [

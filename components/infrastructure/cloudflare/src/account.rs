@@ -16,14 +16,11 @@
 //! changed.
 
 use std::collections::BTreeMap;
-use std::str::FromStr;
 
 use infrastructure::account::resource;
 use locket::schema::provider::Resource;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-
-use crate::error::Error;
 
 /// The kind of a zone's setting.
 pub(crate) const SETTING: &str = "setting";
@@ -40,19 +37,6 @@ pub(crate) struct Settings {
     settings: BTreeMap<String, Value>,
     /// The bot management fields, or `None` if none are configured.
     bot_management: Option<BotManagement>,
-}
-
-impl FromStr for Settings {
-    type Err = Error;
-
-    /// Parses a zone's settings.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Settings`], whose source names the part of the settings that is malformed.
-    fn from_str(text: &str) -> Result<Settings, Error> {
-        serde_json::from_str(text).map_err(Error::Settings)
-    }
 }
 
 impl Settings {
@@ -264,8 +248,9 @@ pub(crate) fn put(held: &Value, from: &Value, to: &Value) -> Value {
 mod tests {
     use std::assert_matches;
 
+    use infrastructure::InvalidSettings;
+
     use super::Settings;
-    use crate::error::Error;
 
     #[test]
     fn settings_with_a_field_or_value_the_reference_does_not_list_are_refused() {
@@ -275,7 +260,8 @@ mod tests {
             r#"{ "bot-management": { "ai_training": "allow" } }"#,
         ];
         for settings in refused {
-            assert_matches!(settings.parse::<Settings>(), Err(Error::Settings(_)));
+            let parsed = infrastructure::settings::<Settings>("zone `example.org`", settings);
+            assert_matches!(parsed, Err(InvalidSettings { .. }));
         }
     }
 }
