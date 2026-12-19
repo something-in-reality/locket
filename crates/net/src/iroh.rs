@@ -19,12 +19,12 @@
 //!
 //! A member can keep at most [`CONNECTIONS`] connections open to the endpoint. Opening one more
 //! closes the member's oldest connection with [`EVICTED`] ([`Accepted`]). The resources a member
-//! can make the endpoint keep are then bounded by QUIC's own limits on each connection:
-//! [`STREAMS`] streams in each direction, and [`WINDOW`] bytes received and unread; and by the
-//! connection's [`Heads`]: [`WINDOW`] bytes of heads read and not yet answered, plus the one head
-//! being read. A message's head is kept, and its handler runs, until the message is answered or
-//! the caller stops waiting. A carried stream reads one frame at a time, and its name at most
-//! [`NAME`] bytes.
+//! can make the endpoint keep are then bounded by QUIC's own limits on each connection: [`STREAMS`]
+//! streams in each direction, and [`WINDOW`] bytes received and unread; by the connection's
+//! [`Heads`]: [`WINDOW`] bytes of heads read and not yet answered, plus the one head being read;
+//! and by each carried stream being read, which buffers the frame it reads, of at most [`FRAME`]
+//! bytes, beside the window, and its name, of at most [`NAME`] bytes. A message's head is kept, and
+//! its handler runs, until the message is answered or the caller stops waiting.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;

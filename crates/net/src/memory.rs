@@ -159,12 +159,14 @@ impl Network {
         links.partitions.remove(&(b, a));
     }
 
-    /// Drops each message and stream with probability `loss`.
+    /// Drops each message with probability `loss`. The streams a delivered message carries are
+    /// never dropped.
     pub fn loss(&self, loss: f64) {
         self.0.links.lock().loss = loss;
     }
 
-    /// Delays each message and stream by a duration drawn from `delay`.
+    /// Delays each message by a duration drawn from `delay`. The streams a message carries are
+    /// not delayed.
     pub fn delay(&self, delay: Range<Duration>) {
         self.0.links.lock().delay = delay;
     }

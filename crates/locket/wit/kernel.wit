@@ -191,6 +191,6 @@ interface apps {
     /// response.
     ///
     /// `destination-unavailable` where the app may answer later, and `destination-not-found`
-    /// where no app of that name runs or the caller may not reach it.
+    /// where no host runs an app of that name.
     handle: async func(app: string, request: request) -> result<response, error-code>;
 }
