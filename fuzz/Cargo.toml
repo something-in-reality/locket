@@ -30,8 +30,22 @@ doc = false
 bench = false
 
 [[bin]]
+name = "envelope"
+path = "fuzz_targets/envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "frames"
 path = "fuzz_targets/frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "narinfo"
+path = "fuzz_targets/narinfo.rs"
 test = false
 doc = false
 bench = false
@@ -53,6 +67,13 @@ bench = false
 [[bin]]
 name = "sealed"
 path = "fuzz_targets/sealed.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire"
+path = "fuzz_targets/wire.rs"
 test = false
 doc = false
 bench = false
