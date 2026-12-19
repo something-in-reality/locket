@@ -20,8 +20,9 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use backon::{ExponentialBuilder, Retryable as _};
+use bytes::Bytes;
 use database::Database;
-use futures::StreamExt as _;
+use futures::TryStreamExt as _;
 use identity::{Id, Locket, RelayUrl, Root, Seed};
 use kernel::{Directories, Kernel, Message};
 use manifest::HostFile;
@@ -440,12 +441,12 @@ pub(crate) async fn published(local: &Local) -> std::result::Result<Published, d
         });
     };
     let read = async {
-        let mut contents = database.read(&body.hash).await?;
-        let mut body = Vec::new();
-        while let Some(chunk) = contents.next().await {
-            body.extend_from_slice(&chunk.map_err(database::Error::Body)?);
-        }
-        Ok(body)
+        let contents = database.read(&body.hash).await?;
+        let chunks: Vec<Bytes> = contents
+            .try_collect()
+            .await
+            .map_err(database::Error::Body)?;
+        Ok(chunks.concat())
     };
     let body = reached(read).await?;
     Ok(Published {

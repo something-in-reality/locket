@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use backon::BackoffBuilder as _;
 use bytes::Bytes;
-use futures::StreamExt as _;
 use futures::stream::BoxStream;
+use futures::{StreamExt as _, TryStreamExt as _};
 use schema::database::{
     Append, Conflict, Database as _, Followed, Hash, Item, Offset, Put, Read, Record, Start,
     Subscribe, Table, Topic,
@@ -231,12 +231,8 @@ async fn apply(inner: &Weak<Inner>, database: &Routed, event: Record) {
 
 /// Returns the body whose hash is `hash`, read whole from `database`.
 async fn contents(database: &Routed, hash: &Hash) -> Result<Vec<u8>> {
-    let mut contents = database.read(hash).await?;
-    let mut body = Vec::new();
-    while let Some(chunk) = contents.next().await {
-        body.extend_from_slice(&chunk?);
-    }
-    Ok(body)
+    let chunks: Vec<Bytes> = database.read(hash).await?.try_collect().await?;
+    Ok(chunks.concat())
 }
 
 /// Publishes the status of `inner` on the topic of [`Status`], as the kernel, whenever the database's
