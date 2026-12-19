@@ -18,8 +18,8 @@ use zeroize::Zeroizing;
 use crate::files::filed;
 use crate::secrets::{self, Note};
 use crate::{
-    Account, Class, Definition, Error, Evaluation, Locket, Machine, Manifest, Place, Printed, Role,
-    Runs, SecretFile, accounts,
+    Account, Class, Definition, Error, Evaluation, Locket, Machine, Manifest, Place, Printed,
+    Refusal, Role, Runs, SecretFile, accounts,
 };
 
 /// The declaration without the buckets' access, with the machines and buckets each vendor must
@@ -73,7 +73,7 @@ fn platforms(locket: &Locket) -> BTreeSet<Platform> {
 ///
 /// # Errors
 ///
-/// Returns no error.
+/// Returns the errors of [`Definition::grants`].
 pub fn command(
     locket: &Locket,
     release: &BTreeMap<Name, Definition>,
@@ -88,7 +88,7 @@ pub fn command(
         if let Some(token) = tokens.get(name) {
             values.insert(TOKEN.to_owned(), token.clone());
         }
-        let grants = stated.component.grants.clone();
+        let grants = stated.grants(name)?;
         let settings = values
             .into_iter()
             .map(|(setting, value)| (setting, Setting::Value(value)))
@@ -174,8 +174,9 @@ impl Manifest<'_> {
     /// Returns [`Error::Databases`] unless exactly one host has the role `database`,
     /// [`Error::Unbuildable`] for a host
     /// whose platform has no builder, [`Error::Reserved`] for an app with the name of a component of
-    /// locket, [`Error::Runs`] for an app whose `component.toml` sets `runs`, [`Error::Sockets`]
-    /// for an app granted sockets, the errors of `networks` for the served hostnames,
+    /// locket, [`Error::Runs`] for an app whose `component.toml` sets `runs`, [`Error::Refused`]
+    /// for an app granted `unsafe` or `sockets`, the errors of [`Definition::grants`], the errors
+    /// of `networks` for the served hostnames,
     /// [`Error::Served`] for hostnames that form no port table ([`Table::of`]),
     /// [`Error::StatedTwice`] for a topic declared twice, [`Error::Settled`] for a setting that
     /// locket provides, the errors of [`secrets`](Manifest::secrets), [`Error::Unprovided`] for a
@@ -246,8 +247,16 @@ impl Manifest<'_> {
             if stated.component.runs != Runs::Placed {
                 return Err(Error::Runs(name.clone()));
             }
-            if stated.component.grants.sockets {
-                return Err(Error::Sockets(name.clone()));
+            let grants = &stated.component.grants;
+            let escapes = [
+                (grants.r#unsafe, Refusal::Unsafe),
+                (grants.sockets, Refusal::Sockets),
+            ];
+            if let Some((_, grant)) = escapes.into_iter().find(|(granted, _)| *granted) {
+                return Err(Error::Refused {
+                    component: name.clone(),
+                    grant,
+                });
             }
             produce(&stated.component.topics)?;
             let source = declaration::Source::Store(flake.built.clone());
@@ -645,7 +654,8 @@ const TOKEN: &str = "token";
 ///
 /// # Errors
 ///
-/// Returns [`Error::Settled`] for a setting that the kernel provides.
+/// Returns [`Error::Settled`] for a setting that the kernel provides, and the errors of
+/// [`Definition::grants`].
 fn placed(
     name: &Name,
     stated: &Definition,
@@ -660,7 +670,7 @@ fn placed(
             setting: setting.clone(),
         });
     }
-    let grants = stated.component.grants.clone();
+    let grants = stated.grants(name)?;
     let mut settings: BTreeMap<String, Setting> = values
         .into_iter()
         .map(|(setting, value)| (setting, Setting::Value(value)))
@@ -983,11 +993,25 @@ mod tests {
     }
 
     #[test]
+    fn an_app_granted_unsafe_is_refused() {
+        let mut fixture = Fixture::new();
+        let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
+        flake.definition.component.grants.r#unsafe = true;
+        assert_matches!(
+            fixture.declare(),
+            Err(Error::Refused { component, grant: Refusal::Unsafe }) if component == SITE
+        );
+    }
+
+    #[test]
     fn an_app_granted_sockets_is_refused() {
         let mut fixture = Fixture::new();
         let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
         flake.definition.component.grants.sockets = true;
-        assert_matches!(fixture.declare(), Err(Error::Sockets(app)) if app == SITE);
+        assert_matches!(
+            fixture.declare(),
+            Err(Error::Refused { component, grant: Refusal::Sockets }) if component == SITE
+        );
     }
 
     #[test]

@@ -34,7 +34,7 @@ pub mod test;
 
 pub use component::{Class, Component, Definition, Place, Runs};
 pub use declare::{Declared, apps, command, guest_credential};
-pub use error::Error;
+pub use error::{Error, Refusal};
 pub use evaluated::{Bucket, Evaluation, Flake, Input, Printed, Record, System};
 pub use files::{Account, Files, accounts};
 pub use host_file::HostFile;

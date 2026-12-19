@@ -9,13 +9,13 @@ use std::str::FromStr;
 
 use bytesize::ByteSize;
 use schema::declaration::{Grants, Platform, World};
-use schema::{Retention, TopicName};
+use schema::{Name, Retention, TopicName, interface};
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IntoDeserializer as _};
 use serde_with::{DeserializeFromStr, DisplayFromStr, serde_as};
 use wit_parser::{Resolve, SourceMap, WorldId, WorldItem, WorldKey};
 
-use crate::{Error, Role, parse};
+use crate::{Error, Refusal, Role, parse};
 
 /// A component's `component.toml`.
 ///
@@ -36,8 +36,8 @@ use crate::{Error, Role, parse};
 /// ```
 ///
 /// `unsafe = true` grants the host: any program, run as the kernel's user, and the host's whole
-/// filesystem at `/`. `sockets = true` grants the host's network, and is `edge`'s alone: an app
-/// with it is refused.
+/// filesystem at `/`. A world that imports `locket:kernel/proc` requires it. `sockets = true`
+/// grants the host's network, which only `edge` has. An app with either is refused.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -217,6 +217,28 @@ impl Definition {
         };
         Ok(Definition { world, component })
     }
+
+    /// Returns the grants of the component `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Refused`] with [`Refusal::Proc`] if its world imports
+    /// `locket:kernel/proc` and it is not granted `unsafe`.
+    pub fn grants(&self, name: &Name) -> Result<Grants, Error> {
+        let grants = &self.component.grants;
+        let imports = &self.world.imports;
+        if !grants.r#unsafe
+            && imports
+                .iter()
+                .any(|import| import == interface::kernel::PROC)
+        {
+            return Err(Error::Refused {
+                component: name.clone(),
+                grant: Refusal::Proc,
+            });
+        }
+        Ok(grants.clone())
+    }
 }
 
 include!(concat!(env!("OUT_DIR"), "/wit.rs"));
@@ -356,7 +378,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use schema::declaration::{Grants, World};
-    use schema::{Retention, TopicName};
+    use schema::{Name, Retention, TopicName};
     use wit_parser::Resolve;
 
     use crate::*;
@@ -448,6 +470,24 @@ mod tests {
         let both = "memory = \"64 MiB\"\n[topics.\"site.state.v1\"]\n\
                     retention = \"forever\"\ncompact = true\n";
         assert_matches!(both.parse::<Component>(), Err(Error::Value { .. }));
+    }
+
+    #[test]
+    fn a_world_importing_proc_without_unsafe_is_refused() {
+        let mut definition = Definition {
+            world: World {
+                imports: vec![schema::interface::kernel::PROC.to_owned()],
+                exports: Vec::new(),
+            },
+            component: Component::unstated(),
+        };
+        let name = Name::from_static("helper");
+        assert_matches!(
+            definition.grants(&name),
+            Err(Error::Refused { component, grant: Refusal::Proc }) if component == name
+        );
+        definition.component.grants.r#unsafe = true;
+        assert_matches!(definition.grants(&name), Ok(grants) if grants.r#unsafe);
     }
 
     #[test]

@@ -85,9 +85,15 @@ pub enum Error {
     /// A topic is declared twice, by two components or by a component and locket itself.
     #[error("topic `{0}` is defined more than once")]
     StatedTwice(TopicName),
-    /// An app's grant includes `sockets`, which only `edge` holds.
-    #[error("app `{0}` is granted `sockets`, which only `edge` holds")]
-    Sockets(Name),
+    /// A component's grants are refused: an app is granted an escape, `unsafe` or `sockets`, or a
+    /// component's world imports `locket:kernel/proc` without the grant `unsafe`.
+    #[error("{}", refused(.component, *.grant))]
+    Refused {
+        /// The component.
+        component: Name,
+        /// What is refused.
+        grant: Refusal,
+    },
     /// A component sets a setting that the kernel provides.
     #[error("`{component}` sets `{setting}`, which is reserved for locket")]
     Settled {
@@ -217,6 +223,30 @@ impl Error {
                 Some("configure the zone's account in `accounts.<vendor>`".to_owned())
             }
             _ => None,
+        }
+    }
+}
+
+/// What the files refuse a component ([`Error::Refused`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// The grant `unsafe`, the host, to an app.
+    Unsafe,
+    /// The grant `sockets`, the host's network, to an app.
+    Sockets,
+    /// An import of `locket:kernel/proc` by a component without the grant `unsafe`.
+    Proc,
+}
+
+/// Returns the message of [`Error::Refused`] for `component` and `grant`.
+fn refused(component: &Name, grant: Refusal) -> String {
+    match grant {
+        Refusal::Unsafe => format!("app `{component}` is granted `unsafe`, which no app may have"),
+        Refusal::Sockets => {
+            format!("app `{component}` is granted `sockets`, which no app may have")
+        }
+        Refusal::Proc => {
+            format!("`{component}` imports `locket:kernel/proc`, which requires the grant `unsafe`")
         }
     }
 }
