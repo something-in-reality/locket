@@ -320,6 +320,25 @@ pub fn copier(seed: &Seed<identity::Locket>) -> Zeroizing<[u8; 32]> {
     site.component(&native::KERNEL).derive(Purpose::NixCache)
 }
 
+/// Returns the hostnames that the modules of the hosts `evaluations` describes serve on a port.
+fn modules<'a>(evaluations: &BTreeMap<&'a Name, &'a Evaluation>) -> Vec<&'a Hostname> {
+    let serve = evaluations
+        .values()
+        .flat_map(|evaluation| evaluation.serve.iter());
+    let served = serve.filter(|(_, ports)| !ports.is_empty());
+    served.map(|(name, _)| name).collect()
+}
+
+/// Returns the hostnames that the edges serve: each app's, and each that a module serves on a
+/// port.
+pub(crate) fn served<'a>(
+    locket: &'a Locket,
+    evaluations: &BTreeMap<&'a Name, &'a Evaluation>,
+) -> BTreeSet<&'a Hostname> {
+    let apps = locket.apps.values().flat_map(|app| app.hostnames.iter());
+    apps.chain(modules(evaluations)).collect()
+}
+
 /// Returns the key of the cache of the builder `host`: the public half of the key that the
 /// component of `components` exporting `locket:nix/cache` on `host` derives for
 /// [`Purpose::NixCache`], named `<locket>-<host>`.
@@ -787,15 +806,8 @@ fn component(
 /// no edge runs NixOS, and [`Error::Addressed`] for an `A` or `AAAA` record that a module declares
 /// for a served hostname.
 fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Result<(), Error> {
-    let apps = locket.apps.values().flat_map(|app| app.hostnames.iter());
-    let modules: Vec<&Hostname> = evaluations
-        .values()
-        .flat_map(|evaluation| evaluation.serve.iter())
-        .filter(|(_, ports)| !ports.is_empty())
-        .map(|(name, _)| name)
-        .collect();
     if locket.with(Role::Edge).next().is_none() {
-        if let Some(name) = modules.first() {
+        if let Some(name) = modules(evaluations).first() {
             return Err(Error::Edgeless((*name).clone()));
         }
         let mut units = (evaluations.iter())
@@ -813,7 +825,7 @@ fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Resu
     {
         return Err(Error::Unrelayed(relay.clone()));
     }
-    let served: BTreeSet<&Hostname> = apps.chain(modules).collect();
+    let served = served(locket, evaluations);
     let records = evaluations
         .values()
         .flat_map(|evaluation| evaluation.records());

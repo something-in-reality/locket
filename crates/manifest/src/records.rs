@@ -67,13 +67,8 @@ impl Manifest<'_> {
             ..
         } = *self;
         let evaluations = declare::evaluations(locket, printed);
-        let apps = locket.apps.values().flat_map(|app| app.hostnames.iter());
-        let served = evaluations
-            .values()
-            .flat_map(|evaluation| evaluation.serve.iter())
-            .filter(|(_, ports)| !ports.is_empty())
-            .map(|(name, _)| name);
-        let names: BTreeSet<&Hostname> = apps.chain(served).chain(&locket.relay).collect();
+        let mut names = declare::served(locket, &evaluations);
+        names.extend(&locket.relay);
         let accounts = accounts(locket);
         let zones: Vec<&Account> = (accounts.iter())
             .filter(|account| {
