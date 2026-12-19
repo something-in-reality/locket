@@ -155,7 +155,7 @@ use sockets::SystemSockets;
 /// An error that prevents a kernel from starting.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// The WebAssembly engine cannot run on this host.
+    /// The WebAssembly engine cannot run on this host, or its epoch thread cannot be spawned.
     #[error("failed to create the WebAssembly engine")]
     Engine(#[source] &'static (dyn std::error::Error + Send + Sync)),
     /// The kernel's state directory cannot be created.

@@ -27,7 +27,9 @@ use wasmtime::{Cache, CacheConfig, Config, Engine, Store, UpdateDeadline};
 const TICK: Duration = Duration::from_millis(10);
 
 /// The engine: components use the async ABI, are interrupted at each epoch, and have their
-/// compilations cached. Its error is wasmtime's when this host cannot run that configuration.
+/// compilations cached. Its error is wasmtime's when this host cannot run that configuration, or
+/// the failure to spawn the thread that advances the epoch, without which no guest is
+/// interrupted.
 static ENGINE: LazyLock<wasmtime::Result<Engine>> = LazyLock::new(|| {
     let mut config = Config::new();
     config.wasm_component_model_async(true);
@@ -44,7 +46,7 @@ static ENGINE: LazyLock<wasmtime::Result<Engine>> = LazyLock::new(|| {
     }
     let engine = Engine::new(&config)?;
     let ticked = engine.weak();
-    let ticker = std::thread::Builder::new()
+    std::thread::Builder::new()
         .name(String::from("epoch"))
         .spawn(move || {
             loop {
@@ -54,10 +56,8 @@ static ENGINE: LazyLock<wasmtime::Result<Engine>> = LazyLock::new(|| {
                 };
                 engine.increment_epoch();
             }
-        });
-    if let Err(error) = ticker {
-        tracing::warn!("failed to advance the engine epoch: {error}");
-    }
+        })
+        .map_err(|error| wasmtime::format_err!("failed to spawn the epoch thread: {error}"))?;
     Ok(engine)
 });
 
@@ -68,7 +68,8 @@ static COMPILED: LazyLock<Mutex<HashMap<Hash, Weak<Component>>>> = LazyLock::new
 ///
 /// # Errors
 ///
-/// Returns wasmtime's error if this host cannot run the engine's configuration.
+/// Returns wasmtime's error if this host cannot run the engine's configuration, and an error if
+/// the thread that advances the epoch cannot be spawned.
 pub(crate) fn create() -> Result<(), &'static (dyn std::error::Error + Send + Sync)> {
     ENGINE.as_ref().map(|_| ()).map_err(AsRef::as_ref)
 }
