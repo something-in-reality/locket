@@ -468,9 +468,8 @@ impl Deploy<'_> {
     /// Builds the image of each platform that a change of `machines` creates a NixOS host from,
     /// then has each change applied: a change that creates or replaces a machine through
     /// `create`, with the host's credential and, as the request's stream, its platform's image;
-    /// any other through `apply`. A machine of a host that is not NixOS has no image, so it is
-    /// not created. Adds to `lost` each host whose machine was not created. Writes each outcome
-    /// to `out`. Returns whether every image was built and every change applied.
+    /// any other through `apply`. Adds to `lost` each host whose machine was not created. Writes
+    /// each outcome to `out`. Returns whether every image was built and every change applied.
     ///
     /// # Errors
     ///
@@ -510,10 +509,6 @@ impl Deploy<'_> {
             let platform = self.plan.image(change);
             let image = platform.and_then(|platform| self.images[&platform].as_ref());
             let (Some(image), Some(credential)) = (image, credentials.get(&host)) else {
-                if platform.is_none() {
-                    let line = plan::unapplied(&planned.asked, change, &"no image of its platform");
-                    writeln!(out, "{line}")?;
-                }
                 all = false;
                 lost.insert(host);
                 continue;

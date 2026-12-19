@@ -17,7 +17,7 @@ use bytes::Bytes;
 use futures::stream::BoxStream;
 use identity::{Root, Seed};
 use kernel::{Kernel, Message};
-use manifest::{Account, Class, Note, Role};
+use manifest::{Account, Note, Role};
 use schema::Request;
 use schema::declaration::{
     Built, Component, Declaration, Forward, Grants, Host, Mode, Platform, Source,
@@ -387,13 +387,13 @@ impl Plan {
         creates(&self.machines)
     }
 
-    /// Returns the platform of the NixOS host whose machine `change` creates, which is the
-    /// platform of the image sent with the change. Returns `None` if the change does not create
-    /// a NixOS host's machine.
+    /// Returns the platform of the host whose machine `change` creates, which is the platform of
+    /// the image sent with the change; the files give a provider's machine only to a NixOS host.
+    /// Returns `None` if the change creates no host's machine.
     #[must_use]
     pub(crate) fn image(&self, change: &Change) -> Option<Platform> {
-        let platform = self.declaration.hosts.get(&created(change)?)?.platform;
-        (Class::from(platform) == Class::Nixos).then_some(platform)
+        let host = self.declaration.hosts.get(&created(change)?)?;
+        Some(host.platform)
     }
 
     /// Returns whether the declaration differs from the one the hosts run, ignoring the serial.

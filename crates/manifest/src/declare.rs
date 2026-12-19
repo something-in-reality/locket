@@ -439,6 +439,7 @@ struct Hosts {
 /// # Errors
 ///
 /// Returns [`Error::Guested`] for a guest that also has a provider's machine,
+/// [`Error::Imageless`] for a provider's machine of a host that is not NixOS, which has no image,
 /// [`Error::Unhosted`] for a guest whose host is no Mac of the locket, [`Error::Unswitched`] for
 /// a Mac with a guest that does not run exactly one component that switches it, and the errors
 /// of [`Providers::account`] for a provider's machine.
@@ -482,6 +483,9 @@ fn hosts(
         }
         let mut machine = None;
         if let Some(Vendored { vendor, options }) = &host.machine {
+            if Class::from(host.platform) != Class::Nixos {
+                return Err(Error::Imageless(name.clone()));
+            }
             let account = providers.account(name, Need::Machine, vendor, &options.account)?;
             // For an edge, the vendor's firewall admits the same ports as the edge's own firewall.
             // For any other host, it admits nothing.
@@ -1709,6 +1713,19 @@ mod tests {
             },
         });
         assert_matches!(fixture.declare(), Err(Error::Guested(host)) if host == ARM);
+    }
+
+    #[test]
+    fn a_providers_machine_is_only_a_nixos_hosts() {
+        let mut fixture = Fixture::new();
+        fixture.host(&MAC).machine = Some(Vendored {
+            vendor: GOOGLE_CLOUD,
+            options: Provided {
+                account: "acme".to_owned(),
+                settings: serde_json::Map::new(),
+            },
+        });
+        assert_matches!(fixture.declare(), Err(Error::Imageless(host)) if host == MAC);
     }
 
     #[test]
