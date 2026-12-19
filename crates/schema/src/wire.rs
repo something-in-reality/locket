@@ -7,7 +7,10 @@
 //! [`MessageHead`]. Each stream that the message carries is a unidirectional QUIC stream: a frame
 //! of its [`StreamName`], then its chunks, one frame each and none empty, then an empty frame and
 //! a frame of its [`End`]. A request is a message whose value is the postcard encoding of a
-//! [`Request`]; the value of its answer is the postcard encoding of an [`Answer`].
+//! [`Request`]; the value of its answer is the postcard encoding of an [`Answer`]. A request of
+//! `wasi:http/handler`, which the kernel carries to an app on another host, has the postcard
+//! encoding of an [`HttpRequestHead`] as its values and the body as its one stream; its response
+//! has an [`HttpResponseHead`] and the body.
 //!
 //! Kernels of different versions communicate during a deploy. A change to any of these shapes
 //! requires a new [`ALPN`], which a kernel of the old version does not accept, so the request is
@@ -74,6 +77,26 @@ pub struct Request {
 /// the target's error.
 pub type Answer = Result<Vec<u8>, Error>;
 
+/// The head of a `wasi:http` request that a kernel carries: the values of its request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct HttpRequestHead {
+    /// The method, such as `GET`.
+    pub method: String,
+    /// The URI.
+    pub uri: String,
+    /// The header fields in order, each a name and its value.
+    pub headers: Vec<(String, Vec<u8>)>,
+}
+
+/// The head of a `wasi:http` response that a kernel carries: the values of its response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct HttpResponseHead {
+    /// The status code.
+    pub status: u16,
+    /// The header fields in order, each a name and its value.
+    pub headers: Vec<(String, Vec<u8>)>,
+}
+
 #[cfg(test)]
 mod tests {
     use expect_test::expect;
@@ -89,6 +112,8 @@ mod tests {
             Head a7b011d8b04cb042
             Request cc3f92aa0449365f
             Answer abf9e5ecd34c1a43
+            HttpRequestHead 7c4b4cd0f3e5ac3c
+            HttpResponseHead e65b95c01bb80898
         "#]]
         .assert_eq(&schemas!(
             MessageHead,
@@ -96,7 +121,9 @@ mod tests {
             End,
             Head,
             Request,
-            Answer
+            Answer,
+            HttpRequestHead,
+            HttpResponseHead
         ));
     }
 }

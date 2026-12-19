@@ -19,7 +19,7 @@ use http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
 use http_body_util::{BodyExt, Full, StreamBody};
 use schema::Name;
 use schema::interface::kernel::APPS;
-use serde::{Deserialize, Serialize};
+use schema::wire::{HttpRequestHead, HttpResponseHead};
 use wasmtime::component::{Accessor, Linker, Resource};
 use wasmtime_wasi_http::p3::bindings::http::types::{ErrorCode, Request, Response};
 use wasmtime_wasi_http::{Error, RequestOptions, WasiBody, WasiHttpHooks, WasiHttpView};
@@ -69,25 +69,10 @@ type Sent = Box<
         > + Send,
 >;
 
-/// The head of a request, sent as its message's values.
-#[derive(Debug, Serialize, Deserialize)]
-struct Head {
-    method: String,
-    uri: String,
-    headers: Vec<(String, Vec<u8>)>,
-}
-
-/// The head of a response, sent as its message's values.
-#[derive(Debug, Serialize, Deserialize)]
-struct Status {
-    status: u16,
-    headers: Vec<(String, Vec<u8>)>,
-}
-
 /// Returns `request` as a message, with its head as the values and its body as the stream.
 pub(crate) fn message_of(request: HttpRequest) -> Message<Vec<u8>> {
     let (parts, body) = request.into_parts();
-    let head = Head {
+    let head = HttpRequestHead {
         method: parts.method.to_string(),
         uri: parts.uri.to_string(),
         headers: fields(&parts.headers),
@@ -104,7 +89,7 @@ pub(crate) fn message_of(request: HttpRequest) -> Message<Vec<u8>> {
 ///
 /// Returns [`schema::Error::Reject`] if `message` does not contain a response.
 pub(crate) fn response_of(message: Message<Vec<u8>>) -> schema::Result<HttpResponse> {
-    let status: Status = schema::decode(&message.value)?;
+    let status: HttpResponseHead = schema::decode(&message.value)?;
     let mut response = http::Response::new(body(message.streams));
     *response.status_mut() = StatusCode::from_u16(status.status).unwrap_or(StatusCode::BAD_GATEWAY);
     *response.headers_mut() = header_map(status.headers);
@@ -121,7 +106,7 @@ pub(crate) async fn serve(
     jobs: &Jobs,
     message: Message<Vec<u8>>,
 ) -> schema::Result<Message<Vec<u8>>> {
-    let head: Head = schema::decode(&message.value)?;
+    let head: HttpRequestHead = schema::decode(&message.value)?;
     let mut request = http::Request::new(body(message.streams));
     *request.method_mut() = head
         .method
@@ -144,7 +129,7 @@ pub(crate) async fn serve(
         request.headers_mut().insert(http::header::HOST, host);
     }
     let (parts, body) = jobs.http(request).await.into_parts();
-    let status = Status {
+    let status = HttpResponseHead {
         status: parts.status.as_u16(),
         headers: fields(&parts.headers),
     };
