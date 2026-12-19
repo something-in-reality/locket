@@ -926,11 +926,19 @@ async fn image(
     }
 }
 
-/// Returns a stream of the bytes of the file `image`, which is opened on the first read.
+/// Returns a stream of the bytes of the file `image`, which is opened on the first read. A missing
+/// file is a permanent error, and any other error of the read is transient.
 fn read(image: &Path) -> BoxStream<'static, schema::Result<Bytes>> {
+    let path = image.to_owned();
     let file = stream::once(tokio::fs::File::open(image.to_owned()));
     let content = file.map_ok(ReaderStream::new).try_flatten();
-    let content = content.map_err(|error| schema::Error::Retry(error.to_string()));
+    let content = content.map_err(move |error| {
+        let text = format!("failed to read `{}`: {error}", path.display());
+        match error.kind() {
+            std::io::ErrorKind::NotFound => schema::Error::Reject(text),
+            _ => schema::Error::Retry(text),
+        }
+    });
     content.boxed()
 }
 
@@ -941,6 +949,7 @@ fn under(root: &Path, path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
     use std::collections::{BTreeMap, BTreeSet};
     use std::net::IpAddr;
 
@@ -951,7 +960,7 @@ mod tests {
     use schema::provider::{Change, Resource, Update};
     use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET};
 
-    use super::{Observed, behind, signs};
+    use super::{Observed, behind, read, signs};
     use crate::operator::{Running, Signed};
     use crate::plan::{self, Late, Plan};
 
@@ -1019,6 +1028,15 @@ mod tests {
         let kept = BTreeMap::from([(CLOUD, Some(2)), (GUEST, Some(1)), (LAPTOP, None)]);
         let behind: Vec<Name> = behind(&declaration, &kept).collect();
         assert_eq!(behind, [GUEST, LAPTOP]);
+    }
+
+    #[tokio::test]
+    async fn a_missing_image_is_a_permanent_error() {
+        use futures::StreamExt as _;
+
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let mut image = read(&directory.path().join("base.raw.zst"));
+        assert_matches!(image.next().await, Some(Err(schema::Error::Reject(_))));
     }
 
     #[test]
