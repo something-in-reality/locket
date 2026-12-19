@@ -145,7 +145,7 @@ fn pipe(body: WasiBody) -> BoxStream<'static, schema::Result<Bytes>> {
     Box::pin(chunks.map(|chunk| chunk.map_err(|error| schema::Error::Retry(error.to_string()))))
 }
 
-/// Returns a body made from the first of `streams`, or an empty body if there is none.
+/// Returns a body read from the first of `streams`, or an empty body if there is none.
 fn body(streams: Vec<BoxStream<'static, schema::Result<Bytes>>>) -> WasiBody {
     let Some(pipe) = streams.into_iter().next() else {
         return empty();

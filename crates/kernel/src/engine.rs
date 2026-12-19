@@ -115,7 +115,7 @@ pub(crate) async fn compile(hash: Hash, wasm: Bytes) -> wasmtime::Result<Arc<Com
     let component = crate::blocking(|| Component::new(engine(), &wasm))?;
     let component = Arc::new(component);
     let mut compiled = COMPILED.lock();
-    compiled.retain(|_, held| held.strong_count() > 0);
+    compiled.retain(|_, weak| weak.strong_count() > 0);
     compiled.insert(hash, Arc::downgrade(&component));
     Ok(component)
 }

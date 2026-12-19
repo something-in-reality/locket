@@ -20,7 +20,7 @@ serde.workspace = true
 # Each component's P-256 key, which `locket:kernel/identity` signs with.
 p256.workspace = true
 postcard.workspace = true
-# The declaration kept, written whole.
+# The stored declaration, written whole.
 atomic-write-file.workspace = true
 bytes.workspace = true
 futures.workspace = true
@@ -28,11 +28,11 @@ blake3.workspace = true
 http.workspace = true
 http-body.workspace = true
 http-body-util.workspace = true
-# A component's randomness, seeded where the kernel's builder states a seed.
+# A component's randomness, seeded where the kernel's builder is given a seed.
 rand.workspace = true
 # The seed of a kernel given none.
 getrandom.workspace = true
-# Each compilation kept in wasmtime's cache on disk.
+# Each compilation, in wasmtime's cache on disk.
 wasmtime = { workspace = true, features = ["cache"] }
 wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true
@@ -46,7 +46,7 @@ backon.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-# The canonical locket's values, which a unit test of a component's restatement edits.
+# The canonical locket's values, which the unit tests edit.
 schema = { workspace = true, features = ["test-utils"] }
 # The network in memory a kernel's unit tests reach no peer on.
 net = { workspace = true, features = ["test-utils"] }

@@ -115,7 +115,7 @@ fn answers(func: &ComponentFunc) -> wasmtime::Result<()> {
     Ok(codec::carried(&results[0])?)
 }
 
-/// Sends the request made of `params`, to `function`, to `target`, and writes the response, or
+/// Sends the request built from `params`, to `function`, to `target`, and writes the response, or
 /// the error returned instead, to `results`.
 ///
 /// # Errors

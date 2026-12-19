@@ -7,7 +7,7 @@ use schema::kernel::State;
 use schema::{Name, Principal, Transient};
 
 /// Why a kernel does not deliver or answer a request: a decision of its admission or of its
-/// routing, made from the declaration it applies, the state of the kernel or of the target's
+/// routing by the declaration it applies, the state of the kernel or of the target's
 /// instance, or the request itself. A request returns it as [`schema::Error`], `retry` where
 /// [`Transient::is_transient`] says so.
 #[derive(Debug, thiserror::Error)]

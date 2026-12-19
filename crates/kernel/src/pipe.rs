@@ -83,7 +83,7 @@ pub(crate) fn into<S: AsContextMut>(
     let (sender, end) = oneshot::channel();
     let producer = Producer {
         pipe,
-        held: Bytes::new(),
+        unwritten: Bytes::new(),
         end: Some(sender),
     };
     let stream = StreamReader::new(&mut store, producer)?.try_into_stream_any(&mut store)?;
@@ -106,7 +106,7 @@ pub(crate) fn into<S: AsContextMut>(
 struct Producer {
     pipe: BoxStream<'static, schema::Result<Bytes>>,
     /// The pipe's bytes that have not been written yet.
-    held: Bytes,
+    unwritten: Bytes,
     end: Option<oneshot::Sender<Ended>>,
 }
 
@@ -131,9 +131,9 @@ impl<D> StreamProducer<D> for Producer {
         destination: Destination<'a, u8, Self::Buffer>,
         finish: bool,
     ) -> Poll<wasmtime::Result<StreamResult>> {
-        if self.held.is_empty() {
+        if self.unwritten.is_empty() {
             match self.pipe.poll_next_unpin(cx) {
-                Poll::Ready(Some(Ok(chunk))) => self.held = chunk,
+                Poll::Ready(Some(Ok(chunk))) => self.unwritten = chunk,
                 Poll::Ready(Some(Err(error))) => return self.end(Err(error)),
                 Poll::Ready(None) => return self.end(Ok(())),
                 Poll::Pending if finish => return Poll::Ready(Ok(StreamResult::Cancelled)),
@@ -146,11 +146,11 @@ impl<D> StreamProducer<D> for Producer {
         }
         let mut destination = destination.as_direct(store, CAPACITY);
         let room = destination.remaining()?;
-        let written = room.len().min(self.held.len());
-        room[..written].copy_from_slice(&self.held[..written]);
+        let written = room.len().min(self.unwritten.len());
+        room[..written].copy_from_slice(&self.unwritten[..written]);
         destination.mark_written(written);
-        let rest = self.held.split_off(written);
-        self.held = rest;
+        let rest = self.unwritten.split_off(written);
+        self.unwritten = rest;
         Poll::Ready(Ok(StreamResult::Completed))
     }
 }

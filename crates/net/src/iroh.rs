@@ -122,11 +122,11 @@ impl fmt::Debug for Iroh {
 /// failed.
 type Connecting<T> = Shared<BoxFuture<'static, std::result::Result<T, Unconnected>>>;
 
-/// Returns the connection for `key` in `held`: the one in progress, or the one connected and for
-/// which `open` returns true. Otherwise returns the connection that `connect` creates, after
-/// storing it in `held`.
+/// Returns the connection for `key` in `connections`: the one in progress, or the one connected and
+/// for which `open` returns true. Otherwise returns the connection that `connect` creates, after
+/// storing it in `connections`.
 fn sharing<K, T>(
-    held: &Mutex<HashMap<K, Connecting<T>>>,
+    connections: &Mutex<HashMap<K, Connecting<T>>>,
     key: K,
     open: impl Fn(&T) -> bool,
     connect: impl Future<Output = std::result::Result<T, Unconnected>> + Send + 'static,
@@ -135,8 +135,8 @@ where
     K: Eq + std::hash::Hash,
     T: Clone,
 {
-    let mut held = held.lock();
-    if let Some(connecting) = held.get(&key) {
+    let mut connections = connections.lock();
+    if let Some(connecting) = connections.get(&key) {
         let shared = match connecting.peek() {
             None => true,
             Some(Ok(connected)) => open(connected),
@@ -147,7 +147,7 @@ where
         }
     }
     let connecting = connect.boxed().shared();
-    held.insert(key, connecting.clone());
+    connections.insert(key, connecting.clone());
     connecting
 }
 
@@ -434,16 +434,16 @@ struct Accepted(Arc<Mutex<HashMap<EndpointId, VecDeque<Connection>>>>);
 
 impl Accepted {
     /// Adds `connection` to its peer's connections, and closes the oldest with [`EVICTED`] if
-    /// there are more than [`CONNECTIONS`]. The connection is kept until the returned [`Held`]
-    /// is dropped.
-    fn hold(&self, connection: &Connection) -> Held {
+    /// there are more than [`CONNECTIONS`]. The connection is tracked until the returned
+    /// [`Tracked`] is dropped.
+    fn track(&self, connection: &Connection) -> Tracked {
         let key = connection.remote_id();
         let evicted = {
             let mut accepted = self.0.lock();
-            let held = accepted.entry(key).or_default();
-            held.push_back(connection.clone());
-            if held.len() > CONNECTIONS {
-                held.pop_front()
+            let connections = accepted.entry(key).or_default();
+            connections.push_back(connection.clone());
+            if connections.len() > CONNECTIONS {
+                connections.pop_front()
             } else {
                 None
             }
@@ -451,7 +451,7 @@ impl Accepted {
         if let Some(evicted) = evicted {
             evicted.close(EVICTED, b"evicted");
         }
-        Held {
+        Tracked {
             accepted: self.clone(),
             key,
             id: connection.stable_id(),
@@ -459,20 +459,20 @@ impl Accepted {
     }
 }
 
-/// A connection kept by [`Accepted`]. Dropping it removes the connection.
-struct Held {
+/// A connection tracked by [`Accepted`]. Dropping it removes the connection.
+struct Tracked {
     accepted: Accepted,
     key: EndpointId,
     /// The connection's [`Connection::stable_id`].
     id: usize,
 }
 
-impl Drop for Held {
+impl Drop for Tracked {
     fn drop(&mut self) {
         let mut accepted = self.accepted.0.lock();
-        if let Some(held) = accepted.get_mut(&self.key) {
-            held.retain(|connection| connection.stable_id() != self.id);
-            if held.is_empty() {
+        if let Some(connections) = accepted.get_mut(&self.key) {
+            connections.retain(|connection| connection.stable_id() != self.id);
+            if connections.is_empty() {
                 accepted.remove(&self.key);
             }
         }
@@ -496,7 +496,7 @@ impl fmt::Debug for Messages {
 impl ProtocolHandler for Messages {
     async fn accept(&self, connection: Connection) -> std::result::Result<(), AcceptError> {
         let peer = connection.remote_id();
-        let _held = self.accepted.hold(&connection);
+        let _tracked = self.accepted.track(&connection);
         let streams = Streams::accept(connection.clone());
         let heads = Arc::new(Heads::default());
         while let Ok((send, recv)) = connection.accept_bi().await {
@@ -594,7 +594,7 @@ enum Read {
 /// the one being read, of at most [`FRAME`] bytes.
 #[derive(Debug)]
 struct Heads {
-    /// Held while a head's frame is read and its bytes of the window acquired.
+    /// Locked while a head's frame is read and its bytes of the window acquired.
     reading: tokio::sync::Mutex<()>,
     /// The bytes of the heads read and not yet answered.
     window: Arc<Semaphore>,
@@ -629,13 +629,13 @@ impl Heads {
             Err(_) => return Err(Read::Cut(io::ErrorKind::TimedOut.into())),
         };
         let length = u32::try_from(frame.len()).expect("a frame is at most a window long");
-        let held = (self.window.clone())
+        let permit = (self.window.clone())
             .acquire_many_owned(length)
             .await
             .expect("a connection's window is never closed");
         drop(reading);
         let head = schema::decode(&frame).map_err(|error| Read::Frame(Error::Decode(error)))?;
-        Ok((head, held))
+        Ok((head, permit))
     }
 }
 
@@ -745,7 +745,7 @@ struct Streams {
 #[derive(Default)]
 struct Slots {
     /// Each stream that is expected, or that arrived before its message's head was read.
-    held: BTreeMap<(u64, u32), Slot>,
+    streams: BTreeMap<(u64, u32), Slot>,
     /// The opened messages whose head has not been read.
     unread: BTreeSet<u64>,
     /// The index of the next bidirectional stream each side opens, indexed by [`Side`].
@@ -811,7 +811,7 @@ impl Streams {
         let Some(slots) = slots.as_mut() else {
             return;
         };
-        match slots.held.remove(&(id, index)) {
+        match slots.streams.remove(&(id, index)) {
             Some(Slot::Expected(sender)) => drop(sender.send(recv)),
             Some(Slot::Arrived(_)) => {}
             None => {
@@ -819,7 +819,7 @@ impl Streams {
                     return;
                 };
                 if slots.unread(message) {
-                    slots.held.insert((id, index), Slot::Arrived(recv));
+                    slots.streams.insert((id, index), Slot::Arrived(recv));
                 }
             }
         }
@@ -835,10 +835,10 @@ impl Streams {
             .map(|index| {
                 let (sender, receiver) = oneshot::channel();
                 if let Some(slots) = slots.as_mut() {
-                    match slots.held.remove(&(id, index)) {
+                    match slots.streams.remove(&(id, index)) {
                         Some(Slot::Arrived(recv)) => drop(sender.send(recv)),
                         _ => {
-                            slots.held.insert((id, index), Slot::Expected(sender));
+                            slots.streams.insert((id, index), Slot::Expected(sender));
                         }
                     }
                 }
@@ -847,10 +847,10 @@ impl Streams {
             .collect();
         if let Some(slots) = slots.as_mut() {
             slots.unread.remove(&id);
-            let unclaimed = slots.held.range((id, count)..=(id, u32::MAX));
+            let unclaimed = slots.streams.range((id, count)..=(id, u32::MAX));
             let unclaimed: Vec<_> = unclaimed.map(|(key, _)| *key).collect();
             for key in unclaimed {
-                slots.held.remove(&key);
+                slots.streams.remove(&key);
             }
         }
         drop(slots);
@@ -934,7 +934,7 @@ mod tests {
     /// The longest a test waits on one step, in real time: a step on loopback takes milliseconds.
     const STEP: Duration = Duration::from_secs(10);
 
-    /// Returns an endpoint on `loopback` with a key made of `byte`, which admits `members`.
+    /// Returns an endpoint on `loopback` with the key whose every byte is `byte`, which admits `members`.
     async fn bound(loopback: &Loopback, byte: u8, members: impl Members) -> Iroh {
         let key = SecretKey::from_bytes(&[byte; 32]);
         let builder = crate::Endpoint::builder(key).loopback(loopback);
@@ -1057,21 +1057,21 @@ mod tests {
 
     #[tokio::test]
     async fn callers_that_connect_at_once_share_one_connection() {
-        let held = Mutex::new(HashMap::new());
-        let made = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let connections = Mutex::new(HashMap::new());
+        let connects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let connect = || {
-            let made = made.clone();
+            let connects = connects.clone();
             async move {
                 tokio::task::yield_now().await;
-                Ok(made.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                Ok(connects.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
             }
         };
-        let first = sharing(&held, (), |_| true, connect());
-        let second = sharing(&held, (), |_| true, connect());
+        let first = sharing(&connections, (), |_| true, connect());
+        let second = sharing(&connections, (), |_| true, connect());
         assert_eq!((first.await.ok(), second.await.ok()), (Some(0), Some(0)));
-        let held_open = sharing(&held, (), |_| true, connect());
-        assert_eq!(held_open.await.ok(), Some(0));
-        let closed = sharing(&held, (), |_| false, connect());
+        let reused = sharing(&connections, (), |_| true, connect());
+        assert_eq!(reused.await.ok(), Some(0));
+        let closed = sharing(&connections, (), |_| false, connect());
         assert_eq!(closed.await.ok(), Some(1));
     }
 

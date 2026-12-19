@@ -186,8 +186,8 @@ impl Endpoint {
             #[cfg(feature = "test-utils")]
             Kind::Memory(port) => {
                 use futures::StreamExt as _;
-                let held = futures::stream::once(std::future::ready(port.addresses().clone()));
-                held.chain(futures::stream::pending()).boxed()
+                let current = futures::stream::once(std::future::ready(port.addresses().clone()));
+                current.chain(futures::stream::pending()).boxed()
             }
         }
     }

@@ -320,11 +320,11 @@ impl Port {
         }
         let id = self.id;
         links.cuts.retain(|&(a, b), cut| {
-            let held = a != id && b != id;
-            if !held {
+            let elsewhere = a != id && b != id;
+            if !elsewhere {
                 cut.cancel();
             }
-            held
+            elsewhere
         });
     }
 
