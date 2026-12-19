@@ -176,8 +176,15 @@ impl Jobs {
         let name = self.name.clone();
         self.call(move |accessor, exports| {
             Box::pin(async move {
-                let Some(&func) = exports.funcs.get(&(interface, function)) else {
-                    return Ok(Err(Error::Reject(format!("`{name}` has no such function"))));
+                let called = (interface, function);
+                let Some(&func) = exports.funcs.get(&called) else {
+                    let (interface, function) = called;
+                    let refused = Refused::Unhandled {
+                        component: name,
+                        interface,
+                        function,
+                    };
+                    return Ok(Err(refused.into()));
                 };
                 link::serve(accessor, func, request).await
             })

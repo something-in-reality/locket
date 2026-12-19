@@ -392,17 +392,18 @@ impl Inner {
         let opened = match envelope.open(&body, &self.identity.locket()) {
             Ok(declaration) => Some(declaration),
             Err(Unopened::Format(_)) => None,
-            Err(error) => return Err(Error::Reject(format!("invalid declaration: {error}"))),
+            Err(error) => return Err(Refused::Invalid(error).into()),
         };
         let _declaring = self.declaring.lock();
         let newest = self.kept.borrow().newest().cloned();
         if newest.as_ref() == Some(&envelope) {
             return Ok(());
         }
-        if newest.is_some_and(|newest| envelope.serial <= newest.serial) {
-            return Err(Error::Reject(
-                "the declaration's serial is not above the one stored".into(),
-            ));
+        if let Some(newest) = newest
+            && envelope.serial <= newest.serial
+        {
+            let (serial, stored) = (envelope.serial, newest.serial);
+            return Err(Refused::Older { serial, stored }.into());
         }
         let Some(declaration) = opened else {
             self.kept

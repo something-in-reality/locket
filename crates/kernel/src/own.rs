@@ -40,11 +40,13 @@ const STATUS: Duration = Duration::from_secs(60);
 /// request's type, or if the declaration cannot be stored; and [`Error::Retry`] if the kernel
 /// is dropped while the request waits.
 pub(crate) async fn handle(inner: &Inner, request: &Head, message: Message) -> Result<Message> {
+    let unhandled = || Refused::Unhandled {
+        component: native::KERNEL,
+        interface: request.interface.clone(),
+        function: request.function.clone(),
+    };
     if request.interface != Declare::INTERFACE {
-        return Err(Error::Reject(format!(
-            "`kernel` does not handle `{}`",
-            request.interface
-        )));
+        return Err(unhandled().into());
     }
     match request.function.as_str() {
         Declare::FUNCTION => {
@@ -62,9 +64,7 @@ pub(crate) async fn handle(inner: &Inner, request: &Head, message: Message) -> R
             }
             message::encode(Message::from(inner.kept()))
         }
-        function => Err(Error::Reject(format!(
-            "`kernel` has no function `{function}`"
-        ))),
+        _ => Err(unhandled().into()),
     }
 }
 

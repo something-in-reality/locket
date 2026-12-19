@@ -1,13 +1,15 @@
-//! [`Refused`]: why a kernel does not deliver a request, and the admission of one ([`admit`]).
+//! [`Refused`]: why a kernel does not deliver or answer a request, and the admission of one
+//! ([`admit`]).
 
 use identity::EndpointId;
-use schema::declaration::Declaration;
+use schema::declaration::{Declaration, Unopened};
 use schema::kernel::State;
 use schema::{Name, Principal, Transient};
 
-/// Why a kernel does not deliver a request: a decision of its admission or of its routing, made
-/// from the declaration it applies, or the state of the kernel or of the target's instance. A
-/// request returns it as [`schema::Error`], `retry` where [`Transient::is_transient`] says so.
+/// Why a kernel does not deliver or answer a request: a decision of its admission or of its
+/// routing, made from the declaration it applies, the state of the kernel or of the target's
+/// instance, or the request itself. A request returns it as [`schema::Error`], `retry` where
+/// [`Transient::is_transient`] says so.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Refused {
     /// The kernel has stopped, and delivers nothing again.
@@ -66,13 +68,47 @@ pub(crate) enum Refused {
         /// The target's state.
         state: State,
     },
+    /// The target has no such function.
+    #[error("`{component}` has no function `{interface}/{function}`")]
+    Unhandled {
+        /// The target.
+        component: Name,
+        /// The interface of the request.
+        interface: String,
+        /// The function of the request.
+        function: String,
+    },
+    /// A declaration handed to the kernel does not open under the locket's key.
+    #[error("invalid declaration")]
+    Invalid(#[source] Unopened),
+    /// A declaration handed to the kernel has a serial that is not above the newest one it
+    /// stores.
+    #[error("the declaration's serial {serial} is not above the one stored, {stored}")]
+    Older {
+        /// The serial of the declaration handed over.
+        serial: u64,
+        /// The serial of the newest declaration the kernel stores.
+        stored: u64,
+    },
+    /// An item sealed to the component does not open under its site's seed.
+    #[error("failed to open item `{item}`")]
+    Sealed {
+        /// The item's name.
+        item: String,
+        /// Why it does not open.
+        #[source]
+        source: identity::Error,
+    },
+    /// The locket configures no relay, so the kernel issues no tokens.
+    #[error("no `relay` configured to issue tokens")]
+    Unissued,
 }
 
 impl Transient for Refused {
     /// Returns whether the request may be delivered later: once the kernel has a declaration,
     /// once the declaration lists the peer's host, once a kernel runs again, or once the target's
     /// instance is running. Every other refusal is the declaration's, which only a new deploy
-    /// changes.
+    /// changes, or the request's own.
     fn is_transient(&self) -> bool {
         matches!(
             self,
@@ -198,6 +234,25 @@ mod tests {
             refused,
             schema::Error::Reject("`site` does not run here".to_owned())
         );
+    }
+
+    #[test]
+    fn a_request_the_kernel_cannot_answer_is_refused_for_good() {
+        let refusals = [
+            Refused::Unhandled {
+                component: KERNEL,
+                interface: DATABASE.to_owned(),
+                function: "append".to_owned(),
+            },
+            Refused::Older {
+                serial: 1,
+                stored: 2,
+            },
+            Refused::Unissued,
+        ];
+        for refused in refusals {
+            assert!(!refused.is_transient(), "{refused}");
+        }
     }
 
     #[test]

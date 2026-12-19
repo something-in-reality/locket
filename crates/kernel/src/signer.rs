@@ -10,7 +10,7 @@ use std::sync::{Arc, Weak};
 
 use identity::{Claims, Component, Purpose, Seed};
 use schema::declaration::Item;
-use schema::{Error, Name, Report};
+use schema::{Error, Name};
 use wasmtime::component::{Accessor, HasData, Linker};
 use wasmtime_wasi::HostWallClock;
 
@@ -75,9 +75,9 @@ impl Signer {
             return Ok(None);
         };
         let opened = Item::open(kernel.identity.seed(), &self.component, item, sealed);
-        let opened = opened.map_err(|error| {
-            let error = Report::new(&error);
-            Error::Reject(format!("failed to open item `{item}`: {error}"))
+        let opened = opened.map_err(|source| Refused::Sealed {
+            item: item.to_owned(),
+            source,
         })?;
         Ok(Some(opened.to_vec()))
     }
@@ -88,8 +88,7 @@ impl Signer {
     ///
     /// Returns [`Error::Reject`] if there is no issuer because the locket configures no relay.
     pub(crate) fn token(&self, audience: &str) -> schema::Result<String> {
-        let unissued = || Error::Reject("no `relay` configured to issue tokens".into());
-        let issuer = self.issuer.clone().ok_or_else(unissued)?;
+        let issuer = self.issuer.clone().ok_or(Refused::Unissued)?;
         let issued = HostWallClock::now(&self.clock).as_secs();
         let claims = Claims::new(issuer, self.subject.clone(), audience.to_owned(), issued);
         Ok(identity::token(&self.key, &claims))
