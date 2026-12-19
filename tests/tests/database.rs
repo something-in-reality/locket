@@ -610,6 +610,46 @@ fn a_subscription_yields_a_backlog_of_many_pages_in_order_then_a_bookmark() {
 }
 
 #[test]
+fn a_backlog_read_while_its_key_is_rewritten_folds_to_the_value_at_the_first_bookmark() {
+    each_seed(async || {
+        let compacted = format!("\n[topics.\"{NOTES}\"]\ncompact = true\n");
+        let sim = Sim::builder(with_apps(&[("reader", &[CLOUD])]))
+            .app(
+                "github:test/reader",
+                "probe",
+                &granted(&[(&NOTES, Mode::Read)], &compacted),
+            )
+            .start()
+            .await;
+        let log = sim.operator().database();
+        let appended = async |batch: Vec<Put<Contents>>| {
+            let appended = log.append(batch).await.expect("appended");
+            appended.expect("no conflict")
+        };
+        for batch in 0..8 {
+            let puts = (0..256).map(|put| note(&format!("{batch}.{put}"), Some(vec![0; 1024])));
+            appended(puts.collect()).await;
+        }
+        appended(vec![note("rewritten", Some(vec![1]))]).await;
+        let mut items = (log.subscribe(&NOTES, None, Start::All).await).expect("admitted");
+        let first = items.next().await.expect("an item").expect("admitted");
+        assert_matches!(first, Item::Event(_));
+        appended(vec![note("rewritten", Some(vec![2]))]).await;
+        let mut rewritten = None;
+        loop {
+            match items.next().await.expect("an item").expect("admitted") {
+                Item::Event(record) if record.key.as_deref() == Some("rewritten") => {
+                    rewritten = record.value;
+                }
+                Item::Event(_) => {}
+                Item::Bookmark(_) => break,
+            }
+        }
+        assert_eq!(rewritten, Some(vec![1]));
+    });
+}
+
+#[test]
 fn a_newest_subscription_never_yields_an_event_its_batch_replaces() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;

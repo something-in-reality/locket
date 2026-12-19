@@ -17,7 +17,7 @@ use crate::client::{Contents, Items};
 use crate::error::{Error, Result, Unanswered};
 use crate::member::Member;
 use crate::peer::{self, Peers as _, function};
-use crate::store::Appended;
+use crate::store::{Appended, View};
 
 /// The longest the primary waits for a follower to answer which offset it holds.
 const ANSWER: Duration = Duration::from_secs(5);
@@ -159,8 +159,10 @@ impl Member {
 
     /// Returns the events after `after`, for a follower whose event at `after` is `at`: each page
     /// of the events the store holds, then each batch appended, each followed by a bookmark at
-    /// the offset it reaches. A store that holds fewer events yields only its first bookmark, and
-    /// one that holds another event at `after` yields [`Error::Diverged`] ([`diverged`]).
+    /// the offset it reaches. Each range is read through one view of the store, so compaction
+    /// while it is read removes none of its events. A store that holds fewer events yields only
+    /// its first bookmark, and one that holds another event at `after` yields
+    /// [`Error::Diverged`] ([`diverged`]).
     pub(crate) fn follow(self: &Arc<Self>, after: Offset, at: Option<Record>) -> Items {
         let (sender, receiver) = Items::channel();
         let (member, stored, stopped) = (
@@ -192,25 +194,18 @@ async fn followed(
     sender: &mpsc::Sender<Result<Item>>,
 ) -> Result<()> {
     let mut last = after;
-    let mut upto = *stored.borrow_and_update();
-    let view = (member.upgrade())
-        .ok_or_else(|| Error::unavailable(Unanswered::Stopped))?
-        .store
-        .view();
+    stored.mark_unchanged();
+    let mut view = viewed(member)?;
     let own = crate::blocking(|| view.at(after))?;
     if diverged(at.as_ref(), own.as_ref()) {
         return Err(Error::Diverged { offset: after });
     }
+    let mut upto = crate::blocking(|| view.offset())?;
     if upto <= last && sender.send(Ok(Item::Bookmark(upto))).await.is_err() {
         return Ok(());
     }
     loop {
         while last < upto {
-            let member = member
-                .upgrade()
-                .ok_or_else(|| Error::unavailable(Unanswered::Stopped))?;
-            let view = member.store.view();
-            drop(member);
             let (records, reached) = crate::blocking(|| view.log(last, upto))?;
             for record in records {
                 if sender.send(Ok(Item::Event(record))).await.is_err() {
@@ -222,14 +217,27 @@ async fn followed(
             }
             last = reached;
         }
+        drop(view);
         tokio::select! {
             () = stopped.cancelled() => return Err(Error::unavailable(Unanswered::Stopped)),
             changed = stored.changed() => if changed.is_err() {
                 return Err(Error::unavailable(Unanswered::Stopped));
             },
         }
-        upto = *stored.borrow_and_update();
+        view = viewed(member)?;
+        upto = crate::blocking(|| view.offset())?;
     }
+}
+
+/// Returns a view of the store of `member`, which later writes do not change.
+///
+/// # Errors
+///
+/// Returns [`Error::Unavailable`] once the member is dropped.
+fn viewed(member: &Weak<Member>) -> Result<View> {
+    let member = member.upgrade();
+    let member = member.ok_or_else(|| Error::unavailable(Unanswered::Stopped))?;
+    Ok(member.store.view())
 }
 
 /// Returns whether a follower whose event at the offset it follows from is `at` holds another
@@ -268,13 +276,10 @@ impl Subscription {
     async fn serve(&self, sender: &mpsc::Sender<Result<Item>>) -> Result<()> {
         let (mut stored, mut declarations, stopped, view) = {
             let member = self.member()?;
+            let stored = member.store.stored();
             let view = member.store.view();
-            (
-                member.store.stored(),
-                member.declarations.clone(),
-                member.stopped.clone(),
-                view,
-            )
+            let declarations = member.declarations.clone();
+            (stored, declarations, member.stopped.clone(), view)
         };
         let upto = crate::blocking(|| view.offset())?;
         let after = match self.start {
@@ -290,12 +295,12 @@ impl Subscription {
                 upto
             }
         };
-        drop(view);
-        if self.send(sender, after, upto).await?.is_none()
+        if self.send(sender, &view, after, upto).await?.is_none()
             || sender.send(Ok(Item::Bookmark(upto))).await.is_err()
         {
             return Ok(());
         }
+        drop(view);
         let mut last = upto;
         loop {
             tokio::select! {
@@ -314,13 +319,15 @@ impl Subscription {
                     continue;
                 }
             }
-            let now = *stored.borrow_and_update();
+            let view = viewed(&self.member)?;
+            let now = crate::blocking(|| view.offset())?;
             if now <= last {
                 continue;
             }
-            let Some(found) = self.send(sender, last, now).await? else {
+            let Some(found) = self.send(sender, &view, last, now).await? else {
                 return Ok(());
             };
+            drop(view);
             if found && sender.send(Ok(Item::Bookmark(now))).await.is_err() {
                 return Ok(());
             }
@@ -328,27 +335,27 @@ impl Subscription {
         }
     }
 
-    /// Sends on `sender` the subscription's events after `after` and at or before `upto`, as each
-    /// page is read; from a subscription that starts from the newest events, less each event its
-    /// page replaces. Returns whether the topic has any event in that range, of the subscription's
-    /// key or another, after which the subscription yields a bookmark; or `None` once the reader
-    /// drops the items.
+    /// Sends on `sender` the subscription's events in `view` after `after` and at or before
+    /// `upto`, as each page is read; from a subscription that starts from the newest events, less
+    /// each event its page replaces. Every page is read through the one view, so compaction while
+    /// they are sent removes none of the range's events. Returns whether the topic has any event
+    /// in that range, of the subscription's key or another, after which the subscription yields a
+    /// bookmark; or `None` once the reader drops the items.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unavailable`] once the member is dropped, and the store's failure.
+    /// Returns the store's failure.
     async fn send(
         &self,
         sender: &mpsc::Sender<Result<Item>>,
+        view: &View,
         after: Offset,
         upto: Offset,
     ) -> Result<Option<bool>> {
         let (mut from, mut found) = (after, false);
         while from < upto {
-            let view = self.member()?.store.view();
             let (records, reached, any) =
                 crate::blocking(|| view.events(&self.topic, self.key.as_deref(), from, upto))?;
-            drop(view);
             found |= any;
             let records = match self.start {
                 Start::All | Start::After(_) => records,
