@@ -18,7 +18,7 @@ mod generated {
             }
         ",
         imports: { default: trappable },
-        with: { "locket:kernel/types@3.0.0": crate::bindings::types },
+        with: { "locket:kernel/types": crate::bindings::types },
         additional_derives: [PartialEq, Eq],
     });
 }

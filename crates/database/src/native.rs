@@ -36,7 +36,7 @@ mod generated {
             }
         ",
         imports: { default: trappable },
-        with: { "locket:kernel/types@3.0.0": kernel::types },
+        with: { "locket:kernel/types": kernel::types },
     });
 }
 
