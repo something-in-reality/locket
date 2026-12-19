@@ -1,10 +1,12 @@
 //! `wasi:http` as the linker carries it. `locket:kernel/apps`, which the kernel serves to the
 //! components of its own host, sends a request to the exported `wasi:http/handler` of the app it
 //! names ([`add_to_linker`]), on any host: the request crosses kernels as a [`Message`], its head
-//! the message's values and its body the message's stream. A component's imported
-//! `wasi:http/client` is admitted by its `http` grant ([`grants`]) and handled by the exporter of
-//! `wasi:http/client` on the same kernel, `edge`, which reaches the internet ([`Client`]). The
-//! kernel sends nothing to the internet itself.
+//! the message's values and its body the message's stream. A request of a component's imported
+//! `wasi:http/client` ([`Client`]), or of a native component ([`Handle::fetch`]), is admitted by
+//! the sender's `http` grant ([`grants`]) and handled by the target of its route on the same
+//! kernel, `edge`, which reaches the internet. The kernel sends nothing to the internet itself.
+//!
+//! [`Handle::fetch`]: crate::Handle::fetch
 
 use std::future::Future;
 use std::sync::Weak;
@@ -260,13 +262,13 @@ pub(crate) fn grants(granted: &[Authority], uri: &Uri) -> bool {
         })
 }
 
-/// The hooks of a component's imported `wasi:http/client`. A request that the component's `http`
-/// grant allows ([`grants`]) is handled by the exporter of `wasi:http/client` on this kernel; any
-/// other is denied.
+/// The hooks of a component's imported `wasi:http/client`. Each request is sent as the component
+/// ([`Inner::fetch`]): to its route's target on this kernel, `edge`, if its `http` grant admits it
+/// ([`grants`]).
 pub(crate) struct Client {
-    /// The authorities listed in the component's `http` grant.
-    pub(crate) granted: Vec<Authority>,
     pub(crate) inner: Weak<Inner>,
+    /// The importing component.
+    pub(crate) component: Name,
 }
 
 impl WasiHttpHooks for Client {
@@ -276,13 +278,10 @@ impl WasiHttpHooks for Client {
         _: Option<RequestOptions>,
         _: Box<dyn Future<Output = Result<(), Error>> + Send>,
     ) -> Sent {
-        if !grants(&self.granted, request.uri()) {
-            return Box::new(async { Err(Error::HttpRequestDenied) });
-        }
-        let inner = self.inner.clone();
+        let (inner, component) = (self.inner.clone(), self.component.clone());
         Box::new(async move {
             let inner = inner.upgrade().ok_or(Error::DestinationUnavailable)?;
-            let response = inner.fetch(request).await?;
+            let response = inner.fetch(&component, request).await?;
             let io: Box<dyn Future<Output = Result<(), Error>> + Send> = Box::new(async { Ok(()) });
             Ok((response, io))
         })

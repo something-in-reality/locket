@@ -536,7 +536,8 @@ impl Declared {
 
     /// Returns the declaration with `accessed`, the access that the buckets' providers returned
     /// for each bucket's writer, and each host's sealed files sealed under the root key `root`.
-    /// The locket's bucket becomes the declaration's [`bucket`](Declaration::bucket). Every other
+    /// The locket's bucket becomes the declaration's [`bucket`](Declaration::bucket), and its
+    /// authorities `database`'s `http` grant ([`declaration::Bucket::authorities`]). Every other
     /// bucket becomes files of its host, placed by its writer: `buckets/<name>/url`,
     /// `buckets/<name>/environment` with one `KEY=value` line per variable, each file the vendor
     /// names, and the token file `buckets/<name>/token` for the bucket's audience. The files of
@@ -551,9 +552,9 @@ impl Declared {
     ///
     /// # Panics
     ///
-    /// Panics if the component that places a host's sealed files is not in the declaration,
-    /// which [`declare`](Manifest::declare) rules out: it chose that component among the
-    /// declaration's.
+    /// Panics if the component that places a host's sealed files, or `database`, is not in the
+    /// declaration, which [`declare`](Manifest::declare) rules out: it chose that component
+    /// among the declaration's, and it lists each native component.
     pub fn declaration(
         &self,
         root: &Seed<Root>,
@@ -572,10 +573,14 @@ impl Declared {
                 .find(|bucket| bucket.host == access.host && bucket.name == access.name)
                 .ok_or_else(unknown)?;
             let Some(host) = &bucket.host else {
-                declaration.bucket = Some(declaration::Bucket {
+                let bucket = declaration::Bucket {
                     url: access.url.clone(),
                     audience: access.audience.clone(),
-                });
+                };
+                let database = declaration.components.get_mut(&native::DATABASE);
+                let database = database.expect("every declaration lists `database`");
+                database.instance.grants.http = bucket.authorities();
+                declaration.bucket = Some(bucket);
                 continue;
             };
             let host: Name = host.parse().map_err(|_| unknown())?;
@@ -1288,7 +1293,7 @@ mod tests {
     }
 
     #[test]
-    fn the_lockets_bucket_is_written_by_each_members_database_and_kept_in_the_declaration() {
+    fn the_lockets_bucket_is_declared_written_by_each_members_database_and_in_its_grant() {
         let mut fixture = Fixture::new();
         fixture.locket().bucket = Some(Vendored {
             vendor: GOOGLE_CLOUD,
@@ -1321,6 +1326,12 @@ mod tests {
             url: access.url,
             audience: access.audience,
         };
+        let granted = &declaration.components[&native::DATABASE]
+            .instance
+            .grants
+            .http;
+        let granted: Vec<String> = granted.iter().map(ToString::to_string).collect();
+        assert_eq!(granted, ["storage.googleapis.com", "sts.googleapis.com"]);
         assert_eq!(
             (declaration.bucket, declaration.replicas),
             (Some(bucket), vec![ARM])

@@ -6,7 +6,7 @@
 //! [`Native::connect`]), and handles each admitted request whose target is its name
 //! ([`Native::handle`]). It reaches the kernel through a [`Handle`]: the declarations the kernel
 //! applies, requests to its own instance on another host, the kernel's clock, its tokens, and
-//! requests to the internet through `edge`.
+//! requests to the internet through its route to `edge`, within its `http` grant.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -146,13 +146,18 @@ impl Handle {
         self.signer.token(audience)
     }
 
-    /// Sends `request` to the internet through the exporter of `wasi:http/client` on this
-    /// kernel, `edge`, and returns its response.
+    /// Sends `request` to the internet as this component, as a WebAssembly component's
+    /// `wasi:http/client` sends it: to the component its route binds the import to, `edge`, on
+    /// this kernel, if the component's `http` grant admits it. Returns the response.
     ///
     /// # Errors
     ///
-    /// Returns `edge`'s error, and [`DestinationUnavailable`] if the kernel has stopped.
+    /// Returns `edge`'s error, [`HttpRequestDenied`] if the grant does not admit the request,
+    /// [`DestinationNotFound`] if no route binds the import, and [`DestinationUnavailable`] if
+    /// the kernel has stopped.
     ///
+    /// [`HttpRequestDenied`]: wasmtime_wasi_http::Error::HttpRequestDenied
+    /// [`DestinationNotFound`]: wasmtime_wasi_http::Error::DestinationNotFound
     /// [`DestinationUnavailable`]: wasmtime_wasi_http::Error::DestinationUnavailable
     pub async fn fetch(
         &self,
@@ -160,7 +165,7 @@ impl Handle {
     ) -> Result<HttpResponse, wasmtime_wasi_http::Error> {
         let inner =
             (self.inner.upgrade()).ok_or(wasmtime_wasi_http::Error::DestinationUnavailable)?;
-        inner.fetch(request).await
+        inner.fetch(&self.name, request).await
     }
 }
 
@@ -313,6 +318,52 @@ mod tests {
         )
         .expect("the import is linked");
         assert!(linker.instantiate_pre(&component).is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_native_components_request_to_the_internet_is_denied_outside_its_http_grant() {
+        use http::uri::Authority;
+        use http_body_util::{BodyExt as _, Empty};
+        use schema::interface::http::CLIENT;
+        use wasmtime_wasi_http::Error as HttpError;
+
+        let mut fetcher = native(&[]);
+        fetcher.instance.world.imports.push(CLIENT.to_owned());
+        fetcher.instance.grants.http = vec![Authority::from_static("example.org")];
+        let locket = root(0).child(&LOCKET);
+        let network = net::Network::new(0);
+        let endpoint = network.endpoint(EndpointId::from(locket.id()), BTreeSet::new());
+        let directory = tempfile::tempdir().expect("a directory");
+        let components = BTreeMap::from([(echo(), fetcher)]);
+        let native = Echo::default();
+        let _kernel = Kernel::operator(
+            LOCKET,
+            locket,
+            None,
+            components,
+            endpoint,
+            directories(&directory),
+        )
+        .native(echo(), native.clone())
+        .start()
+        .await
+        .expect("the kernel starts");
+        let handle = native.kernel.lock().clone().expect("started");
+        let fetched = async |uri: &str| {
+            let body = Empty::new().map_err(|never| match never {}).boxed_unsync();
+            let request = http::Request::get(uri).body(body).expect("a request");
+            handle.fetch(request).await.err()
+        };
+        let denied = fetched("https://example.com/").await;
+        assert!(
+            matches!(denied, Some(HttpError::HttpRequestDenied)),
+            "{denied:?}"
+        );
+        let unrouted = fetched("https://example.org/").await;
+        assert!(
+            matches!(unrouted, Some(HttpError::DestinationNotFound)),
+            "{unrouted:?}"
+        );
     }
 
     #[tokio::test(start_paused = true)]

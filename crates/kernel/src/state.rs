@@ -133,8 +133,8 @@ impl State {
             table: ResourceTable::new(),
             http: WasiHttpCtx::new(),
             client: web::Client {
-                granted: grants.http.clone(),
                 inner: Arc::downgrade(inner),
+                component: name.clone(),
             },
             apps: web::Apps {
                 inner: Arc::downgrade(inner),

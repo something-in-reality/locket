@@ -737,27 +737,36 @@ impl Inner {
         })
     }
 
-    /// Sends `request` to the exporter of `wasi:http/client` on this kernel, `edge`, and returns
-    /// its response: the request of a component that its grant admits, or of a native component.
+    /// Sends `request` from `sender`, a component of this kernel, to the component the assignment
+    /// routes its `wasi:http/client` to, `edge`, on this kernel, and returns its response. The
+    /// request is denied unless `sender`'s `http` grant admits it ([`web::grants`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HttpRequestDenied`] if the grant does not admit the request,
+    /// [`DestinationUnavailable`] if the kernel has no assignment or the target's instance is not
+    /// running, [`DestinationNotFound`] if no route binds the import or the target does not run
+    /// here, and the target's error.
+    ///
+    /// [`HttpRequestDenied`]: wasmtime_wasi_http::Error::HttpRequestDenied
+    /// [`DestinationUnavailable`]: wasmtime_wasi_http::Error::DestinationUnavailable
+    /// [`DestinationNotFound`]: wasmtime_wasi_http::Error::DestinationNotFound
     pub(crate) async fn fetch(
         &self,
+        sender: &Name,
         request: web::HttpRequest,
     ) -> std::result::Result<web::HttpResponse, wasmtime_wasi_http::Error> {
-        let assignment =
-            (self.assignment()).ok_or(wasmtime_wasi_http::Error::DestinationUnavailable)?;
-        let exports = |component: &schema::declaration::Component| {
-            component
-                .instance
-                .world
-                .exports
-                .iter()
-                .any(|export| export == HTTP_CLIENT)
-        };
-        let (client, _) = (assignment.components.iter())
-            .find(|(_, component)| exports(component))
-            .ok_or(wasmtime_wasi_http::Error::DestinationNotFound)?;
-        let jobs = self
-            .jobs(client)
+        use wasmtime_wasi_http::Error as HttpError;
+
+        let assignment = self.assignment().ok_or(HttpError::DestinationUnavailable)?;
+        let granted = (assignment.components.get(sender))
+            .is_some_and(|component| web::grants(&component.instance.grants.http, request.uri()));
+        if !granted {
+            return Err(HttpError::HttpRequestDenied);
+        }
+        let route = assignment.route(sender, HTTP_CLIENT);
+        let route = route.ok_or(HttpError::DestinationNotFound)?;
+        let jobs = (self.jobs(&route.target))
             .map_err(|refused| web::unreachable(refused.into()))?;
         jobs.client(request).await
     }

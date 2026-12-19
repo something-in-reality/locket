@@ -1,9 +1,10 @@
 package locket:database-component;
 
-/// The database, native on every host: it serves the database's operations, and sends and
-/// handles the requests between its instances.
+/// The database, native on every host: it serves the database's operations, sends and handles
+/// the requests between its instances, and reaches the locket's bucket through `edge`.
 world database {
     import locket:database/peer@2.0.0;
+    import wasi:http/client@0.3.2;
 
     export locket:database/database@2.0.0;
     export locket:database/peer@2.0.0;

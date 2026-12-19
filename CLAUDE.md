@@ -291,8 +291,10 @@ exactly what the newest signed declaration specifies.
   the host that its request's first value names.
 - An endpoint is a member if the declaration lists its key or its key is the locket's key. A
   host with no declaration has the locket's key as its only member. Connections are accepted only
-  from members, and each member may hold a bounded number of connections. A request is admitted by
-  its route, and a declaration by its signature.
+  from members, and each member may hold a bounded number of connections. A component's request,
+  a native component's included, is admitted by its route, and a request to the internet also by
+  the sender's `http` grant. The operator's request is always admitted, and a declaration by its
+  signature.
 - The kernel is itself a component: it reads `locket.declaration.v8`, serves
   `locket:kernel/host` (a declaration handed over, and the declarations it stores), and publishes
   `locket.status.v5` and its components' standard error as `locket.diagnostic.v3`, through its route
@@ -334,16 +336,16 @@ events up to an offset, so that a follower declared the primary loses only the e
 - Each topic has a *retention*: forever, a period, or *compaction* (the newest event per key).
   When an event that is its key's newest value expires, a removal is appended for the key. A body
   lives while a retained event names it, and a day after.
-- The declaration's one `database` host is the *primary*, and its `replica` hosts are
-  *followers*. The primary orders the events and stores them in fjall; bodies are stored through
-  `object_store`, in the declaration's bucket, which `database` reaches through `edge` like any
-  request to the internet, or on each member's disk. A follower follows the primary from the
-  offset of its last event, stores each event at its offset, and fetches each body it lacks by its
-  hash. Every other host's `database`, a follower's included, forwards each operation to the
-  primary. An empty primary begins once every follower answers and none holds an event; a
-  follower whose events the primary lacks, or whose event at its offset differs from the
-  primary's, does not follow it. Recovery is declaring a follower
-  the primary.
+- The declaration's one `database` host is the *primary*, and its `replica` hosts are *followers*.
+  The primary orders the events and stores them in fjall; bodies are stored through `object_store`,
+  in the declaration's bucket, which `database` reaches through `edge` like any request to the
+  internet, within the `http` grant the declaration gives it for the bucket, or on each member's
+  disk. A follower follows the primary from the offset of its last event, stores each event at its
+  offset, and fetches each body it lacks by its hash. Every other host's `database`, a follower's
+  included, forwards each operation to the primary. An empty primary begins once every follower
+  answers and none holds an event; a follower whose events the primary lacks, or whose event at its
+  offset differs from the primary's, does not follow it. Recovery is declaring a follower the
+  primary.
 - An event's value is the postcard encoding of one type from `schema`. A topic is named
   `<namespace>.<name>.v<major>`, and a changed shape requires a new major version. A test pins the structural hash of
   each type, along with those of the database's records and of the messages between kernels.

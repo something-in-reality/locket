@@ -326,6 +326,21 @@ pub struct Bucket {
     pub audience: String,
 }
 
+impl Bucket {
+    /// Returns the authorities at which `database` reaches the bucket, which its `http` grant
+    /// lists: for a `gs://` bucket, Cloud Storage, and Google's Security Token Service, which
+    /// exchanges a host's token for access to it. A bucket of any other scheme has none.
+    #[must_use]
+    pub fn authorities(&self) -> Vec<Authority> {
+        if !self.url.starts_with("gs://") {
+            return Vec::new();
+        }
+        ["storage.googleapis.com", "sts.googleapis.com"]
+            .map(Authority::from_static)
+            .into()
+    }
+}
+
 /// A store path and the derivation that builds it: a host's system, or an app.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
 pub struct Built {
