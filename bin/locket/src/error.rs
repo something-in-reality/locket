@@ -35,7 +35,7 @@ pub enum Refusal {
     /// The locket's first deploy makes a guest that does not respond the database's host or a
     /// replica. The database begins only once its host and every replica respond, and the guest's
     /// Mac creates it only when it switches, which needs the database.
-    #[error("a first deploy cannot create `{guest}`, a guest that holds the database")]
+    #[error("a first deploy cannot create the guest `{guest}`, which the database needs")]
     Uncreated {
         /// The guest.
         guest: Name,
