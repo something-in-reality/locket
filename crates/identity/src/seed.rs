@@ -458,7 +458,9 @@ impl Seed<Root> {
     ///
     /// As with [`File::create_new`](std::fs::File::create_new), an existing file at `path` causes
     /// an error and is left unchanged. The file and its directory entry are synced before this
-    /// function returns.
+    /// function returns: on Linux by `fsync`, and on macOS, where `locket key` also runs, by
+    /// `fcntl(F_FULLFSYNC)`, which APFS accepts on a directory. The tests run on Linux alone, so
+    /// the macOS sync of a directory is checked by hand, on macOS 27.2 with APFS.
     ///
     /// # Examples
     ///
