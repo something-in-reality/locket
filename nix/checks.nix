@@ -143,10 +143,13 @@ in
               ];
             inherit got;
           };
-        "a key that no option declares is refused, in a vendor's options and a guest's too" =
+        "a key that no option declares is refused, in a vendor's options, an account's and a guest's too" =
           let
             got = map (file: (configured file).success) [
               { colour = "blue"; }
+              { accounts.github.acme.repository.colour = "blue"; }
+              { accounts.github.acme.repositories.site.colour = "blue"; }
+              { accounts.cloudflare."example.org".bot-management.colour = "blue"; }
               {
                 hosts.cloud = {
                   platform = "aarch64-linux";
@@ -172,12 +175,7 @@ in
             ];
           in
           {
-            holds =
-              got == [
-                false
-                false
-                false
-              ];
+            holds = got == lib.replicate 6 false;
             inherit got;
           };
         "a Mac's guest is its `services.hypervisor.guests`: memory, disk, image and credential" =
