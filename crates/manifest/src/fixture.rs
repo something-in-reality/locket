@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use identity::{Root, Seed};
-use schema::declaration::{Declaration, Platform, World};
+use schema::declaration::{Declaration, Forward, Platform, Tls, World};
 use schema::interface::http::HANDLER as HTTP_HANDLER;
 use schema::{Hostname, Name};
 
@@ -67,14 +67,24 @@ pub(crate) struct Fixture {
 }
 
 impl Fixture {
-    /// Returns the fixture as nix prints it, with [`SEALED`], the relay
-    /// [`RELAY`], the app [`SITE`] on exeter, and the release of `components/`.
+    /// Returns the fixture as nix prints it, with [`SEALED`], the relay [`RELAY`] served on
+    /// exeter, its first edge that runs NixOS, as `relay.nix` serves it, the app [`SITE`] on
+    /// exeter, and the release of `components/`.
     pub(crate) fn new() -> Fixture {
-        let printed: Printed = serde_json::from_str(PRINTED).expect("what nix prints");
+        let mut printed: Printed = serde_json::from_str(PRINTED).expect("what nix prints");
         let lockets = printed.lockets.clone();
         let mut files = Files::new(lockets, SEALED).expect("its files");
         let locket = files.lockets.get_mut(&FIXTURE).expect("the fixture");
         locket.relay = Some(Hostname::from_static(RELAY));
+        let relaying = Forward {
+            port: 7843,
+            tls: Tls::Passthrough,
+            proxy: false,
+        };
+        let exeter = (printed.hosts.get_mut(&FIXTURE)).and_then(|hosts| hosts.get_mut(&EXETER));
+        let exeter = exeter.expect("an evaluated host");
+        let served = BTreeMap::from([(443, relaying)]);
+        exeter.serve.insert(Hostname::from_static(RELAY), served);
         let app = App {
             hosts: vec![EXETER],
             hostnames: vec![HOSTNAME],

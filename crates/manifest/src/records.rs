@@ -46,10 +46,12 @@ pub struct Addressed {
 
 impl Manifest<'_> {
     /// Returns the records of the hostnames of the locket `locket` of `files`, with its hosts as
-    /// `printed` contains them. Each hostname that an app or a module serves, and the relay's
-    /// hostname, points at each edge's addresses in `addresses`. A record for an edge in `awaited`,
-    /// whose addresses are not yet observed, is pending. `release` contains the settings of each
-    /// component of locket's release; their worlds name the vendors that publish records.
+    /// `printed` contains them. Each hostname that an app or a module serves points at each
+    /// edge's addresses in `addresses`, which forward it, except the relay's: it points at the
+    /// host that serves it, the first edge that runs NixOS, which alone answers QUIC address
+    /// discovery on UDP. A record for an edge in `awaited`, whose addresses are not yet observed,
+    /// is pending. `release` contains the settings of each component of locket's release; their
+    /// worlds name the vendors that publish records.
     ///
     /// # Errors
     ///
@@ -67,8 +69,7 @@ impl Manifest<'_> {
             ..
         } = *self;
         let evaluations = declare::evaluations(locket, printed);
-        let mut names = declare::served(locket, &evaluations);
-        names.extend(&locket.relay);
+        let names = declare::served(locket, &evaluations);
         let accounts = accounts(locket);
         let zones: Vec<&Account> = (accounts.iter())
             .filter(|account| {
@@ -85,11 +86,16 @@ impl Manifest<'_> {
             longest.copied().ok_or_else(|| Error::Unzoned(name.clone()))
         };
         let edges: Vec<&Name> = locket.with(Role::Edge).collect();
+        let relayer = declare::relayer(locket, &evaluations);
         let mut listed = Vec::new();
         let mut pending = Vec::new();
         for name in names {
+            let hosts = match relayer {
+                Some(relayer) if locket.relay.as_ref() == Some(name) => vec![relayer],
+                _ => edges.clone(),
+            };
             let mut pointed = false;
-            for &host in &edges {
+            for &host in &hosts {
                 if awaited.contains(host) {
                     let zone = zone(name)?;
                     pending.push(Pending {
@@ -198,6 +204,24 @@ mod tests {
             })
             .collect();
         assert_eq!(pointed, expected.iter().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_relays_name_points_at_the_host_that_serves_it_alone() {
+        let mut fixture = Fixture::new();
+        fixture.host(&ARM).roles.insert(Role::Edge);
+        let other: IpAddr = "203.0.113.8".parse().expect("an address");
+        let addresses = BTreeMap::from([(EXETER, vec![PUBLIC]), (ARM, vec![other])]);
+        let addressed = fixture.manifest().records(&addresses, &BTreeSet::new());
+        let zone = fixture.account(&CLOUDFLARE, HOSTNAME.as_str());
+        let records = &addressed.expect("the records").records[&zone];
+        let values = |name: &str| -> BTreeSet<&str> {
+            let named = records.iter().filter(|record| record.name == name);
+            named.map(|record| record.value.as_str()).collect()
+        };
+        assert_eq!(values(RELAY), BTreeSet::from(["203.0.113.7"]));
+        let both = BTreeSet::from(["203.0.113.7", "203.0.113.8"]);
+        assert_eq!(values("site.example.org"), both);
     }
 
     #[test]

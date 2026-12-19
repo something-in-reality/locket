@@ -839,17 +839,31 @@ fn component(
     })
 }
 
+/// Returns the host that serves the locket's relay, with the hosts as `evaluations` describes
+/// them: the host whose modules serve the relay's name, which lib.nix's `relayerOf` chooses as the
+/// first edge that runs NixOS, by name, when it evaluates the hosts. `None` for a locket with no
+/// relay, or none that a host serves.
+pub(crate) fn relayer<'a>(
+    locket: &Locket,
+    evaluations: &BTreeMap<&'a Name, &'a Evaluation>,
+) -> Option<&'a Name> {
+    let relay = locket.relay.as_ref()?;
+    let serves =
+        |(_, evaluation): &(&&'a Name, &&'a Evaluation)| evaluation.serve.contains_key(relay);
+    evaluations.iter().find(serves).map(|(host, _)| *host)
+}
+
 /// Checks what the locket's hosts serve and reach, with the hosts as `evaluations` describes
-/// them: an edge serves each hostname that the apps and the modules serve, and the first edge
-/// that runs NixOS, by name, serves the relay; a unit of a host's `locket.egress` reaches the
-/// internet through an edge; and no module declares an address record for a served hostname.
+/// them: an edge serves each hostname that the apps and the modules serve, and a host serves the
+/// relay ([`relayer`]); a unit of a host's `locket.egress` reaches the internet through an edge;
+/// and no module declares an address record for a served hostname.
 /// That each hostname is served once, and how, is the port table's to check ([`Table::of`]).
 ///
 /// # Errors
 ///
 /// Returns [`Error::Edgeless`] for a module's hostname and [`Error::Unproxied`] for a unit of a
 /// host's `locket.egress` if no host is an edge, [`Error::Unrelayed`] for the locket's relay if
-/// no edge runs NixOS, and [`Error::Addressed`] for an `A` or `AAAA` record that a module declares
+/// no host serves it, and [`Error::Addressed`] for an `A` or `AAAA` record that a module declares
 /// for a served hostname.
 fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Result<(), Error> {
     if locket.with(Role::Edge).next().is_none() {
@@ -865,9 +879,8 @@ fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Resu
             });
         }
     }
-    let nixos = |name: &&Name| Class::from(locket.hosts[*name].platform) == Class::Nixos;
     if let Some(relay) = &locket.relay
-        && !locket.with(Role::Edge).any(|name| nixos(&name))
+        && relayer(locket, evaluations).is_none()
     {
         return Err(Error::Unrelayed(relay.clone()));
     }
@@ -1290,11 +1303,10 @@ mod tests {
     }
 
     #[test]
-    fn the_relay_is_served_by_an_edge_that_runs_nixos() {
+    fn a_relay_that_no_host_serves_is_refused() {
         let mut fixture = Fixture::new();
-        fixture.host(&EXETER).roles.remove(&Role::Edge);
-        fixture.host(&MAC).roles.insert(Role::Edge);
         let relay = Hostname::from_static(RELAY);
+        fixture.evaluation(&EXETER).serve.remove(&relay);
         assert_matches!(fixture.declare(), Err(Error::Unrelayed(name)) if name == relay);
     }
 

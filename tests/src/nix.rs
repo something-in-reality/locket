@@ -26,10 +26,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use aws_lc_rs::digest::{SHA256, digest};
-use manifest::{Evaluation, Input, Locket, Printed, Role, System};
+use manifest::{Class, Evaluation, Input, Locket, Printed, Role, System};
 use parking_lot::Mutex;
 use schema::Name;
-use schema::declaration::{Built, Platform};
+use schema::declaration::{Built, Forward, Platform, Tls};
 use schema::nix::StorePath;
 use schema::nix::narinfo::{CacheKey, Hash, NarInfo};
 use schema::provider::machine::Ports;
@@ -318,10 +318,36 @@ impl Nix {
             .filter(|host| host.roles.contains(&Role::Builder))
             .flat_map(|host| host.builds.iter().copied())
             .collect();
+        // The host that serves the relay: lib.nix's `relayerOf`, the first edge that runs NixOS.
+        let relayer = (locket.relay.as_ref()).and_then(|_| {
+            let relays = |(_, host): &(&Name, &manifest::Host)| {
+                host.roles.contains(&Role::Edge) && Class::from(host.platform) == Class::Nixos
+            };
+            locket
+                .hosts
+                .iter()
+                .find(relays)
+                .map(|(name, _)| name.clone())
+        });
         for (name, host) in &locket.hosts {
             let mut state = self.0.lock();
             let mut evaluation = evaluation(&mut state, name, host.platform).clone();
             instantiate(&mut state, &evaluation.system);
+            // The relay's passthrough, as `relay.nix` serves it.
+            if let Some(relay) = locket
+                .relay
+                .clone()
+                .filter(|_| relayer.as_ref() == Some(name))
+            {
+                let forward = Forward {
+                    port: 7843,
+                    tls: Tls::Passthrough,
+                    proxy: false,
+                };
+                evaluation
+                    .serve
+                    .insert(relay, BTreeMap::from([(443, forward)]));
+            }
             // Each guest's credential, at the path lib.nix's `credentialOf` names.
             let guests = (locket.hosts.iter()).filter(|(_, guest)| {
                 guest

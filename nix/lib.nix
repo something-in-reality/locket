@@ -90,7 +90,8 @@ let
 
   # The host that serves the relay of the locket `locket`: its first edge that runs NixOS, by
   # name, as its first edge orders the certificates; null for a locket with none, whose relay the
-  # manifest refuses.
+  # manifest refuses. This is the one place the choice is made: the manifest reads it from the
+  # relay's `locket.serve` on the host, and points the relay's name at that host alone.
   relayerOf =
     locket:
     let

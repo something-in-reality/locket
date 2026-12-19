@@ -426,7 +426,9 @@ sends over TLS. On every host it runs a `CONNECT` and SOCKS5 proxy for host soft
 loopback address, which reaches the internet from its own host if that host is an edge, and otherwise from the first
 edge, and answers the relay's
 access check. The relay, where the locket configures one, is iroh's, served by the locket's first
-edge that runs NixOS, by name.
+edge that runs NixOS, by name, which nix chooses and the files read from what that host serves.
+Every edge forwards the relay's name, but its DNS records point at that host alone, which alone
+answers QUIC address discovery.
 
 **Secrets.** A host's sealed files are one item, sealed to the component that activates the host:
 `nixos` on NixOS and `nix-darwin` on a Mac, the component whose grant writes `locket.switch`. Before
