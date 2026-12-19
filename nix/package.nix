@@ -124,14 +124,13 @@
       # name. Each source path under the toolchain or the vendored crates is written as one outside
       # the store, so a panic's location names no store path, a component is the same bytes on
       # every platform, and the output refers to nothing that compiled it. The other arguments are
-      # crane's; `extraDummyScript`, its dependency-only build's.
+      # crane's.
       component =
         {
           src,
           crates,
           into,
           cargoVendorDir ? craneLib.vendorCargoDeps { inherit src; },
-          extraDummyScript ? "",
           ...
         }@args:
         let
@@ -140,7 +139,6 @@
             removeAttrs args [
               "crates"
               "into"
-              "extraDummyScript"
             ]
             // {
               inherit cargoVendorDir;
@@ -162,7 +160,7 @@
         craneLib.mkCargoDerivation (
           common
           // {
-            cargoArtifacts = craneLib.buildDepsOnly (common // { inherit extraDummyScript; });
+            cargoArtifacts = craneLib.buildDepsOnly common;
             disallowedReferences = [
               toolchain
               cargoVendorDir
@@ -203,17 +201,10 @@
           '';
         };
 
-      # The workspace's part of the source of a dependency-only build beside crane's: a target for
-      # the crate `tests`, whose only targets crane's leaves out.
-      extraDummyScript = ''
-        mkdir -p $out/tests/tests
-        echo 'fn main() {}' > $out/tests/tests/dummy.rs
-      '';
-
       # The release: each component as `<name>/` of it.
       release = component {
         pname = "locket-release";
-        inherit src version extraDummyScript;
+        inherit src version;
         cargoVendorDir = vendor;
         crates = components;
         into = name: "$out/${name}";
@@ -231,7 +222,7 @@
       locket = craneLib.buildPackage (
         native
         // {
-          cargoArtifacts = craneLib.buildDepsOnly (native // { inherit extraDummyScript; });
+          cargoArtifacts = craneLib.buildDepsOnly native;
           env = {
             LOCKET_COMPONENTS = "${placeholder "out"}/share/locket/release";
           };

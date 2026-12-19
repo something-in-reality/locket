@@ -6,6 +6,13 @@ license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+# The tests are one binary, `main`, with a module for each file of tests/, so that the binary that
+# links the whole locket is linked once.
+autotests = false
+
+[[test]]
+name = "main"
+path = "tests/main.rs"
 
 [lints]
 workspace = true

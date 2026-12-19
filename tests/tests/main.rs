@@ -1,0 +1,15 @@
+//! The tests that involve more than one component, as one binary: a module for each area of the
+//! design, each in the file of its name.
+
+mod build;
+mod command;
+mod database;
+mod edge;
+mod grants;
+mod kernel;
+mod r#loop;
+mod providers;
+mod secrets;
+mod switch;
+mod tree;
+mod world;
