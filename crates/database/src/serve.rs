@@ -7,16 +7,17 @@
 use std::sync::Arc;
 
 use futures::StreamExt as _;
+use net::Message;
 use schema::Request as _;
 use schema::database::{Append, Database as _, Put, Read, Subscribe};
 use schema::{Error as Refused, Principal, Site, TopicName, native};
 use serde::Serialize;
 
+use crate::Shared;
 use crate::client::{Client, Contents, Items};
 use crate::error::Result;
 use crate::member::{Member, Role};
 use crate::peer::{self, Answer, Delivery, Forwarded, Refusal, function};
-use crate::{Message, Shared};
 
 /// Handles `message`, the values of the request `function`, which `from` sent.
 ///

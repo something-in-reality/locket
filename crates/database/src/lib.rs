@@ -14,11 +14,11 @@
 //! appends every event to its store, in fjall, and serves every operation; bodies are kept in the
 //! locket's bucket or on its own disk. Each follower follows the primary from the offset of its
 //! last event, stores the events at their offsets, and fetches each body it lacks by its hash. An
-//! empty primary begins only once no follower holds an event, and a follower is made the primary
-//! by declaring it so. Every other host's instance, and the operator's, forwards each operation
+//! empty primary begins only once no follower holds an event, and a follower becomes the primary
+//! when a declaration names it. Every other host's instance, and the operator's, forwards each operation
 //! to the primary. Every message between two instances is a request from `database` on one host
 //! to `database` on the other, on `locket:database/peer`, which the kernel delivers
-//! ([`Handle::send`], [`Database::handle`]). The instance applies the declaration its kernel
+//! ([`Handle::send`], [`kernel::Native::handle`]). The instance applies the declaration its kernel
 //! admits requests by ([`Handle::declarations`]).
 //!
 //! # Operations
@@ -69,11 +69,9 @@ use object_store::ObjectStore;
 use parking_lot::Mutex;
 use schema::declaration::Declaration;
 use schema::kernel::State;
-use schema::{Name, Principal, interface};
+use schema::{Name, Principal};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
-
-pub use net::Message;
 
 mod admit;
 mod bodies;
@@ -209,48 +207,6 @@ impl Database {
     /// Returns the database as `author` accesses it.
     pub fn client(&self, author: Principal) -> Client {
         Client::new(Arc::clone(&self.shared), author)
-    }
-
-    /// Handles `message`, the values of the request `function` of `interface`, which `from` sent
-    /// and its kernel admitted, and returns the response: a request of `locket:database/peer`
-    /// from another instance, or one of `locket:database/database`, the operations of `from`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`schema::Error::Reject`] if `from` may not send the request or it does not decode,
-    /// and the request's own error.
-    pub async fn handle(
-        &self,
-        from: &Principal,
-        interface: &str,
-        function: &str,
-        message: Message,
-    ) -> schema::Result<Message> {
-        match interface {
-            interface::database::PEER => serve::handle(&self.shared, from, function, message).await,
-            interface::database::DATABASE => {
-                let client = self.client(from.clone());
-                serve::operation(&client, function, message).await
-            }
-            interface => Err(schema::Error::Reject(format!(
-                "`database` does not handle `{interface}`"
-            ))),
-        }
-    }
-
-    /// Returns a receiver of the instance's state: running as a client or as the primary, and as
-    /// a follower once it stores a page of the primary's events.
-    pub fn state(&self) -> watch::Receiver<State> {
-        self.shared.state.subscribe()
-    }
-
-    /// Stops the instance: its member stops, and nothing is served again.
-    pub async fn close(&self) {
-        drop(self.shared.supervisor.lock().take());
-        let member = self.shared.member.send_replace(None);
-        if let Some(member) = member {
-            member.shutdown().await;
-        }
     }
 }
 

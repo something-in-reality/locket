@@ -1,7 +1,8 @@
 //! The database as a native component ([`kernel::Native`]): `locket:database/database`, linked
-//! into an instance that imports it, where each call is made through the instance's [`Client`],
-//! so its appends are authored by the component and its reads admitted by the component's
-//! grants; and the requests sent to `database`, handled as [`Database::handle`] handles them.
+//! into an instance that imports it, where each call goes through the instance's [`Client`], so
+//! its appends are authored by the component and its reads admitted by the component's grants;
+//! and the requests sent to `database`: those of `locket:database/peer` from another instance,
+//! and those of `locket:database/database`, the operations of their sender.
 
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -10,7 +11,7 @@ use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use kernel::{Handle, Message, State};
 use schema::database::{Body, Expected, Hash, Item, Offset, Put, Record, Start};
-use schema::{Error, Principal, Site, TopicName};
+use schema::{Error, Principal, Site, TopicName, interface};
 use tokio::sync::{oneshot, watch};
 use wasmtime::StoreContextMut;
 use wasmtime::component::{
@@ -18,7 +19,7 @@ use wasmtime::component::{
     StreamResult,
 };
 
-use crate::{Client, Database};
+use crate::{Client, Database, serve};
 
 #[expect(
     dead_code,
@@ -66,16 +67,31 @@ impl kernel::Native for Database {
     ) -> BoxFuture<'static, schema::Result<Message>> {
         let (database, interface, function) =
             (self.clone(), interface.to_owned(), function.to_owned());
-        Box::pin(async move { database.handle(&from, &interface, &function, message).await })
+        Box::pin(async move {
+            match interface.as_str() {
+                interface::database::PEER => {
+                    serve::handle(&database.shared, &from, &function, message).await
+                }
+                interface::database::DATABASE => {
+                    serve::operation(&database.client(from), &function, message).await
+                }
+                interface => Err(Error::Reject(format!(
+                    "`database` does not handle `{interface}`"
+                ))),
+            }
+        })
     }
 
     fn state(&self) -> watch::Receiver<schema::kernel::State> {
-        self.state()
+        self.shared.state.subscribe()
     }
 
     fn close(&self) -> BoxFuture<'static, ()> {
-        let database = self.clone();
-        Box::pin(async move { database.close().await })
+        drop(self.shared.supervisor.lock().take());
+        if let Some(member) = self.shared.member.send_replace(None) {
+            member.shutdown();
+        }
+        Box::pin(std::future::ready(()))
     }
 }
 

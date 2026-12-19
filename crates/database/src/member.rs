@@ -74,7 +74,7 @@ pub(crate) async fn supervise(shared: Weak<Shared>) {
         if running.as_ref().map(|member| member.role) != wanted {
             if let Some(member) = running {
                 instance.member.send_replace(None);
-                member.shutdown().await;
+                member.shutdown();
                 instance.state.send_replace(State::Running);
             }
             if let Some(role) = wanted {
@@ -197,7 +197,7 @@ impl Member {
     }
 
     /// Stops the member: its tasks, and the streams it serves.
-    pub(crate) async fn shutdown(&self) {
+    pub(crate) fn shutdown(&self) {
         self.stopped.cancel();
         drop(std::mem::take(&mut *self.tasks.lock()));
     }
