@@ -336,16 +336,24 @@ mod tests {
         assert_eq!(tokens.count(), 0);
         let declaration = fixture.declaration();
         let mut components = declaration.components.values();
-        assert!(components.all(|component| !component.instance.settings.contains_key("token")));
+        assert!(components.all(|component| {
+            !component
+                .instance
+                .settings
+                .contains_key(schema::setting::TOKEN)
+        }));
         let tokens = BTreeMap::from([
             (CLOUDFLARE, "cloudflare-token".to_owned()),
             (Name::from_static("github"), "github-token".to_owned()),
         ]);
         let locket = &fixture.files.lockets[&FIXTURE];
         let run = command(locket, &fixture.release, &tokens).expect("the command's");
-        let tokened = run
-            .iter()
-            .filter(|(_, component)| component.instance.settings.contains_key("token"));
+        let tokened = run.iter().filter(|(_, component)| {
+            component
+                .instance
+                .settings
+                .contains_key(schema::setting::TOKEN)
+        });
         assert_eq!(
             tokened.map(|(name, _)| name).collect::<Vec<_>>(),
             [&CLOUDFLARE]

@@ -4,7 +4,7 @@
 //! The component exports `locket:infrastructure/dns` and `locket:infrastructure/account`. Its account is a
 //! zone, `accounts.cloudflare.<zone>`, looked up by name; locket never creates or deletes a
 //! zone. The component calls Cloudflare's API through `wasi:http/client`, which is granted the
-//! hosts listed in `component.toml`. It authenticates with the setting `TOKEN`, an API token
+//! hosts listed in `component.toml`. It authenticates with the setting [`TOKEN`], an API token
 //! with Zone Read and DNS Write on each zone the locket names, and Zone Settings Write and Bot
 //! Management Write on a zone whose settings configure either.
 //!
@@ -22,6 +22,7 @@ use infrastructure::InvalidSettings;
 use locket::schema::Result;
 use locket::schema::provider::dns::Record;
 use locket::schema::provider::{Account, Change, Outcome};
+use locket::schema::setting::TOKEN;
 use locket::setting;
 use locket::types;
 
@@ -38,9 +39,6 @@ mod zone;
 
 #[cfg(fuzzing)]
 pub use dns::fuzz;
-
-/// The setting that contains the API token.
-pub(crate) const TOKEN: &str = "token";
 
 /// The component, which exports `locket:infrastructure/dns` and `locket:infrastructure/account`.
 struct Component;

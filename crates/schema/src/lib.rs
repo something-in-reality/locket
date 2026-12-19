@@ -156,6 +156,9 @@ pub mod setting {
     /// The path on the host of the component's directory `/state`, at which the programs it runs
     /// read its files. Set only on a host, for a component with the grant `state`.
     pub const STATE: &str = "state";
+    /// A provider's vendor token, which the command opens from the vendor's sealed `token.secret`
+    /// and sets only for the providers its own kernel runs.
+    pub const TOKEN: &str = "token";
 
     /// Returns whether `name` is a setting that the kernel provides, which no file configures.
     pub fn is_kernels(name: &str) -> bool {

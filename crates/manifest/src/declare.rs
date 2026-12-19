@@ -107,7 +107,7 @@ pub fn command(
         }
         let mut values = definition.component.settings.clone();
         if let Some(token) = tokens.get(name) {
-            values.insert(TOKEN.to_owned(), token.clone());
+            values.insert(setting::TOKEN.to_owned(), token.clone());
         }
         let source = declaration::Source::Release;
         let component = component(name, definition, source, (Vec::new(), true), values)?;
@@ -755,9 +755,6 @@ fn seal(component: &mut declaration::Component, item: String, host: Name, sealed
     let hosts = &mut component.sealed.entry(item).or_default().0;
     hosts.insert(host, sealed);
 }
-
-/// The setting of a provider that contains its vendor's token.
-const TOKEN: &str = "token";
 
 /// The interfaces of locket that an app may import, besides those the kernel serves under a
 /// grant: the database, and the identity of its caller.
@@ -1609,7 +1606,13 @@ mod tests {
         ]);
         let locket = &fixture.files.lockets[&FIXTURE];
         let run = command(locket, &fixture.release, &tokens).expect("the command's");
-        let token = |name: &Name| run[name].instance.settings.get("token").map(String::as_str);
+        let token = |name: &Name| {
+            run[name]
+                .instance
+                .settings
+                .get(schema::setting::TOKEN)
+                .map(String::as_str)
+        };
         assert_eq!(
             run.keys().collect::<Vec<_>>(),
             [&CLOUDFLARE, &deployer, &EDGE, &GOOGLE_CLOUD]
@@ -1641,7 +1644,10 @@ mod tests {
                 (&declared.world, &declared.grants),
                 (&run.world, &run.grants)
             );
-            assert!(!declared.settings.contains_key("token"), "`{name}`");
+            assert!(
+                !declared.settings.contains_key(schema::setting::TOKEN),
+                "`{name}`"
+            );
         }
         assert!(declaration.components[&CLOUDFLARE].hosts.is_empty());
         assert!(!declaration.components[&SITE].operator);

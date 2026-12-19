@@ -4,7 +4,7 @@
 //! project, `accounts.google-cloud.<project>`, whose settings name the location where buckets
 //! are created (`Settings`). It calls Google's APIs through `wasi:http/client`, granted the hosts
 //! listed in `component.toml`, as the service account whose JSON key is stored in the setting
-//! `TOKEN`; the service account needs Compute Admin and Storage Admin in each project. It
+//! [`TOKEN`]; the service account needs Compute Admin and Storage Admin in each project. It
 //! obtains the service account's access token for each request. A machine is created from the
 //! provision of the request that creates it: its image, as the request's stream, and its host's
 //! credential.
@@ -34,6 +34,7 @@ use locket::schema::Result;
 use locket::schema::provider::bucket::{Bucket, BucketAccess};
 use locket::schema::provider::machine::{Existing, Machine};
 use locket::schema::provider::{Account, Change, Outcome};
+use locket::schema::setting::TOKEN;
 use locket::setting;
 use locket::types;
 
@@ -54,9 +55,6 @@ mod pool;
 mod project;
 mod settings;
 mod wire;
-
-/// The setting that contains the service account's key.
-pub(crate) const TOKEN: &str = "token";
 
 /// The component, which exports `locket:infrastructure/machine` and `locket:infrastructure/bucket`.
 struct Component;

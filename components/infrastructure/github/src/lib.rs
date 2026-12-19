@@ -4,11 +4,12 @@
 //! organization, `accounts.github.<login>`, whose settings configure the
 //! organization's settings, its members, and its repositories. The component calls GitHub's REST
 //! API through `wasi:http/client`, which is granted the hosts listed in `component.toml`. It
-//! authenticates with the setting `TOKEN`, a personal access token with access to every owner
+//! authenticates with the setting [`TOKEN`], a personal access token with access to every owner
 //! the locket declares. A rate limit results in `retry`.
 
 use bindings::exports::locket::infrastructure::account::Guest;
 use locket::schema::provider::{Account, Change, Outcome};
+use locket::schema::setting::TOKEN;
 use locket::setting;
 use locket::types;
 
@@ -20,9 +21,6 @@ mod client;
 mod error;
 mod owner;
 mod wire;
-
-/// The setting that contains the token.
-pub(crate) const TOKEN: &str = "token";
 
 /// The component, which exports `locket:infrastructure/account`.
 struct Component;
