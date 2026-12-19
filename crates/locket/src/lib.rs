@@ -247,14 +247,18 @@ impl Declarations {
     /// Returns the declarations once the kernel stores one that the locket's key signed whose
     /// serial is above the last returned one, and that or an older one has a format this
     /// version reads. They become the value of [`declared`] if they are newer than the ones
-    /// stored there. Cancel safe.
+    /// stored there. Each time the kernel answers with nothing to return, it is asked again for
+    /// a serial above the newest it stores. Cancel safe.
     ///
     /// # Errors
     ///
     /// Returns the kernel's error, which is `retry` while it cannot answer.
     pub async fn next(&mut self) -> Result<Arc<Declared>> {
+        let mut after = self.serial;
         loop {
-            let kept = host::declared(self.serial).await?;
+            let kept = host::declared(after).await?;
+            let stored = kept.iter().map(|(envelope, _)| envelope.serial).max();
+            after = stored.or(after);
             let kept = kept.into_iter().filter_map(|(envelope, body)| {
                 let envelope = Envelope::try_from(envelope).ok()?;
                 envelope.verify(&self.locket).ok()?;
