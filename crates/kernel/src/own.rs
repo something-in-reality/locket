@@ -45,7 +45,7 @@ pub(crate) async fn handle(inner: &Inner, request: &Head, message: Message) -> R
         interface: request.interface.clone(),
         function: request.function.clone(),
     };
-    if request.interface != Declare::INTERFACE {
+    if !schema::interface::serves(Declare::INTERFACE, &request.interface) {
         return Err(unhandled().into());
     }
     match request.function.as_str() {

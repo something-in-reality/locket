@@ -507,10 +507,11 @@ pub struct World {
 }
 
 impl World {
-    /// Returns whether the world exports `interface`.
+    /// Returns whether the world exports an interface that serves an import of `interface`
+    /// ([`interface::serves`](crate::interface::serves)).
     #[must_use]
     pub fn exports(&self, interface: &str) -> bool {
-        lists(&self.exports, interface)
+        (self.exports.iter()).any(|export| crate::interface::serves(export, interface))
     }
 }
 
@@ -1173,6 +1174,20 @@ mod tests {
             .components
             .insert(Name::from_static("another"), exporter);
         assert_eq!(declaration.route(&KERNEL, database), None);
+    }
+
+    #[test]
+    fn a_route_binds_an_import_to_an_export_of_its_version_or_a_later_compatible_one() {
+        let mut declaration = declaration();
+        let imports = ["1.0.0", "1.2.0", "1.3.0", "2.0.0"].map(|at| format!("test:x/y@{at}"));
+        let components = &mut declaration.components;
+        let exporter = components.get_mut(&DATABASE).expect("the database");
+        exporter.instance.world.exports = vec!["test:x/y@1.2.0".to_owned()];
+        let importer = components.get_mut(&SITE).expect("the app");
+        importer.instance.world.imports = imports.to_vec();
+        let routed = imports.each_ref().map(|import| declaration.route(&SITE, import));
+        let database = Some(DATABASE.as_str());
+        assert_eq!(routed, [database, database, None, None]);
     }
 
     #[test]

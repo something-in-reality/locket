@@ -198,7 +198,9 @@ components; the vendor tokens the command gives its own kernel are in no declara
   declaration handed to a host takes effect there before it is published.
 - The declaration determines every *route* (which export an import reaches), every admission
   (whether a request from another host is one the declaration allows), and every placement. No
-  other code makes these decisions.
+  other code makes these decisions. An import is routed to an export of the same interface at its
+  version or a later compatible one, by Cargo's caret rule, so a component built against an
+  earlier minor version of an interface keeps its routes.
 - A setting is a plain value; an item is sealed to each host of its component that reads it, and
   the component opens it through `locket:kernel/identity`.
 

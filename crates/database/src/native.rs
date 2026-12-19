@@ -68,11 +68,12 @@ impl kernel::Native for Database {
         let (database, interface, function) =
             (self.clone(), interface.to_owned(), function.to_owned());
         Box::pin(async move {
+            let serves = |export| interface::serves(export, &interface);
             match interface.as_str() {
-                interface::database::PEER => {
+                _ if serves(interface::database::PEER) => {
                     serve::handle(&database.shared, &from, &function, message).await
                 }
-                interface::database::DATABASE => {
+                _ if serves(interface::database::DATABASE) => {
                     serve::operation(&database.client(from), &function, message).await
                 }
                 interface => Err(Error::Reject(format!(

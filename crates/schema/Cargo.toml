@@ -34,6 +34,8 @@ jiff.workspace = true
 serde_with.workspace = true
 # The authorities an `http` grant reaches.
 http.workspace = true
+# Whether an export serves an import of an earlier version of its interface.
+semver.workspace = true
 # A narinfo's signature, and the key of the cache that signs it.
 ed25519-dalek.workspace = true
 # A narinfo's signatures and a cache's key, written in base64.

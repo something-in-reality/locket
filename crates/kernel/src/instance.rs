@@ -166,7 +166,7 @@ impl Jobs {
         answered.map_err(|trap| Error::Retry(format!("{trap:#}")))
     }
 
-    /// Calls `function` of the exported `interface` with `request`.
+    /// Calls `function` of the export that serves an import of `interface` with `request`.
     pub(crate) async fn export(
         &self,
         interface: String,
@@ -176,9 +176,10 @@ impl Jobs {
         let name = self.name.clone();
         self.call(move |accessor, exports| {
             Box::pin(async move {
-                let called = (interface, function);
-                let Some(&func) = exports.funcs.get(&called) else {
-                    let (interface, function) = called;
+                let exported = exports.funcs.iter().find(|((exported, called), _)| {
+                    *called == function && schema::interface::serves(exported, &interface)
+                });
+                let Some((_, &func)) = exported else {
                     let refused = Refused::Unhandled {
                         component: name,
                         interface,

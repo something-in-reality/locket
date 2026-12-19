@@ -2,9 +2,9 @@
 
 use schema::interface;
 
-/// The interfaces, each at any version, that the kernel serves itself rather than a route, besides
-/// every WASI interface: `locket:kernel/identity`, `locket:kernel/proc`, to an importer granted
-/// `unsafe`, and `locket:kernel/apps`.
+/// The interfaces that the kernel serves itself rather than a route, besides every WASI interface:
+/// `locket:kernel/identity`, `locket:kernel/proc`, to an importer granted `unsafe`, and
+/// `locket:kernel/apps`, each to an import of it at its version or an earlier compatible one.
 const SERVED: [&str; 3] = [
     interface::kernel::IDENTITY,
     interface::kernel::PROC,
@@ -13,7 +13,7 @@ const SERVED: [&str; 3] = [
 
 /// Returns whether the kernel serves `name`, an interface with its version, itself.
 pub(crate) fn served(name: &str) -> bool {
-    name.starts_with("wasi:") || SERVED.iter().any(|served| same(served, name))
+    name.starts_with("wasi:") || SERVED.iter().any(|served| interface::serves(served, name))
 }
 
 /// Returns whether `name` and `other`, each an interface with its version, are one interface at

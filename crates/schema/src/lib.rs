@@ -65,6 +65,24 @@ pub mod wire;
 /// for each package, with a constant for each of its interfaces, generated from the WIT.
 pub mod interface {
     include!(concat!(env!("OUT_DIR"), "/interface.rs"));
+
+    /// Returns whether an export of the interface `export` serves an import of `import`, each
+    /// named with its version, such as `locket:database/database@2.0.0`: both name one interface
+    /// of one package, and the export's version is compatible with the import's as Cargo's caret
+    /// requirement defines it. The major versions are equal, or below 1.0.0 the minor ones, and
+    /// the export's version is at least the import's, so an export may add functions to those an
+    /// import calls. A name without a version serves only itself.
+    pub fn serves(export: &str, import: &str) -> bool {
+        let (Some((exported, at)), Some((imported, wanted))) =
+            (export.split_once('@'), import.split_once('@'))
+        else {
+            return export == import;
+        };
+        let at = semver::Version::parse(at);
+        let wanted = semver::VersionReq::parse(&format!("^{wanted}"));
+        exported == imported
+            && at.is_ok_and(|at| wanted.is_ok_and(|wanted| wanted.matches(&at)))
+    }
 }
 
 /// A call to one function of an interface, and the type of its response.
@@ -445,6 +463,19 @@ mod tests {
         let decoded = decode::<E>(&encode(event));
         prop_assert_eq!(decoded.as_ref(), Ok(event));
         Ok(())
+    }
+
+    #[test]
+    fn an_export_serves_an_import_of_its_interface_at_an_earlier_compatible_version() {
+        use super::interface::serves;
+        assert!(serves("a:b/c@1.2.0", "a:b/c@1.0.0"));
+        assert!(serves("a:b/c@1.0.0", "a:b/c@1.0.0"));
+        assert!(!serves("a:b/c@1.0.0", "a:b/c@1.2.0"));
+        assert!(!serves("a:b/c@2.0.0", "a:b/c@1.0.0"));
+        assert!(!serves("a:b/d@1.2.0", "a:b/c@1.0.0"));
+        assert!(serves("wasi:http/handler@0.3.2", "wasi:http/handler@0.3.0"));
+        assert!(!serves("wasi:http/handler@0.4.0", "wasi:http/handler@0.3.0"));
+        assert!(serves("a:b/c", "a:b/c"));
     }
 
     proptest! {
