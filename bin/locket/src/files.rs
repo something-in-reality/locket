@@ -44,41 +44,20 @@ impl Directory {
     }
 
     /// Reads the locket's directory `path`, whose lockets nix has evaluated as `lockets`: the
-    /// path of each sealed file under `modules/`, `users/` and `accounts/`; and the locket named
-    /// `locket` in them, or the only one they declare if `locket` is `None`.
+    /// path of each file in it whose name ends in `.secret`; and the locket named `locket` in
+    /// them, or the only one they declare if `locket` is `None`.
     ///
     /// # Errors
     ///
     /// Returns an error if a file or directory cannot be read, and [`Refusal::Manifest`] if
-    /// `manifest` rejects the files or they do not declare such a locket.
+    /// `manifest` rejects the files, a sealed file is at a path where none belongs, or the files
+    /// do not declare such a locket.
     pub(crate) fn read(
         path: &Path,
         lockets: BTreeMap<Name, manifest::Locket>,
         locket: Option<&Name>,
     ) -> Result<Directory> {
-        let mut sealed = Vec::new();
-        for (vendor, directory) in entries(&path.join(Files::ACCOUNTS))? {
-            for (name, _) in entries(&directory)? {
-                if name.ends_with(SecretFile::SUFFIX) {
-                    sealed.push(format!("{}/{vendor}/{name}", Files::ACCOUNTS));
-                }
-            }
-        }
-        for (module, directory) in entries(&path.join("modules"))? {
-            for (part, directory) in entries(&directory)? {
-                let secrets = directory.join(SecretFile::SECRETS);
-                for (name, _) in entries(&secrets)? {
-                    let relative =
-                        format!("modules/{module}/{part}/{}/{name}", SecretFile::SECRETS);
-                    sealed.push(relative);
-                }
-            }
-        }
-        for (user, directory) in entries(&path.join("users"))? {
-            for (name, _) in entries(&directory.join(SecretFile::SECRETS))? {
-                sealed.push(format!("users/{user}/{}/{name}", SecretFile::SECRETS));
-            }
-        }
+        let sealed = sealed(path)?;
         let files =
             Files::new(lockets, sealed.iter().map(String::as_str)).map_err(Refusal::Manifest)?;
         let locket = files.locket(locket).map_err(Refusal::Manifest)?.clone();
@@ -124,31 +103,33 @@ impl Directory {
     }
 }
 
-/// Returns each entry of the directory at `path` with its name, sorted. Returns no entries if
-/// there is no directory.
-fn entries(path: &Path) -> Result<Vec<(String, PathBuf)>> {
-    let listed = match std::fs::read_dir(path) {
-        Ok(listed) => listed,
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            ) =>
-        {
-            return Ok(Vec::new());
+/// Returns the path of each file in the directory `directory` whose name ends in `.secret`, at
+/// any depth, relative to `directory` and `/`-separated. A hidden directory, such as `.git`, is
+/// not read, and a symbolic link to a directory is not followed.
+///
+/// # Errors
+///
+/// Returns an error if a directory cannot be read.
+fn sealed(directory: &Path) -> Result<Vec<String>> {
+    let mut sealed = Vec::new();
+    let mut unread = vec![PathBuf::new()];
+    while let Some(relative) = unread.pop() {
+        let path = directory.join(&relative);
+        let failed = || format!("failed to read `{}`", path.display());
+        for entry in std::fs::read_dir(&path).with_context(failed)? {
+            let entry = entry.with_context(failed)?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if entry.file_type().with_context(failed)?.is_dir() {
+                if !name.starts_with('.') {
+                    unread.push(relative.join(&*name));
+                }
+            } else if name.ends_with(SecretFile::SUFFIX) {
+                sealed.push(relative.join(&*name).to_string_lossy().into_owned());
+            }
         }
-        Err(error) => {
-            return Err(error).with_context(|| format!("failed to read `{}`", path.display()));
-        }
-    };
-    let mut entries = Vec::new();
-    for entry in listed {
-        let entry = entry.with_context(|| format!("failed to read `{}`", path.display()))?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        entries.push((name, entry.path()));
     }
-    entries.sort();
-    Ok(entries)
+    Ok(sealed)
 }
 
 /// Returns the value sealed in the file at `path` in the locket's directory `directory`, opened
@@ -291,11 +272,58 @@ fn moved(root: &Seed<Root>, directory: &Path, from: &Path, file: &SecretFile) ->
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::assert_matches;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::{Path, PathBuf};
 
     use manifest::SecretFile;
+    use schema::test::LOCKET;
 
-    use super::{moved, unseal, write};
+    use super::{Directory, moved, unseal, write};
+    use crate::Refusal;
+
+    /// Returns the locket's directory `directory`, with an empty file at each of `paths`, read
+    /// with the canonical locket.
+    fn read(directory: &Path, paths: &[&str]) -> anyhow::Result<Directory> {
+        for path in paths {
+            let file = directory.join(path);
+            let parent = file.parent().expect("a file has a directory");
+            std::fs::create_dir_all(parent).expect("the directory is created");
+            std::fs::write(file, b"").expect("the file is written");
+        }
+        let lockets = BTreeMap::from([(LOCKET, manifest::test::locket())]);
+        Directory::read(directory, lockets, None)
+    }
+
+    #[test]
+    fn a_sealed_file_is_a_file_named_secret_and_no_other_file_in_secrets() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let paths = [
+            "accounts/cloudflare/token.secret",
+            "modules/mail/server/secrets/.gitkeep",
+            "modules/mail/server/secrets/password.secret",
+            "users/alice/secrets/README",
+            ".git/objects/password.secret",
+        ];
+        let read = read(directory.path(), &paths).expect("the directory is read");
+        let sealed: BTreeSet<SecretFile> = [paths[0], paths[2]]
+            .map(|path| path.parse().expect("a sealed file's path"))
+            .into();
+        assert_eq!(read.files.sealed, sealed);
+    }
+
+    #[test]
+    fn a_sealed_file_where_none_belongs_is_refused() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let read = read(directory.path(), &["modules/mail/password.secret"]);
+        let refusal = read
+            .err()
+            .and_then(|error| error.downcast::<Refusal>().ok());
+        assert_matches!(
+            refusal,
+            Some(Refusal::Manifest(manifest::Error::Grammar(_)))
+        );
+    }
 
     #[test]
     fn a_sealed_file_opens_only_at_its_path() {
