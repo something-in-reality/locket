@@ -8,9 +8,11 @@
 //! the `diff` of the configured things and the things the locket owns, each as a [`Resource`]
 //! that a plan displays. Planning is refused ([`Refused::Unowned`]) if the account contains a
 //! thing with a configured name that the locket does not own. [`apply`] plans again and applies
-//! the one consented change if the new plan still contains it. A change that creates a thing creates it
-//! from the [`Kind::Content`] carried by the request. Each change also receives what that plan's
-//! listing read besides the things ([`Kind::Listed`]), so it acts on the account as planned.
+//! the one consented change if the new plan still contains it. A change that creates a thing
+//! creates it from the [`Kind::Content`] carried by the request; [`change`] applies a change for
+//! a request that carries none, and rejects one that creates a thing. Each change also receives
+//! what that plan's listing read besides the things ([`Kind::Listed`]), so it acts on the
+//! account as planned.
 //!
 //! A provider marks the things it creates as owned by the locket with a label or description
 //! that contains [`owner`], `locket <id>` with the locket's id in z-base-32. [`is_owner`]
@@ -27,7 +29,7 @@
 
 use locket::schema::identity::{Id, Locket};
 use locket::schema::provider::{Change, Outcome, Resource, Update};
-use locket::schema::{Result, Transient};
+use locket::schema::{Error, Result, Transient};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -354,15 +356,49 @@ pub async fn apply<K: Kind>(
     consented: &Change,
     content: K::Content,
 ) -> Result<Outcome> {
+    applied::<K>(account, stated, consented, Some(content)).await
+}
+
+/// Plans `stated` in `account` again and applies `consented` if the new plan contains it, and
+/// returns the outcome, as [`apply`] does for a request that carries no content.
+///
+/// # Errors
+///
+/// [`Reject`] if `consented` is a creation or a replacement, which only a request that carries
+/// content applies, and the errors of [`apply`].
+///
+/// [`Reject`]: locket::schema::Error::Reject
+pub async fn change<K: Kind>(
+    account: &K::Account,
+    stated: &[K::Resource],
+    consented: &Change,
+) -> Result<Outcome> {
+    applied::<K>(account, stated, consented, None).await
+}
+
+/// Plans `stated` in `account` again and applies `consented` if the new plan contains it, and
+/// returns the outcome. A creation or a replacement creates the thing from `content`, and is
+/// rejected without it.
+async fn applied<K: Kind>(
+    account: &K::Account,
+    stated: &[K::Resource],
+    consented: &Change,
+    content: Option<K::Content>,
+) -> Result<Outcome> {
     let (planned, listed) = planned::<K>(account, stated).await?;
     if !planned.changes.contains(consented) {
         let changed = "the account changed since the plan was approved";
         return Ok(Outcome::Left(changed.to_owned()));
     }
+    let content = || {
+        let resource = consented.resource();
+        let (kind, name) = (&resource.kind, &resource.name);
+        content.ok_or_else(|| Error::Reject(format!("nothing to create {kind} `{name}` from")))
+    };
     let (held, stated) = (&planned.held, &planned.stated);
     match consented {
         Change::Create(resource) => {
-            K::create(account, &listed, thing(stated, resource), content).await?;
+            K::create(account, &listed, thing(stated, resource), content()?).await?;
         }
         Change::Update(Update { from, to }) => {
             let (from, to) = (thing(held, from), thing(stated, to));
@@ -370,7 +406,7 @@ pub async fn apply<K: Kind>(
         }
         Change::Replace(Update { from, to }) => {
             let (from, to) = (thing(held, from), thing(stated, to));
-            K::replace(account, &listed, from, to, content).await?;
+            K::replace(account, &listed, from, to, content()?).await?;
         }
         Change::Delete(resource) => K::delete(account, &listed, thing(held, resource)).await?,
     }
@@ -476,7 +512,8 @@ mod tests {
     use serde::{Deserialize, Serialize};
 
     use super::{
-        Held, InvalidSettings, Kind, Refused, apply, diff, is_owner, owner, paired, plan, written,
+        Held, InvalidSettings, Kind, Refused, apply, change, diff, is_owner, owner, paired, plan,
+        written,
     };
 
     /// Returns the changes that bring an account containing `listed` to `stated`.
@@ -693,6 +730,21 @@ mod tests {
         let outcome = apply::<Things>(&account, &stated, &planned[0], "image").await;
         assert_eq!(outcome, Ok(Outcome::Applied));
         assert_eq!(*account.made_from.borrow(), ["image"]);
+    }
+
+    #[tokio::test]
+    async fn a_creation_by_a_request_without_content_is_rejected() {
+        let stated = [Resource {
+            kind: "machine".into(),
+            name: "forge".into(),
+            state: Some("zone=a".into()),
+        }];
+        let account = Memory::default();
+        let planned = plan::<Things>(&account, &stated).await.expect("a plan");
+        let outcome = change::<Things>(&account, &stated, &planned[0]).await;
+        let rejected = "nothing to create machine `forge` from".to_owned();
+        assert_eq!(outcome, Err(Error::Reject(rejected)));
+        assert_eq!(*account.made_from.borrow(), Vec::<&str>::new());
     }
 
     /// Returns any thing of two kinds, three names and three states, or no state.

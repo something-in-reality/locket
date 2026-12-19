@@ -82,13 +82,6 @@ pub(crate) enum Error {
         /// The bucket's name.
         bucket: String,
     },
-    /// The request that imports a boot image carries no provision: the change was planned
-    /// without creating an instance, and a new plan creates it.
-    #[error("the request that creates image `{image}` carries no provision")]
-    Replan {
-        /// The image's name.
-        image: String,
-    },
     /// The machine's image could not be read from the request's stream.
     #[error("failed to read the image of `{image}`")]
     Image {
@@ -138,12 +131,6 @@ pub(crate) enum Error {
         /// The configured size.
         to: ByteSize,
     },
-    /// The request that creates or replaces a machine carries no provision.
-    #[error("the request that creates machine `{host}` carries no provision")]
-    Unprovisioned {
-        /// The machine's host.
-        host: String,
-    },
     /// The project contains a resource with a configured name that the locket does not own.
     #[error(transparent)]
     Refused(#[from] Refused),
@@ -183,15 +170,12 @@ pub(crate) enum Error {
 
 impl Transient for Error {
     /// Returns whether the project may answer later: a request that failed transiently, an
-    /// upload whose chunk was stored only in part, an address or bucket that does not exist yet,
-    /// or a change to plan again.
+    /// upload whose chunk was stored only in part, or an address or bucket that does not exist
+    /// yet.
     fn is_transient(&self) -> bool {
         match self {
             Error::Http(error) => error.is_transient(),
-            Error::Partial { .. }
-            | Error::Unaddressed { .. }
-            | Error::Unbucketed { .. }
-            | Error::Replan { .. } => true,
+            Error::Partial { .. } | Error::Unaddressed { .. } | Error::Unbucketed { .. } => true,
             Error::Key(_)
             | Error::Pem(_)
             | Error::Rsa(_)
@@ -209,7 +193,6 @@ impl Transient for Error {
             | Error::Keep(_)
             | Error::Platform(_)
             | Error::Shrink { .. }
-            | Error::Unprovisioned { .. }
             | Error::Refused(_)
             | Error::NoBuckets { .. }
             | Error::Relocate { .. }

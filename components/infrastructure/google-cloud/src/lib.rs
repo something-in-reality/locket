@@ -74,7 +74,17 @@ impl Machines for Component {
         account: Account,
         machines: Vec<Machine>,
         consented: Change,
-        provision: Option<Provision>,
+    ) -> std::result::Result<Outcome, types::Error> {
+        let machines = stated(&machines)?;
+        let project = project(&account)?;
+        infrastructure::change::<Instances>(&project, &machines, &consented).await
+    }
+
+    async fn create(
+        account: Account,
+        machines: Vec<Machine>,
+        consented: Change,
+        provision: Provision,
     ) -> std::result::Result<Outcome, types::Error> {
         let machines = stated(&machines)?;
         let project = project(&account)?;

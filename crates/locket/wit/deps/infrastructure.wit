@@ -226,8 +226,8 @@ interface machine {
     use locket:kernel/types@3.0.0.{error};
     use types.{account, change, outcome, machine, held};
 
-    /// What a `create` or `replace` creates a machine's disk from. Only the `apply` of such a
-    /// change carries it, so no plan carries a credential.
+    /// What a `create` or `replace` creates a machine's disk from. Only `create` carries it, so
+    /// no plan carries a credential.
     record provision {
         /// The release's image of the machine's platform: a raw disk compressed as one zstd frame
         /// (RFC 8878) that states the disk's size.
@@ -243,13 +243,15 @@ interface machine {
     /// it holds what is stated.
     plan: async func(account: account, machines: list<machine>) -> result<list<change>, error>;
 
-    /// Plans `machines` again and makes `consented` where the plan holds it as consented;
-    /// answers `left` where it does not.
-    ///
-    /// `provision` is `some` exactly where `consented` is a `create` or `replace`: a provider
-    /// answers `failed` to such a change without one, and ignores one given with any other
-    /// change.
-    apply: async func(account: account, machines: list<machine>, consented: change, provision: option<provision>) -> result<outcome, error>;
+    /// Plans `machines` again and makes `consented`, an `update` or `delete`, where the plan
+    /// holds it as consented; answers `left` where it does not. Answers `reject` to a `create` or
+    /// `replace`, which only `create` makes.
+    apply: async func(account: account, machines: list<machine>, consented: change) -> result<outcome, error>;
+
+    /// Plans `machines` again and makes `consented`, a `create` or `replace`, where the plan holds
+    /// it as consented, creating the machine's disk from `provision`; answers `left` where it
+    /// does not. `provision` is unread if `consented` creates no machine.
+    create: async func(account: account, machines: list<machine>, consented: change, provision: provision) -> result<outcome, error>;
 
     /// Returns each machine the provider made for this locket in `account`, with the addresses
     /// the account assigned it.

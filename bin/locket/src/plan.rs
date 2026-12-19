@@ -167,10 +167,8 @@ impl Providers<'_> {
         (addresses, unlisted)
     }
 
-    /// Asks the provider of `planned`'s account to plan again and apply `change` with
-    /// `provision`, sending the streams returned by `streams` with each attempt of the request:
-    /// the image of a machine's provision, and none otherwise. Writes the outcome to `out` and
-    /// returns whether the change was applied.
+    /// Asks the provider of `planned`'s account to plan again and apply `change`, which creates
+    /// no machine. Writes the outcome to `out` and returns whether the change was applied.
     ///
     /// # Errors
     ///
@@ -179,18 +177,58 @@ impl Providers<'_> {
         &self,
         planned: &Planned<S>,
         change: &Change,
-        provision: S::Provision,
-        streams: impl Fn() -> Vec<BoxStream<'static, schema::Result<Bytes>>>,
         out: &mut (dyn Write + Send),
     ) -> Result<bool> {
         let Planned {
             asked, configured, ..
         } = planned;
-        let request = (configured.clone()).apply(asked.provided(), change.clone(), provision);
+        let request = (configured.clone()).apply(asked.provided(), change.clone());
+        let message = || Message::from(request.clone());
+        self.applied(asked, change, message, out).await
+    }
+
+    /// Asks the provider of `planned`'s account to plan again and apply `change`, which creates
+    /// or replaces a machine, with `provision`, sending the image returned by `image` as the
+    /// stream of each attempt of the request. Writes the outcome to `out` and returns whether the
+    /// change was applied.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `out`.
+    pub(crate) async fn create(
+        &self,
+        planned: &Planned<Vec<machine::Machine>>,
+        change: &Change,
+        provision: machine::Provision,
+        image: impl Fn() -> BoxStream<'static, schema::Result<Bytes>>,
+        out: &mut (dyn Write + Send),
+    ) -> Result<bool> {
+        let request = machine::Create {
+            account: planned.asked.provided(),
+            machines: planned.configured.clone(),
+            consented: change.clone(),
+            provision,
+        };
         let message = || Message {
             value: request.clone(),
-            streams: streams(),
+            streams: vec![image()],
         };
+        self.applied(&planned.asked, change, message, out).await
+    }
+
+    /// Sends the request of `message` to the provider of the account `asked`, which applies
+    /// `change`. Writes the outcome to `out` and returns whether the change was applied.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `out`.
+    async fn applied<R: Request<Response = Outcome>>(
+        &self,
+        asked: &Account,
+        change: &Change,
+        message: impl Fn() -> Message<R>,
+        out: &mut (dyn Write + Send),
+    ) -> Result<bool> {
         let answer = send(self.kernel, None, &asked.vendor, message, ASK).await;
         let (lines, applied) = outcome(asked, change, answer);
         for line in lines {
@@ -513,7 +551,7 @@ fn outcome(asked: &Account, change: &Change, answer: schema::Result<Outcome>) ->
 
 /// Returns the error line for `change` in the account `asked`, which was not applied because of
 /// `error`.
-fn unapplied(asked: &Account, change: &Change, error: &dyn fmt::Display) -> Line {
+pub(crate) fn unapplied(asked: &Account, change: &Change, error: &dyn fmt::Display) -> Line {
     let verb = match change {
         Change::Create(_) => "create",
         Change::Update(_) => "update",

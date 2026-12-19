@@ -185,6 +185,12 @@ impl Project {
     /// Creates or changes the machine of `host` to match `stated`, using `provision` if its
     /// instance is created, or deletes the machine if `stated` is `None`. Performs each of
     /// [`machine::steps`] from `listed`, the project's resources as the plan read them, in order.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the steps create the instance and `provision` is `None`. The steps create it only
+    /// for a change that creates or replaces it, as [`machine::replaced`] decides from the same
+    /// listing, and that change carries its provision.
     async fn converge(
         &self,
         listed: &machine::Listed,
@@ -202,15 +208,11 @@ impl Project {
     /// deletion if `machine` is `None`. Only [`Step::ImportBoot`] reads `provision`, and it takes
     /// it: the boot image is its image, with its credential written on the ESP.
     ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Replan`] if the step imports a boot image and `provision` is `None`. In
-    /// that case the change was planned without creating an instance, and a new plan creates it.
-    ///
     /// # Panics
     ///
-    /// Panics if `step` uploads or creates an instance and `machine` is `None`. [`machine::steps`]
-    /// never yields such a step.
+    /// Panics if `step` uploads or creates an instance and `machine` is `None`, which
+    /// [`machine::steps`] never yields, or if it imports a boot image and `provision` is `None`
+    /// ([`Project::converge`]).
     pub(crate) async fn take(
         &self,
         step: &Step,
@@ -243,10 +245,9 @@ impl Project {
                 bucket,
                 architecture,
             } => {
-                let Provision { image, credential } =
-                    provision.take().ok_or_else(|| Error::Replan {
-                        image: name.clone(),
-                    })?;
+                let Provision { image, credential } = provision
+                    .take()
+                    .expect("steps import a boot image only for a change that carries a provision");
                 let unread = |source| Error::Image {
                     image: name.clone(),
                     source,
@@ -370,7 +371,7 @@ pub(crate) struct Instances;
 impl Kind for Instances {
     type Account = Project;
     type Resource = Machine;
-    type Content = Option<Provision>;
+    type Content = Provision;
     type Listed = machine::Listed;
 
     fn resource(machine: &Machine) -> Resource {
@@ -399,9 +400,8 @@ impl Kind for Instances {
         project: &Project,
         listed: &machine::Listed,
         machine: &Machine,
-        provision: Option<Provision>,
+        provision: Provision,
     ) -> schema::Result<()> {
-        let provision = machine::provided(machine, provision)?;
         let converged = project.converge(listed, &machine.host, Some(machine), Some(provision));
         Ok(converged.await?)
     }
@@ -420,9 +420,8 @@ impl Kind for Instances {
         listed: &machine::Listed,
         _: &Machine,
         to: &Machine,
-        provision: Option<Provision>,
+        provision: Provision,
     ) -> schema::Result<()> {
-        let provision = machine::provided(to, provision)?;
         let converged = project.converge(listed, &to.host, Some(to), Some(provision));
         Ok(converged.await?)
     }

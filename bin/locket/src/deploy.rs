@@ -467,10 +467,11 @@ impl Deploy<'_> {
     }
 
     /// Builds the image of each platform that a change of `machines` creates a NixOS host from,
-    /// then has each change applied: a change that creates a NixOS host with the host's
-    /// credential and, as the request's stream, its platform's image; any other with neither.
-    /// Adds to `lost` each host whose machine was not created. Writes each outcome to `out`.
-    /// Returns whether every image was built and every change applied.
+    /// then has each change applied: a change that creates or replaces a machine through
+    /// `create`, with the host's credential and, as the request's stream, its platform's image;
+    /// any other through `apply`. A machine of a host that is not NixOS has no image, so it is
+    /// not created. Adds to `lost` each host whose machine was not created. Writes each outcome
+    /// to `out`. Returns whether every image was built and every change applied.
     ///
     /// # Errors
     ///
@@ -503,29 +504,31 @@ impl Deploy<'_> {
         }
         let credentials = &self.prepared.declared.credentials;
         for (planned, change) in changes {
-            let created = plan::created(change);
-            let credential = created.as_ref().and_then(|host| credentials.get(host));
-            let (provision, image) = match (self.plan.image(change), credential) {
-                (Some(platform), Some(credential)) => match &self.images[&platform] {
-                    Some(image) => {
-                        let credential = credential.to_vec();
-                        (Some(machine::Provision { credential }), Some(image.clone()))
-                    }
-                    None => {
-                        all = false;
-                        lost.extend(created);
-                        continue;
-                    }
-                },
-                _ => (None, None),
+            let Some(host) = plan::created(change) else {
+                all &= self.providers.apply(planned, change, out).await?;
+                continue;
             };
-            let streams = || image.iter().map(|image| read(image)).collect();
+            let platform = self.plan.image(change);
+            let image = platform.and_then(|platform| self.images[&platform].as_ref());
+            let (Some(image), Some(credential)) = (image, credentials.get(&host)) else {
+                if platform.is_none() {
+                    let line = plan::unapplied(&planned.asked, change, &"no image of its platform");
+                    writeln!(out, "{line}")?;
+                }
+                all = false;
+                lost.insert(host);
+                continue;
+            };
+            let provision = machine::Provision {
+                credential: credential.clone(),
+            };
+            let stream = || read(image);
             if !(self.providers)
-                .apply(planned, change, provision, streams, out)
+                .create(planned, change, provision, stream, out)
                 .await?
             {
                 all = false;
-                lost.extend(created);
+                lost.insert(host);
             }
         }
         Ok(all)
@@ -742,10 +745,7 @@ async fn applied<S: Resources>(
     let mut all = true;
     for planned in plans {
         for change in planned.plan.as_deref().unwrap_or_default() {
-            let provision = S::Provision::default();
-            all &= providers
-                .apply(planned, change, provision, Vec::new, out)
-                .await?;
+            all &= providers.apply(planned, change, out).await?;
         }
     }
     Ok(all)

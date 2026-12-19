@@ -34,7 +34,6 @@ use locket::schema::provider::Resource;
 use locket::schema::provider::machine::{self as machines, KIND, Platform, Ports};
 use serde_json::{Value, json};
 
-use crate::Provision;
 use crate::error::{Error, Result};
 use crate::settings::{Schedule, Settings, Zone};
 use crate::wire::{Address, Bucket, Disk, Firewall, Image, Instance, Network, ResourcePolicy};
@@ -536,17 +535,6 @@ pub(crate) fn stated(machine: &machines::Machine) -> Result<Machine> {
         platform: machine.platform,
         settings: infrastructure::settings(&what, &machine.settings)?,
         ports: machine.ports.clone(),
-    })
-}
-
-/// Returns `provision`, which the request that creates or replaces `machine` carries.
-///
-/// # Errors
-///
-/// Returns [`Error::Unprovisioned`] if the request carries no provision.
-pub(crate) fn provided(machine: &Machine, provision: Option<Provision>) -> Result<Provision> {
-    provision.ok_or_else(|| Error::Unprovisioned {
-        host: machine.host.clone(),
     })
 }
 
@@ -1155,12 +1143,6 @@ mod tests {
             let steps = steps(FORGE, Some(&machine), &made(&machine), &locket());
             assert_eq!(steps.expect("the machine's steps"), Vec::new());
         }
-    }
-
-    #[test]
-    fn a_machine_is_not_created_without_a_provision() {
-        let provided = provided(&forge(PLAIN), None);
-        assert_matches!(provided, Err(Error::Unprovisioned { host }) if host == FORGE);
     }
 
     #[test]

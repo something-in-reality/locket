@@ -548,8 +548,8 @@ mod tests {
     use super::*;
 
     /// A component that imports the function `zoo`, which takes one value of each type the codec
-    /// carries, other than a stream; the function `apply`, which takes the `option<provision>` of
-    /// `locket:infrastructure/machine`'s `apply`; and the function `uncarried`, which takes one
+    /// carries, other than a stream; the function `create`, which takes the `provision` of
+    /// `locket:infrastructure/machine`'s `create`; and the function `uncarried`, which takes one
     /// value of each type it does not.
     const ZOO: &str = r#"
         (component
@@ -588,7 +588,7 @@ mod tests {
               (param "wide" $wide')
               (param "fixed" (list u32 3))
               (param "map" (map string u8))))
-            (export "apply" (func (param "provision" (option $provision'))))
+            (export "create" (func (param "provision" $provision')))
             (export "uncarried" (func
               (param "thing" (own $thing))
               (param "future" (future u8))
@@ -850,32 +850,27 @@ mod tests {
 
     #[test]
     fn a_provision_is_the_bytes_postcard_writes_of_schemas_provision() {
-        let types = types("apply");
+        let types = types("create");
         let mut store = Store::new(&ENGINE, ());
-        for provision in [
-            None,
-            Some(Provision {
-                credential: vec![7, 8, 9],
-            }),
-        ] {
-            let bytes = postcard::to_allocvec(&provision).expect("postcard encodes a provision");
-            let mut created = 0;
-            let decoded = decode(&bytes, &types, &mut |ended| {
-                created += 1;
-                crate::pipe::into(&mut store, stream::empty().boxed(), ended)
-            });
-            let decoded = decoded.expect("a provision is decoded");
-            let mut encoded = Vec::new();
-            let mut carried = 0;
-            encode(&decoded, &types, &mut encoded, &mut |_, _| {
-                carried += 1;
-                Ok(())
-            })
-            .expect("a provision is encoded");
-            assert_eq!(encoded, bytes);
-            let streams = usize::from(provision.is_some());
-            assert_eq!((created, carried), (streams, streams));
-        }
+        let provision = Provision {
+            credential: vec![7, 8, 9].into(),
+        };
+        let bytes = postcard::to_allocvec(&provision).expect("postcard encodes a provision");
+        let mut created = 0;
+        let decoded = decode(&bytes, &types, &mut |ended| {
+            created += 1;
+            crate::pipe::into(&mut store, stream::empty().boxed(), ended)
+        });
+        let decoded = decoded.expect("a provision is decoded");
+        let mut encoded = Vec::new();
+        let mut carried = 0;
+        encode(&decoded, &types, &mut encoded, &mut |_, _| {
+            carried += 1;
+            Ok(())
+        })
+        .expect("a provision is encoded");
+        assert_eq!(encoded, bytes);
+        assert_eq!((created, carried), (1, 1));
     }
 
     #[test]
