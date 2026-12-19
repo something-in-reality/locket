@@ -133,8 +133,9 @@ A locket is a directory that is also a standard flake.
   files and its buckets. `lib.outputs` sets the others, such as `locket.users`, from the
   locket's file.
 - A secret is a file encrypted under the key by `locket seal PATH` and stored next to its owner
-  (`modules/<module>/<part>/secrets/`, `users/<user>/secrets/`, `accounts/<vendor>/`). There is
-  no other kind of secret. Each deploy encrypts it again for each host that reads it.
+  (`modules/<module>/<part>/secrets/`, `users/<user>/secrets/`, `accounts/<vendor>/`); a
+  `.secret` file anywhere else is refused. There is no other kind of secret. Each deploy encrypts
+  it again for each host that reads it.
 - State that must survive a reboot is declared with impermanence's own option,
   `environment.persistence."/persist"`, in the module that owns the state. Locket does not
   classify or back up state; a module backs up to its bucket with its own tool.
@@ -470,9 +471,11 @@ when interrupted; `ssh` exits with the remote command's status.
   builders, and the declaration is published if it was not. A guest that did not accept it is
   created when its Mac switches to the published declaration, so it is sent the declaration again,
   for as long as creating a machine takes; then the hosts are followed. A failed action stops only
-  the actions that need it: a host whose machine was not created is not sent the declaration. A
-  guest whose Mac switches only to the published declaration cannot hold the database of a locket's
-  first deploy.
+  the actions that need it: a host whose machine was not created is not sent the declaration, and
+  a failed copy to a builder stops the publish and the guests' second sending, but the hosts that
+  accepted the declaration are still followed. A guest whose Mac switches only to the published
+  declaration cannot hold the database of a locket's first deploy, so such a deploy is refused
+  before anything changes.
 - Where the database does not answer, a declaration is sent to each host before it is published: on
   a first deploy, no host has a database until it has a declaration. Each host responds with its
   addresses, which is how the command learns the address of an edge that a person installed.
@@ -551,8 +554,9 @@ a target for each decoder of bytes that a host reads from a file or a peer.
   if it is part of the database's API used by both kernels and components: the operations, the typed
   topic and subscription built on them, and their fold. It may also hold a pure function of those
   types that two crates must agree on, such as `edge::Table`.
-- No code refers to a specific other component by name. A `match` on a principal decides nothing
-  beyond what the declaration and the kernel's admission already decide.
+- No code refers to a specific other component by name; the command finds a component by the
+  interface it exports. A `match` on a principal decides nothing beyond what the declaration and
+  the kernel's admission already decide.
 
 ## Changing it
 
