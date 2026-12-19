@@ -90,7 +90,7 @@ mod store;
 
 pub use admit::Invalid;
 pub use client::{Client, Contents, Items};
-pub use error::Error;
+pub use error::{Error, Failed, Unreadable};
 
 use member::Member;
 
@@ -143,7 +143,7 @@ impl Shared {
         let started = self.started.get();
         started
             .map(|started| &started.kernel)
-            .ok_or_else(|| Error::unavailable("`database` has not started"))
+            .ok_or_else(|| Error::unavailable(error::Unanswered::Unstarted))
     }
 
     /// Returns the declaration the instance applies: the one its kernel admits requests by.

@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use crate::admit;
 use crate::bodies::{Bodies, Staged};
 use crate::client::{Contents, Items};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, Unanswered};
 use crate::member::Member;
 use crate::peer::{self, Peers as _, function};
 use crate::store::Appended;
@@ -194,7 +194,7 @@ async fn followed(
     let mut last = after;
     let mut upto = *stored.borrow_and_update();
     let view = (member.upgrade())
-        .ok_or_else(|| Error::unavailable("member stopped"))?
+        .ok_or_else(|| Error::unavailable(Unanswered::Stopped))?
         .store
         .view();
     let own = crate::blocking(|| view.at(after))?;
@@ -208,7 +208,7 @@ async fn followed(
         while last < upto {
             let member = member
                 .upgrade()
-                .ok_or_else(|| Error::unavailable("member stopped"))?;
+                .ok_or_else(|| Error::unavailable(Unanswered::Stopped))?;
             let view = member.store.view();
             drop(member);
             let (records, reached) = crate::blocking(|| view.log(last, upto))?;
@@ -223,9 +223,9 @@ async fn followed(
             last = reached;
         }
         tokio::select! {
-            () = stopped.cancelled() => return Err(Error::unavailable("member stopped")),
+            () = stopped.cancelled() => return Err(Error::unavailable(Unanswered::Stopped)),
             changed = stored.changed() => if changed.is_err() {
-                return Err(Error::unavailable("member stopped"));
+                return Err(Error::unavailable(Unanswered::Stopped));
             },
         }
         upto = *stored.borrow_and_update();
@@ -255,7 +255,7 @@ impl Subscription {
     ///
     /// Returns [`Error::Unavailable`] once the member is dropped.
     fn member(&self) -> Result<Arc<Member>> {
-        (self.member.upgrade()).ok_or_else(|| Error::unavailable("member stopped"))
+        (self.member.upgrade()).ok_or_else(|| Error::unavailable(Unanswered::Stopped))
     }
 
     /// Sends the subscription's items on `sender`: the stored events its start names, a bookmark,
@@ -299,13 +299,13 @@ impl Subscription {
         let mut last = upto;
         loop {
             tokio::select! {
-                () = stopped.cancelled() => return Err(Error::unavailable("member stopped")),
+                () = stopped.cancelled() => return Err(Error::unavailable(Unanswered::Stopped)),
                 changed = stored.changed() => if changed.is_err() {
-                    return Err(Error::unavailable("member stopped"));
+                    return Err(Error::unavailable(Unanswered::Stopped));
                 },
                 changed = declarations.changed() => {
                     if changed.is_err() {
-                        return Err(Error::unavailable("member stopped"));
+                        return Err(Error::unavailable(Unanswered::Stopped));
                     }
                     let declaration = declarations.borrow_and_update().clone();
                     if let Some(declaration) = declaration {

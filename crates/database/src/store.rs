@@ -4,18 +4,20 @@
 //! | keyspace | key | value |
 //! |---|---|---|
 //! | `meta` | a name | the store's format, and the position of its last event |
-//! | `log` | offset | whether the event ends its batch, then its topic |
+//! | `log` | offset | its topic, and whether the event ends its batch |
 //! | `events` | topic, 0, offset | [`Stored`] |
 //! | `newest` | topic, 0, 0 or 1 and the key | its newest offset, and whether that event has a value |
 //! | `references` | hash, offset | the topic of the event at the offset, which names the body |
 //! | `bodies` | hash | nothing: the body is held |
 //! | `released` | hash | when the last event naming it was deleted, or it was held |
 //!
+//! Each value is the postcard of its type, and each offset in a key is its eight big-endian bytes,
+//! so that keys sort by offset.
+//!
 //! The primary writes its events; a follower stores the events it receives at their offsets.
 //! Each write is one batch, and writes are made one at a time.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io;
 use std::path::Path;
 
 use fjall::{Keyspace, KeyspaceCreateOptions, PersistMode, Readable as _};
@@ -26,10 +28,10 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, Unanswered, Unreadable};
 
 /// The format of the store this version reads and writes. A store of another format is refused.
-pub(crate) const FORMAT: u32 = 1;
+pub(crate) const FORMAT: u32 = 2;
 
 /// How long a body that no retained event names is kept: a day, in milliseconds.
 pub(crate) const GRACE: u64 = 24 * 60 * 60 * 1000;
@@ -98,6 +100,9 @@ type Slot = (TopicName, Option<String>);
 /// The newest event of a [`Slot`]: its offset, and whether it has a value.
 type Newest = (Offset, bool);
 
+/// An event as the log names it: its topic, and whether it ends its batch.
+type Logged = (TopicName, bool);
+
 /// What expiry does with a key whose newest event, one with a value, expires.
 #[derive(Debug, Clone, Copy)]
 enum Expiry<'a> {
@@ -159,14 +164,8 @@ impl Store {
                 store.meta.insert(FORMAT_KEY, schema::encode(&FORMAT))?;
                 store.database.persist(PersistMode::SyncData)?;
             }
-            found => {
-                let found = found.map_or_else(|| "no format".to_owned(), |n| format!("format {n}"));
-                let message = format!("store of {found}, expected format {FORMAT}");
-                return Err(Error::Corrupt(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    message,
-                )));
-            }
+            Some(found) => return Err(Error::Corrupt(Unreadable::Format { found })),
+            None => return Err(Error::Corrupt(Unreadable::Unformatted)),
         }
         let offset = store.position()?.map_or(Offset::ZERO, |at| at.offset);
         store.stored.send_replace(offset);
@@ -300,8 +299,7 @@ impl Store {
 
     /// Returns the offset of the newest event of `key` of `topic`, and whether it has a value.
     fn newest_of(&self, topic: &TopicName, key: Option<&str>) -> Result<Option<Newest>> {
-        let value = self.newest.get(keyed(topic, key))?;
-        value.map(|value| newest_value(&value)).transpose()
+        self.get(&self.newest, keyed(topic, key))
     }
 
     /// Returns whether the body `hash` is held.
@@ -322,7 +320,7 @@ impl Store {
         let mut topics = BTreeSet::new();
         for guard in self.references.prefix(hash.0) {
             let (_, topic) = guard.into_inner()?;
-            topics.insert(topic_of(&topic)?);
+            topics.insert(decode(&topic)?);
         }
         Ok(topics)
     }
@@ -413,12 +411,9 @@ impl View {
         let Some(value) = self.snapshot.get(&self.log, be(offset))? else {
             return Ok(None);
         };
-        let Some((_, topic)) = value.split_first() else {
-            return Err(corrupt("malformed log value"));
-        };
-        let topic = topic_of(topic)?;
+        let (topic, _): Logged = decode(&value)?;
         let stored = self.snapshot.get(&self.events, event_key(&topic, offset))?;
-        let stored = stored.ok_or_else(|| corrupt("logged event missing"))?;
+        let stored = stored.ok_or(Error::Corrupt(Unreadable::Missing(offset)))?;
         Ok(Some(decode::<Stored>(&stored)?.record(&topic, offset)))
     }
 
@@ -436,15 +431,12 @@ impl View {
         for guard in self.snapshot.range(&self.log, range) {
             let (key, value) = guard.into_inner()?;
             let offset = offset_of(&key)?;
-            let Some((&end, topic)) = value.split_first() else {
-                return Err(corrupt("malformed log value"));
-            };
-            let topic = topic_of(topic)?;
+            let (topic, end): Logged = decode(&value)?;
             let stored = self.snapshot.get(&self.events, event_key(&topic, offset))?;
-            let stored = stored.ok_or_else(|| corrupt("logged event missing"))?;
+            let stored = stored.ok_or(Error::Corrupt(Unreadable::Missing(offset)))?;
             bytes += stored.len();
             records.push(decode::<Stored>(&stored)?.record(&topic, offset));
-            if end == 1 && (records.len() >= PAGE || bytes > PAGE_BYTES) {
+            if end && (records.len() >= PAGE || bytes > PAGE_BYTES) {
                 return Ok((records, offset));
             }
         }
@@ -460,7 +452,7 @@ impl View {
     pub(crate) fn newest(&self, topic: &TopicName, key: Option<&str>) -> Result<Vec<Record>> {
         let mut offsets = Vec::new();
         let mut keep = |value: &[u8]| {
-            let (offset, valued) = newest_value(value)?;
+            let (offset, valued): Newest = decode(value)?;
             if valued {
                 offsets.push(offset);
             }
@@ -494,7 +486,7 @@ impl View {
 struct Change<'a> {
     store: &'a Store,
     position: Option<Position>,
-    log: BTreeMap<Offset, Option<(TopicName, bool)>>,
+    log: BTreeMap<Offset, Option<Logged>>,
     events: BTreeMap<(TopicName, Offset), Option<Stored>>,
     newest: BTreeMap<Slot, Option<Newest>>,
     references: BTreeMap<(Hash, Offset), Option<TopicName>>,
@@ -642,9 +634,7 @@ impl<'a> Change<'a> {
         }
         for body in batch.iter().filter_map(|put| put.body.as_ref()) {
             if !self.holds(&body.hash)? {
-                let hash = body.hash;
-                let released = format!("body {hash} was released before its event was appended");
-                return Err(Error::unavailable(released));
+                return Err(Error::unavailable(Unanswered::Released(body.hash)));
             }
         }
         let time = time.max(self.time());
@@ -686,10 +676,11 @@ impl<'a> Change<'a> {
         let mut named = Vec::new();
         for (at, record) in records.into_iter().enumerate() {
             if record.offset <= self.offset() || record.offset > upto {
-                let (offset, last) = (record.offset, self.offset());
-                return Err(Error::unavailable(format!(
-                    "received offset {offset} is not after {last} and at or before {upto}"
-                )));
+                return Err(Error::unavailable(Unanswered::Unordered {
+                    offset: record.offset,
+                    last: self.offset(),
+                    upto,
+                }));
             }
             let (topic, offset) = (record.topic.clone(), record.offset);
             named.extend(record.body.map(|body| body.hash));
@@ -769,7 +760,8 @@ impl<'a> Change<'a> {
         for guard in self.store.released.iter() {
             let (hash, released) = guard.into_inner()?;
             let hash = hash_of(&hash)?;
-            if u64_of(&released)?.saturating_add(GRACE) < time && !self.released.contains_key(&hash)
+            if decode::<u64>(&released)?.saturating_add(GRACE) < time
+                && !self.released.contains_key(&hash)
             {
                 self.released.insert(hash, None);
                 self.bodies.insert(hash, false);
@@ -783,11 +775,7 @@ impl<'a> Change<'a> {
         let store = self.store;
         for (offset, logged) in self.log {
             match logged {
-                Some((topic, end)) => {
-                    let mut value = vec![u8::from(end)];
-                    value.extend_from_slice(topic.as_str().as_bytes());
-                    batch.insert(&store.log, be(offset), value);
-                }
+                Some(logged) => batch.insert(&store.log, be(offset), schema::encode(&logged)),
                 None => batch.remove(&store.log, be(offset)),
             }
         }
@@ -801,31 +789,27 @@ impl<'a> Change<'a> {
         for ((topic, key), newest) in self.newest {
             let key = keyed(&topic, key.as_deref());
             match newest {
-                Some((offset, valued)) => {
-                    let mut value = be(offset).to_vec();
-                    value.push(u8::from(valued));
-                    batch.insert(&store.newest, key, value);
-                }
+                Some(newest) => batch.insert(&store.newest, key, schema::encode(&newest)),
                 None => batch.remove(&store.newest, key),
             }
         }
         for ((hash, offset), topic) in self.references {
             let key = [&hash.0[..], &be(offset)].concat();
             match topic {
-                Some(topic) => batch.insert(&store.references, key, topic.as_str().as_bytes()),
+                Some(topic) => batch.insert(&store.references, key, schema::encode(&topic)),
                 None => batch.remove(&store.references, key),
             }
         }
         for (hash, held) in self.bodies {
             if held {
-                batch.insert(&store.bodies, hash.0, []);
+                batch.insert(&store.bodies, hash.0, schema::encode(&()));
             } else {
                 batch.remove(&store.bodies, hash.0);
             }
         }
         for (hash, released) in self.released {
             match released {
-                Some(time) => batch.insert(&store.released, hash.0, time.to_be_bytes()),
+                Some(time) => batch.insert(&store.released, hash.0, schema::encode(&time)),
                 None => batch.remove(&store.released, hash.0),
             }
         }
@@ -837,13 +821,7 @@ impl<'a> Change<'a> {
 
 /// Returns the value postcard encodes in `bytes`, or [`Error::Corrupt`].
 fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
-    schema::decode(bytes)
-        .map_err(|error| Error::Corrupt(io::Error::new(io::ErrorKind::InvalidData, error)))
-}
-
-/// Returns [`Error::Corrupt`] for stored bytes that are not in the store's layout.
-fn corrupt(message: &'static str) -> Error {
-    Error::Corrupt(io::Error::new(io::ErrorKind::InvalidData, message))
+    schema::decode(bytes).map_err(|error| Error::Corrupt(Unreadable::Value(error)))
 }
 
 /// Returns the eight big-endian bytes of `offset`: the key of `log`, and the end of the keys of
@@ -883,37 +861,13 @@ fn keyed(topic: &TopicName, key: Option<&str>) -> Vec<u8> {
 /// Returns the offset in the last eight big-endian bytes of `key`: the key of `log`, or of an
 /// event or a reference to a body.
 fn offset_of(key: &[u8]) -> Result<Offset> {
-    let offset = key
-        .last_chunk()
-        .ok_or_else(|| corrupt("malformed stored key"))?;
+    let offset = key.last_chunk().ok_or(Error::Corrupt(Unreadable::Key))?;
     Ok(Offset::from(u64::from_be_bytes(*offset)))
-}
-
-/// Returns the number in the first eight big-endian bytes of `bytes`.
-fn u64_of(bytes: &[u8]) -> Result<u64> {
-    let number = bytes
-        .first_chunk()
-        .ok_or_else(|| corrupt("malformed stored number"))?;
-    Ok(u64::from_be_bytes(*number))
 }
 
 /// Returns the hash whose 32 bytes are `bytes`.
 fn hash_of(bytes: &[u8]) -> Result<Hash> {
-    Hash::try_from(bytes).map_err(|_| corrupt("malformed stored hash"))
-}
-
-/// Returns the offset and whether it has a value, of a value of `newest`.
-fn newest_value(value: &[u8]) -> Result<(Offset, bool)> {
-    let Some((offset, &[valued])) = value.split_first_chunk() else {
-        return Err(corrupt("malformed newest value"));
-    };
-    Ok((Offset::from(u64::from_be_bytes(*offset)), valued == 1))
-}
-
-/// Returns the topic named by `bytes`.
-fn topic_of(bytes: &[u8]) -> Result<TopicName> {
-    let text = std::str::from_utf8(bytes).map_err(|_| corrupt("malformed stored topic"))?;
-    text.parse().map_err(|_| corrupt("malformed stored topic"))
+    Hash::try_from(bytes).map_err(|_| Error::Corrupt(Unreadable::Key))
 }
 
 #[cfg(test)]
@@ -1003,7 +957,7 @@ mod tests {
     }
 
     #[test]
-    fn a_put_expects_its_keys_newest_value_offset_or_zero() {
+    fn a_put_expects_its_keys_newest_value_offset_or_absent() {
         let opened = Opened::new();
         let first = opened.append(0, &[note("a", Some(1))]);
         assert_eq!(first, Ok(Offset::from(1)));

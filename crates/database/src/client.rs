@@ -20,7 +20,7 @@ use tokio::sync::{mpsc, watch};
 use tokio_util::task::AbortOnDropHandle;
 
 use crate::Shared;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, Unanswered};
 use crate::member::{Member, Role};
 use crate::peer::{self, Delivery, Forwarded, Peers as _};
 use crate::store::Appended;
@@ -138,7 +138,7 @@ impl schema::database::Database for Client {
             };
             tokio::select! {
                 appended = appended => appended,
-                () = stalled(reads) => Err(Error::unavailable("no answer, and no chunk of a body read, within a minute")),
+                () = stalled(reads) => Err(Error::unavailable(Unanswered::Stalled(FORWARDED))),
             }
         });
         appended.await
@@ -233,7 +233,7 @@ async fn local(shared: &Shared) -> Option<Arc<Member>> {
 fn primary(shared: &Shared) -> Result<Name> {
     let declaration = shared
         .declaration()
-        .ok_or_else(|| Error::unavailable("no declaration"))?;
+        .ok_or_else(|| Error::unavailable(Unanswered::Undeclared))?;
     Ok(declaration.database.clone())
 }
 
@@ -248,7 +248,7 @@ async fn forward_append(
 ) -> Result<Appended> {
     let declaration = shared
         .declaration()
-        .ok_or_else(|| Error::unavailable("no declaration"))?;
+        .ok_or_else(|| Error::unavailable(Unanswered::Undeclared))?;
     crate::admit::append(&declaration, author, &batch)?;
     let primary = declaration.database.clone();
     let mut streams = Vec::new();
@@ -292,7 +292,7 @@ async fn forward_read(
         let ((), mut streams) = peer::answer::<()>(response, serial)?;
         let contents = streams
             .pop()
-            .ok_or_else(|| Error::unavailable("the primary answered no body"))?;
+            .ok_or_else(|| Error::unavailable(Unanswered::Streamless))?;
         Ok(crate::bodies::verified(contents, hash))
     };
     read.retry(WAITS)
@@ -423,7 +423,7 @@ async fn forwarded(
     let ((), mut streams) = peer::answer::<()>(response, serial)?;
     let items = streams
         .pop()
-        .ok_or_else(|| Error::unavailable("the primary answered no items"))?;
+        .ok_or_else(|| Error::unavailable(Unanswered::Streamless))?;
     let deliveries = net::unframed::<Delivery>(items);
     let items = deliveries.map(move |delivery| match delivery {
         Ok(Delivery::Item(item)) => Ok(item),

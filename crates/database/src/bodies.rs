@@ -120,9 +120,9 @@ impl Bodies {
             .map_ok(|meta| meta.location)
             .try_collect()
             .await
-            .map_err(failed)?;
+            .map_err(Error::from)?;
         for path in staged {
-            place.store.delete(&path).await.map_err(failed)?;
+            place.store.delete(&path).await.map_err(Error::from)?;
         }
         Ok(())
     }
@@ -146,13 +146,17 @@ impl Bodies {
             size += u64::try_from(chunk.len()).expect("a chunk fits in memory");
             match &mut upload {
                 Some(upload) => {
-                    upload.wait_for_capacity(2).await.map_err(failed)?;
+                    upload.wait_for_capacity(2).await.map_err(Error::from)?;
                     upload.write(&chunk);
                 }
                 None => {
                     buffered.extend_from_slice(&chunk);
                     if buffered.len() >= PART {
-                        let started = place.store.put_multipart(&path).await.map_err(failed)?;
+                        let started = place
+                            .store
+                            .put_multipart(&path)
+                            .await
+                            .map_err(Error::from)?;
                         let mut started = WriteMultipart::new_with_chunk_size(started, PART);
                         started.write(&buffered);
                         buffered.clear();
@@ -162,10 +166,10 @@ impl Bodies {
             }
         }
         match upload {
-            Some(upload) => drop(upload.finish().await.map_err(failed)?),
+            Some(upload) => drop(upload.finish().await.map_err(Error::from)?),
             None => {
                 let payload = PutPayload::from(buffered.freeze());
-                drop(place.store.put(&path, payload).await.map_err(failed)?);
+                drop(place.store.put(&path, payload).await.map_err(Error::from)?);
             }
         }
         let body = Body {
@@ -193,7 +197,11 @@ impl Bodies {
         _moving: &tokio::sync::MutexGuard<'_, ()>,
     ) -> Result<()> {
         let to = path(&staged.body.hash);
-        place.store.rename(&staged.path, &to).await.map_err(failed)
+        place
+            .store
+            .rename(&staged.path, &to)
+            .await
+            .map_err(Error::from)
     }
 
     /// Returns whether `place` keeps the body `hash`.
@@ -205,7 +213,7 @@ impl Bodies {
         match place.store.head(&path(hash)).await {
             Ok(_) => Ok(true),
             Err(object_store::Error::NotFound { .. }) => Ok(false),
-            Err(error) => Err(failed(error)),
+            Err(error) => Err(Error::from(error)),
         }
     }
 
@@ -216,7 +224,7 @@ impl Bodies {
     ///
     /// Returns the store's failure to begin the read.
     pub(crate) async fn read(place: &Place, hash: Hash) -> Result<Contents> {
-        let read = place.store.get(&path(&hash)).await.map_err(failed)?;
+        let read = place.store.get(&path(&hash)).await.map_err(Error::from)?;
         let bytes = read
             .into_stream()
             .map_err(|error| schema::Error::Retry(error.to_string()));
@@ -253,7 +261,7 @@ impl Bodies {
             .map_ok(|meta| meta.location)
             .try_collect()
             .await
-            .map_err(failed)?;
+            .map_err(Error::from)?;
         for kept in kept {
             let parts: Vec<_> = kept.parts().collect();
             let [_, hash] = &parts[..] else {
@@ -264,7 +272,7 @@ impl Bodies {
             };
             let _moving = self.lock().await;
             if !crate::blocking(|| store.holds(&hash))? {
-                place.store.delete(&kept).await.map_err(failed)?;
+                place.store.delete(&kept).await.map_err(Error::from)?;
             }
         }
         Ok(())
@@ -292,11 +300,6 @@ pub(crate) fn verified(bytes: Contents, hash: Hash) -> Contents {
         },
     );
     checked.boxed()
-}
-
-/// Returns the store's failure as the database's.
-fn failed(error: object_store::Error) -> Error {
-    Error::Store(std::io::Error::other(error))
 }
 
 #[cfg(test)]

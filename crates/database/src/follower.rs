@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 
 use crate::Shared;
 use crate::client::WAITS;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, Unanswered};
 use crate::member::Member;
 use crate::peer::{self, Delivery, Peers as _, function};
 
@@ -108,7 +108,7 @@ async fn followed(
     let ((), mut streams) = peer::answer::<()>(response, None)?;
     let stream = streams
         .pop()
-        .ok_or_else(|| Error::unavailable("the primary answered no events"))?;
+        .ok_or_else(|| Error::unavailable(Unanswered::Streamless))?;
     let mut deliveries = net::unframed::<Delivery>(stream);
     let (mut page, mut first) = (Vec::new(), true);
     while let Some(delivery) = deliveries.next().await {
@@ -137,7 +137,7 @@ async fn followed(
             Delivery::End(refusal) => return Err(refusal.error(None)),
         }
     }
-    Err(Error::unavailable("the primary ended its events"))
+    Err(Error::unavailable(Unanswered::Ended))
 }
 
 /// Fetches from the primary each body `named` that the store holds and the member's disk lacks,
@@ -190,6 +190,6 @@ async fn fetched(member: &Member, hash: Hash) -> Result<()> {
     let ((), mut streams) = peer::answer::<()>(response, None)?;
     let contents = streams
         .pop()
-        .ok_or_else(|| Error::unavailable("the primary answered no body"))?;
+        .ok_or_else(|| Error::unavailable(Unanswered::Streamless))?;
     member.bodies.keep(&place, hash, contents).await
 }

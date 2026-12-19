@@ -1,6 +1,7 @@
 //! [`Error`]: why the database did not perform an operation.
 
 use std::io;
+use std::time::Duration;
 
 use schema::database::{Hash, Offset};
 use schema::declaration::Mode;
@@ -45,11 +46,11 @@ pub enum Error {
     },
     /// The member's store failed.
     #[error("failed to access the database's store")]
-    Store(#[source] io::Error),
+    Store(#[source] Failed),
     /// The member's store holds bytes this version does not read: a store of another format, or
     /// damaged data. It is refused, not read again.
     #[error("the database's store is unreadable")]
-    Corrupt(#[source] io::Error),
+    Corrupt(#[source] Unreadable),
     /// A follower holds events the primary lacks: an empty primary does not begin, and the
     /// follower does not follow, until a declaration makes one of the two another role.
     #[error("follower `{follower}` holds events to offset {offset}, and the primary to {primary}")]
@@ -115,6 +116,35 @@ impl Error {
 /// Why no instance that could perform an operation answered, where the database itself finds it.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Unanswered {
+    /// The kernel has not started the instance.
+    #[error("`database` has not started")]
+    Unstarted,
+    /// The instance has applied no declaration.
+    #[error("no declaration")]
+    Undeclared,
+    /// The member stopped: the declaration changed its host's role, or the instance closed.
+    #[error("the member stopped")]
+    Stopped,
+    /// The primary answered without the stream its answer carries.
+    #[error("the primary answered no stream")]
+    Streamless,
+    /// The primary ended the events a follower follows.
+    #[error("the primary ended its events")]
+    Ended,
+    /// No answer arrived, and no chunk of a body was read, within the time.
+    #[error("no answer, and no chunk of a body read, within {0:?}")]
+    Stalled(Duration),
+    /// A body was released before its event was appended.
+    #[error("body {0} was released before its event was appended")]
+    Released(Hash),
+    /// A follower received an event that is not after its last event and at or before the
+    /// offset the primary reached.
+    #[error("received offset {offset} is not after {last} and at or before {upto}")]
+    Unordered {
+        offset: Offset,
+        last: Offset,
+        upto: Offset,
+    },
     /// The instance refused it by a declaration older than the one the asking instance applies.
     #[error("refused by the older declaration {0}")]
     Older(u64),
@@ -145,14 +175,57 @@ impl Transient for Error {
 
 impl From<io::Error> for Error {
     fn from(error: io::Error) -> Error {
-        Error::Store(error)
+        Error::Store(Failed::Io(error))
     }
 }
 
 impl From<fjall::Error> for Error {
     fn from(error: fjall::Error) -> Error {
-        Error::Store(io::Error::other(error))
+        Error::Store(Failed::Events(error))
     }
+}
+
+impl From<object_store::Error> for Error {
+    fn from(error: object_store::Error) -> Error {
+        Error::Store(Failed::Bodies(error))
+    }
+}
+
+/// Why the member's store failed.
+#[derive(Debug, thiserror::Error)]
+pub enum Failed {
+    /// A file of the store, or its directory, failed.
+    #[error(transparent)]
+    Io(io::Error),
+    /// fjall failed to read or write the events.
+    #[error(transparent)]
+    Events(fjall::Error),
+    /// `object_store` failed to read or write a body.
+    #[error(transparent)]
+    Bodies(object_store::Error),
+}
+
+/// Why the member's store is unreadable.
+#[derive(Debug, thiserror::Error)]
+pub enum Unreadable {
+    /// The store is of another format than this version's.
+    #[error("store of format {found}, expected format {}", crate::store::FORMAT)]
+    Format {
+        /// The store's format.
+        found: u32,
+    },
+    /// The store holds events but no format.
+    #[error("store of no format, expected format {}", crate::store::FORMAT)]
+    Unformatted,
+    /// A stored value is not the postcard of its type.
+    #[error("stored value does not decode")]
+    Value(#[source] postcard::Error),
+    /// A stored key is not in the store's layout.
+    #[error("malformed stored key")]
+    Key,
+    /// The log names an event at this offset that the store does not hold.
+    #[error("logged event at offset {0} missing")]
+    Missing(Offset),
 }
 
 /// The database's result.

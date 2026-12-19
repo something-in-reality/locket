@@ -19,7 +19,7 @@ use tokio_util::task::AbortOnDropHandle;
 
 use crate::bodies::{Bodies, Place};
 use crate::client::WAITS;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, Unanswered};
 use crate::store::Store;
 use crate::{Shared, since_epoch};
 
@@ -158,7 +158,7 @@ impl Member {
             Some(store) => Arc::clone(store),
             None => {
                 let directory = shared.directory.join("store");
-                crate::blocking(|| std::fs::create_dir_all(&directory)).map_err(Error::Store)?;
+                crate::blocking(|| std::fs::create_dir_all(&directory))?;
                 let opened = Arc::new(crate::blocking(|| Store::open(&directory))?);
                 *store = Some(Arc::clone(&opened));
                 opened
@@ -209,7 +209,7 @@ impl Member {
     /// Returns [`Error::Unavailable`] before the instance applies one.
     pub(crate) fn declaration(&self) -> Result<Arc<Declaration>> {
         let declaration = self.declarations.borrow().clone();
-        declaration.ok_or_else(|| Error::unavailable("no declaration"))
+        declaration.ok_or_else(|| Error::unavailable(Unanswered::Undeclared))
     }
 
     /// Returns where the declaration keeps bodies.
