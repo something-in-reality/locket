@@ -62,7 +62,8 @@ impl Member {
         Ok(())
     }
 
-    /// Appends `batch` by `author`: stores its bodies, holds them, and appends its events.
+    /// Appends `batch` by `author`: stores its bodies, notifying `stored` as their parts are
+    /// stored ([`Bodies::stage`]), holds them, and appends its events.
     ///
     /// # Errors
     ///
@@ -71,6 +72,7 @@ impl Member {
         &self,
         author: Principal,
         batch: Vec<Put<Contents>>,
+        stored: &watch::Sender<()>,
     ) -> Result<Appended> {
         let declaration = self.declaration()?;
         let place = self.bodies.place(&declaration, &self.kernel)?;
@@ -82,9 +84,9 @@ impl Member {
             let put = put.map_body(|body| contents = Some(body));
             let body = match contents {
                 Some(contents) => {
-                    let stored = self.bodies.stage(&place, contents).await?;
-                    let body = stored.body;
-                    staged.push(stored);
+                    let written = self.bodies.stage(&place, contents, stored).await?;
+                    let body = written.body;
+                    staged.push(written);
                     Some(body)
                 }
                 None => None,

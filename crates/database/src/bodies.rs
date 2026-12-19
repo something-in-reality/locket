@@ -18,6 +18,7 @@ use parking_lot::Mutex;
 use schema::Name;
 use schema::database::{Body, Hash};
 use schema::declaration::Declaration;
+use tokio::sync::watch;
 
 use kernel::Handle;
 
@@ -27,6 +28,9 @@ use crate::store::Store;
 
 /// The size of each part of a multipart upload, and the most a body is buffered before one.
 const PART: usize = 8 << 20;
+
+/// The number of parts of a body uploading at which its next chunk waits for one to be stored.
+const PARTS: usize = 2;
 
 /// Where a member keeps bodies.
 pub(crate) struct Bodies {
@@ -127,13 +131,21 @@ impl Bodies {
         Ok(())
     }
 
-    /// Writes `contents` to staging in `place` while hashing it, and returns its body.
+    /// Writes `contents` to staging in `place` while hashing it, and returns its body. A body of
+    /// more than [`PART`] is uploaded in parts: each chunk is written once fewer than [`PARTS`]
+    /// parts are uploading, and after the last chunk, `stored` is notified as each part still
+    /// uploading is stored.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Body`] with the writer's error if the contents end incomplete, and the
     /// store's failure.
-    pub(crate) async fn stage(&self, place: &Place, mut contents: Contents) -> Result<Staged> {
+    pub(crate) async fn stage(
+        &self,
+        place: &Place,
+        mut contents: Contents,
+        stored: &watch::Sender<()>,
+    ) -> Result<Staged> {
         let number = self.staged.fetch_add(1, Ordering::Relaxed);
         let path = Path::from(format!("{}/{number}", self.staging()));
         let mut hasher = blake3::Hasher::new();
@@ -146,7 +158,7 @@ impl Bodies {
             size += u64::try_from(chunk.len()).expect("a chunk fits in memory");
             match &mut upload {
                 Some(upload) => {
-                    upload.wait_for_capacity(2).await.map_err(Error::from)?;
+                    upload.wait_for_capacity(PARTS).await.map_err(Error::from)?;
                     upload.write(&chunk);
                 }
                 None => {
@@ -166,7 +178,16 @@ impl Bodies {
             }
         }
         match upload {
-            Some(upload) => drop(upload.finish().await.map_err(Error::from)?),
+            Some(mut upload) => {
+                for in_flight in (1..=PARTS).rev() {
+                    upload
+                        .wait_for_capacity(in_flight)
+                        .await
+                        .map_err(Error::from)?;
+                    stored.send_replace(());
+                }
+                drop(upload.finish().await.map_err(Error::from)?);
+            }
             None => {
                 let payload = PutPayload::from(buffered.freeze());
                 drop(place.store.put(&path, payload).await.map_err(Error::from)?);
@@ -239,7 +260,9 @@ impl Bodies {
     /// Returns [`Error::Body`] if the contents end incomplete or do not match the hash, and the
     /// store's failure.
     pub(crate) async fn keep(&self, place: &Place, hash: Hash, contents: Contents) -> Result<()> {
-        let staged = self.stage(place, contents).await?;
+        let staged = self
+            .stage(place, contents, &watch::Sender::default())
+            .await?;
         if staged.body.hash != hash {
             drop(place.store.delete(&staged.path).await);
             let mismatch = format!("body {} does not match its hash {hash}", staged.body.hash);
@@ -304,8 +327,13 @@ pub(crate) fn verified(bytes: Contents, hash: Hash) -> Contents {
 
 #[cfg(test)]
 mod tests {
+    use std::task::Poll;
+    use std::time::Duration;
+
     use bytes::Bytes;
     use object_store::memory::InMemory;
+    use object_store::throttle::{ThrottleConfig, ThrottledStore};
+    use tokio::time::Instant;
 
     use super::*;
 
@@ -334,7 +362,7 @@ mod tests {
             shared: false,
         };
         let staged = bodies
-            .stage(&place, contents(b"body"))
+            .stage(&place, contents(b"body"), &watch::Sender::default())
             .await
             .expect("staged");
         assert_eq!(
@@ -360,6 +388,46 @@ mod tests {
         assert_eq!(bytes, b"boda");
         assert!(matches!(ended, Err(schema::Error::Reject(_))));
         bodies.clear(&place).await.expect("cleared");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn after_its_last_chunk_a_body_reports_a_part_stored_before_a_minute_passes() {
+        let slow = ThrottleConfig {
+            wait_put_per_call: Duration::from_secs(40),
+            ..ThrottleConfig::default()
+        };
+        let store = Arc::new(ThrottledStore::new(InMemory::new(), slow));
+        let bodies = Bodies::new(Name::from_static("cloud"), store.clone());
+        let place = Place {
+            store,
+            shared: false,
+        };
+        let ended = Arc::new(Mutex::new(None));
+        let ending = Arc::clone(&ended);
+        let chunks = [PART, PART + 1].map(|size| Ok(Bytes::from(vec![0; size])));
+        let contents = (futures::stream::iter(chunks))
+            .chain(futures::stream::poll_fn(move |_| {
+                *ending.lock() = Some(Instant::now());
+                Poll::Ready(None)
+            }))
+            .boxed();
+        let (stored, mut storing) = watch::channel(());
+        let staging = bodies.stage(&place, contents, &stored);
+        tokio::pin!(staging);
+        let mut marks = Vec::new();
+        let staged = loop {
+            tokio::select! {
+                staged = &mut staging => break staged,
+                Ok(()) = storing.changed() => marks.push(Instant::now()),
+            }
+        };
+        staged.expect("staged");
+        let ended = ended.lock().expect("the contents ended");
+        marks.retain(|mark| *mark >= ended);
+        let marks = [vec![ended], marks, vec![Instant::now()]].concat();
+        let longest = marks.windows(2).map(|two| two[1] - two[0]).max();
+        assert!(marks[marks.len() - 1] - ended > Duration::from_secs(60));
+        assert!(longest < Some(Duration::from_secs(60)), "{longest:?}");
     }
 
     #[tokio::test]

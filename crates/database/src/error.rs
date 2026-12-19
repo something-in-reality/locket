@@ -131,9 +131,12 @@ pub(crate) enum Unanswered {
     /// The primary ended the events a follower follows.
     #[error("the primary ended its events")]
     Ended,
-    /// No answer arrived, and no chunk of a body was read, within the time.
-    #[error("no answer, and no chunk of a body read, within {0:?}")]
+    /// No answer arrived, and no chunk of a body was read or part of one stored, within the time.
+    #[error("no answer, and no part of a body read or stored, within {0:?}")]
     Stalled(Duration),
+    /// The primary ended a forwarded append's stream before its answer.
+    #[error("the primary ended the append before its answer")]
+    Unfinished,
     /// A body was released before its event was appended.
     #[error("body {0} was released before its event was appended")]
     Released(Hash),

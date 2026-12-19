@@ -6,7 +6,8 @@
 //! A request's value is the postcard of its type here, and its answer's value the postcard of a
 //! `Result` whose error is a [`Refusal`]. A body travels as a stream of the message, in the order
 //! of the puts that carry one. A subscription's items travel as the frames of a stream
-//! ([`net::framed`]), each a [`Delivery`].
+//! ([`net::framed`]), each a [`Delivery`], and a forwarded append's progress and answer as the
+//! frames of another, each an [`Appending`].
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
@@ -21,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::admit::Invalid;
 use crate::error::{Error, Result, Unanswered};
+use crate::store::Appended;
 
 /// The requests of `locket:database/peer` an instance sends through its kernel.
 pub(crate) trait Peers {
@@ -83,6 +85,14 @@ pub(crate) struct Follow {
 pub(crate) enum Delivery {
     Item(Item),
     End(Refusal),
+}
+
+/// What a forwarded append's stream carries: a mark as each part of its bodies is stored, then
+/// its answer.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) enum Appending {
+    Stored,
+    Answer(Answer<Appended>),
 }
 
 /// Why an instance refused a request, as one instance tells another: the failure, judged by the

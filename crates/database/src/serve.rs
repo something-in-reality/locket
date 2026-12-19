@@ -6,18 +6,19 @@
 
 use std::sync::Arc;
 
-use futures::StreamExt as _;
+use futures::{FutureExt as _, StreamExt as _};
 use net::Message;
 use schema::Request as _;
 use schema::database::{Append, Database as _, Put, Read, Subscribe};
 use schema::{Error as Refused, Principal, Site, TopicName, native};
 use serde::Serialize;
+use tokio::sync::watch;
 
 use crate::Shared;
 use crate::client::{Client, Contents, Items};
 use crate::error::Result;
 use crate::member::{Member, Role};
-use crate::peer::{self, Answer, Delivery, Forwarded, Refusal, function};
+use crate::peer::{self, Answer, Appending, Delivery, Forwarded, Refusal, function};
 
 /// Handles `message`, the values of the request `function`, which `from` sent.
 ///
@@ -77,7 +78,7 @@ pub(crate) async fn handle(
             spoken(&speaker, &append.author)?;
             let member = primary()?;
             let batch = bodies(append.request.batch, streams)?;
-            Ok(answered(member.append(append.author, batch).await, serial))
+            Ok(appending(member, append.author, batch, serial))
         }
         Subscribe::FUNCTION => {
             let (subscribe, _) = peer::value::<Forwarded<Subscribe>>(message)?;
@@ -210,6 +211,31 @@ fn streamed(contents: Result<Contents>, serial: u64) -> Message {
         Ok(contents) => peer::message(&Answer::Ok(()), vec![contents]),
         Err(error) => answered::<()>(Err(error), serial),
     }
+}
+
+/// Returns the response of the append of `batch` by `author` that `member` performs: a stream
+/// that carries [`Appending::Stored`] as each part of its bodies is stored, then its answer,
+/// refused by the declaration of `serial`.
+fn appending(
+    member: Arc<Member>,
+    author: Principal,
+    batch: Vec<Put<Contents>>,
+    serial: u64,
+) -> Message {
+    let (stored, storing) = watch::channel(());
+    let appended = async move { member.append(author, batch, &stored).await }.boxed();
+    let frames = futures::stream::unfold(Some((appended, storing)), move |appending| async move {
+        let (mut appended, mut storing) = appending?;
+        tokio::select! {
+            biased;
+            answer = &mut appended => {
+                let answer = answer.map_err(|error| Refusal::of(&error, serial));
+                Some((Appending::Answer(answer), None))
+            }
+            Ok(()) = storing.changed() => Some((Appending::Stored, Some((appended, storing)))),
+        }
+    });
+    peer::message(&Answer::Ok(()), vec![net::framed(frames)])
 }
 
 /// Returns the response of a subscription's items, or why there are none.

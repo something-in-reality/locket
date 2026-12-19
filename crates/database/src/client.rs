@@ -22,7 +22,7 @@ use tokio_util::task::AbortOnDropHandle;
 use crate::Shared;
 use crate::error::{Error, Result, Unanswered};
 use crate::member::{Member, Role};
-use crate::peer::{self, Delivery, Forwarded, Peers as _};
+use crate::peer::{self, Appending, Delivery, Forwarded, Peers as _};
 use crate::store::Appended;
 
 /// A body's bytes, as a [`Client`] writes and reads them: chunks, ending with the writer's or the
@@ -30,7 +30,7 @@ use crate::store::Appended;
 pub type Contents = BoxStream<'static, schema::Result<Bytes>>;
 
 /// The longest an append or a read waits for the primary, and an append for the next chunk of its
-/// bodies.
+/// bodies read or part of them stored.
 const FORWARDED: Duration = Duration::from_secs(60);
 
 /// The waits between attempts to reach the primary: from a quarter of a second, doubling to ten
@@ -124,21 +124,22 @@ impl schema::database::Database for Client {
     ) -> Result<std::result::Result<Offset, Conflict>> {
         let (shared, author, serial) =
             (Arc::clone(&self.shared), self.author.clone(), self.serial());
-        let (read, reads) = watch::channel(());
+        let (progress, progressed) = watch::channel(());
         let batch = (batch.into_iter())
-            .map(|put| put.map_body(|contents| flowing(contents, read.clone())))
+            .map(|put| put.map_body(|contents| flowing(contents, progress.clone())))
             .collect();
-        drop(read);
         let appended: BoxFuture<'static, _> = Box::pin(async move {
             let appended = async {
                 match local(&shared).await {
-                    Some(member) => member.append(author, batch).await,
-                    None => forward_append(&shared, &author, batch, serial).await,
+                    Some(member) => member.append(author, batch, &progress).await,
+                    None => forward_append(&shared, &author, batch, serial, &progress).await,
                 }
             };
             tokio::select! {
                 appended = appended => appended,
-                () = stalled(reads) => Err(Error::unavailable(Unanswered::Stalled(FORWARDED))),
+                () = stalled(progressed) => {
+                    Err(Error::unavailable(Unanswered::Stalled(FORWARDED)))
+                }
             }
         });
         appended.await
@@ -188,21 +189,17 @@ impl schema::database::Database for Client {
     }
 }
 
-/// Returns `contents`, which notify `read` as each chunk is read.
-fn flowing(contents: Contents, read: watch::Sender<()>) -> Contents {
-    contents.inspect(move |_| read.send_replace(())).boxed()
+/// Returns `contents`, which notify `progress` as each chunk is read.
+fn flowing(contents: Contents, progress: watch::Sender<()>) -> Contents {
+    contents.inspect(move |_| progress.send_replace(())).boxed()
 }
 
-/// Returns once [`FORWARDED`] passes with no chunk of a body read, notified on `reads`, and once
-/// it passes after every body has ended: an append's deadline, which bounds reaching the primary
-/// and its answer but not a body's transfer, however long, while its bytes keep flowing.
-async fn stalled(mut reads: watch::Receiver<()>) {
-    while let Ok(read) = tokio::time::timeout(FORWARDED, reads.changed()).await {
-        if read.is_err() {
-            tokio::time::sleep(FORWARDED).await;
-            return;
-        }
-    }
+/// Returns once [`FORWARDED`] passes with no progress of an append notified on `progressed`: no
+/// chunk of a body read, and no part of one stored. That is an append's deadline, which bounds
+/// reaching the primary and its answer but not a body's transfer, however long, while its bytes
+/// keep reaching the primary and its parts the place it stores them.
+async fn stalled(mut progressed: watch::Receiver<()>) {
+    while let Ok(Ok(())) = tokio::time::timeout(FORWARDED, progressed.changed()).await {}
 }
 
 /// Returns the primary of this host, waiting for it while the declaration makes the host the
@@ -237,14 +234,16 @@ fn primary(shared: &Shared) -> Result<Name> {
     Ok(declaration.database.clone())
 }
 
-/// Forwards `batch` by `author` to the primary, and returns its answer, as the instance holding
-/// the declaration of `serial` returns it. A failure to reach the primary is not tried again: the
-/// batch may have been appended.
+/// Forwards `batch` by `author` to the primary, notifying `stored` as it reports each part of
+/// the bodies stored, and returns its answer, as the instance holding the declaration of `serial`
+/// returns it. A failure to reach the primary is not tried again: the batch may have been
+/// appended.
 async fn forward_append(
     shared: &Shared,
     author: &Principal,
     batch: Vec<Put<Contents>>,
     serial: Option<u64>,
+    stored: &watch::Sender<()>,
 ) -> Result<Appended> {
     let declaration = shared
         .declaration()
@@ -268,7 +267,20 @@ async fn forward_append(
         .kernel()?
         .request(&primary, Append::FUNCTION, peer::message(&append, streams))
         .await;
-    Ok(peer::answer::<Appended>(response, serial)?.0)
+    let ((), mut streams) = peer::answer::<()>(response, serial)?;
+    let frames = streams
+        .pop()
+        .ok_or_else(|| Error::unavailable(Unanswered::Streamless))?;
+    let mut frames = net::unframed::<Appending>(frames);
+    while let Some(frame) = frames.next().await {
+        match frame.map_err(Error::unavailable)? {
+            Appending::Stored => {
+                stored.send_replace(());
+            }
+            Appending::Answer(answer) => return answer.map_err(|refusal| refusal.error(serial)),
+        }
+    }
+    Err(Error::unavailable(Unanswered::Unfinished))
 }
 
 /// Forwards the read of the body `hash` by `author` to the primary, again after each of [`WAITS`]

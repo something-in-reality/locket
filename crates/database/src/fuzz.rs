@@ -9,8 +9,8 @@ use schema::database::{Append, Offset, Read, Subscribe};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::peer::{Answer, Delivery, Follow, Forwarded};
-use crate::store::{Appended, Stored};
+use crate::peer::{Appending, Delivery, Follow, Forwarded};
+use crate::store::Stored;
 
 /// Decodes `bytes` as a `T` and returns the encoding of the value decoded.
 pub(crate) fn encoded<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> Option<Vec<u8>> {
@@ -44,9 +44,10 @@ pub fn delivery(bytes: &[u8]) -> Option<Vec<u8>> {
     encoded::<Delivery>(bytes)
 }
 
-/// Decodes `bytes` as the primary's answer to an append: its outcome, or the refusal.
-pub fn answer(bytes: &[u8]) -> Option<Vec<u8>> {
-    encoded::<Answer<Appended>>(bytes)
+/// Decodes `bytes` as a frame of a forwarded append's stream: a part of its bodies stored, or
+/// the primary's answer, its outcome or the refusal.
+pub fn appending(bytes: &[u8]) -> Option<Vec<u8>> {
+    encoded::<Appending>(bytes)
 }
 
 /// Decodes `bytes` as an event, a value of `events`.

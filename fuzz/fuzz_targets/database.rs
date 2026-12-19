@@ -14,7 +14,7 @@ const DECODERS: [fn(&[u8]) -> Option<Vec<u8>>; 14] = [
     fuzz::forwarded_read,
     fuzz::follow,
     fuzz::delivery,
-    fuzz::answer,
+    fuzz::appending,
     fuzz::stored,
     fuzz::position,
     fuzz::format,
