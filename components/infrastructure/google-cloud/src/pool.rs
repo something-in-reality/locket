@@ -307,7 +307,7 @@ impl Kind for Pools {
         Ok((vec![Held { thing: pool, owned }], ()))
     }
 
-    async fn create(project: &Project, (): &(), pool: &Pool, (): ()) -> schema::Result<Pool> {
+    async fn create(project: &Project, (): &(), pool: &Pool, (): ()) -> schema::Result<()> {
         let url = format!(
             "{IAM}projects/{}/locations/global/workloadIdentityPools?workloadIdentityPoolId={}",
             project.client().project(),
@@ -322,10 +322,10 @@ impl Kind for Pools {
         for (id, provider) in &pool.providers {
             create_provider(project, id, provider).await?;
         }
-        Ok(pool.clone())
+        Ok(())
     }
 
-    async fn update(project: &Project, (): &(), from: &Pool, to: &Pool) -> schema::Result<Pool> {
+    async fn update(project: &Project, (): &(), from: &Pool, to: &Pool) -> schema::Result<()> {
         let held: BTreeSet<&String> = from.providers.keys().collect();
         for id in held.iter().filter(|id| !to.providers.contains_key(**id)) {
             project.client().remove(&provider_url(project, id)).await?;
@@ -348,7 +348,7 @@ impl Kind for Pools {
                 Some(_) => {}
             }
         }
-        Ok(to.clone())
+        Ok(())
     }
 
     async fn delete(project: &Project, (): &(), _: &Pool) -> schema::Result<()> {
@@ -461,24 +461,13 @@ impl Kind for Bindings {
         Ok((held, ()))
     }
 
-    async fn create(
-        project: &Project,
-        (): &(),
-        binding: &Binding,
-        (): (),
-    ) -> schema::Result<Binding> {
+    async fn create(project: &Project, (): &(), binding: &Binding, (): ()) -> schema::Result<()> {
         let number = project.number().await?;
         let member = principal(&number, project.locket(), &binding.subject);
-        Bindings::bind(project, &binding.bucket, &member, true).await?;
-        Ok(binding.clone())
+        Ok(Bindings::bind(project, &binding.bucket, &member, true).await?)
     }
 
-    async fn update(
-        project: &Project,
-        (): &(),
-        _: &Binding,
-        to: &Binding,
-    ) -> schema::Result<Binding> {
+    async fn update(project: &Project, (): &(), _: &Binding, to: &Binding) -> schema::Result<()> {
         Bindings::create(project, &(), to, ()).await
     }
 

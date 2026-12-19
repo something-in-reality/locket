@@ -1,4 +1,4 @@
-package locket:infrastructure@3.0.0;
+package locket:infrastructure@4.0.0;
 
 /// The values of the package's interfaces. A component that exports one of them reuses the types
 /// `schema` generates from this interface, through the `with` option of its bindings.
@@ -54,19 +54,14 @@ interface types {
         delete(%resource),
     }
 
-    /// The outcome of one consented change.
+    /// The outcome of one consented change. A change the account refuses is an `error`.
     variant outcome {
-        /// Made; the resource as the account now holds it.
-        made(%resource),
+        /// The change is applied.
+        applied,
 
-        /// Deleted.
-        deleted,
-
-        /// Not made: a plan made now no longer holds the change as consented.
+        /// The change is not applied, and why: a plan made now no longer contains it as
+        /// consented.
         left(string),
-
-        /// Failed, and why.
-        failed(string),
     }
 
     // `machine`: a host's machine as the locket states it, and as an account holds it.

@@ -2,7 +2,7 @@
 //! members and its repositories.
 
 use http::Method;
-use infrastructure::account::{resource, state};
+use infrastructure::account::state;
 use infrastructure::{Held, Kind};
 use locket::schema;
 use locket::schema::provider::Resource;
@@ -162,9 +162,8 @@ impl Owner {
         Ok(())
     }
 
-    /// Creates or updates the thing `to`, whose current state is `from` if it exists, and
-    /// returns its state as GitHub stores it afterwards.
-    async fn make(&self, from: Option<&Resource>, to: &Resource) -> Result<Value> {
+    /// Creates or updates the thing `to`, whose current state is `from` if it exists.
+    async fn make(&self, from: Option<&Resource>, to: &Resource) -> Result<()> {
         let login = &self.login;
         let stated = state(to)?;
         let from = from.map(state).transpose()?;
@@ -175,18 +174,12 @@ impl Owner {
                     login: login.clone(),
                 })?;
                 let fields = Value::Object(changed(&from, &stated));
-                let route = format!("orgs/{login}");
-                let answer: wire::Organization = self
-                    .client
-                    .call(Method::PATCH, &route, Some(&fields))
-                    .await?;
-                Ok(answer.state())
+                self.patch(&format!("orgs/{login}"), fields).await
             }
             MEMBER => {
                 let route = format!("orgs/{login}/memberships/{}", to.name);
-                let answer: wire::Membership =
-                    self.client.call(Method::PUT, &route, Some(&stated)).await?;
-                Ok(json!({ "role": answer.role }))
+                let _: Value = self.client.call(Method::PUT, &route, Some(&stated)).await?;
+                Ok(())
             }
             REPOSITORY => {
                 if from.is_none() {
@@ -199,10 +192,7 @@ impl Owner {
                     let _: Value = self.client.call(Method::POST, &route, Some(&body)).await?;
                 }
                 let from = from.unwrap_or_else(|| json!({}));
-                self.edit(&to.name, changed(&from, &stated)).await?;
-                let route = format!("repos/{login}/{}", to.name);
-                let answer: wire::Repository = self.client.call(Method::GET, &route, None).await?;
-                Ok(answer.state())
+                self.edit(&to.name, changed(&from, &stated)).await
             }
             kind => unreachable!("the settings configure no {kind}"),
         }
@@ -235,19 +225,12 @@ impl Kind for Things {
         Ok((holds.into_iter().map(Held::owned).collect(), ()))
     }
 
-    async fn create(owner: &Owner, (): &(), thing: &Resource, (): ()) -> schema::Result<Resource> {
-        let held = owner.make(None, thing).await?;
-        Ok(resource(&thing.kind, &thing.name, &held))
+    async fn create(owner: &Owner, (): &(), thing: &Resource, (): ()) -> schema::Result<()> {
+        Ok(owner.make(None, thing).await?)
     }
 
-    async fn update(
-        owner: &Owner,
-        (): &(),
-        from: &Resource,
-        to: &Resource,
-    ) -> schema::Result<Resource> {
-        let held = owner.make(Some(from), to).await?;
-        Ok(resource(&to.kind, &to.name, &held))
+    async fn update(owner: &Owner, (): &(), from: &Resource, to: &Resource) -> schema::Result<()> {
+        Ok(owner.make(Some(from), to).await?)
     }
 
     async fn delete(owner: &Owner, (): &(), thing: &Resource) -> schema::Result<()> {

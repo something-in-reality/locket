@@ -86,27 +86,24 @@ impl Zone {
         Ok(settings)
     }
 
-    /// Sets the thing `to`, whose current value is `from` if it exists, and returns it as
-    /// Cloudflare stores it afterwards.
-    async fn set(&self, from: Option<&Resource>, to: &Resource) -> Result<Resource> {
+    /// Sets the thing `to`, whose current value is `from` if it exists.
+    async fn set(&self, from: Option<&Resource>, to: &Resource) -> Result<()> {
         let id = self.id().await?;
         let stated = state(to)?;
-        let value = match to.kind.as_str() {
+        match to.kind.as_str() {
             SETTING => {
-                let set = self.client.set_setting(&id, &to.name, &stated).await?;
-                set.value.unwrap_or(Value::Null)
+                self.client.set_setting(&id, &to.name, &stated).await?;
             }
             BOT_MANAGEMENT => {
                 let held = account::bot_management(self.client.bot_management(&id).await?);
                 let from = from.map(state).transpose()?;
                 let from = from.unwrap_or_else(|| Value::Object(serde_json::Map::new()));
                 let fields = account::put(&held, &from, &stated);
-                let put = self.client.put_bot_management(&id, &fields).await?;
-                account::bot_management(put)
+                self.client.put_bot_management(&id, &fields).await?;
             }
             _ => return Err(absent(&self.name, to).into()),
-        };
-        Ok(resource(&to.kind, &to.name, &value))
+        }
+        Ok(())
     }
 }
 
@@ -138,11 +135,9 @@ impl Kind for Records {
         Ok((held, records))
     }
 
-    async fn create(zone: &Zone, _: &Vec<DnsRecord>, record: &Record, (): ()) -> Result<Record> {
+    async fn create(zone: &Zone, _: &Vec<DnsRecord>, record: &Record, (): ()) -> Result<()> {
         let write = dns::write(record, &infrastructure::owner(&zone.locket))?;
-        Ok(made(
-            &zone.client.create_record(&zone.id().await?, &write).await?,
-        )?)
+        zone.client.create_record(&zone.id().await?, &write).await
     }
 
     async fn update(
@@ -150,32 +145,17 @@ impl Kind for Records {
         records: &Vec<DnsRecord>,
         from: &Record,
         to: &Record,
-    ) -> Result<Record> {
+    ) -> Result<()> {
         let id = zone.id_of(records, from);
         let write = dns::write(to, &infrastructure::owner(&zone.locket))?;
-        Ok(made(
-            &zone
-                .client
-                .change_record(&zone.id().await?, &id, &write)
-                .await?,
-        )?)
+        let zone_id = zone.id().await?;
+        zone.client.change_record(&zone_id, &id, &write).await
     }
 
     async fn delete(zone: &Zone, records: &Vec<DnsRecord>, record: &Record) -> Result<()> {
         let id = zone.id_of(records, record);
         zone.client.delete_record(&zone.id().await?, &id).await
     }
-}
-
-/// Returns the record that Cloudflare's response reports as stored.
-///
-/// # Errors
-///
-/// [`Error::Unread`] if the record does not read as data of its type.
-fn made(record: &DnsRecord) -> Result<Record, Error> {
-    dns::held(record).ok_or_else(|| Error::Unread {
-        name: record.name.clone(),
-    })
 }
 
 /// Returns each thing of `stated` as it exists in a zone whose settings are `settings` and whose
@@ -237,11 +217,11 @@ impl Kind for Things {
         Ok((existing(stated, &settings, bot.as_ref()), ()))
     }
 
-    async fn create(zone: &Zone, (): &(), thing: &Resource, (): ()) -> Result<Resource> {
+    async fn create(zone: &Zone, (): &(), thing: &Resource, (): ()) -> Result<()> {
         zone.set(None, thing).await
     }
 
-    async fn update(zone: &Zone, (): &(), from: &Resource, to: &Resource) -> Result<Resource> {
+    async fn update(zone: &Zone, (): &(), from: &Resource, to: &Resource) -> Result<()> {
         zone.set(Some(from), to).await
     }
 
@@ -256,45 +236,20 @@ impl Kind for Things {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
-
     use infrastructure::Kind as _;
     use infrastructure::account::resource;
     use locket::schema::test;
     use serde_json::json;
 
-    use super::{Things, Zone, existing, made};
+    use super::{Things, Zone, existing};
     use crate::account::{BOT_MANAGEMENT, SETTING};
     use crate::error::Error;
-    use crate::wire::{DnsRecord, Setting};
+    use crate::wire::Setting;
 
     /// Returns the zone `example.org` of the canonical locket.
     fn zone() -> Zone {
         let locket = test::root(0).child(&test::LOCKET).id();
         Zone::new("token".to_owned(), "example.org", locket)
-    }
-
-    /// Returns the record of type `kind` named `name`, as Cloudflare stores it, with `content`
-    /// and no comment.
-    fn stored(kind: &str, name: &str, content: &str) -> DnsRecord {
-        DnsRecord {
-            id: "023e105f4ecef8ad9ca31a8372d0c353".to_owned(),
-            kind: kind.to_owned(),
-            name: name.to_owned(),
-            content: content.to_owned(),
-            priority: None,
-            data: None,
-            comment: None,
-        }
-    }
-
-    #[test]
-    fn a_stored_record_that_does_not_read_as_its_type_is_refused() {
-        let srv = stored("SRV", "_sip._tcp.example.org", "");
-        assert_matches!(
-            made(&srv),
-            Err(Error::Unread { name }) if name == "_sip._tcp.example.org"
-        );
     }
 
     #[test]

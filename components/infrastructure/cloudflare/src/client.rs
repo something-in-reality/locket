@@ -116,12 +116,12 @@ impl Client {
         Ok(Some(answer.result))
     }
 
-    /// Sets the setting `id` of the zone `zone` to `value`, and returns the setting as Cloudflare
-    /// stores it.
-    pub(crate) async fn set_setting(&self, zone: &str, id: &str, value: &Value) -> Result<Setting> {
+    /// Sets the setting `id` of the zone `zone` to `value`.
+    pub(crate) async fn set_setting(&self, zone: &str, id: &str, value: &Value) -> Result<()> {
         let path = ["zones", zone, "settings", id];
         let body = infrastructure::http::json(&serde_json::json!({ "value": value }));
-        Ok(self.call(Method::PATCH, &path, &[], body).await?.result)
+        let _: Envelope<IgnoredAny> = self.call(Method::PATCH, &path, &[], body).await?;
+        Ok(())
     }
 
     /// Returns the bot management fields of the zone `zone`, as Cloudflare stores them.
@@ -133,12 +133,12 @@ impl Client {
             .result)
     }
 
-    /// Writes `fields` to the bot management of the zone `zone`, and returns the fields as
-    /// Cloudflare stores them afterwards.
-    pub(crate) async fn put_bot_management(&self, zone: &str, fields: &Value) -> Result<Value> {
+    /// Writes `fields` to the bot management of the zone `zone`.
+    pub(crate) async fn put_bot_management(&self, zone: &str, fields: &Value) -> Result<()> {
         let path = ["zones", zone, "bot_management"];
         let body = infrastructure::http::json(fields);
-        Ok(self.call(Method::PUT, &path, &[], body).await?.result)
+        let _: Envelope<IgnoredAny> = self.call(Method::PUT, &path, &[], body).await?;
+        Ok(())
     }
 
     /// Returns the DNS records of the zone with id `zone`.
@@ -146,28 +146,25 @@ impl Client {
         self.pages(&["zones", zone, "dns_records"]).await
     }
 
-    /// Creates `record` in the zone `zone`, and returns the record as Cloudflare stores it.
-    pub(crate) async fn create_record(
-        &self,
-        zone: &str,
-        record: &WriteRecord,
-    ) -> Result<DnsRecord> {
+    /// Creates `record` in the zone `zone`.
+    pub(crate) async fn create_record(&self, zone: &str, record: &WriteRecord) -> Result<()> {
         let path = ["zones", zone, "dns_records"];
         let body = infrastructure::http::json(record);
-        Ok(self.call(Method::POST, &path, &[], body).await?.result)
+        let _: Envelope<IgnoredAny> = self.call(Method::POST, &path, &[], body).await?;
+        Ok(())
     }
 
-    /// Changes the record `id` of the zone `zone` to `record`, and returns the record as
-    /// Cloudflare stores it.
+    /// Changes the record `id` of the zone `zone` to `record`.
     pub(crate) async fn change_record(
         &self,
         zone: &str,
         id: &str,
         record: &WriteRecord,
-    ) -> Result<DnsRecord> {
+    ) -> Result<()> {
         let path = ["zones", zone, "dns_records", id];
         let body = infrastructure::http::json(record);
-        Ok(self.call(Method::PATCH, &path, &[], body).await?.result)
+        let _: Envelope<IgnoredAny> = self.call(Method::PATCH, &path, &[], body).await?;
+        Ok(())
     }
 
     /// Deletes the record `id` of the zone `zone`.

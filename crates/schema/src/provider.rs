@@ -33,7 +33,7 @@ pub(crate) mod bindings {
             package locket:schema;
 
             world values {
-                import locket:infrastructure/types@3.0.0;
+                import locket:infrastructure/types@4.0.0;
                 import locket:kernel/host@3.0.0;
             }
         "#,
@@ -288,19 +288,6 @@ impl fmt::Display for Change {
             Change::Update(update) => write!(f, "~ {} -> {}", update.from, update.to),
             Change::Replace(update) => write!(f, "± {} -> {}", update.from, update.to),
             Change::Delete(resource) => write!(f, "- {resource}"),
-        }
-    }
-}
-
-impl fmt::Display for Outcome {
-    /// Writes `made` and the resource, `deleted`, `left` and the reason, or `failed` and the
-    /// reason.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Outcome::Made(resource) => write!(f, "made {resource}"),
-            Outcome::Deleted => f.write_str("deleted"),
-            Outcome::Left(reason) => write!(f, "left: {reason}"),
-            Outcome::Failed(reason) => write!(f, "failed: {reason}"),
         }
     }
 }

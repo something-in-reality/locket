@@ -191,16 +191,12 @@ impl Providers<'_> {
             value: request.clone(),
             streams: streams(),
         };
-        match send(self.kernel, None, &asked.vendor, message, ASK).await {
-            Ok(outcome) => {
-                writeln!(out, "{}", self::outcome(asked, change, &outcome))?;
-                Ok(matches!(outcome, Outcome::Made(_) | Outcome::Deleted))
-            }
-            Err(error) => {
-                writeln!(out, "{}", unapplied(asked, change, &error))?;
-                Ok(false)
-            }
+        let answer = send(self.kernel, None, &asked.vendor, message, ASK).await;
+        let (lines, applied) = outcome(asked, change, answer);
+        for line in lines {
+            writeln!(out, "{line}")?;
         }
+        Ok(applied)
     }
 }
 
@@ -490,27 +486,33 @@ pub(crate) fn planned<S>(planned: &Planned<S>) -> Vec<Line> {
     }
 }
 
-/// Returns the line printed after `change` is applied in the account `asked`: a status line if
-/// it was applied, a note if the provider left the resource unchanged, or an error if it failed.
-fn outcome(asked: &Account, change: &Change, outcome: &Outcome) -> Line {
-    let resource = change.resource();
-    let subject = format!("{} {} in {asked}", resource.kind, resource.name);
-    match outcome {
-        Outcome::Made(_) | Outcome::Deleted => {
+/// Returns the lines printed after the provider of the account `asked` answers `answer` to
+/// `change`, and whether the change was applied: a status line, or an error. A change the
+/// provider left because the account changed since the plan is an error, with help to deploy
+/// again.
+fn outcome(asked: &Account, change: &Change, answer: schema::Result<Outcome>) -> (Vec<Line>, bool) {
+    match answer {
+        Ok(Outcome::Applied) => {
+            let resource = change.resource();
             let verb = match change {
                 Change::Create(_) => "Created",
                 Change::Update(_) => "Updated",
                 Change::Replace(_) => "Replaced",
                 Change::Delete(_) => "Deleted",
             };
-            Line::status(verb, subject)
+            let subject = format!("{} {} in {asked}", resource.kind, resource.name);
+            (vec![Line::status(verb, subject)], true)
         }
-        Outcome::Left(reason) => Line::note(format!("left {subject} unchanged: {reason}")),
-        Outcome::Failed(reason) => unapplied(asked, change, reason),
+        Ok(Outcome::Left(reason)) => {
+            let again = Line::help("run `locket deploy` again");
+            (vec![unapplied(asked, change, &reason), again], false)
+        }
+        Err(error) => (vec![unapplied(asked, change, &error)], false),
     }
 }
 
-/// Returns the error line for `change` in the account `asked`, which failed with `error`.
+/// Returns the error line for `change` in the account `asked`, which was not applied because of
+/// `error`.
 fn unapplied(asked: &Account, change: &Change, error: &dyn fmt::Display) -> Line {
     let verb = match change {
         Change::Create(_) => "create",
@@ -886,11 +888,11 @@ mod tests {
     use schema::Name;
     use schema::declaration::{Builder, Grants, Platform};
     use schema::kernel::Status;
-    use schema::provider::{Change, Resource, Update};
+    use schema::provider::{Change, Outcome, Resource, Update};
     use schema::test::{CLOUD, GUEST, LAPTOP, SITE, cache_key};
     use serde_json::json;
 
-    use super::{Late, addresses, changes, first, reached, unsafe_granted};
+    use super::{Late, addresses, changes, first, outcome, reached, unsafe_granted};
     use crate::Refusal;
     use crate::deploy::Observed;
     use crate::line::{Line, Mark};
@@ -964,6 +966,29 @@ mod tests {
         let deleted = Change::Delete(record("www.example.org A"));
         let plan = [created, other.clone(), updated, deleted.clone()];
         assert_eq!(late.unconsented(&plan), [&other, &deleted]);
+    }
+
+    #[test]
+    fn a_change_the_provider_left_fails_with_help_to_deploy_again() {
+        let zone = Account {
+            vendor: Name::from_static("cloudflare"),
+            name: "example.org".to_owned(),
+            settings: "{}".to_owned(),
+        };
+        let created = Change::Create(Resource {
+            kind: "record".to_owned(),
+            name: "www.example.org A".to_owned(),
+            state: Some("192.0.2.1".to_owned()),
+        });
+        let left = Outcome::Left("the account changed since the plan was approved".to_owned());
+        let lines = [
+            Line::error(
+                "failed to create record www.example.org A in cloudflare example.org: the account \
+                 changed since the plan was approved",
+            ),
+            Line::help("run `locket deploy` again"),
+        ];
+        assert_eq!(outcome(&zone, &created, Ok(left)), (lines.to_vec(), false));
     }
 
     #[test]

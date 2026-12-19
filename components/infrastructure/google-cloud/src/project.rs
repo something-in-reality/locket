@@ -173,19 +173,6 @@ impl Project {
         })
     }
 
-    /// Returns the machine of `host` as it exists in the project.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Unlisted`] if the project does not list the machine yet.
-    async fn machine(&self, host: &str) -> Result<Machine> {
-        let held = machine::machines(&self.listed().await?, &self.locket);
-        let held = held.into_iter().find(|machine| machine.host == host);
-        held.ok_or_else(|| Error::Unlisted {
-            host: host.to_owned(),
-        })
-    }
-
     /// Returns each machine the locket created, with the addresses the project assigned to it.
     ///
     /// # Errors
@@ -209,19 +196,6 @@ impl Project {
             self.take(step, stated, &mut provision).await?;
         }
         Ok(())
-    }
-
-    /// Brings `machine` to its declared state from `listed`, using `provision` if its instance is
-    /// created, and returns the machine as it then exists in the project.
-    async fn hold(
-        &self,
-        listed: &machine::Listed,
-        machine: &Machine,
-        provision: Option<Provision>,
-    ) -> Result<Machine> {
-        self.converge(listed, &machine.host, Some(machine), provision)
-            .await?;
-        self.machine(&machine.host).await
     }
 
     /// Performs `step`, a step toward the state declared by `machine`, or toward the machine's
@@ -426,9 +400,10 @@ impl Kind for Instances {
         listed: &machine::Listed,
         machine: &Machine,
         provision: Option<Provision>,
-    ) -> schema::Result<Machine> {
+    ) -> schema::Result<()> {
         let provision = machine::provided(machine, provision)?;
-        Ok(project.hold(listed, machine, Some(provision)).await?)
+        let converged = project.converge(listed, &machine.host, Some(machine), Some(provision));
+        Ok(converged.await?)
     }
 
     async fn update(
@@ -436,8 +411,8 @@ impl Kind for Instances {
         listed: &machine::Listed,
         _: &Machine,
         to: &Machine,
-    ) -> schema::Result<Machine> {
-        Ok(project.hold(listed, to, None).await?)
+    ) -> schema::Result<()> {
+        Ok(project.converge(listed, &to.host, Some(to), None).await?)
     }
 
     async fn replace(
@@ -446,9 +421,10 @@ impl Kind for Instances {
         _: &Machine,
         to: &Machine,
         provision: Option<Provision>,
-    ) -> schema::Result<Machine> {
+    ) -> schema::Result<()> {
         let provision = machine::provided(to, provision)?;
-        Ok(project.hold(listed, to, Some(provision)).await?)
+        let converged = project.converge(listed, &to.host, Some(to), Some(provision));
+        Ok(converged.await?)
     }
 
     async fn delete(
@@ -482,26 +458,21 @@ impl Kind for Buckets {
         Ok((held.collect(), ()))
     }
 
-    async fn create(project: &Project, (): &(), stored: &Stored, (): ()) -> schema::Result<Stored> {
+    async fn create(project: &Project, (): &(), stored: &Stored, (): ()) -> schema::Result<()> {
         let url = format!("{STORAGE}b?project={}", project.client.project());
         let body = bucket::insert(stored, &project.locket);
-        let made: wire::Bucket = project.client.call(Method::POST, &url, Some(&body)).await?;
-        Ok(bucket::held(&made, &project.locket).thing)
+        let _: IgnoredAny = project.client.call(Method::POST, &url, Some(&body)).await?;
+        Ok(())
     }
 
-    async fn update(
-        project: &Project,
-        (): &(),
-        from: &Stored,
-        to: &Stored,
-    ) -> schema::Result<Stored> {
+    async fn update(project: &Project, (): &(), from: &Stored, to: &Stored) -> schema::Result<()> {
         let change = bucket::change(from, to)?;
         let url = format!("{STORAGE}b/{}", to.name);
-        let made: wire::Bucket = project
+        let _: IgnoredAny = project
             .client
             .call(Method::PATCH, &url, Some(&change))
             .await?;
-        Ok(bucket::held(&made, &project.locket).thing)
+        Ok(())
     }
 
     async fn delete(project: &Project, (): &(), stored: &Stored) -> schema::Result<()> {

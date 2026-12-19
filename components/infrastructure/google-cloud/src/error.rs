@@ -70,12 +70,6 @@ pub(crate) enum Error {
         /// The project's id.
         project: String,
     },
-    /// The project does not list a machine it was asked to create yet.
-    #[error("project lists no machine `{host}` yet")]
-    Unlisted {
-        /// The machine's host.
-        host: String,
-    },
     /// A reserved address has no IP address yet.
     #[error("address `{address}` has no IP address yet")]
     Unaddressed {
@@ -189,13 +183,12 @@ pub(crate) enum Error {
 
 impl Transient for Error {
     /// Returns whether the project may answer later: a request that failed transiently, an
-    /// upload whose chunk was stored only in part, a machine, address or bucket that does not
-    /// exist yet, an image whose stream failed transiently, or a change to plan again.
+    /// upload whose chunk was stored only in part, an address or bucket that does not exist yet,
+    /// or a change to plan again.
     fn is_transient(&self) -> bool {
         match self {
             Error::Http(error) => error.is_transient(),
             Error::Partial { .. }
-            | Error::Unlisted { .. }
             | Error::Unaddressed { .. }
             | Error::Unbucketed { .. }
             | Error::Replan { .. } => true,

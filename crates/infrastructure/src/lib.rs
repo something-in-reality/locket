@@ -27,7 +27,7 @@
 
 use locket::schema::identity::{Id, Locket};
 use locket::schema::provider::{Change, Outcome, Resource, Update};
-use locket::schema::{Error, Result, Transient};
+use locket::schema::{Result, Transient};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -85,28 +85,32 @@ pub trait Kind {
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] if `stated` is not a thing the account can contain, or the account
-    /// rejects the read; [`Error::Retry`] if the account cannot respond now.
+    /// [`Reject`] if `stated` is not a thing the account can contain, or the account rejects the
+    /// read; [`Retry`] if the account cannot respond now.
+    ///
+    /// [`Reject`]: locket::schema::Error::Reject
+    /// [`Retry`]: locket::schema::Error::Retry
     async fn list(
         account: &Self::Account,
         stated: &[Self::Resource],
     ) -> Result<(Vec<Held<Self::Resource>>, Self::Listed)>;
 
-    /// Creates `thing` from `content`, and returns it as it then exists in the account.
+    /// Creates `thing` from `content`.
     ///
     /// # Errors
     ///
-    /// [`Error::Reject`] if the account rejects it, and [`Error::Retry`] if the account cannot
-    /// respond now.
+    /// [`Reject`] if the account rejects it, and [`Retry`] if the account cannot respond now.
+    ///
+    /// [`Reject`]: locket::schema::Error::Reject
+    /// [`Retry`]: locket::schema::Error::Retry
     async fn create(
         account: &Self::Account,
         listed: &Self::Listed,
         thing: &Self::Resource,
         content: Self::Content,
-    ) -> Result<Self::Resource>;
+    ) -> Result<()>;
 
-    /// Changes `from`, as it exists in the account, to `to`, and returns it as it then exists in
-    /// the account.
+    /// Changes `from`, as it exists in the account, to `to`.
     ///
     /// # Errors
     ///
@@ -116,10 +120,10 @@ pub trait Kind {
         listed: &Self::Listed,
         from: &Self::Resource,
         to: &Self::Resource,
-    ) -> Result<Self::Resource>;
+    ) -> Result<()>;
 
-    /// Deletes `from`, creates `to` from `content`, and returns it as it then exists in the
-    /// account. The default calls [`Kind::delete`] and then [`Kind::create`].
+    /// Deletes `from` and creates `to` from `content`. The default calls [`Kind::delete`] and
+    /// then [`Kind::create`].
     ///
     /// # Errors
     ///
@@ -130,7 +134,7 @@ pub trait Kind {
         from: &Self::Resource,
         to: &Self::Resource,
         content: Self::Content,
-    ) -> Result<Self::Resource> {
+    ) -> Result<()> {
         Self::delete(account, listed, from).await?;
         Self::create(account, listed, to, content).await
     }
@@ -335,71 +339,42 @@ pub async fn plan<K: Kind>(account: &K::Account, stated: &[K::Resource]) -> Resu
 /// returns the outcome. A creation or a replacement creates the thing from `content`.
 ///
 /// If the new plan no longer contains the change, the outcome is [`Outcome::Left`] and nothing
-/// is changed. If the account rejects the change, or planning is rejected, the outcome is
-/// [`Outcome::Failed`] with the reason. `content` is dropped unread if the change creates
-/// nothing.
+/// is changed. `content` is dropped unread if the change creates nothing.
 ///
 /// # Errors
 ///
-/// [`Error::Retry`] if the account cannot respond now; a new plan will contain the change.
+/// [`Reject`] if planning or the change is rejected, and [`Retry`] if the account cannot
+/// respond now.
+///
+/// [`Reject`]: locket::schema::Error::Reject
+/// [`Retry`]: locket::schema::Error::Retry
 pub async fn apply<K: Kind>(
     account: &K::Account,
     stated: &[K::Resource],
     consented: &Change,
     content: K::Content,
 ) -> Result<Outcome> {
-    let (planned, listed) = match planned::<K>(account, stated).await {
-        Ok(planned) => planned,
-        Err(Error::Reject(reason)) => return Ok(Outcome::Failed(reason)),
-        Err(retry @ Error::Retry(_)) => return Err(retry),
-    };
+    let (planned, listed) = planned::<K>(account, stated).await?;
     if !planned.changes.contains(consented) {
-        let resource = consented.resource();
-        return Ok(Outcome::Left(format!(
-            "a plan made now no longer holds {} `{}` as consented",
-            resource.kind, resource.name
-        )));
+        let changed = "the account changed since the plan was approved";
+        return Ok(Outcome::Left(changed.to_owned()));
     }
-    match make::<K>(account, &listed, &planned, consented, content).await {
-        Ok(outcome) => Ok(outcome),
-        Err(Error::Reject(reason)) => Ok(Outcome::Failed(reason)),
-        Err(retry @ Error::Retry(_)) => Err(retry),
-    }
-}
-
-/// Applies `change`, one of the changes in `planned`, to `account`, and returns its outcome. A
-/// creation or a replacement creates the thing from `content`.
-async fn make<K: Kind>(
-    account: &K::Account,
-    listed: &K::Listed,
-    planned: &Planned<K::Resource>,
-    change: &Change,
-    content: K::Content,
-) -> Result<Outcome> {
-    let made = |made: K::Resource, stated: &K::Resource| {
-        Outcome::Made(K::resource(&K::as_stated(&made, stated)))
-    };
-    match change {
+    let (held, stated) = (&planned.held, &planned.stated);
+    match consented {
         Change::Create(resource) => {
-            let to = thing(&planned.stated, resource);
-            Ok(made(K::create(account, listed, to, content).await?, to))
+            K::create(account, &listed, thing(stated, resource), content).await?;
         }
         Change::Update(Update { from, to }) => {
-            let (from, to) = (thing(&planned.held, from), thing(&planned.stated, to));
-            Ok(made(K::update(account, listed, from, to).await?, to))
+            let (from, to) = (thing(held, from), thing(stated, to));
+            K::update(account, &listed, from, to).await?;
         }
         Change::Replace(Update { from, to }) => {
-            let (from, to) = (thing(&planned.held, from), thing(&planned.stated, to));
-            Ok(made(
-                K::replace(account, listed, from, to, content).await?,
-                to,
-            ))
+            let (from, to) = (thing(held, from), thing(stated, to));
+            K::replace(account, &listed, from, to, content).await?;
         }
-        Change::Delete(resource) => {
-            K::delete(account, listed, thing(&planned.held, resource)).await?;
-            Ok(Outcome::Deleted)
-        }
+        Change::Delete(resource) => K::delete(account, &listed, thing(held, resource)).await?,
     }
+    Ok(Outcome::Applied)
 }
 
 /// Settings that do not parse as the vendor's type.
@@ -590,27 +565,22 @@ mod tests {
             (): &(),
             thing: &Resource,
             content: &'static str,
-        ) -> Result<Resource> {
+        ) -> Result<()> {
             if thing.state.as_deref() == Some("refused") {
                 return Err(Error::Reject("refused".into()));
             }
             account.held.borrow_mut().push(Held::owned(thing.clone()));
             account.made_from.borrow_mut().push(content);
-            Ok(thing.clone())
+            Ok(())
         }
 
-        async fn update(
-            account: &Memory,
-            (): &(),
-            from: &Resource,
-            to: &Resource,
-        ) -> Result<Resource> {
+        async fn update(account: &Memory, (): &(), from: &Resource, to: &Resource) -> Result<()> {
             let mut held = account.held.borrow_mut();
             let found = held
                 .iter_mut()
                 .find(|held| held.owned && held.thing == *from);
             found.expect("a planned thing").thing = to.clone();
-            Ok(to.clone())
+            Ok(())
         }
 
         async fn delete(account: &Memory, (): &(), thing: &Resource) -> Result<()> {
@@ -699,7 +669,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_change_the_account_refuses_fails_with_its_reason() {
+    async fn a_change_the_account_refuses_is_an_error() {
         let stated = [Resource {
             kind: "record".into(),
             name: "a".into(),
@@ -708,7 +678,7 @@ mod tests {
         let account = Memory::default();
         let planned = plan::<Things>(&account, &stated).await.expect("a plan");
         let outcome = apply::<Things>(&account, &stated, &planned[0], "image").await;
-        assert_eq!(outcome, Ok(Outcome::Failed("refused".into())));
+        assert_eq!(outcome, Err(Error::Reject("refused".into())));
     }
 
     #[tokio::test]
@@ -721,7 +691,7 @@ mod tests {
         let account = Memory::default();
         let planned = plan::<Things>(&account, &stated).await.expect("a plan");
         let outcome = apply::<Things>(&account, &stated, &planned[0], "image").await;
-        assert_eq!(outcome, Ok(Outcome::Made(stated[0].clone())));
+        assert_eq!(outcome, Ok(Outcome::Applied));
         assert_eq!(*account.made_from.borrow(), ["image"]);
     }
 
@@ -796,7 +766,7 @@ mod tests {
         ) {
             prop_assume!(!taken(&stated, &held));
             let (held, outcomes) = applied(&stated, held);
-            let left = outcomes.iter().filter(|outcome| matches!(outcome, Outcome::Left(_) | Outcome::Failed(_)));
+            let left = outcomes.iter().filter(|outcome| **outcome != Outcome::Applied);
             prop_assert_eq!(left.count(), 0);
             prop_assert_eq!(changes::<Things>(&stated, held), Ok(Vec::new()));
         }

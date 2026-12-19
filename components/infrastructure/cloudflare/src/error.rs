@@ -51,12 +51,6 @@ pub(crate) enum Error {
         /// The thing's name.
         name: String,
     },
-    /// Cloudflare's response contains a record that does not read as data of its type.
-    #[error("failed to read record `{name}` in the response")]
-    Unread {
-        /// The record's name.
-        name: String,
-    },
 }
 
 impl Transient for Error {

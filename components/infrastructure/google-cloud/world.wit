@@ -11,6 +11,6 @@ world google-cloud {
     import wasi:filesystem/types@0.3.2;
     import wasi:filesystem/preopens@0.3.2;
 
-    export locket:infrastructure/machine@3.0.0;
-    export locket:infrastructure/bucket@3.0.0;
+    export locket:infrastructure/machine@4.0.0;
+    export locket:infrastructure/bucket@4.0.0;
 }
