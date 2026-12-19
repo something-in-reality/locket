@@ -276,13 +276,9 @@ impl Inner {
             native.start(Handle::new(&inner, name));
         }
         inner.endpoint.admit(wire::Members(Arc::downgrade(&inner)));
-        if let Ok(bytes) = std::fs::read(inner.kept_file())
-            && let Ok(kept) = schema::decode::<Vec<(Envelope, Vec<u8>)>>(&bytes)
-        {
-            for (envelope, body) in kept {
-                if let Err(error) = inner.declare(envelope, body) {
-                    tracing::warn!("failed to apply the stored declaration: {error}");
-                }
+        for (envelope, body) in inner.stored() {
+            if let Err(error) = inner.declare(envelope, body) {
+                tracing::warn!("failed to apply the stored declaration: {error}");
             }
         }
         inner.run(inner.assignment());
@@ -307,6 +303,24 @@ impl Inner {
         if let Err(mpsc::error::TrySendError::Full(diagnostic)) = diagnostics.try_send(diagnostic) {
             lost.insert(component.clone(), diagnostic.lost + 1);
         }
+    }
+
+    /// Returns the declarations stored in the kernel's state directory, each its envelope and
+    /// body, or none if it stores none. A file that cannot be read or decoded is warned of, and
+    /// none are returned.
+    fn stored(&self) -> Vec<(Envelope, Vec<u8>)> {
+        let bytes = match std::fs::read(self.kept_file()) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
+            Err(error) => {
+                tracing::warn!("failed to read the stored declaration: {error}");
+                return Vec::new();
+            }
+        };
+        schema::decode(&bytes).unwrap_or_else(|error| {
+            tracing::warn!("failed to decode the stored declaration: {error}");
+            Vec::new()
+        })
     }
 
     /// Returns the file in which the kernel stores its declaration.
