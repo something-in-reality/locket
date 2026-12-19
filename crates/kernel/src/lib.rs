@@ -270,13 +270,7 @@ impl Kernel {
         target: &Name,
         request: impl Into<Message<R>>,
     ) -> Result<Message<R::Response>> {
-        let head = wire::Head {
-            serial: self.inner.serial(),
-            sender: sender.clone(),
-            target: target.clone(),
-            interface: R::INTERFACE.to_owned(),
-            function: R::FUNCTION.to_owned(),
-        };
+        let head = (self.inner).head(sender.clone(), target.clone(), R::INTERFACE, R::FUNCTION);
         let request = message::encode(request.into())?;
         let response = self.inner.send(head, host, request).await?;
         message::decode(response)
@@ -421,7 +415,7 @@ impl Builder {
         engine::create().map_err(Error::Engine)?;
         let (inner, diagnostics) = Inner::start(self).await?;
         let weak = Arc::downgrade(&inner);
-        let routed = own::Routed::new(&inner);
+        let routed = own::database(&inner);
         let mut tasks = vec![
             tokio::spawn(wire::accept(weak.clone(), inner.endpoint.clone())),
             tokio::spawn(own::read(weak.clone(), routed.clone(), inner.watch_kept())),

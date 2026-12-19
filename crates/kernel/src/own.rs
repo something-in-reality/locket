@@ -2,7 +2,7 @@
 //! own work with the database. It stores each newer declaration published on `locket.declaration.v8`,
 //! and on a host it publishes the kernel's status, including its endpoint's addresses, and its
 //! components' diagnostics. It reaches the database as any component does, through its route
-//! ([`Routed`]).
+//! ([`database`]).
 
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -21,9 +21,8 @@ use schema::{Error, Name, Request, Result, TopicName, native};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::MissedTickBehavior;
 
-use crate::inner::{Inner, Kept};
+use crate::inner::{Inner, Kept, Routed};
 use crate::instance::WAITS;
-use crate::link::Target;
 use crate::refused::Refused;
 use crate::wire::Head;
 use crate::{Message, message};
@@ -69,32 +68,29 @@ pub(crate) async fn handle(inner: &Inner, request: &Head, message: Message) -> R
     }
 }
 
-/// The database as the kernel reaches it: each operation a request of `locket:database/database`
-/// through the kernel's own route, which the kernel admits as it admits any component's.
-#[derive(Clone)]
-pub(crate) struct Routed(Arc<dyn Target>);
+/// Returns the database as the kernel `inner` reaches it: each operation a request of
+/// `locket:database/database` through the route of its own component, `kernel`, which the kernel
+/// admits as it admits any component's.
+pub(crate) fn database(inner: &Inner) -> Routed {
+    inner.route(&native::KERNEL, Append::INTERFACE)
+}
 
 impl Routed {
-    /// Returns the database as the kernel `inner` reaches it.
-    pub(crate) fn new(inner: &Inner) -> Routed {
-        Routed(inner.route(&native::KERNEL, Append::INTERFACE))
-    }
-
     /// Sends `request` through the route and returns the response.
-    async fn call<R: Request>(&self, request: Message<R>) -> Result<Message<R::Response>> {
-        let response = self.0.call(R::FUNCTION, message::encode(request)?).await?;
+    async fn request<R: Request>(&self, request: Message<R>) -> Result<Message<R::Response>> {
+        let response = self.call(R::FUNCTION, message::encode(request)?).await?;
         message::decode(response)
     }
+}
 
-    /// Returns the one stream of `response`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Reject`] if it has none.
-    fn stream<T>(response: Message<T>) -> Result<BoxStream<'static, Result<Bytes>>> {
-        let unstreamed = || Error::Reject("the database answered no stream".into());
-        response.streams.into_iter().next().ok_or_else(unstreamed)
-    }
+/// Returns the one stream of `response`.
+///
+/// # Errors
+///
+/// Returns [`Error::Reject`] if it has none.
+fn stream<T>(response: Message<T>) -> Result<BoxStream<'static, Result<Bytes>>> {
+    let unstreamed = || Error::Reject("the database answered no stream".into());
+    response.streams.into_iter().next().ok_or_else(unstreamed)
 }
 
 impl schema::database::Database for Routed {
@@ -114,7 +110,7 @@ impl schema::database::Database for Routed {
             value: Append { batch },
             streams,
         };
-        Ok(self.call(request).await?.value)
+        Ok(self.request(request).await?.value)
     }
 
     async fn subscribe(
@@ -128,13 +124,13 @@ impl schema::database::Database for Routed {
             key: key.map(str::to_owned),
             start,
         };
-        let response = self.call(Message::from(request)).await?;
-        Ok(net::unframed(Routed::stream(response)?))
+        let response = self.request(Message::from(request)).await?;
+        Ok(net::unframed(stream(response)?))
     }
 
     async fn read(&self, hash: &Hash) -> Result<Self::Contents> {
-        let response = self.call(Message::from(Read { hash: *hash })).await?;
-        Routed::stream(response)
+        let response = self.request(Message::from(Read { hash: *hash })).await?;
+        stream(response)
     }
 
     fn undecodable(topic: &TopicName, bookmark: Offset, error: &postcard::Error) {
@@ -390,7 +386,7 @@ mod tests {
         kernel
             .declare(envelope, body)
             .expect("the declaration applies");
-        let routed = Routed::new(&kernel.inner);
+        let routed = database(&kernel.inner);
         let line = Diagnostic {
             component: native::KERNEL,
             line: "a line".to_owned(),

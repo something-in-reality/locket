@@ -26,7 +26,6 @@ use crate::refused::Refused;
 use crate::signer::Signer;
 use crate::state::State;
 use crate::web::{HttpRequest, HttpResponse};
-use crate::wire::Head;
 
 /// A native component: code that the kernel runs in its own process, which serves the instances
 /// whose imports are routed to it and handles the requests sent to it.
@@ -122,13 +121,7 @@ impl Handle {
         message: Message,
     ) -> schema::Result<Message> {
         let inner = self.inner.upgrade().ok_or_else(stopped)?;
-        let head = Head {
-            serial: inner.serial(),
-            sender: self.name.clone(),
-            target: self.name.clone(),
-            interface: interface.to_owned(),
-            function: function.to_owned(),
-        };
+        let head = inner.head(self.name.clone(), self.name.clone(), interface, function);
         inner.send(head, Some(host), message).await
     }
 

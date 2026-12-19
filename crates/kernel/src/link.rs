@@ -1,6 +1,6 @@
 //! Linking: each function of an interface a component imports is defined, using only the
-//! component's type, as a host function that sends the request to a [`Target`]. On the export
-//! side, the named function is called in the exporter's store.
+//! component's type, as a host function that sends the request to the target of the import's
+//! route ([`Routed`]). On the export side, the named function is called in the exporter's store.
 //!
 //! A request is sent as a [`Message`](crate::Message): its values encoded as postcard
 //! ([`codec`]), and a `BoxStream` for each `stream<u8>` among them, which also carries the
@@ -11,26 +11,13 @@
 
 use std::sync::Arc;
 
-use futures::future::BoxFuture;
 use schema::Error;
 use wasmtime::component::types::{ComponentFunc, ComponentItem, Type};
 use wasmtime::component::{Accessor, Component, Func, Linker, Val};
 use wasmtime::{Engine, bail, format_err};
 
+use crate::inner::Routed;
 use crate::{Message, codec, pipe};
-
-/// The handler of the requests of one interface a component imports: an export on this host or
-/// another host, or a native component.
-pub(crate) trait Target: Send + Sync + 'static {
-    /// Handles `request` to the function `function` and returns the response.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Retry`] if the export is unreachable, trapped or stopped, and
-    /// [`Error::Reject`] if no route allows the request, the export has no such function, or the
-    /// values do not match its types.
-    fn call(&self, function: &str, request: Message) -> BoxFuture<'static, Result<Message, Error>>;
-}
 
 /// Defines in `linker` each function of `interface`, which `component` imports, as a host
 /// function that sends its request to `target`.
@@ -44,7 +31,7 @@ pub(crate) fn link<T: Send + 'static>(
     linker: &mut Linker<T>,
     component: &Component,
     interface: &str,
-    target: Arc<dyn Target>,
+    target: Routed,
 ) -> wasmtime::Result<()> {
     let engine = component.engine();
     let ty = component.component_type();
@@ -53,13 +40,14 @@ pub(crate) fn link<T: Send + 'static>(
         .ok_or_else(|| format_err!("no import `{interface}`"))?;
     let functions = functions(interface, import.ty, engine)?;
     let mut instance = linker.instance(interface)?;
+    let target = Arc::new(target);
     for name in functions {
         let function: Arc<str> = name.as_str().into();
         let target = target.clone();
         instance.func_new_concurrent(&name, move |accessor, ty, params, results| {
             let (function, target) = (function.clone(), target.clone());
             Box::pin(
-                async move { request(accessor, &*target, &function, &ty, params, results).await },
+                async move { request(accessor, &target, &function, &ty, params, results).await },
             )
         })?;
     }
@@ -135,7 +123,7 @@ fn answers(func: &ComponentFunc) -> wasmtime::Result<()> {
 /// Returns an error, which traps the importer, if a value does not match its type.
 async fn request<T: Send + 'static>(
     accessor: &Accessor<T>,
-    target: &dyn Target,
+    target: &Routed,
     function: &str,
     ty: &ComponentFunc,
     params: &[Val],

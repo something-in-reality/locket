@@ -15,7 +15,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
-use futures::future::BoxFuture;
 use identity::{Credential, EndpointId, Host, Id, Locket, RelayUrl, Seed};
 use parking_lot::Mutex;
 use schema::declaration::{Declaration, Envelope, Source, Unopened};
@@ -28,7 +27,6 @@ use tokio::sync::{Notify, mpsc, watch};
 use crate::assignment::{Assignment, At};
 use crate::clock::Clock;
 use crate::instance::{self, Change, Jobs, Placed, Shown, Slot};
-use crate::link::Target;
 use crate::native::{Handle, Natives};
 use crate::refused::{self, Refused};
 use crate::sockets::Sockets;
@@ -549,6 +547,13 @@ impl Inner {
         peer == EndpointId::from(self.identity.locket())
     }
 
+    /// Returns whether the endpoint `peer` is a member: a host the declaration lists with the
+    /// peer's key, or the operator, whose key is the locket's key. The only member of a kernel
+    /// that has no declaration is the operator's kernel.
+    pub(crate) fn member(&self, peer: EndpointId) -> bool {
+        self.host_of(peer).is_some() || self.operator(peer)
+    }
+
     /// Handles `request` from the endpoint `peer`, a member, and returns the response. The
     /// request's principal is its sender on the host the declaration lists with the peer's key,
     /// or, if the peer's key is the locket's key, the sender of the operator's kernel
@@ -729,12 +734,24 @@ impl Inner {
 
     /// Returns the target of the import `interface` of the component `sender` of this kernel:
     /// the component to which the assignment routes it, wherever that component runs.
-    pub(crate) fn route(&self, sender: &Name, interface: &str) -> Arc<dyn Target> {
-        Arc::new(Routed {
+    pub(crate) fn route(&self, sender: &Name, interface: &str) -> Routed {
+        Routed {
             inner: self.me.clone(),
             sender: sender.clone(),
             interface: interface.to_owned(),
-        })
+        }
+    }
+
+    /// Returns the head of a request from `sender` to `function` of `interface` of `target`,
+    /// with the serial of the declaration the kernel applies.
+    pub(crate) fn head(&self, sender: Name, target: Name, interface: &str, function: &str) -> Head {
+        Head {
+            serial: self.serial(),
+            sender,
+            target,
+            interface: interface.to_owned(),
+            function: function.to_owned(),
+        }
     }
 
     /// Sends `request` from `sender`, a component of this kernel, to the component the assignment
@@ -790,13 +807,7 @@ impl Inner {
         let host: Name = host
             .ok_or_else(|| Refused::Unplaced(app.to_owned()))?
             .parse()?;
-        let head = Head {
-            serial: Some(declaration.serial),
-            sender: native::KERNEL,
-            target: app.parse()?,
-            interface: HTTP_HANDLER.to_owned(),
-            function: "handle".to_owned(),
-        };
+        let head = self.head(native::KERNEL, app.parse()?, HTTP_HANDLER, "handle");
         let response = self
             .send(head, Some(&host), web::message_of(request))
             .await?;
@@ -805,33 +816,28 @@ impl Inner {
 }
 
 /// The target of an import of a component of this kernel: the component to which the assignment
-/// routes the import.
-struct Routed {
+/// routes the import when a request is sent, on this kernel or another.
+#[derive(Clone)]
+pub(crate) struct Routed {
     inner: Weak<Inner>,
     sender: Name,
     interface: String,
 }
 
-impl Target for Routed {
-    fn call(&self, function: &str, message: Raw) -> BoxFuture<'static, Result<Raw>> {
-        let (inner, sender, interface) = (
-            self.inner.clone(),
-            self.sender.clone(),
-            self.interface.clone(),
-        );
-        let function = function.to_owned();
-        Box::pin(async move {
-            let inner = inner.upgrade().ok_or(Refused::Stopped)?;
-            let (target, host) = inner.target(&sender, &interface, &message)?;
-            let head = Head {
-                serial: inner.serial(),
-                sender,
-                target,
-                interface,
-                function,
-            };
-            inner.send(head, host.as_ref(), message).await
-        })
+impl Routed {
+    /// Sends `message`, a request to `function`, to the target of the route, and returns the
+    /// response.
+    ///
+    /// # Errors
+    ///
+    /// Returns the target's error, [`Error::Retry`] if the kernel has stopped or the target is
+    /// unreachable, and [`Error::Reject`] if no single component serves the import or the
+    /// target's kernel does not admit the request.
+    pub(crate) async fn call(&self, function: &str, message: Raw) -> Result<Raw> {
+        let inner = self.inner.upgrade().ok_or(Refused::Stopped)?;
+        let (target, host) = inner.target(&self.sender, &self.interface, &message)?;
+        let head = inner.head(self.sender.clone(), target, &self.interface, function);
+        inner.send(head, host.as_ref(), message).await
     }
 }
 
