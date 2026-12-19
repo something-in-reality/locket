@@ -438,14 +438,16 @@ nothing of locket.
 **Providers.** A *provider* is a component for one vendor; each request names one of the vendor's
 *accounts*. Every resource interface of `locket:infrastructure` (`machine`, `dns`, `bucket`,
 `account`) has the same shape: `plan` returns the changes, computed by one diff of the configured
-resources against the existing ones; `apply` makes one change that a person approved and returns the
-outcome. `machine`'s `apply` of a change that creates a machine receives its *provision*: the
-platform's image, as a stream, and the host's credential, which no plan carries. A provider is
-granted only what it needs to reach its vendor: an API host and its token. It records itself as the
-*owner* of each resource it creates and changes nothing it does not own. A bucket's access is
-federated where the vendor supports it: the vendor exchanges the token of the component that writes
-the bucket, issued by the locket's relay, and admits that component's key only for its own
-subject, so no vendor key is stored and no writer reaches another's bucket.
+resources against the existing ones; `apply` plans again and makes one change that a person
+approved, or leaves it if the account changed since the plan, and a change the account refuses is
+an error. A change that creates a machine is made by `machine`'s `create`, which receives its
+*provision*: the platform's image, as a stream, and the host's credential, which no plan carries.
+A provider is granted only what it needs to reach its vendor: an API host and its token. It
+records itself as the *owner* of each resource it creates and changes nothing it does not own. A
+bucket's access is federated where the vendor supports it: the vendor exchanges the token of the
+component that writes the bucket, issued by the locket's relay, and admits that component's key
+only for its own subject, so no vendor key is stored and no writer reaches another's bucket. Each
+host's `database` writes the locket's bucket with its own token.
 
 ## The command
 
