@@ -242,8 +242,10 @@ impl Observed {
     /// does not respond.
     async fn read(operator: &Operator<'_>, local: &Local) -> Result<Observed> {
         let (running, serials) = operator.running(local).await?;
-        let logged = running.as_ref().filter(|running| running.logged.is_some());
-        let (statuses, rejected) = match logged {
+        let read = running
+            .as_ref()
+            .filter(|running| running.published.is_some());
+        let (statuses, rejected) = match read {
             Some(running) => {
                 let tables = reached(Tables::read(&local.database()))
                     .await
@@ -334,8 +336,7 @@ impl Deploy<'_> {
             writeln!(out, "{line}")?;
             self.sign()?;
         }
-        let published = (observed.running.as_ref()).is_some_and(|running| running.published);
-        let reserved = signs && self.current().logged.is_some();
+        let reserved = signs && self.current().published.is_some();
         if reserved {
             self.publish(out).await?;
         }
@@ -371,7 +372,7 @@ impl Deploy<'_> {
             copied &= self.copy(builder, out).await?;
         }
         let unmade = if copied {
-            if !reserved && (signs || !published) {
+            if !reserved {
                 self.publish(out).await?;
             }
             let unmade = self.hand(&guests, &lost, |_| QUIET, out).await?;
@@ -386,17 +387,59 @@ impl Deploy<'_> {
         Ok(if failed { Exit::Failed } else { followed })
     }
 
-    /// Publishes the declaration the hosts are moved to ([`publish`]), and writes that it does to
-    /// `out`.
+    /// Publishes the declaration the hosts are moved to, unless the database already contains
+    /// it, and writes that it does to `out`. The append is conditional on the database's state
+    /// when it was read, or on its current state if it did not respond then
+    /// ([`operator::after`]). If the database has changed since it was read, it is read again,
+    /// because an append may have succeeded and its response been lost.
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`publish`] and of `out`.
+    /// Returns [`Refusal::Superseded`] if another declaration was published after it,
+    /// [`Refusal::Unreachable`] if the database does not respond, and the errors of the database
+    /// and of `out`.
     async fn publish(&self, out: &mut (dyn Write + Send)) -> Result<()> {
-        let serial = self.current().declaration.serial;
-        let line = Line::status("Publishing", format!("declaration (serial {serial})"));
-        writeln!(out, "{line}")?;
-        publish(self.operator, self.local, self.current()).await
+        let current = self.current();
+        let id = self.operator.seed().id();
+        let read = || async {
+            let published = operator::published(self.local).await;
+            let published = published.map_err(Refusal::Unreachable)?;
+            Ok::<_, anyhow::Error>(operator::after(&id, current, &published)?)
+        };
+        let mut expected = match &current.published {
+            Some(published) => operator::after(&id, current, published)?,
+            None => read().await?,
+        };
+        if expected.is_some() {
+            let serial = current.declaration.serial;
+            let line = Line::status("Publishing", format!("declaration (serial {serial})"));
+            writeln!(out, "{line}")?;
+        }
+        let database = self.local.database();
+        while let Some(at) = expected {
+            let put = || {
+                let body = Bytes::from(current.signed.body.clone());
+                Put {
+                    topic: Envelope::TOPIC,
+                    key: None,
+                    value: Some(schema::encode(&current.signed.envelope)),
+                    body: Some(stream::iter([Ok(body)]).boxed()),
+                    expected: Some(at),
+                }
+            };
+            let appended = || database.append(vec![put()]);
+            match retried(REACH, database::Error::is_transient, appended).await {
+                Ok(Ok(_)) => return Ok(()),
+                Ok(Err(_)) => expected = read().await?,
+                Err(error) if error.is_transient() => {
+                    return Err(Refusal::Unreachable(error).into());
+                }
+                Err(error) => {
+                    return Err(anyhow!(error).context("failed to publish the declaration"));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Asks the person the plan's question at the terminal.
@@ -570,10 +613,7 @@ impl Deploy<'_> {
     ///
     /// Returns the kernel's error if it rejects the declaration.
     fn sign(&mut self) -> Result<()> {
-        let logged = self
-            .running
-            .as_ref()
-            .and_then(|running| running.logged.clone());
+        let published = (self.running.as_ref()).and_then(|running| running.published.clone());
         let declaration = &self.plan.declaration;
         let signed = Signed::sign(declaration, &self.operator.seed());
         (self.local.kernel)
@@ -582,8 +622,7 @@ impl Deploy<'_> {
         self.running = Some(Running {
             signed,
             declaration: declaration.clone(),
-            logged,
-            published: false,
+            published,
         });
         Ok(())
     }
@@ -721,51 +760,6 @@ fn behind<'d>(
     let current = |host: &Name| !declaration.supersedes(kept.get(host).copied().flatten());
     let hosts = declaration.hosts.keys();
     hosts.filter(move |host| !current(host)).cloned()
-}
-
-/// Publishes the declaration of `current` to the database, conditional on the database's state when it was
-/// read, or on its current state if it did not respond then ([`operator::after`]). A declaration
-/// already in the database is not published again. If the database has changed since it was read, it is
-/// read again, because an append may have succeeded and its response been lost.
-///
-/// # Errors
-///
-/// Returns [`Refusal::Superseded`] if another declaration was published after it,
-/// [`Refusal::Unreachable`] if the database does not respond, and the errors of the database.
-async fn publish(operator: &Operator<'_>, local: &Local, current: &Running) -> Result<()> {
-    let read = || async { operator::logged(local).await.map_err(Refusal::Unreachable) };
-    let mut logged = match &current.logged {
-        Some(logged) => logged.clone(),
-        None => read().await?,
-    };
-    let database = local.database();
-    loop {
-        let Some(expected) = operator::after(&operator.seed().id(), current, &logged)? else {
-            return Ok(());
-        };
-        let put = || {
-            let body = Bytes::from(current.signed.body.clone());
-            Put {
-                topic: Envelope::TOPIC,
-                key: None,
-                value: Some(schema::encode(&current.signed.envelope)),
-                body: Some(stream::iter([Ok(body)]).boxed()),
-                expected: Some(expected),
-            }
-        };
-        match retried(REACH, database::Error::is_transient, || {
-            database.append(vec![put()])
-        })
-        .await
-        {
-            Ok(Ok(_)) => return Ok(()),
-            Ok(Err(_)) => logged = read().await?,
-            Err(error) if error.is_transient() => return Err(Refusal::Unreachable(error).into()),
-            Err(error) => {
-                return Err(anyhow!(error).context("failed to publish the declaration"));
-            }
-        }
-    }
 }
 
 /// Copies to `builder` of `declaration` the part of the closure of `derivations` missing from
@@ -915,8 +909,8 @@ mod tests {
         }
     }
 
-    /// The state a deploy observes if the canonical declaration is running and published at
-    /// serial 1, and every host has it stored.
+    /// The state a deploy observes if the canonical declaration is running at serial 1, every
+    /// host has it stored, and the database did not respond.
     fn observed() -> Observed {
         let declaration = schema::test::declaration();
         let signed = Signed::sign(&declaration, &schema::test::root(0).child(&LOCKET));
@@ -926,8 +920,7 @@ mod tests {
             running: Some(Running {
                 signed,
                 declaration,
-                logged: None,
-                published: true,
+                published: None,
             }),
             statuses: BTreeMap::new(),
             rejected: false,

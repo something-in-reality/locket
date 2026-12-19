@@ -226,12 +226,9 @@ pub(crate) struct Running {
     pub(crate) signed: Signed,
     /// The opened declaration.
     pub(crate) declaration: Declaration,
-    /// The contents of `locket.declaration.v8` in the database when it was read, on which a publish is
-    /// conditional ([`after`]); `None` if the database did not respond.
-    pub(crate) logged: Option<Logged>,
-    /// Whether the newest event in the database contains this declaration; `false` if a deploy sent
-    /// it to the hosts without publishing it, or the database did not respond.
-    pub(crate) published: bool,
+    /// The newest event of `locket.declaration.v8` in the database when it was read, on which a
+    /// publish is conditional ([`after`]); `None` if the database did not respond.
+    pub(crate) published: Option<Published>,
 }
 
 /// The operator of one locket on a machine: the root key, the locket's address, and the machine.
@@ -341,40 +338,39 @@ impl<'a> Operator<'a> {
     /// Returns the declaration the hosts run, and the serial of the declaration each responding
     /// host stores, as computed by [`running`]. It does not send a declaration to any host.
     ///
-    /// All hosts of the address are asked concurrently for their stored declaration. If the
-    /// operator's kernel or a host has one, `kernel` first declares the newest of them so it can
-    /// reach the database's members, and then reads the newest event in the database. A database that does not
-    /// respond, for example because too few of its hosts have a declaration to start it, is
-    /// recorded as such. `kernel` then declares the running declaration, which it uses to route
-    /// the command's later requests. Returns `None` if no declaration is stored, which is the
-    /// case on the locket's first deploy.
+    /// The operator's kernel and all hosts of the address are asked concurrently for their
+    /// stored declaration. If one has a declaration, `kernel` first declares the newest of them
+    /// so it can reach the database's members, and then reads the newest event in the database.
+    /// A database that does not respond, for example because too few of its hosts have a
+    /// declaration to start it, is recorded as such. `kernel` then declares the running
+    /// declaration, which it uses to route the command's later requests. Returns `None` if no
+    /// declaration is stored, which is the case on the locket's first deploy.
     ///
     /// # Errors
     ///
-    /// Returns [`Refusal::Unreachable`] if neither any host nor the database responds, or if the database
-    /// rejects the read, and the kernel's error if it rejects a declaration.
+    /// Returns [`Refusal::Unreachable`] if neither any host nor the database responds, or if the
+    /// database rejects the read, and the kernel's error if it rejects a declaration.
     pub(crate) async fn running(
         &self,
         local: &Local,
     ) -> Result<(Option<Running>, BTreeMap<Name, Option<u64>>)> {
         let kernel = &local.kernel;
         let id = self.seed().id();
-        let held = kernel.declaration();
-        let held = held.map(|held| Signed::sign(&held, &self.seed()));
-        let answers = self.kept(kernel).await;
-        let (kept, serials) = running(&id, held.clone(), &answers, None);
+        let (own, answers) = tokio::join!(stored(kernel, None), self.kept(kernel));
+        let own = own.flatten();
+        let (kept, serials) = running(&id, own.clone(), &answers, None);
         let Some(kept) = kept else {
             return Ok((None, serials));
         };
         route(kernel, &kept)?;
-        let logged = match logged(local).await {
-            Ok(logged) => Some(logged),
+        let published = match published(local).await {
+            Ok(published) => Some(published),
             Err(error) if answers.is_empty() || !error.is_transient() => {
                 return Err(Refusal::Unreachable(error).into());
             }
             Err(_) => None,
         };
-        let (running, serials) = running(&id, held, &answers, logged);
+        let (running, serials) = running(&id, own, &answers, published);
         if let Some(running) = &running {
             route(kernel, running)?;
         }
@@ -384,20 +380,21 @@ impl<'a> Operator<'a> {
     /// Returns the newest declaration, if any, that each host of the address that responds within
     /// [`ASKED`] stores.
     async fn kept(&self, kernel: &Kernel) -> BTreeMap<Name, Option<Signed>> {
-        let component = native::KERNEL;
-        let asked = self.address.hosts.iter().map(|host| {
-            let component = &component;
-            async move {
-                let request = Declared { after: None };
-                let asked = kernel.request(component, Some(host), component, request);
-                let answered = tokio::time::timeout(ASKED, asked).await;
-                let mut kept = answered.ok()?.ok()?.value;
-                Some((host.clone(), kept.pop().map(Signed::from)))
-            }
-        });
+        let asked = (self.address.hosts.iter())
+            .map(|host| async move { Some((host.clone(), stored(kernel, Some(host)).await?)) });
         let answers = futures::future::join_all(asked).await;
         answers.into_iter().flatten().collect()
     }
+}
+
+/// Returns the newest declaration, if any, that the kernel of `host` stores, or `kernel` itself
+/// if `host` is `None`. Returns `None` if the kernel does not respond within [`ASKED`].
+pub(crate) async fn stored(kernel: &Kernel, host: Option<&Name>) -> Option<Option<Signed>> {
+    let component = native::KERNEL;
+    let request = Declared { after: None };
+    let asked = kernel.request(&component, host, &component, request);
+    let mut stored = tokio::time::timeout(ASKED, asked).await.ok()?.ok()?.value;
+    Some(stored.pop().map(Signed::from))
 }
 
 /// The operator's kernel, and the database it runs as its native component `database`.
@@ -414,9 +411,9 @@ impl Local {
     }
 }
 
-/// The newest event of `locket.declaration.v8` in the database.
+/// The newest event of `locket.declaration.v8` in the database: the published declaration.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Logged {
+pub(crate) struct Published {
     /// The offset of the newest event; `None` if the topic is empty.
     pub(crate) after: Option<Offset>,
     /// The declaration in that event.
@@ -429,14 +426,14 @@ pub(crate) struct Logged {
 /// # Errors
 ///
 /// Returns the database's error, which is transient if the database does not respond.
-pub(crate) async fn logged(local: &Local) -> std::result::Result<Logged, database::Error> {
+pub(crate) async fn published(local: &Local) -> std::result::Result<Published, database::Error> {
     let database = local.database();
     let declarations = Topic::<Envelope, database::Client>::from(database.clone());
     let newest = reached(declarations.newest()).await?;
     let after = newest.as_ref().map(|event| event.offset);
     let sealed = newest.and_then(|event| Some((event.value?, event.body?)));
     let Some((envelope, body)) = sealed else {
-        return Ok(Logged {
+        return Ok(Published {
             after,
             signed: None,
         });
@@ -450,7 +447,7 @@ pub(crate) async fn logged(local: &Local) -> std::result::Result<Logged, databas
         Ok(body)
     };
     let body = reached(read).await?;
-    Ok(Logged {
+    Ok(Published {
         after,
         signed: Some(Signed { envelope, body }),
     })
@@ -459,16 +456,15 @@ pub(crate) async fn logged(local: &Local) -> std::result::Result<Logged, databas
 /// Returns the declaration the hosts run, and the serial of the declaration (if any) each host in
 /// `answers` stores.
 ///
-/// Only declarations signed by the locket with id `id` are considered, in this order: `held`
-/// (the operator kernel's), each host's in `answers`, then `logged`'s. Each replaces the current
-/// choice if it supersedes it. `logged` is `None` if the database did not respond; the running
-/// declaration is then the newest of the others, marked unpublished. Returns `None` if there is
-/// no declaration.
+/// Only declarations signed by the locket with id `id` are considered, in this order: `own`
+/// (the operator kernel's), each host's in `answers`, then `published`'s. Each replaces the
+/// current choice if it supersedes it. `published` is `None` if the database did not respond.
+/// Returns `None` if there is no declaration.
 pub(crate) fn running(
     id: &Id<Locket>,
-    held: Option<Signed>,
+    own: Option<Signed>,
     answers: &BTreeMap<Name, Option<Signed>>,
-    logged: Option<Logged>,
+    published: Option<Published>,
 ) -> (Option<Running>, BTreeMap<Name, Option<u64>>) {
     let opened = |signed: Signed| Some((signed.open(id).ok()?, signed));
     let serials = answers.iter().map(|(host, signed)| {
@@ -478,10 +474,10 @@ pub(crate) fn running(
             opened.map(|(declaration, _)| declaration.serial),
         )
     });
-    let logged_signed = logged.as_ref().and_then(|logged| logged.signed.clone());
-    let logged_declaration = logged_signed.and_then(opened);
-    let kept = held.into_iter().chain(answers.values().flatten().cloned());
-    let newest = kept.filter_map(opened).chain(logged_declaration.clone());
+    let from_database =
+        (published.as_ref()).and_then(|published| opened(published.signed.clone()?));
+    let kept = own.into_iter().chain(answers.values().flatten().cloned());
+    let newest = kept.filter_map(opened).chain(from_database);
     let newest = newest.fold(None, |newest: Option<(Declaration, Signed)>, next| {
         let serial = newest.as_ref().map(|(declaration, _)| declaration.serial);
         if next.0.supersedes(serial) {
@@ -491,37 +487,39 @@ pub(crate) fn running(
         }
     });
     let running = newest.map(|(declaration, signed)| Running {
-        published: logged_declaration.is_some_and(|(logged, _)| logged == declaration),
         signed,
         declaration,
-        logged,
+        published,
     });
     (running, serials.collect())
 }
 
 /// Returns the value `locket.declaration.v8` must have for `running` to be published, given
-/// `logged`, the newest event of the topic read earlier: if `running` supersedes the published
-/// declaration, that event's offset, or absent for an empty topic. Returns `None` if the
-/// database already holds `running`, which is then published.
+/// `published`, the newest event of the topic read earlier: if `running` supersedes the
+/// published declaration, that event's offset, or absent for an empty topic. Returns `None` if
+/// the database already contains `running`, which is then published.
 ///
 /// # Errors
 ///
-/// Returns [`Refusal::Superseded`] if the database holds a different declaration that `running`
-/// does not supersede.
+/// Returns [`Refusal::Superseded`] if the database contains a different declaration that
+/// `running` does not supersede.
 pub(crate) fn after(
     id: &Id<Locket>,
     running: &Running,
-    logged: &Logged,
+    published: &Published,
 ) -> std::result::Result<Option<Expected>, Refusal> {
-    let held = logged.signed.as_ref().map(|signed| signed.open(id));
-    let held = held.and_then(std::result::Result::ok);
-    if held.as_ref() == Some(&running.declaration) {
+    let opened = published.signed.as_ref().map(|signed| signed.open(id));
+    let opened = opened.and_then(std::result::Result::ok);
+    if opened.as_ref() == Some(&running.declaration) {
         return Ok(None);
     }
-    if !running.declaration.supersedes(held.map(|held| held.serial)) {
+    if !running
+        .declaration
+        .supersedes(opened.map(|opened| opened.serial))
+    {
         return Err(Refusal::Superseded);
     }
-    Ok(Some(Expected::of(logged.after)))
+    Ok(Some(Expected::of(published.after)))
 }
 
 /// Declares `running` to `kernel`, which uses it to route the command's requests.
@@ -636,7 +634,7 @@ mod tests {
     use schema::declaration::Declaration;
     use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET, declaration, root};
 
-    use super::{Logged, Running, Signed, after, running};
+    use super::{Published, Running, Signed, after, running};
     use crate::Refusal;
 
     #[tokio::test(start_paused = true)]
@@ -682,15 +680,15 @@ mod tests {
     }
 
     /// Returns a topic whose newest event, at offset 7, contains `signed`.
-    fn logged(signed: &Signed) -> Logged {
-        Logged {
+    fn published(signed: &Signed) -> Published {
+        Published {
             after: Some(7.into()),
             signed: Some(signed.clone()),
         }
     }
 
     #[test]
-    fn the_running_declaration_is_the_newest_the_kernel_a_host_or_the_log_keeps() {
+    fn the_running_declaration_is_the_newest_the_kernel_a_host_or_the_database_stores() {
         let locket = locket();
         let [one, two, three] = [1, 2, 3].map(|serial| signed(serial, &locket));
         let answers = BTreeMap::from([
@@ -698,37 +696,38 @@ mod tests {
             (GUEST, Some(two.1.clone())),
             (LAPTOP, None),
         ]);
-        let held = Some(one.1.clone());
+        let own = Some(one.1.clone());
         let id = locket.id();
-        let (from_hosts, serials) = running(&id, held.clone(), &answers, Some(logged(&one.1)));
+        let (from_hosts, serials) = running(&id, own.clone(), &answers, Some(published(&one.1)));
         assert_eq!(from_hosts.map(|running| running.declaration), Some(two.0));
         let serials: Vec<Option<u64>> = serials.into_values().collect();
         assert_eq!(serials, [Some(1), Some(2), None]);
-        let (from_database, _) = running(&id, held, &answers, Some(logged(&three.1)));
-        let published = Running {
+        let (from_database, _) = running(&id, own, &answers, Some(published(&three.1)));
+        let expected = Running {
             signed: three.1.clone(),
-            declaration: three.0,
-            logged: Some(logged(&three.1)),
-            published: true,
+            declaration: three.0.clone(),
+            published: Some(published(&three.1)),
         };
-        assert_eq!(from_database, Some(published));
-        let (from_kernel, _) = running(&id, Some(three.1), &answers, Some(logged(&one.1)));
-        assert_eq!(from_kernel.map(|running| running.published), Some(false));
+        assert_eq!(from_database, Some(expected));
+        let (from_kernel, _) = running(&id, Some(three.1), &answers, Some(published(&one.1)));
+        assert_eq!(
+            from_kernel.map(|running| running.declaration),
+            Some(three.0)
+        );
     }
 
     #[test]
-    fn a_log_that_does_not_answer_leaves_the_newest_a_host_keeps_running_unpublished() {
+    fn a_database_that_does_not_answer_leaves_the_newest_a_host_stores_running() {
         let locket = locket();
         let (declaration, one) = signed(1, &locket);
         let answers = BTreeMap::from([(CLOUD, Some(one.clone())), (GUEST, None), (LAPTOP, None)]);
         let (running, serials) = running(&locket.id(), None, &answers, None);
-        let unpublished = Running {
+        let unread = Running {
             signed: one,
             declaration,
-            logged: None,
-            published: false,
+            published: None,
         };
-        assert_eq!(running, Some(unpublished));
+        assert_eq!(running, Some(unread));
         let serials: Vec<Option<u64>> = serials.into_values().collect();
         assert_eq!(serials, [Some(1), None, None]);
     }
@@ -750,33 +749,32 @@ mod tests {
     #[test]
     fn nothing_runs_where_nothing_is_kept() {
         let answers = BTreeMap::from([(CLOUD, None)]);
-        let empty = Some(Logged::default());
+        let empty = Some(Published::default());
         let (running, serials) = running(&locket().id(), None, &answers, empty);
         assert_eq!(running, None);
         assert_eq!(serials, BTreeMap::from([(CLOUD, None)]));
     }
 
     #[test]
-    fn a_publish_is_conditional_on_the_log_it_supersedes_and_refused_where_it_does_not() {
+    fn a_publish_is_conditional_on_the_declaration_it_supersedes_and_refused_where_it_does_not() {
         let locket = locket();
         let id = locket.id();
         let [one, two] = [1, 2].map(|serial| signed(serial, &locket));
         let running = Running {
             signed: two.1.clone(),
             declaration: two.0,
-            logged: None,
-            published: false,
+            published: None,
         };
-        let absent = after(&id, &running, &Logged::default());
+        let absent = after(&id, &running, &Published::default());
         assert_eq!(absent.ok(), Some(Some(Expected::Absent)));
-        let at = after(&id, &running, &logged(&one.1));
+        let at = after(&id, &running, &published(&one.1));
         assert_eq!(at.ok(), Some(Some(Expected::Newest(Offset::from(7)))));
-        assert_eq!(after(&id, &running, &logged(&two.1)).ok(), Some(None));
+        assert_eq!(after(&id, &running, &published(&two.1)).ok(), Some(None));
         let other = Declaration {
             hosts: BTreeMap::new(),
             ..running.declaration.clone()
         };
-        let other = logged(&Signed::sign(&other, &locket));
+        let other = published(&Signed::sign(&other, &locket));
         assert_matches!(after(&id, &running, &other), Err(Refusal::Superseded));
     }
 }
