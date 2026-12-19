@@ -119,12 +119,14 @@ impl Refusal {
 /// Deploys the locket `locket` from the files `within` finds, or the only locket they declare,
 /// from `machine` using its root key. Computes the declaration and shows the plan. If `consent`
 /// allows, applies the plan and follows every host until it runs the declaration. Writes output
-/// to `out` and asks for confirmation at `machine`'s terminal.
+/// to `out` and asks for confirmation at `machine`'s terminal. A deploy, but not `diff`, takes
+/// the lock on the locket's state ([`Operator::lock`]) before it reads the state.
 ///
 /// # Errors
 ///
-/// Returns a [`Refusal`] before anything outside the locket changes, and the errors of the key,
-/// the files, the kernel, the database and `out`.
+/// Returns a [`Refusal`] before anything outside the locket changes, such as
+/// [`Refusal::Locked`] if another deploy has the lock, and the errors of the key, the files, the
+/// kernel, the database and `out`.
 pub(crate) async fn deploy(
     machine: &Machine,
     within: &Within,
@@ -136,7 +138,9 @@ pub(crate) async fn deploy(
     let root = key::read(machine)?;
     let prepared = Prepared::read(&root, within, locket, machine).await?;
     let operator = Operator::new(&root, Address::from(&prepared.directory.locket), machine);
-    let _held = operator.lock()?;
+    let _locked = (consent != Consent::Diff)
+        .then(|| operator.lock())
+        .transpose()?;
     let local = operator.kernel(prepared.command.clone()).await?;
     let observed = Observed::read(&operator, &local).await?;
     let accounts = manifest::accounts(&prepared.directory.locket);
