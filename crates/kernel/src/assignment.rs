@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use schema::declaration::{self, Component, Declaration, Source};
+use schema::declaration::{self, Component, Declaration};
 use schema::{Name, native};
 
 /// The components a kernel runs, and the target of each of their imports.
@@ -26,8 +26,6 @@ pub(crate) struct Assignment {
 pub(crate) struct Route {
     /// The component that serves the import.
     pub(crate) target: Name,
-    /// Whether the target is a native component.
-    pub(crate) native: bool,
     /// Where the target runs.
     pub(crate) at: At,
 }
@@ -95,7 +93,6 @@ impl Assignment {
                 };
                 let route = Route {
                     target: target.parse().expect("a component's key is a name"),
-                    native: reachable[target].instance.source == Source::Native,
                     at: at(target),
                 };
                 routes.insert((name.clone(), interface.clone()), route);
@@ -113,7 +110,7 @@ impl Assignment {
 
 #[cfg(test)]
 mod tests {
-    use schema::declaration::{Instance, World};
+    use schema::declaration::{Instance, Source, World};
     use schema::interface::database::DATABASE;
     use schema::test::{CLOUD, GUEST, SITE, declaration};
 
@@ -222,15 +219,9 @@ mod tests {
         expected.sort_unstable();
         assert_eq!(names, expected);
         let called = assignment.route(&caller(&[]).0, CALL).expect("a route");
-        assert_eq!(
-            (called.target.as_str(), called.native, &called.at),
-            ("callee", false, &At::Here)
-        );
+        assert_eq!((called.target.as_str(), &called.at), ("callee", &At::Here));
         let stored = assignment.route(&caller(&[]).0, DATABASE).expect("a route");
-        assert_eq!(
-            (&stored.target, stored.native, &stored.at),
-            (&native::DATABASE, true, &At::Here)
-        );
+        assert_eq!((&stored.target, &stored.at), (&native::DATABASE, &At::Here));
     }
 
     #[test]
