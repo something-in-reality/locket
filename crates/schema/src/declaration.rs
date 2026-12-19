@@ -779,16 +779,20 @@ impl Declaration {
     /// The operator, the command, may send any request. A component may send it if the
     /// declaration assigns the component to its site, its world imports `interface`, and
     /// `target` exports it, that is, if a route binds its import to `target`. An interface of
-    /// locket's that `target` also imports, such as `locket:database/peer`, is one between the
-    /// instances of `target`: only `target` itself may send it. A WASI interface is not, so an app
-    /// of WASI's `middleware` world, which imports and exports `wasi:http/handler`, is served.
+    /// locket's that `target` also imports at any version, such as `locket:database/peer`, is one
+    /// between the instances of `target`: only `target` itself may send it. A WASI interface is
+    /// not, so the kernel is admitted to an app of WASI's `middleware` world, which imports and
+    /// exports `wasi:http/handler`.
     pub fn admits(&self, principal: &Principal, target: &str, interface: &str) -> bool {
         match principal {
             Principal::Operator => true,
             Principal::Component(placement) => {
+                let unversioned = crate::interface::unversioned(interface);
                 let peers = |target: &Component| {
-                    interface.starts_with("locket:")
-                        && lists(&target.instance.world.imports, interface)
+                    let mut imports = target.instance.world.imports.iter();
+                    unversioned.starts_with("locket:")
+                        && imports
+                            .any(|import| crate::interface::unversioned(import) == unversioned)
                 };
                 self.places(placement)
                     && self
@@ -1240,6 +1244,38 @@ mod tests {
         assert!(declaration.admits(&on_cloud(DATABASE), &DATABASE, peer));
         let database = interface::database::DATABASE;
         assert!(declaration.admits(&on_cloud(KERNEL), &DATABASE, database));
+    }
+
+    #[test]
+    fn an_interface_its_target_also_imports_is_admitted_from_the_target_alone_at_any_version() {
+        let mut declaration = declaration();
+        let earlier = interface::database::PEER;
+        let (name, at) = earlier
+            .split_once('@')
+            .expect("an interface with its version");
+        let mut version = semver::Version::parse(at).expect("a version");
+        version.patch += 1;
+        let later = &format!("{name}@{version}");
+        let target = declaration
+            .components
+            .get_mut(&DATABASE)
+            .expect("the database");
+        let world = &mut target.instance.world;
+        for listed in [&mut world.imports, &mut world.exports] {
+            listed.retain(|listed| listed != earlier);
+            listed.push(later.clone());
+        }
+        let site = declaration.components.get_mut(&SITE).expect("the app");
+        site.instance.world.imports.push(earlier.to_owned());
+        let on_cloud = |component: Name| {
+            Principal::Component(Placement {
+                component,
+                site: Site::Host(CLOUD),
+            })
+        };
+        assert_eq!(declaration.route(&SITE, earlier), Some(DATABASE.as_str()));
+        assert!(!declaration.admits(&on_cloud(SITE), &DATABASE, earlier));
+        assert!(declaration.admits(&on_cloud(DATABASE), &DATABASE, later));
     }
 
     #[test]
