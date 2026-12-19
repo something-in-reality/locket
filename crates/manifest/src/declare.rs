@@ -244,12 +244,9 @@ impl Manifest<'_> {
             let component = component(name, stated, source, placed, values)?;
             components.insert(name.clone(), component);
         }
-        let natives: BTreeSet<Name> = native::components()
-            .into_iter()
-            .map(|(name, ..)| name)
-            .collect();
+        let natives = native::components(&[]);
         for (name, app) in &locket.apps {
-            if release.contains_key(name) || natives.contains(name) {
+            if release.contains_key(name) || natives.contains_key(name) {
                 return Err(Error::Reserved(name.clone()));
             }
             let Some(flake) = apps.get(name) else {
@@ -279,22 +276,7 @@ impl Manifest<'_> {
             components.insert(name.clone(), component);
         }
         let every: Vec<Name> = locket.hosts.keys().cloned().collect();
-        for (name, world, grants) in native::components() {
-            let component = declaration::Component {
-                instance: declaration::Instance {
-                    source: declaration::Source::Native,
-                    world,
-                    settings: BTreeMap::new(),
-                    grants,
-                    memory: None,
-                },
-                hosts: every.clone(),
-                operator: true,
-                hostnames: Vec::new(),
-                sealed: BTreeMap::new(),
-            };
-            components.insert(name, component);
-        }
+        components.extend(native::components(&every));
         let mut hosts = BTreeMap::new();
         let accounts = accounts(locket);
         let mut machines: BTreeMap<Account, Vec<machine::Machine>> = BTreeMap::new();
@@ -1116,8 +1098,8 @@ mod tests {
     #[test]
     fn native_components_run_on_every_host_and_at_the_operators_site() {
         let declaration = Fixture::new().declaration();
-        for (name, ..) in native::components() {
-            let component = &declaration.components[&name];
+        for name in native::components(&[]).keys() {
+            let component = &declaration.components[name];
             assert_eq!(component.hosts, [ARM, EXETER, MAC]);
             assert!(component.operator, "`{name}`");
         }
@@ -1387,8 +1369,8 @@ mod tests {
             .filter(|(_, component)| component.operator)
             .map(|(name, _)| name)
             .collect();
-        let natives = native::components().map(|(name, ..)| name);
-        let mut expected: Vec<&Name> = run.keys().chain(&natives).collect();
+        let natives = native::components(&[]);
+        let mut expected: Vec<&Name> = run.keys().chain(natives.keys()).collect();
         expected.sort();
         assert_eq!(operators, expected);
         for (name, component) in &run {

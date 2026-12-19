@@ -302,7 +302,7 @@ mod tests {
         .start()
         .await
         .expect("the kernel starts");
-        let assignment = Assignment::new(components);
+        let assignment = Assignment::new(components, |name| *name == echo());
         let component = wasmtime::component::Component::new(crate::engine::engine(), CALLER)
             .expect("the component compiles");
         let linker = crate::state::linker(

@@ -32,8 +32,8 @@
 //! admits and which hosts are the database's members. A host's kernel ([`Kernel::host`]) also
 //! derives what it runs from that declaration: the components it assigns to the host, each acting
 //! as itself there. It publishes its status and its components' diagnostics. The operator's
-//! kernel ([`Kernel::operator`]) runs the components the command runs and the native components,
-//! each acting as itself at the operator's site but its own component, `kernel`, which is the
+//! kernel ([`Kernel::operator`]) runs the components the command runs, its own component and
+//! each native component registered with it, each acting as itself at the operator's site but its own component, `kernel`, which is the
 //! operator, and writes its components' standard error to this process's standard error.
 //!
 //! # Linking a component
@@ -101,6 +101,7 @@
 //! [`Declaration::route`]: schema::declaration::Declaration::route
 //! [`Source`]: schema::declaration::Source
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
@@ -144,7 +145,6 @@ pub use sockets::{Sockets, SocketsView, SystemSockets};
 pub use state::State;
 pub use web::{HttpRequest, HttpResponse};
 
-use assignment::Assignment;
 use clock::{Clock, SystemWall};
 use inner::{Identity, Inner};
 use native::Natives;
@@ -204,8 +204,9 @@ impl Kernel {
 
     /// Returns a builder for the operator's kernel of the locket `name`, whose key is `locket`
     /// and whose relay, if it has one, is `relay`. The kernel runs `components`, the components
-    /// the command runs, each with its settings given as values, and the native components,
-    /// whatever declaration it applies. The declarations it applies decide its membership and
+    /// the command runs, each with its settings given as values, its own component `kernel`, and
+    /// each native component registered with it ([`Builder::native`]), whatever declaration it
+    /// applies. The declarations it applies decide its membership and
     /// admit the requests of its components. Its own component, `kernel`, acts as the operator,
     /// and every other acts as itself at the operator's site, with keys derived from the seed of
     /// the site [`OPERATOR`](schema::OPERATOR). `endpoint` must be bound with the locket's key.
@@ -218,8 +219,8 @@ impl Kernel {
         directories: Directories,
     ) -> Builder {
         let identity = Identity::operator(name, locket, relay);
-        let assignment = Assignment::new(components.into_iter().collect());
-        Builder::new(identity, Some(assignment), endpoint, directories)
+        let components = components.into_iter().collect();
+        Builder::new(identity, Some(components), endpoint, directories)
     }
 
     /// Returns the kernel's endpoint id.
@@ -297,8 +298,9 @@ impl Kernel {
 #[must_use]
 pub struct Builder {
     identity: Identity,
-    /// What the kernel runs, or `None` to derive it from each declaration the kernel applies.
-    assignment: Option<Assignment>,
+    /// The components the operator's kernel runs besides the native ones, or `None` for a host's
+    /// kernel, which derives what it runs from each declaration it applies.
+    operator: Option<BTreeMap<Name, Component>>,
     endpoint: net::Endpoint,
     directories: Directories,
     release: Option<PathBuf>,
@@ -326,18 +328,18 @@ impl fmt::Debug for Builder {
 }
 
 impl Builder {
-    /// Returns a builder for the kernel identified by `identity` that runs `assignment`, or what
-    /// each declaration it applies assigns to its host if `assignment` is `None`, with a host's
-    /// defaults.
+    /// Returns a builder for the kernel identified by `identity` that runs `operator` and the
+    /// native components registered with it, or what each declaration it applies assigns to its
+    /// host if `operator` is `None`, with a host's defaults.
     fn new(
         identity: Identity,
-        assignment: Option<Assignment>,
+        operator: Option<BTreeMap<Name, Component>>,
         endpoint: net::Endpoint,
         directories: Directories,
     ) -> Builder {
         Builder {
             identity,
-            assignment,
+            operator,
             endpoint,
             directories,
             release: None,

@@ -138,22 +138,7 @@ pub fn declaration() -> Declaration {
         sealed: BTreeMap::new(),
     };
     components.insert(SITE, site);
-    for (name, world, grants) in native::components() {
-        let native = Component {
-            instance: Instance {
-                source: Source::Native,
-                world,
-                settings: BTreeMap::new(),
-                grants,
-                memory: None,
-            },
-            hosts: every.clone(),
-            operator: true,
-            hostnames: Vec::new(),
-            sealed: BTreeMap::new(),
-        };
-        components.insert(name, native);
-    }
+    components.extend(native::components(&every));
     Declaration {
         locket: LOCKET,
         serial: 1,

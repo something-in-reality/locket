@@ -240,7 +240,7 @@ impl Inner {
     ) -> std::result::Result<(Arc<Inner>, mpsc::Receiver<Diagnostic>), crate::Error> {
         let Builder {
             identity,
-            assignment,
+            operator,
             endpoint,
             directories,
             release,
@@ -254,6 +254,8 @@ impl Inner {
         std::fs::create_dir_all(state.join(native::KERNEL.as_str()))
             .map_err(crate::Error::State)?;
         let host = identity.host().cloned();
+        let assignment = operator
+            .map(|components| Assignment::new(components, |name| natives.contains_key(name)));
         let (diagnostics, published) = mpsc::channel(DIAGNOSTICS);
         let inner = Arc::new_cyclic(|me: &Weak<Inner>| Inner {
             me: me.clone(),
@@ -869,7 +871,7 @@ fn undeclared() -> Error {
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeSet;
 
     use schema::test::{LOCKET, SITE, root};
 
@@ -886,7 +888,8 @@ mod tests {
             root: directory.path().join("root"),
             state: directory.path().join("state"),
         };
-        let kernel = Kernel::operator(LOCKET, locket, None, BTreeMap::new(), endpoint, directories)
+        let components = native::components(&[]);
+        let kernel = Kernel::operator(LOCKET, locket, None, components, endpoint, directories)
             .start()
             .await
             .expect("the kernel starts");

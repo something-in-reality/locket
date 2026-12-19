@@ -3,12 +3,13 @@
 //! A kernel has two inputs: its assignment, and its membership, the declaration it applies, which
 //! decides who it admits and which hosts are the database's members. A host derives both from
 //! the declaration it applies ([`Assignment::of`]). The operator's kernel is given the
-//! components the command places on the operator ([`Assignment::new`]), and its membership is
-//! the running declaration.
+//! components the command places on the operator, to which it adds its own and each native
+//! component registered with it ([`Assignment::new`]), and its membership is the running
+//! declaration.
 
 use std::collections::BTreeMap;
 
-use schema::declaration::{self, Component, Declaration, Instance, Source};
+use schema::declaration::{self, Component, Declaration, Source};
 use schema::{Name, native};
 
 /// The components a kernel runs, and the target of each of their imports.
@@ -63,23 +64,17 @@ impl Assignment {
         })
     }
 
-    /// Returns the assignment of the operator's kernel: `components`, and each native component,
-    /// with each import routed among them and delivered on this kernel.
-    pub(crate) fn new(mut components: BTreeMap<Name, Component>) -> Assignment {
-        for (name, world, grants) in native::components() {
-            components.entry(name).or_insert(Component {
-                instance: Instance {
-                    source: Source::Native,
-                    world,
-                    settings: BTreeMap::new(),
-                    grants,
-                    memory: None,
-                },
-                hosts: Vec::new(),
-                operator: true,
-                hostnames: Vec::new(),
-                sealed: BTreeMap::new(),
-            });
+    /// Returns the assignment of the operator's kernel: `components`, the kernel's own component,
+    /// and each native component for which `registered` returns true, with each import routed
+    /// among them and delivered on this kernel.
+    pub(crate) fn new(
+        mut components: BTreeMap<Name, Component>,
+        registered: impl Fn(&Name) -> bool,
+    ) -> Assignment {
+        let natives = native::components(&[]).into_iter();
+        let assigned = natives.filter(|(name, _)| *name == native::KERNEL || registered(name));
+        for (name, component) in assigned {
+            components.entry(name).or_insert(component);
         }
         let reachable = components.clone();
         Assignment::routed(components, &reachable, |_| At::Here)
@@ -118,7 +113,7 @@ impl Assignment {
 
 #[cfg(test)]
 mod tests {
-    use schema::declaration::World;
+    use schema::declaration::{Instance, World};
     use schema::interface::database::DATABASE;
     use schema::test::{CLOUD, GUEST, SITE, declaration};
 
@@ -214,8 +209,9 @@ mod tests {
     }
 
     #[test]
-    fn the_operator_runs_its_components_and_every_native_with_each_import_here() {
-        let assignment = Assignment::new(BTreeMap::from([caller(&[]), callee(&[])]));
+    fn the_operator_runs_its_components_its_own_and_each_registered_native_with_each_import_here() {
+        let components = BTreeMap::from([caller(&[]), callee(&[])]);
+        let assignment = Assignment::new(components, |name| *name == native::DATABASE);
         let names: Vec<_> = assignment.components.keys().cloned().collect();
         let mut expected = vec![
             callee(&[]).0,
@@ -235,5 +231,12 @@ mod tests {
             (&stored.target, stored.native, &stored.at),
             (&native::DATABASE, true, &At::Here)
         );
+    }
+
+    #[test]
+    fn the_operator_runs_no_native_that_is_not_registered() {
+        let assignment = Assignment::new(BTreeMap::new(), |_| false);
+        let names: Vec<_> = assignment.components.keys().collect();
+        assert_eq!(names, [&native::KERNEL]);
     }
 }

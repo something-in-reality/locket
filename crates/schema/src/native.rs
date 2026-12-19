@@ -2,12 +2,12 @@
 //! each other across hosts.
 //!
 //! A native component is code linked into the kernel, declared like any other component with
-//! [`Source::Native`](crate::declaration::Source::Native). The `locket` command adds each of the
-//! [`components`] to the declaration it signs.
+//! [`Source::Native`]. The `locket` command adds each of the [`components`] to the declaration it
+//! signs.
 
 use std::collections::BTreeMap;
 
-use crate::declaration::{Envelope, Grants, Mode, World};
+use crate::declaration::{Component, Envelope, Grants, Instance, Mode, Source, World};
 use crate::kernel::{Diagnostic, Status};
 use crate::{Event, Name};
 
@@ -18,25 +18,39 @@ pub const KERNEL: Name = Name::from_static("kernel");
 /// a host with the role `replica`, and a client of the primary on any other.
 pub const DATABASE: Name = Name::from_static("database");
 
-/// Returns the name, world and grants of each native component.
+/// Returns each native component by name, as a declaration lists it: on `hosts` and at the
+/// operator's site, with its world and grants.
 ///
-/// The kernel reads `locket.declaration.v8` and publishes `locket.status.v5` and `locket.diagnostic.v3`.
-pub fn components() -> [(Name, World, Grants); 2] {
-    [
-        (
-            KERNEL,
-            kernel(),
-            Grants {
-                topics: BTreeMap::from([
-                    (Envelope::TOPIC, Mode::Read),
-                    (Status::TOPIC, Mode::Write),
-                    (Diagnostic::TOPIC, Mode::Write),
-                ]),
-                ..Grants::default()
-            },
-        ),
-        (DATABASE, database(), Grants::default()),
-    ]
+/// The kernel reads `locket.declaration.v8` and publishes `locket.status.v5` and
+/// `locket.diagnostic.v3`.
+#[must_use]
+pub fn components(hosts: &[Name]) -> BTreeMap<Name, Component> {
+    let component = |world: World, grants: Grants| Component {
+        instance: Instance {
+            source: Source::Native,
+            world,
+            settings: BTreeMap::new(),
+            grants,
+            memory: None,
+        },
+        hosts: hosts.to_vec(),
+        operator: true,
+        hostnames: Vec::new(),
+        sealed: BTreeMap::new(),
+    };
+    let topics = BTreeMap::from([
+        (Envelope::TOPIC, Mode::Read),
+        (Status::TOPIC, Mode::Write),
+        (Diagnostic::TOPIC, Mode::Write),
+    ]);
+    let grants = Grants {
+        topics,
+        ..Grants::default()
+    };
+    BTreeMap::from([
+        (KERNEL, component(kernel(), grants)),
+        (DATABASE, component(database(), Grants::default())),
+    ])
 }
 
 include!(concat!(env!("OUT_DIR"), "/native.rs"));
