@@ -4,10 +4,12 @@
 slow-timeout = { period = "30s", terminate-after = 4 }
 
 # The tests that run iroh on loopback in real time, one at a time, so that none waits on another's
-# handshakes. Each also bounds each step it awaits.
+# handshakes. Each also bounds each step it awaits. They run first, so that their seconds of real
+# time pass beside the other tests rather than after them.
 [test-groups]
 iroh = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = "(package(net) & test(/^iroh::tests::/)) | (binary_id(tests::main) & test(/^kernel::.*iroh/))"
 test-group = "iroh"
+priority = 100
