@@ -700,20 +700,25 @@ impl Declaration {
         route(&self.components, component, interface)
     }
 
-    /// Returns the host that serves a request for `component` sent from `from`: `from` if the
-    /// component runs there, otherwise the component's first host that makes the platform of
-    /// `from` ([`Declaration::makes`]), otherwise its first host.
+    /// Returns the host that serves a request for `component` sent from the host `from`, or from
+    /// the operator's site if `from` is `None`: `from` if the component runs there, otherwise the
+    /// component's first host that makes the platform of `from` ([`Declaration::makes`]),
+    /// otherwise its first host.
     ///
     /// Returns `None` for a component that no host runs.
-    pub fn host<'a>(&'a self, component: &str, from: &'a str) -> Option<&'a str> {
+    pub fn host<'a>(&'a self, component: &str, from: Option<&'a Name>) -> Option<&'a Name> {
         let component = self.components.get(component)?;
-        if component.runs_on(from) {
+        if let Some(from) = from
+            && component.runs_on(from)
+        {
             return Some(from);
         }
-        let from = self.hosts.get(from).map(|host| host.platform);
+        let platform = from
+            .and_then(|from| self.hosts.get(from))
+            .map(|host| host.platform);
         let making = (component.hosts.iter())
-            .find(|host| from.is_some_and(|platform| self.makes(host, platform)));
-        making.or(component.hosts.first()).map(Name::as_str)
+            .find(|host| platform.is_some_and(|platform| self.makes(host, platform)));
+        making.or(component.hosts.first())
     }
 
     /// Returns whether `host` makes `platform`: a builder makes each platform it builds, and any
@@ -1243,10 +1248,12 @@ mod tests {
         let mut declaration = declaration();
         let site = declaration.components.get_mut(&SITE).expect("the app");
         site.hosts = vec![LAPTOP, CLOUD];
-        assert_eq!(declaration.host(&SITE, "laptop"), Some("laptop"));
-        assert_eq!(declaration.host(&SITE, "guest"), Some("cloud"));
-        assert_eq!(declaration.host(&SITE, "elsewhere"), Some("laptop"));
-        assert_eq!(declaration.host("unplaced", "guest"), None);
+        let elsewhere = Name::from_static("elsewhere");
+        assert_eq!(declaration.host(&SITE, Some(&LAPTOP)), Some(&LAPTOP));
+        assert_eq!(declaration.host(&SITE, Some(&GUEST)), Some(&CLOUD));
+        assert_eq!(declaration.host(&SITE, Some(&elsewhere)), Some(&LAPTOP));
+        assert_eq!(declaration.host(&SITE, None), Some(&LAPTOP));
+        assert_eq!(declaration.host("unplaced", Some(&GUEST)), None);
     }
 
     #[test]

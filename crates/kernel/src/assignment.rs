@@ -53,10 +53,10 @@ impl Assignment {
             .map(|(name, component)| (name.clone(), component.clone()))
             .collect();
         Assignment::routed(components, &declaration.components, |target| {
-            let chosen = declaration.host(target, host);
-            match chosen.and_then(|chosen| declaration.hosts.get_key_value(chosen)) {
-                Some((chosen, _)) if chosen == host => At::Here,
-                Some((chosen, _)) => At::Host(chosen.clone()),
+            let chosen = declaration.host(target, Some(host));
+            match chosen.filter(|chosen| declaration.hosts.contains_key(*chosen)) {
+                Some(chosen) if chosen == host => At::Here,
+                Some(chosen) => At::Host(chosen.clone()),
                 None => At::Nowhere,
             }
         })

@@ -815,11 +815,8 @@ impl Inner {
         request: web::HttpRequest,
     ) -> Result<web::HttpResponse> {
         let declaration = self.declaration().ok_or_else(undeclared)?;
-        let from = self.identity.host().map_or("", Name::as_str);
-        let host = declaration.host(app, from);
-        let host: Name = host
-            .ok_or_else(|| Refused::Unplaced(app.to_owned()))?
-            .parse()?;
+        let host = declaration.host(app, self.identity.host()).cloned();
+        let host = host.ok_or_else(|| Refused::Unplaced(app.to_owned()))?;
         let head = self.head(native::KERNEL, app.parse()?, HTTP_HANDLER, "handle");
         let response = self
             .send(head, Some(&host), web::message_of(request))
