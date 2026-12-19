@@ -3,6 +3,7 @@
 use std::io;
 use std::time::Duration;
 
+use fjall::LsmError;
 use schema::database::{Hash, Offset};
 use schema::declaration::Mode;
 use schema::{Name, Principal, TopicName, Transient};
@@ -122,6 +123,9 @@ pub(crate) enum Unanswered {
     /// The instance has applied no declaration.
     #[error("no declaration")]
     Undeclared,
+    /// The member's store does not open: its directory cannot be created or opened.
+    #[error("the database's store does not open")]
+    Unopened(#[source] Failed),
     /// The member stopped: the declaration changed its host's role, or the instance closed.
     #[error("the member stopped")]
     Stopped,
@@ -154,16 +158,16 @@ pub(crate) enum Unanswered {
 }
 
 impl Transient for Error {
-    /// An unavailable database, a failed store, a follower that holds events the primary lacks,
-    /// a body cut short by a transient failure and a subscription whose primary moved may answer
-    /// if asked again.
+    /// An unavailable database, a store that failed for a transient cause ([`Failed`]), a
+    /// follower that holds events the primary lacks, a body cut short by a transient failure and
+    /// a subscription whose primary moved may answer if asked again.
     fn is_transient(&self) -> bool {
         match self {
             Error::Unavailable(_)
-            | Error::Store(_)
             | Error::Behind { .. }
             | Error::Diverged { .. }
             | Error::Moved { .. } => true,
+            Error::Store(failed) => failed.is_transient(),
             Error::Body(error) => error.is_transient(),
             Error::Denied { .. }
             | Error::Invalid(_)
@@ -208,6 +212,44 @@ pub enum Failed {
     Bodies(object_store::Error),
 }
 
+impl Failed {
+    /// Returns whether the store may succeed if asked again: where a file operation was
+    /// interrupted, timed out, or found the disk full or busy; where fjall's database is locked by
+    /// another opening; and where the bucket did not answer, or did not yet admit the token
+    /// federated for it, which the vendor accepts only once it learns of a new writer. A missing
+    /// file, a refused permission, a poisoned or damaged database and a request the bucket
+    /// refuses as invalid fail again.
+    fn is_transient(&self) -> bool {
+        match self {
+            Failed::Io(error)
+            | Failed::Events(
+                fjall::Error::Io(error) | fjall::Error::Storage(LsmError::Io(error)),
+            ) => io_transient(error),
+            Failed::Events(error) => matches!(error, fjall::Error::Locked),
+            Failed::Bodies(error) => matches!(
+                error,
+                object_store::Error::Generic { .. }
+                    | object_store::Error::JoinError { .. }
+                    | object_store::Error::PermissionDenied { .. }
+                    | object_store::Error::Unauthenticated { .. }
+            ),
+        }
+    }
+}
+
+/// Returns whether a file operation that failed with `error` may succeed if attempted again.
+fn io_transient(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::Interrupted
+            | io::ErrorKind::WouldBlock
+            | io::ErrorKind::TimedOut
+            | io::ErrorKind::StorageFull
+            | io::ErrorKind::QuotaExceeded
+            | io::ErrorKind::ResourceBusy
+    )
+}
+
 /// Why the member's store is unreadable.
 #[derive(Debug, thiserror::Error)]
 pub enum Unreadable {
@@ -233,3 +275,31 @@ pub enum Unreadable {
 
 /// The database's result.
 pub(crate) type Result<T, E = Error> = std::result::Result<T, E>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_store_is_transient_only_for_a_transient_cause() {
+        let io = |kind| Error::from(io::Error::from(kind));
+        assert!(io(io::ErrorKind::TimedOut).is_transient());
+        assert!(io(io::ErrorKind::StorageFull).is_transient());
+        assert!(!io(io::ErrorKind::NotFound).is_transient());
+        assert!(!io(io::ErrorKind::PermissionDenied).is_transient());
+        let events = |error| Error::Store(Failed::Events(error));
+        assert!(events(fjall::Error::Locked).is_transient());
+        assert!(events(fjall::Error::Io(io::ErrorKind::Interrupted.into())).is_transient());
+        assert!(!events(fjall::Error::Poisoned).is_transient());
+        let generic = object_store::Error::Generic {
+            store: "GCS",
+            source: "connection reset".into(),
+        };
+        assert!(Error::from(generic).is_transient());
+        let missing = object_store::Error::NotFound {
+            path: "bodies/a".to_owned(),
+            source: "404".into(),
+        };
+        assert!(!Error::from(missing).is_transient());
+    }
+}

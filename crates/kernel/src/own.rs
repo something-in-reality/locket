@@ -88,9 +88,10 @@ impl Routed {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Reject`] if it has none.
+/// Returns [`Error::Retry`] if it has none: the database's own instances call a response
+/// without its stream unanswered, which a request asked again may not be.
 fn stream<T>(response: Message<T>) -> Result<BoxStream<'static, Result<Bytes>>> {
-    let unstreamed = || Error::Reject("the database answered no stream".into());
+    let unstreamed = || Error::Retry("the database answered no stream".into());
     response.streams.into_iter().next().ok_or_else(unstreamed)
 }
 

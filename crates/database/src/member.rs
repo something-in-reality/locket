@@ -136,6 +136,16 @@ impl std::fmt::Debug for Member {
     }
 }
 
+/// Returns `error`, the store's failure to open, as the database unavailable until the store
+/// opens: a directory that cannot be created or opened, as on a disk a person repairs, is
+/// attempted again, and a store of another format stays refused.
+fn unopened(error: Error) -> Error {
+    match error {
+        Error::Store(failed) => Error::unavailable(Unanswered::Unopened(failed)),
+        error => error,
+    }
+}
+
 impl Member {
     /// Starts the member of the instance `shared` as `role`, over `store`, which it opens if it
     /// is `None`. A primary whose store holds no event starts only once every follower answers
@@ -143,7 +153,8 @@ impl Member {
     ///
     /// # Errors
     ///
-    /// Returns the store's failure to open, and the errors of [`Member::begin`].
+    /// Returns [`Error::Unavailable`] while the store's directory cannot be created or opened,
+    /// [`Error::Corrupt`] for a store of another format, and the errors of [`Member::begin`].
     async fn start(
         shared: &Arc<Shared>,
         role: Role,
@@ -158,8 +169,11 @@ impl Member {
             Some(store) => Arc::clone(store),
             None => {
                 let directory = shared.directory.join("store");
-                crate::blocking(|| std::fs::create_dir_all(&directory))?;
-                let opened = Arc::new(crate::blocking(|| Store::open(&directory))?);
+                let opened = crate::blocking(|| {
+                    std::fs::create_dir_all(&directory)?;
+                    Store::open(&directory)
+                });
+                let opened = Arc::new(opened.map_err(unopened)?);
                 *store = Some(Arc::clone(&opened));
                 opened
             }
