@@ -425,7 +425,8 @@ platform's image, as a stream, and the host's credential, which no plan carries.
 granted only what it needs to reach its vendor: an API host and its token. It records itself as the
 *owner* of each resource it creates and changes nothing it does not own. A bucket's access is
 federated where the vendor supports it: the vendor exchanges the token of the component that writes
-the bucket, issued by the locket's relay, so no vendor key is stored.
+the bucket, issued by the locket's relay, and admits that component's key only for its own
+subject, so no vendor key is stored and no writer reaches another's bucket.
 
 ## The command
 
