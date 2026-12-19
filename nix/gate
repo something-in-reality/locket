@@ -90,9 +90,9 @@ if ! flock --nonblock 9; then
 fi
 echo "$top" >"$cache/gate.lock"
 
-# Prints each component's crate: each crate of components/, alone or in the directory of its area.
+# Prints each component's crate.
 components() {
-  dirname components/*/Cargo.toml components/*/*/Cargo.toml
+  bash nix/scripts/component.sh crates
 }
 
 # Prints each file of the worktree that the dep-info files $@ list, which cargo writes beside each

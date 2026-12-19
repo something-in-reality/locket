@@ -2,6 +2,9 @@
 # A component of a Cargo workspace built for wasm32-wasip3, as the release, an app's flake and the
 # gate build and lay it out.
 #
+#   component.sh crates
+#       Prints each component's crate directory in the workspace: each crate of components/, alone
+#       or in the directory of its area.
 #   component.sh packages <crate>[#<name>]...
 #       Prints cargo's `-p` of the package of each crate directory, by its path:
 #       `-p path+file://<directory>[#<name>]`, the name being the directory's own where none is
@@ -14,6 +17,9 @@
 set -euo pipefail
 
 case "${1-}" in
+  crates)
+    dirname components/*/Cargo.toml components/*/*/Cargo.toml
+    ;;
   packages)
     shift
     for crate in "$@"; do
@@ -35,7 +41,7 @@ case "${1-}" in
     fi
     ;;
   *)
-    echo "usage: component.sh packages <crate>[#<name>]... | component.sh layout <built> <name> <crate> <into>" >&2
+    echo "usage: component.sh crates | component.sh packages <crate>[#<name>]... | component.sh layout <built> <name> <crate> <into>" >&2
     exit 2
     ;;
 esac
