@@ -64,18 +64,19 @@ interface probe {
     /// `locket:kernel/identity`'s `open` of the item `name`.
     open: async func(name: string) -> result<option<list<u8>>, error>;
 
-    /// A put's body: its bytes, and whether its future is `ok`, or dropped unwritten.
+    /// A put's body: its bytes, and whether its writer finishes them, or drops them unfinished.
     record body {
         bytes: list<u8>,
         finished: bool,
     }
 
-    /// `locket:database`'s `append` of one put, `value` as the newest of `key` on `topic`, with
-    /// `body` as its body where it has one: its offset, or the database's error.
+    /// The append of one put through the crate `locket`'s `Database`, `value` as the newest of
+    /// `key` on `topic`, with `body` written through its `Contents` where it has one: its offset,
+    /// or the database's error.
     append: async func(topic: string, key: string, value: list<u8>, body: option<body>) -> result<result<u64, error>, error>;
 
-    /// `locket:database`'s `read` of the body `hash`, read to its end: its bytes, or how its
-    /// future ended.
+    /// The read of the body `hash` through the crate `locket`'s `Database`, collected to its end
+    /// by its `Contents`: its bytes, or how they ended.
     read: async func(hash: list<u8>) -> result<result<list<u8>, error>, error>;
 
     /// The table the crate `locket` folds of a `newest` subscription to `locket.certificate.v4`,

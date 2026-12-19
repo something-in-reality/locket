@@ -14,7 +14,8 @@ crate-type = ["cdylib"]
 
 [dependencies]
 futures.workspace = true
-# `Topic` and `Subscription`, and `schema`'s `Table`, which `fold` folds with.
+# The database as an app reaches it: `Database` and `Contents`, through which `append` and `read`
+# write and read a body, and `Topic`, `Subscription` and `schema`'s `Table`, which `fold` folds with.
 locket.workspace = true
 # `wasi:filesystem`'s flags.
 wit-bindgen = { workspace = true, features = ["bitflags"] }

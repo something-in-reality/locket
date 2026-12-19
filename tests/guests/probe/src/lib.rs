@@ -6,7 +6,6 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use ::locket::types::Error;
 use bindings::{exports, locket, wasi, wit_future, wit_stream};
 use exports::test::probe::probe::{Body, Guest};
-use locket::database::database;
 use locket::kernel::identity;
 use wasi::clocks::system_clock::{self, Instant};
 use wasi::config::store as config;
@@ -116,11 +115,6 @@ fn below(path: &str) -> Option<(Descriptor, String)> {
     Some((directory, below))
 }
 
-/// Returns the end of a body whose future was dropped without being written.
-fn unfinished() -> Result<(), Error> {
-    Err(Error::Reject("the body is unfinished".to_owned()))
-}
-
 impl Guest for Probe {
     async fn now() -> Result<Instant, Error> {
         Ok(system_clock::now())
@@ -136,11 +130,11 @@ impl Guest for Probe {
 
     async fn allocate(size: u64) -> Result<(), Error> {
         let size = usize::try_from(size).map_err(|_| Error::Reject("too large".to_owned()))?;
-        let mut held = vec![0_u8; size];
-        for (at, byte) in held.iter_mut().enumerate() {
+        let mut bytes = vec![0_u8; size];
+        for (at, byte) in bytes.iter_mut().enumerate() {
             *byte = at as u8;
         }
-        std::hint::black_box(&held);
+        std::hint::black_box(&bytes);
         Ok(())
     }
 
@@ -208,13 +202,13 @@ impl Guest for Probe {
         let (trailers, ended) = wit_future::new(|| Ok(None));
         drop(trailers);
         let (request, _sent) = Request::new(Fields::new(), None, ended, None);
-        let stated = [
+        let set = [
             request.set_method(&Method::Get),
             request.set_scheme(Some(&scheme)),
             request.set_authority(Some(authority)),
             request.set_path_with_query(Some(path)),
         ];
-        if stated.iter().any(Result::is_err) {
+        if set.iter().any(Result::is_err) {
             return Err(unparsed());
         }
         let sent = wasi::http::client::send(request).await;
@@ -272,24 +266,25 @@ impl Guest for Probe {
         value: Vec<u8>,
         body: Option<Body>,
     ) -> Result<Result<u64, Error>, Error> {
+        use ::locket::schema::database::{Database as _, Put};
+        use ::locket::{Contents, Database};
+
+        let topic = topic
+            .parse()
+            .map_err(|error| Error::Reject(format!("{error}")))?;
         let (contents, write) = match body {
             Some(Body { bytes, finished }) => {
-                let (mut stream, read) = wit_stream::new::<u8>();
-                let (end, ended) = wit_future::new::<Result<(), Error>>(unfinished);
+                let (contents, mut writer) = Contents::writer();
                 let write = async move {
-                    stream.write_all(bytes).await;
-                    drop(stream);
-                    if finished {
-                        drop(end.write(Ok(())).await);
-                    } else {
-                        drop(end);
+                    if writer.write(bytes).await.is_ok() && finished {
+                        writer.finish().await;
                     }
                 };
-                (Some((read, ended)), Some(write))
+                (Some(contents), Some(write))
             }
             None => (None, None),
         };
-        let put = database::Put {
+        let put = Put {
             topic,
             key: Some(key),
             value: Some(value),
@@ -301,18 +296,18 @@ impl Guest for Probe {
                 write.await;
             }
         };
-        let (appended, ()) = futures::join!(database::append(vec![put]), write);
+        let (appended, ()) = futures::join!(Database.append(vec![put]), write);
         let conflicted = |_| Error::Reject("an unconditional append conflicted".to_owned());
-        Ok(appended.and_then(|appended| appended.map_err(conflicted)))
+        Ok(appended.and_then(|appended| appended.map(u64::from).map_err(conflicted)))
     }
 
     async fn read(hash: Vec<u8>) -> Result<Result<Vec<u8>, Error>, Error> {
-        let read = async {
-            let (stream, ended) = database::read(hash).await?;
-            let bytes = drain(stream).await;
-            ended.await?;
-            Ok(bytes)
-        };
+        use ::locket::Database;
+        use ::locket::schema::database::{Database as _, Hash};
+
+        let hash = <[u8; 32]>::try_from(hash)
+            .map_err(|_| Error::Reject("a hash is 32 bytes".to_owned()))?;
+        let read = async { Database.read(&Hash(hash)).await?.collect().await };
         Ok(read.await)
     }
 
