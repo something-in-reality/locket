@@ -89,7 +89,7 @@ impl From<Record> for Stored {
 
 /// The offset of the last event, and its time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-struct Position {
+pub(crate) struct Position {
     offset: Offset,
     time: u64,
 }
@@ -98,10 +98,10 @@ struct Position {
 type Slot = (TopicName, Option<String>);
 
 /// The newest event of a [`Slot`]: its offset, and whether it has a value.
-type Newest = (Offset, bool);
+pub(crate) type Newest = (Offset, bool);
 
 /// An event as the log names it: its topic, and whether it ends its batch.
-type Logged = (TopicName, bool);
+pub(crate) type Logged = (TopicName, bool);
 
 /// What expiry does with a key whose newest event, one with a value, expires.
 #[derive(Debug, Clone, Copy)]
@@ -843,12 +843,6 @@ impl<'a> Change<'a> {
 /// Returns the value postcard encodes in `bytes`, or [`Error::Corrupt`].
 fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     schema::decode(bytes).map_err(|error| Error::Corrupt(Unreadable::Value(error)))
-}
-
-/// Decodes `bytes` as a [`Position`] and returns its encoding, for the fuzz target `database`.
-#[cfg(fuzzing)]
-pub(crate) fn position(bytes: &[u8]) -> Option<Vec<u8>> {
-    crate::fuzz::encoded::<Position>(bytes)
 }
 
 /// Returns the eight big-endian bytes of `offset`: the key of `log`, and the end of the keys of
