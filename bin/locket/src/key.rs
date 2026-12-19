@@ -178,15 +178,18 @@ fn words(path: &Path, out: Option<&mut (dyn Write + Send)>) -> Result<Id<Root>> 
 /// The number of words on each line of [`rows`].
 const ROW: usize = 6;
 
-/// Returns `words`, separated by spaces, as lines of [`ROW`] words numbered from 1.
+/// Returns `words`, separated by spaces, as lines of [`ROW`] words numbered from 1. The words are
+/// written only into the returned string, which is zeroized when dropped.
 fn rows(words: &str) -> Zeroizing<String> {
+    use std::fmt::Write as _;
+
     let mut text = Zeroizing::new(String::new());
     for (index, word) in words.split(' ').enumerate() {
         let column = index % ROW;
         if column > 0 {
             text.push(' ');
         }
-        text.push_str(&format!("{:>2} {word:<8}", index + 1));
+        write!(text, "{:>2} {word:<8}", index + 1).expect("a string accepts every write");
         if column == ROW - 1 {
             while text.ends_with(' ') {
                 text.pop();
