@@ -281,7 +281,7 @@ impl Kind for Pools {
         Resource {
             kind: POOL.to_owned(),
             name: pool.id.clone(),
-            state: Some(providers.join("; ")),
+            state: providers.join("; "),
         }
     }
 
@@ -420,7 +420,7 @@ impl Kind for Bindings {
         Resource {
             kind: BINDING.to_owned(),
             name: format!("{} {}", binding.bucket, binding.subject),
-            state: Some(ROLE.to_owned()),
+            state: ROLE.to_owned(),
         }
     }
 

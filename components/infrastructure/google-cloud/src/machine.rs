@@ -787,7 +787,7 @@ pub(crate) fn resource(machine: &Machine) -> Resource {
     Resource {
         kind: KIND.to_owned(),
         name: machine.host.clone(),
-        state: Some(state),
+        state,
     }
 }
 
@@ -848,11 +848,10 @@ pub(crate) fn check(stated: &[Machine], listed: &Listed, locket: &Locket) -> Res
 /// Returns the refusal of the resource `name` of `kind`, which the project contains and the
 /// locket did not create.
 fn unowned(kind: &str, name: &str) -> Refused {
-    Refused::Unowned(Resource {
+    Refused::Unowned {
         kind: kind.to_owned(),
         name: name.to_owned(),
-        state: None,
-    })
+    }
 }
 
 /// Returns the body of the creation of the instance of `machine`, whose settings are `settings`,
@@ -1297,8 +1296,8 @@ mod tests {
         let stated = steps(FORGE, Some(&machine), &listed, &locket());
         assert_matches!(
             stated,
-            Err(Error::Refused(Refused::Unowned(resource)))
-                if resource.kind == "address" && resource.name == NAME
+            Err(Error::Refused(Refused::Unowned { kind, name }))
+                if kind == "address" && name == NAME
         );
     }
 

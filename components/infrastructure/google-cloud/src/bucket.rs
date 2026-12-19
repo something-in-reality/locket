@@ -77,10 +77,10 @@ pub(crate) fn resource(bucket: &Stored) -> Resource {
     Resource {
         kind: KIND.to_owned(),
         name: bucket.name.clone(),
-        state: Some(format!(
+        state: format!(
             "location={} storage-class={}",
             bucket.location, bucket.class
-        )),
+        ),
     }
 }
 

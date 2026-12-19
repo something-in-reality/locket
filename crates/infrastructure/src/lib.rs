@@ -158,8 +158,13 @@ pub trait Kind {
 pub enum Refused {
     /// The account contains a thing with the name of a configured thing, and the locket does not
     /// own it.
-    #[error("{} `{}` exists and is not owned by this locket", .0.kind, .0.name)]
-    Unowned(Resource),
+    #[error("{kind} `{name}` exists and is not owned by this locket")]
+    Unowned {
+        /// The thing's kind.
+        kind: String,
+        /// The thing's name.
+        name: String,
+    },
 }
 
 impl Transient for Refused {
@@ -278,7 +283,10 @@ fn paired<K: Kind>(
             .then_some(resource)
     });
     if let Some(resource) = taken {
-        return Err(Refused::Unowned(resource.clone()));
+        return Err(Refused::Unowned {
+            kind: resource.kind.clone(),
+            name: resource.name.clone(),
+        });
     }
     let held: Vec<(Resource, K::Resource)> = listed
         .into_iter()
@@ -529,7 +537,7 @@ mod tests {
         Resource {
             kind: kind.into(),
             name: name.into(),
-            state: Some(state.into()),
+            state: state.into(),
         }
     }
 
@@ -603,7 +611,7 @@ mod tests {
             thing: &Resource,
             content: &'static str,
         ) -> Result<()> {
-            if thing.state.as_deref() == Some("refused") {
+            if thing.state == "refused" {
                 return Err(Error::Reject("refused".into()));
             }
             account.held.borrow_mut().push(Held::owned(thing.clone()));
@@ -635,14 +643,18 @@ mod tests {
         let setting = |state: &str| Resource {
             kind: "setting".into(),
             name: "ssl".into(),
-            state: Some(state.into()),
+            state: state.into(),
         };
         let held = vec![Held {
             thing: setting("full"),
             owned: false,
         }];
         let planned = changes::<Things>(&[setting("strict")], held);
-        assert_eq!(planned, Err(Refused::Unowned(setting("strict"))));
+        let unowned = Refused::Unowned {
+            kind: "setting".into(),
+            name: "ssl".into(),
+        };
+        assert_eq!(planned, Err(unowned));
     }
 
     #[test]
@@ -650,7 +662,7 @@ mod tests {
         let setting = |name: &str| Resource {
             kind: "setting".into(),
             name: name.into(),
-            state: Some("on".into()),
+            state: "on".into(),
         };
         let unowned = Held {
             thing: setting("ipv6"),
@@ -666,7 +678,7 @@ mod tests {
         let thing = |kind: &str, state: &str| Resource {
             kind: kind.into(),
             name: "forge".into(),
-            state: Some(state.into()),
+            state: state.into(),
         };
         let update = |kind: &str| Update {
             from: thing(kind, "zone=a"),
@@ -693,7 +705,7 @@ mod tests {
         let stated = [Resource {
             kind: "setting".into(),
             name: "ssl".into(),
-            state: Some("strict".into()),
+            state: "strict".into(),
         }];
         let account = Memory::default();
         let planned = plan::<Things>(&account, &stated).await.expect("a plan");
@@ -710,7 +722,7 @@ mod tests {
         let stated = [Resource {
             kind: "record".into(),
             name: "a".into(),
-            state: Some("refused".into()),
+            state: "refused".into(),
         }];
         let account = Memory::default();
         let planned = plan::<Things>(&account, &stated).await.expect("a plan");
@@ -723,7 +735,7 @@ mod tests {
         let stated = [Resource {
             kind: "machine".into(),
             name: "forge".into(),
-            state: Some("zone=a".into()),
+            state: "zone=a".into(),
         }];
         let account = Memory::default();
         let planned = plan::<Things>(&account, &stated).await.expect("a plan");
@@ -737,7 +749,7 @@ mod tests {
         let stated = [Resource {
             kind: "machine".into(),
             name: "forge".into(),
-            state: Some("zone=a".into()),
+            state: "zone=a".into(),
         }];
         let account = Memory::default();
         let planned = plan::<Things>(&account, &stated).await.expect("a plan");
@@ -747,9 +759,9 @@ mod tests {
         assert_eq!(*account.made_from.borrow(), Vec::<&str>::new());
     }
 
-    /// Returns any thing of two kinds, three names and three states, or no state.
+    /// Returns any thing of two kinds, three names and three states.
     fn any_thing() -> impl Strategy<Value = Resource> {
-        let state = proptest::option::of(select(["1", "2", "3"].as_slice()));
+        let state = select(["1", "2", "3"].as_slice());
         let thing = (
             select(["record", "machine"].as_slice()),
             select(["a", "b", "c"].as_slice()),
@@ -757,7 +769,7 @@ mod tests {
         (thing, state).prop_map(|((kind, name), state)| Resource {
             kind: kind.into(),
             name: name.into(),
-            state: state.map(Into::into),
+            state: state.into(),
         })
     }
 
@@ -808,7 +820,7 @@ mod tests {
             held in any_account(),
         ) {
             let refused = changes::<Things>(&stated, held.clone());
-            prop_assert_eq!(matches!(refused, Err(Refused::Unowned(_))), taken(&stated, &held));
+            prop_assert_eq!(matches!(refused, Err(Refused::Unowned { .. })), taken(&stated, &held));
         }
 
         #[test]

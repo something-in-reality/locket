@@ -18,9 +18,9 @@ pub struct InvalidState {
     pub kind: String,
     /// The thing's name.
     pub name: String,
-    /// Why the state does not parse, or `None` if the thing has no state.
+    /// Why the state does not parse.
     #[source]
-    pub source: Option<serde_json::Error>,
+    pub source: serde_json::Error,
 }
 
 impl Transient for InvalidState {
@@ -35,7 +35,7 @@ pub fn resource(kind: &str, name: &str, value: &Value) -> Resource {
     Resource {
         kind: kind.to_owned(),
         name: name.to_owned(),
-        state: Some(value.to_string()),
+        state: value.to_string(),
     }
 }
 
@@ -43,15 +43,13 @@ pub fn resource(kind: &str, name: &str, value: &Value) -> Resource {
 ///
 /// # Errors
 ///
-/// [`InvalidState`] if it has no state, or its state is not valid JSON.
+/// [`InvalidState`] if its state is not valid JSON.
 pub fn state(resource: &Resource) -> Result<Value, InvalidState> {
-    let invalid = |source| InvalidState {
+    serde_json::from_str(&resource.state).map_err(|source| InvalidState {
         kind: resource.kind.clone(),
         name: resource.name.clone(),
         source,
-    };
-    let state = resource.state.as_deref().ok_or_else(|| invalid(None))?;
-    serde_json::from_str(state).map_err(|error| invalid(Some(error)))
+    })
 }
 
 /// Returns `held` in the form used by `stated`.
@@ -165,15 +163,7 @@ mod tests {
     #[test]
     fn a_state_that_is_not_json_is_invalid() {
         let mut thing = resource("setting", "ssl", &json!("full"));
-        thing.state = Some("{".to_owned());
-        assert_matches!(
-            state(&thing),
-            Err(InvalidState {
-                source: Some(_),
-                ..
-            })
-        );
-        thing.state = None;
-        assert_matches!(state(&thing), Err(InvalidState { source: None, .. }));
+        thing.state = "{".to_owned();
+        assert_matches!(state(&thing), Err(InvalidState { .. }));
     }
 }

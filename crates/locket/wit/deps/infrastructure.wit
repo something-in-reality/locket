@@ -25,9 +25,8 @@ interface types {
         /// Its name in the account, unique within its kind: `forge`, `www.example.org A`, `ssl`.
         name: string,
 
-        /// Its state as held or stated, as the vendor writes it: `"strict"`, or none if it has
-        /// no state besides its name.
-        state: option<string>,
+        /// Its state as it exists or is configured, as the vendor writes it: `"strict"`.
+        state: string,
     }
 
     /// A resource as the account holds it, and as it is stated.

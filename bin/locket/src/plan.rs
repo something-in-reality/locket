@@ -993,7 +993,7 @@ mod tests {
         let record = |name: &str| Resource {
             kind: "record".to_owned(),
             name: name.to_owned(),
-            state: Some("192.0.2.1".to_owned()),
+            state: "192.0.2.1".to_owned(),
         };
         let created = Change::Create(record("www.example.org A"));
         let other = Change::Create(record("mail.example.org A"));
@@ -1016,7 +1016,7 @@ mod tests {
         let created = Change::Create(Resource {
             kind: "record".to_owned(),
             name: "www.example.org A".to_owned(),
-            state: Some("192.0.2.1".to_owned()),
+            state: "192.0.2.1".to_owned(),
         });
         let left = Outcome::Left("the account changed since the plan was approved".to_owned());
         let lines = [

@@ -282,11 +282,7 @@ impl fmt::Display for dns::Record {
 impl fmt::Display for Resource {
     /// Writes the kind, name and state of the resource, such as `setting ssl "strict"`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", self.kind, self.name)?;
-        if let Some(state) = &self.state {
-            write!(f, " {state}")?;
-        }
-        Ok(())
+        write!(f, "{} {} {}", self.kind, self.name, self.state)
     }
 }
 
