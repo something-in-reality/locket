@@ -621,9 +621,6 @@ impl Declared {
                 .entry(host)
                 .or_default()
                 .push(format!("{directory}/token {}", access.audience));
-            if !component.grants.audiences.contains(&access.audience) {
-                component.grants.audiences.push(access.audience.clone());
-            }
         }
         for (name, component) in &mut declaration.components {
             for (host, lines) in tokens.remove(name).unwrap_or_default() {

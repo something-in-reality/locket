@@ -44,7 +44,7 @@ pub struct State {
     config: WasiConfigVariables,
     /// The context of each native component the component imports, as each connected it.
     extensions: http::Extensions,
-    /// The signer of `locket:kernel/identity`: the component's key, limited to its grant's audiences.
+    /// The signer of `locket:kernel/identity`: the component's keys.
     pub(crate) identity: Signer,
     /// The host's programs, which `locket:kernel/proc` runs for a component granted `unsafe`.
     pub(crate) proc: Arc<dyn Proc>,
@@ -145,7 +145,7 @@ impl State {
             },
             config: crate::setting::variables(&inner.identity, name, component, state.as_deref())?,
             extensions,
-            identity: Signer::new(inner, name, Some(grants.audiences.clone())),
+            identity: Signer::of(&inner.identity, name, inner.clock.clone()),
             proc: inner.proc.clone(),
             sockets: Arc::clone(&inner.sockets),
             memory: Memory {

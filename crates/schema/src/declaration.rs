@@ -540,8 +540,6 @@ pub struct Grants {
     /// `https`, at the specified port or at 443 if none is specified.
     #[serde_as(as = "Vec<DisplayFromStr>")]
     pub http: Vec<Authority>,
-    /// `locket:kernel/identity`: the audiences that the component requests tokens for.
-    pub audiences: Vec<String>,
     /// `locket:database`: the topics that the component reads or writes. Reading an event grants
     /// reading its body.
     #[serde_as(as = "BTreeMap<_, IfIsHumanReadable<DisplayFromStr>>")]
@@ -556,7 +554,6 @@ impl Default for Grants {
             sockets: false,
             state: false,
             http: Vec::new(),
-            audiences: Vec::new(),
             topics: BTreeMap::new(),
         }
     }
@@ -581,10 +578,6 @@ impl Schema for Grants {
             },
             &NamedValue {
                 name: "http",
-                ty: <Vec<String>>::SCHEMA,
-            },
-            &NamedValue {
-                name: "audiences",
                 ty: <Vec<String>>::SCHEMA,
             },
             &NamedValue {
@@ -871,14 +864,13 @@ mod tests {
             sockets: _,
             state: _,
             http: _,
-            audiences: _,
             topics: _,
         } = Grants::default();
         let DataModelType::Struct(fields) = Grants::SCHEMA.ty else {
             panic!("the grants are a struct");
         };
         let names: Vec<&str> = fields.iter().map(|field| field.name).collect();
-        let stated = ["unsafe", "sockets", "state", "http", "audiences", "topics"];
+        let stated = ["unsafe", "sockets", "state", "http", "topics"];
         assert_eq!(names, stated);
     }
 
@@ -1357,7 +1349,7 @@ mod tests {
     #[test]
     fn the_format_belongs_to_the_declarations_shape() {
         let shape = hex(&crate::schema_hash::<Declaration>());
-        expect!["format 1: 3782f7f57ab250c3"].assert_eq(&format!("format {FORMAT}: {shape}"));
+        expect!["format 1: 14db3749d2c3a78d"].assert_eq(&format!("format {FORMAT}: {shape}"));
     }
 
     #[test]
@@ -1365,15 +1357,15 @@ mod tests {
         expect![[r#"
             Envelope 508384c7573d03f6
             System 041a81326827d4dc
-            Declaration 3782f7f57ab250c3
+            Declaration 14db3749d2c3a78d
             Host 3d9f505c5c9abad6
             Platform 4ca45adfd164c8cd
             Machine b8be30b0b91c6c78
-            Component 189b2f95198ad700
+            Component ab8b57208f0c0340
             Source 7b97a36c0cd0e7c5
             World 8f906a1f47187c91
             Setting 7abaeaeaa71feb77
-            Grants 09689e0622243617
+            Grants 9a2bd8eac5e89a1f
             Mode 1d104b3630824737
             Forward 536f9e577be55cad
             Tls 768569c6ee8816d3

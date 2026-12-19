@@ -39,7 +39,7 @@ const GITHUB: &str = "api.github.com";
 /// The host of Cloudflare's API, which the Cloudflare stand-in serves.
 const CLOUDFLARE: &str = "api.cloudflare.com";
 
-/// The audience a test grants the probe tokens for.
+/// The audience of a token a test requests.
 const AUDIENCE: &str = "https://sts.example.org";
 
 /// The hostname of the relay a locket configures to issue its tokens.
@@ -314,56 +314,39 @@ fn a_component_without_the_sockets_grant_opens_no_socket() {
     });
 }
 
-/// The `[grants]` line that grants the probe tokens for [`AUDIENCE`].
-fn audiences() -> String {
-    format!("audiences = [\"{AUDIENCE}\"]")
-}
-
 #[test]
-fn a_token_is_issued_by_the_lockets_relay_only_for_a_granted_audience() {
+fn a_token_carries_the_callers_principal_for_any_audience() {
     each_seed(async || {
         let relayed = Locket {
             relay: Some(RELAY),
             ..locket()
         };
-        let (sim, probe) = placed(relayed, &audiences()).await;
-        let token = |audience: &str| Token {
-            audience: audience.to_owned(),
-        };
+        let (sim, probe) = placed(relayed, "").await;
         let operator = sim.operator();
-        let issued = operator
-            .call(&probe, token(AUDIENCE))
-            .await
-            .expect("a token");
-        let claims = issued.split('.').nth(1).expect("a token's claims");
-        let claims = URL_SAFE_NO_PAD.decode(claims).expect("base64url");
-        let claims: serde_json::Value = serde_json::from_slice(&claims).expect("JSON");
-        let root = schema::test::root(sim.seed());
-        let claims = Claims::new(
-            format!("https://{RELAY}"),
-            Principal::Component(probe.clone()).to_string(),
-            AUDIENCE.to_owned(),
-            claims["iat"].as_u64().expect("the time it was issued"),
-        );
-        let names = Names {
-            locket: schema::test::LOCKET,
-            host: GUEST,
-        };
-        let seed = Credential::new(&root, names, None)
-            .seed()
-            .component(&probe.component);
-        assert_eq!(issued, identity::token(&seed.p256_key(), &claims));
-        let refused = operator
-            .call(&probe, token("https://other.example.org"))
-            .await;
-        assert_matches!(refused, Err(schema::Error::Reject(_)));
+        let key = seed(&sim, &probe).p256_key();
+        for audience in [AUDIENCE, "https://other.example.org"] {
+            let token = Token {
+                audience: audience.to_owned(),
+            };
+            let issued = operator.call(&probe, token).await.expect("a token");
+            let claims = issued.split('.').nth(1).expect("a token's claims");
+            let claims = URL_SAFE_NO_PAD.decode(claims).expect("base64url");
+            let claims: serde_json::Value = serde_json::from_slice(&claims).expect("JSON");
+            let claims = Claims::new(
+                format!("https://{RELAY}"),
+                Principal::Component(probe.clone()).to_string(),
+                audience.to_owned(),
+                claims["iat"].as_u64().expect("the time it was issued"),
+            );
+            assert_eq!(issued, identity::token(&key, &claims));
+        }
     });
 }
 
 #[test]
 fn a_locket_that_states_no_relay_issues_no_token() {
     each_seed(async || {
-        let (sim, probe) = started(&audiences()).await;
+        let (sim, probe) = started("").await;
         let token = Token {
             audience: AUDIENCE.to_owned(),
         };

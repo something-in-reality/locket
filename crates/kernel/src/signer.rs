@@ -14,7 +14,7 @@ use wasmtime_wasi::HostWallClock;
 
 use crate::bindings::identity as served;
 use crate::clock::Clock;
-use crate::inner::{Identity, Inner};
+use crate::inner::Identity;
 use crate::state::State;
 
 /// The seed a component's named keys are derived from: the component's own seed on a host, and
@@ -43,8 +43,8 @@ impl Named {
 }
 
 /// The keys and claims a principal signs with: the P-256 key for its tokens, the seed of its
-/// named keys, the tokens' issuer, the principal as the tokens' subject, and the audiences it may
-/// request tokens for.
+/// named keys, the tokens' issuer, and the principal as the tokens' subject. A token may name any
+/// audience; the service that accepts it decides what its subject reaches.
 pub(crate) struct Signer {
     key: Arc<SigningKey>,
     named: Arc<Named>,
@@ -52,24 +52,13 @@ pub(crate) struct Signer {
     /// configures no relay, and on the operator's kernel, which issues no tokens.
     issuer: Option<String>,
     subject: String,
-    /// The audiences listed in the component's grant, or `None` for any audience.
-    audiences: Option<Vec<String>>,
     /// The kernel's clock, whose wall time is a token's issue time.
     pub(crate) clock: Clock,
 }
 
 impl Signer {
-    /// Returns the signer of the component `name` of `inner`, which may request tokens only for
-    /// `audiences` if it is `Some`.
-    pub(crate) fn new(inner: &Inner, name: &Name, audiences: Option<Vec<String>>) -> Signer {
-        Signer {
-            audiences,
-            ..Signer::of(&inner.identity, name, inner.clock.clone())
-        }
-    }
-
-    /// Returns the signer of the component `name` on the kernel identified by `identity`, which
-    /// may request tokens for any audience, issued at `clock`'s wall time.
+    /// Returns the signer of the component `name` on the kernel identified by `identity`, whose
+    /// tokens are issued at `clock`'s wall time.
     pub(crate) fn of(identity: &Identity, name: &Name, clock: Clock) -> Signer {
         let (named, issuer) = match identity {
             Identity::Host(credential) => (
@@ -83,7 +72,6 @@ impl Signer {
             named: Arc::new(named),
             issuer,
             subject: identity.principal(name).to_string(),
-            audiences: None,
             clock,
         }
     }
@@ -130,18 +118,7 @@ impl<T> served::HostWithStore<T> for Served {
     }
 
     async fn token(accessor: &Accessor<T, Self>, audience: String) -> Answer<String> {
-        accessor.with(|mut access| {
-            let signer = access.get();
-            let granted = signer
-                .audiences
-                .as_ref()
-                .is_none_or(|granted| granted.contains(&audience));
-            if !granted {
-                let refused = format!("permission denied: audience `{audience}` is not granted");
-                return Ok(Err(Error::Reject(refused)));
-            }
-            Ok(signer.token(&audience))
-        })
+        Ok(accessor.with(|mut access| access.get().token(&audience)))
     }
 
     async fn sign(accessor: &Accessor<T, Self>, name: String, data: Vec<u8>) -> Answer<Vec<u8>> {

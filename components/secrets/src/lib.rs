@@ -14,7 +14,7 @@
 //! Its setting `TOKENS` lists the files in which it keeps fresh tokens, one line per file with
 //! the file's path and the audience of its token. A bucket's services exchange the token with the
 //! bucket's vendor (workload identity federation). It writes each token, then rewrites it every
-//! `REFRESH`, with tokens signed by `locket:kernel/identity`; its grant lists each audience.
+//! `REFRESH`, with tokens signed by `locket:kernel/identity`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;

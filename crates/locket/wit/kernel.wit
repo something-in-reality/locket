@@ -40,9 +40,9 @@ interface identity {
     key: async func(name: string) -> result<string, error>;
 
     /// Returns an OIDC ID token (RFC 7519, ES256), valid an hour: its issuer the locket's relay,
-    /// `https://<relay>`, its subject the component's principal, its audience `audience`. The
-    /// component's grant names each audience it may ask for; a locket that states no relay
-    /// issues no token. Its key is the component's own, which no name gives.
+    /// `https://<relay>`, its subject the component's principal, its audience `audience`, which
+    /// may be any. A locket that states no relay issues no token. Its key is the component's own,
+    /// which no name gives.
     token: async func(audience: string) -> result<string, error>;
 
     /// Returns the ES256 signature of `data` by the component's P-256 key named `name`: its `r`

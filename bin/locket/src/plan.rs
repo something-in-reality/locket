@@ -810,9 +810,6 @@ fn reached(grants: &Grants) -> String {
         let authorities = grants.http.iter().map(ToString::to_string);
         parts.push(format!("http {}", listed(authorities.collect())));
     }
-    if !grants.audiences.is_empty() {
-        parts.push(format!("audiences {}", grants.audiences.join(", ")));
-    }
     if !grants.topics.is_empty() {
         let topics = grants
             .topics
@@ -849,13 +846,14 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_shows_the_audiences_of_a_components_tokens() {
+    fn a_plan_shows_unsafe_before_every_other_grant() {
         let grants = Grants {
             r#unsafe: true,
-            audiences: vec!["https://iam.googleapis.com/acme".to_owned()],
+            state: true,
+            http: vec!["api.github.com".parse().expect("an authority")],
             ..Grants::default()
         };
-        let shown = "unsafe; audiences https://iam.googleapis.com/acme";
+        let shown = "unsafe; state; http api.github.com";
         assert_eq!(reached(&grants), shown);
     }
 

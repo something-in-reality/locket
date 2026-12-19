@@ -395,3 +395,42 @@ impl Kind for Bindings {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use locket::schema::identity::{Root, Seed};
+
+    use super::*;
+
+    // The kernel issues a component a token for any audience; what the token reaches is decided
+    // here, by the subject the writer's binding names.
+    #[test]
+    fn a_writer_is_bound_as_the_principal_of_its_tokens_subject() {
+        let root = Seed::<Root>::from_hex(&"11".repeat(32)).expect("64 hex characters");
+        let locket = Locket {
+            name: "test".to_owned(),
+            id: root.child(&"test".parse().expect("a locket's name")).id(),
+        };
+        let bucket = Bucket {
+            host: Some("forge".to_owned()),
+            name: "backup".to_owned(),
+            writer: "component:secrets@forge".to_owned(),
+            key: "{}".to_owned(),
+            issuer: "https://relay.example.org".to_owned(),
+            directory: "/run/buckets/backup".to_owned(),
+        };
+        let stored = Stored {
+            name: "acme-test-forge-backup".to_owned(),
+            location: "EU".to_owned(),
+            class: "STANDARD".to_owned(),
+        };
+        let [binding] = <[Binding; 1]>::try_from(bindings(&[bucket], &[stored]))
+            .expect("one binding for one bucket");
+        assert_eq!(binding.subject, "component:secrets@forge");
+        let pool = format!("locket-{}", locket.label())[..32].to_owned();
+        let member = format!(
+            "principal://iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/{pool}/subject/component:secrets@forge"
+        );
+        assert_eq!(principal("123456789", &locket, &binding.subject), member);
+    }
+}

@@ -203,7 +203,7 @@ same style.
 | `locket:kernel/apps` | The kernel, to the components of its own host | Nothing; it reaches the `wasi:http/handler` of the app it names |
 | `locket:kernel/host` | The kernel of its own host | Nothing; it answers the declarations that kernel stores |
 | `wasi:config/store` | The kernel | Its settings |
-| `locket:kernel/identity` | The kernel | Audiences it may request a token for |
+| `locket:kernel/identity` | The kernel | Nothing |
 | `locket:database` | `database` | Topics, each for reading or writing; reading an event grants reading its body |
 | `locket:kernel/proc` | The kernel | `unsafe` |
 | Any other interface | The component that exports it | |
