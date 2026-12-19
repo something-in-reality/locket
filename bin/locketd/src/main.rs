@@ -94,7 +94,8 @@ async fn main() -> ExitCode {
 }
 
 /// Runs the kernel of the host whose credential is in the file `arguments.credential`, with its
-/// state under `arguments.state`, until SIGINT or SIGTERM.
+/// state under `arguments.state`, until SIGINT or SIGTERM, then stops it, which closes the
+/// database.
 async fn run(arguments: Arguments) -> Result<(), Failure> {
     let release = option_env!("LOCKET_COMPONENTS")
         .map(PathBuf::from)
@@ -139,6 +140,6 @@ async fn run(arguments: Arguments) -> Result<(), Failure> {
         interrupted = tokio::signal::ctrl_c() => interrupted.map_err(Failure::Signal)?,
         _ = terminate.recv() => {}
     }
-    drop(kernel);
+    kernel.stop().await;
     Ok(())
 }
