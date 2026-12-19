@@ -25,7 +25,7 @@ use std::time::Duration;
 use locket::Declared;
 use locket::proc::Command;
 use locket::schema::nix::narinfo::CacheKey;
-use locket::schema::nix::{Stage, StorePath, Switch, SwitchError};
+use locket::schema::nix::{Stage, StorePath, Switch};
 use locket::schema::{Name, Transient as _};
 use locket::{Followed, Process, Topic, setting, sleep};
 
@@ -55,8 +55,8 @@ pub enum Step<A> {
 pub enum Acted {
     /// Observes the host again.
     Observe,
-    /// Publishes the end of the switch.
-    Done(Result<(), SwitchError>),
+    /// Publishes the switch at this stage: its end, or the stage a platform's step reached.
+    Publish(Stage),
     /// Ends the round, because the host is rebooting into the system.
     Rebooting,
 }
@@ -130,7 +130,7 @@ pub fn taken(ended: Result<()>) -> Result<Acted> {
     match ended {
         Ok(()) => Ok(Acted::Observe),
         Err(error) if error.is_transient() => Err(error),
-        Err(error) => Ok(Acted::Done(Err(error.into()))),
+        Err(error) => Ok(Acted::Publish(Stage::Done(Err(error.into())))),
     }
 }
 
@@ -187,9 +187,7 @@ pub async fn switch<P: Platform>(mut platform: P, declared: &Declared) -> Result
         };
         match acted {
             Acted::Observe => {}
-            Acted::Done(outcome) => {
-                switches.publish(&target, Stage::Done(outcome)).await?;
-            }
+            Acted::Publish(stage) => switches.publish(&target, stage).await?,
             Acted::Rebooting => return Ok(()),
         }
     }
@@ -432,7 +430,7 @@ mod tests {
 
     use locket::schema::declaration::{Declaration, Envelope};
     use locket::schema::kernel::Exit;
-    use locket::schema::nix::Exited;
+    use locket::schema::nix::{Exited, SwitchError};
     use locket::schema::test::{GUEST, LOCKET, declaration, path, root};
 
     use super::*;
@@ -492,7 +490,7 @@ mod tests {
             output: String::new(),
         };
         let failed = taken(Err(Error::Exited(exited.clone())));
-        let ended = Acted::Done(Err(SwitchError::Exited(exited)));
+        let ended = Acted::Publish(Stage::Done(Err(SwitchError::Exited(exited))));
         assert_eq!(failed.ok(), Some(ended));
         let transient = Error::Locket(locket::schema::Error::Retry("unreached".to_owned()));
         assert!(taken(Err(transient)).is_err());

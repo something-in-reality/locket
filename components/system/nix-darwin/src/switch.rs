@@ -2,13 +2,13 @@
 //! that system and of the observed state of the Mac.
 //!
 //! A switch does what `darwin-rebuild switch` does, without rollback. In `Fetching`, everything
-//! the Mac needs, including its system, is fetched. In `Switching`, the profile is set to the
-//! system and the launchd job [`LABEL`] is started; the job runs the profile's `activate`
-//! separately from the kernel. Once the job has exited, the outcome is published: either the Mac
-//! is running the system, or the reason it is not. If the current round did not start the job,
-//! as after a restart of the component, it starts the job again. A switch starts in `Fetching`;
-//! if the Mac is already running the system once fetching is done, as on a Mac that `deploy`
-//! installed, the switch publishes that it is running it.
+//! the Mac needs, including its system, is fetched; then the profile is set to the system and the
+//! launchd job [`LABEL`] is started, which runs the profile's `activate` separately from the
+//! kernel, and the switch is published at `Switching`. In `Switching`, the job's last run is the
+//! switch's, recorded and not remembered: once the job has exited, the outcome is published,
+//! either that the Mac is running the system or the reason it is not. A switch starts in
+//! `Fetching`; if the Mac is already running the system once fetching is done, as on a Mac that
+//! `deploy` installed, the switch publishes that it is running it.
 //!
 //! A Mac has no rollback: nix-darwin does not count boots, and nothing reverts an activation. A
 //! failed activation leaves the profile pointing at the new system, and the Mac in whatever state
@@ -28,8 +28,6 @@ pub(crate) struct Observed {
     pub(crate) current: StorePath,
     /// Whether the store contains the target system and its closure, fetched in this round.
     pub(crate) fetched: bool,
-    /// Whether this round started the activation of the target system.
-    pub(crate) activated: bool,
     /// The activation's job.
     pub(crate) job: Unit,
 }
@@ -37,7 +35,8 @@ pub(crate) struct Observed {
 /// A step specific to a Mac.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Act {
-    /// Sets the profile to this system and starts the activation's job.
+    /// Sets the profile to this system and starts the activation's job, after which the switch
+    /// is at `Switching`.
     Activate(StorePath),
 }
 
@@ -49,20 +48,20 @@ pub(crate) fn next(target: &StorePath, stage: Option<&Stage>, observed: &Observe
         None => Step::Publish(Stage::Fetching),
         Some(Stage::Fetching) if !observed.fetched => Step::Fetch,
         Some(Stage::Fetching) if running => Step::Publish(Stage::Done(Ok(()))),
-        Some(Stage::Fetching) => Step::Publish(Stage::Switching),
+        Some(Stage::Fetching) if observed.job == Unit::Active => Step::Poll,
+        Some(Stage::Fetching) => Step::Act(Act::Activate(target.clone())),
         Some(Stage::Done(_)) => Step::Wait,
-        Some(_) => match (&observed.job, running, observed.activated) {
-            (Unit::Active, _, _) => Step::Poll,
-            (_, true, _) => Step::Publish(Stage::Done(Ok(()))),
-            (Unit::Failed(why), false, true) => {
+        Some(_) => match (&observed.job, running) {
+            (Unit::Active, _) => Step::Poll,
+            (_, true) => Step::Publish(Stage::Done(Ok(()))),
+            (Unit::Failed(why), false) => {
                 Step::Publish(Stage::Done(Err(SwitchError::Activation {
                     result: why.clone(),
                 })))
             }
-            (Unit::Inactive, false, true) => Step::Publish(Stage::Done(Err(SwitchError::Runs {
+            (Unit::Inactive, false) => Step::Publish(Stage::Done(Err(SwitchError::Runs {
                 current: observed.current.clone(),
             }))),
-            (_, false, false) => Step::Act(Act::Activate(target.clone())),
         },
     }
 }
@@ -99,19 +98,17 @@ mod tests {
     }
 
     /// Returns the observed state of a Mac that is running `system-old` and has the target
-    /// system in its store, where the round has not started the activation and the activation is
-    /// not running.
+    /// system in its store, where the activation's job is not running.
     fn observed() -> Observed {
         Observed {
             current: path("system-old"),
             fetched: true,
-            activated: false,
             job: Unit::Inactive,
         }
     }
 
     #[test]
-    fn a_mac_fetches_then_switches_where_it_does_not_run_the_system() {
+    fn a_mac_fetches_then_activates_where_it_does_not_run_the_system() {
         let unfetched = Observed {
             fetched: false,
             ..observed()
@@ -119,7 +116,7 @@ mod tests {
         assert_eq!(next(&new(), Some(&Fetching), &unfetched), Step::Fetch);
         assert_eq!(
             next(&new(), Some(&Fetching), &observed()),
-            Step::Publish(Switching)
+            Step::Act(Act::Activate(new()))
         );
         let running = Observed {
             current: new(),
@@ -132,15 +129,17 @@ mod tests {
     }
 
     #[test]
-    fn a_switch_whose_round_did_not_start_the_job_starts_it() {
-        let activate = Step::Act(Act::Activate(new()));
-        assert_eq!(next(&new(), Some(&Switching), &observed()), activate);
+    fn a_switch_at_switching_ends_with_the_jobs_last_run_and_never_starts_it_again() {
+        let runs = SwitchError::Runs {
+            current: path("system-old"),
+        };
+        let ended = Step::Publish(Done(Err(runs)));
+        assert_eq!(next(&new(), Some(&Switching), &observed()), ended);
     }
 
     #[test]
     fn a_failed_job_ends_the_switch_with_its_last_lines() {
         let failed = Observed {
-            activated: true,
             job: Unit::Failed("error: activation".to_owned()),
             ..observed()
         };

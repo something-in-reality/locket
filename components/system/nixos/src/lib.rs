@@ -97,12 +97,13 @@ impl Platform for Nixos {
         match act {
             Act::Commit { system, previous } => {
                 let committed = commit(&system, Checks::Run).await;
-                Ok(Acted::Done(undone(committed, &previous, true).await?))
+                let outcome = undone(committed, &previous, true).await?;
+                Ok(Acted::Publish(Stage::Done(outcome)))
             }
             Act::Boot { system, previous } => {
                 match undone(boot(&system).await, &previous, false).await? {
                     Ok(()) => Ok(Acted::Rebooting),
-                    failed => Ok(Acted::Done(failed)),
+                    failed => Ok(Acted::Publish(Stage::Done(failed))),
                 }
             }
             Act::Confirm => {

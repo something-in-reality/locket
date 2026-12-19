@@ -55,16 +55,12 @@ impl run::Guest for Component {
 /// until no step remains.
 async fn round(declared: Arc<Declared>) -> Result<()> {
     system::secrets::placed().await;
-    host::switch(Darwin::default(), &declared).await
+    host::switch(Darwin, &declared).await
 }
 
-/// The nix-darwin platform used by a round to switch a Mac. It records the serial of the switch
-/// whose activation the round started.
-#[derive(Debug, Default)]
-struct Darwin {
-    /// The serial of the switch whose activation the round started, or `None` if it started none.
-    activated: Option<u64>,
-}
+/// The nix-darwin platform used by a round to switch a Mac.
+#[derive(Debug)]
+struct Darwin;
 
 impl Platform for Darwin {
     type Observed = Observed;
@@ -72,7 +68,7 @@ impl Platform for Darwin {
 
     async fn observe(
         &mut self,
-        serial: u64,
+        _: u64,
         _: &StorePath,
         links: Links,
         fetched: bool,
@@ -80,7 +76,6 @@ impl Platform for Darwin {
         Ok(Observed {
             current: links.current,
             fetched,
-            activated: self.activated == Some(serial),
             job: job().await?,
         })
     }
@@ -89,11 +84,14 @@ impl Platform for Darwin {
         switch::next(system, stage, observed)
     }
 
-    async fn act(&mut self, serial: u64, act: Act) -> Result<Acted> {
+    /// Performs `act`. Once the activation's job has started, the switch is published at
+    /// `Switching`, so that the job's last run is the switch's from then on.
+    async fn act(&mut self, _: u64, act: Act) -> Result<Acted> {
         match act {
-            Act::Activate(system) => taken(activate(&system).await.map(|()| {
-                self.activated = Some(serial);
-            })),
+            Act::Activate(system) => Ok(match taken(activate(&system).await)? {
+                Acted::Observe => Acted::Publish(Stage::Switching),
+                acted => acted,
+            }),
         }
     }
 }
