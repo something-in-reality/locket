@@ -64,7 +64,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
-use kernel::Handle;
+use kernel::{Handle, blocking};
 use object_store::ObjectStore;
 use parking_lot::Mutex;
 use schema::declaration::Declaration;
@@ -258,18 +258,6 @@ impl Database {
 pub(crate) fn since_epoch(time: SystemTime) -> Duration {
     time.duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
-}
-
-/// Runs the blocking function `f` on the calling task's thread and returns its result: in place
-/// on a single-threaded runtime, where every task runs in the order the runtime polls it, and
-/// otherwise after moving the thread's other tasks to another worker.
-pub(crate) fn blocking<T>(f: impl FnOnce() -> T) -> T {
-    use tokio::runtime::{Handle, RuntimeFlavor};
-
-    match Handle::try_current().map(|handle| handle.runtime_flavor()) {
-        Ok(RuntimeFlavor::MultiThread) => tokio::task::block_in_place(f),
-        _ => f(),
-    }
 }
 
 #[cfg(test)]

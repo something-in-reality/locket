@@ -468,12 +468,14 @@ pub(crate) fn ordered() -> bool {
 }
 
 /// Runs the blocking function `f` on the calling task's thread and returns its result. On a
-/// single-threaded runtime, it runs in polling order ([`ordered`]). On any other runtime, the
-/// thread's other tasks are first moved to another worker ([`tokio::task::block_in_place`]).
-pub(crate) fn blocking<T>(f: impl FnOnce() -> T) -> T {
-    if ordered() {
-        f()
-    } else {
-        tokio::task::block_in_place(f)
+/// multi-threaded runtime, the thread's other tasks are first moved to another worker
+/// ([`tokio::task::block_in_place`]). On a single-threaded runtime, where every task runs in the
+/// order the runtime polls it, as in a simulation, and outside a runtime, it runs in place.
+pub fn blocking<T>(f: impl FnOnce() -> T) -> T {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+
+    match Handle::try_current().map(|handle| handle.runtime_flavor()) {
+        Ok(RuntimeFlavor::MultiThread) => tokio::task::block_in_place(f),
+        _ => f(),
     }
 }
