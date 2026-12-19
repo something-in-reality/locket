@@ -267,7 +267,14 @@ impl Record {
     /// Returns postcard's error if the value is not the postcard encoding of a `V`.
     pub fn decode<V: DeserializeOwned>(self) -> Result<Record<V>, postcard::Error> {
         let value = self.value.as_deref().map(crate::decode).transpose()?;
-        Ok(Record {
+        Ok(self.with_value(value))
+    }
+}
+
+impl<V> Record<V> {
+    /// Returns the event with `value` in place of its value.
+    fn with_value<W>(self, value: Option<W>) -> Record<W> {
+        Record {
             topic: self.topic,
             offset: self.offset,
             key: self.key,
@@ -275,7 +282,7 @@ impl Record {
             body: self.body,
             author: self.author,
             time: self.time,
-        })
+        }
     }
 }
 
@@ -503,16 +510,9 @@ impl<V: DeserializeOwned> Table<V> {
             Ok(value) => (Some(value), None),
             Err(defect) => (None, Some(defect)),
         };
-        let folded = Record {
-            topic: event.topic,
-            offset: event.offset,
-            key: event.key.clone(),
-            value,
-            body: event.body,
-            author: event.author,
-            time: event.time,
-        };
-        match event.key {
+        let key = event.key.clone();
+        let folded = event.with_value(value);
+        match key {
             Some(key) => drop(self.keyed.insert(key, folded)),
             None => self.unkeyed = Some(folded),
         }

@@ -71,7 +71,7 @@ pub mod interface {
 /// Its value is sent as postcard; a stream it carries in either direction uses the wire format.
 pub trait Request: Serialize + DeserializeOwned + Schema + Send + 'static {
     /// The interface whose handler receives the request, as a world names it, such as
-    /// `locket:kernel/kernel@2.0.0`.
+    /// `locket:kernel/host@3.0.0`.
     const INTERFACE: &'static str;
     /// The function of the interface that the request calls.
     const FUNCTION: &'static str;
@@ -355,11 +355,6 @@ impl ParseError {
             source: Some(Box::new(source)),
             ..self
         }
-    }
-
-    /// Returns the description of the expected value.
-    pub fn expected(&self) -> &'static str {
-        self.expected
     }
 }
 

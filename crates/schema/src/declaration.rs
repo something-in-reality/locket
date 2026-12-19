@@ -411,13 +411,12 @@ impl FromStr for Platform {
 /// creates the machine with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Machine {
-    /// The component, such as `google-cloud` or `hypervisor`.
+    /// The component, such as `google-cloud`.
     pub provider: Name,
-    /// The account: a name of `accounts.<provider>`, or, for a guest, the `host` it runs on.
+    /// The account: a name of `accounts.<provider>`.
     pub account: String,
     /// The provider's settings for the machine, as JSON: the options of
-    /// `hosts.<host>.machine.<provider>` but its `account` or `host`, which only the provider
-    /// reads.
+    /// `hosts.<host>.machine.<provider>` but its `account`, which only the provider reads.
     pub settings: String,
 }
 
@@ -561,9 +560,9 @@ fn associated<'a>(component: &'a str, item: &'a str) -> [&'a [u8]; 2] {
 ///
 /// Two grants are escapes, which no app may have: `unsafe`, the host, and `sockets`, the host's
 /// network. The others are scoped. `component.toml` configures it as the table `grants`, with
-/// each mode as a word.
+/// each mode as a word. The default grants allow no access.
 #[serde_as]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Grants {
     /// The host: `locket:kernel/proc`, which runs any program as the kernel's user, and
@@ -582,19 +581,6 @@ pub struct Grants {
     /// reading its body.
     #[serde_as(as = "BTreeMap<_, IfIsHumanReadable<DisplayFromStr>>")]
     pub topics: BTreeMap<TopicName, Mode>,
-}
-
-impl Default for Grants {
-    /// Returns grants that allow no access.
-    fn default() -> Grants {
-        Grants {
-            r#unsafe: false,
-            sockets: false,
-            state: false,
-            http: Vec::new(),
-            topics: BTreeMap::new(),
-        }
-    }
 }
 
 impl Schema for Grants {
@@ -691,11 +677,6 @@ impl Declaration {
     /// applies this one. A declaration supersedes only a declaration with a lower serial.
     pub fn supersedes(&self, stored: Option<u64>) -> bool {
         stored.is_none_or(|stored| self.serial > stored)
-    }
-
-    /// Returns the components whose world exports `interface`.
-    pub fn exporters(&self, interface: &str) -> Vec<&str> {
-        exporters(&self.components, interface)
     }
 
     /// Returns the components to which a route may bind the import of `interface` by
