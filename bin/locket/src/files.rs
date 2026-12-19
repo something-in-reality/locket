@@ -232,10 +232,10 @@ pub(crate) fn write(
     Ok(())
 }
 
-/// Seals the secret `file` in the directory named by `within`, under the key of `machine`. The
-/// value is the one sealed at `from` (which is then removed); otherwise the value typed at the
-/// terminal without echo; otherwise all of standard input. Writes the sealed file's name to the
-/// terminal.
+/// Seals the secret `file` in the locket's directory that `within` finds, under the key of
+/// `machine`. The value is the one sealed at `from` (which is then removed); otherwise the value
+/// typed at the terminal without echo; otherwise all of standard input. Writes the sealed file's
+/// name to the terminal.
 ///
 /// # Errors
 ///
@@ -246,7 +246,7 @@ pub(crate) async fn seal(
     file: &SecretFile,
     from: Option<&Path>,
 ) -> Result<Exit> {
-    let directory = &within.directory()?;
+    let directory = &within.files()?;
     let root = key::read(machine)?;
     let sealed = match from {
         Some(from) => {
