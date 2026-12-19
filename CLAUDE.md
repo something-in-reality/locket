@@ -610,12 +610,12 @@ diagnostics, and the standard library's documentation.
 - Commit each change, and run the gate once per batch of related commits. A branch runs
   `--all` before it is reported, and `main` runs `--full` once per merged wave.
 - `nix run .#gate` proves a batch, one gate at a time per machine: `fmt`, `tree`, `wasm`, `clippy`,
-  `test`, `fuzz`, `doc`, with the tests of `tests` for one seed. A step whose inputs (the files it
-  reads, the dev shell, the seeds) are those of its last pass in the worktree prints `cached`.
+  `test`, `doc`, with the tests of `tests` for one seed. A step whose inputs (the files it reads,
+  the dev shell, the seeds) are those of its last pass in the worktree prints `cached`.
   `--from <step>` resumes, `--only <step>` runs one; logs are in `target/gate/`.
-- `nix run .#gate -- --all` runs every test for every seed. `--full` then runs `nix flake check`,
-  the full proof and CI's: the package, the launcher's lint, the image on Linux, the app template
-  and the nix checks.
+- `nix run .#gate -- --all` runs every test for every seed, and `fuzz`, each fuzz target over its
+  corpus. `--full` then runs `nix flake check`, the full proof and CI's: the package, the
+  launcher's lint, the image on Linux, the app template and the nix checks.
 - `nix/soak [<rounds>] [<seconds>]` runs what the gate cannot afford: the tests of `tests` over
   random seeds, printing the seeds of a round that fails, then each fuzz target beyond its corpus.
 - `nix build .#default` builds the package (`locket`, `locketd`, the release).

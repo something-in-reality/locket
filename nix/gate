@@ -6,9 +6,10 @@
 #
 #   nix/gate [--all | --full] [--from <step> | --only <step>] [<nextest argument>...]
 #
-# Without a tier, the gate is the inner loop: each step, with the tests of the crate `tests` for
-# one seed. `--all`, which a branch passes before it is reported, runs them for each seed, 1, 2 and
-# 3. `--full`, which `main` passes once per merged wave, is `--all`, then the step `flake`.
+# Without a tier, the gate is the inner loop: each step but `fuzz` and `flake`, with the tests of
+# the crate `tests` for one seed. `--all`, which a branch passes before it is reported, runs them
+# for each seed, 1, 2 and 3, and adds `fuzz`. `--full`, which `main` passes once per merged wave,
+# is `--all`, then the step `flake`.
 #
 #   fmt     Formats the Rust and the nix in place with the dev shell's `treefmt`, which `nix fmt`
 #           runs, and names each file it changed.
@@ -23,7 +24,7 @@
 #           workspace.
 #   test    The workspace's tests, with the arguments given to `cargo nextest run`, which reads
 #           nix/nextest.toml (nix/cg); then its doc tests, which nextest does not run.
-#   fuzz    Each fuzz target of fuzz/ over its corpus, each input once.
+#   fuzz    With `--all`: each fuzz target of fuzz/ over its corpus, each input once.
 #   doc     The workspace's rustdoc, with warnings denied.
 #   flake   With `--full` only: `nix flake check`, the flake's checks built in nix's sandbox
 #           (nix/checks.nix), once the dependency builds they reuse, `packages.deps`, are pinned as
@@ -46,16 +47,17 @@ cache=${XDG_CACHE_HOME:-$HOME/.cache}/locket
 mkdir -p "$out" "$cache"
 
 usage="usage: nix/gate [--all | --full] [--from <step> | --only <step>] [<nextest argument>...], a step being one of: fmt tree wasm clippy test fuzz doc flake"
-steps=(fmt tree wasm clippy test fuzz doc)
+steps=(fmt tree wasm clippy test doc)
 tier=one
 case "${1-}" in
   --all)
     tier=all
+    steps=(fmt tree wasm clippy test fuzz doc)
     shift
     ;;
   --full)
     tier=all
-    steps+=(flake)
+    steps=(fmt tree wasm clippy test fuzz doc flake)
     shift
     ;;
 esac
@@ -71,6 +73,10 @@ if [ "${1-}" = --from ] || [ "${1-}" = --only ]; then
   esac
   if [ "$1" = --only ] || [ "$from" = flake ]; then
     steps=("$from")
+  elif [[ " ${steps[*]} " != *" $from "* ]]; then
+    echo "error: \`$from\` is not a step of this tier" >&2
+    echo "help: pass \`--all --from $from\`, or \`--only $from\`" >&2
+    exit 2
   fi
   shift 2
 fi
