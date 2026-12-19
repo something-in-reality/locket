@@ -10,7 +10,7 @@
 //! access at `buckets/<bucket>/<file>`, and a guest's credential at `<guest>.cred`. It writes a
 //! file only if its content differs, and removes every other file there but the token files
 //! ([`plan`]), so a declaration that changes no file changes nothing. Each file is written whole
-//! to a hidden file beside it, then renamed over it.
+//! ([`locket::filesystem::write`]).
 //!
 //! Each token file holds a token that `locket:kernel/identity` issues for the file's audience,
 //! which a bucket's services exchange with the bucket's vendor (workload identity federation).
@@ -24,12 +24,12 @@ use std::pin::pin;
 use std::time::Duration;
 
 use futures::future::{Either, select};
-use locket::filesystem::failed;
+use locket::filesystem::{failed, write};
 use locket::schema::secrets::{ITEM, Secrets};
 use locket::schema::{Report, Transient as _};
 use locket::{identity, retry};
 use wasip3::filesystem::types::{
-    Descriptor, DescriptorFlags, DescriptorType, ErrorCode, OpenFlags, PathFlags,
+    Descriptor, DescriptorFlags, DescriptorType, OpenFlags, PathFlags,
 };
 
 use crate::{Error, Result};
@@ -123,13 +123,13 @@ pub async fn place() -> Result<()> {
     let directory = locket::filesystem::directory(DIRECTORY).await?;
     let plan = plan(&secrets, &files(&directory).await?)?;
     for (path, contents) in &plan.writes {
-        write(&directory, path, contents).await?;
+        write(DIRECTORY, path, contents).await?;
     }
     for path in plan.removals {
         let removed = directory.unlink_file_at(path.clone()).await;
         removed.map_err(|code| failed(&format!("remove `{path}`"), code))?;
     }
-    tokened(&directory, &secrets.tokens).await
+    tokened(&secrets.tokens).await
 }
 
 /// Writes a fresh token to each token file of the host's sealed files every [`REFRESH`], opening
@@ -137,18 +137,13 @@ pub async fn place() -> Result<()> {
 pub async fn refresh() -> Infallible {
     loop {
         locket::sleep(REFRESH).await;
-        let written = retry("writing the tokens", Error::is_transient, rewrite);
+        let written = retry("writing the tokens", Error::is_transient, || async {
+            tokened(&opened().await?.tokens).await
+        });
         if let Err(error) = written.await {
             eprintln!("failed to write the tokens: {}", Report::new(&error));
         }
     }
-}
-
-/// Writes a token to each token file of the host's sealed files.
-async fn rewrite() -> Result<()> {
-    let secrets = opened().await?;
-    let directory = locket::filesystem::directory(DIRECTORY).await?;
-    tokened(&directory, &secrets.tokens).await
 }
 
 /// Returns the host's sealed files, opened from the item [`ITEM`]: none if the host has no such
@@ -160,22 +155,13 @@ async fn opened() -> Result<Secrets> {
     }
 }
 
-/// Writes a token for its audience to each file of `tokens` in `directory`, by its path.
-async fn tokened(directory: &Descriptor, tokens: &BTreeMap<String, String>) -> Result<()> {
+/// Writes a token for its audience to each file of `tokens` in [`DIRECTORY`], by its path.
+async fn tokened(tokens: &BTreeMap<String, String>) -> Result<()> {
     for (path, audience) in tokens {
         let token = identity::token(audience.clone()).await?;
-        write(directory, path, token.as_bytes()).await?;
+        write(DIRECTORY, path, token.as_bytes()).await?;
     }
     Ok(())
-}
-
-/// Returns the temporary path at which a file is written before it is renamed to `name`. The
-/// temporary file is in the same directory, with `.` prepended and `.new` appended to its name.
-fn written(name: &str) -> String {
-    match name.rsplit_once('/') {
-        Some((directory, file)) => format!("{directory}/.{file}.new"),
-        None => format!(".{name}.new"),
-    }
 }
 
 /// Returns every file in `directory` or its subdirectories, keyed by path, with its content.
@@ -192,8 +178,9 @@ async fn files(directory: &Descriptor) -> Result<BTreeMap<String, Vec<u8>>> {
             let path = format!("{prefix}{}", entry.name);
             match entry.type_ {
                 DescriptorType::RegularFile => {
-                    let content = read(directory, &path).await?;
-                    files.insert(path, content);
+                    if let Some(content) = locket::filesystem::read(DIRECTORY, &path).await? {
+                        files.insert(path, content);
+                    }
                 }
                 DescriptorType::Directory => {
                     let below = directory
@@ -212,69 +199,6 @@ async fn files(directory: &Descriptor) -> Result<BTreeMap<String, Vec<u8>>> {
         }
     }
     Ok(files)
-}
-
-/// Returns the content of the file at path `name` in `directory`.
-async fn read(directory: &Descriptor, name: &str) -> Result<Vec<u8>> {
-    let failed = |code| failed(&format!("read `{name}`"), code);
-    let file = directory
-        .open_at(
-            PathFlags::empty(),
-            name.to_owned(),
-            OpenFlags::empty(),
-            DescriptorFlags::READ,
-        )
-        .await
-        .map_err(failed)?;
-    let (content, end) = file.read_via_stream(0);
-    let content = content.collect().await;
-    end.await.map_err(failed)?;
-    Ok(content)
-}
-
-/// Writes `content` to the file at path `name` in `directory`, creating any missing parent
-/// directories. The content is written to the path returned by [`written`] first, then renamed.
-async fn write(directory: &Descriptor, name: &str, content: &[u8]) -> Result<()> {
-    let failed = |code| failed(&format!("write `{name}`"), code);
-    let parents = name.rsplit_once('/').map_or("", |(parents, _)| parents);
-    let mut above = String::new();
-    for part in parents.split('/').filter(|part| !part.is_empty()) {
-        if !above.is_empty() {
-            above.push('/');
-        }
-        above.push_str(part);
-        match directory.create_directory_at(above.clone()).await {
-            Ok(()) | Err(ErrorCode::Exist) => {}
-            Err(code) => return Err(failed(code).into()),
-        }
-    }
-    let flags = OpenFlags::CREATE | OpenFlags::TRUNCATE;
-    let file = directory
-        .open_at(
-            PathFlags::empty(),
-            written(name),
-            flags,
-            DescriptorFlags::WRITE,
-        )
-        .await
-        .map_err(failed)?;
-    let (mut stream, reader) = wasip3::wit_stream::new::<u8>();
-    let done = file.write_via_stream(reader, 0);
-    let content = content.to_vec();
-    let fed = async move {
-        let rest = stream.write_all(content).await;
-        drop(stream);
-        rest.is_empty()
-    };
-    let (whole, done) = futures::join!(fed, async { done.await });
-    done.map_err(failed)?;
-    if !whole {
-        let unwritten = format!("`{name}` was not fully written");
-        return Err(locket::schema::Error::Retry(unwritten).into());
-    }
-    drop(file);
-    let renamed = directory.rename_at(written(name), directory, name.to_owned());
-    Ok(renamed.await.map_err(failed)?)
 }
 
 #[cfg(test)]

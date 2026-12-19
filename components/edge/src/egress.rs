@@ -38,7 +38,7 @@ impl Tokens {
     }
 
     /// Writes each token to `egress/<unit>` in the state directory, unless its file holds it
-    /// already.
+    /// already ([`locket::filesystem::write`]).
     ///
     /// # Errors
     ///
@@ -46,13 +46,7 @@ impl Tokens {
     pub(crate) async fn write(&self) -> Result<()> {
         for (unit, token) in &self.0 {
             let path = format!("{DIRECTORY}/{unit}");
-            let written = locket::filesystem::read("/state", &path).await?;
-            if written.as_deref() == Some(token.as_bytes()) {
-                continue;
-            }
-            let state = locket::filesystem::directory("/state").await?;
-            let name = unit.as_str();
-            crate::certificates::write(&state, DIRECTORY, name, token.as_bytes()).await?;
+            locket::filesystem::write("/state", &path, token.as_bytes()).await?;
         }
         Ok(())
     }

@@ -11,14 +11,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use locket::filesystem::failed;
 use locket::schema::certificate::Certificate;
 use locket::schema::database::Table;
 use locket::schema::{Error, Hostname, Result};
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::sign::{CertifiedKey, SigningKey};
-use wasip3::filesystem::types::{Descriptor, DescriptorFlags, ErrorCode, OpenFlags, PathFlags};
 
 use crate::state::{self, Served};
 
@@ -195,67 +193,11 @@ pub(crate) async fn apply(served: &Served, table: &Table<Certificate>) {
 }
 
 /// Writes `key` and `chain`, the certificate of `name`, to the files the host's modules read,
-/// unless the chain's file holds it already.
+/// each unless it holds them already ([`locket::filesystem::write`]).
 async fn deliver(name: &Hostname, key: &Key, chain: &Chain) -> Result<()> {
-    let directory = format!("{DIRECTORY}/{name}");
-    let written = locket::filesystem::read("/state", &format!("{directory}/chain.pem")).await?;
-    if written.as_deref() == Some(chain.pem.as_bytes()) {
-        return Ok(());
-    }
-    let state = locket::filesystem::directory("/state").await?;
-    write(&state, &directory, "key.pem", key.pem.as_bytes()).await?;
-    write(&state, &directory, "chain.pem", chain.pem.as_bytes()).await
-}
-
-/// Writes `content` as the file `name` in `directory` below `root`, whole: to a file beside it,
-/// then renamed over it.
-pub(crate) async fn write(
-    root: &Descriptor,
-    directory: &str,
-    name: &str,
-    content: &[u8],
-) -> Result<()> {
-    let path = format!("{directory}/{name}");
-    let refused = |code| failed(&format!("write `{path}`"), code);
-    let mut above = String::new();
-    for part in directory.split('/') {
-        if !above.is_empty() {
-            above.push('/');
-        }
-        above.push_str(part);
-        match root.create_directory_at(above.clone()).await {
-            Ok(()) | Err(ErrorCode::Exist) => {}
-            Err(code) => return Err(refused(code)),
-        }
-    }
-    let partial = format!("{directory}/.{name}");
-    let flags = OpenFlags::CREATE | OpenFlags::TRUNCATE;
-    let file = root
-        .open_at(
-            PathFlags::empty(),
-            partial.clone(),
-            flags,
-            DescriptorFlags::WRITE,
-        )
-        .await
-        .map_err(refused)?;
-    let (mut stream, reader) = wasip3::wit_stream::new::<u8>();
-    let done = file.write_via_stream(reader, 0);
-    let content = content.to_vec();
-    let fed = async move {
-        let rest = stream.write_all(content).await;
-        drop(stream);
-        rest.is_empty()
-    };
-    let (whole, done) = futures::join!(fed, async { done.await });
-    done.map_err(refused)?;
-    if !whole {
-        return Err(Error::Retry(format!("`{path}` was not fully written")));
-    }
-    drop(file);
-    root.rename_at(partial, root, path.clone())
-        .await
-        .map_err(refused)
+    let path = |file| format!("{DIRECTORY}/{name}/{file}");
+    locket::filesystem::write("/state", &path("key.pem"), key.pem.as_bytes()).await?;
+    locket::filesystem::write("/state", &path("chain.pem"), chain.pem.as_bytes()).await
 }
 
 #[cfg(test)]

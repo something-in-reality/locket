@@ -8,7 +8,7 @@
 //! `nar/<NAR hash>.nar`. nix checks each NAR against its narinfo's hash and size, and each
 //! narinfo's signature against the keys it is told to trust ([`Trust`]).
 
-use locket::filesystem::{directory, failed};
+use locket::filesystem::{create, directory, failed, write};
 use locket::schema::nix::narinfo::{CacheKey, NarInfo};
 use locket::schema::nix::{STORE, StorePath};
 use wasip3::filesystem::types::{
@@ -27,9 +27,6 @@ pub const CACHES: &str = "/var/cache/locket/nix";
 /// The file that tells nix that a directory is a binary cache, and of which store.
 const INFO: &str = "nix-cache-info";
 
-/// The directory of a cache's NARs, as [`NarInfo::file`] names them.
-const NARS: &str = "nar";
-
 /// The number of bytes requested by each read of a stream of NARs.
 const READ: u64 = 64 * 1024;
 
@@ -47,8 +44,6 @@ pub enum Trust<'a> {
 #[derive(Debug)]
 pub struct Cache {
     name: String,
-    directory: Descriptor,
-    nars: Descriptor,
 }
 
 impl Cache {
@@ -62,20 +57,11 @@ impl Cache {
     pub async fn create(name: &str) -> Result<Cache> {
         let caches = directory(CACHES).await?;
         removed(&caches, name, &format!("{CACHES}/{name}")).await?;
-        let at = format!("{CACHES}/{name}");
-        made(&caches, name, &at).await?;
-        let directory = opened(&caches, name, &at).await?;
-        let nars = format!("{at}/{NARS}");
-        made(&directory, NARS, &nars).await?;
-        let nars = opened(&directory, NARS, &nars).await?;
-        let cache = Cache {
-            name: name.to_owned(),
-            directory,
-            nars,
-        };
         let info = format!("StoreDir: {STORE}\n");
-        cache.write(INFO, info.into_bytes()).await?;
-        Ok(cache)
+        write(CACHES, &format!("{name}/{INFO}"), info.as_bytes()).await?;
+        Ok(Cache {
+            name: name.to_owned(),
+        })
     }
 
     /// Adds `narinfo` and its NAR, whose bytes `nar` streams, to the cache. The narinfo's URL
@@ -87,17 +73,10 @@ impl Cache {
     /// cannot be written.
     pub async fn add(&self, narinfo: &NarInfo, nar: StreamReader<u8>) -> Result<()> {
         let file = self.file(narinfo)?;
-        let written = (self
-            .nars
-            .open_at(PathFlags::empty(), file.clone(), created(), writable()))
-        .await
-        .map_err(|code| self.failed(&format!("write `{NARS}/{file}`"), code))?;
-        written
-            .write_via_stream(nar, 0)
-            .await
-            .map_err(|code| self.failed(&format!("write `{NARS}/{file}`"), code))?;
-        self.write(&narinfo.name(), narinfo.to_string().into_bytes())
-            .await
+        let written = create(&self.directory(), &file).await?;
+        let done = written.write_via_stream(nar, 0).await;
+        done.map_err(|code| failed(&format!("write `{}/{file}`", self.directory()), code))?;
+        self.narinfo(narinfo).await
     }
 
     /// Adds `narinfo` and its NAR to the cache: the next `NarSize` bytes of `nars`. The
@@ -109,12 +88,8 @@ impl Cache {
     /// NAR does, and [`Error::Locket`] if a file cannot be written.
     pub async fn take(&self, narinfo: &NarInfo, nars: &mut StreamReader<u8>) -> Result<()> {
         let file = self.file(narinfo)?;
-        let unwritten = |code| self.failed(&format!("write `{NARS}/{file}`"), code);
-        let written = (self
-            .nars
-            .open_at(PathFlags::empty(), file.clone(), created(), writable()))
-        .await
-        .map_err(unwritten)?;
+        let unwritten = |code| failed(&format!("write `{}/{file}`", self.directory()), code);
+        let written = create(&self.directory(), &file).await?;
         let (mut writer, reader) = wit_stream::new::<u8>();
         let done = written.write_via_stream(reader, 0);
         let fed = async move {
@@ -139,8 +114,7 @@ impl Cache {
                 value: format!("a stream that ends within the NAR of `{}`", narinfo.path),
             });
         }
-        self.write(&narinfo.name(), narinfo.to_string().into_bytes())
-            .await
+        self.narinfo(narinfo).await
     }
 
     /// Adds `paths`, and the objects they refer to, from the cache to the host's store with
@@ -163,50 +137,36 @@ impl Cache {
     /// Returns [`Error::Locket`] if a file cannot be removed.
     pub async fn remove(self) -> Result<()> {
         let caches = directory(CACHES).await?;
-        removed(&caches, &self.name, &format!("{CACHES}/{}", self.name)).await
+        removed(&caches, &self.name, &self.directory()).await
+    }
+
+    /// Returns the directory of the cache.
+    fn directory(&self) -> String {
+        format!("{CACHES}/{}", self.name)
     }
 
     /// Returns the URL of the cache: `file://` and its directory.
     fn url(&self) -> String {
-        format!("file://{CACHES}/{}", self.name)
+        format!("file://{}", self.directory())
     }
 
-    /// Returns the name in [`NARS`] of the NAR of `narinfo`.
+    /// Returns the path in the cache of the NAR of `narinfo`, its URL, which must be that of
+    /// its NAR uncompressed ([`NarInfo::file`]).
     fn file(&self, narinfo: &NarInfo) -> Result<String> {
         let expected = NarInfo::file(&narinfo.nar_hash);
-        let file = expected.strip_prefix("nar/").map(str::to_owned);
-        file.filter(|_| narinfo.url == expected)
-            .ok_or_else(|| Error::Invalid {
+        if narinfo.url != expected {
+            return Err(Error::Invalid {
                 what: "URL of an uncompressed NAR",
                 value: narinfo.url.clone(),
-            })
-    }
-
-    /// Writes `content` as the file `name` of the cache.
-    async fn write(&self, name: &str, content: Vec<u8>) -> Result<()> {
-        let unwritten = |code| self.failed(&format!("write `{name}`"), code);
-        let file = (self.directory)
-            .open_at(PathFlags::empty(), name.to_owned(), created(), writable())
-            .await
-            .map_err(unwritten)?;
-        let (mut writer, reader) = wit_stream::new::<u8>();
-        let done = file.write_via_stream(reader, 0);
-        let fed = async move {
-            let rest = writer.write_all(content).await;
-            rest.is_empty()
-        };
-        let (whole, done) = futures::join!(fed, async { done.await });
-        done.map_err(unwritten)?;
-        if whole {
-            Ok(())
-        } else {
-            Err(unwritten(ErrorCode::Io))
+            });
         }
+        Ok(expected)
     }
 
-    /// Returns the error of `action` on a file of the cache, which failed with `code`.
-    fn failed(&self, action: &str, code: ErrorCode) -> Error {
-        failed(&format!("{action} in `{CACHES}/{}`", self.name), code).into()
+    /// Writes `narinfo` to the cache.
+    async fn narinfo(&self, narinfo: &NarInfo) -> Result<()> {
+        let content = narinfo.to_string();
+        Ok(write(&self.directory(), &narinfo.name(), content.as_bytes()).await?)
     }
 }
 
@@ -223,37 +183,6 @@ fn copy(url: &str, paths: &[StorePath], trust: Trust<'_>) -> Vec<String> {
     }
     words.extend(paths.iter().map(ToString::to_string));
     words
-}
-
-/// The flags that open a file to write it whole.
-fn created() -> OpenFlags {
-    OpenFlags::CREATE | OpenFlags::TRUNCATE
-}
-
-/// The flags of a descriptor that writes.
-fn writable() -> DescriptorFlags {
-    DescriptorFlags::WRITE
-}
-
-/// Creates the directory `name` in `parent`, which is at `at`.
-async fn made(parent: &Descriptor, name: &str, at: &str) -> Result<()> {
-    match parent.create_directory_at(name.to_owned()).await {
-        Ok(()) | Err(ErrorCode::Exist) => Ok(()),
-        Err(code) => Err(failed(&format!("make `{at}`"), code).into()),
-    }
-}
-
-/// Opens the directory `name` in `parent`, which is at `at`.
-async fn opened(parent: &Descriptor, name: &str, at: &str) -> Result<Descriptor> {
-    let flags = DescriptorFlags::READ | DescriptorFlags::MUTATE_DIRECTORY;
-    (parent.open_at(
-        PathFlags::empty(),
-        name.to_owned(),
-        OpenFlags::DIRECTORY,
-        flags,
-    ))
-    .await
-    .map_err(|code| failed(&format!("open `{at}`"), code).into())
 }
 
 /// Removes the directory `name` in `parent`, which is at `at`, with each file in it and in its

@@ -1,5 +1,5 @@
-//! A directory below the component's preopened directories, a file written whole into one, and
-//! the conversion of `wasi:filesystem` failures to [`Error`]s.
+//! A directory below the component's preopened directories, a file read from one, created in one,
+//! or written whole into one, and the conversion of `wasi:filesystem` failures to [`Error`]s.
 //!
 //! A component has at most two preopened directories: `/state`, its private directory, with the
 //! grant `state`, and `/`, the host's whole filesystem, with the grant `unsafe`. A path is opened
@@ -50,44 +50,50 @@ pub async fn directory(path: &str) -> Result<Descriptor> {
 /// Returns the errors of [`directory`] for `directory`, and the error from [`failed`] if the file
 /// cannot be read.
 pub async fn read(directory: &str, path: &str) -> Result<Option<Vec<u8>>> {
-    let unread = |code| failed(&format!("read `{directory}/{path}`"), code);
+    let opened = self::directory(directory).await?;
+    let read = read_at(&opened, path).await;
+    read.map_err(|code| failed(&format!("read `{directory}/{path}`"), code))
+}
+
+/// Returns the contents of the file `path` in `directory`, or `None` if there is no such file.
+async fn read_at(
+    directory: &Descriptor,
+    path: &str,
+) -> std::result::Result<Option<Vec<u8>>, ErrorCode> {
     let (flags, read) = (PathFlags::empty(), DescriptorFlags::READ);
-    let opened = self::directory(directory)
-        .await?
+    let opened = directory
         .open_at(flags, path.to_owned(), OpenFlags::empty(), read)
         .await;
     let file = match opened {
         Ok(file) => file,
         Err(ErrorCode::NoEntry | ErrorCode::NotDirectory) => return Ok(None),
-        Err(code) => return Err(unread(code)),
+        Err(code) => return Err(code),
     };
     let (content, end) = file.read_via_stream(0);
     let bytes = content.collect().await;
-    end.await.map_err(unread)?;
+    end.await?;
     Ok(Some(bytes))
 }
 
-/// Writes `content` as the file `name` in the directory at `directory`, whole: to a hidden file
-/// beside it, then renamed over it.
+/// Writes `content` as the file `path` in the directory at `directory`, whole, unless the file
+/// holds `content` already. Each missing directory of `path` is created, and the file is written
+/// to a hidden file beside it, then renamed over it. `path` is relative to `directory`.
 ///
 /// # Errors
 ///
 /// Returns the errors of [`directory`] for `directory`, and the error from [`failed`] if the file
-/// cannot be written.
-pub async fn write(directory: &str, name: &str, content: &[u8]) -> Result<()> {
-    let refused = |code| failed(&format!("write `{directory}/{name}`"), code);
+/// cannot be read or written.
+pub async fn write(directory: &str, path: &str, content: &[u8]) -> Result<()> {
+    let refused = |code| failed(&format!("write `{directory}/{path}`"), code);
     let opened = self::directory(directory).await?;
-    let partial = format!(".{name}");
-    let flags = OpenFlags::CREATE | OpenFlags::TRUNCATE;
-    let file = opened
-        .open_at(
-            PathFlags::empty(),
-            partial.clone(),
-            flags,
-            DescriptorFlags::WRITE,
-        )
-        .await
-        .map_err(refused)?;
+    if read_at(&opened, path).await.map_err(refused)?.as_deref() == Some(content) {
+        return Ok(());
+    }
+    let partial = match path.rsplit_once('/') {
+        Some((parent, name)) => format!("{parent}/.{name}"),
+        None => format!(".{path}"),
+    };
+    let file = created(&opened, &partial).await.map_err(refused)?;
     let (mut stream, reader) = wit_stream::new::<u8>();
     let done = file.write_via_stream(reader, 0);
     let content = content.to_vec();
@@ -100,14 +106,46 @@ pub async fn write(directory: &str, name: &str, content: &[u8]) -> Result<()> {
     done.map_err(refused)?;
     if !whole {
         return Err(Error::Retry(format!(
-            "`{directory}/{name}` was not fully written"
+            "`{directory}/{path}` was not fully written"
         )));
     }
     drop(file);
     opened
-        .rename_at(partial, &opened, name.to_owned())
+        .rename_at(partial, &opened, path.to_owned())
         .await
         .map_err(refused)
+}
+
+/// Returns the file `path` in the directory at `directory`, opened for writing and empty, which is
+/// created, as is each missing directory of `path`. `path` is relative to `directory`.
+///
+/// # Errors
+///
+/// Returns the errors of [`directory`] for `directory`, and the error from [`failed`] if the file
+/// cannot be created.
+pub async fn create(directory: &str, path: &str) -> Result<Descriptor> {
+    let opened = self::directory(directory).await?;
+    let file = created(&opened, path).await;
+    file.map_err(|code| failed(&format!("create `{directory}/{path}`"), code))
+}
+
+/// Returns the file `path` in `directory`, opened for writing and empty, which is created, as is
+/// each missing directory of `path`.
+async fn created(directory: &Descriptor, path: &str) -> std::result::Result<Descriptor, ErrorCode> {
+    for (end, _) in path.match_indices('/') {
+        match directory.create_directory_at(path[..end].to_owned()).await {
+            Ok(()) | Err(ErrorCode::Exist) => {}
+            Err(code) => return Err(code),
+        }
+    }
+    let flags = OpenFlags::CREATE | OpenFlags::TRUNCATE;
+    (directory.open_at(
+        PathFlags::empty(),
+        path.to_owned(),
+        flags,
+        DescriptorFlags::WRITE,
+    ))
+    .await
 }
 
 /// Returns the error for `action`, a filesystem operation that failed with `code`:
