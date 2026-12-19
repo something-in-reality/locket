@@ -45,12 +45,6 @@ let
 
   owners = config.locket.secretOwners;
 
-  # The files of `locket.secrets` whose writing restarts daemons, by name.
-  restarting = lib.filterAttrs (_: secret: secret.restartUnits != [ ]) config.locket.secrets;
-
-  # The hostnames of `locket.serve` whose certificate's writing restarts daemons, by hostname.
-  certified = lib.filterAttrs (_: served: served.certificate.restartUnits != [ ]) config.locket.serve;
-
   # The launchd daemon `label` that restarts each daemon of `daemons` each time `path` is
   # written (`launchctl kickstart -k`), or starts it where it does not run.
   restarter =
@@ -106,15 +100,9 @@ in
     (lib.mkIf cfg.enable {
       # Each sealed file's and each certificate's restart of its daemons, started each time the file
       # is written.
-      environment.launchDaemons =
-        lib.mapAttrs' (
-          name: secret: restarter "org.nixos.locket-secret-${name}" secret.restartUnits secret.path
-        ) restarting
-        // lib.mapAttrs' (
-          name: served:
-          restarter "org.nixos.locket-certificate-${name}" served.certificate.restartUnits
-            served.certificate.chain
-        ) certified;
+      environment.launchDaemons = lib.mapAttrs' (
+        name: restart: restarter "org.nixos.${name}" restart.units restart.path
+      ) config.locket.restarts;
 
       # The support and state directories are searched by every user, as a user's sshd reads the
       # authorized key under the state directory; what the kernel writes there is its own alone.

@@ -1,51 +1,8 @@
-# What a host of either class states to locket, which nixos.nix and darwin.nix import.
-#
-# `services.locket` is the kernel's service: `enable`, the `package` it runs, the UDP `port` its
-# endpoint binds, its `credential` and, read-only, its `stateDirectory`, below which `edge` keeps
-# the certificates it writes. nixos.nix and darwin.nix set the state directory and the
-# credential's default. Nothing below takes effect until `services.locket.enable` is set.
-#
-# lib.outputs sets `services.locket.enable` and, as the locket's file configures them,
-# `locket.roles`, `locket.users`, `locket.name` and `locket.relay`. A system of no locket, as the base image, has no role, no user, no name and
-# no relay. A system of a locket installs its host file at /etc/locket/host.toml: the
-# locket's name, the host's, and the relay's where the locket states one; the `locket` command
-# reads it on a machine that holds none of the locket's files.
-#
-# A module sets:
-#
-# - `locket.hostnames.<hostname>`: the DNS records the hostname carries.
-# - `locket.serve.<hostname>`: each public port the edges serve the hostname on (`tcp.<port>`), with
-#   the port of the host's loopback it is forwarded to, where TLS ends (`terminate` at the edge,
-#   `passthrough` routed by the ClientHello's name, or `raw`, read by nothing, for a protocol that
-#   starts TLS itself), and whether a PROXY protocol version 2 header comes first. The edge of the
-#   host writes the hostname's certificate and key at `certificate.chain` and `certificate.key`,
-#   the key first, each time the certificate is renewed, and each unit in
-#   `certificate.restartUnits` is restarted when the chain is written (nixos.nix, darwin.nix).
-# - `locket.secrets.<name> = { }`: a sealed file the host reads, which the component that
-#   activates the host, `nixos` or `nix-darwin`, places at `locket.secrets.<name>.path`. With
-#   `owner`, the user who reads it: the user's own `users/<owner>/secrets/<name>.secret`, or else
-#   a part's of that name; without, a part's. A unit reads it by its own `LoadCredential=`.
-#   Each unit in its `restartUnits` is restarted each time the file is written: a systemd unit on
-#   NixOS (nixos.nix), a daemon of `launchd.daemons` on a Mac (darwin.nix).
-#
-# A key of `locket.serve.<hostname>.tcp` that is no port's number is refused by the option's type,
-# which names the hostname.
-# - `locket.buckets.<name>`: a bucket of a vendor's account the host's services write, made by the
-#   provider of `accounts.<vendor>.<account>`, whose one writer is `nixos` or `nix-darwin` on the
-#   host, which places at `locket.buckets.<name>.directory` the vendor's credential, its
-#   `environment` (`KEY=value` lines, which a unit reads by `EnvironmentFile=`) and `url`, and a
-#   token it keeps fresh, which the vendor's exchange takes in place of a stored key.
-#
-# - `locket.egress.<unit>.to`: each destination, `<host>:<port>`, that the unit reaches through the
-#   edge's proxy for host software. The edge writes the unit's token at `locket.egress.<unit>.token`;
-#   the unit presents its name and the token to the proxy, which refuses any other unit and any
-#   other destination.
-#
-# It states, read-only, what nixos.nix and darwin.nix read of the sealed files:
-# `locket.secretsDirectory`, the directory `nixos` or `nix-darwin` writes, and
-# `locket.secretOwners`; and `locket.proxy`, the address of the edge's proxy for host software on
-# the host's loopback, which a module points its software at to reach the internet through an
-# edge.
+# The options of a host of either class, which nixos.nix and darwin.nix import: `services.locket`,
+# the kernel's service, and `locket.*`, through which a module tells locket what it serves,
+# reaches, reads and writes. Each option's description is its reference (`nix build .#options`).
+# lib.outputs sets `services.locket.enable` and the options the locket's file configures. A system
+# of a locket installs its host file at /etc/locket/host.toml.
 { self }:
 {
   config,
@@ -74,6 +31,12 @@ let
       ports
     else
       throw "`locket.serve.\"${name}\".tcp`: expected a port's number, found `${lib.head unnumbered}`";
+
+  # The files of `locket.secrets` whose writing restarts units, by name.
+  restarting = lib.filterAttrs (_: secret: secret.restartUnits != [ ]) config.locket.secrets;
+
+  # The hostnames of `locket.serve` whose certificate's writing restarts units, by hostname.
+  certified = lib.filterAttrs (_: served: served.certificate.restartUnits != [ ]) config.locket.serve;
 
   record = types.submodule {
     options = {
@@ -380,6 +343,47 @@ in
       readOnly = true;
       default = "/run/secrets";
       description = "The directory `nixos` or `nix-darwin` places each file of `locket.secrets` in.";
+    };
+
+    restarts = mkOption {
+      type = types.attrsOf (
+        types.submodule {
+          options = {
+            path = mkOption {
+              type = types.str;
+              description = "The file.";
+            };
+            units = mkOption {
+              type = types.listOf types.str;
+              description = "The units its writing restarts.";
+            };
+            read = mkOption {
+              type = types.str;
+              description = "What the file is, as the restart's description names it.";
+            };
+          };
+        }
+      );
+      readOnly = true;
+      internal = true;
+      default =
+        lib.mapAttrs' (
+          name: secret:
+          lib.nameValuePair "locket-secret-${name}" {
+            inherit (secret) path;
+            units = secret.restartUnits;
+            read = "the sealed file ${name}";
+          }
+        ) restarting
+        // lib.mapAttrs' (
+          name: served:
+          lib.nameValuePair "locket-certificate-${name}" {
+            path = served.certificate.chain;
+            units = served.certificate.restartUnits;
+            read = "the certificate of ${name}";
+          }
+        ) certified;
+      description = "Each file whose writing restarts units, by the name of the restart: a sealed file of `locket.secrets` or the certificate of a hostname of `locket.serve` with `restartUnits`.";
     };
 
     secretOwners = mkOption {
