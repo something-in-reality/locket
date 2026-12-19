@@ -549,7 +549,12 @@ pub(crate) fn first(
 
 /// Returns the Mac whose guest `host` of `locket` is, or `None` for a host that is not a guest.
 pub(crate) fn mac<'l>(locket: &'l manifest::Locket, host: &Name) -> Option<&'l Name> {
-    locket.hosts.get(host)?.guest.as_ref().map(|guest| &guest.host)
+    locket
+        .hosts
+        .get(host)?
+        .guest
+        .as_ref()
+        .map(|guest| &guest.host)
 }
 
 /// Returns each host whose machine one of `machines` creates or replaces, with its account and
