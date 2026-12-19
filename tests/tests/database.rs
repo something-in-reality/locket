@@ -1164,6 +1164,23 @@ fn a_replica_fetches_each_body_it_lacks() {
 }
 
 #[test]
+fn a_body_appends_however_long_its_transfer_takes_while_its_bytes_keep_flowing() {
+    each_seed(async || {
+        let sim = Sim::new(locket()).await;
+        let chunks = futures::stream::iter(0..9_u8).then(async |chunk| {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            Ok(Bytes::from(vec![chunk]))
+        });
+        let put = Put {
+            body: Some(chunks.boxed()),
+            ..note("a", Some(vec![1]))
+        };
+        let appended = sim.operator().database().append(vec![put]).await;
+        assert_matches!(appended, Ok(Ok(_)), "a body sent over 90 seconds appends");
+    });
+}
+
+#[test]
 fn a_body_named_twice_is_kept_once() {
     each_seed(async || {
         let (sim, probe) = probed(locket(), CLOUD, Mode::Write).await;

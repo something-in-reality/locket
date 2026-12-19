@@ -14,8 +14,8 @@ use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use futures::{Stream, StreamExt as _};
 use schema::database::{Conflict, Hash, Item, Offset, Put, Start};
-use schema::{Name, Principal, TopicName};
-use tokio::sync::mpsc;
+use schema::{Name, Principal, TopicName, Transient};
+use tokio::sync::{mpsc, watch};
 use tokio_util::task::AbortOnDropHandle;
 
 use crate::Shared;
@@ -28,7 +28,8 @@ use crate::store::Appended;
 /// reader's error where they are incomplete.
 pub type Contents = BoxStream<'static, schema::Result<Bytes>>;
 
-/// The longest an append or a read waits for the primary.
+/// The longest an append or a read waits for the primary, and an append for the next chunk of its
+/// bodies.
 const FORWARDED: Duration = Duration::from_secs(60);
 
 /// The waits between attempts to reach the primary: from a quarter of a second, doubling to ten
@@ -122,6 +123,11 @@ impl schema::database::Database for Client {
     ) -> Result<std::result::Result<Offset, Conflict>> {
         let (shared, author, serial) =
             (Arc::clone(&self.shared), self.author.clone(), self.serial());
+        let (read, reads) = watch::channel(());
+        let batch = (batch.into_iter())
+            .map(|put| put.map_body(|contents| flowing(contents, read.clone())))
+            .collect();
+        drop(read);
         let appended: BoxFuture<'static, _> = Box::pin(async move {
             let appended = async {
                 match local(&shared).await {
@@ -129,9 +135,10 @@ impl schema::database::Database for Client {
                     None => forward_append(&shared, &author, batch, serial).await,
                 }
             };
-            tokio::time::timeout(FORWARDED, appended)
-                .await
-                .unwrap_or_else(|elapsed| Err(Error::unavailable(elapsed)))
+            tokio::select! {
+                appended = appended => appended,
+                () = stalled(reads) => Err(Error::unavailable("no answer, and no chunk of a body read, within a minute")),
+            }
         });
         appended.await
     }
