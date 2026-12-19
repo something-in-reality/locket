@@ -661,11 +661,11 @@ impl Declaration {
         systems.collect()
     }
 
-    /// Returns whether this declaration supersedes the declaration with serial `held`, or no
-    /// declaration if `held` is `None`, that is, whether a host that has stored that declaration
+    /// Returns whether this declaration supersedes the declaration with serial `stored`, or no
+    /// declaration if `stored` is `None`, that is, whether a host that has stored that declaration
     /// applies this one. A declaration supersedes only a declaration with a lower serial.
-    pub fn supersedes(&self, held: Option<u64>) -> bool {
-        held.is_none_or(|held| self.serial > held)
+    pub fn supersedes(&self, stored: Option<u64>) -> bool {
+        stored.is_none_or(|stored| self.serial > stored)
     }
 
     /// Returns the components whose world exports `interface`.
@@ -883,8 +883,8 @@ mod tests {
             panic!("the grants are a struct");
         };
         let names: Vec<&str> = fields.iter().map(|field| field.name).collect();
-        let stated = ["unsafe", "sockets", "state", "http", "topics"];
-        assert_eq!(names, stated);
+        let expected = ["unsafe", "sockets", "state", "http", "topics"];
+        assert_eq!(names, expected);
     }
 
     /// The component that sends requests through `wasi:http/handler`, on `cloud` and `guest`.
@@ -1033,8 +1033,8 @@ mod tests {
             serial: 2,
             ..declaration()
         };
-        let held = [None, Some(1), Some(2), Some(3)];
-        let superseded = held.map(|held| declaration.supersedes(held));
+        let stored = [None, Some(1), Some(2), Some(3)];
+        let superseded = stored.map(|stored| declaration.supersedes(stored));
         assert_eq!(superseded, [true, true, false, false]);
     }
 
@@ -1138,9 +1138,9 @@ mod tests {
     #[test]
     fn a_host_holds_its_system_and_its_apps() {
         let declaration = declaration();
-        let held: Vec<&Built> = declaration.holds("cloud").collect();
+        let holds: Vec<&Built> = declaration.holds("cloud").collect();
         let linux = |name: &str| built(name, Platform::Aarch64Linux);
-        assert_eq!(held, [&linux("system-cloud-1"), &linux("site")]);
+        assert_eq!(holds, [&linux("system-cloud-1"), &linux("site")]);
     }
 
     /// Returns the component `kernel` on `host`.
@@ -1197,7 +1197,7 @@ mod tests {
         let darwin = built("system-laptop-1", Platform::Aarch64Darwin)
             .derivation
             .path;
-        let unstated = built("elsewhere", Platform::Aarch64Linux).derivation.path;
+        let elsewhere = built("elsewhere", Platform::Aarch64Linux).derivation.path;
         let writes = |declaration: &Declaration, host: &Name, key: &nix::StorePath| {
             let build = Build {
                 derivation: key.clone(),
@@ -1209,7 +1209,7 @@ mod tests {
         for (host, key, written) in [
             (GUEST, &linux, true),
             (GUEST, &darwin, false),
-            (GUEST, &unstated, false),
+            (GUEST, &elsewhere, false),
             (LAPTOP, &darwin, true),
             (LAPTOP, &linux, false),
             (CLOUD, &linux, false),

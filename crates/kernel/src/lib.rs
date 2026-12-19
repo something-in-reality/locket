@@ -32,9 +32,10 @@
 //! admits and which hosts are the database's members. A host's kernel ([`Kernel::host`]) also
 //! derives what it runs from that declaration: the components it assigns to the host, each acting
 //! as itself there. It publishes its status and its components' diagnostics. The operator's
-//! kernel ([`Kernel::operator`]) runs the components the command runs, its own component and
-//! each native component registered with it, each acting as itself at the operator's site but its own component, `kernel`, which is the
-//! operator, and writes its components' standard error to this process's standard error.
+//! kernel ([`Kernel::operator`]) runs the components the command runs, each native component
+//! registered with it, and its own component, `kernel`, which is the operator; every other acts
+//! as itself at the operator's site. It writes its components' standard error to this process's
+//! standard error.
 //!
 //! # Linking a component
 //!

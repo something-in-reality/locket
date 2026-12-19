@@ -87,26 +87,26 @@ pub fn command(
     tokens: &BTreeMap<Name, String>,
 ) -> Result<BTreeMap<Name, declaration::Component>, Error> {
     let mut command = BTreeMap::new();
-    for (name, stated) in release {
-        if !commands(locket, name, stated) {
+    for (name, definition) in release {
+        if !commands(locket, name, definition) {
             continue;
         }
-        let mut values = stated.component.settings.clone();
+        let mut values = definition.component.settings.clone();
         if let Some(token) = tokens.get(name) {
             values.insert(TOKEN.to_owned(), token.clone());
         }
         let source = declaration::Source::Release;
-        let component = component(name, stated, source, (Vec::new(), true), values)?;
+        let component = component(name, definition, source, (Vec::new(), true), values)?;
         command.insert(name.clone(), component);
     }
     Ok(command)
 }
 
-/// Returns whether the component `name` of the release, declared as `stated`, runs in the
+/// Returns whether the component `name` of the release, defined by `definition`, runs in the
 /// operator's kernel. It does if it lists `command`, or if it lists `account` and `locket`
 /// configures an account for it.
-fn commands(locket: &Locket, name: &Name, stated: &Definition) -> bool {
-    let runs = &stated.component.runs;
+fn commands(locket: &Locket, name: &Name, definition: &Definition) -> bool {
+    let runs = &definition.component.runs;
     runs.lists(Place::Command)
         || (runs.lists(Place::Account)
             && (locket.accounts.get(name)).is_some_and(|accounts| !accounts.is_empty()))
@@ -132,8 +132,8 @@ pub(crate) fn placements(
 ) -> BTreeMap<Name, Vec<Name>> {
     release
         .iter()
-        .map(|(component, stated)| {
-            let runs = &stated.component.runs;
+        .map(|(component, definition)| {
+            let runs = &definition.component.runs;
             let hosts = locket.hosts.iter().filter(|(_, host)| {
                 runs.lists(Place::Class(Class::from(host.platform)))
                     || host.roles.iter().any(|&role| runs.lists(Place::Role(role)))
@@ -221,17 +221,17 @@ impl Manifest<'_> {
             Ok(())
         };
         let mut components = BTreeMap::new();
-        for (name, stated) in release {
+        for (name, definition) in release {
             let hosts = &placements[name];
-            let operator = commands(locket, name, stated);
+            let operator = commands(locket, name, definition);
             if hosts.is_empty() && !operator {
                 continue;
             }
-            produce(&stated.component.topics)?;
-            let values = stated.component.settings.clone();
+            produce(&definition.component.topics)?;
+            let values = definition.component.settings.clone();
             let source = declaration::Source::Release;
             let placed = (hosts.clone(), operator);
-            let component = component(name, stated, source, placed, values)?;
+            let component = component(name, definition, source, placed, values)?;
             components.insert(name.clone(), component);
         }
         let natives = native::components(&[]);
@@ -242,11 +242,11 @@ impl Manifest<'_> {
             let Some(flake) = apps.get(name) else {
                 continue;
             };
-            let stated = &flake.definition;
-            if stated.component.runs != Runs::Placed {
+            let definition = &flake.definition;
+            if definition.component.runs != Runs::Placed {
                 return Err(Error::Runs(name.clone()));
             }
-            let grants = &stated.component.grants;
+            let grants = &definition.component.grants;
             let escapes = [
                 (grants.r#unsafe, Refusal::Unsafe),
                 (grants.sockets, Refusal::Sockets),
@@ -257,11 +257,11 @@ impl Manifest<'_> {
                     grant,
                 });
             }
-            produce(&stated.component.topics)?;
+            produce(&definition.component.topics)?;
             let source = declaration::Source::Store(flake.built.clone());
-            let values = stated.component.settings.clone();
+            let values = definition.component.settings.clone();
             let placed = (app.hosts.clone(), false);
-            let mut component = component(name, stated, source, placed, values)?;
+            let mut component = component(name, definition, source, placed, values)?;
             component.hostnames = app.hostnames.clone();
             components.insert(name.clone(), component);
         }
@@ -275,11 +275,11 @@ impl Manifest<'_> {
             let evaluation = evaluations.get(name);
             let mut configured = None;
             match &host.machine {
-                Some(Machine::Provided(made)) => {
-                    let vendor = &made.vendor;
+                Some(Machine::Provided(asked)) => {
+                    let vendor = &asked.vendor;
                     let provided = release
                         .get(vendor)
-                        .is_some_and(|stated| commands(locket, vendor, stated))
+                        .is_some_and(|definition| commands(locket, vendor, definition))
                         || placements
                             .get(vendor)
                             .is_some_and(|hosts| !hosts.is_empty());
@@ -300,9 +300,9 @@ impl Manifest<'_> {
                             udp: Vec::new(),
                         },
                     };
-                    let account = locket.account(&accounts, name, made)?;
+                    let account = locket.account(&accounts, name, asked)?;
                     let settings =
-                        serde_json::Value::Object(made.options.settings.clone()).to_string();
+                        serde_json::Value::Object(asked.options.settings.clone()).to_string();
                     machines
                         .entry(account.clone())
                         .or_default()
@@ -432,7 +432,7 @@ fn buckets(
     let provided = |host: &Name, vendor: &Name, account: &str| {
         let commanded = release
             .get(vendor)
-            .is_some_and(|stated| commands(locket, vendor, stated));
+            .is_some_and(|definition| commands(locket, vendor, definition));
         let placed = placements
             .get(vendor)
             .is_some_and(|hosts| !hosts.is_empty());
@@ -474,17 +474,17 @@ fn buckets(
     };
     let mut buckets: BTreeMap<Account, Vec<bucket::Bucket>> = BTreeMap::new();
     for name in locket.hosts.keys() {
-        let Some(stated) = evaluations.get(name).map(|evaluation| &evaluation.buckets) else {
+        let Some(configured) = evaluations.get(name).map(|evaluation| &evaluation.buckets) else {
             continue;
         };
-        if stated.is_empty() {
+        if configured.is_empty() {
             continue;
         }
         let writer = placer(release, placements, &Switch::TOPIC, name)
             .ok_or_else(|| Error::Unswitched(name.clone()))?;
-        for (bucket, stated) in stated {
-            let account = provided(name, &stated.vendor, &stated.account)?;
-            let written = written(name, Some(name), writer, bucket, &stated.directory)?;
+        for (bucket, options) in configured {
+            let account = provided(name, &options.vendor, &options.account)?;
+            let written = written(name, Some(name), writer, bucket, &options.directory)?;
             buckets.entry(account).or_default().push(written);
         }
     }
@@ -562,13 +562,13 @@ impl Declared {
         let mut declaration = self.declaration.clone();
         let mut placed = self.secrets.clone();
         let seed = root.child(&declaration.locket);
-        let stated = self.buckets.values().flatten();
+        let listed = self.buckets.values().flatten();
         for access in accessed {
             let unknown = || Error::UnknownBucket {
                 host: access.host.clone(),
                 bucket: access.name.clone(),
             };
-            let bucket = (stated.clone())
+            let bucket = (listed.clone())
                 .find(|bucket| bucket.host == access.host && bucket.name == access.name)
                 .ok_or_else(unknown)?;
             let Some(host) = &bucket.host else {
@@ -628,8 +628,8 @@ fn seal(component: &mut declaration::Component, item: String, host: Name, sealed
 /// The setting of a provider that contains its vendor's token.
 const TOKEN: &str = "token";
 
-/// Returns the component `name`, declared as `stated`, run from `source` on the hosts of `placed`
-/// and, if it says so, at the operator's site, with the settings `values` and no item.
+/// Returns the component `name`, defined by `definition`, run from `source` on the hosts of
+/// `placed` and, if it says so, at the operator's site, with the settings `values` and no item.
 ///
 /// # Errors
 ///
@@ -637,7 +637,7 @@ const TOKEN: &str = "token";
 /// [`Definition::grants`].
 fn component(
     name: &Name,
-    stated: &Definition,
+    definition: &Definition,
     source: declaration::Source,
     (hosts, operator): (Vec<Name>, bool),
     values: BTreeMap<String, String>,
@@ -648,14 +648,14 @@ fn component(
             setting: setting.clone(),
         });
     }
-    let grants = stated.grants(name)?;
+    let grants = definition.grants(name)?;
     Ok(declaration::Component {
         instance: declaration::Instance {
             source,
-            world: stated.world.clone(),
+            world: definition.world.clone(),
             settings: values,
             grants,
-            memory: Some(stated.component.memory),
+            memory: Some(definition.component.memory),
         },
         hosts,
         operator,
@@ -1108,7 +1108,7 @@ mod tests {
         let placed: BTreeMap<Name, (Vec<Name>, bool)> = released
             .map(|(name, component)| (name, (component.hosts, component.operator)))
             .collect();
-        let stated = BTreeMap::from([
+        let expected = BTreeMap::from([
             (CLOUDFLARE, (vec![], true)),
             (EDGE, (vec![ARM, EXETER, MAC], true)),
             (GOOGLE_CLOUD, (vec![], true)),
@@ -1117,7 +1117,7 @@ mod tests {
             (NIXOS, (vec![ARM, EXETER], false)),
             (Name::from_static("shell"), (vec![ARM, EXETER, MAC], false)),
         ]);
-        assert_eq!(placed, stated);
+        assert_eq!(placed, expected);
     }
 
     #[test]
@@ -1238,8 +1238,8 @@ mod tests {
         for (host, bytes) in sealed(&declaration, &item) {
             let seed = fixture.seed(host);
             let opened = Item::open(&seed, EDGE.as_str(), &item, bytes).expect("it opens");
-            let held = p256::ecdsa::SigningKey::from_pkcs8_pem(pem(&opened)).expect("a P-256 key");
-            assert_eq!(held.verifying_key(), derived.verifying_key());
+            let key = p256::ecdsa::SigningKey::from_pkcs8_pem(pem(&opened)).expect("a P-256 key");
+            assert_eq!(key.verifying_key(), derived.verifying_key());
             let other = fixture.seed(&MAC);
             assert!(Item::open(&other, EDGE.as_str(), &item, bytes).is_err());
         }
@@ -1254,10 +1254,10 @@ mod tests {
         assert_eq!(account.keys().collect::<Vec<_>>(), [&EXETER]);
         let seed = fixture.seed(&EXETER);
         let opened = Item::open(&seed, EDGE.as_str(), ACCOUNT_KEY, &account[&EXETER]);
-        let held = p256::ecdsa::SigningKey::from_pkcs8_pem(pem(&opened.expect("it opens")));
+        let key = p256::ecdsa::SigningKey::from_pkcs8_pem(pem(&opened.expect("it opens")));
         let derived = locket.named_p256_key("acme");
         assert_eq!(
-            held.expect("a P-256 key").verifying_key(),
+            key.expect("a P-256 key").verifying_key(),
             derived.verifying_key()
         );
     }
@@ -1331,13 +1331,13 @@ mod tests {
     fn the_commands_kernel_runs_each_accounts_provider() {
         let mut fixture = Fixture::new();
         let deployer = Name::from_static("deployer");
-        let stated = Definition {
+        let definition = Definition {
             world: World::default(),
             component: "memory = \"1 MiB\"\nruns = [\"command\"]\n"
                 .parse()
                 .expect("its file"),
         };
-        fixture.release.insert(deployer.clone(), stated);
+        fixture.release.insert(deployer.clone(), definition);
         let tokens = BTreeMap::from([
             (CLOUDFLARE, "cloudflare-token".to_owned()),
             (GOOGLE_CLOUD, "google-token".to_owned()),

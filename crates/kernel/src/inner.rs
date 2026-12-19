@@ -403,7 +403,7 @@ impl Inner {
         }
         if newest.is_some_and(|newest| envelope.serial <= newest.serial) {
             return Err(Error::Reject(
-                "the declaration's serial is not above the one held".into(),
+                "the declaration's serial is not above the one stored".into(),
             ));
         }
         let Some(declaration) = opened else {

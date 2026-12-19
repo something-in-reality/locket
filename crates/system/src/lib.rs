@@ -106,8 +106,8 @@ pub fn holds(declared: &Declared, host: &str) -> Vec<StorePath> {
             .into_iter()
             .collect();
     }
-    let held = declared.declaration.holds(host);
-    held.map(|built| built.path.clone()).collect()
+    let holds = declared.declaration.holds(host);
+    holds.map(|built| built.path.clone()).collect()
 }
 
 /// Returns what the builder `host` builds under `declared`: what its declaration assigns to it
@@ -222,10 +222,10 @@ mod tests {
             envelope: Envelope::seal(&declaration(), &root(0).child(&LOCKET)).0,
             declaration: Arc::new(declaration()),
         };
-        let held: Vec<_> = (declaration().holds(GUEST.as_str()))
+        let expected: Vec<_> = (declaration().holds(GUEST.as_str()))
             .map(|built| built.path.clone())
             .collect();
-        assert_eq!(holds(&read, GUEST.as_str()), held);
+        assert_eq!(holds(&read, GUEST.as_str()), expected);
     }
 
     #[test]
