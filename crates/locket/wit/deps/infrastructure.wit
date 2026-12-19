@@ -184,9 +184,10 @@ interface types {
         /// Its name on the host, or in the locket.
         name: string,
 
-        /// The principal whose tokens write it, as the tokens' subject: `component:secrets@<host>`
-        /// for a bucket of the host's services, `component:database@<host>` for each host of the
-        /// role `database` or `replica` for the locket's bucket.
+        /// The principal whose tokens write it, as the tokens' subject: for a bucket of the host's
+        /// services, the component that places the host's sealed files, `component:nixos@<host>`
+        /// or `component:nix-darwin@<host>`; for the locket's bucket, `component:database@<host>`
+        /// for each host of the role `database` or `replica`.
         writer: string,
 
         /// The JWK of the writer's P-256 key, which signs its tokens.

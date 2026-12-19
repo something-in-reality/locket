@@ -301,7 +301,6 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             warning: `nix` is granted `unsafe`: it can do anything its hosts can
             warning: `nix-darwin` is granted `unsafe`: it can do anything its hosts can
             warning: `nixos` is granted `unsafe`: it can do anything its hosts can
-            warning: `secrets` is granted `unsafe`: it can do anything its hosts can
             warning: `shell` is granted `unsafe`: it can do anything its hosts can
             + host cloud: aarch64-linux on google-cloud acme {"machine-type":"c4a-standard-1","zone":"australia-southeast1-b"}
             + host guest: aarch64-linux
@@ -312,7 +311,6 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + component nix: on guest, laptop
             + component nix-darwin: on laptop
             + component nixos: on cloud, guest
-            + component secrets: on cloud, guest, laptop
             + component shell: on cloud, guest, laptop
             + component site: on cloud
             + topic locket.build.v3: kept 30 days
@@ -329,7 +327,6 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + grants nix: unsafe; topics locket.build.v3 write
             + grants nix-darwin: unsafe; topics locket.switch.v4 write
             + grants nixos: unsafe; topics locket.switch.v4 write
-            + grants secrets: unsafe
             + grants shell: unsafe; state
             + grants site: none
             + google-cloud acme: machine cloud aarch64-linux {"zone":"australia-southeast1-b","machine-type":"c4a-standard-1"}
@@ -359,9 +356,9 @@ fn status_shows_each_hosts_serial_and_components() {
         assert_matches!(shown.exit, Ok(Exit::Converged));
         expect![[r#"
             HOST    VERSION  SERIAL  RUNNING
-            cloud   1.0.0    1       7/7
-            guest   1.0.0    1       7/7
-            laptop  1.0.0    1       7/7
+            cloud   1.0.0    1       6/6
+            guest   1.0.0    1       6/6
+            laptop  1.0.0    1       6/6
         "#]]
         .assert_eq(&shown.text);
     });
@@ -380,7 +377,7 @@ fn a_macs_guest_is_made_when_the_mac_switches_and_then_receives_the_declaration(
         );
         let held = sim.host(&VM).declaration();
         assert_eq!(held.map(|declaration| declaration.serial), Some(1));
-        let placer = &sim.declaration().components[&Name::from_static("secrets")];
+        let placer = &sim.declaration().components[&Name::from_static("nix-darwin")];
         let Some(Item(sealed)) = placer.sealed.get(schema::secrets::ITEM) else {
             panic!("the Mac's sealed files are no item: {:?}", placer.sealed);
         };

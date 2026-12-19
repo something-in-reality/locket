@@ -14,6 +14,9 @@
 //! `Fetching`, and a rejection from the builder ends the switch. A failed confirmation ends the
 //! round without publishing anything, so the boot it would have confirmed falls back.
 //!
+//! When it starts, it places the host's sealed files, and it keeps their token files fresh beside
+//! its switches ([`system::secrets`]).
+//!
 //! Its setting `CONFIRM_TIMEOUT` is the confirm timeout.
 
 mod command;
@@ -51,7 +54,8 @@ struct Component;
 
 impl run::Guest for Component {
     async fn run() -> std::result::Result<(), ()> {
-        let Err(error) = system::reconcile("switching the host", round).await;
+        let switching = system::reconcile("switching the host", round);
+        let Err(error) = system::secrets::placed(switching).await;
         eprintln!("nixos stopped: {}", Report::new(&error));
         Err(())
     }
@@ -276,6 +280,7 @@ mod bindings {
             "locket:kernel/types@3.0.0": ::locket::types,
             "locket:database/database@2.0.0": ::locket::database,
             "locket:kernel/host@3.0.0": ::locket::host,
+            "locket:kernel/identity@3.0.0": ::locket::identity,
             "locket:kernel/proc@3.0.0": ::locket::proc,
             "locket:nix/cache@4.0.0": ::system::store::nix::cache,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,

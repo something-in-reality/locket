@@ -13,6 +13,9 @@
 //! switch, which is published with the last output of the program. A fetch that fails transiently
 //! is retried after a backoff, with the switch still `Fetching`; a rejection from the builder ends
 //! the switch.
+//!
+//! When it starts, it places the Mac's sealed files, a guest's credential among them, and it
+//! keeps their token files fresh beside its switches ([`system::secrets`]).
 
 mod switch;
 
@@ -41,7 +44,8 @@ struct Component;
 
 impl run::Guest for Component {
     async fn run() -> std::result::Result<(), ()> {
-        let Err(error) = system::reconcile("switching the host", round).await;
+        let switching = system::reconcile("switching the host", round);
+        let Err(error) = system::secrets::placed(switching).await;
         eprintln!("nix-darwin stopped: {}", Report::new(&error));
         Err(())
     }
@@ -145,6 +149,7 @@ mod bindings {
             "locket:kernel/types@3.0.0": ::locket::types,
             "locket:database/database@2.0.0": ::locket::database,
             "locket:kernel/host@3.0.0": ::locket::host,
+            "locket:kernel/identity@3.0.0": ::locket::identity,
             "locket:kernel/proc@3.0.0": ::locket::proc,
             "locket:nix/cache@4.0.0": ::system::store::nix::cache,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,

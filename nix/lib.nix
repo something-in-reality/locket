@@ -165,7 +165,7 @@ let
   #
   # A guest's disk is made from its platform's image, and its credential is the systemd
   # credential `locket` that its kernel loads from its ESP (nixos.nix). The command seals the
-  # credential to the Mac, whose `secrets` places it at `<guest>.cred` in
+  # credential to the Mac, whose `nix-darwin` places it at `<guest>.cred` in
   # `locket.secretsDirectory` (manifest's `guest_credential`); the hypervisor's activation reads
   # it as root and writes it on the ESP of the disk it makes, and of no disk after.
   system =

@@ -19,7 +19,7 @@ use tests::guests::probe::Open;
 use tests::vendors::PROJECT;
 use tests::{Builder, Sim, app, each_seed, host, locket, machine};
 
-/// The directory `secrets` is granted, as configured in its `component.toml`.
+/// The directory of a host's sealed files, below its root.
 const RUN_SECRETS: &str = "run/secrets";
 
 /// The module secret that `cloud` reads, a file in the part `base/host`.
@@ -28,8 +28,8 @@ const RESEND_KEY: &str = "modules/base/host/secrets/resend-key.secret";
 /// Alice's secret `token`.
 const ALICE_TOKEN: &str = "users/alice/secrets/token.secret";
 
-/// How often `secrets` rewrites each token, as set by its `REFRESH`: twice per token lifetime of
-/// one hour.
+/// How often `nixos` rewrites each token, as `system::secrets::REFRESH` sets it: twice per
+/// token lifetime of one hour.
 const REFRESH: Duration = Duration::from_secs(30 * 60);
 
 /// The path of a bucket's token file, as `manifest` names it for the bucket `backups`.
@@ -63,7 +63,7 @@ async fn placed(
 }
 
 #[test]
-fn secrets_places_each_setting_as_a_file_and_nothing_else() {
+fn nixos_places_each_sealed_file_and_nothing_else() {
     each_seed(async || {
         let sim = secrets().start().await;
         let cloud = sim.host(&CLOUD);
@@ -101,7 +101,7 @@ fn a_changed_secret_is_placed_on_the_next_declaration() {
 }
 
 #[test]
-fn a_host_lacks_a_setting_sealed_to_another() {
+fn a_host_places_only_the_files_sealed_to_it() {
     each_seed(async || {
         let sim = secrets()
             .evaluate(&GUEST, |evaluation| {

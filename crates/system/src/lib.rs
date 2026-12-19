@@ -1,6 +1,6 @@
 //! Code shared by the system components, `nix`, `nixos` and `nix-darwin`: running nix and
-//! reading its log, moving store paths between hosts as a nix binary cache does, and switching a
-//! host to the declaration.
+//! reading its log, moving store paths between hosts as a nix binary cache does, switching a
+//! host to the declaration, and placing its sealed files.
 //!
 //! - [`store`]: access to the host's store through `nix-store`, which `locket:nix/cache` and
 //!   `locket:nix/copy` serve; fetching paths through a builder's cache; and the links that act as
@@ -11,6 +11,8 @@
 //!   `--log-format internal-json` for build progress and failures.
 //! - [`host`]: switching a host to the declaration, as one round that combines each
 //!   platform's own observation with a pure `next` function and steps.
+//! - [`secrets`]: the host's sealed files, which `nixos` and `nix-darwin` place when they start,
+//!   and whose token files they keep fresh.
 //! - [`reconcile`]: a controller's `wasi:cli/run`, which runs a round of work toward each
 //!   declaration once it becomes the newest. A declaration whose format this version does not
 //!   read is known only by its envelope, which names each host's system: [`holds`] and
@@ -36,6 +38,7 @@ pub mod cache;
 mod error;
 pub mod host;
 pub mod log;
+pub mod secrets;
 pub mod store;
 
 use std::convert::Infallible;

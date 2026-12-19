@@ -47,7 +47,6 @@ pub(crate) const SITE: Name = Name::from_static("site");
 pub(crate) const HOSTNAME: Hostname = Hostname::from_static("example.org");
 
 /// The components of the release, each a directory of `components/`.
-pub(crate) const SECRETS: Name = Name::from_static("secrets");
 pub(crate) const NIXOS: Name = Name::from_static("nixos");
 pub(crate) const EDGE: Name = Name::from_static("edge");
 pub(crate) const CLOUDFLARE: Name = Name::from_static("cloudflare");

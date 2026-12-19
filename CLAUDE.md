@@ -18,8 +18,7 @@ signed, logged or sent are in the crate `schema`; components are written against
 | files (`manifest`) | Computes the declaration from `locket.nix`: nix checks its shape, a pure function its meaning | Terraform's configuration, Kubernetes manifests | One description of the whole locket, refused before anything changes |
 | database | Topics of keyed events with bodies of any size, on one primary and its followers | etcd, Postgres, S3, NATS JetStream | All state is a fold of one log whose events carry their author and are granted per topic |
 | edge | The door: TLS and ACME in, HTTP out, and a CONNECT and SOCKS5 proxy for each unit of host software the declaration lists | nginx or Caddy, certbot, an egress proxy | The only component with sockets, so every byte to the internet passes one place; certificate keys derive from the key |
-| secrets | Places sealed files on a host and restarts the units that read them | sops-nix, agenix | Secrets are sealed under the key and delivered with the declaration |
-| system | `nix` builds; `nixos` and `nix-darwin` fetch and switch with rollback | Colmena, deploy-rs, a binary cache | Building and switching follow the signed declaration and are recorded as events |
+| system | `nix` builds; `nixos` and `nix-darwin` fetch and switch with rollback, and place the host's sealed files | Colmena, deploy-rs, a binary cache, sops-nix, agenix | Building and switching follow the signed declaration and are recorded as events; secrets are sealed under the key and delivered with the declaration |
 | infrastructure | `plan` and `apply` for one vendor account: machines, records, buckets | Terraform's providers | One plan for the whole locket, consented before it applies, changing only what it created |
 | shell | OpenSSH's `sshd -i` per session, over iroh | sshd on an open port, Tailscale SSH | No open port and no `known_hosts`: both keys derive from the key |
 | apps | Yours: `wasi:http/handler`, or any interface | containers | A component written against WASI 0.3 runs unchanged, granted like locket's own |
@@ -166,7 +165,7 @@ A locket is a directory that is also a standard flake.
 path and its derivation), machine and what its modules serve; the database's hosts and replicas,
 its bucket, the builders with the platforms they build and the keys that sign their caches, and
 the edges; each component with its source, world, hosts, hostnames,
-settings and grants; and each topic with its retention.
+settings, items and grants; and each topic with its retention.
 
 - It is a function of the files and of the resources that exist. A declaration equal to the one
   running is not signed again. A locket's first declaration has serial 1.
@@ -186,7 +185,8 @@ settings and grants; and each topic with its retention.
 - The declaration determines every *route* (which export an import reaches), every admission
   (whether a request from another host is one the declaration allows), and every placement. No
   other code makes these decisions.
-- A setting is either a plain value or bytes encrypted for each host that runs the component.
+- A setting is a plain value; an item is sealed to each host of its component that reads it, and
+  the component opens it through `locket:kernel/identity`.
 
 ## Components and worlds
 
@@ -229,7 +229,7 @@ same style.
   cannot tell the difference.
 - `unsafe` is the grant of the host, as `sockets` is the grant of the network: a component with it
   runs any program as the kernel's user, root, and reads and writes every file. Only the
-  release's system components, `shell` and `secrets` have it; an app has neither.
+  release's system components and `shell` have it; an app has neither.
 
 ## The kernel
 
@@ -255,7 +255,8 @@ exactly what the newest signed declaration specifies.
   derived for the caller and the name; no name yields the token key. A component holds a private
   key only where a format it writes needs one: `derive(purpose)` returns the key derived for the
   caller and a typed purpose, a nix cache's signing key, a unit's token at the edge's proxy, or
-  the host key of the host's sshd.
+  the host key of the host's sshd. It answers `open(name)` with the item the declaration seals to
+  the caller on its host, opened with the host's seed.
 - A component's source is native, the release (installed with the package), or a store path its
   host fetches. A component whose file has not arrived yet is waiting, not failed.
 - Each component runs as one long-lived instance per host with bounded memory. An instance is
@@ -379,16 +380,19 @@ writes the key and chain to files and whose `certificate.restartUnits` restart o
 On every host it runs a `CONNECT` and SOCKS5 proxy for host software on the loopback address,
 which reaches the internet from the nearest edge, and answers the relay's access check.
 
-**Secrets.** The kernel decrypts what is encrypted for its host; `secrets` writes it to a memory
-filesystem, and keeps each bucket's token file current using `locket:kernel/identity`.
+**Secrets.** A host's sealed files are one item, sealed to the component that activates the host:
+`nixos` on NixOS and `nix-darwin` on a Mac, the component whose grant writes `locket.switch`.
+When it starts, it opens the item through `locket:kernel/identity`, writes each file to a memory
+filesystem, and removes every other file there; beside its switches, it keeps each bucket's token
+file current. The kernel replaces it when a declaration changes its items.
 
 **Guests.** A guest of a Mac, `hosts.<guest>.machine.hypervisor = { host, memory, disk }`, is
 no provider's machine but the Mac's configuration: lib.nix states it as the Mac's
 `services.hypervisor.guests.<guest>`, with its platform's image, and the hypervisor's own module
 applies it at each activation. Its home and sound are the hypervisor's defaults. The command
-seals the guest's credential to the Mac (in base64, as a setting is text), and the Mac's
-`secrets` places it at `/run/secrets/<guest>.cred`; the hypervisor reads it as root when it makes
-the guest's disk and writes it on the disk's ESP as the systemd credential `locket`. The
+seals the guest's credential, its encoding, among the Mac's sealed files, and the Mac's
+`nix-darwin` places it at `/run/secrets/<guest>.cred`; the hypervisor reads it as root when it
+makes the guest's disk and writes it on the disk's ESP as the systemd credential `locket`. The
 credential is opened on the Mac alone, is in no plan and no store path, and the hypervisor knows
 nothing of locket.
 
@@ -446,7 +450,7 @@ when interrupted; `ssh` exits with the remote command's status.
 ```
 bin/locket  bin/locketd
 crates/{identity, schema, locket, net, kernel, database, manifest, infrastructure, system, ssh}
-components/edge  components/secrets  components/shell
+components/edge  components/shell
 components/system/{nix, nixos, nix-darwin}
 components/infrastructure/{cloudflare, github, google-cloud}
 tests  tests/guests/*  fuzz/  nix/
@@ -470,7 +474,7 @@ a target for each decoder of bytes that a host reads from a file or a peer.
 | `crates/ssh` | The remote shell's client: SSH over a session that `shell` opens | `identity` |
 | `crates/manifest` | Nix's output as types, and the declaration computed from it | `identity`, `schema` |
 | `crates/infrastructure`, `crates/system` | Code shared by the infrastructure components; code shared by the system components | `locket` |
-| `components/edge`, `components/secrets`, `components/shell` | One WebAssembly component each: `world.wit`, `component.toml`, `src/lib.rs` | `locket` |
+| `components/edge`, `components/shell` | One WebAssembly component each: `world.wit`, `component.toml`, `src/lib.rs` | `locket` |
 | `components/infrastructure/*`, `components/system/*` | The components of an area | `locket`, and the area's crate |
 | `bin/locket` | The command, package `cli` | `identity`, `schema`, `net`, `database`, `ssh`, `kernel`, `manifest` |
 | `bin/locketd` | `locketd`, a `main` over `kernel` that registers `database` | `identity`, `schema`, `net`, `kernel`, `database` |

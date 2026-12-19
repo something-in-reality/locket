@@ -121,9 +121,10 @@ pub enum Error {
         /// The files.
         files: Vec<SecretFile>,
     },
-    /// A host reads sealed files, but no component on it places them.
-    #[error("`{0}` reads secrets but runs no component that writes them")]
-    Unopened(Name),
+    /// A host reads sealed files or writes buckets, but does not run exactly one component that
+    /// switches it, which places them: one whose grant writes `locket.switch`.
+    #[error("`{0}` reads secrets but does not run exactly one component that switches it")]
+    Unswitched(Name),
     /// A host writes to a bucket, but the locket declares no relay to issue tokens to its
     /// writers.
     #[error("`{0}` writes to a bucket, but the locket has no `relay` to issue its tokens")]

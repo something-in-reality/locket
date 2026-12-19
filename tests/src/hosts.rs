@@ -316,7 +316,7 @@ impl Hosts {
     }
 
     /// Makes each guest of the Mac `mac`, whose root is `root`, as its hypervisor's module does at
-    /// an activation: a guest that does not run and whose credential the Mac's `secrets` placed
+    /// an activation: a guest that does not run and whose credential the Mac's `nix-darwin` placed
     /// ([`manifest::guest_credential`]) starts with that credential on its ESP. A guest whose
     /// credential is not placed is not made.
     pub(crate) fn made(&self, mac: &Name, root: &Path) {

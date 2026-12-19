@@ -14,7 +14,6 @@
 "crates/infrastructure" = ["crates/locket"]
 "crates/system" = ["crates/locket"]
 "components/edge" = ["crates/locket"]
-"components/secrets" = ["crates/locket"]
 "components/shell" = ["crates/locket"]
 "components/infrastructure/*" = ["crates/locket", "crates/infrastructure"]
 "components/system/*" = ["crates/locket", "crates/system"]

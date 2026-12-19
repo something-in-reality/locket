@@ -159,8 +159,8 @@ impl<L: Level> Seed<L> {
     /// use identity::{Root, Seed};
     ///
     /// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
-    /// let secrets = host.component(&"secrets".parse()?);
-    /// assert_ne!(secrets.p256_key().verifying_key(), host.p256_key().verifying_key());
+    /// let nixos = host.component(&"nixos".parse()?);
+    /// assert_ne!(nixos.p256_key().verifying_key(), host.p256_key().verifying_key());
     /// # Ok::<(), identity::Error>(())
     /// ```
     #[must_use]

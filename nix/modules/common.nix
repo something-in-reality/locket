@@ -21,18 +21,18 @@
 #   host writes the hostname's certificate and key at `certificate.chain` and `certificate.key`,
 #   the key first, each time the certificate is renewed, and each unit in
 #   `certificate.restartUnits` is restarted when the chain is written (nixos.nix, darwin.nix).
-# - `locket.secrets.<name> = { }`: a sealed file the host reads, which the `secrets` component
-#   places at `locket.secrets.<name>.path`. With `owner`, the user who reads it: the user's own
-#   `users/<owner>/secrets/<name>.secret`, or else a part's of that name; without, a part's. A
-#   unit reads it by its own `LoadCredential=`. Each unit in its `restartUnits` is restarted each
-#   time the file is written: a systemd unit on NixOS (nixos.nix), a daemon of `launchd.daemons`
-#   on a Mac (darwin.nix).
+# - `locket.secrets.<name> = { }`: a sealed file the host reads, which the component that
+#   activates the host, `nixos` or `nix-darwin`, places at `locket.secrets.<name>.path`. With
+#   `owner`, the user who reads it: the user's own `users/<owner>/secrets/<name>.secret`, or else
+#   a part's of that name; without, a part's. A unit reads it by its own `LoadCredential=`.
+#   Each unit in its `restartUnits` is restarted each time the file is written: a systemd unit on
+#   NixOS (nixos.nix), a daemon of `launchd.daemons` on a Mac (darwin.nix).
 #
 # A key of `locket.serve.<hostname>.tcp` that is no port's number is refused by the option's type,
 # which names the hostname.
 # - `locket.buckets.<name>`: a bucket of a vendor's account the host's services write, made by the
-#   provider of `accounts.<vendor>.<account>`, whose one writer is `secrets` on the host. The
-#   `secrets` component places at `locket.buckets.<name>.directory` the vendor's credential, its
+#   provider of `accounts.<vendor>.<account>`, whose one writer is `nixos` or `nix-darwin` on the
+#   host, which places at `locket.buckets.<name>.directory` the vendor's credential, its
 #   `environment` (`KEY=value` lines, which a unit reads by `EnvironmentFile=`) and `url`, and a
 #   token it keeps fresh, which the vendor's exchange takes in place of a stored key.
 #
@@ -42,7 +42,7 @@
 #   other destination.
 #
 # It states, read-only, what nixos.nix and darwin.nix read of the sealed files:
-# `locket.secretsDirectory`, the directory the `secrets` component writes, and
+# `locket.secretsDirectory`, the directory `nixos` or `nix-darwin` writes, and
 # `locket.secretOwners`; and `locket.proxy`, the address of the edge's proxy for host software on
 # the host's loopback, which a module points its software at to reach the internet through an
 # edge.
@@ -320,7 +320,7 @@ in
                 readOnly = true;
                 default = "${directory}/buckets/${name}";
                 defaultText = lib.literalExpression ''"/run/secrets/buckets/<name>"'';
-                description = "Where `secrets` places the bucket's access: `environment`, `url`, the vendor's files, and `token`.";
+                description = "Where `nixos` or `nix-darwin` places the bucket's access: `environment`, `url`, the vendor's files, and `token`.";
               };
             };
           }
@@ -379,7 +379,7 @@ in
       type = types.str;
       readOnly = true;
       default = "/run/secrets";
-      description = "The directory the `secrets` component places each file of `locket.secrets` in.";
+      description = "The directory `nixos` or `nix-darwin` places each file of `locket.secrets` in.";
     };
 
     secretOwners = mkOption {

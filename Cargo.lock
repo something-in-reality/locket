@@ -4987,16 +4987,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "secrets"
-version = "1.0.0"
-dependencies = [
- "futures",
- "locket",
- "wasip3",
- "wit-bindgen",
-]
-
-[[package]]
 name = "security-framework"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

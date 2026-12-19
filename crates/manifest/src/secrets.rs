@@ -91,8 +91,8 @@ impl Manifest<'_> {
     ///
     /// Returns [`Error::Unsealed`] for a secret with no owner that no part of the host contains,
     /// [`Error::SealedTwice`] for a secret contained in more than one of the files it may be read
-    /// from, and [`Error::Unopened`] for a host that reads secrets but does not run exactly one
-    /// component that places them.
+    /// from, and [`Error::Unswitched`] for a host that reads secrets but does not run exactly one
+    /// component that switches it, which places them.
     pub fn secrets(&self) -> Result<(Vec<Secret>, Vec<Note>), Error> {
         let Manifest {
             files,
@@ -307,10 +307,13 @@ mod tests {
     }
 
     #[test]
-    fn a_host_with_secrets_needs_one_opener() {
+    fn a_host_with_secrets_needs_one_component_that_switches_it() {
         let mut fixture = Fixture::new();
-        fixture.release.remove(&SECRETS);
-        assert_matches!(fixture.declare(), Err(Error::Unopened(host)) if host == EXETER);
+        let nixos = fixture.release.remove(&NIXOS).expect("nixos");
+        assert_matches!(fixture.declare(), Err(Error::Unswitched(host)) if host == EXETER);
+        let mut fixture = Fixture::new();
+        fixture.release.insert(Name::from_static("switcher"), nixos);
+        assert_matches!(fixture.declare(), Err(Error::Unswitched(host)) if host == EXETER);
     }
 
     #[test]

@@ -22,7 +22,7 @@
 # Each transient unit that activates a system writes its output to /var/log/locket/<unit>.log, the
 # service's logs directory, which the `nixos` component reads when the unit fails.
 #
-# The `secrets` component writes each file of `locket.secrets` at its path below
+# The `nixos` component writes each file of `locket.secrets` at its path below
 # `locket.secretsDirectory`, root's and listed by root alone; an owner's directory below it,
 # `<owner>`, carries a default ACL giving the owner each file written there to read. Each time a
 # file whose `restartUnits` lists units is written, the path unit `locket-secret-<name>` starts

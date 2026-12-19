@@ -414,7 +414,7 @@ mod tests {
         let bucket = Bucket {
             host: Some("forge".to_owned()),
             name: "backup".to_owned(),
-            writer: "component:secrets@forge".to_owned(),
+            writer: "component:nixos@forge".to_owned(),
             key: "{}".to_owned(),
             issuer: "https://relay.example.org".to_owned(),
             directory: "/run/buckets/backup".to_owned(),
@@ -426,10 +426,10 @@ mod tests {
         };
         let [binding] = <[Binding; 1]>::try_from(bindings(&[bucket], &[stored]))
             .expect("one binding for one bucket");
-        assert_eq!(binding.subject, "component:secrets@forge");
+        assert_eq!(binding.subject, "component:nixos@forge");
         let pool = format!("locket-{}", locket.label())[..32].to_owned();
         let member = format!(
-            "principal://iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/{pool}/subject/component:secrets@forge"
+            "principal://iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/{pool}/subject/component:nixos@forge"
         );
         assert_eq!(principal("123456789", &locket, &binding.subject), member);
     }

@@ -86,7 +86,7 @@ pub struct Bucket {
     pub vendor: Name,
     /// The account of the vendor.
     pub account: String,
-    /// The directory in which `secrets` places the bucket's access.
+    /// The directory in which `nixos` or `nix-darwin` places the bucket's access.
     pub directory: String,
 }
 

@@ -5,7 +5,7 @@
 # each activation creates the directory and the state directory, mode 0711, and the kernel's umask
 # makes each file it writes root's alone. Its standard error is /Library/Logs/locket.log.
 #
-# The `secrets` component writes each file of `locket.secrets` at its path below
+# The `nix-darwin` component writes each file of `locket.secrets` at its path below
 # `locket.secretsDirectory`, root's and listed by root alone. It is below /run, nix-darwin's link
 # to /private/var/run, which macOS clears at boot, so the daemon makes the directory at each
 # start, before the kernel, and each owner's below it, root's, whose inherited entry gives the

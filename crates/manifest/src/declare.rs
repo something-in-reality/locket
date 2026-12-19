@@ -5,15 +5,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use identity::{Credential, Names, Purpose, Root, Seed};
 use p256::pkcs8::{EncodePrivateKey as _, LineEnding};
-use schema::declaration::{self, Declaration, Item, Platform};
+use schema::declaration::{self, Declaration, Item, Mode, Platform};
 use schema::edge::{self, Table};
 use schema::interface::nix::CACHE;
-use schema::interface::secrets::OPENER;
+use schema::nix::Switch;
 use schema::nix::narinfo::CacheKey;
 use schema::provider::dns::Kind;
 use schema::provider::{bucket, machine};
 use schema::secrets::ITEM;
-use schema::{Hostname, Name, Retention, TopicName, native, setting};
+use schema::{Event as _, Hostname, Name, Retention, TopicName, native, setting};
 use zeroize::Zeroizing;
 
 use crate::files::filed;
@@ -184,9 +184,9 @@ impl Manifest<'_> {
     /// [`Error::StatedTwice`] for a topic declared twice, [`Error::Settled`] for a setting that
     /// locket provides, the errors of [`secrets`](Manifest::secrets), [`Error::Unprovided`] for a
     /// machine whose vendor no component provides,
-    /// [`Error::Unhosted`] for a guest whose host is no Mac of the locket, [`Error::Unopened`]
-    /// for a Mac with a guest that does not run exactly one component that places sealed files,
-    /// and the errors of `routed`.
+    /// [`Error::Unhosted`] for a guest whose host is no Mac of the locket, [`Error::Unswitched`]
+    /// for a Mac with a guest that does not run exactly one component that switches it, and the
+    /// errors of `routed`.
     pub fn declare(
         &self,
         root: &Seed<Root>,
@@ -513,12 +513,13 @@ fn buckets(
     Ok(buckets)
 }
 
-/// Returns the component of `release` that places the sealed files of `host`, which `placements`
-/// places on it: the one whose world exports `locket:secrets/opener`.
+/// Returns the component of `release` that places the sealed files of `host`: the one that
+/// `placements` places on it whose grant writes `locket.switch`, the topic of [`Switch`], which
+/// activates the host (`nixos` on NixOS, `nix-darwin` on a Mac).
 ///
 /// # Errors
 ///
-/// Returns [`Error::Unopened`] unless exactly one such component runs on `host`.
+/// Returns [`Error::Unswitched`] unless exactly one such component runs on `host`.
 pub(crate) fn placer<'a>(
     release: &'a BTreeMap<Name, Definition>,
     placements: &BTreeMap<Name, Vec<Name>>,
@@ -529,13 +530,13 @@ pub(crate) fn placer<'a>(
             let placed = placements
                 .get(*name)
                 .is_some_and(|hosts| hosts.contains(host));
-            placed && stated.world.exports.iter().any(|export| export == OPENER)
+            placed && stated.component.grants.uses(&Switch::TOPIC, Mode::Write)
         })
         .map(|(name, _)| name)
         .collect();
     match placers[..] {
         [placer] => Ok(placer),
-        _ => Err(Error::Unopened(host.clone())),
+        _ => Err(Error::Unswitched(host.clone())),
     }
 }
 
@@ -1059,12 +1060,12 @@ mod tests {
     fn an_import_is_routed_to_one_exporter() {
         let mut fixture = Fixture::new();
         let interface = "test:absent/absent@1.0.0".to_owned();
-        let secrets = fixture.release.get_mut(&SECRETS).expect("secrets");
-        secrets.world.imports.push(interface.clone());
+        let nixos = fixture.release.get_mut(&NIXOS).expect("nixos");
+        nixos.world.imports.push(interface.clone());
         assert_matches!(
             fixture.declare(),
             Err(Error::Unrouted { component, interface: unrouted })
-                if component == SECRETS && unrouted == interface
+                if component == NIXOS && unrouted == interface
         );
     }
 
@@ -1113,7 +1114,6 @@ mod tests {
             (Name::from_static("nix-darwin"), vec![MAC]),
             (NIXOS, vec![ARM, EXETER]),
             (EDGE, vec![ARM, EXETER, MAC]),
-            (SECRETS, vec![ARM, EXETER, MAC]),
             (Name::from_static("shell"), vec![ARM, EXETER, MAC]),
         ]);
         assert_eq!(placed, stated);
@@ -1193,7 +1193,7 @@ mod tests {
         let declaration = declared.declaration(&fixture.root, &[access]);
         let declaration = declaration.expect("the declaration");
         let (placer, secrets) = placed(&fixture, &declaration, &EXETER);
-        assert_eq!(placer, SECRETS);
+        assert_eq!(placer, NIXOS);
         let file = |path: &str, value: &str| (path.to_owned(), value.as_bytes().to_vec());
         let expected = Secrets {
             files: BTreeMap::from([
@@ -1209,7 +1209,7 @@ mod tests {
         assert_eq!(secrets, expected);
         let writers = declared.buckets.values().flatten();
         let writers: Vec<&str> = writers.map(|bucket| bucket.writer.as_str()).collect();
-        assert_eq!(writers, [format!("component:{SECRETS}@exeter")]);
+        assert_eq!(writers, [format!("component:{NIXOS}@exeter")]);
         let (_, mac) = placed(&fixture, &declaration, &MAC);
         assert_eq!(
             mac.files.keys().collect::<Vec<_>>(),

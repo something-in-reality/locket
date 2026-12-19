@@ -5,7 +5,6 @@ members = [
   "bin/locketd",
   "crates/*",
   "components/edge",
-  "components/secrets",
   "components/shell",
   "components/infrastructure/*",
   "components/system/*",
