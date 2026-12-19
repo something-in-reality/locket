@@ -36,8 +36,9 @@ pub(crate) fn start(
     ]
 }
 
-/// Follows the primary, again after each of [`WAITS`] while it does not answer, and reports the
-/// follower's state on `shared`: loading until a page is stored, then running. Sends each body
+/// Follows the primary, again after each of [`WAITS`] while it does not answer or refuses, and
+/// reports the follower's state on `shared`: loading until a page is stored, then running, and
+/// restarting while the primary refuses it. Sends each body
 /// the events name on `named`. Returns once the member is dropped.
 async fn follow(member: Weak<Member>, shared: Weak<Shared>, named: mpsc::UnboundedSender<Hash>) {
     let report = |state: State| {
@@ -60,7 +61,7 @@ async fn follow(member: Weak<Member>, shared: Weak<Shared>, named: mpsc::Unbound
             return;
         }
         match ended {
-            Err(error @ (Error::Behind { .. } | Error::Diverged { .. })) => {
+            Err(error) if !error.is_unavailable() => {
                 tracing::warn!("failed to follow the database's primary: {error}");
                 report(State::Restarting(Ended::State(
                     schema::Report::new(&error).to_string(),

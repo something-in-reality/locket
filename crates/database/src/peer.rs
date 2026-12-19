@@ -13,14 +13,14 @@ use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use kernel::Handle;
 use net::Message;
-use schema::database::{Hash, Item, Offset, Put, Record, Start};
+use schema::database::{Hash, Item, Offset, Record};
 use schema::declaration::Mode;
-use schema::{Name, Principal, TopicName, interface};
+use schema::{Name, Principal, TopicName, Transient as _, interface};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::admit::Invalid;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, Unanswered};
 
 /// The requests of `locket:database/peer` an instance sends through its kernel.
 pub(crate) trait Peers {
@@ -49,14 +49,9 @@ impl Peers for Handle {
     }
 }
 
-/// The functions of `locket:database/peer`.
+/// The functions of `locket:database/peer` between members. An author's operation is forwarded
+/// to the primary as the function of `locket:database/database` it is ([`Forwarded`]).
 pub(crate) mod function {
-    /// An author's append, to the primary.
-    pub(crate) const APPEND: &str = "append";
-    /// An author's subscription, to the primary.
-    pub(crate) const SUBSCRIBE: &str = "subscribe";
-    /// An author's read of a body, to the primary.
-    pub(crate) const READ: &str = "read";
     /// The events after an offset, then each batch appended, to a follower from the primary.
     pub(crate) const FOLLOW: &str = "follow";
     /// A body by its hash, to a follower from the primary.
@@ -65,34 +60,18 @@ pub(crate) mod function {
     pub(crate) const OFFSET: &str = "offset";
 }
 
-/// An author's append, forwarded to the primary: each put says whether it carries a body, whose
-/// bytes are the message's streams in order.
-#[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct Append {
-    pub(crate) author: Principal,
-    pub(crate) batch: Vec<Put<()>>,
-}
-
-/// An author's subscription, forwarded to the primary. A resumed subscription starts after the
-/// last offset its author read.
+/// An author's operation, forwarded to the primary: the request `R` of `locket:database/database`
+/// and its author. An append's bodies are the message's streams, in the order of the puts that
+/// carry one.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct Subscribe {
+pub(crate) struct Forwarded<R> {
     pub(crate) author: Principal,
-    pub(crate) topic: TopicName,
-    pub(crate) key: Option<String>,
-    pub(crate) start: Start,
-}
-
-/// An author's read of a body, forwarded to the primary.
-#[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct Read {
-    pub(crate) author: Principal,
-    pub(crate) hash: Hash,
+    pub(crate) request: R,
 }
 
 /// A follower's request for the events after `after`, where `at` is its own event at `after`:
 /// the stream ends at the first bookmark if the primary holds fewer, and with
-/// [`Refusal::Diverged`] if the primary holds another event there.
+/// [`Error::Diverged`] if the primary holds another event there.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Follow {
     pub(crate) after: Offset,
@@ -106,68 +85,73 @@ pub(crate) enum Delivery {
     End(Refusal),
 }
 
-/// Why an instance refused a request, as one instance tells another.
+/// Why an instance refused a request, as one instance tells another: the failure, judged by the
+/// declaration of `serial`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum Refusal {
-    Unavailable(String),
-    /// Refused by the declaration of `serial`.
+pub(crate) struct Refusal {
+    pub(crate) serial: u64,
+    pub(crate) failure: Failure,
+}
+
+/// A failure, as one instance tells another.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Failure {
     Denied {
         author: Principal,
         topic: TopicName,
         how: Mode,
-        serial: u64,
     },
     Invalid(Invalid),
     Unnamed(Hash),
     Body(schema::Error),
-    Store(String),
     /// The follower's event at this offset differs from the primary's.
     Diverged(Offset),
+    /// Any other failure: its report, as `retry` where it is transient and `reject` otherwise.
+    Other(schema::Error),
 }
 
 impl Refusal {
     /// Returns `error` as a refusal by the declaration of `serial`.
     pub(crate) fn of(error: &Error, serial: u64) -> Refusal {
-        let report = schema::Report::new(error).to_string();
-        match error {
-            Error::Unavailable(_)
-            | Error::Behind { .. }
-            | Error::Moved { .. }
-            | Error::Bucket { .. }
-            | Error::Topic(_) => Refusal::Unavailable(report),
-            Error::Denied { author, topic, how } => Refusal::Denied {
+        let failure = match error {
+            Error::Denied { author, topic, how } => Failure::Denied {
                 author: author.clone(),
                 topic: topic.clone(),
                 how: *how,
-                serial,
             },
-            Error::Invalid(invalid) => Refusal::Invalid(*invalid),
-            Error::Unnamed(hash) => Refusal::Unnamed(*hash),
-            Error::Body(error) => Refusal::Body(error.clone()),
-            Error::Store(_) | Error::Corrupt(_) => Refusal::Store(report),
-            Error::Diverged { offset } => Refusal::Diverged(*offset),
-        }
+            Error::Invalid(invalid) => Failure::Invalid(*invalid),
+            Error::Unnamed(hash) => Failure::Unnamed(*hash),
+            Error::Body(error) => Failure::Body(error.clone()),
+            Error::Diverged { offset } => Failure::Diverged(*offset),
+            Error::Rejected(error) => Failure::Other(error.clone()),
+            error => {
+                let report = schema::Report::new(error).to_string();
+                Failure::Other(if error.is_transient() {
+                    schema::Error::Retry(report)
+                } else {
+                    schema::Error::Reject(report)
+                })
+            }
+        };
+        Refusal { serial, failure }
     }
 
     /// Returns the refusal as the instance holding the declaration of `serial` returns it: a
-    /// denial by an older declaration may not hold by its own, so the operation may be asked
-    /// again.
+    /// refusal for good by an older declaration may not hold by its own, so the operation may be
+    /// asked again.
     pub(crate) fn error(self, serial: Option<u64>) -> Error {
-        match self {
-            Refusal::Unavailable(reason) => Error::unavailable(reason),
-            Refusal::Denied { serial: judged, .. }
-                if serial.is_some_and(|serial| serial > judged) =>
-            {
-                Error::unavailable(format!("refused by the older declaration {judged}"))
-            }
-            Refusal::Denied {
-                author, topic, how, ..
-            } => Error::Denied { author, topic, how },
-            Refusal::Invalid(invalid) => Error::Invalid(invalid),
-            Refusal::Unnamed(hash) => Error::Unnamed(hash),
-            Refusal::Body(error) => Error::Body(error),
-            Refusal::Store(reason) => Error::Store(std::io::Error::other(reason)),
-            Refusal::Diverged(offset) => Error::Diverged { offset },
+        let error = match self.failure {
+            Failure::Denied { author, topic, how } => Error::Denied { author, topic, how },
+            Failure::Invalid(invalid) => Error::Invalid(invalid),
+            Failure::Unnamed(hash) => Error::Unnamed(hash),
+            Failure::Body(error) => Error::Body(error),
+            Failure::Diverged(offset) => Error::Diverged { offset },
+            Failure::Other(error) => Error::sent(error),
+        };
+        if serial.is_some_and(|serial| serial > self.serial) && !error.is_transient() {
+            Error::unavailable(Unanswered::Older(self.serial))
+        } else {
+            error
         }
     }
 }
@@ -203,14 +187,14 @@ pub(crate) fn value<T: DeserializeOwned>(
 ///
 /// # Errors
 ///
-/// Returns the refusal, [`Error::Unavailable`] for a failure to reach the instance, and
-/// [`Error::Invalid`] for a response that does not decode.
+/// Returns the refusal; [`Error::Unavailable`] where the kernel did not deliver the request, or
+/// the instance did not answer; and [`Error::Rejected`] for a request refused for good, before
+/// it was handled, or an answer that does not decode.
 pub(crate) fn answer<T: DeserializeOwned>(
     response: schema::Result<Message>,
     serial: Option<u64>,
 ) -> Result<(T, Vec<BoxStream<'static, schema::Result<Bytes>>>)> {
-    let response = response.map_err(Error::unavailable)?;
-    let (answer, streams) = value::<Answer<T>>(response).map_err(Error::unavailable)?;
+    let (answer, streams) = response.and_then(value::<Answer<T>>).map_err(Error::sent)?;
     Ok((answer.map_err(|refusal| refusal.error(serial))?, streams))
 }
 
@@ -219,21 +203,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_denial_by_an_older_declaration_is_answered_again() {
-        let denied = Refusal::Denied {
-            author: Principal::Operator,
-            topic: TopicName::from_static("test.notes.v1"),
-            how: Mode::Read,
+    fn a_refusal_for_good_by_an_older_declaration_is_answered_again() {
+        let denied = Refusal {
             serial: 3,
+            failure: Failure::Unnamed(Hash::of(b"body")),
         };
         assert!(matches!(
             denied.clone().error(Some(4)),
             Error::Unavailable(_)
         ));
-        assert!(matches!(
-            denied.clone().error(Some(3)),
-            Error::Denied { .. }
-        ));
-        assert!(matches!(denied.error(None), Error::Denied { .. }));
+        assert!(matches!(denied.clone().error(Some(3)), Error::Unnamed(_)));
+        assert!(matches!(denied.error(None), Error::Unnamed(_)));
+    }
+
+    #[test]
+    fn a_forwarded_refusal_keeps_whether_it_is_transient() {
+        let corrupt = Error::Bucket {
+            url: "s3://bucket".to_owned(),
+            source: None,
+        };
+        let refused = Refusal::of(&corrupt, 3).error(Some(3));
+        assert!(matches!(refused, Error::Rejected(_)));
+        let unanswered = Refusal::of(&Error::unavailable(Unanswered::Older(2)), 3);
+        assert!(matches!(unanswered.error(Some(3)), Error::Unavailable(_)));
+    }
+
+    #[test]
+    fn a_request_refused_before_it_is_handled_keeps_whether_it_is_transient() {
+        let rejected = answer::<()>(Err(schema::Error::Reject("denied".to_owned())), Some(3));
+        assert!(matches!(rejected, Err(Error::Rejected(_))));
+        let retried = answer::<()>(Err(schema::Error::Retry("busy".to_owned())), Some(3));
+        assert!(matches!(retried, Err(Error::Unavailable(_))));
     }
 }

@@ -13,7 +13,8 @@ use bytes::Bytes;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use futures::{Stream, StreamExt as _};
-use schema::database::{Conflict, Hash, Item, Offset, Put, Start};
+use schema::Request as _;
+use schema::database::{Append, Conflict, Hash, Item, Offset, Put, Read, Start, Subscribe};
 use schema::{Name, Principal, TopicName, Transient};
 use tokio::sync::{mpsc, watch};
 use tokio_util::task::AbortOnDropHandle;
@@ -21,7 +22,7 @@ use tokio_util::task::AbortOnDropHandle;
 use crate::Shared;
 use crate::error::{Error, Result};
 use crate::member::{Member, Role};
-use crate::peer::{self, Delivery, Peers as _, function};
+use crate::peer::{self, Delivery, Forwarded, Peers as _};
 use crate::store::Appended;
 
 /// A body's bytes, as a [`Client`] writes and reads them: chunks, ending with the writer's or the
@@ -144,14 +145,16 @@ impl schema::database::Database for Client {
     }
 
     async fn subscribe(&self, topic: &TopicName, key: Option<&str>, start: Start) -> Result<Items> {
-        let request = peer::Subscribe {
+        let request = Forwarded {
             author: self.author.clone(),
-            topic: topic.clone(),
-            key: key.map(str::to_owned),
-            start,
+            request: Subscribe {
+                topic: topic.to_string(),
+                key: key.map(str::to_owned),
+                start,
+            },
         };
         let subscribed: BoxFuture<'static, _> =
-            Box::pin(subscribe(Arc::clone(&self.shared), request));
+            Box::pin(subscribe(Arc::clone(&self.shared), topic.clone(), request));
         subscribed.await
     }
 
@@ -257,13 +260,13 @@ async fn forward_append(
             })
         })
         .collect();
-    let append = peer::Append {
+    let append = Forwarded {
         author: author.clone(),
-        batch: puts,
+        request: Append { batch: puts },
     };
     let response = shared
         .kernel()?
-        .request(&primary, function::APPEND, peer::message(&append, streams))
+        .request(&primary, Append::FUNCTION, peer::message(&append, streams))
         .await;
     Ok(peer::answer::<Appended>(response, serial)?.0)
 }
@@ -278,13 +281,13 @@ async fn forward_read(
 ) -> Result<Contents> {
     let read = move || async move {
         let primary = primary(shared)?;
-        let read = peer::Read {
+        let read = Forwarded {
             author: author.clone(),
-            hash,
+            request: Read { hash },
         };
         let response = shared
             .kernel()?
-            .request(&primary, function::READ, peer::message(&read, Vec::new()))
+            .request(&primary, Read::FUNCTION, peer::message(&read, Vec::new()))
             .await;
         let ((), mut streams) = peer::answer::<()>(response, serial)?;
         let contents = streams
@@ -306,8 +309,12 @@ type Served = BoxStream<'static, Result<Item>>;
 /// When the primary is lost, the items resume after the last one yielded, once it admits them
 /// again; once the declaration names another primary, whose events may differ from those
 /// yielded, they end with [`Error::Moved`].
-async fn subscribe(shared: Arc<Shared>, request: peer::Subscribe) -> Result<Items> {
-    let (primary, mut served) = serve(&shared, &request, None).await?;
+async fn subscribe(
+    shared: Arc<Shared>,
+    topic: TopicName,
+    request: Forwarded<Subscribe>,
+) -> Result<Items> {
+    let (primary, mut served) = serve(&shared, &topic, &request, None).await?;
     let (sender, receiver) = Items::channel();
     let task = tokio::spawn(async move {
         // The offset every yielded item is at or before, and the last bookmark yielded, if any:
@@ -344,13 +351,11 @@ async fn subscribe(shared: Arc<Shared>, request: peer::Subscribe) -> Result<Item
                 }
                 None => "the primary ended it".to_owned(),
             };
-            tracing::debug!("subscription to `{}` lost: {ended}", request.topic);
+            tracing::debug!("subscription to `{topic}` lost: {ended}");
             tokio::time::sleep(waits.next().expect("the waits are without end")).await;
-            let resumed = peer::Subscribe {
-                start: Start::After(last),
-                ..request.clone()
-            };
-            match serve(&shared, &resumed, Some(&primary)).await {
+            let mut resumed = request.clone();
+            resumed.request.start = Start::After(last);
+            match serve(&shared, &topic, &resumed, Some(&primary)).await {
                 Ok((_, resumed)) => served = resumed,
                 Err(error) => {
                     drop(sender.send(Err(error)).await);
@@ -362,8 +367,9 @@ async fn subscribe(shared: Arc<Shared>, request: peer::Subscribe) -> Result<Item
     Ok(Items::new(receiver, task))
 }
 
-/// Returns the items of `request` from the primary, on this host or another, attempted again after
-/// each of [`WAITS`] while it does not answer, and the host of the primary that serves them.
+/// Returns the items of `request`, a subscription to `topic`, from the primary, on this host or
+/// another, attempted again after each of [`WAITS`] while it does not answer, and the host of the
+/// primary that serves them.
 ///
 /// # Errors
 ///
@@ -371,20 +377,17 @@ async fn subscribe(shared: Arc<Shared>, request: peer::Subscribe) -> Result<Item
 /// subscription before, and a refusal other than [`Error::Unavailable`].
 async fn serve(
     shared: &Shared,
-    request: &peer::Subscribe,
+    topic: &TopicName,
+    request: &Forwarded<Subscribe>,
     began: Option<&Name>,
 ) -> Result<(Name, Served)> {
     let served = move || async move {
         match local(shared).await {
             Some(member) => {
                 moved(began, &member.host)?;
-                let peer::Subscribe {
-                    author,
-                    topic,
-                    key,
-                    start,
-                } = request.clone();
-                let items = member.subscribe(author, topic, key, start)?;
+                let Subscribe { key, start, .. } = request.request.clone();
+                let author = request.author.clone();
+                let items = member.subscribe(author, topic.clone(), key, start)?;
                 Ok((member.host.clone(), items.boxed()))
             }
             None => forwarded(shared, request, began).await,
@@ -394,7 +397,7 @@ async fn serve(
         .retry(WAITS)
         .sleep(tokio::time::sleep)
         .when(Error::is_unavailable)
-        .notify(|error, _| tracing::debug!("failed to subscribe to `{}`: {error}", request.topic))
+        .notify(|error, _| tracing::debug!("failed to subscribe to `{topic}`: {error}"))
         .await
 }
 
@@ -406,7 +409,7 @@ async fn serve(
 /// [`Error::Unavailable`] where it does not answer.
 async fn forwarded(
     shared: &Shared,
-    request: &peer::Subscribe,
+    request: &Forwarded<Subscribe>,
     began: Option<&Name>,
 ) -> Result<(Name, Served)> {
     let primary = primary(shared)?;
@@ -414,7 +417,7 @@ async fn forwarded(
     let message = peer::message(request, Vec::new());
     let response = shared
         .kernel()?
-        .request(&primary, function::SUBSCRIBE, message)
+        .request(&primary, Subscribe::FUNCTION, message)
         .await;
     let serial = shared.declaration().map(|declaration| declaration.serial);
     let ((), mut streams) = peer::answer::<()>(response, serial)?;

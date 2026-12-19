@@ -8,14 +8,14 @@ use std::sync::Arc;
 
 use futures::StreamExt as _;
 use schema::Request as _;
-use schema::database::{Append, Database as _, Read, Subscribe};
+use schema::database::{Append, Database as _, Put, Read, Subscribe};
 use schema::{Error as Refused, Principal, Site, TopicName, native};
 use serde::Serialize;
 
-use crate::client::{Client, Items};
+use crate::client::{Client, Contents, Items};
 use crate::error::Result;
 use crate::member::{Member, Role};
-use crate::peer::{self, Answer, Delivery, Refusal, function};
+use crate::peer::{self, Answer, Delivery, Forwarded, Refusal, function};
 use crate::{Message, Shared};
 
 /// Handles `message`, the values of the request `function`, which `from` sent.
@@ -45,9 +45,9 @@ pub(crate) async fn handle(
         if declared.and_then(|declaration| Role::of(declaration, speaker.host())) == Some(role) {
             Ok(())
         } else {
-            Err(refused(&format!(
-                "`{speaker}` is not the database's {role:?}"
-            )))
+            let declared =
+                format!("the declaration here does not make `{speaker}` the database's {role:?}");
+            Err(Refused::Retry(declared))
         }
     };
     match function {
@@ -71,45 +71,27 @@ pub(crate) async fn handle(
             let member = member.ok_or_else(|| Refused::Retry("no store here".into()))?;
             Ok(answered(Ok(member.store.offset()), serial))
         }
-        function::APPEND => {
-            let (append, streams) = peer::value::<peer::Append>(message)?;
+        Append::FUNCTION => {
+            let (append, streams) = peer::value::<Forwarded<Append>>(message)?;
             spoken(&speaker, &append.author)?;
             let member = primary()?;
-            let mut streams = streams.into_iter();
-            let mut missing = false;
-            let batch = (append.batch.into_iter())
-                .map(|put| {
-                    put.map_body(|()| {
-                        streams.next().unwrap_or_else(|| {
-                            missing = true;
-                            futures::stream::empty().boxed()
-                        })
-                    })
-                })
-                .collect();
-            if missing {
-                return Err(refused("a put's body has no bytes"));
-            }
+            let batch = bodies(append.request.batch, streams)?;
             Ok(answered(member.append(append.author, batch).await, serial))
         }
-        function::SUBSCRIBE => {
-            let (subscribe, _) = peer::value::<peer::Subscribe>(message)?;
+        Subscribe::FUNCTION => {
+            let (subscribe, _) = peer::value::<Forwarded<Subscribe>>(message)?;
             spoken(&speaker, &subscribe.author)?;
             let member = primary()?;
-            let peer::Subscribe {
-                author,
-                topic,
-                key,
-                start,
-            } = subscribe;
-            let items = member.subscribe(author, topic, key, start);
+            let Subscribe { topic, key, start } = subscribe.request;
+            let items = member.subscribe(subscribe.author, topic.parse()?, key, start);
             Ok(delivered(items, serial))
         }
-        function::READ => {
-            let (read, _) = peer::value::<peer::Read>(message)?;
+        Read::FUNCTION => {
+            let (read, _) = peer::value::<Forwarded<Read>>(message)?;
             spoken(&speaker, &read.author)?;
             let member = primary()?;
-            Ok(streamed(member.read(read.author, read.hash).await, serial))
+            let hash = read.request.hash;
+            Ok(streamed(member.read(read.author, hash).await, serial))
         }
         function => Err(refused(&format!("`database` has no function `{function}`"))),
     }
@@ -131,22 +113,7 @@ pub(crate) async fn operation(
     match function {
         Append::FUNCTION => {
             let Append { batch } = schema::decode(&value)?;
-            let mut streams = streams.into_iter();
-            let mut missing = false;
-            let batch = (batch.into_iter())
-                .map(|put| {
-                    put.map_body(|()| {
-                        streams.next().unwrap_or_else(|| {
-                            missing = true;
-                            futures::stream::empty().boxed()
-                        })
-                    })
-                })
-                .collect();
-            if missing {
-                return Err(refused("a put's body has no bytes"));
-            }
-            let appended = client.append(batch).await?;
+            let appended = client.append(bodies(batch, streams)?).await?;
             Ok(Message::from(schema::encode(&appended)))
         }
         Subscribe::FUNCTION => {
@@ -172,6 +139,22 @@ pub(crate) async fn operation(
         }
         function => Err(refused(&format!("`database` has no function `{function}`"))),
     }
+}
+
+/// Returns `batch` with the body of each put that carries one: the next of `streams`, in order.
+///
+/// # Errors
+///
+/// Returns [`schema::Error::Reject`] where a put carries a body that has no stream.
+fn bodies(batch: Vec<Put<()>>, streams: Vec<Contents>) -> schema::Result<Vec<Put<Contents>>> {
+    if batch.iter().filter(|put| put.body.is_some()).count() > streams.len() {
+        return Err(refused("a put's body has no bytes"));
+    }
+    let mut streams = streams.into_iter();
+    let batch = batch
+        .into_iter()
+        .map(|put| put.map_body(|()| streams.next().expect("a stream for each body, as counted")));
+    Ok(batch.collect())
 }
 
 /// Returns the site whose `database` sent a request.
@@ -221,7 +204,7 @@ fn answered<T: Serialize>(result: Result<T>, serial: u64) -> Message {
 }
 
 /// Returns the response of a body's bytes, or why there are none.
-fn streamed(contents: Result<crate::client::Contents>, serial: u64) -> Message {
+fn streamed(contents: Result<Contents>, serial: u64) -> Message {
     match contents {
         Ok(contents) => peer::message(&Answer::Ok(()), vec![contents]),
         Err(error) => answered::<()>(Err(error), serial),

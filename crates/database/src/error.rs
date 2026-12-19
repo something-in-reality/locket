@@ -79,6 +79,9 @@ pub enum Error {
         /// The primary the declaration names.
         to: Name,
     },
+    /// Another instance, or the kernel delivering a request to it, refused the request for good.
+    #[error("request refused")]
+    Rejected(#[source] schema::Error),
     /// A typed topic failed on its own side.
     #[error(transparent)]
     Topic(#[from] schema::database::Error),
@@ -97,6 +100,24 @@ impl Error {
     ) -> Error {
         Error::Unavailable(source.into())
     }
+
+    /// Returns `error`, with which the kernel or another instance answered a request:
+    /// [`Error::Unavailable`] where it is transient, and [`Error::Rejected`] otherwise.
+    pub(crate) fn sent(error: schema::Error) -> Error {
+        if error.is_transient() {
+            Error::unavailable(error)
+        } else {
+            Error::Rejected(error)
+        }
+    }
+}
+
+/// Why no instance that could perform an operation answered, where the database itself finds it.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Unanswered {
+    /// The instance refused it by a declaration older than the one the asking instance applies.
+    #[error("refused by the older declaration {0}")]
+    Older(u64),
 }
 
 impl Transient for Error {
@@ -116,6 +137,7 @@ impl Transient for Error {
             | Error::Unnamed(_)
             | Error::Bucket { .. }
             | Error::Corrupt(_)
+            | Error::Rejected(_)
             | Error::Topic(_) => false,
         }
     }
