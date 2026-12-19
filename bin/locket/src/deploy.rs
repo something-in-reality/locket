@@ -364,10 +364,12 @@ impl Deploy<'_> {
     /// serial by publishing it; sends it to each host that is behind; plans each late zone once,
     /// with the addresses now known, and applies what it was consented; copies to each builder;
     /// publishes a declaration not yet published; sends the declaration again to each guest that
-    /// did not accept it, which its Mac makes when it switches to the declaration; and follows
-    /// the hosts. A host whose machine was not created is not sent the declaration, and a publish
-    /// after the hosts waits for every copy. Returns [`Exit::Failed`] if an action failed or did
-    /// not run, and otherwise how following the hosts ended.
+    /// did not accept it, which its Mac creates when it switches to the declaration; and follows
+    /// the hosts. A host whose machine was not created is not sent the declaration. A publish
+    /// after the hosts, and each guest's second sending, wait for every copy: if a copy fails,
+    /// only the hosts that accepted the declaration are followed, and each guest that did not is
+    /// counted as failed. Returns [`Exit::Failed`] if an action failed or did not run, and
+    /// otherwise how following the hosts ended.
     ///
     /// # Errors
     ///
@@ -428,14 +430,17 @@ impl Deploy<'_> {
             writeln!(out, "{line}")?;
             copied &= self.copy(builder, out).await?;
         }
-        if !copied {
-            return Ok(Exit::Failed);
-        }
-        if !reserved && (signs || !published) {
-            self.publish(out).await?;
-        }
-        let unmade = self.hand(&guests, &lost, |_| QUIET, out).await?;
-        self.refused(&unmade, out)?;
+        let unmade = if copied {
+            if !reserved && (signs || !published) {
+                self.publish(out).await?;
+            }
+            let unmade = self.hand(&guests, &lost, |_| QUIET, out).await?;
+            self.refused(&unmade, out)?;
+            unmade
+        } else {
+            failed = true;
+            guests
+        };
         let unmade: BTreeSet<Name> = unmade.into_iter().chain(lost).collect();
         let followed = watch::follow(self.local, &declaration, &unmade, out).await?;
         Ok(if failed { Exit::Failed } else { followed })
