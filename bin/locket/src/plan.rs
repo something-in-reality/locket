@@ -325,7 +325,11 @@ impl Plan {
         observed: &Observed,
         prepared: &Prepared,
     ) -> Result<Plan, Refusal> {
-        first(observed.declaration(), &prepared.directory.locket)?;
+        first(
+            observed.declaration(),
+            &observed.serials,
+            &prepared.directory.locket,
+        )?;
         let declared = &prepared.declared;
         let machines = providers
             .plan(providers.configured(MACHINE, &declared.machines))
@@ -565,26 +569,38 @@ pub(crate) fn unapplied(asked: &Account, change: &Change, error: &dyn fmt::Displ
     ))
 }
 
-/// Checks that a deploy can start the database: a deploy with no `running` declaration, the
-/// locket's first, sends its declaration to the database's host in `locket` before anything is
-/// published.
+/// Checks that a deploy can start the database. With no `running` declaration, on the locket's
+/// first deploy, the database begins only once its host and every replica respond, and a guest
+/// is created only when its Mac switches, which needs the database. So each guest of `locket`
+/// that is the database's host or a replica must be among the hosts that `responded`.
 ///
 /// # Errors
 ///
-/// Returns [`Refusal::GuestDatabase`] if no declaration runs and the database's host is a guest,
-/// which its Mac creates only once it switches to a published declaration.
+/// Returns [`Refusal::Uncreated`] for a guest that is the database's host or a replica and did
+/// not respond, if no declaration runs.
 pub(crate) fn first(
     running: Option<&Declaration>,
+    responded: &BTreeMap<Name, Option<u64>>,
     locket: &manifest::Locket,
 ) -> Result<(), Refusal> {
     if running.is_some() {
         return Ok(());
     }
-    let database = (locket.hosts.iter()).find(|(_, host)| host.roles.contains(&Role::Database));
-    match database {
-        Some((host, _)) if mac(locket, host).is_some() => Err(Refusal::GuestDatabase(host.clone())),
-        _ => Ok(()),
+    for (host, configured) in &locket.hosts {
+        let member = [Role::Database, Role::Replica]
+            .iter()
+            .any(|role| configured.roles.contains(role));
+        if let Some(mac) = mac(locket, host)
+            && member
+            && !responded.contains_key(host)
+        {
+            return Err(Refusal::Uncreated {
+                guest: host.clone(),
+                mac: mac.clone(),
+            });
+        }
     }
+    Ok(())
 }
 
 /// Returns the Mac whose guest `host` of `locket` is, or `None` for a host that is not a guest.
@@ -1065,20 +1081,22 @@ mod tests {
     }
 
     #[test]
-    fn a_first_deploy_whose_database_host_is_a_guest_is_refused() {
+    fn a_first_deploy_is_refused_while_a_guest_of_the_database_does_not_respond() {
         let mut locket = manifest::test::locket();
-        let hosts = &mut locket.hosts;
-        let cloud = hosts.get_mut(&CLOUD).expect("the database's host");
-        cloud.roles.remove(&manifest::Role::Database);
-        let host = hosts.get_mut(&GUEST).expect("a Linux host");
-        host.roles.insert(manifest::Role::Database);
-        host.machine = None;
+        let host = locket.hosts.get_mut(&GUEST).expect("a Linux host");
+        host.roles.insert(manifest::Role::Replica);
         host.guest = Some(manifest::test::guest(
             json!({ "host": "laptop", "memory": "4GiB", "disk": "20GiB" }),
         ));
         let running = schema::test::declaration();
-        assert_matches!(first(None, &locket), Err(Refusal::GuestDatabase(host)) if host == GUEST);
-        assert_matches!(first(Some(&running), &locket), Ok(()));
-        assert_matches!(first(None, &manifest::test::locket()), Ok(()));
+        let responded = BTreeMap::from([(GUEST, None)]);
+        assert_matches!(
+            first(None, &BTreeMap::new(), &locket),
+            Err(Refusal::Uncreated { guest, mac }) if guest == GUEST && mac == LAPTOP
+        );
+        assert_matches!(first(None, &responded, &locket), Ok(()));
+        assert_matches!(first(Some(&running), &BTreeMap::new(), &locket), Ok(()));
+        let unguested = manifest::test::locket();
+        assert_matches!(first(None, &BTreeMap::new(), &unguested), Ok(()));
     }
 }

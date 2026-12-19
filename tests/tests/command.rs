@@ -401,6 +401,38 @@ fn a_macs_guest_is_made_when_the_mac_switches_and_then_receives_the_declaration(
     });
 }
 
+/// Returns [`guested`] with [`VM`] a replica of the database.
+fn replicated() -> Locket {
+    let mut locket = guested();
+    let vm = locket.hosts.get_mut(&VM).expect("vm");
+    vm.roles.insert(Role::Replica);
+    locket
+}
+
+#[test]
+fn a_first_deploy_is_refused_before_anything_changes_while_a_replica_is_an_uncreated_guest() {
+    each_seed(async || {
+        let sim = Sim::builder(replicated()).undeclared().start().await;
+        let shown = sim.run(deploy()).await;
+        assert_matches!(shown.exit, Err(Refusal::Uncreated { guest, .. }) if guest == VM);
+        assert_eq!(sim.google().writes(), []);
+        for host in [LAPTOP, GUEST] {
+            assert!(sim.host(&host).declaration().is_none(), "{host}");
+        }
+    });
+}
+
+#[test]
+fn a_first_deploy_whose_replica_is_a_guest_converges_once_the_guest_runs() {
+    each_seed(async || {
+        let sim = Sim::builder(replicated()).undeclared().start().await;
+        sim.host(&VM).start().await;
+        sim.deploy().await;
+        let declared = sim.host(&VM).declaration();
+        assert_eq!(declared.map(|declaration| declaration.serial), Some(1));
+    });
+}
+
 #[test]
 fn a_change_that_fails_stops_only_what_follows_from_it() {
     each_seed(async || {

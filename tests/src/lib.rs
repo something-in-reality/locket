@@ -336,7 +336,7 @@ impl Builder {
 
     /// Starts each host a person installs, each machine running its image's system, and, unless
     /// undeclared, deploys the locket as [`Sim::deploy`] does. Each host that declares a
-    /// `machine` starts once its vendor creates it.
+    /// `machine` starts once its vendor creates it, and each guest once its Mac creates it.
     ///
     /// # Panics
     ///
@@ -383,7 +383,7 @@ impl Builder {
             (configured.hosts.iter()).find(|(_, host)| host.platform == Platform::Aarch64Darwin);
         let machine = mac.map_or(Name::from_static(OPERATOR), |(name, _)| name.clone());
         let created: BTreeSet<Name> = (configured.hosts.iter())
-            .filter(|(_, host)| host.machine.is_some())
+            .filter(|(_, host)| host.machine.is_some() || host.guest.is_some())
             .map(|(name, _)| name.clone())
             .collect();
         let every: Vec<Name> = configured.hosts.keys().cloned().collect();

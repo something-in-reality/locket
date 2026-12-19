@@ -478,9 +478,12 @@ when interrupted; `ssh` exits with the remote command's status.
   for as long as creating a machine takes; then the hosts are followed. A failed action stops only
   the actions that need it: a host whose machine was not created is not sent the declaration, and
   a failed copy to a builder stops the publish and the guests' second sending, but the hosts that
-  accepted the declaration are still followed. A guest whose Mac switches only to the published
-  declaration cannot hold the database of a locket's first deploy, so such a deploy is refused
-  before anything changes.
+  accepted the declaration are still followed.
+- An empty primary begins only once its followers respond, and a Mac creates a guest only when it
+  switches, which needs the database. So a locket's first deploy is refused before anything
+  changes while a guest that is the database's host or a replica does not respond. A person
+  creates such a guest first, as any machine no provider creates: its credential goes at
+  `/run/secrets/<guest>.cred` on its Mac, and the Mac's next switch creates it.
 - Where the database does not answer, a declaration is sent to each host before it is published: on
   a first deploy, no host has a database until it has a declaration. Each host responds with its
   addresses, which is how the command learns the address of an edge that a person installed.

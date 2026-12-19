@@ -32,11 +32,16 @@ pub enum Refusal {
     /// Another deploy published a declaration after the one this deploy read.
     #[error("another deploy published a newer declaration")]
     Superseded,
-    /// The locket's first deploy would place the database on a guest, which its Mac creates only
-    /// once it switches to a published declaration, and nothing is published without the
-    /// database.
-    #[error("the database's host `{0}` is a guest, which a first deploy cannot create")]
-    GuestDatabase(Name),
+    /// The locket's first deploy makes a guest that does not respond the database's host or a
+    /// replica. The database begins only once its host and every replica respond, and the guest's
+    /// Mac creates it only when it switches, which needs the database.
+    #[error("a first deploy cannot create `{guest}`, a guest that holds the database")]
+    Uncreated {
+        /// The guest.
+        guest: Name,
+        /// The Mac that runs it.
+        mac: Name,
+    },
     /// This machine is not a host of any locket, and `-C` was not given.
     #[error("this machine is not a host of any locket")]
     Unfound,
@@ -61,9 +66,10 @@ impl Refusal {
             Refusal::Unasked => Some("pass `--yes` to apply the changes without asking".to_owned()),
             Refusal::Unfound => Some("pass `-C <DIR>` with the locket's directory".to_owned()),
             Refusal::Superseded => Some("run `locket deploy` again".to_owned()),
-            Refusal::GuestDatabase(_) => Some(
-                "deploy first with the role `database` on a host that is not a guest".to_owned(),
-            ),
+            Refusal::Uncreated { guest, mac } => Some(format!(
+                "create `{guest}` first: on `{mac}`, run `locket key credential {guest} \
+                 /run/secrets/{guest}.cred`, then switch `{mac}`"
+            )),
             Refusal::Manifest(error) => error.help(),
             _ => None,
         }
