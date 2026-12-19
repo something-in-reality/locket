@@ -209,6 +209,15 @@ async fn order(mut woken: UnboundedReceiver<()>) {
     }
 }
 
+/// Returns when a name's certificate is next ordered: at `renewal`, when its chain is renewed,
+/// but not before the wait after its last failed order, where `failed` is the number of its
+/// orders that failed in a row and when the last was recorded. A fold of the failures recorded
+/// on `locket.order.v1` gives `failed`, so an orderer that restarts keeps waiting.
+fn due(renewal: SystemTime, failed: Option<(u32, SystemTime)>) -> SystemTime {
+    let again = failed.map_or(UNIX_EPOCH, |(failures, at)| at + wait(failures));
+    renewal.max(again)
+}
+
 /// Returns the wait after the failed order of a name that is its `failures`th in a row: a quarter
 /// of an hour, doubled with each further failure, up to a day. That is at most three failures of
 /// a name in an hour, within Let's Encrypt's limit of five failed validations.
@@ -248,11 +257,9 @@ impl Orders {
                 .and_then(|certificate| certificates::Chain::parse(&certificate.chain));
             let failed = self.failures.table().get(name.as_str()).and_then(|record| {
                 let failures = record.value.as_ref()?.failures;
-                let again = UNIX_EPOCH + Duration::from_millis(record.time) + wait(failures);
-                Some((failures, again))
+                Some((failures, UNIX_EPOCH + Duration::from_millis(record.time)))
             });
-            let again = failed.map_or(UNIX_EPOCH, |(_, again)| again);
-            let due = certificates::renewal(chain.as_ref(), &key).max(again);
+            let due = due(certificates::renewal(chain.as_ref(), &key), failed);
             if due > SystemTime::now() {
                 wake = wake.min(due);
                 continue;
@@ -346,6 +353,27 @@ enum Unordered {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Returns the time `minutes` minutes after the epoch.
+    fn at(minutes: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(60 * minutes)
+    }
+
+    #[test]
+    fn a_name_with_no_failed_order_is_due_at_its_renewal() {
+        assert_eq!(due(at(100), None), at(100));
+    }
+
+    #[test]
+    fn a_name_whose_order_failed_is_due_once_the_wait_after_the_failure_passes() {
+        assert_eq!(due(at(0), Some((1, at(100)))), at(115));
+        assert_eq!(due(at(0), Some((3, at(100)))), at(160));
+    }
+
+    #[test]
+    fn a_renewal_after_the_wait_of_a_failed_order_is_due_at_the_renewal() {
+        assert_eq!(due(at(200), Some((1, at(100)))), at(200));
+    }
 
     #[test]
     fn a_failed_order_waits_a_quarter_hour_doubling_to_a_day() {

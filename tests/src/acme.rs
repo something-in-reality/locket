@@ -557,6 +557,16 @@ impl Directory {
         self.inner.lock().issued.clone()
     }
 
+    /// Returns the number of orders placed for `name`.
+    pub fn ordered(&self, name: &str) -> usize {
+        let inner = self.inner.lock();
+        inner
+            .orders
+            .iter()
+            .filter(|order| order.name == name)
+            .count()
+    }
+
     /// Responds to `request` as the RFC 8555 resources do, validating a challenge over `net`.
     /// Each response carries a new nonce.
     pub(crate) fn answer(

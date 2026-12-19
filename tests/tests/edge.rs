@@ -18,7 +18,7 @@ use http::{Method, Request, StatusCode};
 use identity::EndpointId;
 use manifest::{Locket, Role};
 use proxy_header::{ParseConfig, ProxyHeader};
-use schema::certificate::Certificate;
+use schema::certificate::{Certificate, Order};
 use schema::declaration::{Forward, Tls};
 use schema::edge::Destination;
 use schema::test::{CLOUD, GUEST, HOSTNAME, SITE};
@@ -169,6 +169,32 @@ fn a_certificate_with_a_third_left_is_ordered_again() {
             (issued.len() == 2 && *presented == acme::leaf(&issued[1])).then_some(())
         };
         sim.until(renewed).await;
+    });
+}
+
+#[test]
+fn a_restarted_orderer_orders_a_failed_name_again_only_once_its_wait_passes() {
+    each_seed(async || {
+        let sim = Sim::builder(installed()).undeclared().start().await;
+        sim.acme().validate_at(Vec::new());
+        sim.deploy().await;
+        let failed = async || {
+            let orders = sim.table::<Order>().await;
+            (orders.get(&HOSTNAME)?.failures == 1).then(|| sim.acme().ordered(HOSTNAME.as_str()))
+        };
+        let ordered = sim.until(failed).await;
+        sim.host(&CLOUD).reboot().await;
+        tokio::time::sleep(Duration::from_secs(10 * 60)).await;
+        assert_eq!(
+            sim.acme().ordered(HOSTNAME.as_str()),
+            ordered,
+            "ordered within the wait"
+        );
+        tokio::time::sleep(Duration::from_secs(10 * 60)).await;
+        assert!(
+            sim.acme().ordered(HOSTNAME.as_str()) > ordered,
+            "not ordered after the wait"
+        );
     });
 }
 
