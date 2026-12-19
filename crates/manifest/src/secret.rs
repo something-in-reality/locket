@@ -4,10 +4,8 @@ use std::fmt;
 use std::path::{Component as PathComponent, Path};
 use std::str::FromStr;
 
-use schema::Name;
+use schema::{Name, ParseError};
 use serde_with::{DeserializeFromStr, SerializeDisplay};
-
-use crate::Error;
 
 /// A secret's name: lowercase letters, digits, dots, dashes and underscores, beginning with a
 /// letter or a digit. It is the stem of the secret's file and the name under which its host
@@ -38,14 +36,14 @@ impl SecretName {
 }
 
 impl FromStr for SecretName {
-    type Err = Error;
+    type Err = ParseError;
 
     /// Parses a secret's name.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Grammar`] if the text is not a valid secret name.
-    fn from_str(text: &str) -> Result<SecretName, Error> {
+    /// Returns [`ParseError`] if the text is not a valid secret name.
+    fn from_str(text: &str) -> Result<SecretName, ParseError> {
         let first = text
             .bytes()
             .next()
@@ -56,10 +54,11 @@ impl FromStr for SecretName {
         if first && rest {
             Ok(SecretName(text.to_owned()))
         } else {
-            Err(Error::Grammar(format!(
-                "invalid secret name `{text}`: expected lowercase letters, digits, dots, dashes \
-                 and underscores, starting with a letter or digit"
-            )))
+            Err(ParseError::new(
+                "secret name: lowercase letters, digits, dots, dashes and underscores, starting \
+                 with a letter or digit",
+                text,
+            ))
         }
     }
 }
@@ -97,14 +96,14 @@ impl UserName {
 }
 
 impl FromStr for UserName {
-    type Err = Error;
+    type Err = ParseError;
 
     /// Parses a user's name.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Grammar`] if the text is not a valid user name.
-    fn from_str(text: &str) -> Result<UserName, Error> {
+    /// Returns [`ParseError`] if the text is not a valid user name.
+    fn from_str(text: &str) -> Result<UserName, ParseError> {
         let first = text
             .bytes()
             .next()
@@ -115,10 +114,11 @@ impl FromStr for UserName {
         if first && rest && text.len() <= 32 {
             Ok(UserName(text.to_owned()))
         } else {
-            Err(Error::Grammar(format!(
-                "invalid user name `{text}`: expected lowercase letters, digits, underscores and \
-                 dashes, starting with a letter or underscore, at most 32 characters"
-            )))
+            Err(ParseError::new(
+                "user name: lowercase letters, digits, underscores and dashes, starting with a \
+                 letter or underscore, at most 32 characters",
+                text,
+            ))
         }
     }
 }
@@ -183,21 +183,21 @@ impl SecretFile {
 }
 
 impl TryFrom<&Path> for SecretFile {
-    type Error = Error;
+    type Error = ParseError;
 
     /// Parses the path of a sealed file in the locket's directory.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Grammar`] if the path is not the path of a part's, a user's or a vendor's
+    /// Returns [`ParseError`] if the path is not the path of a part's, a user's or a vendor's
     /// sealed file.
-    fn try_from(path: &Path) -> Result<SecretFile, Error> {
+    fn try_from(path: &Path) -> Result<SecretFile, ParseError> {
         let refused = || {
-            Error::Grammar(format!(
-                "invalid secret `{}`: expected `modules/<module>/<part>/secrets/<name>.secret`, \
+            ParseError::new(
+                "secret's path: `modules/<module>/<part>/secrets/<name>.secret`, \
                  `users/<user>/secrets/<name>.secret` or `accounts/<vendor>/token.secret`",
-                path.display()
-            ))
+                path.display().to_string(),
+            )
         };
         let names: Vec<&str> = path
             .components()
@@ -230,10 +230,10 @@ impl TryFrom<&Path> for SecretFile {
 }
 
 impl FromStr for SecretFile {
-    type Err = Error;
+    type Err = ParseError;
 
     /// Parses the path of a sealed file, as [`SecretFile::try_from`] does.
-    fn from_str(text: &str) -> Result<SecretFile, Error> {
+    fn from_str(text: &str) -> Result<SecretFile, ParseError> {
         SecretFile::try_from(Path::new(text))
     }
 }
@@ -260,6 +260,8 @@ mod tests {
     use std::assert_matches;
     use std::path::Path;
 
+    use schema::ParseError;
+
     use crate::fixture::*;
     use crate::*;
 
@@ -272,7 +274,7 @@ mod tests {
         ] {
             assert_matches!(
                 SecretFile::try_from(Path::new(path)),
-                Err(Error::Grammar(_))
+                Err(ParseError { .. })
             );
         }
         for path in SEALED
@@ -295,7 +297,7 @@ mod tests {
             );
         }
         for refused in ["", ".key", "-key", "Key", "a/b"] {
-            assert_matches!(refused.parse::<SecretName>(), Err(Error::Grammar(_)));
+            assert_matches!(refused.parse::<SecretName>(), Err(ParseError { .. }));
         }
         let longest = "a".repeat(32);
         for name in ["alice", "_build", "a-1", longest.as_str()] {
@@ -306,7 +308,7 @@ mod tests {
         }
         let long = "a".repeat(33);
         for refused in ["", "Alice", "1alice", "a.b", long.as_str()] {
-            assert_matches!(refused.parse::<UserName>(), Err(Error::Grammar(_)));
+            assert_matches!(refused.parse::<UserName>(), Err(ParseError { .. }));
         }
     }
 }

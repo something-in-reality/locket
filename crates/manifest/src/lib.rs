@@ -38,9 +38,7 @@ pub use error::{Error, Need, Refusal};
 pub use evaluated::{Bucket, Evaluation, Flake, Input, Printed, Record, System};
 pub use files::{Account, Files, accounts};
 pub use host_file::HostFile;
-pub use locket::{
-    App, BucketOptions, Guest, Host, InvalidPart, Locket, Part, Provided, Role, Vendored,
-};
+pub use locket::{App, BucketOptions, Guest, Host, Locket, Part, Provided, Role, Vendored};
 pub use records::{Addressed, Pending};
 pub use secret::{SecretFile, SecretName, UserName};
 pub use secrets::{Note, Secret};

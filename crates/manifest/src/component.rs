@@ -7,14 +7,14 @@ use std::io;
 use std::path::Path;
 use std::str::FromStr;
 
-use bytesize::ByteSize;
 use schema::declaration::{Grants, Platform, World};
-use schema::{Name, Retention, TopicName, interface};
+use schema::{Name, ParseError, Retention, TopicName, interface};
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IntoDeserializer as _};
 use serde_with::{DeserializeFromStr, DisplayFromStr, serde_as};
 use wit_parser::{Resolve, SourceMap, WorldId, WorldItem, WorldKey};
 
+use crate::locket::size;
 use crate::{Error, Refusal, Role, parse};
 
 /// A component's `component.toml`.
@@ -101,10 +101,10 @@ pub enum Place {
 }
 
 impl FromStr for Place {
-    type Err = Error;
+    type Err = ParseError;
 
     /// Parses a class, a role, `command` or `account`.
-    fn from_str(text: &str) -> Result<Place, Error> {
+    fn from_str(text: &str) -> Result<Place, ParseError> {
         match text {
             "command" => Ok(Place::Command),
             "account" => Ok(Place::Account),
@@ -116,10 +116,11 @@ impl FromStr for Place {
                     role.map(Place::Role).map_err(|_: de::value::Error| ())
                 })
                 .map_err(|_| {
-                    Error::Grammar(format!(
-                        "expected `nixos`, `darwin`, `database`, `replica`, `builder`, `edge`, \
-                         `command` or `account`, found `{text}`"
-                    ))
+                    ParseError::new(
+                        "place: `nixos`, `darwin`, `database`, `replica`, `builder`, `edge`, \
+                         `command` or `account`",
+                        text,
+                    )
                 }),
         }
     }
@@ -156,15 +157,13 @@ impl From<Platform> for Class {
 }
 
 impl FromStr for Class {
-    type Err = Error;
+    type Err = ParseError;
 
-    fn from_str(text: &str) -> Result<Class, Error> {
+    fn from_str(text: &str) -> Result<Class, ParseError> {
         match text {
             "nixos" => Ok(Class::Nixos),
             "darwin" => Ok(Class::Darwin),
-            _ => Err(Error::Grammar(format!(
-                "expected `nixos` or `darwin`, found `{text}`"
-            ))),
+            _ => Err(ParseError::new("class: `nixos` or `darwin`", text)),
         }
     }
 }
@@ -333,11 +332,7 @@ impl FromStr for Component {
 
 /// Reads a component's `memory`, a size, as a number of bytes.
 fn memory<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
-    let text = String::deserialize(deserializer)?;
-    let size = text
-        .parse::<ByteSize>()
-        .map_err(|_| de::Error::custom(format!("expected a size, as `64 MiB`, found `{text}`")))?;
-    Ok(size.as_u64())
+    size::deserialize(deserializer).map(|size| size.as_u64())
 }
 
 /// Reads a component's `topics`: each topic it produces, with its retention. A topic sets exactly
@@ -364,8 +359,9 @@ fn topics<'de, D: Deserializer<'de>>(
             |(topic, produced)| match (produced.retention, produced.compact) {
                 (Some(retention), false) => Ok((topic, retention)),
                 (None, true) => Ok((topic, Retention::Compact)),
-                _ => Err(de::Error::custom(format!(
-                    "topic `{topic}` needs exactly one of `retention` and `compact = true`"
+                _ => Err(de::Error::custom(ParseError::new(
+                    "topic: exactly one of `retention` and `compact = true`",
+                    topic.to_string(),
                 ))),
             },
         )

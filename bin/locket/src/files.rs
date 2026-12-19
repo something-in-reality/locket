@@ -319,10 +319,7 @@ mod tests {
         let refusal = read
             .err()
             .and_then(|error| error.downcast::<Refusal>().ok());
-        assert_matches!(
-            refusal,
-            Some(Refusal::Manifest(manifest::Error::Grammar(_)))
-        );
+        assert_matches!(refusal, Some(Refusal::Manifest(manifest::Error::Parse(_))));
     }
 
     #[test]

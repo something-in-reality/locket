@@ -4,7 +4,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use schema::edge::Conflict;
-use schema::{Hostname, Name, TopicName};
+use schema::{Hostname, Name, ParseError, TopicName};
 
 use crate::{SecretFile, SecretName};
 
@@ -42,9 +42,10 @@ pub enum Error {
         /// What the grammar expects, and the key's value.
         message: String,
     },
-    /// A word does not match its grammar.
-    #[error("{0}")]
-    Grammar(String),
+    /// Text does not parse as the value it names: a secret's name or path, a user's name, a
+    /// module's part, or a component's place.
+    #[error(transparent)]
+    Parse(#[from] ParseError),
     /// The files declare no locket with the name.
     #[error("no locket `{0}`")]
     NoLocket(Name),

@@ -7,7 +7,7 @@ use std::str::FromStr;
 use bytesize::ByteSize;
 use identity::RelayUrl;
 use schema::declaration::Platform;
-use schema::{Hostname, Name};
+use schema::{Hostname, Name, ParseError};
 use serde::{Deserialize, Serialize};
 use serde_with::{DeserializeFromStr, DisplayFromStr, SerializeDisplay, serde_as};
 
@@ -74,18 +74,24 @@ pub struct Vendored<T> {
 }
 
 impl<T> TryFrom<BTreeMap<Name, T>> for Vendored<T> {
-    type Error = Error;
+    type Error = ParseError;
 
     /// Returns the one vendor's options of `vendors`.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Grammar`] unless `vendors` has exactly one vendor.
-    fn try_from(vendors: BTreeMap<Name, T>) -> Result<Vendored<T>, Error> {
+    /// Returns [`ParseError`] unless `vendors` has exactly one vendor.
+    fn try_from(vendors: BTreeMap<Name, T>) -> Result<Vendored<T>, ParseError> {
+        let names = vendors
+            .keys()
+            .map(Name::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let refused = ParseError::new("vendors: exactly one", names);
         let mut vendors = vendors.into_iter();
         match (vendors.next(), vendors.next()) {
             (Some((vendor, options)), None) => Ok(Vendored { vendor, options }),
-            _ => Err(Error::Grammar("expected one vendor".to_owned())),
+            _ => Err(refused),
         }
     }
 }
@@ -112,20 +118,21 @@ pub struct Guest {
     pub disk: ByteSize,
 }
 
-/// A size as nix writes it, `12GiB`, which is written back as its number of bytes, the form that
-/// reads back exactly.
-mod size {
+/// A size as nix or `component.toml` writes it, `12GiB` or `64 MiB`, which is written back as its
+/// number of bytes, the form that reads back exactly.
+pub(crate) mod size {
     use bytesize::ByteSize;
+    use schema::ParseError;
     use serde::de::Error as _;
     use serde::{Deserialize as _, Deserializer, Serializer};
 
-    /// Reads a size, such as `12GiB` or `12884901888`.
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+    /// Reads a size, such as `12GiB`, `64 MiB` or `12884901888`.
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<ByteSize, D::Error> {
         let text = String::deserialize(deserializer)?;
         text.parse()
-            .map_err(|_| D::Error::custom(format!("invalid size `{text}`")))
+            .map_err(|_| D::Error::custom(ParseError::new("size, as `64 MiB`", text)))
     }
 
     /// Writes `size` as its number of bytes.
@@ -204,17 +211,12 @@ impl Part {
     }
 }
 
-/// The error of parsing a [`Part`]: the text is not `<module>` or `<module>/<part>`.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("expected `<module>` or `<module>/<part>`, found `{0}`")]
-pub struct InvalidPart(String);
-
 impl FromStr for Part {
-    type Err = InvalidPart;
+    type Err = ParseError;
 
     /// Parses `<module>` or `<module>/<part>`.
-    fn from_str(text: &str) -> Result<Part, InvalidPart> {
-        let refused = || InvalidPart(text.to_owned());
+    fn from_str(text: &str) -> Result<Part, ParseError> {
+        let refused = || ParseError::new("part: `<module>` or `<module>/<part>`", text);
         let (module, part) = match text.split_once('/') {
             Some((module, part)) => (module, Some(part.parse().map_err(|_| refused())?)),
             None => (text, None),

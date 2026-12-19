@@ -62,7 +62,7 @@ impl Files {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Grammar`] for a sealed file at a path where no sealed file belongs.
+    /// Returns [`Error::Parse`] for a sealed file at a path where no sealed file belongs.
     pub fn new<'a>(
         lockets: BTreeMap<Name, Locket>,
         sealed: impl IntoIterator<Item = &'a str>,
