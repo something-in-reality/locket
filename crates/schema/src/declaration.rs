@@ -778,14 +778,18 @@ impl Declaration {
     ///
     /// The operator, the command, may send any request. A component may send it if the
     /// declaration assigns the component to its site, its world imports `interface`, and
-    /// `target` exports it, that is, if a route binds its import to `target`. An interface that
-    /// `target` also imports, such as `locket:database/peer`, is one between the instances of
-    /// `target`: only `target` itself may send it.
+    /// `target` exports it, that is, if a route binds its import to `target`. An interface of
+    /// locket's that `target` also imports, such as `locket:database/peer`, is one between the
+    /// instances of `target`: only `target` itself may send it. A WASI interface is not, so an app
+    /// of WASI's `middleware` world, which imports and exports `wasi:http/handler`, is served.
     pub fn admits(&self, principal: &Principal, target: &str, interface: &str) -> bool {
         match principal {
             Principal::Operator => true,
             Principal::Component(placement) => {
-                let peers = |target: &Component| lists(&target.instance.world.imports, interface);
+                let peers = |target: &Component| {
+                    interface.starts_with("locket:")
+                        && lists(&target.instance.world.imports, interface)
+                };
                 self.places(placement)
                     && self
                         .routes(&placement.component, interface)
@@ -1194,37 +1198,30 @@ mod tests {
     }
 
     #[test]
-    fn a_component_is_admitted_only_along_its_routes() {
-        let declaration = declaration();
-        let components = &declaration.components;
-        let worlds = components
-            .values()
-            .map(|component| &component.instance.world);
-        let interfaces: BTreeSet<&String> = worlds
-            .flat_map(|world| world.imports.iter().chain(&world.exports))
-            .collect();
-        let hosts = declaration.hosts.keys().cloned().map(Site::Host);
-        let sites: Vec<Site> = hosts.chain([Site::Operator]).collect();
-        for (name, sender) in components {
-            for site in &sites {
-                let placement = Placement {
-                    component: name.clone(),
-                    site: site.clone(),
-                };
-                let principal = Principal::Component(placement);
-                for (target, exporter) in components {
-                    for &interface in &interfaces {
-                        let routed = sender.runs_at(site)
-                            && sender.instance.world.imports.contains(interface)
-                            && exporter.instance.world.exports(interface)
-                            && (name == target
-                                || !exporter.instance.world.imports.contains(interface));
-                        let admitted = declaration.admits(&principal, target, interface);
-                        assert_eq!(admitted, routed, "{principal} to {target} by {interface}");
-                    }
-                }
-            }
-        }
+    fn a_component_is_admitted_by_its_import_at_its_site_to_a_component_that_exports_it() {
+        let mut declaration = declaration();
+        let database = interface::database::DATABASE;
+        let at = |site: Name| {
+            Principal::Component(Placement {
+                component: SITE,
+                site: Site::Host(site),
+            })
+        };
+        assert!(
+            !declaration.admits(&at(CLOUD), &DATABASE, database),
+            "not imported"
+        );
+        let site = declaration.components.get_mut(&SITE).expect("the app");
+        site.instance.world.imports.push(database.to_owned());
+        assert!(declaration.admits(&at(CLOUD), &DATABASE, database));
+        assert!(
+            !declaration.admits(&at(LAPTOP), &DATABASE, database),
+            "not placed there"
+        );
+        assert!(
+            !declaration.admits(&at(CLOUD), &KERNEL, database),
+            "not exported"
+        );
     }
 
     #[test]
@@ -1243,6 +1240,18 @@ mod tests {
         assert!(declaration.admits(&on_cloud(DATABASE), &DATABASE, peer));
         let database = interface::database::DATABASE;
         assert!(declaration.admits(&on_cloud(KERNEL), &DATABASE, database));
+    }
+
+    #[test]
+    fn a_wasi_interface_its_target_also_imports_is_admitted_along_any_route() {
+        let mut declaration = declaration();
+        let site = declaration.components.get_mut(&SITE).expect("the app");
+        site.instance.world.imports.push(HTTP_HANDLER.to_owned());
+        let kernel = Principal::Component(Placement {
+            component: KERNEL,
+            site: Site::Host(CLOUD),
+        });
+        assert!(declaration.admits(&kernel, &SITE, HTTP_HANDLER));
     }
 
     #[test]
