@@ -107,7 +107,7 @@ const EXCHANGE: &str = "https://sts.googleapis.com/v1/token";
 
 /// Returns the access that the writer of `bucket` needs to write `stored`, the Cloud Storage
 /// bucket for it in the project numbered `number`, for `locket`. This is the bucket's URL, the
-/// audience of the provider in the locket's pool ([`pool`](crate::pool)), and an
+/// audience of the writer's own provider in the locket's pool ([`pool`](crate::pool)), and an
 /// `external_account` credential that exchanges the token that `nixos` stores in the bucket's
 /// directory as `token`.
 pub(crate) fn access(
@@ -116,7 +116,7 @@ pub(crate) fn access(
     number: &str,
     locket: &Locket,
 ) -> BucketAccess {
-    let audience = crate::pool::audience(number, locket);
+    let audience = crate::pool::audience(number, locket, &bucket.writer);
     let credential = json!({
         "type": "external_account",
         "audience": audience,
@@ -191,7 +191,8 @@ mod tests {
         let access = access(&bucket, &backup("EU", "STANDARD"), "123456789", &locket);
         let pool = format!("locket-{}", locket.label())[..32].to_owned();
         let audience = format!(
-            "//iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/{pool}/providers/locket"
+            "//iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/{pool}/providers/{}",
+            crate::pool::provider("component:nixos@forge")
         );
         let credential = json!({
             "type": "external_account",

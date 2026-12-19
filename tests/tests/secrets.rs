@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use identity::Credential;
+use identity::{Claims, Credential};
 use manifest::{Bucket, Locket};
 use schema::declaration::{Item, Platform};
 use schema::kernel::State;
@@ -153,8 +153,8 @@ fn a_buckets_token_file_is_kept_fresh() {
             .await;
         let locket = schema::test::root(sim.seed()).child(&LOCKET);
         let pool = &format!("locket-{}", locket.id().to_z32())[..32];
-        let audience = format!(
-            "//iam.googleapis.com/projects/{NUMBER}/locations/global/workloadIdentityPools/{pool}/providers/locket"
+        let providers = format!(
+            "//iam.googleapis.com/projects/{NUMBER}/locations/global/workloadIdentityPools/{pool}/providers/"
         );
         let claims = |token: &[u8]| -> serde_json::Value {
             let claims = token
@@ -172,12 +172,77 @@ fn a_buckets_token_file_is_kept_fresh() {
             .until(async || held().filter(|token| *token != first))
             .await;
         let (first, second) = (claims(&first), claims(&second));
-        assert_eq!(first["aud"], audience);
+        let audience = first["aud"].as_str().expect("an audience");
+        assert!(audience.starts_with(&providers), "{audience}");
         assert_eq!(first["iss"], "https://relay.example.org");
         assert!(
             second["iat"].as_u64() > first["iat"].as_u64(),
             "{first} then {second}"
         );
+    });
+}
+
+#[test]
+fn a_writers_key_mints_no_token_for_another_writer() {
+    each_seed(async || {
+        let relayed = Locket {
+            relay: Some(Hostname::from_static("relay.example.org")),
+            ..locket()
+        };
+        let backups = Bucket {
+            vendor: Name::from_static("google-cloud"),
+            account: PROJECT.to_owned(),
+            directory: "/run/buckets/backups".to_owned(),
+        };
+        let both = [CLOUD, GUEST].map(|host| (host, backups.clone()));
+        let mut builder = Sim::builder(relayed);
+        for (host, bucket) in both {
+            builder = builder.evaluate(&host, move |evaluation| {
+                evaluation.buckets.insert("backups".to_owned(), bucket);
+            });
+        }
+        let sim = builder.start().await;
+        // Each writer's provider, by the writer's subject: its audience and issuer.
+        let providers = || -> BTreeMap<String, (String, String)> {
+            let google = sim.google();
+            let providers = google.providers.values().filter_map(|provider| {
+                let condition = provider["attributeCondition"].as_str()?;
+                let subject = condition
+                    .strip_prefix("assertion.sub == '")?
+                    .strip_suffix('\'')?;
+                let audience = format!("//iam.googleapis.com/{}", provider["name"].as_str()?);
+                let issuer = provider["oidc"]["issuerUri"].as_str()?.to_owned();
+                Some((subject.to_owned(), (audience, issuer)))
+            });
+            providers.collect()
+        };
+        let providers = sim
+            .until(async || Some(providers()).filter(|providers| providers.len() == 2))
+            .await;
+        let locket = schema::test::root(sim.seed()).child(&LOCKET);
+        let key = |subject: &str| {
+            let (component, host) = subject
+                .strip_prefix("component:")
+                .and_then(|placed| placed.split_once('@'))
+                .expect("a writer's subject names its component and host");
+            let component: Name = component.parse().expect("a component's name");
+            let host: Name = host.parse().expect("a host's name");
+            locket.child(&host).component(&component).p256_key()
+        };
+        let mut writers = providers.iter();
+        let (ours, (our_audience, issuer)) = writers.next().expect("two providers");
+        let (theirs, (their_audience, _)) = writers.next().expect("two providers");
+        let token = |signer: &str, subject: &str, audience: &str| {
+            let claims = Claims::new(issuer.clone(), subject.to_owned(), audience.to_owned(), 0);
+            identity::token(&key(signer), &claims)
+        };
+        let google = sim.google();
+        let own = token(theirs, theirs, their_audience);
+        assert_eq!(google.admits(their_audience, &own), Some(theirs.clone()));
+        for audience in [their_audience, our_audience] {
+            let forged = token(ours, theirs, audience);
+            assert_eq!(google.admits(audience, &forged), None, "{audience}");
+        }
     });
 }
 

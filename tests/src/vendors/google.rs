@@ -283,6 +283,19 @@ impl Google {
                 .pools
                 .get(*pool)
                 .map_or_else(|| absent(&path), |held| answer(StatusCode::OK, held)),
+            (Method::GET, [pool, "providers"]) => {
+                if !self.pools.contains_key(*pool) {
+                    return absent(&path);
+                }
+                let listed: Vec<&Value> = (self.providers.iter())
+                    .filter(|((held, _), _)| held == pool)
+                    .map(|(_, provider)| provider)
+                    .collect();
+                answer(
+                    StatusCode::OK,
+                    &json!({ "workloadIdentityPoolProviders": listed }),
+                )
+            }
             (Method::GET, [pool, "providers", provider]) => {
                 let key = ((*pool).to_owned(), (*provider).to_owned());
                 self.providers
@@ -344,6 +357,12 @@ impl Google {
                 *stored = held.clone();
                 done(stored)
             }
+            (Method::DELETE, [pool, "providers", provider]) => {
+                let key = ((*pool).to_owned(), (*provider).to_owned());
+                self.providers
+                    .remove(&key)
+                    .map_or_else(|| absent(&path), |held| done(&held))
+            }
             (Method::DELETE, [pool]) => {
                 let Some(held) = self.pools.remove(*pool) else {
                     return absent(&path);
@@ -371,11 +390,13 @@ impl Google {
         else {
             return refused("the audience names no provider");
         };
-        let key = (pool.to_owned(), provider.to_owned());
-        let Some(held) = self.providers.get(&key) else {
+        if !self
+            .providers
+            .contains_key(&(pool.to_owned(), provider.to_owned()))
+        {
             return refused("the audience's provider does not exist");
-        };
-        let Some(subject) = admitted(held, audience, field("subject_token")) else {
+        }
+        let Some(subject) = self.admits(audience, field("subject_token")) else {
             return refused("the provider does not admit the token");
         };
         let principal = format!(
@@ -393,6 +414,18 @@ impl Google {
                 "expires_in": 3600,
             }),
         )
+    }
+
+    /// Returns the subject of `token` if the provider that `audience` names admits it: the token
+    /// is signed by a key of the provider, names the audience, is issued by the provider's issuer,
+    /// and meets the provider's attribute condition.
+    pub fn admits(&self, audience: &str, token: &str) -> Option<String> {
+        let prefix = format!("//iam.googleapis.com/{}/", pools());
+        let (pool, provider) = audience.strip_prefix(&prefix)?.split_once("/providers/")?;
+        let held = self
+            .providers
+            .get(&(pool.to_owned(), provider.to_owned()))?;
+        admitted(held, audience, token)
     }
 
     /// Returns the policy of `bucket`. Until a policy is set, it grants nothing.
@@ -620,7 +653,8 @@ fn signed(assertion: &str) -> Option<Value> {
 
 /// Returns the subject of `token` if `provider` accepts it for `audience`. The token must be a
 /// JWT whose `kid` names a key in the provider's JWKS, whose ES256 signature that key verifies,
-/// whose issuer is the provider's issuer, and whose audience is `audience`.
+/// whose issuer is the provider's issuer, whose audience is `audience`, and whose subject meets the
+/// provider's attribute condition ([`conditioned`]).
 fn admitted(provider: &Value, audience: &str, token: &str) -> Option<String> {
     let mut parts = token.split('.');
     let (header, claims, signature) = (parts.next()?, parts.next()?, parts.next()?);
@@ -641,5 +675,20 @@ fn admitted(provider: &Value, audience: &str, token: &str) -> Option<String> {
         .verify(signed.as_bytes(), &decoded(signature)?);
     let named = claims["aud"] == audience || claims["aud"] == format!("https:{audience}");
     let issued = claims["iss"] == oidc["issuerUri"];
-    (verified.is_ok() && named && issued).then(|| claims["sub"].as_str().map(str::to_owned))?
+    let subject = claims["sub"].as_str()?;
+    (verified.is_ok() && named && issued && conditioned(provider, subject))
+        .then(|| subject.to_owned())
+}
+
+/// Returns whether the attribute condition of `provider`, if it has one, admits a token whose
+/// subject is `subject`. The one condition modelled is `assertion.sub == '<subject>'`; any other
+/// admits nothing.
+fn conditioned(provider: &Value, subject: &str) -> bool {
+    let Some(condition) = provider["attributeCondition"].as_str() else {
+        return true;
+    };
+    let named = condition
+        .strip_prefix("assertion.sub == '")
+        .and_then(|rest| rest.strip_suffix('\''));
+    named == Some(subject)
 }

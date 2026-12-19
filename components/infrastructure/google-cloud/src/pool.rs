@@ -2,16 +2,19 @@
 //! the bucket. A writer exchanges its own token through the pool for access to its bucket.
 //!
 //! The pool is `locket-<id>`, where the locket's id in z-base-32 is truncated to the 32
-//! characters Google allows in a pool's id; its description names the locket as its owner. Its
-//! only OIDC provider, `locket`, accepts tokens from the issuer named by the buckets, each signed
-//! by a key in the writers' JWKS, and maps `google.subject` to the token's subject. A bucket's
-//! writer has `roles/storage.objectAdmin` on the bucket as the principal of its subject in the
-//! pool. The pool is declared while the project contains a bucket of the locket, and its keys
-//! change as the writers change.
+//! characters Google allows in a pool's id; its description names the locket as its owner. It
+//! has one OIDC provider per writer ([`provider`]), which accepts only a token from the issuer
+//! named by the buckets, signed by that writer's key alone, whose subject is that writer
+//! (`attributeCondition`), and maps `google.subject` to the token's subject. So one writer's key
+//! cannot be exchanged for another writer's access. A bucket's writer has
+//! `roles/storage.objectAdmin` on the bucket as the principal of its subject in the pool. The
+//! pool is declared while the project contains a bucket of the locket, and its providers change
+//! as the writers change.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use aws_lc_rs::digest;
 use backon::{BackoffBuilder as _, ConstantBuilder};
 
 use http::Method;
@@ -34,9 +37,6 @@ pub(crate) const POOL: &str = "pool";
 /// The kind of a writer's binding to its bucket, as a plan names it.
 pub(crate) const BINDING: &str = "binding";
 
-/// The name of the pool's provider, which represents the issuer of the writers' tokens.
-pub(crate) const PROVIDER: &str = "locket";
-
 /// The role a writer has on its bucket.
 const ROLE: &str = "roles/storage.objectAdmin";
 
@@ -54,24 +54,56 @@ pub(crate) fn id(locket: &Locket) -> String {
     id
 }
 
-/// Returns the audience of the pool's provider in the project numbered `number`.
-pub(crate) fn audience(number: &str, locket: &Locket) -> String {
+/// The characters of a provider's id after its prefix `w-`: the start of the SHA-256 of the
+/// writer's subject in hexadecimal.
+const HASHED: usize = LONGEST - 2;
+
+/// Returns the id of the provider of the writer `subject` in the pool: `w-` followed by the start
+/// of the SHA-256 of the subject in hexadecimal, [`LONGEST`] characters in all.
+pub(crate) fn provider(subject: &str) -> String {
+    let hash = digest::digest(&digest::SHA256, subject.as_bytes());
+    let hex: String = hash
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("w-{}", &hex[..HASHED])
+}
+
+/// Returns the condition under which the provider of the writer `subject` admits a token: that
+/// the token's subject is the writer.
+fn condition(subject: &str) -> String {
+    format!("assertion.sub == '{subject}'")
+}
+
+/// Returns the audience of the provider of the writer `subject` in the pool of `locket`, in the
+/// project numbered `number`.
+pub(crate) fn audience(number: &str, locket: &Locket, subject: &str) -> String {
     format!(
-        "//iam.googleapis.com/projects/{number}/locations/global/workloadIdentityPools/{}/providers/{PROVIDER}",
-        id(locket)
+        "//iam.googleapis.com/projects/{number}/locations/global/workloadIdentityPools/{}/providers/{}",
+        id(locket),
+        provider(subject)
     )
 }
 
-/// The locket's pool, as declared or as it exists: its id, the issuer of its provider, and the
-/// keys of its provider, each JWK keyed by its `kid`.
+/// The locket's pool, as declared or as it exists: its id, and its providers by id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Pool {
     pub(crate) id: String,
+    pub(crate) providers: BTreeMap<String, Provider>,
+}
+
+/// A provider in the pool: the issuer whose tokens it accepts, the condition on their claims, and
+/// its keys, each JWK by its `kid`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Provider {
     pub(crate) issuer: String,
+    pub(crate) condition: Option<String>,
     pub(crate) keys: BTreeMap<String, String>,
 }
 
-/// Returns the pool that `buckets` require for `locket`, or no pool if `buckets` is empty.
+/// Returns the pool that `buckets` require for `locket`, with a provider for each writer, or no
+/// pool if `buckets` is empty.
 ///
 /// # Errors
 ///
@@ -87,14 +119,17 @@ pub(crate) fn stated(buckets: &[Bucket], locket: &Locket) -> Result<Vec<Pool>> {
             other: other.issuer.clone(),
         });
     }
-    let keys = buckets
-        .iter()
-        .map(|bucket| Ok((kid(&bucket.key)?, bucket.key.clone())))
-        .collect::<Result<_>>()?;
+    let providers = buckets.iter().map(|bucket| {
+        let writer = Provider {
+            issuer: bucket.issuer.clone(),
+            condition: Some(condition(&bucket.writer)),
+            keys: BTreeMap::from([(kid(&bucket.key)?, bucket.key.clone())]),
+        };
+        Ok((provider(&bucket.writer), writer))
+    });
     Ok(vec![Pool {
         id: id(locket),
-        issuer: first.issuer.clone(),
-        keys,
+        providers: providers.collect::<Result<_>>()?,
     }])
 }
 
@@ -141,25 +176,57 @@ fn pool_url(project: &Project) -> String {
     )
 }
 
-/// Returns the URL of the pool's provider in `project`.
-fn provider_url(project: &Project) -> String {
-    format!("{}/providers/{PROVIDER}", pool_url(project))
+/// Returns the URL of the provider `id` of the pool in `project`.
+fn provider_url(project: &Project, id: &str) -> String {
+    format!("{}/providers/{id}", pool_url(project))
 }
 
-/// Returns the request body of the provider of `pool`.
-fn provider_body(pool: &Pool) -> Value {
-    let keys: Vec<Value> = pool
-        .keys
-        .values()
+/// Returns the request body of `provider`.
+fn provider_body(provider: &Provider) -> Value {
+    let keys: Vec<Value> = (provider.keys.values())
         .filter_map(|key| serde_json::from_str(key).ok())
         .collect();
     json!({
         "oidc": {
-            "issuerUri": pool.issuer,
+            "issuerUri": provider.issuer,
             "jwksJson": json!({ "keys": keys }).to_string(),
         },
         "attributeMapping": { "google.subject": "assertion.sub" },
+        "attributeCondition": provider.condition,
     })
+}
+
+/// Returns the provider that Google's `held` describes, with its id.
+fn held_provider(held: &Value) -> Option<(String, Provider)> {
+    let (_, id) = held["name"].as_str()?.rsplit_once('/')?;
+    let oidc = &held["oidc"];
+    let jwks: Value = oidc["jwksJson"]
+        .as_str()
+        .and_then(|jwks| serde_json::from_str(jwks).ok())
+        .unwrap_or_default();
+    let keys = (jwks["keys"].as_array().into_iter().flatten())
+        .filter_map(|key| Some((key["kid"].as_str()?.to_owned(), key.to_string())))
+        .collect();
+    let provider = Provider {
+        issuer: oidc["issuerUri"].as_str().unwrap_or_default().to_owned(),
+        condition: held["attributeCondition"].as_str().map(str::to_owned),
+        keys,
+    };
+    Some((id.to_owned(), provider))
+}
+
+/// Creates `provider` as `id` in the pool of `project`.
+async fn create_provider(project: &Project, id: &str, provider: &Provider) -> Result<()> {
+    let url = format!(
+        "{}/providers?workloadIdentityPoolProviderId={id}",
+        pool_url(project)
+    );
+    let body = provider_body(provider);
+    let operation = project
+        .client()
+        .call(Method::POST, &url, Some(&body))
+        .await?;
+    done(project, operation).await
 }
 
 /// The waits between two polls of an operation of Workload Identity Federation's API: two
@@ -200,11 +267,21 @@ impl Kind for Pools {
     type Listed = ();
 
     fn resource(pool: &Pool) -> Resource {
-        let kids: Vec<&str> = pool.keys.keys().map(String::as_str).collect();
+        let providers: Vec<String> = (pool.providers.iter())
+            .map(|(id, provider)| {
+                let kids: Vec<&str> = provider.keys.keys().map(String::as_str).collect();
+                let condition = provider.condition.as_deref().unwrap_or("none");
+                format!(
+                    "{id}: issuer={} condition={condition} keys={}",
+                    provider.issuer,
+                    kids.join(",")
+                )
+            })
+            .collect();
         Resource {
             kind: POOL.to_owned(),
             name: pool.id.clone(),
-            state: Some(format!("issuer={} keys={}", pool.issuer, kids.join(","))),
+            state: Some(providers.join("; ")),
         }
     }
 
@@ -214,33 +291,20 @@ impl Kind for Pools {
             return Ok((Vec::new(), ()));
         };
         let owned = found["description"].as_str() == Some(project.locket().owner().as_str());
-        let provider: Option<Value> = project.client().find(&provider_url(project)).await?;
-        let oidc = provider.as_ref().map(|provider| &provider["oidc"]);
-        let issuer = oidc
-            .and_then(|oidc| oidc["issuerUri"].as_str())
-            .unwrap_or_default()
-            .to_owned();
-        let jwks: Value = oidc
-            .and_then(|oidc| oidc["jwksJson"].as_str())
-            .and_then(|jwks| serde_json::from_str(jwks).ok())
-            .unwrap_or_default();
-        let keys = jwks["keys"]
+        let url = format!("{}/providers", pool_url(project));
+        let listed: Value = project.client().call(Method::GET, &url, None).await?;
+        let providers = (listed["workloadIdentityPoolProviders"]
             .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|key| Some((key["kid"].as_str()?.to_owned(), key.to_string())))
-            .collect();
-        Ok((
-            vec![Held {
-                thing: Pool {
-                    id: id(project.locket()),
-                    issuer,
-                    keys,
-                },
-                owned,
-            }],
-            (),
-        ))
+            .into_iter())
+        .flatten()
+        .filter(|held| held["state"] != "DELETED")
+        .filter_map(held_provider)
+        .collect();
+        let pool = Pool {
+            id: id(project.locket()),
+            providers,
+        };
+        Ok((vec![Held { thing: pool, owned }], ()))
     }
 
     async fn create(project: &Project, (): &(), pool: &Pool, (): ()) -> schema::Result<Pool> {
@@ -255,28 +319,35 @@ impl Kind for Pools {
             .call(Method::POST, &url, Some(&body))
             .await?;
         done(project, operation).await?;
-        let url = format!(
-            "{}/providers?workloadIdentityPoolProviderId={PROVIDER}",
-            pool_url(project)
-        );
-        let operation = project
-            .client()
-            .call(Method::POST, &url, Some(&provider_body(pool)))
-            .await?;
-        done(project, operation).await?;
+        for (id, provider) in &pool.providers {
+            create_provider(project, id, provider).await?;
+        }
         Ok(pool.clone())
     }
 
-    async fn update(project: &Project, (): &(), _: &Pool, to: &Pool) -> schema::Result<Pool> {
-        let url = format!(
-            "{}?updateMask=oidc.issuerUri,oidc.jwksJson",
-            provider_url(project)
-        );
-        let operation = project
-            .client()
-            .call(Method::PATCH, &url, Some(&provider_body(to)))
-            .await?;
-        done(project, operation).await?;
+    async fn update(project: &Project, (): &(), from: &Pool, to: &Pool) -> schema::Result<Pool> {
+        let held: BTreeSet<&String> = from.providers.keys().collect();
+        for id in held.iter().filter(|id| !to.providers.contains_key(**id)) {
+            project.client().remove(&provider_url(project, id)).await?;
+        }
+        for (id, provider) in &to.providers {
+            match from.providers.get(id) {
+                None => create_provider(project, id, provider).await?,
+                Some(held) if held != provider => {
+                    let url = format!(
+                        "{}?updateMask=oidc.issuerUri,oidc.jwksJson,attributeCondition",
+                        provider_url(project, id)
+                    );
+                    let body = provider_body(provider);
+                    let operation = project
+                        .client()
+                        .call(Method::PATCH, &url, Some(&body))
+                        .await?;
+                    done(project, operation).await?;
+                }
+                Some(_) => {}
+            }
+        }
         Ok(to.clone())
     }
 
@@ -457,5 +528,46 @@ mod tests {
             "principal://iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/{pool}/subject/component:nixos@forge"
         );
         assert_eq!(principal("123456789", &locket, &binding.subject), member);
+    }
+
+    #[test]
+    fn each_writer_has_a_provider_with_its_key_alone_that_admits_only_its_subject() {
+        let root = Seed::<Root>::from_hex(&"11".repeat(32)).expect("64 hex characters");
+        let locket = Locket {
+            name: "test".to_owned(),
+            id: root.child(&"test".parse().expect("a locket's name")).id(),
+        };
+        let bucket = |host: &str| Bucket {
+            host: Some(host.to_owned()),
+            name: "backup".to_owned(),
+            writer: format!("component:nixos@{host}"),
+            key: json!({ "kty": "EC", "kid": host }).to_string(),
+            issuer: "https://relay.example.org".to_owned(),
+            directory: "/run/buckets/backup".to_owned(),
+        };
+        let [pool] = <[Pool; 1]>::try_from(
+            stated(&[bucket("forge"), bucket("vm")], &locket).expect("a pool"),
+        )
+        .expect("one pool");
+        for host in ["forge", "vm"] {
+            let writer = format!("component:nixos@{host}");
+            let held = &pool.providers[&provider(&writer)];
+            let kids: Vec<&str> = held.keys.keys().map(String::as_str).collect();
+            assert_eq!(kids, [host]);
+            assert_eq!(held.condition, Some(format!("assertion.sub == '{writer}'")));
+        }
+        assert_eq!(pool.providers.len(), 2);
+    }
+
+    #[test]
+    fn a_providers_id_is_a_valid_id_of_the_writer() {
+        let id = provider("component:nixos@forge");
+        assert_eq!(id.len(), LONGEST);
+        assert!(id.starts_with("w-"));
+        assert!(
+            id.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        );
+        assert_ne!(id, provider("component:nixos@vm"));
     }
 }
