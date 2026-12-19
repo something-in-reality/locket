@@ -107,7 +107,7 @@ fn main() {
         }
         let directory = out.join(&package.name.name);
         std::fs::create_dir_all(&directory)
-            .unwrap_or_else(|error| panic!("`{}` is not made: {error}", directory.display()));
+            .unwrap_or_else(|error| panic!("failed to create `{}`: {error}", directory.display()));
         for (name, interface) in &package.interfaces {
             if passes_resource(&resolve, *interface) {
                 continue;

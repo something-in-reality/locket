@@ -110,7 +110,7 @@ impl Manifest<'_> {
             let Some(evaluation) = evaluations.get(name) else {
                 continue;
             };
-            let mut held = Vec::new();
+            let mut read = Vec::new();
             for (secret, owner) in &evaluation.secrets {
                 let sources = sources(&files.sealed, host, secret, owner.as_ref());
                 let file = match sources[..] {
@@ -125,8 +125,8 @@ impl Manifest<'_> {
                     }
                 };
                 match (file, owner) {
-                    (Some(file), None) => held.push((file, secret.to_string())),
-                    (Some(file), Some(user)) => held.push((file, format!("{user}/{secret}"))),
+                    (Some(file), None) => read.push((file, secret.to_string())),
+                    (Some(file), Some(user)) => read.push((file, format!("{user}/{secret}"))),
                     (None, None) => {
                         return Err(Error::Unsealed {
                             host: name.clone(),
@@ -140,7 +140,7 @@ impl Manifest<'_> {
                     }),
                 }
             }
-            if held.is_empty() {
+            if read.is_empty() {
                 continue;
             }
             let placer =
@@ -150,7 +150,7 @@ impl Manifest<'_> {
                         need: Need::Secrets,
                     }
                 })?;
-            secrets.extend(held.into_iter().map(|(file, path)| Secret {
+            secrets.extend(read.into_iter().map(|(file, path)| Secret {
                 host: name.clone(),
                 file,
                 component: placer.clone(),

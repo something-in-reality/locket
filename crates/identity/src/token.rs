@@ -195,9 +195,9 @@ mod tests {
         assert!(public.verify(signed.as_bytes(), &signature).is_ok());
         let (_, payload) = signed.split_once('.').expect("a header and claims");
         let payload: Value = serde_json::from_slice(&base64(payload)).expect("the claims");
-        let stated =
+        let expected =
             json!({ "iss": "locket", "sub": "operator", "aud": "sts", "iat": 1000, "exp": 4600 });
-        assert_eq!(payload, stated);
+        assert_eq!(payload, expected);
     }
 
     #[test]

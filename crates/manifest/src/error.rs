@@ -103,7 +103,7 @@ pub enum Error {
     Addressed(Hostname),
     /// A topic is declared twice, by two components or by a component and locket itself.
     #[error("topic `{0}` is defined more than once")]
-    StatedTwice(TopicName),
+    DefinedTwice(TopicName),
     /// A component's grants or imports are refused: an app is granted `unsafe` or `sockets`,
     /// imports one of locket's interfaces other than `locket:database/database` and
     /// `locket:kernel/identity`, or is granted to write one of locket's topics; or a component's

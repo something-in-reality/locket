@@ -73,20 +73,20 @@ impl Manifest<'_> {
         let zones: Vec<&Account> = (accounts.iter())
             .filter(|account| {
                 (release.get(&account.vendor))
-                    .is_some_and(|stated| stated.world.exports.iter().any(|export| export == DNS))
+                    .is_some_and(|defined| defined.world.exports.iter().any(|export| export == DNS))
             })
             .collect();
         // The zone that is the longest suffix of `name`.
         let zone = |name: &Hostname| -> Result<&Account, Error> {
-            let held = (zones.iter())
+            let longest = (zones.iter())
                 .filter(|zone| {
                     name == zone.name.as_str() || name.ends_with(&format!(".{}", zone.name))
                 })
                 .max_by_key(|zone| zone.name.len());
-            held.copied().ok_or_else(|| Error::Unzoned(name.clone()))
+            longest.copied().ok_or_else(|| Error::Unzoned(name.clone()))
         };
         let edges: Vec<&Name> = locket.with(Role::Edge).collect();
-        let mut stated = Vec::new();
+        let mut listed = Vec::new();
         let mut pending = Vec::new();
         for name in names {
             let mut pointed = false;
@@ -102,15 +102,15 @@ impl Manifest<'_> {
                     pointed = true;
                     continue;
                 }
-                let held = addresses.get(host).into_iter().flatten();
-                for (kind, address) in held.filter_map(|address| Some((public(address)?, address)))
+                let known = addresses.get(host).into_iter().flatten();
+                for (kind, address) in known.filter_map(|address| Some((public(address)?, address)))
                 {
                     let record = Record {
                         name: name.to_string(),
                         kind,
                         value: address.clone(),
                     };
-                    stated.push((name, record));
+                    listed.push((name, record));
                     pointed = true;
                 }
             }
@@ -118,7 +118,7 @@ impl Manifest<'_> {
                 return Err(Error::Unaddressed(name.clone()));
             }
         }
-        stated.extend(
+        listed.extend(
             evaluations
                 .values()
                 .flat_map(|evaluation| evaluation.records()),
@@ -126,7 +126,7 @@ impl Manifest<'_> {
         let mut records: BTreeMap<Account, Vec<Record>> = (zones.iter())
             .map(|&zone| (zone.clone(), Vec::new()))
             .collect();
-        for (name, record) in stated {
+        for (name, record) in listed {
             records.entry(zone(name)?.clone()).or_default().push(record);
         }
         Ok(Addressed { records, pending })
@@ -170,8 +170,8 @@ mod tests {
     #[test]
     fn a_hostname_points_at_each_edges_public_addresses() {
         let fixture = Fixture::new();
-        let held = ["203.0.113.7", "2001:db8::7", "10.0.0.7", "fe80::7"];
-        let addresses = BTreeMap::from([(EXETER, held.map(str::to_owned).to_vec())]);
+        let known = ["203.0.113.7", "2001:db8::7", "10.0.0.7", "fe80::7"];
+        let addresses = BTreeMap::from([(EXETER, known.map(str::to_owned).to_vec())]);
         let addressed = fixture.manifest().records(&addresses, &BTreeSet::new());
         let zone = fixture.account(&CLOUDFLARE, HOSTNAME.as_str());
         let records = &addressed.expect("the records").records[&zone];
@@ -189,7 +189,7 @@ mod tests {
             RELAY,
             "site.example.org",
         ];
-        let stated: Vec<Record> = names
+        let expected: Vec<Record> = names
             .into_iter()
             .flat_map(|name| {
                 [
@@ -198,7 +198,7 @@ mod tests {
                 ]
             })
             .collect();
-        assert_eq!(pointed, stated.iter().collect::<Vec<_>>());
+        assert_eq!(pointed, expected.iter().collect::<Vec<_>>());
     }
 
     #[test]
@@ -207,10 +207,10 @@ mod tests {
         let zones = fixture.locket().accounts.entry(CLOUDFLARE).or_default();
         zones.insert("mail.example.org".to_owned(), json!({}));
         let addresses = BTreeMap::from([(EXETER, vec!["203.0.113.7".to_owned()])]);
-        let made = BTreeSet::new();
+        let awaited = BTreeSet::new();
         let addressed = fixture
             .manifest()
-            .records(&addresses, &made)
+            .records(&addresses, &awaited)
             .expect("the records");
         let names = |zone: &str| {
             let records = addressed.records[&fixture.account(&CLOUDFLARE, zone)].iter();
@@ -231,15 +231,15 @@ mod tests {
             BTreeSet::from(["mail.example.org"])
         );
         fixture.locket().accounts.clear();
-        let records = fixture.manifest().records(&addresses, &made);
+        let records = fixture.manifest().records(&addresses, &awaited);
         assert_matches!(records, Err(Error::Unzoned(name)) if name == HOSTNAME);
     }
 
     #[test]
     fn a_name_of_an_edge_being_made_is_pending() {
         let fixture = Fixture::new();
-        let made = BTreeSet::from([EXETER]);
-        let addressed = fixture.manifest().records(&BTreeMap::new(), &made);
+        let awaited = BTreeSet::from([EXETER]);
+        let addressed = fixture.manifest().records(&BTreeMap::new(), &awaited);
         let pending = |name: &str| Pending {
             name: name.parse().expect("a hostname"),
             host: EXETER,
@@ -275,11 +275,11 @@ mod tests {
         let dmarc = records
             .iter()
             .filter(|record| record.name == "_dmarc.example.org");
-        let stated = Record {
+        let expected = Record {
             name: "_dmarc.example.org".to_owned(),
             kind: Kind::Txt,
             value: "v=DMARC1; p=reject".to_owned(),
         };
-        assert_eq!(dmarc.collect::<Vec<_>>(), [&stated]);
+        assert_eq!(dmarc.collect::<Vec<_>>(), [&expected]);
     }
 }

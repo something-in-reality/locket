@@ -177,7 +177,7 @@ impl Manifest<'_> {
     /// locket's interfaces but the database and identity, the errors of [`Definition::grants`],
     /// the errors of `networks` for the served hostnames,
     /// [`Error::Served`] for hostnames that form no port table ([`Table::of`]),
-    /// [`Error::StatedTwice`] for a topic declared twice, [`Error::Settled`] for a setting that
+    /// [`Error::DefinedTwice`] for a topic defined twice, [`Error::Settled`] for a setting that
     /// locket provides, the errors of [`secrets`](Manifest::secrets), of `hosts` and of `buckets`,
     /// and the errors of `routed`.
     pub fn declare(
@@ -213,7 +213,7 @@ impl Manifest<'_> {
         let mut produce = |produced: &BTreeMap<TopicName, Retention>| -> Result<(), Error> {
             for (topic, &keep) in produced {
                 if topics.insert(topic.clone(), keep).is_some() {
-                    return Err(Error::StatedTwice(topic.clone()));
+                    return Err(Error::DefinedTwice(topic.clone()));
                 }
             }
             Ok(())
@@ -1181,7 +1181,7 @@ mod tests {
     }
 
     #[test]
-    fn a_served_hostname_states_no_address_record() {
+    fn a_served_hostname_has_no_address_record_of_its_own() {
         let mut fixture = Fixture::new();
         let mail = fixture
             .evaluation(&EXETER)
@@ -1197,18 +1197,18 @@ mod tests {
     }
 
     #[test]
-    fn a_topic_is_stated_once() {
+    fn a_topic_is_defined_once() {
         let mut fixture = Fixture::new();
         let nixos = fixture.release.get_mut(&NIXOS).expect("nixos");
         nixos
             .component
             .topics
             .insert(Status::TOPIC, Retention::Compact);
-        assert_matches!(fixture.declare(), Err(Error::StatedTwice(topic)) if topic == Status::TOPIC);
+        assert_matches!(fixture.declare(), Err(Error::DefinedTwice(topic)) if topic == Status::TOPIC);
     }
 
     #[test]
-    fn a_component_states_no_setting_locket_gives() {
+    fn a_component_sets_no_setting_locket_gives() {
         let mut fixture = Fixture::new();
         let nixos = fixture.release.get_mut(&NIXOS).expect("nixos");
         nixos
@@ -1281,7 +1281,7 @@ mod tests {
     }
 
     #[test]
-    fn a_component_runs_only_on_stated_hosts() {
+    fn a_component_runs_only_on_the_lockets_hosts() {
         let mut fixture = Fixture::new();
         let studio = Name::from_static("studio");
         fixture.locket().apps.get_mut(&SITE).expect("the app").hosts = vec![studio.clone()];
@@ -1292,7 +1292,7 @@ mod tests {
     }
 
     #[test]
-    fn a_granted_topic_is_a_stated_topic() {
+    fn a_granted_topic_is_a_defined_topic() {
         let mut fixture = Fixture::new();
         let topic = TopicName::from_static("locket.absent.v1");
         let nixos = fixture.release.get_mut(&NIXOS).expect("nixos");

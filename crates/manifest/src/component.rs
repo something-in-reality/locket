@@ -191,7 +191,7 @@ pub struct Definition {
 impl Definition {
     /// Reads the definition in the component's source `directory`: the single world of its
     /// `world.wit`, resolved against locket's WIT root and the packages of its own in its
-    /// `deps/`, and its `component.toml`, or [`Component::unstated`] where it has none.
+    /// `deps/`, and its `component.toml`, or [`Component::without_file`] where it has none.
     ///
     /// # Errors
     ///
@@ -212,7 +212,7 @@ impl Definition {
         let path = directory.join(Component::FILE);
         let component = match std::fs::read_to_string(&path) {
             Ok(text) => text.parse()?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Component::unstated(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Component::without_file(),
             Err(error) => return Err(unread(&path, error.into())),
         };
         Ok(Definition { world, component })
@@ -296,7 +296,7 @@ impl Component {
     /// Returns the requirements of an app whose flake has no `component.toml`:
     /// [`Component::MEMORY`], and no grants, settings or topics.
     #[must_use]
-    pub fn unstated() -> Component {
+    pub fn without_file() -> Component {
         Component {
             memory: Component::MEMORY,
             runs: Runs::Placed,
@@ -365,7 +365,7 @@ fn topics<'de, D: Deserializer<'de>>(
                 (Some(retention), false) => Ok((topic, retention)),
                 (None, true) => Ok((topic, Retention::Compact)),
                 _ => Err(de::Error::custom(format!(
-                    "topic `{topic}` states one of `retention` and `compact = true`"
+                    "topic `{topic}` needs exactly one of `retention` and `compact = true`"
                 ))),
             },
         )
@@ -450,7 +450,7 @@ mod tests {
         let text = "memory = \"64 MiB\"\n[grants]\nunsafe = true\n\
                     [topics.\"site.request.v1\"]\nretention = \"30 days\"\n\
                     [topics.\"site.state.v1\"]\ncompact = true\n";
-        let stated = Component {
+        let expected = Component {
             memory: 64 << 20,
             runs: Runs::Placed,
             settings: BTreeMap::new(),
@@ -466,7 +466,7 @@ mod tests {
                 (TopicName::from_static("site.state.v1"), Retention::Compact),
             ]),
         };
-        assert_matches!(text.parse::<Component>(), Ok(parsed) if parsed == stated);
+        assert_matches!(text.parse::<Component>(), Ok(parsed) if parsed == expected);
         let both = "memory = \"64 MiB\"\n[topics.\"site.state.v1\"]\n\
                     retention = \"forever\"\ncompact = true\n";
         assert_matches!(both.parse::<Component>(), Err(Error::Value { .. }));
@@ -479,7 +479,7 @@ mod tests {
                 imports: vec![schema::interface::kernel::PROC.to_owned()],
                 exports: Vec::new(),
             },
-            component: Component::unstated(),
+            component: Component::without_file(),
         };
         let name = Name::from_static("helper");
         assert_matches!(

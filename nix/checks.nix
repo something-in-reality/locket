@@ -95,18 +95,18 @@ in
         "${system.config.environment.etc."locket/host.toml".source}"
         == "${(system.pkgs.formats.toml { }).generate "host.toml" file}";
 
-      # The check that holds where each of `holds` does, and otherwise names each that does not.
+      # The check that holds where each of `checks` holds, and otherwise names each that does not.
       verdict =
-        holds:
+        checks:
         let
-          failed = lib.filterAttrs (_: check: !check.held) holds;
+          failed = lib.filterAttrs (_: check: !check.holds) checks;
         in
         if failed == { } then
           pkgs.emptyFile
         else
           throw (
             lib.concatStringsSep "\n" (
-              lib.mapAttrsToList (rule: check: "not held: ${rule}: ${builtins.toJSON check.got}") failed
+              lib.mapAttrsToList (rule: check: "does not hold: ${rule}: ${builtins.toJSON check.got}") failed
             )
           );
 
@@ -115,7 +115,7 @@ in
 
       evaluation = {
         "the locket template installs each class's first host with its newest release" = {
-          held =
+          holds =
             installed.nixos.system.stateVersion == lib.trivial.release
             && installed.darwin.system.stateVersion == mac.system.maxStateVersion;
           got = installed;
@@ -129,7 +129,7 @@ in
             ];
           in
           {
-            held =
+            holds =
               got == [
                 [
                   "arm"
@@ -172,7 +172,7 @@ in
             ];
           in
           {
-            held =
+            holds =
               got == [
                 false
                 false
@@ -192,7 +192,7 @@ in
             image = guested.packages.aarch64-linux.image;
           in
           {
-            held =
+            holds =
               got == {
                 memory = "4GiB";
                 disk = "20GiB";
@@ -211,7 +211,7 @@ in
             ];
           in
           {
-            held =
+            holds =
               got == [
                 false
                 false
@@ -226,7 +226,7 @@ in
             ) relayed.nixosConfigurations;
           in
           {
-            held =
+            holds =
               got == {
                 acomb = true;
                 york = false;
@@ -234,11 +234,11 @@ in
             inherit got;
           };
         "the flake's `locket` is each locket's file and each host as fixture/locket.json has them" = {
-          held = normal fixture.locket == normal (lib.importJSON ./checks/fixture/locket.json);
+          holds = normal fixture.locket == normal (lib.importJSON ./checks/fixture/locket.json);
           got = normal fixture.locket;
         };
         "each host's system in the flake's `locket` is its toplevel's store path and derivation" = {
-          held = lib.all (
+          holds = lib.all (
             host:
             fixture.locket.hosts.fixture.${host}.system == {
               path = (toplevel host).outPath;
@@ -266,7 +266,7 @@ in
             };
           in
           {
-            held = got == { };
+            holds = got == { };
             inherit got;
           };
       };
@@ -334,7 +334,7 @@ in
             };
           in
           {
-            held =
+            holds =
               got == {
                 kernel = true;
                 fileSystems = [ "/" ];
@@ -355,7 +355,7 @@ in
             };
           in
           {
-            held =
+            holds =
               got == {
                 units = [ ];
                 udp = [ ];
@@ -372,7 +372,7 @@ in
             ];
           in
           {
-            held =
+            holds =
               got == [
                 true
                 false
@@ -387,7 +387,7 @@ in
             };
           in
           {
-            held =
+            holds =
               got == {
                 daemons = [ ];
                 launchDaemons = [ ];
@@ -395,7 +395,7 @@ in
             inherit got;
           };
         "a NixOS host keeps the kernel's state and cache directories and, with users, hjem's manifest" = {
-          held = lib.all (path: lib.elem path kept) [
+          holds = lib.all (path: lib.elem path kept) [
             "/var/lib/locket"
             "/var/cache/locket"
             "/var/lib/hjem"
@@ -403,18 +403,18 @@ in
           got = kept;
         };
         "a NixOS host's pre-switch check reads each path it keeps" = {
-          held = lib.hasInfix "/home/alice/notes" exeter.system.preSwitchChecks.locket-persistence;
+          holds = lib.hasInfix "/home/alice/notes" exeter.system.preSwitchChecks.locket-persistence;
           got = exeter.system.preSwitchChecks.locket-persistence;
         };
         "a sealed file restarts each unit its `restartUnits` lists each time it is written" = {
-          held =
+          holds =
             restart.PathChanged == "/run/secrets/resend-key"
             && lib.hasSuffix "/bin/systemctl restart mail.service" restarts;
           got = { inherit restart restarts; };
         };
         "a certificate restarts each unit its `certificate.restartUnits` lists each time its chain is written" =
           {
-            held =
+            holds =
               renewal.PathChanged == "/var/lib/locket/edge/certificates/mail.example.org/chain.pem"
               && lib.hasSuffix "/bin/systemctl restart mail.service" renews;
             got = { inherit renewal renews; };
@@ -429,11 +429,11 @@ in
             };
           in
           {
-            held = got.paths == [ "locket-secret-resend-key" ] && got.conditions == { };
+            holds = got.paths == [ "locket-secret-resend-key" ] && got.conditions == { };
             inherit got;
           };
         "a Mac's daemon that a sealed file's `restartUnits` lists is restarted each time it is written" = {
-          held =
+          holds =
             lib.hasInfix "<string>/bin/launchctl kickstart -k system/org.nixos.sync</string>" kickstart
             && lib.hasInfix "<string>/run/secrets/sync-key</string>" kickstart;
           got = kickstart;
@@ -454,7 +454,7 @@ in
             );
           in
           {
-            held = !got.success;
+            holds = !got.success;
             inherit got;
           };
         "hjem is a host's only where it has a user" =
@@ -464,7 +464,7 @@ in
             );
           in
           {
-            held =
+            holds =
               got == {
                 arm = false;
                 exeter = true;
@@ -488,7 +488,7 @@ in
                 ];
           in
           {
-            held = got == [ ];
+            holds = got == [ ];
             inherit got;
           };
       };

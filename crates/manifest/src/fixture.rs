@@ -88,7 +88,7 @@ impl Fixture {
             built: schema::test::built("site", Platform::Aarch64Linux),
             definition: Definition {
                 world,
-                component: Component::unstated(),
+                component: Component::without_file(),
             },
         };
         Fixture {

@@ -129,11 +129,11 @@ impl Evaluation {
     /// Returns each record that the host's modules declare for its hostnames, with the hostname.
     pub fn records(&self) -> impl Iterator<Item = (&Hostname, dns::Record)> {
         self.hostnames.iter().flat_map(|(name, records)| {
-            records.iter().map(move |stated| {
+            records.iter().map(move |declared| {
                 let record = dns::Record {
                     name: name.to_string(),
-                    kind: stated.kind,
-                    value: stated.value.clone(),
+                    kind: declared.kind,
+                    value: declared.value.clone(),
                 };
                 (name, record)
             })

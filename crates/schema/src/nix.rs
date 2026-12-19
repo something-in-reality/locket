@@ -190,7 +190,7 @@ pub enum BuildError {
         /// The output.
         printed: String,
     },
-    /// A request made by the build was rejected, with the handler's report.
+    /// A request the build sent was rejected, with the handler's report.
     #[error("{0}")]
     Rejected(String),
 }
@@ -271,7 +271,7 @@ pub enum SwitchError {
         /// The output.
         printed: String,
     },
-    /// A request made by the switch was rejected, with the handler's report.
+    /// A request the switch sent was rejected, with the handler's report.
     #[error("{0}")]
     Rejected(String),
     /// The activation of the system failed, and the previous system was restored. Contains
@@ -333,7 +333,7 @@ impl Event for Switch {
 /// The last attempt at work specified by a declaration: its serial, and whether it ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Attempt {
-    /// The serial of the declaration that the attempt was made for.
+    /// The serial of the declaration that the attempt is for.
     pub serial: u64,
     /// Whether the attempt ended, either successfully or rejected.
     pub ended: bool,

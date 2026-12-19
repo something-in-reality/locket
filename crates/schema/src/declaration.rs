@@ -935,8 +935,8 @@ fn routes<'a>(
 /// world imports it.
 ///
 /// Returns `None` if the world does not import it, or if no component or several components
-/// export it. Among several exporters, the choice is made by a request's name, an event's topic
-/// or a provider's resource.
+/// export it. Among several exporters, a request's name, an event's topic or a provider's resource
+/// chooses.
 pub fn route<'a>(
     components: &'a BTreeMap<Name, Component>,
     component: &str,

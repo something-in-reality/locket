@@ -1,6 +1,6 @@
 # The tree's crates, each by its directory, and the directories of the crates of the tree it may
 # depend on, as a library or to build: `CLAUDE.md`'s "The tree". tests/tests/tree.rs refuses an
-# arrow cargo's metadata holds that this file does not. A directory ending in `/*` states each
+# arrow cargo's metadata has that this file does not. A directory ending in `/*` lists each
 # crate under it. `tests` joins any crate.
 
 "crates/identity" = []
