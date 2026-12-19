@@ -1,7 +1,7 @@
 package locket:kernel-component;
 
-/// The kernel, native on every host: it reads `locket.declaration.v8` and publishes `locket.status.v5`
-/// and `locket.diagnostic.v3` through `locket:database`, hands a declaration to another kernel and
+/// The kernel, native on every host: it reads the declarations and publishes its host's status and
+/// its components' diagnostics through `locket:database`, hands a declaration to another kernel and
 /// takes one through `locket:kernel/host`, serves each component its identity and each component
 /// granted `unsafe` the host's programs, and sends each request a component of its host makes
 /// through `locket:kernel/apps` to the app's `wasi:http/handler`.

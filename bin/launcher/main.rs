@@ -1,13 +1,14 @@
 //! `Locket COMMAND [ARGUMENT...]`: runs COMMAND as a child process, forwards each SIGTERM this
 //! process receives to it, and exits with the child's exit status.
 //!
-//! launchd runs the launcher as the daemon `locket`, so the launcher is the responsible process
-//! for every process that locket starts. macOS privacy permissions (TCC), including Full Disk
-//! Access, are therefore granted to the launcher and listed under its file name, `Locket`. A
-//! permission identifies a program by path and by code requirement, and for an ad-hoc signature
-//! the code requirement is the hash of the program's code. The launcher is this single file,
-//! built with only rustc from the nixpkgs that locket's flake pins as `launcher-nixpkgs`, so its
-//! store path and bytes change only when this file or that nixpkgs changes.
+//! launchd runs the launcher as the daemons `locket`, which runs `locketd`, and `locket-activate`,
+//! which runs the system's activation, so the launcher is the responsible process for every process
+//! that locket starts. macOS privacy permissions (TCC), including Full Disk Access, are therefore
+//! granted to the launcher and listed under its file name, `Locket`. A permission identifies a
+//! program by path and by code requirement, and for an ad-hoc signature the code requirement is the
+//! hash of the program's code. The launcher is this single file, built with only rustc from the
+//! nixpkgs that locket's flake pins as `launcher-nixpkgs`, so its store path and bytes change only
+//! when this file or that nixpkgs changes.
 
 use std::ffi::c_int;
 use std::os::unix::process::ExitStatusExt as _;

@@ -106,7 +106,7 @@ interface proc {
         -> result<tuple<stream<u8>, stream<u8>, future<exit>>, error>;
 }
 
-/// The kernel's own requests: a declaration handed over, and the declarations it keeps. Native in
+/// The kernel's own requests: a declaration handed over, and the declarations it stores. Native in
 /// every kernel. A kernel of each version serves the same functions with the same types, so that
 /// the operator hands a kernel the declaration that installs the next version.
 interface host {
@@ -161,21 +161,21 @@ interface host {
         serial: option<u64>,
 
         /// Each component that declaration assigns to the host, with its state. The kernel itself
-        /// is `failed` while it keeps a newer declaration whose format it cannot read.
+        /// is `failed` while it stores a newer declaration whose format it cannot read.
         components: list<tuple<string, state>>,
 
         /// The IP addresses of the kernel's endpoint.
         addresses: list<string>,
     }
 
-    /// Keeps the declaration whose envelope is `envelope` and whose body is `body`, where the
+    /// Stores the declaration whose envelope is `envelope` and whose body is `body`, where the
     /// locket's key signed the envelope, `body` is the body it names, and its serial is above the
-    /// one the kernel keeps; and runs it, where its format is one the kernel reads. A kernel that
-    /// cannot read it keeps the declaration it runs beside it. The newest kept, handed again,
-    /// changes nothing. Returns the kernel's status.
+    /// one the kernel stores; and runs it, where its format is one the kernel reads. A kernel that
+    /// cannot read it stores it beside the declaration it runs. The newest one stored, handed
+    /// again, changes nothing. Returns the kernel's status.
     declare: async func(envelope: envelope, body: list<u8>) -> result<status, error>;
 
-    /// Returns the declarations the kernel keeps, each an envelope and its body: the one it runs,
+    /// Returns the declarations the kernel stores, each an envelope and its body: the one it runs,
     /// then a newer one whose format it cannot read, if any. With `after`, returns once the
     /// serial of the newest is above it.
     declared: async func(after: option<u64>) -> result<list<tuple<envelope, list<u8>>>, error>;

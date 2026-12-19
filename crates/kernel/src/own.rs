@@ -1,8 +1,8 @@
 //! The native component `kernel`: the requests it handles, [`Declare`] and [`Declared`], and its
-//! own work with the database. It stores each newer declaration published on `locket.declaration.v8`,
-//! and on a host it publishes the kernel's status, including its endpoint's addresses, and its
-//! components' diagnostics. It reaches the database as any component does, through its route
-//! ([`database`]).
+//! own work with the database. It stores each newer declaration published on the topic of
+//! [`Envelope`], and on a host it publishes the kernel's status, including its endpoint's
+//! addresses, on the topic of [`Status`], and its components' diagnostics on the topic of
+//! [`Diagnostic`]. It reaches the database as any component does, through its route ([`database`]).
 
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -138,7 +138,7 @@ impl schema::database::Database for Routed {
     }
 }
 
-/// Stores in `inner` each newer declaration published on `locket.declaration.v8`, as read from
+/// Stores in `inner` each newer declaration published on the topic of [`Envelope`], as read from
 /// `database`, the kernel's route to it: first the newest, then each one as it is published.
 /// Subscribes again, with backoff, if the database refuses the subscription, or once the kernel
 /// stores another declaration, as reported by `kept`. Returns once the kernel is dropped.
@@ -227,7 +227,7 @@ async fn contents(database: &Routed, hash: &Hash) -> Result<Vec<u8>> {
     Ok(body)
 }
 
-/// Publishes the status of `inner` on `locket.status.v5`, as the kernel, whenever the database's
+/// Publishes the status of `inner` on the topic of [`Status`], as the kernel, whenever the database's
 /// latest status for the host differs from the kernel's current status. It checks at start, at
 /// each change to what the kernel runs (signaled through `changed`), at each change to the
 /// endpoint's addresses or to the state of a native component, and at each later event for the
@@ -342,7 +342,7 @@ fn holds(
     newest.is_some_and(|(_, newest)| newest == status)
 }
 
-/// Publishes each diagnostic received from `lines` on `locket.diagnostic.v3`, as the kernel.
+/// Publishes each diagnostic received from `lines` on the topic of [`Diagnostic`], as the kernel.
 pub(crate) async fn publish_diagnostics(mut lines: mpsc::Receiver<Diagnostic>, database: Routed) {
     let diagnostics = Topic::<Diagnostic, Routed>::from(database);
     while let Some(diagnostic) = lines.recv().await {
