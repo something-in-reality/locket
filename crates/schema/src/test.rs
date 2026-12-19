@@ -17,7 +17,7 @@ use crate::declaration::{
 use crate::interface::http::HANDLER as HTTP_HANDLER;
 use crate::kernel::{State, Status};
 use crate::nix::narinfo::CacheKey;
-use crate::nix::{Derivation, StorePath};
+use crate::nix::{BASE32, Derivation, StorePath};
 use crate::{Hostname, Name, native};
 
 /// The canonical locket's name.
@@ -61,10 +61,9 @@ pub fn root(seed: u64) -> Seed<Root> {
 /// Panics if `name` is not the name of a store path.
 #[must_use]
 pub fn path(name: &str) -> StorePath {
-    const ALPHABET: &[u8; 32] = b"0123456789abcdfghijklmnpqrsvwxyz";
     let digest: String = blake3::hash(name.as_bytes()).as_bytes()[..32]
         .iter()
-        .map(|byte| char::from(ALPHABET[usize::from(byte % 32)]))
+        .map(|byte| char::from(BASE32[usize::from(byte % 32)]))
         .collect();
     format!("/nix/store/{digest}-{name}")
         .parse()

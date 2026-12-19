@@ -1244,7 +1244,7 @@ impl Sim {
         let read = async {
             let subscription =
                 Subscription::<(), database::Client>::new(&database, topic, None, start);
-            subscription.await?.stood().await
+            subscription.await?.stored().await
         };
         let read = tokio::time::timeout(WAIT, read).await;
         let read = read.unwrap_or_else(|_| {

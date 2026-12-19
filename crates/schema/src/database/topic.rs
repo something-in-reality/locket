@@ -195,7 +195,7 @@ impl<E: Event, D: Database> Topic<E, D> {
     async fn read_key(&self, key: Option<&str>) -> Result<Option<Record<E>>, D::Error> {
         let topic = E::TOPIC;
         let newest = Subscription::<E, D>::new(&self.database, &topic, key, Start::Newest);
-        let Some(event) = newest.await?.stood().await?.pop() else {
+        let Some(event) = newest.await?.stored().await?.pop() else {
             return Ok(None);
         };
         let event = event.decode::<E>().map_err(Error::Decode)?;
@@ -283,14 +283,14 @@ impl<V, D: Database> Subscription<V, D> {
         self.items.next().await.unwrap_or(Err(Error::Ended.into()))
     }
 
-    /// Returns each event before the next bookmark. Called first, it returns the state of the
-    /// topic when the subscription was admitted. If dropped before it returns, the events it has
-    /// read are lost.
+    /// Returns each event before the next bookmark. Called first, it returns the events the
+    /// topic stored when the subscription was admitted. If dropped before it returns, the events
+    /// it has read are lost.
     ///
     /// # Errors
     ///
     /// Returns the same errors as [`Subscription::changed`].
-    pub async fn stood(&mut self) -> Result<Vec<Record>, D::Error> {
+    pub async fn stored(&mut self) -> Result<Vec<Record>, D::Error> {
         let mut events = Vec::new();
         while let Item::Event(event) = self.item().await? {
             events.push(event);
@@ -478,10 +478,10 @@ mod tests {
         ) -> Result<Self::Items, Error> {
             let events = self.events.lock().expect("unpoisoned").clone();
             let bookmark = Offset::from(u64::try_from(events.len()).expect("few"));
-            let held = events.into_iter().filter(|event| {
+            let stored = events.into_iter().filter(|event| {
                 event.topic == *topic && key.is_none_or(|key| event.key.as_deref() == Some(key))
             });
-            let items: Vec<_> = held
+            let items: Vec<_> = stored
                 .map(Item::Event)
                 .chain([Item::Bookmark(bookmark)])
                 .collect();
@@ -585,16 +585,16 @@ mod tests {
     }
 
     #[test]
-    fn a_followed_topic_holds_it_as_it_stood() {
+    fn a_followed_topic_begins_with_the_events_stored() {
         let declaration = declaration();
         let topic = Topic::<Status, Memory>::new();
         let cloud = status(&declaration, &CLOUD);
         block_on(async {
             let offset = topic.set(&cloud).await.expect("appended");
             let followed = topic.follow().await.expect("folded");
-            let held = followed.table().get(CLOUD.as_str());
-            let held = held.map(|event| (event.offset, event.value.clone()));
-            assert_eq!(held, Some((offset, Some(cloud))));
+            let newest = followed.table().get(CLOUD.as_str());
+            let newest = newest.map(|event| (event.offset, event.value.clone()));
+            assert_eq!(newest, Some((offset, Some(cloud))));
         });
     }
 
@@ -636,13 +636,19 @@ mod tests {
             value: PhantomData,
         };
         let mut table = Table::default();
-        items.unbounded_send(Ok(event(1, &cloud))).expect("held");
+        items
+            .unbounded_send(Ok(event(1, &cloud)))
+            .expect("the receiver is open");
         let cut = subscription.changed(&mut table).now_or_never();
         assert!(cut.is_none(), "no bookmark is read");
         assert!(table.get(CLOUD.as_str()).is_some());
-        items.unbounded_send(Ok(event(2, &guest))).expect("held");
+        items
+            .unbounded_send(Ok(event(2, &guest)))
+            .expect("the receiver is open");
         let bookmark = Item::Bookmark(Offset::from(2));
-        items.unbounded_send(Ok(bookmark)).expect("held");
+        items
+            .unbounded_send(Ok(bookmark))
+            .expect("the receiver is open");
         block_on(subscription.reach(&mut table, Offset::from(2))).expect("folded");
         let keys: Vec<Option<&str>> = table.iter().map(|(key, _)| key).collect();
         assert_eq!(keys, [Some(CLOUD.as_str()), Some(GUEST.as_str())]);
