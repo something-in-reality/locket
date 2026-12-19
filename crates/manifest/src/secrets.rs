@@ -3,10 +3,9 @@
 //! A host reads each of its `locket.secrets`. A secret with no owner is the file of a part that
 //! the host is, `modules/<module>/<part>/secrets/<name>.secret`. A secret with an owner is the
 //! owner's own file, `users/<owner>/secrets/<name>.secret`, or otherwise a part's file with that
-//! name. The component on the host that places sealed files (`placer`) places each secret at its
-//! path below the host's secrets directory: the secret's name, or `<owner>/<name>` for an
-//! owner's secret. A host's files are one item of that component, sealed to the host
-//! ([`Secrets`]).
+//! name. The component on the host that places sealed files (`placer`) places each secret at the
+//! path below the host's secrets directory that the host's evaluation names. A host's files are
+//! one item of that component, sealed to the host ([`Secrets`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -16,7 +15,7 @@ use schema::secrets::Secrets;
 use schema::{Event as _, Name};
 use zeroize::Zeroizing;
 
-use crate::{Error, Host, Manifest, Need, SecretFile, SecretName, UserName, declare};
+use crate::{Error, Host, Manifest, Need, Sealed, SecretFile, SecretName, UserName, declare};
 
 /// A sealed file that a host reads, and where the component that places it places it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -27,8 +26,7 @@ pub struct Secret {
     pub file: SecretFile,
     /// The component on the host that places the secret.
     pub component: Name,
-    /// The path below the host's secrets directory: the secret's name, or `<user>/<name>` for a
-    /// user's secret.
+    /// The path below the host's secrets directory, as the host's evaluation names it.
     pub path: String,
 }
 
@@ -111,7 +109,7 @@ impl Manifest<'_> {
                 continue;
             };
             let mut read = Vec::new();
-            for (secret, owner) in &evaluation.secrets {
+            for (secret, Sealed { owner, path }) in &evaluation.secrets {
                 let sources = sources(&files.sealed, host, secret, owner.as_ref());
                 let file = match sources[..] {
                     [] => None,
@@ -125,8 +123,7 @@ impl Manifest<'_> {
                     }
                 };
                 match (file, owner) {
-                    (Some(file), None) => read.push((file, secret.to_string())),
-                    (Some(file), Some(user)) => read.push((file, format!("{user}/{secret}"))),
+                    (Some(file), _) => read.push((file, path.clone())),
                     (None, None) => {
                         return Err(Error::Unsealed {
                             host: name.clone(),
@@ -185,9 +182,11 @@ impl Manifest<'_> {
 fn reads<'a>(
     sealed: &'a BTreeSet<SecretFile>,
     host: &'a Host,
-    read: &'a BTreeMap<SecretName, Option<UserName>>,
+    read: &'a BTreeMap<SecretName, Sealed>,
 ) -> impl Iterator<Item = &'a SecretFile> {
-    (read.iter()).flat_map(move |(secret, owner)| sources(sealed, host, secret, owner.as_ref()))
+    (read.iter()).flat_map(move |(secret, Sealed { owner, .. })| {
+        sources(sealed, host, secret, owner.as_ref())
+    })
 }
 
 /// Returns the files in `sealed` that `secret`, owned by `owner`, may be read from on the host

@@ -68,7 +68,8 @@ fn a_plan_after_a_deploy_is_empty_and_nothing_foreign_changes() {
         let backup = Bucket {
             vendor: GOOGLE.clone(),
             account: PROJECT.to_owned(),
-            directory: "/run/buckets/backup".to_owned(),
+            directory: "/run/secrets/buckets/backup".to_owned(),
+            path: "buckets/backup".to_owned(),
         };
         let sim = accounts(configured("australia-southeast1-b"))
             .evaluate(&CLOUD, move |evaluation| {

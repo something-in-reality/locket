@@ -10,7 +10,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use identity::{Claims, Credential};
-use manifest::{Bucket, Locket};
+use manifest::{Bucket, Locket, Sealed};
 use schema::declaration::Item;
 use schema::kernel::State;
 use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET};
@@ -48,9 +48,17 @@ fn secrets() -> Builder {
         .write(RESEND_KEY, "re_1")
         .write(ALICE_TOKEN, "alice_1")
         .evaluate(&CLOUD, |evaluation| {
-            let (secrets, alice) = (&mut evaluation.secrets, "alice".parse().expect("a user"));
-            secrets.insert("resend-key".parse().expect("a name"), None);
-            secrets.insert("token".parse().expect("a name"), Some(alice));
+            let resend_key = Sealed {
+                owner: None,
+                path: "resend-key".to_owned(),
+            };
+            let alice = Sealed {
+                owner: Some("alice".parse().expect("a user")),
+                path: "alice/token".to_owned(),
+            };
+            let secrets = &mut evaluation.secrets;
+            secrets.insert("resend-key".parse().expect("a name"), resend_key);
+            secrets.insert("token".parse().expect("a name"), alice);
         })
 }
 
@@ -127,9 +135,12 @@ fn a_host_places_only_the_files_sealed_to_it() {
     each_seed(async || {
         let sim = secrets()
             .evaluate(&GUEST, |evaluation| {
-                let alice = "alice".parse().expect("a user");
+                let alice = Sealed {
+                    owner: Some("alice".parse().expect("a user")),
+                    path: "alice/token".to_owned(),
+                };
                 let token = "token".parse().expect("a name");
-                evaluation.secrets.insert(token, Some(alice));
+                evaluation.secrets.insert(token, alice);
             })
             .start()
             .await;
@@ -155,7 +166,8 @@ fn a_buckets_token_file_is_kept_fresh() {
         let backups = Bucket {
             vendor: Name::from_static("google-cloud"),
             account: PROJECT.to_owned(),
-            directory: "/run/buckets/backups".to_owned(),
+            directory: "/run/secrets/buckets/backups".to_owned(),
+            path: "buckets/backups".to_owned(),
         };
         let sim = Sim::builder(relayed)
             .evaluate(&CLOUD, move |evaluation| {
@@ -204,7 +216,8 @@ fn a_writers_key_mints_no_token_for_another_writer() {
         let backups = Bucket {
             vendor: Name::from_static("google-cloud"),
             account: PROJECT.to_owned(),
-            directory: "/run/buckets/backups".to_owned(),
+            directory: "/run/secrets/buckets/backups".to_owned(),
+            path: "buckets/backups".to_owned(),
         };
         let both = [CLOUD, GUEST].map(|host| (host, backups.clone()));
         let mut builder = Sim::builder(relayed);

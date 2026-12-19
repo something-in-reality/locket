@@ -35,7 +35,7 @@ pub mod test;
 pub use component::{Class, Component, Definition, Place, Runs};
 pub use declare::{Declared, apps, command, copier};
 pub use error::{Error, Need, Refusal};
-pub use evaluated::{Bucket, Evaluation, Flake, Input, Printed, Record, System};
+pub use evaluated::{Bucket, Evaluation, Flake, Input, Printed, Record, Sealed, System};
 pub use files::{Account, Files, accounts};
 pub use host_file::HostFile;
 pub use locket::{App, BucketOptions, Guest, Host, Locket, Part, Provided, Role, Vendored};

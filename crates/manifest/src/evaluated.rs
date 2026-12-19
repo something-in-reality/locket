@@ -68,13 +68,25 @@ pub struct Evaluation {
     /// the edge's proxy, with the destinations it may reach.
     #[serde_as(as = "BTreeMap<_, BTreeSet<DisplayFromStr>>")]
     pub egress: BTreeMap<Name, BTreeSet<Destination>>,
-    /// The sealed files the host reads, keyed by name, each with the user who owns it, or `None`
-    /// for a part's file.
-    pub secrets: BTreeMap<SecretName, Option<UserName>>,
+    /// The sealed files the host reads, keyed by name.
+    pub secrets: BTreeMap<SecretName, Sealed>,
     /// The host's `locket.buckets`, keyed by name.
     pub buckets: BTreeMap<String, Bucket>,
+    /// The path below the secrets directory at which the host's `nix-darwin` places the
+    /// credential of each of its guests, keyed by the guest.
+    pub credentials: BTreeMap<Name, String>,
     /// The ports the host's own firewall admits from any address.
     pub firewall: Ports,
+}
+
+/// A sealed file in `locket.secrets`: the user who owns it, and where it is placed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sealed {
+    /// The user who owns the file, or `None` for a part's file.
+    pub owner: Option<UserName>,
+    /// The file's path below the secrets directory.
+    pub path: String,
 }
 
 /// A bucket in `locket.buckets`: the vendor whose provider creates it, the account it is created
@@ -88,6 +100,8 @@ pub struct Bucket {
     pub account: String,
     /// The directory in which `nixos` or `nix-darwin` places the bucket's access.
     pub directory: String,
+    /// The directory's path below the secrets directory.
+    pub path: String,
 }
 
 /// A store path and the derivation that builds it: a system's toplevel, or an app's package.

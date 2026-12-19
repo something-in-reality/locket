@@ -47,6 +47,9 @@ pub struct Declared {
     secrets: BTreeMap<Name, Placed>,
     /// Each writer of a bucket of [`buckets`](Declared::buckets), by its tokens' subject.
     writers: BTreeMap<String, Writer>,
+    /// The path below its host's secrets directory of each host's bucket, by host and bucket,
+    /// where the bucket's access is placed.
+    paths: BTreeMap<(Name, String), String>,
 }
 
 /// A component on a host that writes a bucket.
@@ -282,7 +285,7 @@ impl Manifest<'_> {
             machines,
             credentials,
         } = hosts(root, &providers, &evaluations, &mut placed)?;
-        let (buckets, writers) = buckets(&providers, &evaluations, &seed, &database)?;
+        let (buckets, writers, paths) = buckets(&providers, &evaluations, &seed, &database)?;
         let mut declaration = Declaration {
             locket: locket.name.clone(),
             serial: 0,
@@ -319,6 +322,7 @@ impl Manifest<'_> {
             notes,
             secrets: placed,
             writers,
+            paths,
         })
     }
 }
@@ -430,8 +434,8 @@ struct Hosts {
 
 /// Returns each host of the providers' locket as the declaration lists it, as `evaluations`
 /// describes it, with the machines its providers create and their hosts' credentials, derived
-/// from `root`. The credential of each guest is added to its Mac's sealed files in `placed`,
-/// which the component that switches the Mac places.
+/// from `root`. The credential of each guest is added to its Mac's sealed files in `placed`, at
+/// the path the Mac's evaluation names, which the component that switches the Mac places.
 ///
 /// # Errors
 ///
@@ -469,8 +473,13 @@ fn hosts(
             let placed =
                 (placed.entry(mac.clone())).or_insert_with(|| Placed::new(component.clone()));
             let credential = credential(root, locket, name).to_bytes();
-            let files = &mut placed.secrets.files;
-            files.insert(guest_credential(name), credential.to_vec());
+            let path = (evaluations.get(mac)).and_then(|mac| mac.credentials.get(name));
+            if let Some(path) = path {
+                placed
+                    .secrets
+                    .files
+                    .insert(path.clone(), credential.to_vec());
+            }
         }
         let mut machine = None;
         if let Some(Vendored { vendor, options }) = &host.machine {
@@ -517,11 +526,13 @@ fn hosts(
     Ok(hosts)
 }
 
-/// The buckets each account's provider must provide, and each of their writers by its tokens'
-/// subject.
+/// The buckets each account's provider must provide, each of their writers by its tokens'
+/// subject, and the path below its host's secrets directory of each host's bucket, by host and
+/// bucket.
 type Buckets = (
     BTreeMap<Account, Vec<bucket::Bucket>>,
     BTreeMap<String, Writer>,
+    BTreeMap<(Name, String), String>,
 );
 
 /// Returns each bucket that the hosts of the providers' locket write, keyed by its vendor and
@@ -530,6 +541,7 @@ type Buckets = (
 /// and the locket's bucket, written by `database` on `database`, the database's host, and on each
 /// host of the role `replica`. Each bucket names each writer with the JWK of its P-256 key, and
 /// the issuer of their tokens, which is the locket's relay as computed by [`identity::issuer`].
+/// A host's bucket's access is placed at the path its evaluation names.
 ///
 /// # Errors
 ///
@@ -569,6 +581,7 @@ fn buckets(
         }
     };
     let mut buckets: BTreeMap<Account, Vec<bucket::Bucket>> = BTreeMap::new();
+    let mut paths = BTreeMap::new();
     for name in locket.hosts.keys() {
         let Some(configured) = evaluations.get(name).map(|evaluation| &evaluation.buckets) else {
             continue;
@@ -591,6 +604,7 @@ fn buckets(
                 writers: vec![writer(name, placer)],
                 issuer: issuer(name)?,
             });
+            paths.insert((name.clone(), bucket.clone()), options.path.clone());
         }
     }
     if let Some(bucket) = &locket.bucket {
@@ -609,7 +623,7 @@ fn buckets(
             issuer: issuer(database)?,
         });
     }
-    Ok((buckets, writers))
+    Ok((buckets, writers, paths))
 }
 
 /// Returns the component of `release` that `placements` places on `host` whose grant writes
@@ -649,9 +663,9 @@ impl Declared {
     /// The locket's bucket becomes the declaration's [`bucket`](Declaration::bucket), with the
     /// audience of each of its writers' hosts, and its authorities `database`'s `http` grant
     /// ([`declaration::Bucket::authorities`]). Every other bucket becomes files of its host,
-    /// placed by its writer: `buckets/<name>/url`, `buckets/<name>/environment` with one
-    /// `KEY=value` line per variable, each file the vendor names, and the token file
-    /// `buckets/<name>/token` for the writer's audience. The files of each host are one item,
+    /// placed by its writer in the directory the host's evaluation names: `url`, `environment`
+    /// with one `KEY=value` line per variable, each file the vendor names, and the token file
+    /// `token` for the writer's audience. The files of each host are one item,
     /// [`ITEM`](schema::secrets::ITEM), of the component that places them, sealed to the host.
     ///
     /// # Errors
@@ -702,7 +716,8 @@ impl Declared {
                 .entry(host.clone())
                 .or_insert_with(|| Placed::new(component.clone()))
                 .secrets;
-            let directory = format!("buckets/{}", access.name);
+            let path = self.paths.get(&(host.clone(), access.name.clone()));
+            let directory = path.ok_or_else(unknown)?;
             let environment: String = access
                 .environment
                 .iter()
@@ -909,15 +924,6 @@ fn certify(
     }
 }
 
-/// Returns the path below the secrets directory of a Mac at which the component that places its
-/// sealed files places the credential of its guest `guest`: `<guest>.cred`. The credential is its
-/// encoding. The Mac's hypervisor writes it on the guest's ESP when it makes the guest's disk
-/// (lib.nix).
-#[must_use]
-fn guest_credential(guest: &Name) -> String {
-    format!("{guest}.cred")
-}
-
 /// Returns the credential of the host `host` of `locket`, minted from the root key `root`, on
 /// the locket's relay.
 fn credential(root: &Seed<Root>, locket: &Locket, host: &Name) -> Credential<identity::Host> {
@@ -994,7 +1000,7 @@ mod tests {
     use proptest::prelude::*;
     use proptest::sample::select;
 
-    use super::{ACCOUNT_KEY, certificate_key, guest_credential};
+    use super::{ACCOUNT_KEY, certificate_key};
     use crate::fixture::*;
     use crate::*;
 
@@ -1656,18 +1662,18 @@ mod tests {
             disk: bytesize::ByteSize::gib(20),
         };
         fixture.host(&ARM).guest = Some(guest(MAC));
+        let path = "arm.cred";
+        (fixture.evaluation(&MAC).credentials).insert(ARM, path.to_owned());
         let declared = fixture.declare().expect("the fixture's declaration");
         assert!(declared.machines.is_empty(), "{:?}", declared.machines);
         let declaration = fixture.declaration();
         assert_eq!(declaration.hosts[&ARM].machine, None);
-        let path = guest_credential(&ARM);
-        assert_eq!(path, "arm.cred");
         let items =
             (declaration.components.values()).filter_map(|component| component.sealed.get(ITEM));
         let hosts: Vec<&Name> = items.flat_map(|item| item.0.keys()).collect();
         assert_eq!(hosts, [&MAC]);
         let (_, secrets) = placed(&fixture, &declaration, &MAC);
-        let credential = Credential::<identity::Host>::try_from(&secrets.files[&path][..]);
+        let credential = Credential::<identity::Host>::try_from(&secrets.files[path][..]);
         let credential = credential.expect("the guest's credential, its encoding");
         assert_eq!(credential.seed().id(), fixture.seed(&ARM).id());
         for host in [EXETER, Name::from_static("studio")] {

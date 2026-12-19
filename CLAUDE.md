@@ -142,8 +142,10 @@ A locket is a directory that is also a standard flake.
 - A hostname is served by exactly one thing: an app, or the ports of one module. Each setting is
   configured in the file of the thing it belongs to.
 - The flake output `locket` contains each locket's file as nix evaluates it; for each host, its
-  system, platform, hostnames, what its modules serve, its egress, secrets, buckets and firewall;
-  and each app's input. The command reads this output, and builds the image of a machine it creates.
+  system, platform, hostnames, what its modules serve, its egress, secrets, buckets, its guests'
+  credentials and firewall, each file of the secrets directory with its path there, which the
+  command uses as given; and each app's input. The command reads this output, and builds the
+  image of a machine it creates.
   The other outputs are nix's standard `nixosConfigurations` and `darwinConfigurations`, and each
   Linux platform's image as `packages.<platform>.image`, which nix's own tools can build without
   locket.

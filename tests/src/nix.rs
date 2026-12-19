@@ -307,8 +307,18 @@ impl Nix {
             .collect();
         for (name, host) in &locket.hosts {
             let mut state = self.0.lock();
-            let evaluation = evaluation(&mut state, name, host.platform).clone();
+            let mut evaluation = evaluation(&mut state, name, host.platform).clone();
             instantiate(&mut state, &evaluation.system);
+            // Each guest's credential, at the path lib.nix's `credentialOf` names.
+            let guests = (locket.hosts.iter()).filter(|(_, guest)| {
+                guest
+                    .guest
+                    .as_ref()
+                    .is_some_and(|guest| &guest.host == name)
+            });
+            evaluation.credentials = guests
+                .map(|(guest, _)| (guest.clone(), format!("{guest}.cred")))
+                .collect();
             evaluated.insert(name.clone(), evaluation);
         }
         let mut apps = BTreeMap::new();
@@ -769,6 +779,7 @@ fn evaluation<'a>(state: &'a mut State, host: &Name, platform: Platform) -> &'a 
             egress: BTreeMap::new(),
             secrets: BTreeMap::new(),
             buckets: BTreeMap::new(),
+            credentials: BTreeMap::new(),
             firewall: Ports {
                 tcp: Vec::new(),
                 udp: Vec::new(),

@@ -84,6 +84,10 @@ let
   # The guests of the host `name` of the locket `locket`, by name.
   guestsOf = locket: name: lib.filterAttrs (_: host: guestOf host == name) (hostsOf locket);
 
+  # The path below `locket.secretsDirectory` at which a Mac's `nix-darwin` places the credential
+  # of its guest `guest`.
+  credentialOf = guest: "${guest}.cred";
+
   # The host that serves the relay of the locket `locket`: its first edge that runs NixOS, by
   # name, as its first edge orders the certificates; null for a locket with none, whose relay the
   # manifest refuses.
@@ -179,8 +183,8 @@ let
   #
   # A guest's disk is made from its platform's image, and its credential is the systemd
   # credential `locket` that its kernel loads from its ESP (nixos.nix). The command seals the
-  # credential to the Mac, whose `nix-darwin` places it at `<guest>.cred` in
-  # `locket.secretsDirectory` (manifest's `guest_credential`); the hypervisor's activation reads
+  # credential to the Mac, whose `nix-darwin` places it at `credentialOf` in
+  # `locket.secretsDirectory`, as the Mac's `evaluated` names it; the hypervisor's activation reads
   # it as root only while the guest has no disk, and writes it on the ESP of the disk it creates.
   system =
     locket: of: composed: name: host:
@@ -234,15 +238,15 @@ let
             { config, ... }:
             {
               assertions = lib.mapAttrsToList (guest: _: {
-                assertion = !(config.locket.secrets ? "${guest}.cred");
-                message = "`locket.secrets.\"${guest}.cred\"` is where the credential of the guest `${guest}` is placed";
+                assertion = !(config.locket.secrets ? "${credentialOf guest}");
+                message = "`locket.secrets.\"${credentialOf guest}\"` is where the credential of the guest `${guest}` is placed";
               }) guests;
               services.hypervisor = {
                 enable = true;
                 guests = lib.mapAttrs (guest: configured: {
                   inherit (configured.guest) memory disk;
                   image = "${image configured.platform}/base-${configured.platform}.raw.zst";
-                  credentials.locket = "${config.locket.secretsDirectory}/${guest}.cred";
+                  credentials.locket = "${config.locket.secretsDirectory}/${credentialOf guest}";
                 }) guests;
               };
             }
@@ -295,7 +299,9 @@ let
   # The host `host` of the locket `locket` as the command reads it: its system's store path and
   # derivation, its platform, the records of `locket.hostnames`, the forwards of `locket.serve`,
   # the destinations of each unit of `locket.egress`, each sealed file it reads with its owner,
-  # `locket.buckets`, and the ports its own firewall admits.
+  # `locket.buckets`, the credential of each of its guests, and the ports its own firewall admits.
+  # Each file placed in `locket.secretsDirectory` is named by its path below it, which the command
+  # uses as given.
   evaluated =
     locket: host:
     let
@@ -303,6 +309,7 @@ let
       toplevel = config.system.build.toplevel;
       firewall = config.networking.firewall or { };
       ports = configured: lib.sort lib.lessThan (lib.unique configured);
+      below = lib.removePrefix "${config.locket.secretsDirectory}/";
     in
     {
       system = {
@@ -320,10 +327,15 @@ let
         }) served.tcp
       ) config.locket.serve;
       egress = lib.mapAttrs (_: unit: unit.to) config.locket.egress;
-      secrets = lib.mapAttrs (_: secret: secret.owner) config.locket.secrets;
+      secrets = lib.mapAttrs (_: secret: {
+        inherit (secret) owner;
+        path = below secret.path;
+      }) config.locket.secrets;
       buckets = lib.mapAttrs (_: bucket: {
         inherit (bucket) vendor account directory;
+        path = below bucket.directory;
       }) config.locket.buckets;
+      credentials = lib.mapAttrs (guest: _: credentialOf guest) (guestsOf locket host);
       firewall = {
         tcp = ports (firewall.allowedTCPPorts or [ ]);
         udp = ports (firewall.allowedUDPPorts or [ ]);

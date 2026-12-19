@@ -6,6 +6,7 @@
     "fixture": {
       "arm": {
         "buckets": {},
+        "credentials": {},
         "egress": {},
         "firewall": {
           "tcp": [],
@@ -35,9 +36,11 @@
           "backup": {
             "account": "acme",
             "directory": "/run/secrets/buckets/backup",
+            "path": "buckets/backup",
             "vendor": "google-cloud"
           }
         },
+        "credentials": {},
         "egress": {},
         "firewall": {
           "tcp": [
@@ -70,9 +73,18 @@
         },
         "platform": "x86_64-linux",
         "secrets": {
-          "backup-key": null,
-          "resend-key": null,
-          "token": "alice"
+          "backup-key": {
+            "owner": null,
+            "path": "backup-key"
+          },
+          "resend-key": {
+            "owner": null,
+            "path": "resend-key"
+          },
+          "token": {
+            "owner": "alice",
+            "path": "alice/token"
+          }
         },
         "serve": {
           "mail.example.org": {
@@ -95,6 +107,7 @@
       },
       "mac": {
         "buckets": {},
+        "credentials": {},
         "egress": {},
         "firewall": {
           "tcp": [],
@@ -103,8 +116,14 @@
         "hostnames": {},
         "platform": "aarch64-darwin",
         "secrets": {
-          "sync-key": null,
-          "token": "alice"
+          "sync-key": {
+            "owner": null,
+            "path": "sync-key"
+          },
+          "token": {
+            "owner": "alice",
+            "path": "alice/token"
+          }
         },
         "serve": {},
         "system": {
