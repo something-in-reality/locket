@@ -215,7 +215,8 @@ impl Store {
     }
 
     /// Appends `batch` by `author` at `time`, at the offsets after the last, if every put's
-    /// condition holds and every body it names is held.
+    /// condition holds and every body it names is held. In a topic `topics` compacts, each event
+    /// deletes the older event of its key.
     ///
     /// # Errors
     ///
@@ -226,8 +227,9 @@ impl Store {
         author: &Principal,
         time: u64,
         batch: &[Put<Body>],
+        topics: &BTreeMap<TopicName, Retention>,
     ) -> Result<Appended> {
-        self.write(|change| change.append(author, time, batch))
+        self.write(|change| change.append(author, time, batch, topics))
     }
 
     /// Holds each body of `hashes` for a day from `time`, unless an event names it.
@@ -239,8 +241,8 @@ impl Store {
         self.write(|change| change.hold(time, hashes))
     }
 
-    /// Deletes what the retention of each topic of `topics` no longer keeps at `time`, appends by
-    /// `author` a removal of each key whose newest value that deletes, and forgets the bodies
+    /// Deletes the events of each topic of `topics` that its period outlives at `time`, appends
+    /// by `author` a removal of each key whose newest value that deletes, and forgets the bodies
     /// released a day before: the primary's retention.
     ///
     /// # Errors
@@ -255,7 +257,7 @@ impl Store {
         self.write(|change| change.retain(time, topics, Expiry::Remove(author)))
     }
 
-    /// Deletes what the retention of each topic of `topics` no longer keeps at `time`, unbinding
+    /// Deletes the events of each topic of `topics` that its period outlives at `time`, unbinding
     /// each key whose newest value that deletes, and forgets the bodies released a day before: a
     /// follower's retention, which appends nothing.
     ///
@@ -267,14 +269,20 @@ impl Store {
     }
 
     /// Stores `records`, which the primary holds after the last event and at or before `upto`,
-    /// each at its offset; the last ends its batch. Returns each body they name.
+    /// each at its offset; the last ends its batch. In a topic `topics` compacts, each event
+    /// deletes the older event of its key, as the primary's did. Returns each body they name.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Unavailable`] if the records are not in order after the last event and
     /// at or before `upto`, and the store's failure.
-    pub(crate) fn receive(&self, records: Vec<Record>, upto: Offset) -> Result<Vec<Hash>> {
-        self.write(|change| change.receive(records, upto))
+    pub(crate) fn receive(
+        &self,
+        records: Vec<Record>,
+        upto: Offset,
+        topics: &BTreeMap<TopicName, Retention>,
+    ) -> Result<Vec<Hash>> {
+        self.write(|change| change.receive(records, upto, topics))
     }
 
     /// Returns the offset of the newest event of `key` of `topic`, or of its events without a key
@@ -551,9 +559,31 @@ impl<'a> Change<'a> {
         Ok(false)
     }
 
+    /// Returns the event of `topic` at `offset`, if the store holds it.
+    fn event(&self, topic: &TopicName, offset: Offset) -> Result<Option<Stored>> {
+        match self.events.get(&(topic.clone(), offset)) {
+            Some(changed) => Ok(changed.clone()),
+            None => self.store.get(&self.store.events, event_key(topic, offset)),
+        }
+    }
+
     /// Stores the event `stored` of `topic` at `offset`, after the last event; `end` if it ends
-    /// its batch. The body it names is held.
-    fn put(&mut self, topic: &TopicName, offset: Offset, stored: Stored, end: bool) {
+    /// its batch. The body it names is held. In a topic `topics` compacts, it deletes the older
+    /// event of its key.
+    fn put(
+        &mut self,
+        topic: &TopicName,
+        offset: Offset,
+        stored: Stored,
+        end: bool,
+        topics: &BTreeMap<TopicName, Retention>,
+    ) -> Result<()> {
+        if topics.get(topic) == Some(&Retention::Compact)
+            && let Some((older, _)) = self.newest(topic, stored.key.as_deref())?
+            && let Some(event) = self.event(topic, older)?
+        {
+            self.delete(topic, older, &event, stored.time)?;
+        }
         self.position = Some(Position {
             offset,
             time: self.time().max(stored.time),
@@ -569,6 +599,7 @@ impl<'a> Change<'a> {
         }
         self.log.insert(offset, Some((topic.clone(), end)));
         self.events.insert((topic.clone(), offset), Some(stored));
+        Ok(())
     }
 
     /// Deletes the event `stored` of `topic` at `offset`, and releases its body at `time` if no
@@ -592,7 +623,13 @@ impl<'a> Change<'a> {
     }
 
     /// Appends `batch` by `author` at `time` if every condition holds and every body is held.
-    fn append(&mut self, author: &Principal, time: u64, batch: &[Put<Body>]) -> Result<Appended> {
+    fn append(
+        &mut self,
+        author: &Principal,
+        time: u64,
+        batch: &[Put<Body>],
+        topics: &BTreeMap<TopicName, Retention>,
+    ) -> Result<Appended> {
         for (index, put) in batch.iter().enumerate() {
             let Some(expected) = put.expected else {
                 continue;
@@ -621,7 +658,7 @@ impl<'a> Change<'a> {
                 time,
             };
             let offset = self.offset().next();
-            self.put(&put.topic, offset, stored, at + 1 == batch.len());
+            self.put(&put.topic, offset, stored, at + 1 == batch.len(), topics)?;
         }
         Ok(Ok(first))
     }
@@ -639,7 +676,12 @@ impl<'a> Change<'a> {
 
     /// Stores `records` at their offsets, each after the last and at or before `upto`, which is
     /// then the last offset. Returns each body they name.
-    fn receive(&mut self, records: Vec<Record>, upto: Offset) -> Result<Vec<Hash>> {
+    fn receive(
+        &mut self,
+        records: Vec<Record>,
+        upto: Offset,
+        topics: &BTreeMap<TopicName, Retention>,
+    ) -> Result<Vec<Hash>> {
         let count = records.len();
         let mut named = Vec::new();
         for (at, record) in records.into_iter().enumerate() {
@@ -651,7 +693,13 @@ impl<'a> Change<'a> {
             }
             let (topic, offset) = (record.topic.clone(), record.offset);
             named.extend(record.body.map(|body| body.hash));
-            self.put(&topic, offset, Stored::from(record), at + 1 == count);
+            self.put(
+                &topic,
+                offset,
+                Stored::from(record),
+                at + 1 == count,
+                topics,
+            )?;
         }
         if upto > self.offset() {
             self.position = Some(Position {
@@ -662,9 +710,9 @@ impl<'a> Change<'a> {
         Ok(named)
     }
 
-    /// Deletes what each topic's retention no longer keeps at `time`, does with each key whose
-    /// newest value that deletes as `expiry` says, and forgets each body released a day before
-    /// `time`.
+    /// Deletes the events of each topic of `topics` that its period outlives at `time`, does with
+    /// each key whose newest value that deletes as `expiry` says, and forgets each body released
+    /// a day before `time`.
     fn retain(
         &mut self,
         time: u64,
@@ -675,7 +723,7 @@ impl<'a> Change<'a> {
         let mut removed = Vec::new();
         for (topic, retention) in topics {
             match retention {
-                Retention::Forever => {}
+                Retention::Forever | Retention::Compact => {}
                 Retention::Period(seconds) => {
                     let cutoff = time.saturating_sub(seconds.saturating_mul(1000));
                     for guard in self.store.events.prefix(topic_prefix(topic)) {
@@ -697,17 +745,6 @@ impl<'a> Change<'a> {
                         }
                     }
                 }
-                Retention::Compact => {
-                    for guard in self.store.events.prefix(topic_prefix(topic)) {
-                        let (key, value) = guard.into_inner()?;
-                        let stored: Stored = decode(&value)?;
-                        let offset = offset_of(&key)?;
-                        let newest = self.newest(topic, stored.key.as_deref())?;
-                        if newest.map(|(newest, _)| newest) != Some(offset) {
-                            self.delete(topic, offset, &stored, time)?;
-                        }
-                    }
-                }
             }
         }
         if let Expiry::Remove(author) = expiry {
@@ -721,7 +758,7 @@ impl<'a> Change<'a> {
                     time,
                 };
                 let offset = self.offset().next();
-                self.put(&topic, offset, removal, at + 1 == count);
+                self.put(&topic, offset, removal, at + 1 == count, topics)?;
             }
         }
         self.forget(time)
@@ -903,10 +940,13 @@ mod tests {
             Opened { store, directory }
         }
 
-        /// Appends `batch` at `time`.
+        /// Appends `batch` at `time`, to topics that keep every event.
         fn append(&self, time: u64, batch: &[Put<Body>]) -> Appended {
             let author = Principal::Operator;
-            self.store.append(&author, time, batch).expect("appended")
+            let topics = BTreeMap::new();
+            self.store
+                .append(&author, time, batch, &topics)
+                .expect("appended")
         }
 
         /// Applies the retention of `topics` at `time`.
@@ -1030,16 +1070,16 @@ mod tests {
     }
 
     #[test]
-    fn compaction_keeps_the_newest_event_of_each_key_removals_included() {
+    fn a_compacted_topic_drops_a_keys_older_event_as_the_newer_is_written() {
         let opened = Opened::new();
-        let batch = [
-            note("a", Some(1)),
-            note("b", Some(1)),
-            note("a", Some(2)),
-            note("b", None),
-        ];
-        opened.append(0, &batch).expect("appended");
-        opened.retain(0, &BTreeMap::from([(NOTES, Retention::Compact)]));
+        let topics = BTreeMap::from([(NOTES, Retention::Compact)]);
+        let author = Principal::Operator;
+        let batch = [note("a", Some(1)), note("b", Some(1))];
+        let appended = opened.store.append(&author, 0, &batch, &topics);
+        appended.expect("appended").expect("no conflict");
+        let batch = [note("a", Some(2)), note("b", None)];
+        let appended = opened.store.append(&author, 0, &batch, &topics);
+        appended.expect("appended").expect("no conflict");
         let kept = vec![
             (Some("a".to_owned()), Some(vec![2]), None),
             (Some("b".to_owned()), None, None),
@@ -1056,9 +1096,12 @@ mod tests {
             ..note("a", Some(1))
         };
         assert_matches!(
-            opened
-                .store
-                .append(&Principal::Operator, 0, std::slice::from_ref(&named)),
+            opened.store.append(
+                &Principal::Operator,
+                0,
+                std::slice::from_ref(&named),
+                &BTreeMap::new()
+            ),
             Err(Error::Unavailable(_)),
             "an unheld body is released"
         );
@@ -1088,9 +1131,10 @@ mod tests {
             .expect("appended");
         primary.append(6, &[note("b", None)]).expect("appended");
         let follower = Opened::new();
+        let topics = BTreeMap::new();
         let named = follower
             .store
-            .receive(primary.log(), primary.store.offset())
+            .receive(primary.log(), primary.store.offset(), &topics)
             .expect("received");
         assert_eq!(named, [body().hash]);
         assert_eq!(follower.log(), primary.log());
@@ -1104,7 +1148,9 @@ mod tests {
             follower.store.valued(&NOTES, Some("a")).expect("an offset"),
             Some(Offset::from(1))
         );
-        let again = follower.store.receive(primary.log(), Offset::from(3));
+        let again = follower
+            .store
+            .receive(primary.log(), Offset::from(3), &topics);
         assert_matches!(
             again,
             Err(Error::Unavailable(_)),

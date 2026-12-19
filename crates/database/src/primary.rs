@@ -99,7 +99,7 @@ impl Member {
                 Bodies::promote(&place, staged, &moving).await?;
             }
         }
-        crate::blocking(|| self.store.append(&author, self.now(), &puts))
+        crate::blocking(|| (self.store).append(&author, self.now(), &puts, &declaration.topics))
     }
 
     /// Subscribes `author` to `topic`, or its key `key`, from `start`.

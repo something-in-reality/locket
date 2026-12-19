@@ -47,9 +47,6 @@ const PLAIN: &str = "memory = \"64 MiB\"\n";
 /// what the primary appended.
 const BEGUN: Duration = Duration::from_secs(30);
 
-/// The time within which the primary applies each topic's retention: a minute, and a little.
-const RETAINED: Duration = Duration::from_secs(70);
-
 /// The number of appends made while a fold is resumed, one every [`BETWEEN`].
 const APPENDS: u64 = 8;
 
@@ -782,7 +779,6 @@ fn a_compacted_topic_keeps_the_newest_of_each_key() {
             let appended = log.append(vec![note(key, Some(vec![value]))]).await;
             appended.expect("appended").expect("no conflict");
         }
-        tokio::time::sleep(RETAINED).await;
         let kept = [
             (Some("a".to_owned()), Some(vec![2])),
             (Some("b".to_owned()), Some(vec![2])),

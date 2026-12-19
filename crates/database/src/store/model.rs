@@ -73,8 +73,13 @@ impl Model {
             .any(|(_, later)| later.topic == event.topic && later.key == event.key)
     }
 
-    /// Adds `event` at the next offset.
+    /// Adds `event` at the next offset; in a compacted topic, it deletes the older events of its
+    /// key.
     fn add(&mut self, event: Event) {
+        if topics().get(&event.topic) == Some(&Retention::Compact) {
+            self.events
+                .retain(|_, older| older.topic != event.topic || older.key != event.key);
+        }
         self.offset = self.offset.next();
         self.events.insert(self.offset, event);
     }
@@ -104,16 +109,15 @@ impl Model {
         Ok(first)
     }
 
-    /// Deletes what each topic's retention does not keep at the model's time, and appends a
-    /// removal of each key whose newest value that deletes.
+    /// Deletes the events each topic's period outlives at the model's time, and appends a removal
+    /// of each key whose newest value that deletes.
     fn retain(&mut self) {
         let mut removed = Vec::new();
         for (topic, retention) in topics() {
             let deleted: Vec<(Offset, Event)> = (self.events.iter())
                 .filter(|(_, event)| event.topic == topic)
-                .filter(|(offset, event)| match retention {
-                    Retention::Forever => false,
-                    Retention::Compact => !self.is_newest(**offset, event),
+                .filter(|(_, event)| match retention {
+                    Retention::Forever | Retention::Compact => false,
                     Retention::Period(seconds) => event.time + seconds * 1000 < self.time,
                 })
                 .map(|(offset, event)| (*offset, event.clone()))
@@ -222,7 +226,7 @@ impl StateMachineTest for Modelled {
         let operator = Principal::Operator;
         match transition {
             Transition::Append { puts, .. } => {
-                let answer = tested.store.append(&operator, model.time, &puts);
+                let answer = tested.store.append(&operator, model.time, &puts, &topics());
                 assert_eq!(Some(answer.expect("appended")), model.answer);
             }
             Transition::Retain { .. } => {

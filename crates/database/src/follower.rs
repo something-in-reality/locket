@@ -90,7 +90,7 @@ async fn followed(
     named: &mpsc::UnboundedSender<Hash>,
     mut stored: impl FnMut(),
 ) -> Result<()> {
-    let (kernel, host, primary, after) = {
+    let (kernel, host, declaration, after) = {
         let Some(member) = member.upgrade() else {
             return Ok(());
         };
@@ -98,17 +98,13 @@ async fn followed(
         let (host, after) = (member.host.clone(), member.store.offset());
         let view = member.store.view();
         let at = crate::blocking(|| view.at(after))?;
-        (
-            member.kernel.clone(),
-            host,
-            declaration.database.clone(),
-            (after, at),
-        )
+        (member.kernel.clone(), host, declaration, (after, at))
     };
     let (after, at) = after;
     let follow = peer::Follow { after, at };
     let message = peer::message(&follow, Vec::new());
-    let response = kernel.request(&primary, function::FOLLOW, message).await;
+    let primary = &declaration.database;
+    let response = kernel.request(primary, function::FOLLOW, message).await;
     let ((), mut streams) = peer::answer::<()>(response, None)?;
     let stream = streams
         .pop()
@@ -131,7 +127,8 @@ async fn followed(
                     return Ok(());
                 };
                 let records = std::mem::take(&mut page);
-                let hashes = crate::blocking(|| member.store.receive(records, upto))?;
+                let topics = &declaration.topics;
+                let hashes = crate::blocking(|| member.store.receive(records, upto, topics))?;
                 if hashes.into_iter().any(|hash| named.send(hash).is_err()) {
                     return Ok(());
                 }
