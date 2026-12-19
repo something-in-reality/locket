@@ -427,6 +427,10 @@ impl Seed<Host> {
     }
 }
 
+/// The most bytes of a root's words ([`Seed::words`]): 24 BIP-39 English words of at most 8
+/// letters, each followed by a space but the last.
+const WORDS: usize = 24 * 9 - 1;
+
 impl Seed<Root> {
     /// Generates a root seed from the operating system's random source.
     ///
@@ -460,7 +464,7 @@ impl Seed<Root> {
     /// an error and is left unchanged. The file and its directory entry are synced before this
     /// function returns: on Linux by `fsync`, and on macOS, where `locket key` also runs, by
     /// `fcntl(F_FULLFSYNC)`, which APFS accepts on a directory. The tests run on Linux alone, so
-    /// the macOS sync of a directory is checked by hand, on macOS 27.2 with APFS.
+    /// no test syncs a directory on macOS.
     ///
     /// # Examples
     ///
@@ -541,7 +545,8 @@ impl Seed<Root> {
     }
 
     /// Returns the seed as 24 BIP-39 English words separated by spaces, with its 32 bytes as the
-    /// mnemonic's entropy, followed by the checksum.
+    /// mnemonic's entropy, followed by the checksum. The words are written into a string reserved
+    /// up front for the longest 24 words, so it never grows and leaves no copy of them behind.
     ///
     /// # Examples
     ///
@@ -564,7 +569,7 @@ impl Seed<Root> {
             bip39::Mnemonic::from_entropy(self.as_bytes())
                 .expect("32 bytes are a BIP-39 entropy of 24 words"),
         );
-        let mut words = Zeroizing::new(String::new());
+        let mut words = Zeroizing::new(String::with_capacity(WORDS));
         for (index, word) in mnemonic.words().enumerate() {
             if index > 0 {
                 words.push(' ');
@@ -777,6 +782,14 @@ mod tests {
             let root = fixture::seed::<Root>(bytes);
             let read = Seed::<Root>::from_words(&root.words()).expect("the words");
             prop_assert_eq!(read.as_bytes(), &bytes);
+        }
+
+        // The words of any seed fit the string reserved for them, which therefore never grows.
+        #[test]
+        fn the_words_are_written_into_a_string_that_never_grows(bytes in any::<[u8; 32]>()) {
+            let words = fixture::seed::<Root>(bytes).words();
+            prop_assert!(words.len() <= WORDS);
+            prop_assert_eq!(words.capacity(), WORDS);
         }
     }
 
