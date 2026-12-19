@@ -416,8 +416,8 @@ impl Plan {
 }
 
 impl fmt::Display for Plan {
-    /// Writes the plan, one item per line: the notes from the files, the declaration's changes
-    /// and every grant, each provider's changes or its error, each late zone with what it may
+    /// Writes the plan, one item per line: the notes from the files, a warning for each
+    /// component newly granted `unsafe`, the declaration's changes and every grant, each provider's changes or its error, each late zone with what it may
     /// create or update, and each store path a builder will build.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut lines: Vec<Line> = self
@@ -425,6 +425,7 @@ impl fmt::Display for Plan {
             .iter()
             .map(|note| Line::warning(note.to_string()))
             .collect();
+        lines.extend(unsafe_granted(self.running.as_ref(), &self.declaration));
         lines.extend(changes(self.running.as_ref(), &self.declaration));
         lines.extend(self.unlisted.iter().map(|(asked, error)| {
             Line::error(format!("failed to list machines in {asked}: {error}"))
@@ -622,6 +623,23 @@ fn changes(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line
     lines
 }
 
+/// Returns a warning for each component that `declaration` grants `unsafe` and `running`, the
+/// declaration the hosts run (if any), does not.
+fn unsafe_granted(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line> {
+    let held = |name: &Name| {
+        let component = running.and_then(|running| running.components.get(name));
+        component.is_some_and(|component| component.grants.r#unsafe)
+    };
+    (declaration.components.iter())
+        .filter(|(name, component)| component.grants.r#unsafe && !held(name))
+        .map(|(name, _)| {
+            Line::warning(format!(
+                "`{name}` is granted `unsafe`: it can do anything its hosts can"
+            ))
+        })
+        .collect()
+}
+
 /// A kind of part of a declaration, in the order a plan shows them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
@@ -814,10 +832,21 @@ mod tests {
     use std::collections::BTreeSet;
 
     use schema::declaration::{Builder, Grants, Platform};
-    use schema::test::{GUEST, LAPTOP, cache_key};
+    use schema::test::{GUEST, LAPTOP, SITE, cache_key};
 
-    use super::{changes, reached};
+    use super::{changes, reached, unsafe_granted};
     use crate::line::{Line, Mark};
+
+    #[test]
+    fn a_plan_that_grants_unsafe_warns() {
+        let running = schema::test::declaration();
+        let mut declaration = running.clone();
+        let site = declaration.components.get_mut(&SITE).expect("site");
+        site.grants.r#unsafe = true;
+        let warned = Line::warning("`site` is granted `unsafe`: it can do anything its hosts can");
+        assert_eq!(unsafe_granted(Some(&running), &declaration), [warned]);
+        assert_eq!(unsafe_granted(Some(&declaration), &declaration), Vec::new());
+    }
 
     #[test]
     fn a_plan_shows_the_audiences_of_a_components_tokens() {

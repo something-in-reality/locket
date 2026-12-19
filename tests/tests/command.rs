@@ -298,6 +298,11 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
         let shown = sim.run(Verb::Diff { locket: None }).await;
         assert_matches!(shown.exit, Ok(Exit::Converged));
         expect![[r#"
+            warning: `nix` is granted `unsafe`: it can do anything its hosts can
+            warning: `nix-darwin` is granted `unsafe`: it can do anything its hosts can
+            warning: `nixos` is granted `unsafe`: it can do anything its hosts can
+            warning: `secrets` is granted `unsafe`: it can do anything its hosts can
+            warning: `shell` is granted `unsafe`: it can do anything its hosts can
             + host cloud: aarch64-linux on google-cloud acme {"machine-type":"c4a-standard-1","zone":"australia-southeast1-b"}
             + host guest: aarch64-linux
             + host laptop: aarch64-darwin

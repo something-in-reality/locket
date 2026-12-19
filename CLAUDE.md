@@ -198,14 +198,14 @@ same style.
 |---|---|---|
 | `wasi:clocks`, `wasi:random`, `wasi:cli` | The kernel | Nothing; every component has these |
 | `wasi:sockets` | The kernel | Every port and address; `edge` alone has it |
-| `wasi:filesystem` | The kernel | Directories on the host, or a private directory the host keeps for it |
+| `wasi:filesystem` | The kernel | A private directory (`state`), or the host's whole filesystem (`unsafe`) |
 | `wasi:http/client` | `edge` | Authorities it calls over `https`, on 443 or a configured port, which the kernel admits each request by; `edge` refuses every local address |
 | `locket:kernel/apps` | The kernel, to the components of its own host | Nothing; it reaches the `wasi:http/handler` of the app it names |
 | `locket:kernel/host` | The kernel of its own host | Nothing; it answers the declarations that kernel stores |
 | `wasi:config/store` | The kernel | Its settings |
 | `locket:kernel/identity` | The kernel | Audiences it may request a token for |
 | `locket:database` | `database` | Topics, each for reading or writing; reading an event grants reading its body |
-| `locket:kernel/proc` | The kernel | Programs, by name on the kernel's `PATH` |
+| `locket:kernel/proc` | The kernel | `unsafe` |
 | Any other interface | The component that exports it | |
 
 | A world exports | Effect |
@@ -226,8 +226,10 @@ same style.
   key's newest event.
 - A component is WebAssembly unless the ecosystem's standard solution is native: besides the
   kernel itself, `database` (fjall, `object_store`) is the one native component. Callers
-  cannot tell the difference. Programs are a grant, as sockets are: the kernel runs the programs a
-  component's grant names, as `shell` runs OpenSSH's `sshd -i` for each session.
+  cannot tell the difference.
+- `unsafe` is the grant of the host, as `sockets` is the grant of the network: a component with it
+  runs any program as the kernel's user, root, and reads and writes every file. Only the
+  release's system components, `shell` and `secrets` have it; an app has neither.
 
 ## The kernel
 
@@ -251,8 +253,9 @@ exactly what the newest signed declaration specifies.
 - `locket:kernel/identity` answers `token(audience)` with a token signed by the key derived for the
   caller, issued by the locket's relay. It answers `key(name)` and `sign(name, data)` with a key
   derived for the caller and the name; no name yields the token key. A component holds a private
-  key only when a library it uses can sign with nothing else; its grant then names the key, which
-  is encrypted for its host.
+  key only where a format it writes needs one: `derive(purpose)` returns the key derived for the
+  caller and a typed purpose, a nix cache's signing key, a unit's token at the edge's proxy, or
+  the host key of the host's sshd.
 - A component's source is native, the release (installed with the package), or a store path its
   host fetches. A component whose file has not arrived yet is waiting, not failed.
 - Each component runs as one long-lived instance per host with bounded memory. An instance is
