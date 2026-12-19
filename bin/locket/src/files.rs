@@ -68,18 +68,14 @@ impl Directory {
         })
     }
 
-    /// Returns the value of the sealed file `file`, opened under `root`.
+    /// Returns the bytes of the sealed file `file`, opened under `root`.
     ///
     /// # Errors
     ///
-    /// Returns an error if the file cannot be read, does not open under the key, or does not
-    /// contain UTF-8 text.
-    pub(crate) fn open(&self, root: &Seed<Root>, file: &SecretFile) -> Result<Zeroizing<String>> {
+    /// Returns an error if the file cannot be read or does not open under the key.
+    pub(crate) fn open(&self, root: &Seed<Root>, file: &SecretFile) -> Result<Zeroizing<Vec<u8>>> {
         let path = PathBuf::from(file.to_string());
-        let opened = unseal(root, &self.path, &path)?
-            .with_context(|| format!("secret `{file}` not found"))?;
-        let value = String::from_utf8(opened.to_vec()).ok().map(Zeroizing::new);
-        value.with_context(|| format!("secret `{file}` is not valid UTF-8"))
+        unseal(root, &self.path, &path)?.with_context(|| format!("secret `{file}` not found"))
     }
 
     /// Returns each vendor's token, opened under `root`, from `accounts/<vendor>/token.secret`
@@ -87,7 +83,7 @@ impl Directory {
     ///
     /// # Errors
     ///
-    /// As [`Directory::open`].
+    /// As [`Directory::open`], and an error if a token is not UTF-8 text.
     pub(crate) fn tokens(&self, root: &Seed<Root>) -> Result<BTreeMap<Name, String>> {
         let mut tokens = BTreeMap::new();
         for account in manifest::accounts(&self.locket) {
@@ -96,7 +92,9 @@ impl Directory {
                 vendor: vendor.clone(),
             };
             if !tokens.contains_key(vendor) && self.files.sealed.contains(&file) {
-                tokens.insert(vendor.clone(), self.open(root, &file)?.to_string());
+                let token = String::from_utf8(self.open(root, &file)?.to_vec());
+                let token = token.with_context(|| format!("secret `{file}` is not valid UTF-8"))?;
+                tokens.insert(vendor.clone(), token);
             }
         }
         Ok(tokens)
@@ -185,16 +183,13 @@ fn associated(path: &Path) -> Result<String> {
 ///
 /// # Errors
 ///
-/// Returns an error if `value` is not UTF-8 text, or if the file cannot be written.
+/// Returns an error if the file cannot be written.
 pub(crate) fn write(
     root: &Seed<Root>,
     directory: &Path,
     file: &SecretFile,
     value: &[u8],
 ) -> Result<()> {
-    if std::str::from_utf8(value).is_err() {
-        bail!("secret is not valid UTF-8");
-    }
     let path = file.to_string();
     let sealed = root.seal(&[path.as_bytes()], value);
     let file = directory.join(&path);
@@ -343,5 +338,17 @@ mod tests {
         moved(&root, directory, &at_a, &b).expect("moved");
         assert_eq!(opened(&at_b).ok(), Some(Some(b"hunter2".to_vec())));
         assert_eq!(opened(&at_a).ok(), Some(None));
+    }
+
+    #[test]
+    fn a_sealed_file_opens_as_its_bytes_whether_or_not_they_are_text() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let root = schema::test::root(0);
+        let file: SecretFile = "users/alice/secrets/key.secret".parse().expect("a path");
+        let bytes = [0xff, 0x00, 0xfe];
+        write(&root, directory.path(), &file, &bytes).expect("sealed");
+        let read = read(directory.path(), &[]).expect("the directory");
+        let opened = read.open(&root, &file).map(|opened| opened.to_vec());
+        assert_eq!(opened.ok(), Some(bytes.to_vec()));
     }
 }

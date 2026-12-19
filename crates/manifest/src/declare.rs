@@ -197,7 +197,7 @@ impl Manifest<'_> {
     pub fn declare(
         &self,
         root: &Seed<Root>,
-        opened: &BTreeMap<SecretFile, Zeroizing<String>>,
+        opened: &BTreeMap<SecretFile, Zeroizing<Vec<u8>>>,
     ) -> Result<Declared, Error> {
         let Manifest {
             locket,
@@ -1423,7 +1423,10 @@ mod tests {
         let opened = (secrets.iter())
             .map(|secret| {
                 let value = format!("{}-value", secret.path);
-                (secret.file.clone(), zeroize::Zeroizing::new(value))
+                (
+                    secret.file.clone(),
+                    zeroize::Zeroizing::new(value.into_bytes()),
+                )
             })
             .collect();
         let declared = fixture.manifest().declare(&fixture.root, &opened);

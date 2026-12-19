@@ -218,7 +218,7 @@ fn sources<'a>(
 /// `opened` contains, at its path, with the component that places it.
 pub(crate) fn placed(
     secrets: &[Secret],
-    opened: &BTreeMap<SecretFile, Zeroizing<String>>,
+    opened: &BTreeMap<SecretFile, Zeroizing<Vec<u8>>>,
 ) -> BTreeMap<Name, Placed> {
     let mut placed: BTreeMap<Name, Placed> = BTreeMap::new();
     for secret in secrets {
@@ -228,7 +228,7 @@ pub(crate) fn placed(
         let host = (placed.entry(secret.host.clone()))
             .or_insert_with(|| Placed::new(secret.component.clone()));
         let files = &mut host.secrets.files;
-        files.insert(secret.path.clone(), value.as_bytes().to_vec());
+        files.insert(secret.path.clone(), value.to_vec());
     }
     placed
 }
