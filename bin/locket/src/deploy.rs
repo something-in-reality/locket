@@ -720,9 +720,15 @@ impl Deploy<'_> {
             .map(|built| built.derivation.path.clone())
             .collect();
         let nix = self.operator.machine().nix();
-        if let Err(error) =
-            copy_to(&self.local.kernel, nix, declaration, builder, &derivations).await
-        {
+        let secret = manifest::copier(&self.operator.seed());
+        let copied = copy_to(
+            &self.local.kernel,
+            nix,
+            (declaration, &secret),
+            builder,
+            &derivations,
+        );
+        if let Err(error) = copied.await {
             let text = format!("failed to copy derivations to {builder}: {error:#}");
             writeln!(out, "{}", Line::error(text))?;
             return Ok(false);
@@ -817,7 +823,8 @@ async fn publish(operator: &Operator<'_>, local: &Local, current: &Running) -> R
 }
 
 /// Copies to `builder` of `declaration` the part of the closure of `derivations` missing from
-/// its store: the narinfo of each path as this machine's store registers it, and its NAR. While
+/// its store: the narinfo of each path as this machine's store registers it, signed with
+/// `secret`, the key the declaration names as its `operator_key`, and its NAR. While
 /// the builder responds `retry`, asks again for the missing paths and sends them again,
 /// [`retried`] for up to [`ASK`].
 ///
@@ -828,7 +835,7 @@ async fn publish(operator: &Operator<'_>, local: &Local, current: &Running) -> R
 async fn copy_to(
     kernel: &Kernel,
     nix: Nix<'_>,
-    declaration: &Declaration,
+    (declaration, secret): (&Declaration, &[u8; 32]),
     builder: &Name,
     derivations: &BTreeSet<StorePath>,
 ) -> Result<()> {
@@ -851,7 +858,10 @@ async fn copy_to(
         if missing.is_empty() {
             return Ok(());
         }
-        let narinfos = nix.registrations(&missing).await?;
+        let mut narinfos = nix.registrations(&missing).await?;
+        for narinfo in &mut narinfos {
+            narinfo.sign(&declaration.operator_key.name, secret);
+        }
         let (mut written, nars) = futures::channel::mpsc::channel(1);
         let message = Message {
             value: Add {

@@ -19,7 +19,7 @@ use locket::schema::nix::narinfo::{CacheKey, NarInfo};
 use wasip3::filesystem::types::{Descriptor, DescriptorFlags, ErrorCode, OpenFlags, PathFlags};
 use wit_bindgen::StreamReader;
 
-use crate::cache::{Cache, Trust};
+use crate::cache::Cache;
 use crate::log::{Child, output};
 use crate::{Error, Result};
 
@@ -167,9 +167,10 @@ pub async fn dump(path: &StorePath) -> Result<(StreamReader<u8>, Child)> {
 /// Returns the builder's rejection or [`Error::Uncached`] for a path it has no narinfo of, which
 /// end the fetch; [`Error::Locket`] with [`Retry`](locket::schema::Error::Retry) if the builder
 /// cannot respond now or a NAR ends with `retry`; [`Error::Invalid`] for a narinfo that does not
-/// parse or names another path; and [`Error::Fetch`] if the host's store fails to add the
-/// fetched paths, as when a signature does not verify. Every error except the rejection,
-/// [`Error::Uncached`] and [`Error::Invalid`] is transient.
+/// parse or names another path; [`Error::Exited`], with nix's last lines, if `nix copy` refuses
+/// the fetched paths, as when a signature by none of `keys` verifies; and [`Error::Fetch`] if
+/// the host's store fails otherwise. Every error except the rejection, [`Error::Uncached`],
+/// [`Error::Invalid`] and [`Error::Exited`] is transient.
 pub async fn fetch(serial: u64, paths: &[StorePath], keys: &[CacheKey]) -> Result<()> {
     let local = |error: Error| match error {
         error @ Error::Locket(_) => error,
@@ -192,9 +193,9 @@ pub async fn fetch(serial: u64, paths: &[StorePath], keys: &[CacheKey]) -> Resul
         end.await?;
         added.map_err(local)?;
     }
-    let copied = cache.copy(&lacking, Trust::Keys(keys)).await;
+    let copied = cache.copy(&lacking, keys).await;
     let removed = cache.remove().await;
-    copied.map_err(local)?;
+    copied?;
     removed.map_err(local)
 }
 

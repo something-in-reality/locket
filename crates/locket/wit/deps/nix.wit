@@ -23,7 +23,8 @@ interface cache {
 }
 
 /// A builder's nix store, to which the operator copies the derivations it builds. A builder's
-/// `nix` exports it, and no component imports it: the operator alone adds to a builder's store.
+/// `nix` exports it, and adds only objects the command signed with the key the declaration names
+/// as its operator's, so the operator alone adds to a builder's store.
 interface copy {
     use locket:kernel/types@3.0.0.{error, contents};
     use cache.{store-path};
@@ -34,5 +35,7 @@ interface copy {
     /// Adds each store object of `narinfos` that the store does not hold: `nars` is the NAR of
     /// each, uncompressed, one after the other in the order of `narinfos`, each as long as its
     /// narinfo's `NarSize`. Each path an object refers to is in the store or among `narinfos`.
+    /// Answers `reject` if an object that is not content-addressed lacks the operator's
+    /// signature.
     add: async func(narinfos: list<string>, nars: contents) -> result<_, error>;
 }

@@ -631,16 +631,15 @@ impl Nix {
 
     /// Adds `words`' paths to the store of `machine` from the binary cache at `url`, a directory
     /// of the machine, as `nix copy --from` does: with each path they refer to that the store
-    /// lacks. `words` is `--no-check-sigs` or `--option trusted-public-keys <keys>`, then the
-    /// paths. Refuses the copy, adding nothing, at a path whose narinfo or NAR the cache lacks,
-    /// whose NAR does not match its narinfo, or which no trusted key signed.
+    /// lacks. `words` is `--option trusted-public-keys <keys>`, then the paths. Refuses the copy,
+    /// adding nothing, at a path whose narinfo or NAR the cache lacks, whose NAR does not match
+    /// its narinfo, or which no trusted key signed.
     fn copy(&self, machine: &Name, url: &str, words: &[&str]) -> Output {
         let (trusted, copied) = match words {
-            ["--no-check-sigs", copied @ ..] => (None, copied),
             ["--option", "trusted-public-keys", keys, copied @ ..] => {
                 let keys = keys.split_whitespace().map(str::parse::<CacheKey>);
                 match keys.collect::<Result<Vec<_>, _>>() {
-                    Ok(keys) => (Some(keys), copied),
+                    Ok(keys) => (keys, copied),
                     Err(_) => return Output::failed("error: invalid public key", 1),
                 }
             }
@@ -669,7 +668,7 @@ impl Nix {
             if held || !seen.insert(path.clone()) {
                 continue;
             }
-            match cached(&cache, &path, trusted.as_deref()) {
+            match cached(&cache, &path, &trusted) {
                 Ok(narinfo) => pending.extend(narinfo.references),
                 Err(refused) => return Output::failed(&refused, 1),
             }
@@ -701,9 +700,9 @@ fn nar(path: &StorePath) -> Vec<u8> {
 }
 
 /// Returns the narinfo of `path` in the binary cache in the directory `cache`, as `nix copy`
-/// reads it: one whose NAR is in the cache and matches it, signed by a key of `trusted` unless
-/// that is `None`. Otherwise, returns nix's error.
-fn cached(cache: &Path, path: &StorePath, trusted: Option<&[CacheKey]>) -> Result<NarInfo, String> {
+/// reads it: one whose NAR is in the cache and matches it, signed by a key of `trusted`.
+/// Otherwise, returns nix's error.
+fn cached(cache: &Path, path: &StorePath, trusted: &[CacheKey]) -> Result<NarInfo, String> {
     let unavailable = || format!("error: path '{path}' is not available in the binary cache");
     let file = cache.join(format!("{}.narinfo", path.hash_part()));
     let text = std::fs::read_to_string(file).map_err(|_| unavailable())?;
@@ -718,8 +717,7 @@ fn cached(cache: &Path, path: &StorePath, trusted: Option<&[CacheKey]>) -> Resul
             "error: the NAR of '{path}' does not match its narinfo"
         ));
     }
-    let signed = |keys: &[CacheKey]| keys.iter().any(|key| narinfo.verifies(key));
-    if trusted.is_some_and(|keys| !signed(keys)) {
+    if !trusted.iter().any(|key| narinfo.verifies(key)) {
         return Err(format!(
             "error: cannot add path '{path}' because it lacks a signature by a trusted key"
         ));

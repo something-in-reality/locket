@@ -170,7 +170,8 @@ A locket is a directory that is also a standard flake.
 `schema::Declaration` contains a serial number; each host with its key, platform, system (a store
 path and its derivation), machine, what its modules serve and what its units reach (egress); the
 database's hosts and replicas, its bucket, the builders with the platforms they build and the keys
-that sign their caches, and the edges; each component with its instance (what each of its instances
+that sign their caches, the key with which the command signs what it copies to a builder, and the
+edges; each component with its instance (what each of its instances
 is created from: its source, world, settings, grants and memory), its hosts, whether it runs at the
 operator's site, its hostnames and its items; and each topic with its retention. The components at
 the operator's site are those the command runs, listed by the rule that chooses them, and the native
@@ -375,9 +376,10 @@ serves its store as a nix binary cache, `locket:nix/cache`: each path's narinfo,
 ed25519 key it derives through `locket:kernel/identity` and whose public half the declaration
 names, and its NAR. A host follows the narinfos of what it lacks through their references,
 writes the NARs it lacks to a binary cache in a directory, and adds them with `nix copy`, which
-checks each signature against the builders' keys. No component imports `locket:nix/copy`: only
-the operator adds to a builder's store. A builder that is missing an output it recorded builds it
-again.
+checks each signature against the builders' keys. A builder adds what it is sent through
+`locket:nix/copy` with `nix copy` too, requiring on each object the signature of the key the
+declaration names for the operator's site, which only the command derives; so only the operator
+adds to a builder's store. A builder that is missing an output it recorded builds it again.
 
 **Switching.** `nixos` reads the host's current system from the host itself, not from the database;
 fetches the declared system; and switches under a rollback timer, so that a switch that is not

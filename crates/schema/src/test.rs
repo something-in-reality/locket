@@ -84,6 +84,15 @@ pub fn cache_key(host: &Name) -> CacheKey {
     CacheKey::of(format!("{LOCKET}-{host}"), &seed.derive(Purpose::NixCache))
 }
 
+/// Returns the key with which the command of the canonical locket signs what it copies to a
+/// builder, as the manifest derives it.
+#[must_use]
+pub fn operator_key() -> CacheKey {
+    let seed = root(0).child(&LOCKET).child(&crate::OPERATOR);
+    let secret = seed.component(&native::KERNEL).derive(Purpose::NixCache);
+    CacheKey::of(format!("{LOCKET}-{}", crate::OPERATOR), &secret)
+}
+
 /// Returns the [`path`] of `name`, built by the derivation at the [`path`] of `{name}.drv` on
 /// `platform`.
 #[must_use]
@@ -158,6 +167,7 @@ pub fn declaration() -> Declaration {
                 key: cache_key(&LAPTOP),
             },
         ],
+        operator_key: operator_key(),
         edges: vec![CLOUD],
         components,
         topics: crate::retention().into_iter().collect(),

@@ -7,13 +7,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use bytes::Bytes;
+use futures::stream;
+use kernel::Message;
 use schema::declaration::Built;
 use schema::nix::BuildStage::{Building, Done};
-use schema::nix::Stage::Fetching;
-use schema::nix::narinfo::{CacheKey, NarInfo};
-use schema::nix::{Build, BuildError, Exited, Narinfo, Switch};
-use schema::test::{CLOUD, GUEST, LAPTOP, SITE, path};
+use schema::nix::narinfo::{CacheKey, Hash, NarInfo};
+use schema::nix::{Add, Build, BuildError, Exited, Narinfo, Stage, Switch, SwitchError};
+use schema::test::{CLOUD, GUEST, LAPTOP, SITE, path, root};
 use schema::{Event as _, Name, Placement, Site};
+use sha2::{Digest as _, Sha256};
 use tests::{Exit, Sim, Verb, each_seed, locket};
 
 /// The component that builds, as the release names it.
@@ -271,8 +274,55 @@ fn a_nar_signed_by_another_key_is_refused() {
         let switches = sim.records(&Switch::TOPIC).await.into_iter();
         let mut switches = switches.filter_map(|record| record.decode::<Switch>().ok()?.value);
         let last = switches.rfind(|switch| switch.host == CLOUD);
-        let fetching = (last.as_ref())
-            .is_some_and(|switch| switch.serial == serial + 2 && switch.stage == Fetching);
-        assert!(fetching, "{last:?}");
+        let refused = (last.as_ref()).is_some_and(|switch| {
+            let failed = matches!(switch.stage, Stage::Done(Err(SwitchError::Exited(_))));
+            switch.serial == serial + 2 && failed
+        });
+        assert!(refused, "{last:?}");
+    });
+}
+
+#[test]
+fn a_builder_adds_through_copy_only_what_the_command_signed() {
+    each_seed(async || {
+        let sim = Sim::new(locket()).await;
+        let planted = path("planted");
+        let nar = format!("nix-archive-1 {planted}\n").into_bytes();
+        let nar_hash = Hash(Sha256::digest(&nar).into());
+        let unsigned = NarInfo {
+            path: planted.clone(),
+            url: NarInfo::file(&nar_hash),
+            compression: "none".to_owned(),
+            file_hash: None,
+            file_size: None,
+            nar_hash,
+            nar_size: u64::try_from(nar.len()).expect("a short NAR"),
+            references: BTreeSet::new(),
+            deriver: None,
+            signatures: Vec::new(),
+            ca: None,
+        };
+        let add = |narinfo: &NarInfo| Message {
+            value: Add {
+                narinfos: vec![narinfo.to_string()],
+            },
+            streams: vec![Box::pin(stream::iter([Ok(Bytes::from(nar.clone()))]))],
+        };
+        let refused = sim
+            .operator()
+            .request::<Add>(&nix(GUEST), add(&unsigned))
+            .await;
+        assert_matches!(refused, Err(schema::Error::Reject(_)));
+        assert!(!sim.nix().holds(&GUEST, &planted));
+        let declaration = sim.declaration();
+        let mut signed = unsigned.clone();
+        let secret = manifest::copier(&root(sim.seed()).child(&declaration.locket));
+        signed.sign(&declaration.operator_key.name, &secret);
+        let added = sim
+            .operator()
+            .request::<Add>(&nix(GUEST), add(&signed))
+            .await;
+        assert_matches!(added, Ok(_));
+        assert!(sim.nix().holds(&GUEST, &planted));
     });
 }

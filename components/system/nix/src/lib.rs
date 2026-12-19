@@ -21,8 +21,9 @@
 //! `build::answer` decides under the newest declaration: no narinfo for a path the builder does
 //! not build; `retry` while the path is being built, if no declaration has been received, or if
 //! the requester's declaration is newer; and `reject` once its build has failed. It also exports
-//! `locket:nix/copy`, which no component imports, so only the operator can add to the store: it
-//! writes what the operator sends to a [`Cache`] and adds it with `nix copy`.
+//! `locket:nix/copy`, through which the command adds to the store: it writes what it is sent to a
+//! [`Cache`] and adds it with `nix copy`, which requires each object's signature by the key the
+//! newest declaration names as its `operator_key`, so only the operator adds to the store.
 
 mod build;
 
@@ -41,7 +42,7 @@ use locket::schema::nix::{Build, BuildStage, StorePath};
 use locket::schema::{Name, Report, Transient as _};
 use locket::types::Error;
 use locket::{Topic, setting};
-use system::cache::{Cache, Trust};
+use system::cache::Cache;
 use system::log::{nix, output};
 use system::{Result, store};
 use zeroize::Zeroizing;
@@ -202,6 +203,7 @@ impl copy::Guest for Nix {
             .iter()
             .map(|narinfo| narinfo.path.clone())
             .collect();
+        let declared = declared().ok_or(Refusal::Undeclared)?;
         let lacking = store::missing(&paths).await?;
         let cache = Cache::create(ADDED).await?;
         for narinfo in &narinfos {
@@ -216,10 +218,14 @@ impl copy::Guest for Nix {
             }
             .into());
         }
-        if !lacking.is_empty() {
-            cache.copy(&lacking, Trust::Operator).await?;
-        }
-        Ok(cache.remove().await?)
+        let trusted = std::slice::from_ref(&declared.declaration.operator_key);
+        let copied = match lacking.is_empty() {
+            true => Ok(()),
+            false => cache.copy(&lacking, trusted).await,
+        };
+        let removed = cache.remove().await;
+        copied?;
+        Ok(removed?)
     }
 }
 

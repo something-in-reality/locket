@@ -195,6 +195,11 @@ pub struct Declaration {
     /// The builders, in the order listed in the locket's file. The first builder of a platform
     /// realises each derivation for that platform ([`Declaration::builds`]).
     pub builders: Vec<Builder>,
+    /// The public key with which the command signs each store object it adds to a builder's
+    /// store through `locket:nix/copy`, which accepts no other: the key that `kernel`, the
+    /// command, derives at the operator's site for
+    /// [`Purpose::NixCache`](identity::Purpose::NixCache), named `<locket>-operator`.
+    pub operator_key: nix::narinfo::CacheKey,
     /// The edges, in order: the hosts with the role `edge`, which the locket's hostnames point to
     /// and on which `edge` listens on the public ports ([`edge::Table`](crate::edge::Table)). The
     /// first one orders the certificates ([`edge::orderer`](crate::edge::orderer)).
@@ -1367,6 +1372,7 @@ mod tests {
             replicas: Vec::new(),
             bucket: None,
             builders: Vec::new(),
+            operator_key: crate::test::operator_key(),
             edges: Vec::new(),
             components: BTreeMap::new(),
             topics: BTreeMap::new(),
@@ -1412,7 +1418,7 @@ mod tests {
     #[test]
     fn the_format_belongs_to_the_declarations_shape() {
         let shape = hex(&crate::schema_hash::<Declaration>());
-        expect!["format 1: ced36a112dc6c9fd"].assert_eq(&format!("format {FORMAT}: {shape}"));
+        expect!["format 1: 67c2cc342d346d5a"].assert_eq(&format!("format {FORMAT}: {shape}"));
     }
 
     #[test]
@@ -1420,7 +1426,7 @@ mod tests {
         expect![[r#"
             Envelope 508384c7573d03f6
             System 041a81326827d4dc
-            Declaration ced36a112dc6c9fd
+            Declaration 67c2cc342d346d5a
             Host 3d9f505c5c9abad6
             Platform 4ca45adfd164c8cd
             Machine b8be30b0b91c6c78

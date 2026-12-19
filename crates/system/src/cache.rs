@@ -6,7 +6,7 @@
 //! A cache holds `nix-cache-info`, which names the store it is of; `<hash part>.narinfo` for each
 //! store object; and each object's NAR, uncompressed, at the location its narinfo's `URL` names,
 //! `nar/<NAR hash>.nar`. nix checks each NAR against its narinfo's hash and size, and each
-//! narinfo's signature against the keys it is told to trust ([`Trust`]).
+//! narinfo's signature against the keys it is told to trust ([`Cache::copy`]).
 
 use locket::filesystem::{create, directory, failed, write};
 use locket::schema::nix::narinfo::{CacheKey, NarInfo};
@@ -29,16 +29,6 @@ const INFO: &str = "nix-cache-info";
 
 /// The number of bytes requested by each read of a stream of NARs.
 const READ: u64 = 64 * 1024;
-
-/// Whose signature nix requires on each store object it adds from a cache.
-#[derive(Debug, Clone, Copy)]
-pub enum Trust<'a> {
-    /// A signature by one of these keys, on each object that is not content-addressed.
-    Keys(&'a [CacheKey]),
-    /// None: the operator copied the objects, and the store takes them as `nix-store --import`
-    /// would.
-    Operator,
-}
 
 /// A binary cache in a directory of [`CACHES`], which [`Cache::remove`] removes.
 #[derive(Debug)]
@@ -118,15 +108,15 @@ impl Cache {
     }
 
     /// Adds `paths`, and the objects they refer to, from the cache to the host's store with
-    /// `nix copy`, which requires `trust` of each.
+    /// `nix copy`, which requires on each object that is not content-addressed a signature by
+    /// one of `keys`.
     ///
     /// # Errors
     ///
     /// Returns the error of `nix copy`, which is [`Error::Exited`] if an object is not in the
-    /// cache or its store, its NAR does not match its narinfo, or it lacks a signature that
-    /// `trust` requires.
-    pub async fn copy(&self, paths: &[StorePath], trust: Trust<'_>) -> Result<()> {
-        output(nix(copy(&self.url(), paths, trust))).await?;
+    /// cache or its store, its NAR does not match its narinfo, or it lacks such a signature.
+    pub async fn copy(&self, paths: &[StorePath], keys: &[CacheKey]) -> Result<()> {
+        output(nix(copy(&self.url(), paths, keys))).await?;
         Ok(())
     }
 
@@ -170,19 +160,12 @@ impl Cache {
     }
 }
 
-/// Returns the `nix` arguments that copy `paths` from the cache at `url`, requiring `trust`.
-fn copy(url: &str, paths: &[StorePath], trust: Trust<'_>) -> Vec<String> {
-    let mut words = ["copy", "--from", url].map(str::to_owned).to_vec();
-    match trust {
-        Trust::Keys(keys) => {
-            let keys: Vec<String> = keys.iter().map(ToString::to_string).collect();
-            words.extend(["--option".to_owned(), "trusted-public-keys".to_owned()]);
-            words.push(keys.join(" "));
-        }
-        Trust::Operator => words.push("--no-check-sigs".to_owned()),
-    }
-    words.extend(paths.iter().map(ToString::to_string));
-    words
+/// Returns the `nix` arguments that copy `paths` from the cache at `url`, trusting `keys` alone.
+fn copy(url: &str, paths: &[StorePath], keys: &[CacheKey]) -> Vec<String> {
+    let keys: Vec<String> = keys.iter().map(ToString::to_string).collect();
+    let words = ["copy", "--from", url, "--option", "trusted-public-keys"].map(str::to_owned);
+    let words = words.into_iter().chain([keys.join(" ")]);
+    words.chain(paths.iter().map(ToString::to_string)).collect()
 }
 
 /// Removes the directory `name` in `parent`, which is at `at`, with each file in it and in its
@@ -227,17 +210,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_copy_trusts_the_builders_keys_or_takes_the_operators_objects_unsigned() {
+    fn a_copy_trusts_the_given_keys_alone() {
         let key = CacheKey::of("test-guest".to_owned(), &[1; 32]);
         let paths = [path("system")];
         let url = "file:///var/cache/locket/nix/fetch";
-        let keys = std::slice::from_ref(&key);
-        let trusted = copy(url, &paths, Trust::Keys(keys));
+        let trusted = copy(url, &paths, std::slice::from_ref(&key));
         let signed = ["copy", "--from", url, "--option", "trusted-public-keys"];
         let expected = [signed.map(str::to_owned).to_vec(), vec![key.to_string()]].concat();
         assert_eq!(trusted, [expected, vec![paths[0].to_string()]].concat());
-        let operator = copy(url, &paths, Trust::Operator);
-        let unsigned = ["copy", "--from", url, "--no-check-sigs", paths[0].as_str()];
-        assert_eq!(operator, unsigned);
     }
 }

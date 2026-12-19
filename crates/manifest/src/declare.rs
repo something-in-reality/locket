@@ -365,6 +365,7 @@ impl Manifest<'_> {
                     })
                 })
                 .collect::<Result<_, Error>>()?,
+            operator_key: CacheKey::of(format!("{}-{OPERATOR}", locket.name), &copier(&seed)),
             edges: locket.with(Role::Edge).cloned().collect(),
             components,
             topics,
@@ -382,6 +383,15 @@ impl Manifest<'_> {
             secrets: placed,
         })
     }
+}
+
+/// Returns the secret of the key with which the command signs each store object it adds to a
+/// builder's store through `locket:nix/copy`: the key that `kernel`, the command, derives at the
+/// operator's site for [`Purpose::NixCache`]. The declaration names its public half
+/// (`Declaration::operator_key`).
+pub fn copier(seed: &Seed<identity::Locket>) -> Zeroizing<[u8; 32]> {
+    let site = seed.child(&OPERATOR);
+    site.component(&native::KERNEL).derive(Purpose::NixCache)
 }
 
 /// Returns the key of the cache of the builder `host`: the public half of the key that the
