@@ -168,14 +168,20 @@ fn a_demoted_primary_does_not_follow_a_history_unlike_its_own() {
         }
         cloud.start().await;
         drop(sim.run(deploy()).await);
-        let diverged = database::Error::Diverged { offset };
-        let diverged = State::Restarting(Ended::State(Report::new(&diverged).to_string()));
-        let refused = async || {
-            let status = sim.status(&CLOUD).await?;
-            let state = status.components.get(&native::DATABASE)?;
-            (*state == diverged).then_some(())
+        // Cloud's kernel may write events of its own after the line, before it stops, so cloud
+        // diverges at the offset of its last event, at or after the line's.
+        let diverged = |offset| {
+            let diverged = database::Error::Diverged { offset };
+            State::Restarting(Ended::State(Report::new(&diverged).to_string()))
         };
-        sim.until(refused).await;
+        let database = placed(native::DATABASE.as_str(), CLOUD);
+        let refused = sim.state(&database, |state| {
+            matches!(state, State::Restarting(Ended::State(_)))
+        });
+        let refused = refused.await;
+        let after = std::iter::successors(Some(offset), |offset| Some(offset.next()));
+        let mut expected = after.take(64).map(diverged);
+        assert!(expected.any(|diverged| diverged == refused), "{refused:?}");
     });
 }
 
