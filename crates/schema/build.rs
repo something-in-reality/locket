@@ -17,9 +17,10 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use heck::{ToShoutySnakeCase, ToSnakeCase};
-use wit_parser::{InterfaceId, Resolve, Type, TypeDefKind, WorldId, WorldItem};
+use wit_parser::{InterfaceId, Resolve, Type, TypeDefKind, WorldId};
 
 mod requests;
+mod world;
 
 /// The packages of the root whose functions are requests that the crate carries.
 const REQUESTS: [&str; 5] = ["kernel", "database", "infrastructure", "shell", "nix"];
@@ -176,23 +177,14 @@ fn constant(resolve: &Resolve, interface: InterfaceId) -> String {
     )
 }
 
-/// Returns the function `name` that returns the world `world` of `resolve`: each interface it
-/// imports, except one that defines types and no functions, and each interface it exports.
+/// Returns the function `name` that returns the world `world` of `resolve`, whose interfaces
+/// [`world::interfaces`] counts.
 fn world_function(resolve: &Resolve, world: WorldId, name: &str, directory: &str) -> String {
-    let world = &resolve.worlds[world];
-    let interface = |item: &WorldItem| match item {
-        WorldItem::Interface { id, .. } => Some(&resolve.interfaces[*id]),
-        WorldItem::Function(_) | WorldItem::Type { .. } => None,
+    let (imports, exports) = world::interfaces(resolve, world);
+    let list = |names: Vec<String>| {
+        let quoted: Vec<String> = names.iter().map(|name| format!("{name:?}")).collect();
+        quoted.join(", ")
     };
-    let imports = (world.imports.iter())
-        .filter(|(_, item)| {
-            interface(item).is_some_and(|i| !i.functions.is_empty() || i.types.is_empty())
-        })
-        .map(|(key, _)| format!("{:?}", resolve.name_world_key(key)));
-    let exports = (world.exports.iter())
-        .filter(|(_, item)| interface(item).is_some())
-        .map(|(key, _)| format!("{:?}", resolve.name_world_key(key)));
-    let list = |names: Vec<String>| names.join(", ");
     format!(
         "/// Returns the world of the native component `{name}`, as `crates/{}/world.wit`\n\
          /// declares it.\n\
@@ -203,8 +195,8 @@ fn world_function(resolve: &Resolve, world: WorldId, name: &str, directory: &str
          exports: names(&[{}]),\n    \
          }}\n}}\n\n",
         directory.trim_start_matches("../"),
-        list(imports.collect()),
-        list(exports.collect()),
+        list(imports),
+        list(exports),
     )
 }
 

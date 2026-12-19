@@ -12,10 +12,13 @@ use schema::{Name, ParseError, Retention, TopicName, interface};
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IntoDeserializer as _};
 use serde_with::{DeserializeFromStr, DisplayFromStr, serde_as};
-use wit_parser::{Resolve, SourceMap, WorldId, WorldItem, WorldKey};
+use wit_parser::{Resolve, SourceMap, WorldId};
 
 use crate::locket::size;
 use crate::{Error, Refusal, Role, parse};
+
+#[path = "../../schema/world.rs"]
+mod world;
 
 /// A component's `component.toml`.
 ///
@@ -260,29 +263,11 @@ fn root() -> Resolve {
     resolve
 }
 
-/// Returns the interfaces imported and exported by the world `world` of `resolve`: each imported
-/// interface except one that defines types and no functions, and each exported interface.
+/// Returns the interfaces imported and exported by the world `world` of `resolve`
+/// ([`world::interfaces`]).
 fn interfaces(resolve: &Resolve, world: WorldId) -> World {
-    let world = &resolve.worlds[world];
-    // An imported interface that defines types and no functions only names types: the kernel
-    // links it empty, and it is not counted as an import of the world. An exported interface is
-    // always counted, whatever it contains, because it declares what the component provides.
-    let import = |(key, item): (&WorldKey, &WorldItem)| match item {
-        WorldItem::Interface { id, .. }
-            if !resolve.interfaces[*id].functions.is_empty()
-                || resolve.interfaces[*id].types.is_empty() =>
-        {
-            Some(resolve.name_world_key(key))
-        }
-        _ => None,
-    };
-    let export = |(key, item): (&WorldKey, &WorldItem)| {
-        matches!(item, WorldItem::Interface { .. }).then(|| resolve.name_world_key(key))
-    };
-    World {
-        imports: world.imports.iter().filter_map(import).collect(),
-        exports: world.exports.iter().filter_map(export).collect(),
-    }
+    let (imports, exports) = world::interfaces(resolve, world);
+    World { imports, exports }
 }
 
 impl Component {
