@@ -45,10 +45,10 @@ pub struct Machine {
     pub key: Result<PathBuf, Unset>,
     /// The user a shell is opened as if the target names no user.
     pub user: Result<String, Unset>,
-    /// Runs the machine's programs, such as `nix`, `nix-store` and `sudo`.
+    /// Runs the machine's programs, such as `nix` and `nix-store`.
     pub proc: Arc<dyn Proc>,
-    /// The directory that the machine's paths are under: paths named by grants, store paths
-    /// printed by nix, and the host file.
+    /// The directory that the machine's paths are under: store paths printed by nix, and the
+    /// host file.
     pub root: PathBuf,
     /// The state directory of the operator's kernels; each locket's state is in
     /// `<state>/<locket>`.

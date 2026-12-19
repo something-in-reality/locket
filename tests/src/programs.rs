@@ -1,22 +1,18 @@
 //! [`Programs`]: the programs of a machine, run by stand-ins.
 //!
 //! `nix` and `nix-store` are run by [`Nix`](crate::Nix) against the machine's store; the programs
-//! of a switch are run by the machine's [`Machine`](crate::machine::Machine); `sshd -i` with a
-//! configuration echoes its standard input; and, on the machine the command runs on, `sudo`
-//! writes the host's credential, sets the Mac's profile and activates its system. A Mac's
-//! activation makes its guests, as its hypervisor's module does ([`Hosts::made`]). Any other
-//! program is not found, and an invocation that a stand-in does not model exits unsuccessfully,
-//! as the real program would reject it.
+//! of a switch are run by the machine's [`Machine`](crate::machine::Machine); and `sshd -i` with
+//! a configuration echoes its standard input. A Mac's activation creates its guests, as its
+//! hypervisor's module does ([`Hosts::made`]). Any other program is not found, and an invocation
+//! that a stand-in does not model exits unsuccessfully, as the real program would reject it.
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Weak;
 
-use identity::{Credential, Host};
 use kernel::{Command, Proc, Process};
 use schema::Name;
 use schema::kernel::Exit;
-use schema::nix::StorePath;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::hosts::Hosts;
@@ -73,7 +69,6 @@ impl Proc for Programs {
             "systemd-run",
             "systemd-bless-boot",
             "launchctl",
-            "sudo",
             "sshd",
             "chmod",
         ];
@@ -90,7 +85,7 @@ impl Proc for Programs {
             let ran = if command.program == "sshd" {
                 sshd_i(&command.arguments, read)
             } else {
-                run(&hosts, &machine, &root, &command, read).await
+                run(&hosts, &machine, &root, &command).await
             };
             let (out, err) =
                 tokio::join!(output.write_all(&ran.stdout), error.write_all(&ran.stderr));
@@ -107,38 +102,13 @@ impl Proc for Programs {
     }
 }
 
-/// Runs `command` with `stdin` on `machine`, whose store's files are under `root`.
-async fn run(
-    hosts: &Hosts,
-    machine: &Name,
-    root: &Path,
-    command: &Command,
-    stdin: Vec<u8>,
-) -> Output {
+/// Runs `command` on `machine`, whose store's files are under `root`.
+async fn run(hosts: &Hosts, machine: &Name, root: &Path, command: &Command) -> Output {
     let words: Vec<&str> = command.arguments.iter().map(String::as_str).collect();
     match command.program.as_str() {
         "nix" => hosts.nix.nix(machine, &words).await,
         "nix-store" => hosts.nix.nix_store(machine, &words),
         "chmod" => chmod(&words),
-        "sudo" => match words.as_slice() {
-            ["/bin/sh", "-c", _, file] if *file == Credential::<Host>::DARWIN_PATH => {
-                write(&root.join(file.trim_start_matches('/')), &stdin)
-            }
-            [nix_env, rest @ ..] if nix_env.ends_with("/sw/bin/nix-env") => {
-                hosts.machine(machine).run("nix-env", rest, root)
-            }
-            [activate] if activate.ends_with("/activate") => {
-                match activate.trim_end_matches("/activate").parse::<StorePath>() {
-                    Ok(system) => {
-                        hosts.machine(machine).activated(system);
-                        hosts.made(machine, root);
-                        Output::ok(Vec::new())
-                    }
-                    Err(_) => Output::failed("sudo: not a system's activation", 1),
-                }
-            }
-            _ => Output::failed("sudo: an invocation not modelled", 1),
-        },
         program => {
             let machined = hosts.machine(machine);
             let activations = |ops: Vec<Op>| {
@@ -184,16 +154,4 @@ fn chmod(words: &[&str]) -> Output {
         }
     }
     Output::ok(Vec::new())
-}
-
-/// Writes `content` to `file` as root's shell does, creating its directory first.
-fn write(file: &Path, content: &[u8]) -> Output {
-    let written = file
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(file, content));
-    match written {
-        Ok(()) => Output::ok(Vec::new()),
-        Err(error) => Output::failed(&format!("sh: {}: {error}", file.display()), 1),
-    }
 }

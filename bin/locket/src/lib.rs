@@ -2,8 +2,8 @@
 //!
 //! [`run`] runs the command a person types, [`Arguments`], on a [`Machine`], and returns how it
 //! ended. Everything outside the process belongs to the machine: its programs (`nix`,
-//! `nix-store`, `sudo`), its directories and the key file, the operator's kernel with its network
-//! and clock, and the [`Terminal`]. [`Machine::this`] returns the machine this process runs on.
+//! `nix-store`), its directories and the key file, the operator's kernel with its network and
+//! clock, and the [`Terminal`]. [`Machine::this`] returns the machine this process runs on.
 //!
 //! `status`, `logs` and `ssh` connect to the locket that this machine is a host of, using the
 //! host file installed by its system. Every other command runs in a locket's files: in the

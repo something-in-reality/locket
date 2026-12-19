@@ -260,13 +260,6 @@ impl Machine {
         }
     }
 
-    /// Activates `system` as a Mac's `activate` script does, so that the machine runs it.
-    pub(crate) fn activated(&self, system: StorePath) {
-        let mut held = self.held.lock();
-        held.state.current = system.clone();
-        held.ops.push(Op::Activated(system));
-    }
-
     /// Boots the system named by the profile from its counted entry if the machine was told to
     /// reboot and has not booted since. Returns whether it booted.
     pub(crate) fn rebooting(&self) -> bool {

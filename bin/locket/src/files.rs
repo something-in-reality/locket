@@ -5,8 +5,8 @@
 //! the directory as associated data. [`write`] writes a sealed file, and [`Directory::open`] opens
 //! it. The lockets of a chain share `modules/`, `users/` and `accounts/`, so a sealed file belongs
 //! to the key, not to one locket. Each deploy opens every sealed file that a host reads, and the
-//! manifest seals it to that host only, as the setting of the component that uses it
-//! ([`manifest::Manifest::declare`]).
+//! manifest seals it to that host only, as an item of the system component that places it on the
+//! host ([`manifest::Manifest::declare`]).
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
