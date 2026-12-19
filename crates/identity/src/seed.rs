@@ -531,9 +531,11 @@ impl Seed<Root> {
         let mut text = Zeroizing::new([b'\n'; 65]);
         hex::encode_to_slice(self.as_bytes(), &mut text[..64])
             .expect("32 bytes encode to 64 hex characters");
-        if let Some(directory) = path.parent() {
-            fs_err::create_dir_all(directory)?;
-        }
+        let directory = match path.parent() {
+            Some(directory) if !directory.as_os_str().is_empty() => directory,
+            _ => Path::new("."),
+        };
+        fs_err::create_dir_all(directory)?;
         let mut file = fs_err::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -541,6 +543,7 @@ impl Seed<Root> {
             .open(path)?;
         file.write_all(text.as_slice())?;
         file.sync_all()?;
+        fs_err::File::open(directory)?.sync_all()?;
         Ok(())
     }
 
