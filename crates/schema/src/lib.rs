@@ -23,12 +23,13 @@ pub use postcard_schema::Schema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+pub use declaration::retention;
 pub use hostname::Hostname;
 pub use identity::{self, Name};
 pub use report::Report;
 pub use topic::{Retention, TopicName};
 
-use declaration::{Declaration, Envelope};
+use declaration::Declaration;
 
 /// Returns the name and [`schema_hash`] of each type, one per line, for a test to pin.
 #[cfg(test)]
@@ -393,101 +394,6 @@ pub trait Event: Serialize + DeserializeOwned + Schema {
     }
 }
 
-/// The retention period, in seconds, of a topic with a periodic retention: thirty days.
-const PERIOD: u64 = 30 * 24 * 60 * 60;
-
-/// The lifetime, in seconds, of a certificate issued by an ACME CA: ninety days.
-/// `locket.certificate.v4` keeps an event for this long.
-const LIFETIME: u64 = 90 * 24 * 60 * 60;
-
-/// Returns whether the declaration allows a put of the key and the value, or the removal of the
-/// key if there is no value, by a component on the host, or by the operator if there is no host.
-/// A value must be the postcard encoding of the topic's event, and the key must be that event's
-/// key, or none for an event without one. A component's key must parse as the event's key and be
-/// allowed by [`Event::writes`]; the operator may write any key.
-type Writes = fn(&Declaration, Option<&Name>, Option<&str>, Option<&[u8]>) -> bool;
-
-/// One of locket's own topics: its retention, and who may write each key.
-struct Own {
-    topic: TopicName,
-    retention: Retention,
-    writes: Writes,
-}
-
-impl Own {
-    /// Returns the topic of `E`, with `retention` and keys of type `E::Key`.
-    fn keyed<E: Event>(retention: Retention) -> Own
-    where
-        E::Key: FromStr + fmt::Display,
-    {
-        Own {
-            topic: E::TOPIC,
-            retention,
-            writes: |declaration, host, key, value| {
-                let Some(key) = key else {
-                    return false;
-                };
-                let valued =
-                    |value| decode::<E>(value).is_ok_and(|event| event.key().to_string() == key);
-                value.is_none_or(valued)
-                    && host.is_none_or(|host| {
-                        (key.parse()).is_ok_and(|key| E::writes(declaration, host, &key))
-                    })
-            },
-        }
-    }
-
-    /// Returns the topic of `E`, whose events have no key.
-    fn keyless<E: Event<Key = ()>>(retention: Retention) -> Own {
-        Own {
-            topic: E::TOPIC,
-            retention,
-            writes: |declaration, host, key, value| {
-                key.is_none()
-                    && value.is_none_or(|value| decode::<E>(value).is_ok())
-                    && host.is_none_or(|host| E::writes(declaration, host, &()))
-            },
-        }
-    }
-}
-
-/// Returns each of locket's own topics.
-fn own() -> [Own; 7] {
-    [
-        Own::keyless::<Envelope>(Retention::Forever),
-        Own::keyed::<nix::Build>(Retention::Period(PERIOD)),
-        Own::keyed::<nix::Switch>(Retention::Period(PERIOD)),
-        Own::keyed::<kernel::Status>(Retention::Compact),
-        Own::keyless::<kernel::Diagnostic>(Retention::Period(PERIOD)),
-        Own::keyed::<certificate::Certificate>(Retention::Period(LIFETIME)),
-        Own::keyed::<certificate::Order>(Retention::Compact),
-    ]
-}
-
-/// Returns each of locket's own topics with its retention.
-pub fn retention() -> [(TopicName, Retention); 7] {
-    own().map(|own| (own.topic, own.retention))
-}
-
-/// Returns whether `declaration` allows `put` by `principal`. For one of locket's own topics, the
-/// topic's [`Own::writes`] decides for the operator and for a component on a host, by its host;
-/// a component at the operator's site has no host, so it writes none of their keys. A put to any
-/// other topic is allowed.
-fn writes<B>(declaration: &Declaration, principal: &Principal, put: &database::Put<B>) -> bool {
-    let mut own = own().into_iter();
-    let Some(own) = own.find(|own| own.topic == put.topic) else {
-        return true;
-    };
-    let host = match principal {
-        Principal::Operator => None,
-        Principal::Component(placement) => match &placement.site {
-            Site::Host(host) => Some(host),
-            Site::Operator => return false,
-        },
-    };
-    (own.writes)(declaration, host, put.key.as_deref(), put.value.as_deref())
-}
-
 /// Returns the postcard encoding of `value`.
 ///
 /// # Panics
@@ -528,6 +434,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::declaration::Envelope;
     use crate::test::{CLOUD, SITE};
 
     /// Checks that `event` decodes from its encoding as itself.
