@@ -20,9 +20,9 @@ use tests::{Exit, Op, Refusal, Sim, Verb, app, each_seed, expect, guest, host, l
 /// The canonical locket's hosts.
 const HOSTS: [Name; 3] = [LAPTOP, GUEST, CLOUD];
 
-/// The ten minutes from the design: a deploy that sees no progress for this long ends
-/// unfinished.
-const TEN_MINUTES: Duration = Duration::from_secs(600);
+/// The twenty minutes of the design, the command's `QUIET`: a deploy in which no host changes for
+/// this long ends unfinished.
+const TWENTY_MINUTES: Duration = Duration::from_secs(20 * 60);
 
 /// Returns the canonical locket with the relay `relay.example.org`, which issues the tokens that
 /// bucket access is federated from.
@@ -226,7 +226,7 @@ fn a_failed_build_fails_the_deploy_and_switches_no_host() {
 }
 
 #[test]
-fn a_deploy_nothing_moves_for_ten_minutes_is_unfinished() {
+fn a_deploy_in_which_no_host_changes_for_twenty_minutes_is_unfinished() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         sim.nix().change(&GUEST);
@@ -234,7 +234,7 @@ fn a_deploy_nothing_moves_for_ten_minutes_is_unfinished() {
         let started = tokio::time::Instant::now();
         let deployed = sim.run(deploy(true)).await;
         assert_matches!(deployed.exit, Ok(Exit::Unfinished));
-        assert!(started.elapsed() >= TEN_MINUTES);
+        assert!(started.elapsed() >= TWENTY_MINUTES);
     });
 }
 

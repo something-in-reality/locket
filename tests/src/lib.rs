@@ -87,9 +87,9 @@ use crate::vendors::{Cloudflare, Github, Google};
 /// The canonical locket, and the parts a test builds a locket of.
 pub use manifest::test::{app, guest, host, locket, machine};
 
-/// The simulated time a wait lasts before it fails. It is twenty minutes, so a wait outlasts a
-/// deploy, which ends after ten minutes without progress.
-pub const WAIT: Duration = Duration::from_secs(20 * 60);
+/// The simulated time a wait lasts before it fails. It is thirty minutes, so a wait outlasts a
+/// deploy, which ends unfinished once no host has changed for twenty minutes.
+pub const WAIT: Duration = Duration::from_secs(30 * 60);
 
 /// The time a simulation's clocks begin at: 2026-01-01T00:00:00Z.
 pub const EPOCH: Duration = Duration::from_secs(1_767_225_600);

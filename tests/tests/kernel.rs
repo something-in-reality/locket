@@ -439,7 +439,7 @@ fn a_component_whose_file_has_not_arrived_is_missing_until_it_arrives() {
 const VM: Name = Name::from_static("vm");
 
 #[test]
-fn adding_a_host_replaces_no_instance_on_the_other_hosts() {
+fn placing_an_app_on_a_new_host_replaces_none_of_its_instances_on_the_other_hosts() {
     each_seed(async || {
         let sim = running().await;
         sim.configure(|locket| {
@@ -562,7 +562,7 @@ fn the_kept_declaration_handed_again_changes_nothing() {
 }
 
 #[test]
-fn a_host_applies_a_declaration_published_on_the_log() {
+fn a_host_applies_a_declaration_published_in_the_database() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let serial = sim.declaration().serial + 1;
@@ -577,7 +577,7 @@ fn a_host_applies_a_declaration_published_on_the_log() {
 }
 
 #[test]
-fn a_host_starts_from_its_kept_declaration_without_the_log() {
+fn a_host_starts_from_its_stored_declaration_without_the_database() {
     each_seed(async || {
         let (sim, prover) = started(&[]).await;
         let guest = sim.host(&GUEST);
@@ -679,7 +679,7 @@ fn a_line_on_standard_error_is_a_diagnostic() {
 }
 
 #[test]
-fn lines_written_faster_than_the_log_takes_them_are_lost_and_counted_in_the_next_diagnostic() {
+fn lines_written_faster_than_the_database_takes_them_are_dropped_and_counted_in_the_next_diagnostic() {
     each_seed(async || {
         let sim = Sim::builder(with(&["probe"], &[GUEST]))
             .app("github:test/probe", "probe", PLAIN)

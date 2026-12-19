@@ -829,7 +829,7 @@ fn a_forever_topic_keeps_every_event() {
 }
 
 #[test]
-fn only_the_first_declaration_begins_the_database() {
+fn the_database_answers_once_the_first_declaration_exists() {
     each_seed(async || {
         let sim = Sim::builder(replicated()).undeclared().start().await;
         let status = sim.component(&kernel(GUEST)).topic::<Status>();
