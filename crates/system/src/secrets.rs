@@ -42,7 +42,7 @@ pub const DIRECTORY: &str = "/run/secrets";
 /// How often each token file is written again: twice during a token's one-hour lifetime.
 pub const REFRESH: Duration = Duration::from_secs(30 * 60);
 
-/// Held while [`place`] or [`refresh`] writes to [`DIRECTORY`], so that they write one at a time.
+/// Locked while [`place`] or [`refresh`] writes to [`DIRECTORY`], so that they write one at a time.
 static WRITING: futures::lock::Mutex<()> = futures::lock::Mutex::new(());
 
 /// The changes that [`place`] applies to the directory.

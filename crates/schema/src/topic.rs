@@ -27,9 +27,9 @@ const MAX_TOPIC: usize = 228;
 /// ```
 /// use schema::TopicName;
 ///
-/// const STATUS: TopicName = TopicName::from_static("locket.status.v4");
-/// assert_eq!("locket.status.v4".parse::<TopicName>()?, STATUS);
-/// for refused in ["", "locket.status", "Locket.status.v4", "locket.-status.v4", "locket:status@4"] {
+/// const STATUS: TopicName = TopicName::from_static("locket.status.v5");
+/// assert_eq!("locket.status.v5".parse::<TopicName>()?, STATUS);
+/// for refused in ["", "locket.status", "Locket.status.v5", "locket.-status.v5", "locket:status@5"] {
 ///     assert!(refused.parse::<TopicName>().is_err(), "{refused}");
 /// }
 /// # Ok::<(), schema::Error>(())
@@ -38,7 +38,7 @@ const MAX_TOPIC: usize = 228;
 /// A constant that is not a topic fails to compile:
 ///
 /// ```compile_fail,E0080
-/// const TOPIC: schema::TopicName = schema::TopicName::from_static("locket.Status.v4");
+/// const TOPIC: schema::TopicName = schema::TopicName::from_static("locket.Status.v5");
 /// ```
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,

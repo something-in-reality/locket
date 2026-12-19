@@ -42,8 +42,8 @@ pub enum Error {
         /// What the grammar expects, and the key's value.
         message: String,
     },
-    /// Text does not parse as the value it names: a secret's name or path, a user's name, a
-    /// module's part, or a component's place.
+    /// Text does not parse as the value it names, such as a secret's name or path, a user's
+    /// name, a module's part, or a component's place.
     #[error(transparent)]
     Parse(#[from] ParseError),
     /// The files declare no locket with the name.

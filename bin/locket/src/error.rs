@@ -32,8 +32,8 @@ pub enum Refusal {
     /// Another deploy published a declaration after the one this deploy read.
     #[error("another deploy published a newer declaration")]
     Superseded,
-    /// The locket's first deploy makes a guest that does not respond the database's host or a
-    /// replica. The database begins only once its host and every replica respond, and the guest's
+    /// The locket's first deploy names a guest that does not respond as the database's host or
+    /// a replica. The database begins only once its host and every replica respond, and the guest's
     /// Mac creates it only when it switches, which needs the database.
     #[error("a first deploy cannot create the guest `{guest}`, which the database needs")]
     Uncreated {

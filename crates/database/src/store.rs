@@ -776,7 +776,7 @@ impl<'a> Change<'a> {
     }
 
     /// Forgets each body of `released` that the store still records as released a day before
-    /// `time`: one held again since it was read is kept.
+    /// `time`: one referenced again since it was read is kept.
     fn forget(&mut self, time: u64, released: &[Hash]) -> Result<()> {
         for hash in released {
             if self.released.contains_key(hash) {

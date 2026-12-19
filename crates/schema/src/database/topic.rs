@@ -407,7 +407,7 @@ impl<V: DeserializeOwned, D: Database + Clone> Followed<V, D> {
     }
 
     /// Folds the subscription into the table until its bookmark is at or past `offset`, in the
-    /// same way as [`Subscription::reach`], making it again as [`Followed::changed`] does.
+    /// same way as [`Subscription::reach`], creating it again as [`Followed::changed`] does.
     ///
     /// # Errors
     ///
