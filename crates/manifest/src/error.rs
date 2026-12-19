@@ -89,9 +89,11 @@ pub enum Error {
     /// A topic is declared twice, by two components or by a component and locket itself.
     #[error("topic `{0}` is defined more than once")]
     StatedTwice(TopicName),
-    /// A component's grants are refused: an app is granted an escape, `unsafe` or `sockets`, or a
-    /// component's world imports `locket:kernel/proc` without the grant `unsafe`.
-    #[error("{}", refused(.component, *.grant))]
+    /// A component's grants or imports are refused: an app is granted `unsafe` or `sockets`,
+    /// imports one of locket's interfaces other than `locket:database/database` and
+    /// `locket:kernel/identity`, or is granted to write one of locket's topics; or a component's
+    /// world imports `locket:kernel/proc` without the grant `unsafe`.
+    #[error("{}", refused(.component, .grant))]
     Refused {
         /// The component.
         component: Name,
@@ -233,7 +235,7 @@ impl Error {
 }
 
 /// What the files refuse a component ([`Error::Refused`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     /// The grant `unsafe`, the host, to an app.
     Unsafe,
@@ -241,10 +243,15 @@ pub enum Refusal {
     Sockets,
     /// An import of `locket:kernel/proc` by a component without the grant `unsafe`.
     Proc,
+    /// An app's import of one of locket's interfaces other than `locket:database/database` and
+    /// `locket:kernel/identity`.
+    Import(String),
+    /// A grant to an app to write one of locket's topics.
+    Write(TopicName),
 }
 
 /// Returns the message of [`Error::Refused`] for `component` and `grant`.
-fn refused(component: &Name, grant: Refusal) -> String {
+fn refused(component: &Name, grant: &Refusal) -> String {
     match grant {
         Refusal::Unsafe => format!("app `{component}` is granted `unsafe`, which no app may have"),
         Refusal::Sockets => {
@@ -252,6 +259,12 @@ fn refused(component: &Name, grant: Refusal) -> String {
         }
         Refusal::Proc => {
             format!("`{component}` imports `locket:kernel/proc`, which requires the grant `unsafe`")
+        }
+        Refusal::Import(interface) => {
+            format!("app `{component}` imports `{interface}`, which no app may import")
+        }
+        Refusal::Write(topic) => {
+            format!("app `{component}` is granted to write `{topic}`, which no app may write")
         }
     }
 }

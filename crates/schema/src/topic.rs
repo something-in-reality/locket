@@ -115,6 +115,14 @@ identity::text!(
     |text| ParseError::new("topic", text)
 );
 
+impl TopicName {
+    /// Returns the topic's namespace, such as `locket` for `locket.status.v4`.
+    #[must_use]
+    pub fn namespace(&self) -> &str {
+        (self.0.split_once('.')).map_or(&self.0, |(namespace, _)| namespace)
+    }
+}
+
 /// How long a topic keeps its events, in Kafka's terms: forever, for a retention period, or,
 /// with compaction, the latest event of each key. `component.toml` configures it as
 /// `retention`, set to a period or `forever`, or as `compact = true`.

@@ -245,7 +245,7 @@ async fn a_peer_that_is_no_member_is_refused_at_the_connection_on_iroh() {
     .await;
     let sent = sent.expect("the stranger's call is refused in time");
     assert_matches!(sent, Err(schema::Error::Retry(_)));
-    let member = sim.component(&kernel(CLOUD));
+    let member = sim.component(&placed("edge", CLOUD));
     let sent = timeout(STEP, member.call(&kernel(GUEST), Declared { after: None })).await;
     let sent = sent.expect("the member's call is answered in time");
     assert_matches!(sent, Ok(kept) if !kept.is_empty());
@@ -255,7 +255,7 @@ async fn a_peer_that_is_no_member_is_refused_at_the_connection_on_iroh() {
 fn a_declaration_is_handed_by_a_member_and_admitted_by_its_signature() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let member = sim.component(&kernel(GUEST));
+        let member = sim.component(&placed("edge", GUEST));
         let serial = sim.declaration().serial + 1;
         let newer = sim.unstated(|declaration| declaration.serial = serial);
         for host in HOSTS {
@@ -289,7 +289,7 @@ fn a_host_with_no_declaration_takes_one_from_the_lockets_key_alone() {
         let serial = sim.declaration().serial;
         sim.host(&CLOUD).lose().await;
         let hand = || kept.clone();
-        let member = sim.component(&kernel(GUEST));
+        let member = sim.component(&placed("edge", GUEST));
         let handed = member.call(&kernel(CLOUD), hand()).await;
         assert_matches!(handed, Err(schema::Error::Retry(_)));
         assert_eq!(sim.host(&CLOUD).serial(), None);
@@ -748,7 +748,7 @@ fn a_database_store_that_does_not_open_is_not_running_until_it_opens() {
 fn a_request_to_an_unreached_host_is_answered_retry() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let guest = sim.component(&kernel(GUEST));
+        let guest = sim.component(&placed("edge", GUEST));
         assert_matches!(
             guest.call(&kernel(CLOUD), Declared { after: None }).await,
             Ok(_)
@@ -763,7 +763,7 @@ fn a_request_to_an_unreached_host_is_answered_retry() {
 fn a_request_before_any_declaration_is_answered_retry() {
     each_seed(async || {
         let sim = Sim::builder(locket()).undeclared().start().await;
-        let guest = sim.component(&kernel(GUEST));
+        let guest = sim.component(&placed("edge", GUEST));
         let undeclared = guest.call(&kernel(CLOUD), Declared { after: None }).await;
         assert_matches!(undeclared, Err(schema::Error::Retry(_)));
     });

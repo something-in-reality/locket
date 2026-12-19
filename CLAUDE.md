@@ -241,7 +241,9 @@ same style.
   cannot tell the difference.
 - `unsafe` is the grant of the host, as `sockets` is the grant of the network: a component with it
   runs any program as the kernel's user, root, and reads and writes every file. Only the
-  release's system components and `shell` have it; an app has neither.
+  release's system components and `shell` have it; an app has neither. Nor does an app import any
+  of locket's interfaces but `locket:database/database` and `locket:kernel/identity`, or write
+  any of locket's topics.
 
 ## The kernel
 
@@ -289,7 +291,8 @@ exactly what the newest signed declaration specifies.
   with postcard; each `stream` among the values is a separate QUIC stream. The instances of
   `database` reach each other this way too, with the requests of `locket:database/peer`: forwarding
   and replication. A component that imports an interface it also exports reaches its own instance on
-  the host that its request's first value names.
+  the host that its request's first value names, and no other component is admitted to that
+  interface.
 - An endpoint is a member if the declaration lists its key or its key is the locket's key. A
   host with no declaration has the locket's key as its only member. Connections are accepted only
   from members, and each member may hold a bounded number of connections. A component's request,

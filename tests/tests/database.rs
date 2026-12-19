@@ -22,7 +22,7 @@ use schema::declaration::{Envelope, Mode, Platform};
 use schema::kernel::{Diagnostic, Ended, State, Status};
 use schema::native::{self, KERNEL};
 use schema::nix::{Build, BuildError, BuildStage, Stage, Switch, SwitchError};
-use schema::test::{CLOUD, GUEST, HOSTNAME};
+use schema::test::{CLOUD, GUEST, HOSTNAME, LAPTOP};
 use schema::{Event as _, Hostname, Name, Placement, Site, TopicName};
 use tests::guests::probe::bindings::test::probe::probe as guest;
 use tests::guests::probe::{Append, Read};
@@ -860,17 +860,6 @@ fn a_stranger_reaches_no_member() {
     });
 }
 
-/// Starts the canonical locket with a probe granted to write `topics` on `cloud`, the primary, and
-/// on `guest`, and returns the probe's placement on each.
-async fn writer(topics: &[TopicName]) -> (Sim, [Placement; 2]) {
-    let topics: Vec<(&TopicName, Mode)> = topics.iter().map(|topic| (topic, Mode::Write)).collect();
-    let sim = Sim::builder(with_apps(&[("writer", &[CLOUD, GUEST])]))
-        .app("github:test/writer", "probe", &granted(&topics, ""))
-        .start()
-        .await;
-    (sim, [placed("writer", CLOUD), placed("writer", GUEST)])
-}
-
 /// Returns `put`, which has no body, as a client appends it.
 fn sent(put: &Put<()>) -> Put<Contents> {
     put.clone().map_body(|()| contents(b""))
@@ -910,7 +899,8 @@ async fn denied(sim: &Sim, author: &Placement, put: Put<()>) {
 #[test]
 fn a_hosts_component_cannot_write_another_hosts_status() {
     each_seed(async || {
-        let (sim, [_, guest]) = writer(&[Status::TOPIC]).await;
+        let sim = Sim::new(locket()).await;
+        let guest = kernel(GUEST);
         let declaration = sim.declaration();
         let status = |host: &Name| Put::set(&schema::test::status(&declaration, host));
         denied(&sim, &guest, status(&CLOUD)).await;
@@ -921,7 +911,8 @@ fn a_hosts_component_cannot_write_another_hosts_status() {
 #[test]
 fn a_hosts_component_cannot_write_another_hosts_switch() {
     each_seed(async || {
-        let (sim, [_, guest]) = writer(&[Switch::TOPIC]).await;
+        let sim = Sim::new(locket()).await;
+        let guest = placed("nixos", GUEST);
         let serial = sim.declaration().serial;
         let switch = |host: Name| {
             Put::set(&Switch {
@@ -937,9 +928,10 @@ fn a_hosts_component_cannot_write_another_hosts_switch() {
 }
 
 #[test]
-fn a_host_that_is_no_builder_cannot_record_a_build() {
+fn a_builder_of_another_platform_cannot_record_a_build() {
     each_seed(async || {
-        let (sim, [cloud, guest]) = writer(&[Build::TOPIC]).await;
+        let sim = Sim::new(locket()).await;
+        let (laptop, guest) = (placed("nix", LAPTOP), placed("nix", GUEST));
         let declaration = sim.declaration();
         let system = declaration.hosts[&CLOUD].system.as_ref().expect("a system");
         let build = Put::set(&Build {
@@ -947,7 +939,7 @@ fn a_host_that_is_no_builder_cannot_record_a_build() {
             serial: declaration.serial,
             stage: BuildStage::Done(Err(BuildError::Rejected(String::from("forged")))),
         });
-        denied(&sim, &cloud, build.clone()).await;
+        denied(&sim, &laptop, build.clone()).await;
         written(&sim, &guest, build).await;
     });
 }
@@ -955,7 +947,8 @@ fn a_host_that_is_no_builder_cannot_record_a_build() {
 #[test]
 fn a_host_that_is_not_the_orderer_cannot_publish_a_certificate() {
     each_seed(async || {
-        let (sim, [cloud, guest]) = writer(&[Certificate::TOPIC]).await;
+        let sim = Sim::new(locket()).await;
+        let (cloud, guest) = (placed("edge", CLOUD), placed("edge", GUEST));
         let certificate = Put::set(&Certificate {
             name: HOSTNAME,
             chain: String::from("-----BEGIN CERTIFICATE-----"),

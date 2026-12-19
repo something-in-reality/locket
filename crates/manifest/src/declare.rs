@@ -8,7 +8,7 @@ use p256::pkcs8::{EncodePrivateKey as _, LineEnding};
 use schema::certificate::Certificate;
 use schema::declaration::{self, Declaration, Item, Mode, Platform};
 use schema::edge::{self, Table};
-use schema::interface::nix::CACHE;
+use schema::interface::{self, nix::CACHE};
 use schema::nix::Switch;
 use schema::nix::narinfo::CacheKey;
 use schema::provider::dns::Kind;
@@ -170,11 +170,12 @@ impl Manifest<'_> {
     /// # Errors
     ///
     /// Returns [`Error::ReservedHost`] for a host named [`OPERATOR`], [`Error::Databases`] unless
-    /// exactly one host has the role `database`, [`Error::Unbuildable`] for a host
-    /// whose platform has no builder, [`Error::Reserved`] for an app with the name of a component of
-    /// locket, [`Error::Runs`] for an app whose `component.toml` sets `runs`, [`Error::Refused`]
-    /// for an app granted `unsafe` or `sockets`, the errors of [`Definition::grants`], the errors
-    /// of `networks` for the served hostnames,
+    /// exactly one host has the role `database`, [`Error::Unbuildable`] for a host whose platform
+    /// has no builder, [`Error::Reserved`] for an app with the name of a component of locket,
+    /// [`Error::Runs`] for an app whose `component.toml` sets `runs`, [`Error::Refused`] for an
+    /// app granted `unsafe`, `sockets` or a write to one of locket's topics, or importing one of
+    /// locket's interfaces but the database and identity, the errors of [`Definition::grants`],
+    /// the errors of `networks` for the served hostnames,
     /// [`Error::Served`] for hostnames that form no port table ([`Table::of`]),
     /// [`Error::StatedTwice`] for a topic declared twice, [`Error::Settled`] for a setting that
     /// locket provides, the errors of [`secrets`](Manifest::secrets), [`Error::Unprovided`] for a
@@ -246,12 +247,7 @@ impl Manifest<'_> {
             if definition.component.runs != Runs::Placed {
                 return Err(Error::Runs(name.clone()));
             }
-            let grants = &definition.component.grants;
-            let escapes = [
-                (grants.r#unsafe, Refusal::Unsafe),
-                (grants.sockets, Refusal::Sockets),
-            ];
-            if let Some((_, grant)) = escapes.into_iter().find(|(granted, _)| *granted) {
+            if let Some(grant) = refusal(definition) {
                 return Err(Error::Refused {
                     component: name.clone(),
                     grant,
@@ -643,6 +639,44 @@ fn seal(component: &mut declaration::Component, item: String, host: Name, sealed
 /// The setting of a provider that contains its vendor's token.
 const TOKEN: &str = "token";
 
+/// The interfaces of locket that an app may import, besides those the kernel serves under a
+/// grant: the database, and the identity of its caller.
+const OPEN: [&str; 2] = [interface::database::DATABASE, interface::kernel::IDENTITY];
+
+/// Returns what the files refuse the app that `definition` defines: the grants `unsafe` and
+/// `sockets`, which no app has; an import of one of locket's interfaces but [`OPEN`]'s, which
+/// release components export to each other and to the operator; and a grant to write one of
+/// locket's topics, which only locket's components and the operator write.
+fn refusal(definition: &Definition) -> Option<Refusal> {
+    let grants = &definition.component.grants;
+    if grants.r#unsafe {
+        return Some(Refusal::Unsafe);
+    }
+    if grants.sockets {
+        return Some(Refusal::Sockets);
+    }
+    let internal = |import: &&String| {
+        import.starts_with("locket:")
+            && !OPEN
+                .iter()
+                .any(|open| unversioned(open) == unversioned(import))
+    };
+    if let Some(import) = definition.world.imports.iter().find(internal) {
+        return Some(Refusal::Import(import.clone()));
+    }
+    let lockets = |(topic, how): (&TopicName, &Mode)| {
+        (*how == Mode::Write && topic.namespace() == "locket").then(|| topic.clone())
+    };
+    grants.topics.iter().find_map(lockets).map(Refusal::Write)
+}
+
+/// Returns `interface`, an interface with its version, without its version.
+fn unversioned(interface: &str) -> &str {
+    interface
+        .split_once('@')
+        .map_or(interface, |(name, _)| name)
+}
+
 /// Returns the component `name`, defined by `definition`, run from `source` on the hosts of
 /// `placed` and, if it says so, at the operator's site, with the settings `values` and no item.
 ///
@@ -833,8 +867,9 @@ mod tests {
 
     use identity::Credential;
     use p256::pkcs8::DecodePrivateKey as _;
-    use schema::declaration::{self, Declaration, Item, Mode, Platform, World};
+    use schema::declaration::{self, Declaration, Envelope, Item, Mode, Platform, World};
     use schema::edge::Conflict;
+    use schema::interface;
     use schema::kernel::Status;
     use schema::provider::bucket::BucketAccess;
     use schema::provider::dns::Kind;
@@ -1007,6 +1042,54 @@ mod tests {
         assert_matches!(
             fixture.declare(),
             Err(Error::Refused { component, grant: Refusal::Sockets }) if component == SITE
+        );
+    }
+
+    #[test]
+    fn an_app_imports_none_of_lockets_interfaces_but_the_database_and_identity() {
+        let internal = [
+            interface::nix::COPY,
+            interface::nix::CACHE,
+            interface::edge::EDGE,
+            interface::shell::SHELL,
+            interface::kernel::APPS,
+            interface::kernel::HOST,
+            interface::kernel::PROC,
+            interface::database::PEER,
+        ];
+        for import in internal {
+            let mut fixture = Fixture::new();
+            let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
+            flake.definition.world.imports.push(import.to_owned());
+            let refused = Refusal::Import(import.to_owned());
+            assert_matches!(
+                fixture.declare(),
+                Err(Error::Refused { component, grant }) if component == SITE && grant == refused,
+                "{import}"
+            );
+        }
+        let mut fixture = Fixture::new();
+        let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
+        let open = [interface::database::DATABASE, interface::kernel::IDENTITY];
+        (flake.definition.world.imports).extend(open.map(str::to_owned));
+        assert_matches!(fixture.declare(), Ok(_));
+    }
+
+    #[test]
+    fn an_app_granted_to_write_a_topic_of_lockets_is_refused() {
+        let mut fixture = Fixture::new();
+        let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
+        let topics = &mut flake.definition.component.grants.topics;
+        topics.insert(Envelope::TOPIC, Mode::Read);
+        assert_matches!(fixture.declare(), Ok(_));
+        let mut fixture = Fixture::new();
+        let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
+        let topics = &mut flake.definition.component.grants.topics;
+        topics.insert(Envelope::TOPIC, Mode::Write);
+        assert_matches!(
+            fixture.declare(),
+            Err(Error::Refused { component, grant: Refusal::Write(topic) })
+                if component == SITE && topic == Envelope::TOPIC
         );
     }
 

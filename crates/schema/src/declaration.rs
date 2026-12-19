@@ -172,6 +172,11 @@ impl Event for Envelope {
     type Key = ();
 
     fn key(&self) {}
+
+    /// Returns `false`: only the operator, the command, publishes a declaration.
+    fn writes(_: &Declaration, _: &Name, (): &()) -> bool {
+        false
+    }
 }
 
 /// The configuration of the whole system: hosts, components, topics, and, through the
@@ -777,15 +782,20 @@ impl Declaration {
     ///
     /// The operator, the command, may send any request. A component may send it if the
     /// declaration assigns the component to its site, its world imports `interface`, and
-    /// `target` exports it, that is, if a route binds its import to `target`.
+    /// `target` exports it, that is, if a route binds its import to `target`. An interface that
+    /// `target` also imports, such as `locket:database/peer`, is one between the instances of
+    /// `target`: only `target` itself may send it.
     pub fn admits(&self, principal: &Principal, target: &str, interface: &str) -> bool {
         match principal {
             Principal::Operator => true,
             Principal::Component(placement) => {
+                let peers = |target: &Component| lists(&target.instance.world.imports, interface);
                 self.places(placement)
                     && self
                         .routes(&placement.component, interface)
                         .contains(&target)
+                    && (placement.component == target
+                        || !self.components.get(target).is_some_and(peers))
             }
         }
     }
@@ -1097,13 +1107,33 @@ mod tests {
                     for &interface in &interfaces {
                         let routed = sender.runs_at(site)
                             && sender.instance.world.imports.contains(interface)
-                            && exporter.instance.world.exports.contains(interface);
+                            && exporter.instance.world.exports.contains(interface)
+                            && (name == target
+                                || !exporter.instance.world.imports.contains(interface));
                         let admitted = declaration.admits(&principal, target, interface);
                         assert_eq!(admitted, routed, "{principal} to {target} by {interface}");
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn an_interface_its_target_also_imports_is_admitted_from_the_target_alone() {
+        let mut declaration = declaration();
+        let peer = interface::database::PEER;
+        let site = declaration.components.get_mut(&SITE).expect("the app");
+        site.instance.world.imports.push(peer.to_owned());
+        let on_cloud = |component: Name| {
+            Principal::Component(Placement {
+                component,
+                site: Site::Host(CLOUD),
+            })
+        };
+        assert!(!declaration.admits(&on_cloud(SITE), &DATABASE, peer));
+        assert!(declaration.admits(&on_cloud(DATABASE), &DATABASE, peer));
+        let database = interface::database::DATABASE;
+        assert!(declaration.admits(&on_cloud(KERNEL), &DATABASE, database));
     }
 
     #[test]
@@ -1304,6 +1334,17 @@ mod tests {
         }
         let note = put(&notes, Some("cloud"), Some(vec![1]));
         assert!(declaration.writes(&kernel(&GUEST), &note));
+    }
+
+    #[test]
+    fn only_the_operator_publishes_a_declaration() {
+        let declaration = crate::test::declaration();
+        let (envelope, _) = Envelope::seal(&declaration, &crate::test::root(0).child(&LOCKET));
+        let published = put(&Envelope::TOPIC, None, Some(crate::encode(&envelope)));
+        assert!(declaration.writes(&Principal::Operator, &published));
+        for host in [CLOUD, GUEST, LAPTOP] {
+            assert!(!declaration.writes(&kernel(&host), &published), "{host}");
+        }
     }
 
     #[test]
