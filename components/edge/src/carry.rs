@@ -1,7 +1,7 @@
 //! A connection carried to the host that serves it, through `locket:edge`, or served here.
 //!
-//! The edge that accepts a connection decides where it goes ([`Target`]) and which PROXY protocol
-//! header it begins with ([`header`]); the edge of the target's host checks the target against
+//! The edge that accepts a connection decides where it goes (`locket:edge`'s [`Target`]) and which
+//! PROXY protocol header it begins with ([`header`]); the edge of the target's host checks the target against
 //! its own declaration (`accept`): a port must be one its host's hostnames are forwarded to, the
 //! challenge needs this host to be the orderer, and the internet needs it to be an edge.
 
@@ -15,20 +15,10 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 use wit_bindgen::StreamReader;
 
 use crate::bindings::locket::edge::edge as peer;
+pub(crate) use crate::bindings::locket::edge::edge::Target;
 use crate::bindings::wit_stream;
 use crate::refusal::Refusal;
 use crate::state::{self, Served};
-
-/// Where a carried connection goes on the host that serves it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Target {
-    /// A port of the host's loopback address that a hostname of the host is forwarded to.
-    Port(u16),
-    /// The responder of the ACME challenges in progress, on the orderer.
-    Challenge,
-    /// A host on the internet, by name or address, and its port, from an edge.
-    Internet(String, u16),
-}
 
 /// A target, connected.
 pub(crate) enum Opened {
@@ -48,7 +38,7 @@ pub(crate) enum Opened {
 /// # Panics
 ///
 /// Never panics: the addresses are of one family, and each field fits its length.
-pub fn header(
+pub(crate) fn header(
     client: SocketAddr,
     server: SocketAddr,
     name: Option<&Hostname>,
@@ -99,11 +89,6 @@ pub(crate) async fn open(host: &Name, target: Target, header: Option<Vec<u8>>) -
         return Ok(open_here(&served, target, header.as_deref()).await?);
     }
     let (writer, reader) = wit_stream::new::<u8>();
-    let target = match target {
-        Target::Port(port) => peer::Target::Port(port),
-        Target::Challenge => peer::Target::Challenge,
-        Target::Internet(name, port) => peer::Target::Internet((name, port)),
-    };
     let returned = peer::connect(host.to_string(), target, header, reader).await?;
     Ok(Opened::Carried(Duplex::new(returned, writer)))
 }
@@ -139,7 +124,7 @@ async fn open_here(
         Target::Port(port) => Err(Refusal::Unforwarded(port)),
         Target::Challenge if served.orders() => Ok(Opened::Challenge),
         Target::Challenge => Err(Refusal::Unordering),
-        Target::Internet(name, port) if served.edge() => {
+        Target::Internet((name, port)) if served.edge() => {
             let socket = crate::out::connect(&name, port).await;
             let socket = socket.map_err(|code| Refusal::Unreached {
                 target: format!("{name}:{port}"),

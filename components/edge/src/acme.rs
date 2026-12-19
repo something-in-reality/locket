@@ -34,15 +34,15 @@ use crate::hello::ACME_TLS;
 use crate::state;
 
 /// The item that holds the orderer's ACME account key, as PKCS #8 in PEM.
-pub const ACCOUNT_KEY: &str = "account-key";
+pub(crate) const ACCOUNT_KEY: &str = "account-key";
 
 /// The setting that holds the URL of the ACME directory.
-pub const DIRECTORY: &str = "directory";
+pub(crate) const DIRECTORY: &str = "directory";
 
 /// The waits between two polls of an order whose challenge the CA has not validated yet: a
 /// second, doubled with each poll up to fifteen seconds, for five minutes in all. An order still
 /// pending then is unissued.
-pub const ORDER_POLLS: ExponentialBuilder = ExponentialBuilder::new()
+pub(crate) const ORDER_POLLS: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_secs(1))
     .with_max_delay(Duration::from_secs(15))
     .without_max_times()
@@ -50,7 +50,7 @@ pub const ORDER_POLLS: ExponentialBuilder = ExponentialBuilder::new()
 
 /// The waits between two polls of an order for its certificate: fifteen seconds, twenty times.
 /// An order with no certificate then is unissued.
-pub const CERTIFICATE_POLLS: ConstantBuilder = ConstantBuilder::new()
+pub(crate) const CERTIFICATE_POLLS: ConstantBuilder = ConstantBuilder::new()
     .with_delay(Duration::from_secs(15))
     .with_max_times(20);
 
@@ -59,7 +59,7 @@ const HANDSHAKE: Duration = Duration::from_secs(10);
 
 /// Why an order ended without a certificate.
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub(crate) enum Error {
     /// The CA refused a request, or did not answer.
     #[error("ACME request failed")]
     Acme(#[from] instant_acme::Error),
@@ -93,7 +93,7 @@ pub enum Error {
 ///
 /// Returns [`Error::Unkeyed`] if `pem` holds no PKCS #8 key, and [`Error::Acme`] if the CA refuses
 /// the account.
-pub async fn account(directory: &str, pem: &[u8]) -> Result<Account, Error> {
+pub(crate) async fn account(directory: &str, pem: &[u8]) -> Result<Account, Error> {
     let der = PrivatePkcs8KeyDer::from_pem_slice(pem).map_err(Error::Unkeyed)?;
     let key = instant_acme::Key::from_pkcs8_der(der.clone_key())?;
     let (account, _) = Account::builder_with_http(Box::new(Http))
@@ -108,7 +108,7 @@ pub async fn account(directory: &str, pem: &[u8]) -> Result<Account, Error> {
 /// # Errors
 ///
 /// Returns [`Error`] for the step that failed.
-pub async fn order(account: &Account, name: &Hostname, key: &Key) -> Result<String, Error> {
+pub(crate) async fn order(account: &Account, name: &Hostname, key: &Key) -> Result<String, Error> {
     let answering = Answering(name.clone());
     let identifiers = [Identifier::Dns(name.to_string())];
     let mut order = account.new_order(&NewOrder::new(&identifiers)).await?;

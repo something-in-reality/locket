@@ -23,7 +23,7 @@ use wit_bindgen::{FutureReader, StreamReader, StreamResult, StreamWriter};
 const READ: usize = 64 * 1024;
 
 /// A socket listening on one address, which yields the connections it accepts.
-pub struct Listener {
+pub(crate) struct Listener {
     accepted: StreamReader<TcpSocket>,
 }
 
@@ -40,7 +40,7 @@ impl Listener {
     ///
     /// Returns the [`ErrorCode`] of `wasi:sockets` if the component cannot listen on the address:
     /// its grant does not name the port, or another socket is bound to it.
-    pub fn bind(address: SocketAddr) -> Result<Listener, ErrorCode> {
+    pub(crate) fn bind(address: SocketAddr) -> Result<Listener, ErrorCode> {
         let address = socket_address(address);
         let listen = || -> Result<StreamReader<TcpSocket>, ErrorCode> {
             let socket = TcpSocket::create(family(&address))?;
@@ -52,9 +52,17 @@ impl Listener {
         })
     }
 
-    /// Returns the next accepted connection, or `None` once the listener has ended.
-    pub async fn accept(&mut self) -> Option<Tcp> {
-        self.accepted.next().await.map(Tcp::new)
+    /// Serves each connection the listener accepts with the task `serve` returns for it, for as
+    /// long as the component runs.
+    pub(crate) fn serve<F: Future<Output = ()> + 'static>(
+        mut self,
+        serve: impl Fn(Tcp) -> F + 'static,
+    ) {
+        wit_bindgen::spawn_local(async move {
+            while let Some(socket) = self.accepted.next().await {
+                wit_bindgen::spawn_local(serve(Tcp::new(socket)));
+            }
+        });
     }
 }
 
@@ -128,7 +136,7 @@ enum Write {
 /// A connection over two streams of bytes: the stream it receives, read one buffer at a time, and
 /// the stream it sends, written one buffer behind the caller. Shutting it down ends the stream it
 /// sends.
-pub struct Duplex {
+pub(crate) struct Duplex {
     read: Read,
     buffer: Vec<u8>,
     position: usize,
@@ -143,7 +151,7 @@ impl fmt::Debug for Duplex {
 
 impl Duplex {
     /// Returns the connection that reads `received` and writes `sent`.
-    pub fn new(received: StreamReader<u8>, sent: StreamWriter<u8>) -> Duplex {
+    pub(crate) fn new(received: StreamReader<u8>, sent: StreamWriter<u8>) -> Duplex {
         Duplex {
             read: Read::Idle(received),
             buffer: Vec::new(),
@@ -157,7 +165,7 @@ impl Duplex {
     /// A server that reads the first message of a protocol to decide how to serve the
     /// connection, such as the server name in a ClientHello, returns the message so that the
     /// handler that serves the connection reads it.
-    pub fn unread(&mut self, bytes: &[u8]) {
+    pub(crate) fn unread(&mut self, bytes: &[u8]) {
         let mut buffer = Vec::with_capacity(bytes.len() + self.buffer.len() - self.position);
         buffer.extend_from_slice(bytes);
         buffer.extend_from_slice(&self.buffer[self.position..]);
@@ -180,7 +188,7 @@ impl Duplex {
 }
 
 /// A connected socket: a [`Duplex`] over the streams the socket receives and sends.
-pub struct Tcp {
+pub(crate) struct Tcp {
     duplex: Duplex,
     // The socket and the futures of both directions are kept for the lifetime of the connection.
     socket: TcpSocket,
@@ -200,7 +208,7 @@ impl Tcp {
     /// # Errors
     ///
     /// Returns the [`ErrorCode`] of `wasi:sockets` if the connection fails.
-    pub async fn connect(address: SocketAddr) -> Result<Tcp, ErrorCode> {
+    pub(crate) async fn connect(address: SocketAddr) -> Result<Tcp, ErrorCode> {
         let address = socket_address(address);
         let socket = TcpSocket::create(family(&address))?;
         socket.connect(address).await?;
@@ -212,7 +220,7 @@ impl Tcp {
     /// # Errors
     ///
     /// Returns the [`ErrorCode`] of `wasi:sockets` if the socket is no longer connected.
-    pub fn peer(&self) -> Result<SocketAddr, ErrorCode> {
+    pub(crate) fn peer(&self) -> Result<SocketAddr, ErrorCode> {
         let address = self.socket.get_remote_address()?;
         Ok(socket_addr(address))
     }
@@ -223,14 +231,14 @@ impl Tcp {
     /// # Errors
     ///
     /// Returns the [`ErrorCode`] of `wasi:sockets` if the socket is no longer bound.
-    pub fn local(&self) -> Result<SocketAddr, ErrorCode> {
+    pub(crate) fn local(&self) -> Result<SocketAddr, ErrorCode> {
         let address = self.socket.get_local_address()?;
         Ok(socket_addr(address))
     }
 
     /// Inserts `bytes` before the unread data, so the next reads return them first
     /// ([`Duplex::unread`]).
-    pub fn unread(&mut self, bytes: &[u8]) {
+    pub(crate) fn unread(&mut self, bytes: &[u8]) {
         self.duplex.unread(bytes);
     }
 

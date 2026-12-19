@@ -1,5 +1,5 @@
-//! A connection with tokio's I/O traits as hyper's, a connection that ends once idle, and the
-//! copying of a connection both ways.
+//! A connection that ends once idle, the copying of a connection both ways, a deadline, and the
+//! count of the connections the edge serves at once.
 
 use std::io;
 use std::pin::Pin;
@@ -7,62 +7,6 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-
-/// The size of the buffer through which hyper reads a connection.
-const BUFFER: usize = 16 * 1024;
-
-/// A connection with tokio's `AsyncRead` and `AsyncWrite` as hyper's `Read` and `Write`. Bytes
-/// are read through a buffer of its own: hyper's cursor is filled without `unsafe` only by a copy.
-#[derive(Debug)]
-pub(crate) struct Hyper<T> {
-    io: T,
-    buffer: Box<[u8]>,
-}
-
-impl<T> Hyper<T> {
-    /// Returns `io` with hyper's traits.
-    pub(crate) fn new(io: T) -> Hyper<T> {
-        Hyper {
-            io,
-            buffer: vec![0; BUFFER].into_boxed_slice(),
-        }
-    }
-}
-
-impl<T: AsyncRead + Unpin> hyper::rt::Read for Hyper<T> {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        mut cursor: hyper::rt::ReadBufCursor<'_>,
-    ) -> Poll<io::Result<()>> {
-        let this = self.get_mut();
-        let length = cursor.remaining().min(this.buffer.len());
-        let mut read = ReadBuf::new(&mut this.buffer[..length]);
-        let polled = Pin::new(&mut this.io).poll_read(cx, &mut read);
-        if let Poll::Ready(Ok(())) = polled {
-            cursor.put_slice(read.filled());
-        }
-        polled
-    }
-}
-
-impl<T: AsyncWrite + Unpin> hyper::rt::Write for Hyper<T> {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        data: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.get_mut().io).poll_write(cx, data)
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().io).poll_flush(cx)
-    }
-
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().io).poll_shutdown(cx)
-    }
-}
 
 /// Copies `one` to `other` and `other` to `one` until both have ended, ending each side's
 /// writing when the other side's reading ends.

@@ -868,6 +868,7 @@ dependencies = [
  "http-body-util",
  "httparse",
  "hyper",
+ "hyper-util",
  "instant-acme",
  "locket",
  "proxy-header",

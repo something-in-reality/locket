@@ -29,6 +29,8 @@ http.workspace = true
 http-body.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "server", "http1"] }
+# `TokioIo`: tokio's I/O traits as hyper's.
+hyper-util.workspace = true
 # TLS in and out, with aws-lc-rs.
 rustls.workspace = true
 rustls-pki-types = { workspace = true, features = ["alloc"] }

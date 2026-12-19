@@ -46,9 +46,10 @@ const ORDERS: ExponentialBuilder = ExponentialBuilder::new()
 ///
 /// Returns the error that ended it.
 pub(crate) async fn run() -> Error {
-    let host: Option<Name> = locket::optional_setting(setting::HOST).ok().flatten();
-    let Some(host) = host else {
-        return pending().await;
+    let host = match locket::optional_setting::<Name>(setting::HOST) {
+        Ok(Some(host)) => host,
+        Ok(None) => return pending().await,
+        Err(error) => return error,
     };
     loopback(proxy::PROXY, proxy::listen);
     loopback(relay::RELAY_ACCESS, relay::listen);
@@ -219,7 +220,7 @@ impl Orders {
                     continue;
                 }
                 Err(error) => {
-                    eprintln!("the key of `{name}` is not used: {error}");
+                    eprintln!("the key of `{name}` is not used: {}", Report::new(&error));
                     continue;
                 }
             };
@@ -287,8 +288,8 @@ impl Orders {
                 .map_err(|error| Unordered::Setting(acme::DIRECTORY, error))?;
             let item = |error| Unordered::Item(acme::ACCOUNT_KEY, error);
             let opened = locket::identity::open(acme::ACCOUNT_KEY.to_owned()).await;
-            let unheld = || Error::Reject("not sealed to this host".to_owned());
-            let pem = opened.map_err(item)?.ok_or_else(|| item(unheld()))?;
+            let opened = opened.map_err(|error| Unordered::Item(acme::ACCOUNT_KEY, error))?;
+            let pem = opened.ok_or(Unordered::Unsealed(acme::ACCOUNT_KEY))?;
             self.account = Some(acme::account(&directory, &pem).await?);
         }
         let account = self.account.as_ref().expect("the account is open");
@@ -333,3 +334,6 @@ mod tests {
         );
     }
 }
+    /// An item of the orderer's account is not sealed to this host.
+    #[error("the item `{0}` is not sealed to this host")]
+    Unsealed(&'static str),

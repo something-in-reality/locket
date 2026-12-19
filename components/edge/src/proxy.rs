@@ -1,5 +1,5 @@
 //! The proxy for host software: HTTP `CONNECT` (RFC 9110 §9.3.6) and SOCKS5 `CONNECT` (RFC 1928)
-//! on a port of each host's loopback address, the setting [`PROXY`]. Its first byte tells one from
+//! on a port of each host's loopback address, the setting `PROXY`. Its first byte tells one from
 //! the other: SOCKS5 begins with its version, 5.
 //!
 //! A client is a unit of the host's software that `locket.egress` lists. It presents the unit's
@@ -29,7 +29,7 @@ use crate::state::{self, Served};
 use crate::tcp::{Listener, Tcp};
 
 /// The setting that holds the proxy's port.
-pub const PROXY: &str = "proxy";
+pub(crate) const PROXY: &str = "proxy";
 
 /// The version of SOCKS this proxy speaks.
 const SOCKS: u8 = 5;
@@ -54,9 +54,9 @@ pub type Read<T> = std::result::Result<Option<(T, usize)>, Answer>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Credentials {
     /// The user: a unit's name.
-    pub user: String,
+    pub(crate) user: String,
     /// The password: the unit's token.
-    pub password: String,
+    pub(crate) password: String,
 }
 
 /// An HTTP `CONNECT` request: its destination, and the credentials of its
@@ -64,9 +64,9 @@ pub struct Credentials {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Connect {
     /// Where the client asks to connect.
-    pub destination: Destination,
+    pub(crate) destination: Destination,
     /// The credentials it presents.
-    pub credentials: Option<Credentials>,
+    pub(crate) credentials: Option<Credentials>,
 }
 
 /// The proxy's answer to a client that asked for a connection.
@@ -90,7 +90,7 @@ impl Answer {
     /// Returns the answer as SOCKS5 replies to a request (RFC 1928 §6); for
     /// [`Answer::Unoffered`], as it answers a greeting with no method it accepts (§3); and for
     /// [`Answer::Unauthenticated`], as RFC 1929 answers a username and password.
-    pub fn socks(self) -> Vec<u8> {
+    pub(crate) fn socks(self) -> Vec<u8> {
         let reply = match self {
             Answer::Connected => 0,
             Answer::Forbidden => 2,
@@ -104,7 +104,7 @@ impl Answer {
 
     /// Returns the answer as HTTP's status line, with the `Proxy-Authenticate` field of
     /// `407 Proxy Authentication Required`.
-    pub fn http(self) -> Vec<u8> {
+    pub(crate) fn http(self) -> Vec<u8> {
         let status = match self {
             Answer::Connected => "200 Connection Established",
             Answer::Unreached => "502 Bad Gateway",
@@ -274,15 +274,11 @@ fn basic(value: &[u8]) -> std::result::Result<Credentials, Answer> {
 ///
 /// Returns the error of `wasi:sockets` if the port cannot be listened on.
 pub(crate) fn listen(port: u16) -> std::result::Result<(), ErrorCode> {
-    let mut listener = Listener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
-    wit_bindgen::spawn_local(async move {
-        while let Some(connection) = listener.accept().await {
-            wit_bindgen::spawn_local(async move {
-                if let Err(error) = serve(connection).await {
-                    let report = locket::schema::Report::new(&error);
-                    eprintln!("a client of the proxy is refused: {report}");
-                }
-            });
+    let listener = Listener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
+    listener.serve(|connection| async move {
+        if let Err(error) = serve(connection).await {
+            let report = locket::schema::Report::new(&error);
+            eprintln!("a client of the proxy is refused: {report}");
         }
     });
     Ok(())
@@ -316,7 +312,7 @@ async fn serve(mut connection: Tcp) -> Result<()> {
     connection.unread(&read);
     let here = served.host.as_ref().map_or("", Name::as_str);
     let exit = locket::schema::edge::exit(&served.declaration, here).cloned();
-    let target = Target::Internet(destination.host.clone(), destination.port);
+    let target = Target::Internet((destination.host.clone(), destination.port));
     let opened = match exit {
         Some(exit) => carry::open(&exit, target, None).await,
         None => Err(Refusal::Edgeless.into()),

@@ -13,6 +13,7 @@ use http_body_util::{BodyExt as _, Empty};
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
+use hyper_util::rt::TokioIo;
 use locket::schema::edge::{HTTPS, Port, Table};
 use locket::schema::{Hostname, Name};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -20,7 +21,7 @@ use wasip3::http::types::ErrorCode;
 use wasip3::http_compat::{http_from_wasi_response, http_into_wasi_request};
 
 use crate::bindings::locket::kernel::apps;
-use crate::io::{Hyper, Idle};
+use crate::io::Idle;
 use crate::state;
 
 /// The body of a response the edge returns.
@@ -76,7 +77,7 @@ where
         async move { Ok::<_, Infallible>(forward(request, &name, &app, client).await) }
     });
     http1::Builder::new()
-        .serve_connection(Hyper::new(Idle::new(io, IDLE)), service)
+        .serve_connection(TokioIo::new(Idle::new(io, IDLE)), service)
         .await
 }
 
@@ -185,7 +186,7 @@ where
         Ok::<_, Infallible>(response)
     });
     http1::Builder::new()
-        .serve_connection(Hyper::new(Idle::new(io, IDLE)), service)
+        .serve_connection(TokioIo::new(Idle::new(io, IDLE)), service)
         .await
 }
 

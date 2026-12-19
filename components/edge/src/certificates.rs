@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use locket::schema::certificate::Certificate;
 use locket::schema::database::Table;
-use locket::schema::{Error, Hostname, Result};
+use locket::schema::{Error, Hostname, Report, Result};
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::sign::{CertifiedKey, SigningKey};
@@ -22,21 +22,21 @@ use crate::state::{self, Served};
 
 /// The directory of the component's state in which it writes the certificates of its host's
 /// modules, one directory per hostname.
-pub const DIRECTORY: &str = "certificates";
+pub(crate) const DIRECTORY: &str = "certificates";
 
 /// Returns the item that holds the key of `name`'s certificate: `key:<name>`.
-pub fn item(name: &Hostname) -> String {
+pub(crate) fn item(name: &Hostname) -> String {
     format!("key:{name}")
 }
 
 /// The key of a certificate, as PKCS #8 in PEM.
-pub struct Key {
+pub(crate) struct Key {
     /// The key as the item holds it.
-    pub pem: String,
+    pub(crate) pem: String,
     /// The key as rcgen signs with it: a request for a certificate, or a challenge's response.
-    pub pair: rcgen::KeyPair,
+    pub(crate) pair: rcgen::KeyPair,
     /// The key as rustls signs with it.
-    pub signing: Arc<dyn SigningKey>,
+    pub(crate) signing: Arc<dyn SigningKey>,
 }
 
 impl std::fmt::Debug for Key {
@@ -45,19 +45,29 @@ impl std::fmt::Debug for Key {
     }
 }
 
+/// Why the key of a certificate is not used.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Unkeyed {
+    /// The kernel did not open the item that holds the key.
+    #[error("failed to open the item `{0}`")]
+    Unopened(String, #[source] Error),
+    /// The item holds no P-256 key in PKCS #8, as PEM.
+    #[error("invalid key")]
+    Invalid(#[source] Box<dyn std::error::Error + Send + Sync>),
+}
+
 impl Key {
     /// Returns the key in `pem`, PKCS #8.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] if `pem` is not a P-256 key in PKCS #8.
-    pub fn from_pem(pem: &str) -> Result<Key> {
-        let invalid =
-            |error: &dyn std::fmt::Display| Error::Reject(format!("invalid key: {error}"));
-        let pair = rcgen::KeyPair::from_pem(pem).map_err(|error| invalid(&error))?;
-        let der = PrivateKeyDer::from_pem_slice(pem.as_bytes()).map_err(|error| invalid(&error))?;
+    /// Returns [`Unkeyed::Invalid`] if `pem` is not a P-256 key in PKCS #8.
+    pub(crate) fn from_pem(pem: &str) -> std::result::Result<Key, Unkeyed> {
+        let pair = rcgen::KeyPair::from_pem(pem).map_err(|error| Unkeyed::Invalid(error.into()))?;
+        let der = PrivateKeyDer::from_pem_slice(pem.as_bytes());
+        let der = der.map_err(|error| Unkeyed::Invalid(error.into()))?;
         let signing = rustls::crypto::aws_lc_rs::sign::any_ecdsa_type(&der)
-            .map_err(|error| invalid(&error))?;
+            .map_err(|error| Unkeyed::Invalid(error.into()))?;
         Ok(Key {
             pem: pem.to_owned(),
             pair,
@@ -65,40 +75,47 @@ impl Key {
         })
     }
 
-    /// Returns the key of `name` that the item [`item`] holds on this host, or `None` if this
-    /// host holds none.
+    /// Returns the key of `name` that the item [`item`] holds on this host, opened through
+    /// `locket:kernel/identity`, or `None` if this host holds no such item.
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`opened`].
-    pub async fn of(name: &Hostname) -> Result<Option<Key>> {
-        opened(&item(name)).await
+    /// Returns [`Unkeyed::Unopened`] with the kernel's error, and [`Unkeyed::Invalid`] for an item
+    /// that is not UTF-8 or no key ([`Key::from_pem`]).
+    pub(crate) async fn of(name: &Hostname) -> std::result::Result<Option<Key>, Unkeyed> {
+        let item = item(name);
+        let opened = locket::identity::open(item.clone()).await;
+        let Some(opened) = opened.map_err(|error| Unkeyed::Unopened(item, error))? else {
+            return Ok(None);
+        };
+        let pem = String::from_utf8(opened).map_err(|error| Unkeyed::Invalid(error.into()))?;
+        Key::from_pem(&pem).map(Some)
     }
 
-    /// Returns the DER of the key's public half, as a certificate states it.
-    pub fn public(&self) -> Vec<u8> {
+    /// Returns the DER of the key's public half, as a certificate contains it.
+    pub(crate) fn public(&self) -> Vec<u8> {
         rcgen::PublicKeyData::subject_public_key_info(&self.pair)
     }
 }
 
 /// A certificate's chain, as PEM, and what the edge reads of its first certificate.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Chain {
+pub(crate) struct Chain {
     /// The chain as PEM.
-    pub pem: String,
+    pub(crate) pem: String,
     /// The certificates, the hostname's first.
-    pub certificates: Vec<CertificateDer<'static>>,
+    pub(crate) certificates: Vec<CertificateDer<'static>>,
     /// The DER of the public key the first certificate certifies.
-    pub public: Vec<u8>,
+    pub(crate) public: Vec<u8>,
     /// The start of its validity.
-    pub not_before: SystemTime,
+    pub(crate) not_before: SystemTime,
     /// The end of its validity.
-    pub not_after: SystemTime,
+    pub(crate) not_after: SystemTime,
 }
 
 impl Chain {
     /// Returns the chain in `pem`, or `None` if its first certificate does not parse.
-    pub fn parse(pem: &str) -> Option<Chain> {
+    pub(crate) fn parse(pem: &str) -> Option<Chain> {
         let certificates: Vec<CertificateDer<'static>> =
             CertificateDer::pem_slice_iter(pem.as_bytes())
                 .collect::<std::result::Result<_, _>>()
@@ -117,7 +134,7 @@ impl Chain {
     }
 
     /// Returns whether the chain certifies `key`.
-    pub fn certifies(&self, key: &Key) -> bool {
+    pub(crate) fn certifies(&self, key: &Key) -> bool {
         self.public == key.public()
     }
 }
@@ -125,7 +142,7 @@ impl Chain {
 /// Returns when the certificate of a hostname whose key is `key` and whose chain is `chain` is
 /// next ordered: at once if there is no chain or it certifies another key, and otherwise once a
 /// third of its validity is left.
-pub fn renewal(chain: Option<&Chain>, key: &Key) -> SystemTime {
+pub(crate) fn renewal(chain: Option<&Chain>, key: &Key) -> SystemTime {
     match chain {
         Some(chain) if chain.certifies(key) => {
             let lifetime = (chain.not_after.duration_since(chain.not_before)).unwrap_or_default();
@@ -135,24 +152,8 @@ pub fn renewal(chain: Option<&Chain>, key: &Key) -> SystemTime {
     }
 }
 
-/// Returns the key that the item `item` holds on this host, opened through
-/// `locket:kernel/identity`, or `None` if this host holds no such item.
-///
-/// # Errors
-///
-/// Returns the kernel's error, and the errors of [`Key::from_pem`], also for an item that is not
-/// UTF-8.
-pub async fn opened(item: &str) -> Result<Option<Key>> {
-    let Some(opened) = locket::identity::open(item.to_owned()).await? else {
-        return Ok(None);
-    };
-    let pem = String::from_utf8(opened)
-        .map_err(|_| Error::Reject(format!("invalid key: item `{item}` is not UTF-8")))?;
-    Key::from_pem(&pem).map(Some)
-}
-
 /// Returns the chains of `table`, by hostname, that parse.
-pub fn chains(table: &Table<Certificate>) -> BTreeMap<Hostname, Chain> {
+pub(crate) fn chains(table: &Table<Certificate>) -> BTreeMap<Hostname, Chain> {
     let events = table.iter().filter_map(|(_, record)| record.value.as_ref());
     events
         .filter_map(|certificate| {
@@ -172,7 +173,7 @@ pub(crate) async fn apply(served: &Served, table: &Table<Certificate>) {
             Ok(Some(key)) => key,
             Ok(None) => continue,
             Err(error) => {
-                eprintln!("the key of `{name}` is not used: {error}");
+                eprintln!("the key of `{name}` is not used: {}", Report::new(&error));
                 continue;
             }
         };

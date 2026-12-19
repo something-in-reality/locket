@@ -3,25 +3,25 @@
 //!
 //! **In.** On a host with the role `edge`, it listens on port 80, which redirects to HTTPS, and on
 //! each public port of the declaration's [`Table`](locket::schema::edge::Table) (`inbound`). A
-//! connection to a named port is routed by its ClientHello ([`hello`]): one that offers
-//! `acme-tls/1` is carried to the orderer, which answers the ACME challenge ([`acme`]); otherwise
+//! connection to a named port is routed by its ClientHello (`hello`): one that offers
+//! `acme-tls/1` is carried to the orderer, which answers the ACME challenge (`acme`); otherwise
 //! the hostname it names decides. TLS ends here for an app's hostname, whose requests go to the
 //! app by name through `locket:kernel/apps` (`web`), and for a module's port marked `terminate`. Every
 //! connection to a module's port is carried, with a PROXY protocol header, to the edge of the host
-//! that serves it, which connects to the port on its loopback address ([`carry`]).
+//! that serves it, which connects to the port on its loopback address (`carry`).
 //!
 //! **Certificates.** The first edge of the declaration orders each hostname's certificate over
 //! ACME and publishes its chain on `locket.certificate.v4`; each key is derived from the locket's
 //! key by the command and sealed to the hosts that use it, as the item `key:<hostname>`. Every
 //! instance follows the topic: an edge serves each chain whose key it holds, and the host whose
-//! modules serve a hostname writes its key and chain to files for them ([`certificates`]).
+//! modules serve a hostname writes its key and chain to files for them (`certificates`).
 //!
 //! **Out.** It exports `wasi:http/client`, to which the kernel links every component's
 //! `wasi:http/client`, having admitted each request by the caller's grant. It resolves the name,
-//! refuses every local address, and sends the request over TLS ([`out`]). On every host it runs a
+//! refuses every local address, and sends the request over TLS (`out`). On every host it runs a
 //! proxy for host software, `CONNECT` and SOCKS5 on the loopback address, which reaches the
 //! internet from the nearest edge for each unit of its host that the declaration lists, with the
-//! unit's token (`egress`) ([`proxy`]), and answers the relay's access check (`relay`).
+//! unit's token (`egress`) (`proxy`), and answers the relay's access check (`relay`).
 
 use bindings::exports::locket::edge::edge::{Guest as Peer, Target};
 use bindings::exports::wasi::cli::run::Guest as Run;
@@ -30,20 +30,20 @@ use locket::types::Error as Refusal;
 use wasip3::http::types::{ErrorCode, Request, Response};
 use wit_bindgen::StreamReader;
 
-pub mod acme;
-pub mod carry;
-pub mod certificates;
+mod acme;
+mod carry;
+mod certificates;
 mod egress;
-pub mod hello;
+mod hello;
 mod inbound;
 mod io;
-pub mod out;
+mod out;
 pub mod proxy;
-pub mod refusal;
+mod refusal;
 mod relay;
 mod run;
 mod state;
-pub mod tcp;
+mod tcp;
 mod web;
 
 /// The wit-bindgen bindings for the world in `world.wit`, and the exports of [`Edge`].
@@ -109,7 +109,7 @@ impl Peer for Edge {
         let target = match target {
             Target::Port(port) => carry::Target::Port(port),
             Target::Challenge => carry::Target::Challenge,
-            Target::Internet((name, port)) => carry::Target::Internet(name, port),
+            Target::Internet(internet) => carry::Target::Internet(internet),
         };
         Ok(carry::accept(&host, target, header, sent).await?)
     }

@@ -14,6 +14,7 @@ use crate::tcp::Tcp;
 use http::uri::Scheme;
 use http::{HeaderValue, Request, Response, header};
 use hyper::body::Incoming;
+use hyper_util::rt::TokioIo;
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, RootCertStore};
@@ -24,11 +25,11 @@ use wasip3::http_compat::{
 use wasip3::sockets::ip_name_lookup::resolve_addresses;
 use wasip3::sockets::types::IpAddress;
 
-use crate::io::{Hyper, within};
+use crate::io::within;
 
 /// The setting that lists the roots trusted beside webpki's, as PEM: none in a release, the
 /// simulation's own in a test.
-pub const ROOTS: &str = "roots";
+pub(crate) const ROOTS: &str = "roots";
 
 /// The port of a request to the internet whose authority states none.
 const HTTPS: u16 = 443;
@@ -44,7 +45,7 @@ const FIRST_BYTE: Duration = Duration::from_secs(600);
 /// # Errors
 ///
 /// Returns the [`ErrorCode`] of the step that failed ([`fetch`]).
-pub async fn send(request: types::Request) -> Result<types::Response, ErrorCode> {
+pub(crate) async fn send(request: types::Request) -> Result<types::Response, ErrorCode> {
     let request = http_from_wasi_request(request)?;
     let response = fetch(request).await?;
     http_into_wasi_response(response)
@@ -61,7 +62,7 @@ pub async fn send(request: types::Request) -> Result<types::Response, ErrorCode>
 /// [`ErrorCode::HttpRequestUriInvalid`] for one with no host, the errors of [`connect`], the
 /// TLS errors, [`ErrorCode::ConnectionTimeout`] and [`ErrorCode::HttpResponseTimeout`] past the
 /// timeouts, and [`ErrorCode::HttpProtocolError`] if the response is not HTTP.
-pub async fn fetch<B>(mut request: Request<B>) -> Result<Response<Incoming>, ErrorCode>
+pub(crate) async fn fetch<B>(mut request: Request<B>) -> Result<Response<Incoming>, ErrorCode>
 where
     B: http_body::Body + 'static,
     B::Data: Send,
@@ -89,9 +90,9 @@ where
         let tcp = connect(host, authority.port_u16().unwrap_or(HTTPS)).await?;
         let name =
             ServerName::try_from(host.to_owned()).map_err(|_| ErrorCode::HttpRequestUriInvalid)?;
-        let connector = tokio_rustls::TlsConnector::from(client());
+        let connector = tokio_rustls::TlsConnector::from(client()?);
         let tls = connector.connect(name, tcp).await.map_err(tls)?;
-        hyper::client::conn::http1::handshake(Hyper::new(tls))
+        hyper::client::conn::http1::handshake(TokioIo::new(tls))
             .await
             .map_err(|_| ErrorCode::ConnectionTerminated)
     });
@@ -130,7 +131,7 @@ where
 /// Returns [`ErrorCode::DnsError`] if the name does not resolve,
 /// [`ErrorCode::DestinationIpProhibited`] if every address it resolves to is local, and
 /// [`ErrorCode::ConnectionRefused`] if the connection fails.
-pub async fn connect(host: &str, port: u16) -> Result<Tcp, ErrorCode> {
+pub(crate) async fn connect(host: &str, port: u16) -> Result<Tcp, ErrorCode> {
     let addresses = match host.parse::<IpAddr>() {
         Ok(address) => vec![address],
         Err(_) => resolve_addresses(host.to_owned())
@@ -165,29 +166,33 @@ fn address(address: IpAddress) -> IpAddr {
 
 /// Returns the TLS configuration of a request: webpki's roots and those of the setting
 /// [`ROOTS`], read once, and HTTP/1.1.
-fn client() -> Arc<ClientConfig> {
+///
+/// # Errors
+///
+/// Returns [`ErrorCode::InternalError`] if the setting cannot be read.
+fn client() -> Result<Arc<ClientConfig>, ErrorCode> {
     static CLIENT: OnceLock<Arc<ClientConfig>> = OnceLock::new();
-    Arc::clone(CLIENT.get_or_init(|| {
-        let mut roots = RootCertStore::empty();
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let own: String = locket::optional_setting(ROOTS)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        for root in CertificateDer::pem_slice_iter(own.as_bytes()).flatten() {
-            if let Err(error) = roots.add(root) {
-                eprintln!("a root of the setting `{ROOTS}` is refused: {error}");
-            }
+    if let Some(client) = CLIENT.get() {
+        return Ok(Arc::clone(client));
+    }
+    let own = locket::optional_setting::<String>(ROOTS).map_err(|error| {
+        ErrorCode::InternalError(Some(format!("failed to read `{ROOTS}`: {error}")))
+    })?;
+    let mut roots = RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    for root in CertificateDer::pem_slice_iter(own.unwrap_or_default().as_bytes()).flatten() {
+        if let Err(error) = roots.add(root) {
+            eprintln!("a root of the setting `{ROOTS}` is refused: {error}");
         }
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let mut config = ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .expect("aws-lc-rs supports the default versions")
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        Arc::new(config)
-    }))
+    }
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("aws-lc-rs supports the default versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(Arc::clone(CLIENT.get_or_init(|| Arc::new(config))))
 }
 
 /// Returns the `wasi:http` error for a TLS handshake that failed with `error`.
@@ -217,7 +222,7 @@ fn tls(error: std::io::Error) -> ErrorCode {
 /// unique local (`fc00::/7`), link-local, multicast, or in NAT64's local-use prefix
 /// (`64:ff9b:1::/48`, RFC 8215), and an IPv6 address that embeds an IPv4 address (IPv4-mapped,
 /// IPv4-compatible, or NAT64's well-known prefix `64:ff9b::/96`) is local if that address is.
-pub fn local(address: IpAddr) -> bool {
+pub(crate) fn local(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(address) => local_v4(address),
         IpAddr::V6(address) => match embedded(address) {

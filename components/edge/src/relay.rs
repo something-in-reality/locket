@@ -11,11 +11,11 @@ use http_body_util::{BodyExt as _, Full};
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
+use hyper_util::rt::TokioIo;
 use locket::schema::declaration::Declaration;
 use locket::schema::identity::EndpointId;
 use wasip3::sockets::types::ErrorCode;
 
-use crate::io::Hyper;
 use crate::state;
 use crate::web::{Body, status};
 
@@ -31,18 +31,12 @@ const ENDPOINT: &str = "x-iroh-endpoint-id";
 ///
 /// Returns the error of `wasi:sockets` if the port cannot be listened on.
 pub(crate) fn listen(port: u16) -> Result<(), ErrorCode> {
-    let mut listener = Listener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
-    wit_bindgen::spawn_local(async move {
-        while let Some(connection) = listener.accept().await {
-            wit_bindgen::spawn_local(async move {
-                let service =
-                    service_fn(|request| async move { Ok::<_, Infallible>(check(&request)) });
-                let served =
-                    http1::Builder::new().serve_connection(Hyper::new(connection), service);
-                if let Err(error) = served.await {
-                    eprintln!("an access check of the relay ended: {error}");
-                }
-            });
+    let listener = Listener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
+    listener.serve(|connection| async move {
+        let service = service_fn(|request| async move { Ok::<_, Infallible>(check(&request)) });
+        let served = http1::Builder::new().serve_connection(TokioIo::new(connection), service);
+        if let Err(error) = served.await {
+            eprintln!("an access check of the relay ended: {error}");
         }
     });
     Ok(())
@@ -53,12 +47,17 @@ pub(crate) fn listen(port: u16) -> Result<(), ErrorCode> {
 fn check(request: &Request<Incoming>) -> Response<Body> {
     let endpoint = request.headers().get(ENDPOINT);
     let endpoint = endpoint.and_then(|endpoint| endpoint.to_str().ok()?.trim().parse().ok());
-    let locket = locket::optional_setting::<String>(locket::schema::setting::LOCKET_ID);
-    let locket = locket.ok().flatten().and_then(|locket| locket.parse().ok());
+    let locket = match locket::setting(locket::schema::setting::LOCKET_ID) {
+        Ok(locket) => locket,
+        Err(error) => {
+            eprintln!("failed to answer an access check of the relay: {error}");
+            return status(StatusCode::FORBIDDEN);
+        }
+    };
     let served = state::served();
     let declaration = served.as_ref().map(|served| &*served.declaration);
-    match (endpoint, locket) {
-        (Some(endpoint), Some(locket)) if admitted(endpoint, locket, declaration) => {
+    match endpoint {
+        Some(endpoint) if admitted(endpoint, locket, declaration) => {
             let body = Full::new("true".into()).map_err(|never| match never {});
             Response::new(body.boxed_unsync())
         }

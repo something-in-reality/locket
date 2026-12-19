@@ -1516,6 +1516,7 @@ dependencies = [
  "http-body-util",
  "httparse",
  "hyper",
+ "hyper-util",
  "instant-acme",
  "locket",
  "proxy-header",
@@ -5568,7 +5569,6 @@ name = "system"
 version = "1.0.0"
 dependencies = [
  "anstream",
- "expect-test",
  "futures",
  "locket",
  "postcard",

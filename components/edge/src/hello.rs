@@ -8,25 +8,25 @@ use rustls::server::Acceptor;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
 /// The protocol a client offers to answer an ACME TLS-ALPN-01 challenge (RFC 8737).
-pub const ACME_TLS: &[u8] = b"acme-tls/1";
+pub(crate) const ACME_TLS: &[u8] = b"acme-tls/1";
 
 /// The most bytes read before a ClientHello is complete.
 const LONGEST: usize = 64 * 1024;
 
 /// What a ClientHello asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Hello {
+pub(crate) struct Hello {
     /// The server name, lowercase, if it names one.
-    pub name: Option<Hostname>,
+    pub(crate) name: Option<Hostname>,
     /// Each protocol the client offers through ALPN.
-    pub protocols: Vec<Vec<u8>>,
+    pub(crate) protocols: Vec<Vec<u8>>,
     /// The bytes read, which begin the connection.
-    pub read: Vec<u8>,
+    pub(crate) read: Vec<u8>,
 }
 
 impl Hello {
     /// Returns whether the client answers an ACME challenge: it offers [`ACME_TLS`].
-    pub fn challenge(&self) -> bool {
+    pub(crate) fn challenge(&self) -> bool {
         self.protocols.iter().any(|protocol| protocol == ACME_TLS)
     }
 }
@@ -38,7 +38,7 @@ impl Hello {
 ///
 /// Returns [`io::ErrorKind::UnexpectedEof`] if the connection ends first, and
 /// [`io::ErrorKind::InvalidData`] if the bytes are no ClientHello or it is longer than 64 KiB.
-pub async fn read<T: AsyncRead + Unpin>(io: &mut T) -> io::Result<Hello> {
+pub(crate) async fn read<T: AsyncRead + Unpin>(io: &mut T) -> io::Result<Hello> {
     let mut acceptor = Acceptor::default();
     let mut read = Vec::new();
     let mut chunk = vec![0; 4096];

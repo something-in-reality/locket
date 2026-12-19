@@ -10,7 +10,7 @@ use locket::schema::{Name, Transient};
 /// port, or one a client of the proxy for host software asks for. A request of `locket:edge`
 /// returns it as [`locket::schema::Error`], `retry` where [`Transient::is_transient`] says so.
 #[derive(Debug, thiserror::Error)]
-pub enum Refusal {
+pub(crate) enum Refusal {
     /// The edge serves no declaration yet.
     #[error("no declaration yet")]
     Undeclared,

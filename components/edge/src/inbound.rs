@@ -41,18 +41,16 @@ pub(crate) fn listen(port: u16) -> std::result::Result<(), ErrorCode> {
 
 /// Serves each connection `listener` accepts on `port` as a task of its own, for as long as the
 /// component runs. A connection beyond the most the edge serves at once is closed.
-fn accept(port: u16, mut listener: Listener) {
-    wit_bindgen::spawn_local(async move {
-        while let Some(connection) = listener.accept().await {
-            let Some(counted) = Counted::new() else {
-                continue;
+fn accept(port: u16, listener: Listener) {
+    listener.serve(move |connection| {
+        let counted = Counted::new();
+        async move {
+            let Some(_counted) = counted else {
+                return;
             };
-            wit_bindgen::spawn_local(async move {
-                let _counted = counted;
-                if let Err(error) = route(port, connection).await {
-                    eprintln!("failed to serve a connection to port {port}: {error}");
-                }
-            });
+            if let Err(error) = route(port, connection).await {
+                eprintln!("failed to serve a connection to port {port}: {error}");
+            }
         }
     });
 }
