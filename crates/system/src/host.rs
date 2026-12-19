@@ -303,10 +303,7 @@ async fn fetch(declared: &Declared, host: &str) -> Result<()> {
 
 /// Returns the command that sets the system profile to `system`, which must be in the store.
 pub fn set_profile(system: &StorePath) -> Command {
-    Command::new(
-        NIX_ENV,
-        ["--profile", PROFILE, "--set", system.as_str()].map(str::to_owned),
-    )
+    Command::new(NIX_ENV, ["--profile", PROFILE, "--set", system.as_str()])
 }
 
 /// Returns the command that prints the system the host runs and the system its profile names,
@@ -382,14 +379,14 @@ impl Switches {
     }
 
     /// Publishes the switch toward `target` at `stage`, conditional on the host's newest switch
-    /// being [`last`](Switches::last), and returns whether it was published. Afterwards, `last`
-    /// is the published switch or, after a conflict, the host's newest switch as read again.
+    /// being [`last`](Switches::last). Afterwards, `last` is the published switch or, after a
+    /// conflict, the host's newest switch as read again.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Locket`] if the database cannot accept it because no member answers,
     /// or the component has no grant to write `locket.switch.v4`.
-    async fn publish(&mut self, target: &Target, stage: Stage) -> Result<bool> {
+    async fn publish(&mut self, target: &Target, stage: Stage) -> Result<()> {
         let switch = Switch {
             host: self.host.clone(),
             serial: target.serial,
@@ -402,7 +399,7 @@ impl Switches {
             Ok(offset) => self.followed.reach(offset).await?,
             Err(_) => *self = Switches::read(&self.host).await?,
         }
-        Ok(appended.is_ok())
+        Ok(())
     }
 }
 

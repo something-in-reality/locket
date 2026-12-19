@@ -101,12 +101,12 @@ pub use topic::{Contents, Database, End, Followed, Items, Subscription, Topic, W
 
 use bindings::wit_stream;
 
-/// The delay after the first failure of a [`retry`] round. It doubles with each further failure,
-/// up to [`LONGEST`].
-const FIRST: Duration = Duration::from_secs(1);
-
-/// The maximum delay after a failure of a [`retry`] round.
-const LONGEST: Duration = Duration::from_secs(5 * 60);
+/// The delays after the failures of a [`retry`] round: one second after the first, doubled with
+/// each further failure up to five minutes, with no limit on the number of attempts.
+const RETRIES: ExponentialBuilder = ExponentialBuilder::new()
+    .with_min_delay(Duration::from_secs(1))
+    .with_max_delay(Duration::from_secs(5 * 60))
+    .without_max_times();
 
 /// Runs `round` until it succeeds or fails permanently. A failure for which `transient` returns
 /// `true` is written to standard error after `what`, and the round runs again after a delay that
@@ -126,12 +126,8 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = std::result::Result<T, E>>,
 {
-    let backoff = ExponentialBuilder::new()
-        .with_min_delay(FIRST)
-        .with_max_delay(LONGEST)
-        .without_max_times();
     round
-        .retry(backoff)
+        .retry(RETRIES)
         .sleep(sleep)
         .when(transient)
         .notify(|error, wait| {
@@ -325,16 +321,26 @@ impl TryFrom<host::Envelope> for Envelope {
     }
 }
 
-/// The maximum number of standard error lines in an [`Exited`].
-const STDERR_LINES: usize = 20;
+/// The number of lines of a program's output that a failure reports ([`tail`]).
+pub const LINES: usize = 25;
+
+/// Returns the last [`LINES`] of `lines` that are not blank, in order, one per line.
+pub fn tail<'a>(lines: impl IntoIterator<Item = &'a str>) -> String {
+    let lines = lines.into_iter().filter(|line| !line.trim().is_empty());
+    let lines: Vec<&str> = lines.collect();
+    lines[lines.len().saturating_sub(LINES)..].join("\n")
+}
 
 impl proc::Command {
     /// Returns a command that runs `program` with `arguments`, in the kernel's directory and
     /// environment.
-    pub fn new(program: impl Into<String>, arguments: impl IntoIterator<Item = String>) -> Self {
+    pub fn new(
+        program: impl Into<String>,
+        arguments: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
         proc::Command {
             program: program.into(),
-            arguments: arguments.into_iter().collect(),
+            arguments: arguments.into_iter().map(Into::into).collect(),
             environment: Vec::new(),
             directory: None,
         }
@@ -395,8 +401,8 @@ impl Process {
     ///
     /// # Errors
     ///
-    /// Returns [`Exited`], with the last lines of standard error, if the program does not exit
-    /// with status 0.
+    /// Returns [`Exited`], with the last lines of standard error ([`tail`]), if the program does
+    /// not exit with status 0.
     pub async fn output(self) -> std::result::Result<Vec<u8>, Exited> {
         let Process {
             program,
@@ -411,13 +417,10 @@ impl Process {
         if status.success() {
             return Ok(stdout);
         }
-        let stderr = String::from_utf8_lossy(&stderr);
-        let lines: Vec<&str> = stderr.lines().collect();
-        let output = lines[lines.len().saturating_sub(STDERR_LINES)..].join("\n");
         Err(Exited {
             program,
             status,
-            output,
+            output: tail(String::from_utf8_lossy(&stderr).lines()),
         })
     }
 }

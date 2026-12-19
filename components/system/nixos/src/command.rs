@@ -50,11 +50,6 @@ impl Checks {
     }
 }
 
-/// Returns `words` as owned arguments.
-fn arguments<'a>(words: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    words.into_iter().map(str::to_owned).collect()
-}
-
 /// Returns the path of the `switch-to-configuration` of `system`, a toplevel or a profile.
 fn switch_to_configuration(system: &str) -> String {
     format!("{system}/bin/switch-to-configuration")
@@ -64,15 +59,12 @@ fn switch_to_configuration(system: &str) -> String {
 /// state and result of each.
 pub(crate) fn show() -> Command {
     let property = "--property=Id,ActiveState,Result";
-    Command::new(
-        SYSTEMCTL,
-        arguments(["show", property, TIMER, REVERT, ACTIVATION]),
-    )
+    Command::new(SYSTEMCTL, ["show", property, TIMER, REVERT, ACTIVATION])
 }
 
 /// Returns the command that prints the assessment of the host's current boot.
 pub(crate) fn assessment() -> Command {
-    Command::new(SYSTEMD_BLESS_BOOT, arguments(["status"]))
+    Command::new(SYSTEMD_BLESS_BOOT, ["status"])
 }
 
 /// Returns the name of the file in [`LOGS`] to which the transient unit `unit` writes its
@@ -96,7 +88,7 @@ pub(crate) fn layouts(target: &StorePath) -> Command {
 pub(crate) fn reset(units: &[&str]) -> Command {
     Command::new(
         SYSTEMCTL,
-        arguments(["reset-failed"].into_iter().chain(units.iter().copied())),
+        ["reset-failed"].into_iter().chain(units.iter().copied()),
     )
 }
 
@@ -117,10 +109,7 @@ pub(crate) fn trial(period: ConfirmTimeout) -> Command {
         .into_iter()
         .chain(options)
         .chain(Checks::Skip.options().iter().copied());
-    Command::new(
-        SYSTEMD_RUN,
-        arguments(words.chain([revert.as_str(), "test"])),
-    )
+    Command::new(SYSTEMD_RUN, words.chain([revert.as_str(), "test"]))
 }
 
 /// Returns the command that activates `system`, a toplevel or a profile, in the transient unit
@@ -138,21 +127,18 @@ pub(crate) fn activate(unit: &str, system: &str, checks: Checks) -> Command {
         .chain(output.iter().map(String::as_str))
         .chain(checks.options().iter().copied())
         .chain([activate.as_str(), "test"]);
-    Command::new(SYSTEMD_RUN, arguments(words))
+    Command::new(SYSTEMD_RUN, words)
 }
 
 /// Returns the commands that revert immediately: start the rollback's service, then stop its
 /// timer.
 pub(crate) fn revert() -> [Command; 2] {
-    [
-        Command::new(SYSTEMCTL, arguments(["start", REVERT])),
-        stop(),
-    ]
+    [Command::new(SYSTEMCTL, ["start", REVERT]), stop()]
 }
 
 /// Returns the command that stops the rollback's timer.
 pub(crate) fn stop() -> Command {
-    Command::new(SYSTEMCTL, arguments(["stop", TIMER]))
+    Command::new(SYSTEMCTL, ["stop", TIMER])
 }
 
 /// Returns the command that installs the boot entry of `system`, which the profile points to, as
@@ -174,10 +160,10 @@ pub(crate) fn boot(system: &StorePath, checks: Checks) -> Command {
         .chain(options)
         .chain(checks.options().iter().copied())
         .chain([install.as_str(), "boot"]);
-    Command::new(SYSTEMD_RUN, arguments(words))
+    Command::new(SYSTEMD_RUN, words)
 }
 
 /// Returns the command that reboots the host.
 pub(crate) fn reboot() -> Command {
-    Command::new(SYSTEMCTL, arguments(["reboot"]))
+    Command::new(SYSTEMCTL, ["reboot"])
 }

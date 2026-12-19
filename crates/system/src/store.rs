@@ -67,14 +67,15 @@ const BATCH: usize = 1024;
 
 /// Returns the command that runs [`NIX_STORE`] with `arguments`, with the log written as
 /// `internal-json`, which a [`Child`] reads.
-pub fn nix_store(arguments: impl IntoIterator<Item = String>) -> Command {
-    let options = ["--log-format", "internal-json"].map(str::to_owned);
+pub fn nix_store(arguments: impl IntoIterator<Item = impl Into<String>>) -> Command {
+    let options = ["--log-format", "internal-json"].map(String::from);
+    let arguments = arguments.into_iter().map(Into::into);
     Command::new(NIX_STORE, options.into_iter().chain(arguments))
 }
 
 /// Returns the command that performs `operation` on `paths`.
 fn on(operation: &[&str], paths: &[StorePath]) -> Command {
-    let operation = operation.iter().map(|&word| word.to_owned());
+    let operation = operation.iter().copied().map(String::from);
     nix_store(operation.chain(paths.iter().map(ToString::to_string)))
 }
 

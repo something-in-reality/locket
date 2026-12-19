@@ -29,4 +29,3 @@ postcard.workspace = true
 [dev-dependencies]
 # The canonical locket as values, `locket::schema::test`.
 locket = { workspace = true, features = ["test-utils"] }
-expect-test.workspace = true

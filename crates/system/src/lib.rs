@@ -7,8 +7,8 @@
 //!   GC roots for the paths a component keeps.
 //! - [`cache`]: a binary cache in a directory of the host, from which `nix copy` adds what a host
 //!   fetches or the operator copies.
-//! - [`log`]: nix's command line, and parsing its standard error under
-//!   `--log-format internal-json` for build progress and failures.
+//! - [`log`]: nix's command line, and reading its standard error under
+//!   `--log-format internal-json` for the cause of a failure.
 //! - [`host`]: switching a host to the declaration, as one round that combines each
 //!   platform's own observation with a pure `next` function and steps.
 //! - [`secrets`]: the host's sealed files, which `nixos` and `nix-darwin` place for each
