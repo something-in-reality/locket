@@ -28,7 +28,7 @@
       toolchain = rust pkgs;
       craneLib = (inputs.crane.mkLib pkgs).overrideToolchain rust;
 
-      inherit ((lib.importTOML ../Cargo.toml).workspace.package) version;
+      inherit ((lib.importTOML ../Cargo.toml).workspace.package) version repository;
 
       # The components of the release, each its crate's path by its name: each crate of
       # components/, alone or in the directory of its area.
@@ -180,24 +180,43 @@
       '';
 
       # The app of the flake source `source`: its one package, a component laid out as the output
-      # itself, from its Cargo sources and its WIT, with `wit` as the `deps/` it does not have.
+      # itself, from its Cargo sources and its WIT, with `wit` as the `deps/` it does not have. Its
+      # dependency `locket` is the crate of the workspace's sources `src`, linked at `locket/`, in
+      # place of the revision of locket's repository its Cargo.lock names, so the crate and `wit`
+      # are of one revision. The lock is resolved again among the registry's crates that it and the
+      # workspace's Cargo.lock name.
       app =
         source:
         let
-          src = lib.cleanSourceWith {
+          appSrc = lib.cleanSourceWith {
             src = source;
             filter = path: type: lib.hasSuffix ".wit" path || craneLib.filterCargoSources path type;
             name = "source";
           };
-          inherit (craneLib.crateNameFromCargoToml { inherit src; }) pname;
+          inherit (craneLib.crateNameFromCargoToml { src = appSrc; }) pname;
+          lock = "${appSrc}/Cargo.lock";
         in
         component {
-          inherit src;
+          src = appSrc;
           crates.${pname} = ".";
           into = _: "$out";
+          cargoVendorDir = craneLib.vendorMultipleCargoDeps {
+            cargoLockParsedList = [
+              (lib.importTOML ../Cargo.lock)
+            ]
+            ++ lib.optional (builtins.pathExists lock) {
+              package = lib.filter (
+                crate: !lib.hasPrefix "git+${repository}" (crate.source or "")
+              ) (lib.importTOML lock).package;
+            };
+          };
           postUnpack = ''
             mkdir -p "$sourceRoot/deps"
             cp -rn --no-preserve=mode ${wit}/. "$sourceRoot/deps/"
+            ln -s ${src} "$sourceRoot/locket"
+          '';
+          preBuild = ''
+            cargo add --offline --path locket/crates/locket
           '';
         };
 

@@ -159,8 +159,9 @@ A locket is a directory that is also a standard flake.
 - An *app* is a WebAssembly component in its own repository: a flake over `lib.app`, as a
   locket's flake is over `lib.outputs`, with a `world.wit`, a `src/lib.rs` and an optional
   `component.toml` (settings, grants, memory, topics). Its world resolves against the WIT of its
-  locket input, which `lib.app` provides as `deps/`. A component written only against WASI 0.3
-  runs without changes.
+  locket input, which `lib.app` provides as `deps/`, and `lib.app` builds it against that input's
+  crate `locket`, whatever revision its Cargo.lock names, so the two are of one revision. A
+  component written only against WASI 0.3 runs without changes.
 - `locket new` and `locket new app` instantiate locket's flake templates `locket` and `app`
   (`nix flake init`); `locket update` is `nix flake update`. A locket adds an app as the flake
   input of the app's name and `apps.<name>`. `flake.lock` pins the app's revision, and only

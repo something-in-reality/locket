@@ -492,8 +492,6 @@ in
             inherit got;
           };
       };
-      inherit ((lib.importTOML ../Cargo.toml).workspace.package) repository;
-
       # The workspace's lints, as rustc's flags in the order of their priorities.
       lints =
         let
@@ -517,20 +515,9 @@ in
         touch $out
       '';
 
-      # The app template, with the workspace's sources in `locket/`, its dependency on the crate
-      # `locket` of locket's repository that crate of them, and the Cargo.lock its first build
-      # writes, resolved offline among the crates the workspace's Cargo.lock names.
-      written = pkgs.runCommand "app-source" { nativeBuildInputs = [ workspace.toolchain ]; } ''
-        cp -r --no-preserve=mode ${self.templates.app.path} app
-        cp -rL --no-preserve=mode ${workspace.src} app/locket
-        substituteInPlace app/Cargo.toml \
-          --replace-fail 'git = "${repository}"' 'path = "locket/crates/locket"'
-        CARGO_HOME=$TMPDIR/cargo cargo generate-lockfile --offline \
-          --manifest-path app/Cargo.toml --config ${workspace.vendor}/config.toml
-        mv app $out
-      '';
-
-      app = (self.lib.app { self = written; }).packages.${system}.default;
+      # The app template as `lib.app` builds an app, with no Cargo.lock: its first build resolves
+      # one among the crates the workspace's Cargo.lock names.
+      app = (self.lib.app { self = self.templates.app.path; }).packages.${system}.default;
     in
     {
       checks = {
