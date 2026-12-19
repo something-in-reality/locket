@@ -20,6 +20,7 @@ use manifest::SecretFile;
 use schema::Name;
 
 mod deploy;
+mod error;
 mod files;
 mod key;
 mod line;
@@ -33,7 +34,7 @@ mod ssh;
 mod update;
 mod watch;
 
-pub use crate::deploy::Refusal;
+pub use crate::error::{Refusal, report};
 pub use crate::machine::{Kernels, Machine, Terminal, Unset};
 pub use crate::release::Release;
 pub use crate::watch::Moment;

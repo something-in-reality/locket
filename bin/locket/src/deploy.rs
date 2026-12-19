@@ -48,7 +48,7 @@ use crate::operator::{self, ASK, HANDED, REACH, reached, retried, send};
 use crate::operator::{Local, Running, Signed};
 use crate::plan::{self, Late, Plan, Planned, Providers};
 use crate::watch::{self, QUIET, Tables};
-use crate::{Address, Exit, Machine, Operator, Within, key};
+use crate::{Address, Exit, Machine, Operator, Refusal, Within, key};
 
 /// How a person consents to a deploy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,61 +59,6 @@ pub(crate) enum Consent {
     Ask,
     /// Applies the changes as shown without asking: `--yes`.
     Yes,
-}
-
-/// An error that stops the command.
-#[derive(Debug, thiserror::Error)]
-pub enum Refusal {
-    /// The files do not produce a valid declaration.
-    #[error(transparent)]
-    Manifest(manifest::Error),
-    /// Nix fails to evaluate the files, or an app's flake.
-    #[error("failed to evaluate the locket with nix")]
-    Nix(#[source] crate::nix::Error),
-    /// The database does not respond, and no other source shows what is running, or a declaration
-    /// is being published.
-    #[error("the database is unreachable")]
-    Unreachable(#[source] database::Error),
-    /// Neither any host nor the operator's kernel has a declaration.
-    #[error("no declaration has been published")]
-    Undeclared,
-    /// The deploy would change something, and standard input is not a terminal to ask at.
-    #[error("cannot ask for confirmation: standard input is not a terminal")]
-    Unasked,
-    /// The person did not consent.
-    #[error("deploy cancelled")]
-    Cancelled,
-    /// Another deploy published a declaration after the one this deploy read.
-    #[error("another deploy published a newer declaration")]
-    Superseded,
-    /// This machine is not a host of any locket, and `-C` was not given.
-    #[error("this machine is not a host of any locket")]
-    Unfound,
-    /// The command names a locket other than the one this machine is a host of.
-    #[error("this machine is a host of `{member}`, not `{named}`")]
-    Foreign {
-        /// The locket the command names.
-        named: Name,
-        /// The locket this machine is a host of.
-        member: Name,
-    },
-    /// Another deploy of the locket is running on this machine.
-    #[error("another deploy of `{0}` is running on this machine")]
-    Locked(Name),
-}
-
-impl Refusal {
-    /// Returns a suggestion for fixing the error, printed after it as `help:`.
-    #[must_use]
-    pub fn help(&self) -> Option<String> {
-        match self {
-            Refusal::Unasked => Some("pass `--yes` to apply the changes without asking".to_owned()),
-            Refusal::Unfound => Some("pass `-C <DIR>` with the locket's directory".to_owned()),
-            Refusal::Superseded => Some("run `locket deploy` again".to_owned()),
-            Refusal::Manifest(error) => error.help(),
-            _ => None,
-        }
-    }
 }
 
 /// Deploys the locket `locket` from the files `within` finds, or the only locket they declare,
@@ -149,9 +94,7 @@ pub(crate) async fn deploy(
         command: &prepared.command,
         accounts: &accounts,
     };
-    let plan = Plan::ask(providers, &root, &observed, &prepared)
-        .await
-        .map_err(Refusal::Manifest)?;
+    let plan = Plan::ask(providers, &root, &observed, &prepared).await?;
     write!(out, "{plan}")?;
     if observed.rejected && !plan.declares() {
         let text = format!(
@@ -202,7 +145,7 @@ pub(crate) async fn deploy(
 /// without a serial.
 #[derive(Debug)]
 pub(crate) struct Prepared {
-    directory: Directory,
+    pub(crate) directory: Directory,
     printed: Printed,
     apps: BTreeMap<Name, Flake>,
     release: BTreeMap<Name, manifest::Definition>,
@@ -706,10 +649,9 @@ impl Deploy<'_> {
         Ok(())
     }
 
-    /// Returns the Mac whose guest `host` is, or `None` for a host that is no guest.
+    /// Returns the Mac whose guest `host` is, or `None` for a host that is not a guest.
     fn mac(&self, host: &Name) -> Option<&Name> {
-        let configured = self.prepared.directory.locket.hosts.get(host)?;
-        configured.guest.as_ref().map(|guest| &guest.host)
+        plan::mac(&self.prepared.directory.locket, host)
     }
 
     /// Copies to `builder`, from this machine's store, the derivations it builds for the
@@ -950,19 +892,15 @@ fn under(root: &Path, path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
-    use std::collections::{BTreeMap, BTreeSet};
-    use std::net::IpAddr;
+    use std::collections::BTreeMap;
 
-    use manifest::Account;
     use schema::Name;
     use schema::declaration::Declaration;
-    use schema::kernel::Status;
-    use schema::provider::{Change, Resource, Update};
     use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET};
 
     use super::{Observed, behind, read, signs};
     use crate::operator::{Running, Signed};
-    use crate::plan::{self, Late, Plan};
+    use crate::plan::Plan;
 
     /// The plan of the canonical declaration at `serial`, replacing `running`, with no account
     /// changes.
@@ -1037,66 +975,5 @@ mod tests {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let mut image = read(&directory.path().join("base.raw.zst"));
         assert_matches!(image.next().await, Some(Err(schema::Error::Reject(_))));
-    }
-
-    #[test]
-    fn a_late_plan_creates_or_updates_only_what_was_consented() {
-        let late = Late {
-            asked: Account {
-                vendor: Name::from_static("cloudflare"),
-                name: "example.org".to_owned(),
-                settings: "{}".to_owned(),
-            },
-            consented: BTreeSet::from(["www.example.org".to_owned()]),
-        };
-        let record = |name: &str| Resource {
-            kind: "record".to_owned(),
-            name: name.to_owned(),
-            state: Some("192.0.2.1".to_owned()),
-        };
-        let made = Change::Create(record("www.example.org A"));
-        let other = Change::Create(record("mail.example.org A"));
-        let updated = Change::Update(Update {
-            from: record("www.example.org AAAA"),
-            to: record("www.example.org AAAA"),
-        });
-        let deleted = Change::Delete(record("www.example.org A"));
-        let plan = [made, other.clone(), updated, deleted.clone()];
-        assert_eq!(late.unconsented(&plan), [&other, &deleted]);
-    }
-
-    #[test]
-    fn a_hosts_addresses_are_its_providers_listing_over_its_hands_answer_over_its_status() {
-        let declaration = schema::test::declaration();
-        let status = |host: &Name, address: &str| -> (Name, Status) {
-            let address: IpAddr = address.parse().expect("an address");
-            let status = Status {
-                addresses: BTreeSet::from([address]),
-                ..schema::test::status(&declaration, host)
-            };
-            (host.clone(), status)
-        };
-        let observed = Observed {
-            running: None,
-            serials: BTreeMap::new(),
-            statuses: BTreeMap::from([
-                status(&CLOUD, "203.0.113.7"),
-                status(&GUEST, "2001:db8::2"),
-                status(&LAPTOP, "198.51.100.3"),
-            ]),
-            rejected: false,
-        };
-        let answered = BTreeMap::from([
-            (CLOUD, vec!["203.0.113.8".to_owned()]),
-            (GUEST, vec!["2001:db8::3".to_owned()]),
-        ]);
-        let listed = BTreeMap::from([(CLOUD, vec!["203.0.113.9".to_owned()])]);
-        let expected = BTreeMap::from([
-            (CLOUD, vec!["203.0.113.9".to_owned()]),
-            (GUEST, vec!["2001:db8::3".to_owned()]),
-            (LAPTOP, vec!["198.51.100.3".to_owned()]),
-        ]);
-        let addresses = plan::addresses(&observed.addresses(), &answered, &listed);
-        assert_eq!(addresses, expected);
     }
 }

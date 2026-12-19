@@ -16,7 +16,7 @@ use bytes::Bytes;
 use futures::stream::BoxStream;
 use identity::{Root, Seed};
 use kernel::{Kernel, Message};
-use manifest::{Account, Class, Note};
+use manifest::{Account, Class, Note, Role};
 use schema::Request;
 use schema::declaration::{
     Built, Component, Declaration, Forward, Grants, Host, Mode, Platform, Source,
@@ -26,6 +26,7 @@ use schema::provider::{Change, Outcome, Resources, Update, bucket, dns, machine}
 use schema::{Name, Retention};
 use serde::Serialize;
 
+use crate::Refusal;
 use crate::deploy::{Observed, Prepared};
 use crate::line::{Line, Mark, counted};
 use crate::operator::{ASK, send};
@@ -276,14 +277,16 @@ impl Plan {
     ///
     /// # Errors
     ///
-    /// Returns [`manifest::Error`] if the hostnames' records are rejected, or the buckets' access
-    /// does not complete the declaration.
+    /// Returns the refusal of [`first`] before any provider is asked, and [`Refusal::Manifest`]
+    /// if the hostnames' records are rejected, or the buckets' access does not complete the
+    /// declaration.
     pub(crate) async fn ask(
         providers: Providers<'_>,
         root: &Seed<Root>,
         observed: &Observed,
         prepared: &Prepared,
-    ) -> Result<Plan, manifest::Error> {
+    ) -> Result<Plan, Refusal> {
+        first(observed.declaration(), &prepared.directory.locket)?;
         let declared = &prepared.declared;
         let machines = providers
             .plan(providers.configured(MACHINE, &declared.machines))
@@ -296,7 +299,8 @@ impl Plan {
             .filter(|host| addresses.get(*host).is_none_or(Vec::is_empty))
             .cloned();
         let awaited: BTreeSet<Name> = makes(&machines).into_keys().chain(unaddressed).collect();
-        let addressed = prepared.manifest().records(&addresses, &awaited)?;
+        let addressed =
+            (prepared.manifest().records(&addresses, &awaited)).map_err(Refusal::Manifest)?;
         let pending = |zone: &Account| -> Vec<String> {
             let pending = addressed.pending.iter();
             let pending = pending
@@ -318,7 +322,7 @@ impl Plan {
         let stated = providers.configured(BUCKET, &declared.buckets);
         let (accessed, unaccessed) = providers.access(&stated).await;
         let buckets = providers.plan(stated).await;
-        let mut declaration = declared.declaration(root, &accessed)?;
+        let mut declaration = (declared.declaration(root, &accessed)).map_err(Refusal::Manifest)?;
         declaration.serial = (observed.declaration()).map_or(1, |running| running.serial + 1);
         let accounted = accounts(providers.command, providers.accounts, ACCOUNT);
         let accounts = providers
@@ -513,6 +517,33 @@ fn unapplied(asked: &Account, change: &Change, error: &dyn fmt::Display) -> Line
     Line::error(format!(
         "failed to {verb} {kind} {name} in {asked}: {error}"
     ))
+}
+
+/// Checks that a deploy can start the database: a deploy with no `running` declaration, the
+/// locket's first, sends its declaration to the database's host in `locket` before anything is
+/// published.
+///
+/// # Errors
+///
+/// Returns [`Refusal::GuestDatabase`] if no declaration runs and the database's host is a guest,
+/// which its Mac creates only once it switches to a published declaration.
+pub(crate) fn first(
+    running: Option<&Declaration>,
+    locket: &manifest::Locket,
+) -> Result<(), Refusal> {
+    if running.is_some() {
+        return Ok(());
+    }
+    let database = (locket.hosts.iter()).find(|(_, host)| host.roles.contains(&Role::Database));
+    match database {
+        Some((host, _)) if mac(locket, host).is_some() => Err(Refusal::GuestDatabase(host.clone())),
+        _ => Ok(()),
+    }
+}
+
+/// Returns the Mac whose guest `host` of `locket` is, or `None` for a host that is not a guest.
+pub(crate) fn mac<'l>(locket: &'l manifest::Locket, host: &Name) -> Option<&'l Name> {
+    locket.hosts.get(host)?.guest.as_ref().map(|guest| &guest.host)
 }
 
 /// Returns each host whose machine one of `machines` creates or replaces, with its account and
@@ -835,12 +866,21 @@ fn reached(grants: &Grants) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::assert_matches;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::net::IpAddr;
 
+    use manifest::Account;
+    use schema::Name;
     use schema::declaration::{Builder, Grants, Platform};
-    use schema::test::{GUEST, LAPTOP, SITE, cache_key};
+    use schema::kernel::Status;
+    use schema::provider::{Change, Resource, Update};
+    use schema::test::{CLOUD, GUEST, LAPTOP, SITE, cache_key};
+    use serde_json::json;
 
-    use super::{changes, reached, unsafe_granted};
+    use super::{Late, addresses, changes, first, reached, unsafe_granted};
+    use crate::Refusal;
+    use crate::deploy::Observed;
     use crate::line::{Line, Mark};
 
     #[test]
@@ -886,5 +926,84 @@ mod tests {
             Line::change(Mark::Change, "builders: laptop (aarch64-darwin)"),
         ];
         assert_eq!(changed, expected.iter().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_late_plan_creates_or_updates_only_what_was_consented() {
+        let late = Late {
+            asked: Account {
+                vendor: Name::from_static("cloudflare"),
+                name: "example.org".to_owned(),
+                settings: "{}".to_owned(),
+            },
+            consented: BTreeSet::from(["www.example.org".to_owned()]),
+        };
+        let record = |name: &str| Resource {
+            kind: "record".to_owned(),
+            name: name.to_owned(),
+            state: Some("192.0.2.1".to_owned()),
+        };
+        let made = Change::Create(record("www.example.org A"));
+        let other = Change::Create(record("mail.example.org A"));
+        let updated = Change::Update(Update {
+            from: record("www.example.org AAAA"),
+            to: record("www.example.org AAAA"),
+        });
+        let deleted = Change::Delete(record("www.example.org A"));
+        let plan = [made, other.clone(), updated, deleted.clone()];
+        assert_eq!(late.unconsented(&plan), [&other, &deleted]);
+    }
+
+    #[test]
+    fn a_hosts_addresses_are_its_providers_listing_over_its_hands_answer_over_its_status() {
+        let declaration = schema::test::declaration();
+        let status = |host: &Name, address: &str| -> (Name, Status) {
+            let address: IpAddr = address.parse().expect("an address");
+            let status = Status {
+                addresses: BTreeSet::from([address]),
+                ..schema::test::status(&declaration, host)
+            };
+            (host.clone(), status)
+        };
+        let observed = Observed {
+            running: None,
+            serials: BTreeMap::new(),
+            statuses: BTreeMap::from([
+                status(&CLOUD, "203.0.113.7"),
+                status(&GUEST, "2001:db8::2"),
+                status(&LAPTOP, "198.51.100.3"),
+            ]),
+            rejected: false,
+        };
+        let answered = BTreeMap::from([
+            (CLOUD, vec!["203.0.113.8".to_owned()]),
+            (GUEST, vec!["2001:db8::3".to_owned()]),
+        ]);
+        let listed = BTreeMap::from([(CLOUD, vec!["203.0.113.9".to_owned()])]);
+        let expected = BTreeMap::from([
+            (CLOUD, vec!["203.0.113.9".to_owned()]),
+            (GUEST, vec!["2001:db8::3".to_owned()]),
+            (LAPTOP, vec!["198.51.100.3".to_owned()]),
+        ]);
+        let addresses = addresses(&observed.addresses(), &answered, &listed);
+        assert_eq!(addresses, expected);
+    }
+
+    #[test]
+    fn a_first_deploy_whose_database_host_is_a_guest_is_refused() {
+        let mut locket = manifest::test::locket();
+        let hosts = &mut locket.hosts;
+        let cloud = hosts.get_mut(&CLOUD).expect("the database's host");
+        cloud.roles.remove(&manifest::Role::Database);
+        let host = hosts.get_mut(&GUEST).expect("a Linux host");
+        host.roles.insert(manifest::Role::Database);
+        host.machine = None;
+        host.guest = Some(manifest::test::guest(
+            json!({ "host": "laptop", "memory": "4GiB", "disk": "20GiB" }),
+        ));
+        let running = schema::test::declaration();
+        assert_matches!(first(None, &locket), Err(Refusal::GuestDatabase(host)) if host == GUEST);
+        assert_matches!(first(Some(&running), &locket), Ok(()));
+        assert_matches!(first(None, &manifest::test::locket()), Ok(()));
     }
 }

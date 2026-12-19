@@ -19,7 +19,7 @@ use schema::nix::{Build, BuildError, BuildStage, Stage, StorePath, Switch, Switc
 use schema::{Name, ParseError};
 use tokio::time::Instant;
 
-use crate::deploy::Refusal;
+use crate::Refusal;
 use crate::line::Line;
 use crate::operator::{Local, Within, reached};
 use crate::{Exit, Machine, Operator, key};

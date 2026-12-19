@@ -32,7 +32,7 @@ use schema::{Name, Principal, Transient as _};
 use schema::{Request, native};
 
 use crate::Machine;
-use crate::deploy::Refusal;
+use crate::Refusal;
 use crate::files::Directory;
 
 /// How long each host has to report which declaration it stores.
@@ -637,7 +637,7 @@ mod tests {
     use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET, declaration, root};
 
     use super::{Logged, Running, Signed, after, running};
-    use crate::deploy::Refusal;
+    use crate::Refusal;
 
     #[tokio::test(start_paused = true)]
     async fn a_request_answered_retry_is_sent_again_until_its_bound() {

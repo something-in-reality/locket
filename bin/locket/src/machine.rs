@@ -16,8 +16,8 @@ use schema::Name;
 use schema::declaration::Component;
 use zeroize::Zeroizing;
 
+use crate::Refusal;
 use crate::Release;
-use crate::deploy::Refusal;
 use crate::nix::Nix;
 
 /// Returns the builder of the operator's kernel for the named locket, with the given seed as its
