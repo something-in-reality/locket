@@ -441,8 +441,9 @@ struct Hosts {
 /// Returns [`Error::Guested`] for a guest that also has a provider's machine,
 /// [`Error::Imageless`] for a provider's machine of a host that is not NixOS, which has no image,
 /// [`Error::Unhosted`] for a guest whose host is no Mac of the locket, [`Error::Unswitched`] for
-/// a Mac with a guest that does not run exactly one component that switches it, and the errors
-/// of [`Providers::account`] for a provider's machine.
+/// a Mac with a guest that does not run exactly one component that switches it,
+/// [`Error::Uncredentialed`] for a guest whose credential's path the Mac's evaluation does not
+/// name, and the errors of [`Providers::account`] for a provider's machine.
 fn hosts(
     root: &Seed<Root>,
     providers: &Providers<'_>,
@@ -474,12 +475,15 @@ fn hosts(
                 (placed.entry(mac.clone())).or_insert_with(|| Placed::new(component.clone()));
             let credential = credential(root, locket, name).to_bytes();
             let path = (evaluations.get(mac)).and_then(|mac| mac.credentials.get(name));
-            if let Some(path) = path {
-                placed
-                    .secrets
-                    .files
-                    .insert(path.clone(), credential.to_vec());
-            }
+            let uncredentialed = || Error::Uncredentialed {
+                mac: mac.clone(),
+                guest: name.clone(),
+            };
+            let path = path.ok_or_else(uncredentialed)?;
+            placed
+                .secrets
+                .files
+                .insert(path.clone(), credential.to_vec());
         }
         let mut machine = None;
         if let Some(Vendored { vendor, options }) = &host.machine {
@@ -1689,7 +1693,21 @@ mod tests {
     }
 
     #[test]
-    fn a_guests_credential_is_sealed_to_its_mac_alone_and_no_provider_makes_it() {
+    fn a_guest_whose_macs_evaluation_names_no_path_for_its_credential_is_refused() {
+        let mut fixture = Fixture::new();
+        fixture.host(&ARM).guest = Some(Guest {
+            host: MAC,
+            memory: bytesize::ByteSize::gib(4),
+            disk: bytesize::ByteSize::gib(20),
+        });
+        assert_matches!(
+            fixture.declare(),
+            Err(Error::Uncredentialed { mac, guest }) if mac == MAC && guest == ARM
+        );
+    }
+
+    #[test]
+    fn a_guests_credential_is_sealed_to_its_mac_alone_and_no_provider_creates_it() {
         let mut fixture = Fixture::new();
         let guest = |host: Name| Guest {
             host,
@@ -1766,6 +1784,7 @@ mod tests {
             memory: bytesize::ByteSize::gib(4),
             disk: bytesize::ByteSize::gib(20),
         });
+        (fixture.evaluation(&MAC).credentials).insert(ARM, "arm.cred".to_owned());
         let declared = fixture.declare().expect("the fixture's declaration");
         let acme = fixture.account(&GOOGLE_CLOUD, "acme");
         let machines = declared.machines[&acme].iter();

@@ -202,6 +202,15 @@ pub enum Error {
         /// The host it names.
         host: Name,
     },
+    /// The evaluation of a Mac names no path for the credential of one of its guests, where its
+    /// `nix-darwin` places it.
+    #[error("the evaluation of `{mac}` names no path for the credential of its guest `{guest}`")]
+    Uncredentialed {
+        /// The Mac.
+        mac: Name,
+        /// The guest.
+        guest: Name,
+    },
     /// A DNS name's records belong to no zone, because no account of a vendor that publishes
     /// names is a suffix of the name.
     #[error("no DNS zone for `{0}`")]
