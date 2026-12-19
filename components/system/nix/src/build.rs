@@ -23,7 +23,7 @@ pub(crate) fn arguments(derivation: &Derivation) -> Vec<String> {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Act<'a> {
     /// Does nothing, because the builder does not build the path.
-    Unmade,
+    Unbuilt,
     /// Does nothing, because the build for the declaration's serial failed with this error. The
     /// failure remains until a declaration with a newer serial.
     Failed(&'a BuildError),
@@ -40,7 +40,7 @@ pub(crate) enum Act<'a> {
 /// has its output.
 pub(crate) fn next<'a>(serial: u64, built: Option<&Built>, last: Option<&'a Build>) -> Act<'a> {
     if built.is_none() {
-        return Act::Unmade;
+        return Act::Unbuilt;
     }
     let stage = last.map(|build| &build.stage);
     match (due(serial, last.map(Build::attempt)), stage) {
@@ -54,10 +54,10 @@ pub(crate) fn next<'a>(serial: u64, built: Option<&Built>, last: Option<&'a Buil
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Refusal {
     /// The builder's declaration is older than the requester's, which may assign it the path.
-    #[error("declaration {held} is older than the requester's, {serial}")]
+    #[error("declaration {current} is older than the requester's, {serial}")]
     Behind {
         /// The serial of the builder's declaration.
-        held: u64,
+        current: u64,
         /// The serial of the requester's declaration.
         serial: u64,
     },
@@ -68,12 +68,12 @@ pub(crate) enum Refusal {
         path: StorePath,
     },
     /// The build of the path for the builder's declaration failed.
-    #[error("failed to build `{path}` for declaration {held}")]
+    #[error("failed to build `{path}` for declaration {current}")]
     Failed {
         /// The path.
         path: StorePath,
         /// The serial of the builder's declaration.
-        held: u64,
+        current: u64,
         /// Why the build failed.
         #[source]
         error: BuildError,
@@ -81,16 +81,16 @@ pub(crate) enum Refusal {
     /// The builder has received no declaration yet.
     #[error("no declaration")]
     Undeclared,
-    /// The host is not a builder in its declaration of serial `held`, which is the requester's
-    /// `serial` or newer where the refusal is final.
-    #[error("not a builder in declaration {held}")]
+    /// The host is not a builder in its declaration of serial `current`, which is the
+    /// requester's `serial` or newer where the refusal is final.
+    #[error("not a builder in declaration {current}")]
     Unbuilding {
         /// The serial of the builder's declaration.
-        held: u64,
+        current: u64,
         /// The serial of the requester's declaration.
         serial: u64,
     },
-    /// The store does not hold the path, which it held when its narinfo was served.
+    /// The store lacks the path, which it had when its narinfo was served.
     #[error("`{path}` is not in the store")]
     Absent {
         /// The path.
@@ -114,29 +114,29 @@ impl Transient for Refusal {
             | Refusal::Undeclared
             | Refusal::Absent { .. }
             | Refusal::Cut => true,
-            Refusal::Unbuilding { held, serial } => held < serial,
+            Refusal::Unbuilding { current, serial } => current < serial,
             Refusal::Failed { .. } | Refusal::Keyless => false,
         }
     }
 }
 
-/// Returns the refusal of a request for `path`, made under the declaration of `serial`, which is
+/// Returns the refusal of a request for `path`, sent under the declaration of `serial`, which is
 /// missing from the builder's store and for which the builder takes `act` under its declaration
-/// of serial `held`: [`Refusal::Behind`] while that is older than the requester's, [`Refusal::Building`]
-/// while the path is being built, and [`Refusal::Failed`] once its build failed. Returns nothing
-/// for a path the builder does not build, which has no narinfo.
+/// of serial `current`: [`Refusal::Behind`] while that is older than the requester's,
+/// [`Refusal::Building`] while the path is being built, and [`Refusal::Failed`] once its build
+/// failed. Returns nothing for a path the builder does not build, which has no narinfo.
 pub(crate) fn answer(
-    held: u64,
+    current: u64,
     serial: u64,
     act: &Act<'_>,
     path: &StorePath,
 ) -> Result<(), Refusal> {
     match act {
-        _ if held < serial => Err(Refusal::Behind { held, serial }),
-        Act::Unmade => Ok(()),
+        _ if current < serial => Err(Refusal::Behind { current, serial }),
+        Act::Unbuilt => Ok(()),
         Act::Failed(error) => Err(Refusal::Failed {
             path: path.clone(),
-            held,
+            current,
             error: (*error).clone(),
         }),
         Act::Begin | Act::Resume => Err(Refusal::Building { path: path.clone() }),
@@ -161,32 +161,32 @@ mod tests {
         })
     }
 
-    /// Returns the build of `made` for `serial` at `stage`.
-    fn build(made: &Built, serial: u64, stage: BuildStage) -> Build {
+    /// Returns the build of `built` for `serial` at `stage`.
+    fn build(built: &Built, serial: u64, stage: BuildStage) -> Build {
         Build {
-            derivation: made.derivation.path.clone(),
+            derivation: built.derivation.path.clone(),
             serial,
             stage,
         }
     }
 
     #[test]
-    fn a_lacking_path_is_built_once_per_serial_and_again_where_its_build_held() {
+    fn a_lacking_path_is_built_once_per_serial_and_again_where_its_build_succeeded() {
         let declaration = Declaration {
             serial: 2,
             ..declaration()
         };
-        let made = declaration.hosts[&CLOUD].system.clone().expect("a system");
+        let built = declaration.hosts[&CLOUD].system.clone().expect("a system");
         let failed = failure();
         let builds = [
             None,
-            Some(build(&made, 1, BuildStage::Done(Err(failed.clone())))),
-            Some(build(&made, 2, BuildStage::Building)),
-            Some(build(&made, 2, BuildStage::Done(Ok(())))),
-            Some(build(&made, 2, BuildStage::Done(Err(failed.clone())))),
+            Some(build(&built, 1, BuildStage::Done(Err(failed.clone())))),
+            Some(build(&built, 2, BuildStage::Building)),
+            Some(build(&built, 2, BuildStage::Done(Ok(())))),
+            Some(build(&built, 2, BuildStage::Done(Err(failed.clone())))),
         ];
         let acts: Vec<Act<'_>> = (builds.iter())
-            .map(|last| next(declaration.serial, Some(&made), last.as_ref()))
+            .map(|last| next(declaration.serial, Some(&built), last.as_ref()))
             .collect();
         let expected = [
             Act::Begin,
@@ -199,43 +199,43 @@ mod tests {
     }
 
     #[test]
-    fn a_store_refuses_a_path_while_building_or_once_failed_and_has_no_narinfo_if_unmade() {
+    fn a_store_refuses_a_path_while_building_or_once_failed_and_has_no_narinfo_if_unbuilt() {
         let declaration = declaration();
-        let made = declaration.hosts[&CLOUD].system.clone().expect("a system");
+        let built = declaration.hosts[&CLOUD].system.clone().expect("a system");
         let failed = failure();
-        let answer = |built: Option<&Built>, stage: Option<BuildStage>| {
-            let last = stage.map(|stage| build(&made, declaration.serial, stage));
-            let act = next(declaration.serial, built, last.as_ref());
-            answer(declaration.serial, declaration.serial, &act, &made.path)
+        let answer = |assigned: Option<&Built>, stage: Option<BuildStage>| {
+            let last = stage.map(|stage| build(&built, declaration.serial, stage));
+            let act = next(declaration.serial, assigned, last.as_ref());
+            answer(declaration.serial, declaration.serial, &act, &built.path)
         };
         let building = Err(Refusal::Building {
-            path: made.path.clone(),
+            path: built.path.clone(),
         });
-        assert_eq!(answer(Some(&made), None), building);
-        assert_eq!(answer(Some(&made), Some(BuildStage::Building)), building);
+        assert_eq!(answer(Some(&built), None), building);
+        assert_eq!(answer(Some(&built), Some(BuildStage::Building)), building);
         assert_eq!(
-            answer(Some(&made), Some(BuildStage::Done(Ok(())))),
+            answer(Some(&built), Some(BuildStage::Done(Ok(())))),
             building
         );
-        let stands = Some(BuildStage::Done(Err(failed.clone())));
+        let ended = Some(BuildStage::Done(Err(failed.clone())));
         let refused = Err(Refusal::Failed {
-            path: made.path.clone(),
-            held: declaration.serial,
+            path: built.path.clone(),
+            current: declaration.serial,
             error: failed,
         });
-        assert_eq!(answer(Some(&made), stands), refused);
+        assert_eq!(answer(Some(&built), ended), refused);
         assert_eq!(answer(None, None), Ok(()));
     }
 
     #[test]
     fn a_store_whose_declaration_is_older_than_the_requesters_refuses_for_now() {
         let declaration = declaration();
-        let (unmade, held) = (path("unmade"), declaration.serial);
-        assert_eq!(answer(held, held, &Act::Unmade, &unmade), Ok(()));
-        let behind = answer(held, held + 1, &Act::Unmade, &unmade);
+        let (unbuilt, current) = (path("unbuilt"), declaration.serial);
+        assert_eq!(answer(current, current, &Act::Unbuilt, &unbuilt), Ok(()));
+        let behind = answer(current, current + 1, &Act::Unbuilt, &unbuilt);
         let refusal = Refusal::Behind {
-            held,
-            serial: held + 1,
+            current,
+            serial: current + 1,
         };
         assert_eq!(behind, Err(refusal.clone()));
         assert!(refusal.is_transient());
@@ -246,10 +246,10 @@ mod tests {
         let path = path("system");
         let failed = Refusal::Failed {
             path: path.clone(),
-            held: 2,
+            current: 2,
             error: failure(),
         };
-        let unbuilding = |held, serial| Refusal::Unbuilding { held, serial };
+        let unbuilding = |current, serial| Refusal::Unbuilding { current, serial };
         let building = Refusal::Building { path };
         let transient = [failed, unbuilding(2, 2), unbuilding(1, 2), building]
             .map(|refusal| refusal.is_transient());

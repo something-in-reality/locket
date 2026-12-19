@@ -16,7 +16,7 @@
 //! It exports `locket:nix/cache` over the host's store. The narinfo of a path the store holds is
 //! the store's registration of it ([`store::registrations`]), its NAR uncompressed, signed by the
 //! key the component derives through `locket:kernel/identity` for `nix-cache`, under the name the
-//! newest declaration ([`locket::declaration`]) gives the builder's key; its NAR is
+//! newest declaration ([`locket::declared`]) gives the builder's key; its NAR is
 //! `nix-store --dump`'s. A request for a path missing from the store is answered as
 //! `build::answer` decides under the newest declaration: no narinfo for a path the builder does
 //! not build; `retry` while the path is being built, if no declaration has been received, or if
@@ -32,6 +32,7 @@ use bindings::exports::locket::nix::cache::{self as served, Contents};
 use bindings::exports::locket::nix::copy;
 use bindings::exports::wasi::cli::run;
 use locket::Declared;
+use locket::declared;
 use locket::identity::{self, Purpose};
 use locket::schema::database::Expected;
 use locket::schema::declaration::Built;
@@ -55,7 +56,7 @@ struct Nix;
 
 impl run::Guest for Nix {
     async fn run() -> std::result::Result<(), ()> {
-        let Err(error) = system::reconcile("making what the declaration states", round).await;
+        let Err(error) = system::reconcile("building the declaration's paths", round).await;
         eprintln!("nix stopped: {}", Report::new(&error));
         Err(())
     }
@@ -65,29 +66,29 @@ impl run::Guest for Nix {
 /// is missing from its store, and roots the outputs.
 async fn round(declared: Arc<Declared>) -> Result<()> {
     let host: Name = setting(locket::schema::setting::HOST)?;
-    let made = system::builds(&declared, &host);
-    let paths: Vec<StorePath> = made.iter().map(|built| built.path.clone()).collect();
+    let builds = system::builds(&declared, &host);
+    let paths: Vec<StorePath> = builds.iter().map(|built| built.path.clone()).collect();
     let lacking = store::missing(&paths).await?;
-    for built in made.iter().filter(|built| lacking.contains(&built.path)) {
-        make(declared.envelope.serial, built).await?;
+    for built in builds.iter().filter(|built| lacking.contains(&built.path)) {
+        build(declared.envelope.serial, built).await?;
     }
-    let held = store::missing(&paths).await?;
+    let lacking = store::missing(&paths).await?;
     let kept: Vec<StorePath> = paths
         .into_iter()
-        .filter(|path| !held.contains(path))
+        .filter(|path| !lacking.contains(path))
         .collect();
     store::keep(BUILT, &kept).await
 }
 
 /// Builds `built`, which is missing from the store, for the declaration of `serial` as
-/// [`build::next`] decides from its newest build, and publishes the result. Each build is published conditional on the
-/// newest one read or published.
+/// [`build::next`] decides from its newest build, and publishes the result. Each build is
+/// published conditional on the newest one read or published.
 ///
 /// # Errors
 ///
 /// Returns [`system::Error::Uncopied`] where the derivation to build is not in the store yet, and
 /// the errors of the database and of nix.
-async fn make(serial: u64, built: &Built) -> Result<()> {
+async fn build(serial: u64, built: &Built) -> Result<()> {
     let builds = Topic::<Build>::new();
     let derivation = &built.derivation.path;
     let read = builds.get(derivation).await?;
@@ -107,7 +108,7 @@ async fn make(serial: u64, built: &Built) -> Result<()> {
         return Err(system::Error::Uncopied(derivation.clone()));
     }
     let expected = match act {
-        Act::Unmade | Act::Failed(_) => return Ok(()),
+        Act::Unbuilt | Act::Failed(_) => return Ok(()),
         Act::Resume => expected,
         Act::Begin => {
             match builds
@@ -143,23 +144,23 @@ async fn realise(built: &Built) -> Result<()> {
 impl served::Guest for Nix {
     async fn narinfo(serial: u64, path: String) -> std::result::Result<Option<String>, Error> {
         let path: StorePath = path.parse()?;
-        let lacking = store::missing(std::slice::from_ref(&path))
-            .await
-            .map_err(answered)?;
-        if !lacking.is_empty() {
-            refused(serial, &path).await?;
+        let host: Name = setting(locket::schema::setting::HOST)?;
+        let declared = declared().ok_or(Refusal::Undeclared)?;
+        if !store::missing(std::slice::from_ref(&path))
+            .await?
+            .is_empty()
+        {
+            refused(&declared, &host, serial, &path).await?;
             return Ok(None);
         }
-        let host: Name = setting(locket::schema::setting::HOST)?;
-        let declaration = locket::declaration().ok_or(Refusal::Undeclared)?;
-        let builder = (declaration.builders.iter()).find(|builder| builder.host == host);
+        let builders = &declared.declaration.builders;
+        let builder = builders.iter().find(|builder| builder.host == host);
         let builder = builder.ok_or(Refusal::Unbuilding {
-            held: declaration.serial,
+            current: declared.envelope.serial,
             serial,
         })?;
-        let registered = store::registrations(std::slice::from_ref(&path)).await;
+        let registered = store::registrations(std::slice::from_ref(&path)).await?;
         let mut narinfo = registered
-            .map_err(answered)?
             .into_iter()
             .find(|narinfo| narinfo.path == path)
             .ok_or(Refusal::Absent { path })?;
@@ -171,16 +172,16 @@ impl served::Guest for Nix {
 
     async fn nar(path: String) -> std::result::Result<Contents, Error> {
         let path: StorePath = path.parse()?;
-        let lacking = store::missing(std::slice::from_ref(&path))
-            .await
-            .map_err(answered)?;
-        if !lacking.is_empty() {
+        if !store::missing(std::slice::from_ref(&path))
+            .await?
+            .is_empty()
+        {
             return Err(Refusal::Absent { path }.into());
         }
-        let (content, child) = store::dump(&path).await.map_err(answered)?;
+        let (content, child) = store::dump(&path).await?;
         let (end, ended) = bindings::wit_future::new::<std::result::Result<(), Error>>(cut);
         wit_bindgen::spawn_local(async move {
-            drop(end.write(child.wait().await.map_err(answered)).await);
+            drop(end.write(child.wait().await.map_err(Error::from)).await);
         });
         Ok((content, ended))
     }
@@ -188,7 +189,7 @@ impl served::Guest for Nix {
 
 impl copy::Guest for Nix {
     async fn missing(paths: Vec<String>) -> std::result::Result<Vec<String>, Error> {
-        let missing = store::missing(&parsed(&paths)?).await.map_err(answered)?;
+        let missing = store::missing(&parsed(&paths)?).await?;
         Ok(missing.into_iter().map(String::from).collect())
     }
 
@@ -201,50 +202,46 @@ impl copy::Guest for Nix {
             .iter()
             .map(|narinfo| narinfo.path.clone())
             .collect();
-        let lacking = store::missing(&paths).await.map_err(answered)?;
-        let cache = Cache::create(ADDED).await.map_err(answered)?;
+        let lacking = store::missing(&paths).await?;
+        let cache = Cache::create(ADDED).await?;
         for narinfo in &narinfos {
-            cache.take(narinfo, &mut nars).await.map_err(answered)?;
+            cache.take(narinfo, &mut nars).await?;
         }
         let rest = nars.collect().await;
         end.await?;
         if !rest.is_empty() {
-            return Err(answered(system::Error::Invalid {
+            return Err(system::Error::Invalid {
                 what: "NARs",
                 value: format!("{} bytes after the last NAR", rest.len()),
-            }));
+            }
+            .into());
         }
         if !lacking.is_empty() {
-            cache
-                .copy(&lacking, Trust::Operator)
-                .await
-                .map_err(answered)?;
+            cache.copy(&lacking, Trust::Operator).await?;
         }
-        cache.remove().await.map_err(answered)
+        Ok(cache.remove().await?)
     }
 }
 
-/// Returns the refusal of a request for `path`, missing from the store, made under the
-/// declaration of `serial`, as [`build::answer`] decides under the newest declaration; or
+/// Returns the refusal of a request for `path`, missing from the store of the builder `host`,
+/// sent under the declaration of `serial`, as [`build::answer`] decides under `declared`; or
 /// nothing, where the builder does not build `path` and so has no narinfo of it.
-async fn refused(serial: u64, path: &StorePath) -> std::result::Result<(), Error> {
-    let host: Name = setting(locket::schema::setting::HOST)?;
-    let declared = locket::declared().ok_or(Refusal::Undeclared)?;
-    let made = system::builds(&declared, &host);
-    let built = made.iter().find(|built| built.path == *path);
+async fn refused(
+    declared: &Declared,
+    host: &Name,
+    serial: u64,
+    path: &StorePath,
+) -> std::result::Result<(), Error> {
+    let builds = system::builds(declared, host);
+    let built = builds.iter().find(|built| built.path == *path);
     let last = match built {
         Some(built) => Topic::<Build>::new().get(&built.derivation.path).await?,
         None => None,
     };
     let last = last.and_then(|event| event.value);
-    let held = declared.envelope.serial;
-    let act = build::next(held, built, last.as_ref());
-    Ok(build::answer(held, serial, &act, path)?)
-}
-
-/// Converts `error` into the error a request returns.
-fn answered(error: system::Error) -> Error {
-    Error::from(error)
+    let current = declared.envelope.serial;
+    let act = build::next(current, built, last.as_ref());
+    Ok(build::answer(current, serial, &act, path)?)
 }
 
 /// Returns the result of a NAR whose program ended without writing its result.

@@ -16,8 +16,8 @@
 //!
 //! [`setting`] reads and parses a setting from `wasi:config`. [`declarations`] follows the
 //! declarations that the host's kernel stores, signed by the locket's key, through
-//! `locket:kernel/host`: the newest, then each newer one; [`declaration`] returns the newest
-//! declaration returned to the component.
+//! `locket:kernel/host`: the newest, then each newer one; [`declared`] returns the newest
+//! declarations returned to the component.
 //!
 //! [`Database`] is `locket:database`, the database's operations ([`schema::database::Database`]).
 //! On top of it, a [`Topic`] is a topic of one [`Event`](schema::Event) type: its events are
@@ -205,12 +205,6 @@ pub fn declared() -> Option<Arc<Declared>> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
-}
-
-/// Returns the newest declaration whose format the component reads, of those returned by any
-/// [`Declarations`] of the component, or `None` if none has been returned yet.
-pub fn declaration() -> Option<Arc<Declaration>> {
-    declared().map(|declared| declared.declaration.clone())
 }
 
 /// The declarations of the component's host, as [`Declarations::next`] returns them: the newest
