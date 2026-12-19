@@ -9,8 +9,9 @@
 //! cannot be exchanged for another writer's access. A bucket's writer has
 //! `roles/storage.objectAdmin` on the bucket as the principal of its subject in the pool. The
 //! pool is declared while the project contains a bucket of the locket, and its providers change
-//! as the writers change. Google keeps a deleted provider for 30 days, in which it creates no
-//! other provider of the same id, so a writer's provider added again in that time is undeleted.
+//! as the writers change. Google keeps a deleted pool or provider for 30 days, in which it creates
+//! no other of the same id, so a pool or a writer's provider added again in that time is
+//! undeleted.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -218,6 +219,24 @@ fn listed_provider(listed: &Value) -> Option<(String, Provider)> {
     Some((id.to_owned(), provider))
 }
 
+/// Returns the providers of the pool of `project` by id, and the ids of its deleted providers.
+async fn providers(project: &Project) -> Result<(BTreeMap<String, Provider>, BTreeSet<String>)> {
+    let url = format!("{}/providers?showDeleted=true", pool_url(project));
+    let listed: Value = project.client().call(Method::GET, &url, None).await?;
+    let listed = (listed["workloadIdentityPoolProviders"]
+        .as_array()
+        .into_iter())
+    .flatten();
+    let (deleted, providers): (Vec<&Value>, Vec<&Value>) =
+        listed.partition(|provider| provider["state"] == "DELETED");
+    let deleted = (deleted.into_iter())
+        .filter_map(listed_provider)
+        .map(|(id, _)| id)
+        .collect();
+    let providers = providers.into_iter().filter_map(listed_provider).collect();
+    Ok((providers, deleted))
+}
+
 /// Adds `provider` as `id` to the pool of `project`. A provider of `deleted`, which Google keeps
 /// for 30 days after its deletion and creates no other provider of the same id meanwhile, is
 /// undeleted and then given `provider`'s configuration; any other is created.
@@ -227,7 +246,7 @@ async fn add_provider(
     id: &str,
     provider: &Provider,
 ) -> Result<()> {
-    if deleted.contains(id) {
+    if deleted.providers.contains(id) {
         let url = format!("{}:undelete", provider_url(project, id));
         let operation = project.client().call(Method::POST, &url, None).await?;
         done(project, operation).await?;
@@ -286,9 +305,16 @@ async fn done(project: &Project, mut operation: Longrunning) -> Result<()> {
         .map_or(Ok(()), |status| Err(Error::Operation(status.message)))
 }
 
-/// The ids of the pool's deleted providers, which Google keeps for 30 days and restores only by
-/// undeleting them ([`add_provider`]).
-pub(crate) type Deleted = BTreeSet<String>;
+/// What the listing found deleted, which Google keeps for 30 days and restores only by
+/// undeleting it: the locket's pool, and the ids of the pool's deleted providers
+/// ([`add_provider`]).
+#[derive(Debug, Default)]
+pub(crate) struct Deleted {
+    /// Whether the locket's pool is deleted and carries the locket's owner text.
+    pool: bool,
+    /// The ids of the pool's deleted providers.
+    providers: BTreeSet<String>,
+}
 
 /// The locket's workload identity pool in the project, with its provider.
 #[derive(Debug, Clone, Copy)]
@@ -319,37 +345,56 @@ impl Kind for Pools {
         }
     }
 
+    /// Lists the locket's pool with its providers. A deleted pool is listed as no pool, and
+    /// recorded as deleted if it carries the locket's owner text.
     async fn list(project: &Project, _: &[Pool]) -> schema::Result<(Vec<Found<Pool>>, Deleted)> {
         let found: Option<Value> = project.client().find(&pool_url(project)).await?;
-        let Some(found) = found.filter(|found| found["state"] != "DELETED") else {
-            return Ok((Vec::new(), Deleted::new()));
+        let Some(found) = found else {
+            return Ok((Vec::new(), Deleted::default()));
         };
         let owned = found["description"].as_str() == Some(project.locket().owner().as_str());
-        let url = format!("{}/providers?showDeleted=true", pool_url(project));
-        let listed: Value = project.client().call(Method::GET, &url, None).await?;
-        let listed = (listed["workloadIdentityPoolProviders"]
-            .as_array()
-            .into_iter())
-        .flatten();
-        let (deleted, providers): (Vec<&Value>, Vec<&Value>) =
-            listed.partition(|provider| provider["state"] == "DELETED");
-        let deleted = (deleted.into_iter())
-            .filter_map(listed_provider)
-            .map(|(id, _)| id)
-            .collect();
+        if found["state"] == "DELETED" {
+            let deleted = Deleted {
+                pool: owned,
+                providers: BTreeSet::new(),
+            };
+            return Ok((Vec::new(), deleted));
+        }
+        let (providers, deleted) = providers(project).await?;
         let pool = Pool {
             id: id(project.locket()),
-            providers: providers.into_iter().filter_map(listed_provider).collect(),
+            providers,
+        };
+        let deleted = Deleted {
+            pool: false,
+            providers: deleted,
         };
         Ok((vec![Found { thing: pool, owned }], deleted))
     }
 
+    /// Creates `pool` with its providers. A pool that `deleted` records as deleted is undeleted
+    /// instead, and its providers, as they exist once it is undeleted, are changed to `pool`'s.
     async fn create(
         project: &Project,
         deleted: &Deleted,
         pool: &Pool,
         (): (),
     ) -> schema::Result<()> {
+        if deleted.pool {
+            let url = format!("{}:undelete", pool_url(project));
+            let operation = project.client().call(Method::POST, &url, None).await?;
+            done(project, operation).await?;
+            let (providers, deleted) = providers(project).await?;
+            let undeleted = Pool {
+                id: pool.id.clone(),
+                providers,
+            };
+            let deleted = Deleted {
+                pool: false,
+                providers: deleted,
+            };
+            return Pools::update(project, &deleted, &undeleted, pool).await;
+        }
         let url = format!(
             "{IAM}projects/{}/locations/global/workloadIdentityPools?workloadIdentityPoolId={}",
             project.client().project(),

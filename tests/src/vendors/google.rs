@@ -5,8 +5,11 @@
 //! keys for its audience, and the Security Token Service exchanges such a token for an access
 //! token of the principal of its subject. A deleted provider is kept, as Google keeps it for 30
 //! days: it admits no token, is listed only when asked, takes no update, blocks the creation of
-//! another provider of its id, and is undeleted. The XML API reads and writes the objects of a bucket
-//! whose policy grants that principal `roles/storage.objectAdmin`.
+//! another provider of its id, and is undeleted. A deleted pool is kept in the same way: it is
+//! read with the state `DELETED`, its providers admit no token and take no change, it blocks the
+//! creation of another pool of its id, and it is undeleted with its providers as they were.
+//! The XML API reads and writes the objects of a bucket whose policy grants that principal
+//! `roles/storage.objectAdmin`.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -95,9 +98,9 @@ fn done(response: &Value) -> http::Response<Bytes> {
     )
 }
 
-/// Returns whether `provider`, a pool's provider, is not deleted.
-fn active(provider: &Value) -> bool {
-    provider["state"] != "DELETED"
+/// Returns whether `resource`, a pool or a pool's provider, is not deleted.
+fn active(resource: &Value) -> bool {
+    resource["state"] != "DELETED"
 }
 
 /// Returns Google's response for a resource `what` that already exists.
@@ -322,9 +325,22 @@ impl Google {
                 self.pools.insert(pool, created.clone());
                 done(&created)
             }
+            (Method::POST, [undeleted]) => {
+                let Some(pool) = undeleted.strip_suffix(":undelete") else {
+                    return absent(&path);
+                };
+                match self.pools.get_mut(pool) {
+                    Some(stored) if !active(stored) => {
+                        stored["state"] = json!("ACTIVE");
+                        done(stored)
+                    }
+                    Some(_) => invalid(&format!("{pool} is not deleted")),
+                    None => absent(&path),
+                }
+            }
             (Method::POST, [pool, "providers"]) => {
-                if !self.pools.contains_key(*pool) {
-                    return absent(pool);
+                if let Some(refused) = self.unchangeable(pool) {
+                    return refused;
                 }
                 let key = ((*pool).to_owned(), asked("workloadIdentityPoolProviderId"));
                 if self.providers.contains_key(&key) {
@@ -340,6 +356,9 @@ impl Google {
                 done(&created)
             }
             (Method::PATCH, [pool, "providers", provider]) => {
+                if let Some(refused) = self.unchangeable(pool) {
+                    return refused;
+                }
                 let key = ((*pool).to_owned(), (*provider).to_owned());
                 let changed = body(request);
                 let Some(stored) = self.providers.get_mut(&key) else {
@@ -373,6 +392,9 @@ impl Google {
                 let Some(provider) = undeleted.strip_suffix(":undelete") else {
                     return absent(&path);
                 };
+                if let Some(refused) = self.unchangeable(pool) {
+                    return refused;
+                }
                 let key = ((*pool).to_owned(), provider.to_owned());
                 match self.providers.get_mut(&key) {
                     Some(stored) if !active(stored) => {
@@ -384,6 +406,9 @@ impl Google {
                 }
             }
             (Method::DELETE, [pool, "providers", provider]) => {
+                if let Some(refused) = self.unchangeable(pool) {
+                    return refused;
+                }
                 let key = ((*pool).to_owned(), (*provider).to_owned());
                 match self.providers.get_mut(&key) {
                     Some(stored) if active(stored) => {
@@ -393,14 +418,24 @@ impl Google {
                     _ => absent(&path),
                 }
             }
-            (Method::DELETE, [pool]) => {
-                let Some(removed) = self.pools.remove(*pool) else {
-                    return absent(&path);
-                };
-                self.providers.retain(|(of, _), _| of != pool);
-                done(&removed)
-            }
+            (Method::DELETE, [pool]) => match self.pools.get_mut(*pool) {
+                Some(stored) if active(stored) => {
+                    stored["state"] = json!("DELETED");
+                    done(stored)
+                }
+                _ => absent(&path),
+            },
             _ => absent(&path),
+        }
+    }
+
+    /// Returns IAM's error for a change to the providers of `pool` if the pool does not exist or
+    /// is deleted, and `None` otherwise.
+    fn unchangeable(&self, pool: &str) -> Option<http::Response<Bytes>> {
+        match self.pools.get(pool) {
+            None => Some(absent(pool)),
+            Some(stored) if !active(stored) => Some(invalid(&format!("{pool} is deleted"))),
+            Some(_) => None,
         }
     }
 
@@ -420,6 +455,9 @@ impl Google {
         else {
             return refused("the audience names no provider");
         };
+        if !(self.pools.get(pool)).is_some_and(active) {
+            return refused("the audience's pool does not exist");
+        }
         if !(self.providers.get(&(pool.to_owned(), provider.to_owned()))).is_some_and(active) {
             return refused("the audience's provider does not exist");
         }
@@ -449,6 +487,7 @@ impl Google {
     pub fn admits(&self, audience: &str, token: &str) -> Option<String> {
         let prefix = format!("//iam.googleapis.com/{}/", pools());
         let (pool, provider) = audience.strip_prefix(&prefix)?.split_once("/providers/")?;
+        self.pools.get(pool).filter(|pool| active(pool))?;
         let existing = self
             .providers
             .get(&(pool.to_owned(), provider.to_owned()))

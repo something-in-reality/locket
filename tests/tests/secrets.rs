@@ -307,6 +307,43 @@ fn a_writer_removed_and_added_again_has_its_deleted_provider_undeleted() {
     });
 }
 
+// Google keeps a deleted pool for 30 days and creates no other of its id meanwhile.
+#[test]
+fn a_locket_whose_buckets_are_removed_and_added_again_has_its_deleted_pool_undeleted() {
+    each_seed(async || {
+        let sim = two_writers().await;
+        // The state of the pool, and of each of its providers by id.
+        let states = || -> (Vec<String>, BTreeMap<String, String>) {
+            let google = sim.google();
+            let state = |resource: &serde_json::Value| {
+                resource["state"].as_str().unwrap_or_default().to_owned()
+            };
+            let pools = google.pools.values().map(state).collect();
+            let providers = google.providers.iter();
+            let providers = providers.map(|((_, id), provider)| (id.clone(), state(provider)));
+            (pools, providers.collect())
+        };
+        let first = sim
+            .until(async || Some(states()).filter(|(_, providers)| providers.len() == 2))
+            .await;
+        assert_eq!(first.0, ["ACTIVE"]);
+        for host in [CLOUD, GUEST] {
+            sim.nix().evaluate(&host, |evaluation| {
+                evaluation.buckets.remove("backups");
+            });
+        }
+        sim.deploy().await;
+        assert_eq!(states().0, ["DELETED"]);
+        for host in [CLOUD, GUEST] {
+            sim.nix().evaluate(&host, |evaluation| {
+                evaluation.buckets.insert("backups".to_owned(), backups());
+            });
+        }
+        sim.deploy().await;
+        assert_eq!(states(), first);
+    });
+}
+
 /// The app that opens items, which [`OTHER`] is a second build of.
 const PROBE: Name = Name::from_static("probe");
 

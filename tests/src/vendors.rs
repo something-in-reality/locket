@@ -321,7 +321,8 @@ pub struct Google {
     pub uploads: BTreeMap<String, (String, String, Vec<u8>)>,
     /// The parts of each multipart XML API upload in progress, by upload id and part number.
     pub(crate) parts: BTreeMap<String, BTreeMap<u32, Vec<u8>>>,
-    /// Each workload identity pool, by its id.
+    /// Each workload identity pool, by its id. A deleted pool stays, with the state `DELETED`, as
+    /// Google keeps it for 30 days.
     pub pools: BTreeMap<String, Value>,
     /// Each provider of a pool, by the pool's id and the provider's id. A deleted provider stays,
     /// with the state `DELETED`, as Google keeps it for 30 days.
