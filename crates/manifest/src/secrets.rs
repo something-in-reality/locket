@@ -112,13 +112,17 @@ impl Manifest<'_> {
             };
             let mut held = Vec::new();
             for (secret, owner) in &evaluation.secrets {
-                let own = owner.as_ref().map(|user| SecretFile::User {
-                    user: user.clone(),
-                    name: secret.clone(),
-                });
-                let file = match own {
-                    Some(own) if files.sealed.contains(&own) => Some(own),
-                    _ => part(&files.sealed, name, host, secret)?,
+                let sources = sources(&files.sealed, host, secret, owner.as_ref());
+                let file = match sources[..] {
+                    [] => None,
+                    [file] => Some(file.clone()),
+                    _ => {
+                        return Err(Error::SealedTwice {
+                            host: name.clone(),
+                            secret: secret.clone(),
+                            files: sources.into_iter().cloned().collect(),
+                        });
+                    }
                 };
                 match (file, owner) {
                     (Some(file), None) => held.push((file, secret.to_string())),
@@ -176,64 +180,39 @@ impl Manifest<'_> {
     }
 }
 
-/// Returns each file in `sealed` that the host declared as `host`, which reads `read`, may read:
-/// the owner's own file for a secret, or otherwise each part's file with the secret's name.
+/// Returns each file in `sealed` that the host declared as `host`, which reads `read`, may read
+/// ([`sources`]).
 fn reads<'a>(
     sealed: &'a BTreeSet<SecretFile>,
     host: &'a Host,
     read: &'a BTreeMap<SecretName, Option<UserName>>,
 ) -> impl Iterator<Item = &'a SecretFile> {
-    read.iter().flat_map(move |(secret, owner)| {
-        let own = sealed.iter().find(move |file| match (file, owner) {
-            (SecretFile::User { user, name }, Some(owner)) => user == owner && name == secret,
-            _ => false,
-        });
-        let parts = sealed.iter().filter(move |file| match file {
-            SecretFile::Module { module, part, name } => {
-                name == secret && host.modules.iter().any(|entry| entry.takes(module, part))
-            }
-            SecretFile::User { .. } | SecretFile::Token { .. } => false,
-        });
-        let read: Box<dyn Iterator<Item = &'a SecretFile> + 'a> = match own {
-            Some(own) => Box::new(std::iter::once(own)),
-            None => Box::new(parts),
-        };
-        read
-    })
+    (read.iter()).flat_map(move |(secret, owner)| sources(sealed, host, secret, owner.as_ref()))
 }
 
-/// Returns the file in `sealed` that contains `secret` and belongs to a part that the host
-/// `name`, declared as `host`, is. Returns `None` if no such file exists.
-///
-/// # Errors
-///
-/// Returns [`Error::SealedTwice`] if more than one such file exists.
-fn part(
-    sealed: &BTreeSet<SecretFile>,
-    name: &Name,
+/// Returns the files in `sealed` that `secret`, owned by `owner`, may be read from on the host
+/// declared as `host`: the owner's own file where it exists, and otherwise each file of that name
+/// of a part that the host is.
+fn sources<'a>(
+    sealed: &'a BTreeSet<SecretFile>,
     host: &Host,
     secret: &SecretName,
-) -> Result<Option<SecretFile>, Error> {
-    let held: Vec<&SecretFile> = sealed
-        .iter()
-        .filter(|file| match file {
-            SecretFile::Module {
-                module,
-                part,
-                name: held,
-            } => held == secret && host.modules.iter().any(|entry| entry.takes(module, part)),
-            SecretFile::User { .. } | SecretFile::Token { .. } => false,
-        })
-        .collect();
-    match held[..] {
-        [] => Ok(None),
-        [file] => Ok(Some(file.clone())),
-        _ => Err(Error::SealedTwice {
-            host: name.clone(),
-            secret: secret.clone(),
-            files: held.into_iter().cloned().collect(),
-        }),
+    owner: Option<&UserName>,
+) -> Vec<&'a SecretFile> {
+    let own = |file: &&SecretFile| match file {
+        SecretFile::User { user, name } => owner == Some(user) && name == secret,
+        SecretFile::Module { .. } | SecretFile::Token { .. } => false,
+    };
+    if let Some(own) = sealed.iter().find(own) {
+        return vec![own];
     }
+    let part = |file: &&SecretFile| match file {
+        SecretFile::Module { module, part, name } => {
+            name == secret && host.modules.iter().any(|entry| entry.takes(module, part))
+        }
+        SecretFile::User { .. } | SecretFile::Token { .. } => false,
+    };
+    sealed.iter().filter(part).collect()
 }
 
 /// Returns the files of each host that `secrets` lists, by host: each secret whose value
