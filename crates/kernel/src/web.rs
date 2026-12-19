@@ -214,8 +214,6 @@ pub(crate) fn unreachable(error: &schema::Error) -> ErrorCode {
 /// What `locket:kernel/apps` reaches of a component's kernel.
 pub(crate) struct Apps {
     pub(crate) inner: Weak<Inner>,
-    /// The calling component.
-    pub(crate) component: Name,
 }
 
 /// Returns whether `granted`, the authorities listed in an `http` grant, allow a request to

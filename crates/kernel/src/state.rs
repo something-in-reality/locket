@@ -67,7 +67,7 @@ pub(crate) enum Error {
 impl fmt::Debug for State {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("State")
-            .field("component", &self.apps.component)
+            .field("component", &self.client.component)
             .finish_non_exhaustive()
     }
 }
@@ -138,7 +138,6 @@ impl State {
             },
             apps: web::Apps {
                 inner: Arc::downgrade(inner),
-                component: name.clone(),
             },
             config: crate::setting::variables(&inner.identity, instance, state.as_deref()),
             extensions,
