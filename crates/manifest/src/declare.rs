@@ -766,7 +766,8 @@ const OPEN: [&str; 2] = [interface::database::DATABASE, interface::kernel::IDENT
 
 /// Returns what the files refuse the app that `definition` defines: the grants `unsafe` and
 /// `sockets`, which no app has; an import of one of locket's interfaces but [`OPEN`]'s, which
-/// release components export to each other and to the operator; and a grant to write one of
+/// release components export to each other and to the operator; an export of any of locket's
+/// interfaces, whose requests are the release's and the operator's; and a grant to write one of
 /// locket's topics, which only locket's components and the operator write.
 fn refusal(definition: &Definition) -> Option<Refusal> {
     let grants = &definition.component.grants;
@@ -784,6 +785,10 @@ fn refusal(definition: &Definition) -> Option<Refusal> {
     };
     if let Some(import) = definition.world.imports.iter().find(internal) {
         return Some(Refusal::Import(import.clone()));
+    }
+    let lockets = |export: &&String| export.starts_with("locket:");
+    if let Some(export) = definition.world.exports.iter().find(lockets) {
+        return Some(Refusal::Export(export.clone()));
     }
     let lockets = |(topic, how): (&TopicName, &Mode)| {
         (*how == Mode::Write && topic.namespace() == "locket").then(|| topic.clone())
@@ -1192,6 +1197,19 @@ mod tests {
         let open = [interface::database::DATABASE, interface::kernel::IDENTITY];
         (flake.definition.world.imports).extend(open.map(str::to_owned));
         assert_matches!(fixture.declare(), Ok(_));
+    }
+
+    #[test]
+    fn an_app_exports_none_of_lockets_interfaces() {
+        let mut fixture = Fixture::new();
+        let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
+        let shell = interface::shell::SHELL.to_owned();
+        flake.definition.world.exports.push(shell.clone());
+        assert_matches!(
+            fixture.declare(),
+            Err(Error::Refused { component, grant: Refusal::Export(export) })
+                if component == SITE && export == shell
+        );
     }
 
     #[test]

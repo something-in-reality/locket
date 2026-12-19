@@ -307,6 +307,9 @@ pub enum Refusal {
     /// An app's import of one of locket's interfaces other than `locket:database/database` and
     /// `locket:kernel/identity`.
     Import(String),
+    /// An app's export of one of locket's interfaces, which would receive requests meant for a
+    /// release component, such as the operator's shell.
+    Export(String),
     /// A grant to an app to write one of locket's topics.
     Write(TopicName),
 }
@@ -323,6 +326,9 @@ fn refused(component: &Name, grant: &Refusal) -> String {
         }
         Refusal::Import(interface) => {
             format!("app `{component}` imports `{interface}`, which no app may import")
+        }
+        Refusal::Export(interface) => {
+            format!("app `{component}` exports `{interface}`, which no app may export")
         }
         Refusal::Write(topic) => {
             format!("app `{component}` is granted to write `{topic}`, which no app may write")

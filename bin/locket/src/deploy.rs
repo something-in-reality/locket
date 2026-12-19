@@ -770,8 +770,8 @@ fn behind<'d>(
 ///
 /// # Errors
 ///
-/// Returns nix's error, the request's error, or an error if no component of `builder` exports
-/// `locket:nix/copy`.
+/// Returns nix's error, the request's error, or [`operator::exporter`]'s refusal unless exactly
+/// one component of `builder` exports `locket:nix/copy`.
 async fn copy_to(
     kernel: &Kernel,
     nix: Nix<'_>,
@@ -779,8 +779,7 @@ async fn copy_to(
     builder: &Name,
     derivations: &BTreeSet<StorePath>,
 ) -> Result<()> {
-    let store = operator::exporter(declaration, builder, COPY)
-        .with_context(|| format!("no component of `{builder}` exports `{COPY}`"))?;
+    let store = operator::exporter(declaration, builder, COPY)?;
     let derivations: Vec<StorePath> = derivations.iter().cloned().collect();
     let requisites = nix.requisites(&derivations).await?;
     let sender = native::KERNEL;

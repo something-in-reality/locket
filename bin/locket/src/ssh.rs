@@ -27,14 +27,14 @@ const BUFFER: usize = 64 * 1024;
 /// Opens a shell, or runs `argv`, on the host named by `target` in the locket that `within`
 /// reaches from `machine`. The session runs as the user named in `target`, otherwise as the
 /// machine's user. Returns the session's exit status. The operator's kernel sends the request
-/// [`Open`] to the component of the host that exports its interface, as the host's declaration
+/// [`Open`] to the one component of the host that exports its interface, as the host's declaration
 /// configures it, and SSH runs over the stream in the response.
 ///
 /// # Errors
 ///
-/// Returns an error if the host does not respond or no component of its declaration exports
-/// [`Open`]'s interface, and if reading the key, starting the kernel, the request or the session
-/// fails.
+/// Returns an error if the host does not respond or not exactly one component of its
+/// declaration exports [`Open`]'s interface ([`operator::exporter`]), and if reading the key,
+/// starting the kernel, the request or the session fails.
 pub(crate) async fn ssh(
     machine: &Machine,
     within: &Within,
@@ -55,8 +55,7 @@ pub(crate) async fn ssh(
     let declaration = (stored.with_context(unreached)?)
         .and_then(|signed| signed.open(&operator.seed().id()).ok())
         .with_context(|| format!("`{host}` has no declaration"))?;
-    let shell = operator::exporter(&declaration, host, Open::INTERFACE)
-        .with_context(|| format!("no component of `{host}` exports `{}`", Open::INTERFACE))?;
+    let shell = operator::exporter(&declaration, host, Open::INTERFACE)?;
     let keys = ::ssh::ClientKeys::new(&operator.seed(), host, shell);
     let (input, writer) = tokio::io::simplex(BUFFER);
     let input: BoxStream<'static, schema::Result<Bytes>> =

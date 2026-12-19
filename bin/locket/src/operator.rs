@@ -524,21 +524,37 @@ pub(crate) fn after(
     Ok(Some(Expected::of(published.after)))
 }
 
-/// Returns the component of `declaration` that runs on `host` and exports `interface`, or `None`
-/// if none does.
+/// Returns the one component of `declaration` that runs on `host` and exports `interface`, to
+/// which the command sends its requests of that interface.
+///
+/// # Errors
+///
+/// Returns [`Refusal::Unexported`] if no component of `host` exports `interface`, and
+/// [`Refusal::Exporters`] if several do: the command cannot tell which of them the operator
+/// means, so it sends its request to none.
 pub(crate) fn exporter<'d>(
     declaration: &'d Declaration,
     host: &Name,
     interface: &str,
-) -> Option<&'d Name> {
+) -> Result<&'d Name, Refusal> {
     let exports = |component: &Component| {
         (component.runs_on(host)) && component.instance.world.exports(interface)
     };
-    let exporter = declaration
-        .components
-        .iter()
-        .find(|(_, component)| exports(component));
-    exporter.map(|(name, _)| name)
+    let exporters: Vec<&Name> = (declaration.components.iter())
+        .filter_map(|(name, component)| exports(component).then_some(name))
+        .collect();
+    match exporters[..] {
+        [exporter] => Ok(exporter),
+        [] => Err(Refusal::Unexported {
+            host: host.clone(),
+            interface: interface.to_owned(),
+        }),
+        _ => Err(Refusal::Exporters {
+            host: host.clone(),
+            interface: interface.to_owned(),
+            exporters: exporters.into_iter().cloned().collect(),
+        }),
+    }
 }
 
 /// Declares `running` to `kernel`, which uses it to route the command's requests.
@@ -652,11 +668,13 @@ mod tests {
     use std::collections::BTreeMap;
 
     use identity::{Locket, Seed};
+    use schema::Name;
     use schema::database::{Expected, Offset};
     use schema::declaration::Declaration;
-    use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET, declaration, root};
+    use schema::interface;
+    use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET, SITE, declaration, root};
 
-    use super::{Published, Running, Signed, after, running};
+    use super::{Published, Running, Signed, after, exporter, running};
     use crate::Refusal;
 
     #[tokio::test(start_paused = true)]
@@ -798,5 +816,29 @@ mod tests {
         };
         let other = published(&Signed::sign(&other, &locket));
         assert_matches!(after(&id, &running, &other), Err(Refusal::Superseded));
+    }
+
+    #[test]
+    fn a_request_goes_to_the_one_component_of_its_host_that_exports_its_interface() {
+        let shell = interface::shell::SHELL;
+        let mut declaration = declaration();
+        let site = declaration
+            .components
+            .get_mut(&SITE)
+            .expect("the app `site`");
+        site.instance.world.exports.push(shell.to_owned());
+        assert_matches!(exporter(&declaration, &CLOUD, shell), Ok(name) if *name == SITE);
+        assert_matches!(
+            exporter(&declaration, &LAPTOP, shell),
+            Err(Refusal::Unexported { host, .. }) if host == LAPTOP
+        );
+        let blog = Name::from_static("blog");
+        let other = declaration.components[&SITE].clone();
+        declaration.components.insert(blog.clone(), other);
+        assert_matches!(
+            exporter(&declaration, &CLOUD, shell),
+            Err(Refusal::Exporters { host, exporters, .. })
+                if host == CLOUD && exporters == [blog, SITE]
+        );
     }
 }
