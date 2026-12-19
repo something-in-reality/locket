@@ -16,7 +16,9 @@
 //! which a bucket's services exchange with the bucket's vendor (workload identity federation).
 //! [`place`] writes each token file, and [`refresh`] writes them again every [`REFRESH`], opening
 //! the item again each time; a write that fails transiently is retried with backoff ([`retry`]).
-//! [`refreshing`] runs a component's work beside [`refresh`].
+//! [`refreshing`] runs a component's work beside [`refresh`]. The two write one at a time: each
+//! write goes through a hidden file beside its path, which a placement would otherwise remove,
+//! and which two writes of one token file would share.
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::future::Future;
@@ -39,6 +41,9 @@ pub const DIRECTORY: &str = "/run/secrets";
 
 /// How often each token file is written again: twice during a token's one-hour lifetime.
 pub const REFRESH: Duration = Duration::from_secs(30 * 60);
+
+/// Held while [`place`] or [`refresh`] writes to [`DIRECTORY`], so that they write one at a time.
+static WRITING: futures::lock::Mutex<()> = futures::lock::Mutex::new(());
 
 /// The changes that [`place`] applies to the directory.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -120,6 +125,7 @@ pub async fn placed() {
 /// that is not written or removed, and the errors of [`plan`].
 pub async fn place() -> Result<()> {
     let secrets = opened().await?;
+    let _writing = WRITING.lock().await;
     let directory = locket::filesystem::directory(DIRECTORY).await?;
     let plan = plan(&secrets, &files(&directory).await?)?;
     for (path, contents) in &plan.writes {
@@ -133,12 +139,15 @@ pub async fn place() -> Result<()> {
 }
 
 /// Writes a fresh token to each token file of the host's sealed files every [`REFRESH`], opening
-/// the item again each time. A write that fails transiently is retried with backoff.
+/// the item again each time, while [`place`] does not write. A write that fails transiently is
+/// retried with backoff.
 pub async fn refresh() -> Infallible {
     loop {
         locket::sleep(REFRESH).await;
         let written = retry("writing the tokens", Error::is_transient, || async {
-            tokened(&opened().await?.tokens).await
+            let tokens = opened().await?.tokens;
+            let _writing = WRITING.lock().await;
+            tokened(&tokens).await
         });
         if let Err(error) = written.await {
             eprintln!("failed to write the tokens: {}", Report::new(&error));
