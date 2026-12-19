@@ -700,10 +700,7 @@ impl Deploy<'_> {
     /// Returns the Mac whose guest `host` is, or `None` for a host that is no guest.
     fn mac(&self, host: &Name) -> Option<&Name> {
         let configured = self.prepared.directory.locket.hosts.get(host)?;
-        match &configured.machine {
-            Some(manifest::Machine::Guest(guest)) => Some(&guest.host),
-            _ => None,
-        }
+        configured.guest.as_ref().map(|guest| &guest.host)
     }
 
     /// Copies to `builder`, from this machine's store, the derivations it builds for the

@@ -1,6 +1,6 @@
-# A guest of a Mac, `hosts.<host>.machine.hypervisor`: the Mac's configuration, which lib.nix
-# states as the Mac's `services.hypervisor.guests.<host>` and the Mac's hypervisor makes and runs.
-# Its home and sound are the hypervisor's defaults.
+# A guest of a Mac, `hosts.<host>.guest`: the Mac's configuration, which lib.nix sets as the Mac's
+# `services.hypervisor.guests.<host>` and the Mac's hypervisor creates and runs. Its home and
+# sound are the hypervisor's defaults.
 { lib, ... }:
 let
   inherit (lib) mkOption types;

@@ -16,7 +16,7 @@ use schema::secrets::Secrets;
 use schema::{Event as _, Name};
 use zeroize::Zeroizing;
 
-use crate::{Error, Host, Manifest, SecretFile, SecretName, UserName, declare};
+use crate::{Error, Host, Manifest, Need, SecretFile, SecretName, UserName, declare};
 
 /// A sealed file that a host reads, and where the component that places it places it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -139,8 +139,13 @@ impl Manifest<'_> {
             if held.is_empty() {
                 continue;
             }
-            let placer = declare::placer(release, &placed, &Switch::TOPIC, name)
-                .ok_or_else(|| Error::Unswitched(name.clone()))?;
+            let placer =
+                declare::placer(release, &placed, &Switch::TOPIC, name).ok_or_else(|| {
+                    Error::Unswitched {
+                        host: name.clone(),
+                        need: Need::Secrets,
+                    }
+                })?;
             secrets.extend(held.into_iter().map(|(file, path)| Secret {
                 host: name.clone(),
                 file,
@@ -312,10 +317,11 @@ mod tests {
     fn a_host_with_secrets_needs_one_component_that_switches_it() {
         let mut fixture = Fixture::new();
         let nixos = fixture.release.remove(&NIXOS).expect("nixos");
-        assert_matches!(fixture.declare(), Err(Error::Unswitched(host)) if host == EXETER);
+        let unswitched = |declared| matches!(declared, Err(Error::Unswitched { host, need: Need::Secrets }) if host == EXETER);
+        assert!(unswitched(fixture.declare()));
         let mut fixture = Fixture::new();
         fixture.release.insert(Name::from_static("switcher"), nixos);
-        assert_matches!(fixture.declare(), Err(Error::Unswitched(host)) if host == EXETER);
+        assert!(unswitched(fixture.declare()));
     }
 
     #[test]

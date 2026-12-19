@@ -7,7 +7,7 @@ use schema::test::{CLOUD, GUEST, HOSTNAME, LAPTOP, LOCKET, SITE};
 use schema::{Hostname, Name};
 use serde_json::json;
 
-use crate::{App, Host, Locket, Machine, Role};
+use crate::{App, Guest, Host, Locket, Provided, Role, Vendored};
 
 /// Returns the canonical locket: `laptop`, a Mac that builds its own system; `guest`, a Linux
 /// machine that builds the Linux systems and the app; and `cloud`, a machine the stand-in Google
@@ -53,6 +53,7 @@ pub fn host(platform: Platform, roles: impl IntoIterator<Item = Role>) -> Host {
     Host {
         platform,
         machine: None,
+        guest: None,
         roles: roles.into_iter().collect::<BTreeSet<_>>(),
         builds: BTreeSet::from([platform]),
         modules: vec!["base".parse().expect("a module")],
@@ -61,14 +62,25 @@ pub fn host(platform: Platform, roles: impl IntoIterator<Item = Role>) -> Host {
 }
 
 /// Returns the machine that `options` configure, as nix prints `hosts.<host>.machine`:
-/// `{ "<vendor>": { … } }` or `{ "hypervisor": { … } }`.
+/// `{ "<vendor>": { … } }`.
 ///
 /// # Panics
 ///
-/// Panics if `options` are neither one vendor's options with an `account` nor a guest's.
+/// Panics if `options` are not one vendor's options with an `account`.
 #[must_use]
-pub fn machine(options: serde_json::Value) -> Machine {
+pub fn machine(options: serde_json::Value) -> Vendored<Provided> {
     serde_json::from_value(options).expect("one vendor's options")
+}
+
+/// Returns the guest that `options` configure, as nix prints `hosts.<host>.guest`:
+/// `{ "host": …, "memory": …, "disk": … }`.
+///
+/// # Panics
+///
+/// Panics if `options` are not a guest's.
+#[must_use]
+pub fn guest(options: serde_json::Value) -> Guest {
+    serde_json::from_value(options).expect("a guest's options")
 }
 
 /// Returns an app on `hosts` that serves `hostnames`.

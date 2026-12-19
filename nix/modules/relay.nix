@@ -1,5 +1,5 @@
-# The locket's relay: iroh's `iroh-relay`, run on a NixOS edge of a locket that states `relay`,
-# at that name.
+# The locket's relay: iroh's `iroh-relay`, run at that name on the first edge that runs NixOS, by
+# name, of a locket that configures `relay`, where lib.outputs sets `locket.relaying`.
 #
 # It is host software served like any other through `locket.serve`: the edges pass each
 # connection whose ClientHello names the relay, bytes untouched, to the relay's HTTPS on a loopback
@@ -27,8 +27,9 @@ let
   # The UDP port of QUIC address discovery, on every address.
   quic = 7842;
   certificate = config.locket.serve.${name}.certificate;
-  # Whether the host runs the relay: an edge of a locket that states one, running the kernel.
-  runs = config.services.locket.enable && name != null && lib.elem "edge" config.locket.roles;
+  # Whether the host runs the relay: the edge that serves the relay of a locket that configures
+  # one, running the kernel.
+  runs = config.services.locket.enable && name != null && config.locket.relaying;
 
   configuration = (pkgs.formats.toml { }).generate "iroh-relay.toml" {
     enable_relay = true;
@@ -49,6 +50,12 @@ let
   };
 in
 {
+  options.locket.relaying = lib.mkOption {
+    type = lib.types.bool;
+    default = false;
+    description = "Whether the host serves the locket's relay: lib.outputs sets it on the locket's first edge that runs NixOS, by name.";
+  };
+
   config = lib.mkIf runs {
     locket.serve.${name}.tcp."443" = {
       port = https;

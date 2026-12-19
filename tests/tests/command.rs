@@ -15,7 +15,7 @@ use schema::nix::Switch;
 use schema::test::{CLOUD, GUEST, HOSTNAME, LAPTOP};
 use schema::{Event as _, Hostname, Name, Placement, Site};
 use serde_json::{Value, json};
-use tests::{Exit, Op, Refusal, Sim, Verb, app, each_seed, expect, host, locket, machine};
+use tests::{Exit, Op, Refusal, Sim, Verb, app, each_seed, expect, guest, host, locket};
 
 /// The canonical locket's hosts.
 const HOSTS: [Name; 3] = [LAPTOP, GUEST, CLOUD];
@@ -55,9 +55,9 @@ const VM: Name = Name::from_static("vm");
 fn guested() -> Locket {
     let mut locket = locket();
     let mut vm = host(Platform::Aarch64Linux, []);
-    vm.machine = Some(machine(json!({ "hypervisor": {
+    vm.guest = Some(guest(json!({
         "host": "laptop", "memory": "4GiB", "disk": "20GiB",
-    }})));
+    })));
     locket.hosts.insert(VM, vm);
     locket
 }

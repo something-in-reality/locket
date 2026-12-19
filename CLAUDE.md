@@ -107,7 +107,7 @@ A locket is a directory that is also a standard flake.
   hosts.cloud = {
     platform = "aarch64-linux";
     machine.google-cloud = { account = "…"; zone = "…"; machine-type = "…"; };   # omit for a machine you install
-    # or a guest of a Mac: machine.hypervisor = { host = "laptop"; memory = "12GiB"; disk = "100GiB"; };
+    # or a guest of a Mac: guest = { host = "laptop"; memory = "12GiB"; disk = "100GiB"; };
     roles = [ "database" "edge" ];                 # or `replica`, `builder`
     modules = [ "base" "mail/server" ];
     users = [ "alice" ];
@@ -413,7 +413,8 @@ whose edge writes the key and chain to files and whose `certificate.restartUnits
 renewal. Out, `edge` exports `wasi:http/client`: it resolves, refuses every local address, and
 sends over TLS. On every host it runs a `CONNECT` and SOCKS5 proxy for host software on the
 loopback address, which reaches the internet from the nearest edge, and answers the relay's
-access check.
+access check. The relay, where the locket configures one, is iroh's, served by the locket's first
+edge that runs NixOS, by name.
 
 **Secrets.** A host's sealed files are one item, sealed to the component that activates the host:
 `nixos` on NixOS and `nix-darwin` on a Mac, the component whose grant writes `locket.switch`. Before
@@ -422,13 +423,14 @@ each switch, it opens the item through `locket:kernel/identity`, writes each fil
 every other file there; beside its switches, it keeps each bucket's token file current. It places
 them again for each declaration it follows; a change of items replaces no instance.
 
-**Guests.** A guest of a Mac, `hosts.<guest>.machine.hypervisor = { host, memory, disk }`, is
-no provider's machine but the Mac's configuration: lib.nix states it as the Mac's
+**Guests.** A guest of a Mac, `hosts.<guest>.guest = { host, memory, disk }`, is no provider's
+machine but the Mac's configuration: lib.nix sets it as the Mac's
 `services.hypervisor.guests.<guest>`, with its platform's image, and the hypervisor's own module
 applies it at each activation. Its home and sound are the hypervisor's defaults. The command
 seals the guest's credential, its encoding, among the Mac's sealed files, and the Mac's
-`nix-darwin` places it at `/run/secrets/<guest>.cred`; the hypervisor reads it as root when it
-makes the guest's disk and writes it on the disk's ESP as the systemd credential `locket`. The
+`nix-darwin` places it at `/run/secrets/<guest>.cred`; the Mac's activation reads it as root only
+while the guest has no disk, and the hypervisor writes it on the ESP of the disk it creates as the
+systemd credential `locket`. The
 credential is opened on the Mac alone, is in no plan and no store path, and the hypervisor knows
 nothing of locket.
 

@@ -143,22 +143,30 @@ in
               ];
             inherit got;
           };
-        "a key that no option declares is refused, a vendor's included" =
+        "a key that no option declares is refused, in a vendor's options and a guest's too" =
           let
             got = map (file: (configured file).success) [
               { colour = "blue"; }
               {
+                hosts.cloud = {
+                  platform = "aarch64-linux";
+                  machine.google-cloud = {
+                    account = "acme";
+                    zone = "australia-southeast1-b";
+                    machine-type = "c4a-standard-1";
+                    colour = "blue";
+                  };
+                };
+              }
+              {
                 hosts.guest = {
                   platform = "aarch64-linux";
-                  machine.hypervisor = {
+                  guest = {
                     host = "mac";
                     memory = "4GiB";
                     disk = "20GiB";
                     home = true;
                   };
-                  roles = [ ];
-                  modules = [ ];
-                  users = [ ];
                 };
               }
             ];
@@ -166,6 +174,7 @@ in
           {
             held =
               got == [
+                false
                 false
                 false
               ];
@@ -193,14 +202,35 @@ in
               };
             inherit got;
           };
-        "a host's name that two lockets of the directory declare is refused" =
+        "a host's name that two lockets of the directory declare is refused, of any class, in every output" =
           let
-            got = builtins.tryEval (
-              builtins.seq (self.lib.outputs { self = ./checks/twice; }).nixosConfigurations.exeter null
-            );
+            twice = self.lib.outputs { self = ./checks/twice; };
+            got = map (output: (builtins.tryEval (builtins.seq output null)).success) [
+              twice.nixosConfigurations.exeter
+              twice.locket
+            ];
           in
           {
-            held = !got.success;
+            held =
+              got == [
+                false
+                false
+              ];
+            inherit got;
+          };
+        "the relay is served by the locket's first edge that runs NixOS, by name" =
+          let
+            relayed = self.lib.outputs { self = ./checks/relay; };
+            got = lib.mapAttrs (
+              _: system: system.config.systemd.services ? iroh-relay
+            ) relayed.nixosConfigurations;
+          in
+          {
+            held =
+              got == {
+                acomb = true;
+                york = false;
+              };
             inherit got;
           };
         "the flake's `locket` is each locket's file and each host as fixture/locket.json has them" = {

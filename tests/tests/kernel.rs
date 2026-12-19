@@ -23,7 +23,7 @@ use serde_json::json;
 use tests::guests::probe::{Fold, WriteStderr};
 use tests::guests::prover::bindings::verify::prover::prover::{Proof, Workload};
 use tests::guests::prover::{Check, Prove};
-use tests::{Exit, Sim, Verb, app, each_seed, host, locket, machine};
+use tests::{Exit, Sim, Verb, app, each_seed, guest, host, locket};
 use tokio::time::timeout;
 
 /// The canonical locket's hosts.
@@ -444,9 +444,9 @@ fn adding_a_host_replaces_no_instance_on_the_other_hosts() {
         let sim = running().await;
         sim.configure(|locket| {
             let mut vm = host(Platform::Aarch64Linux, []);
-            vm.machine = Some(machine(json!({ "hypervisor": {
+            vm.guest = Some(guest(json!({
                 "host": "laptop", "memory": "4GiB", "disk": "20GiB",
-            }})));
+            })));
             locket.hosts.insert(VM, vm);
             let run = locket.apps.get_mut("run").expect("the app `run`");
             run.hosts.push(VM);

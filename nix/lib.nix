@@ -79,10 +79,24 @@ let
   classOf = platform: if lib.hasSuffix "-darwin" platform then "darwin" else "nixos";
 
   # The Mac whose hypervisor runs `host` as a guest, or null.
-  guestOf = host: host.machine.hypervisor.host or null;
+  guestOf = host: host.guest.host or null;
 
   # The guests of the host `name` of the locket `locket`, by name.
   guestsOf = locket: name: lib.filterAttrs (_: host: guestOf host == name) (hostsOf locket);
+
+  # The host that serves the relay of the locket `locket`: its first edge that runs NixOS, by
+  # name, as its first edge orders the certificates; null for a locket with none, whose relay the
+  # manifest refuses.
+  relayerOf =
+    locket:
+    let
+      hosts = hostsOf locket;
+      relays = name: classOf hosts.${name}.platform == "nixos" && lib.elem "edge" hosts.${name}.roles;
+    in
+    lib.findFirst relays null (lib.attrNames hosts);
+
+  # A Linux platform's image.
+  image = import ./image.nix { inherit self; };
 
   # The parts the entry `entry` of a host's `modules` names, by their paths in the directory: the
   # part `<module>/<part>`, or each directory of the module `<module>`.
@@ -167,7 +181,7 @@ let
   # credential `locket` that its kernel loads from its ESP (nixos.nix). The command seals the
   # credential to the Mac, whose `nix-darwin` places it at `<guest>.cred` in
   # `locket.secretsDirectory` (manifest's `guest_credential`); the hypervisor's activation reads
-  # it as root and writes it on the ESP of the disk it makes, and of no disk after.
+  # it as root only while the guest has no disk, and writes it on the ESP of the disk it creates.
   system =
     locket: of: composed: name: host:
     let
@@ -226,10 +240,8 @@ let
               services.hypervisor = {
                 enable = true;
                 guests = lib.mapAttrs (guest: configured: {
-                  inherit (configured.machine.hypervisor) memory disk;
-                  image = "${
-                    import ./image.nix { inherit self; } configured.platform
-                  }/base-${configured.platform}.raw.zst";
+                  inherit (configured.guest) memory disk;
+                  image = "${image configured.platform}/base-${configured.platform}.raw.zst";
                   credentials.locket = "${config.locket.secretsDirectory}/${guest}.cred";
                 }) guests;
               };
@@ -244,6 +256,7 @@ let
               443
             ]
             ++ forwarded;
+            locket.relaying = name == relayerOf locket;
           }
         )
         ++ lib.concatMap (part class) (taken ++ map (user: "users/${user}") host.users)
@@ -263,17 +276,20 @@ let
     composed
   ) lockets;
 
+  # The name of the locket of each host of the directory, by the host's name; a host that two
+  # lockets declare fails evaluation, whatever its class.
+  named = unique "host" (
+    lib.concatLists (
+      lib.mapAttrsToList (
+        locket: _: map (host: lib.nameValuePair host locket) (lib.attrNames (hostsOf locket))
+      ) lockets
+    )
+  );
+
   configurations =
     class:
-    unique "host" (
-      lib.concatLists (
-        lib.mapAttrsToList (
-          locket: _:
-          lib.mapAttrsToList (host: _: lib.nameValuePair host systems.${locket}.${host}) (
-            lib.filterAttrs (_: host: classOf host.platform == class) (hostsOf locket)
-          )
-        ) lockets
-      )
+    lib.mapAttrs (host: locket: systems.${locket}.${host}) (
+      lib.filterAttrs (host: locket: classOf (hostsOf locket).${host}.platform == class) named
     );
 
   # The host `host` of the locket `locket` as the command reads it: its system's store path and
@@ -344,10 +360,11 @@ in
   nixosConfigurations = configurations "nixos";
   darwinConfigurations = configurations "darwin";
   packages = lib.genAttrs (lib.filter (lib.hasSuffix "-linux") platforms) (system: {
-    image = import ./image.nix { inherit self; } system;
+    image = image system;
   });
-  # Each locket's file as evaluated, each host as evaluated, and each app's input, by locket.
-  locket = {
+  # Each locket's file as evaluated, each host as evaluated, and each app's input, by locket; a
+  # host that two lockets declare fails its evaluation.
+  locket = lib.deepSeq named {
     lockets = lib.mapAttrs (_: of: of.config) lockets;
     hosts = lib.mapAttrs (
       locket: _: lib.mapAttrs (host: _: evaluated locket host) (hostsOf locket)

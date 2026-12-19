@@ -1,5 +1,6 @@
 //! Errors that prevent the files from producing a declaration.
 
+use std::fmt;
 use std::path::PathBuf;
 
 use schema::edge::Conflict;
@@ -78,10 +79,24 @@ pub enum Error {
     /// table: a hostname is served twice, on port 80, or raw on a port with another hostname.
     #[error(transparent)]
     Served(#[from] Conflict),
-    /// A module's hostname is served on a port, or the locket declares a relay, but no host is an
-    /// edge to serve it.
+    /// A module's hostname is served on a port, but no host is an edge to serve it.
     #[error("hostname `{0}` needs an edge, but no host has the role `edge`")]
     Edgeless(Hostname),
+    /// A unit of a host's `locket.egress` reaches the internet through an edge, but no host is an
+    /// edge.
+    #[error(
+        "unit `{unit}` of `{host}` reaches the internet through an edge, but no host has the role `edge`"
+    )]
+    Unproxied {
+        /// The host.
+        host: Name,
+        /// The unit.
+        unit: Name,
+    },
+    /// The locket declares a relay, which the first edge that runs NixOS serves, but no edge
+    /// runs NixOS.
+    #[error("relay `{0}` is served by an edge that runs NixOS, but no edge does")]
+    Unrelayed(Hostname),
     /// A module declares an address record for a served name. A served name's addresses are
     /// those of the edges.
     #[error("hostname `{0}` is served by the edge and cannot have its own address records")]
@@ -127,23 +142,33 @@ pub enum Error {
         /// The files.
         files: Vec<SecretFile>,
     },
-    /// A host reads sealed files or writes buckets, but does not run exactly one component that
-    /// switches it, which places them: one whose grant writes `locket.switch`.
-    #[error("`{0}` reads secrets but does not run exactly one component that switches it")]
-    Unswitched(Name),
+    /// A host has sealed files, buckets or guests, but does not run exactly one component that
+    /// switches it, which places their files: one whose grant writes `locket.switch`.
+    #[error("`{host}` does not run exactly one component that switches it, which places {need}")]
+    Unswitched {
+        /// The host.
+        host: Name,
+        /// What the component would place.
+        need: Need,
+    },
     /// A host writes to a bucket, but the locket declares no relay to issue tokens to its
     /// writers.
     #[error("`{0}` writes to a bucket, but the locket has no `relay` to issue its tokens")]
     Unissued(Name),
-    /// A host's machine is created by a vendor that no component provides, because no provider
-    /// runs where the locket configures an account of that vendor.
-    #[error("no account for `{vendor}`, the machine provider of `{host}`")]
+    /// A host's machine or bucket is created by a vendor that no component provides, because no
+    /// provider runs where the locket configures an account of that vendor.
+    #[error("`{host}` needs an account for `{vendor}`, which provides {need}")]
     Unprovided {
         /// The host.
         host: Name,
         /// The vendor.
         vendor: Name,
+        /// What the vendor's provider would create.
+        need: Need,
     },
+    /// A host is a guest of a Mac and also has a provider's machine.
+    #[error("`{0}` is a guest, so it has no provider's `machine`")]
+    Guested(Name),
     /// A provider returned access to a bucket that the declaration does not configure.
     #[error("unknown bucket `{bucket}` in the access returned by its provider")]
     UnknownBucket {
@@ -224,12 +249,42 @@ impl Error {
                 "configure the account `{account}` in `accounts.{vendor}`"
             )),
             Error::Unhosted { guest, .. } => Some(format!(
-                "name a host of platform `aarch64-darwin` in `hosts.{guest}.machine.hypervisor.host`"
+                "name a host of platform `aarch64-darwin` in `hosts.{guest}.guest.host`"
             )),
+            Error::Unrelayed(_) => {
+                Some("give a host of a Linux platform the role `edge`".to_owned())
+            }
             Error::Unzoned(_) => {
                 Some("configure the zone's account in `accounts.<vendor>`".to_owned())
             }
             _ => None,
+        }
+    }
+}
+
+/// What a host needs a component or a provider for, which [`Error::Unswitched`] and
+/// [`Error::Unprovided`] name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Need {
+    /// Its machine, which a vendor's provider creates.
+    Machine,
+    /// Its bucket of this name, which a vendor's provider creates, and whose access the
+    /// component that switches the host places.
+    Bucket(String),
+    /// Its sealed files, which the component that switches it places.
+    Secrets,
+    /// The credential of its guest of this name, which the component that switches it places.
+    Guest(Name),
+}
+
+impl fmt::Display for Need {
+    /// Writes what is needed: `its machine`, `its bucket `backup``.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Need::Machine => f.write_str("its machine"),
+            Need::Bucket(bucket) => write!(f, "its bucket `{bucket}`"),
+            Need::Secrets => f.write_str("its sealed files"),
+            Need::Guest(guest) => write!(f, "the credential of its guest `{guest}`"),
         }
     }
 }

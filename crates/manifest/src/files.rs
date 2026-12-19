@@ -6,7 +6,7 @@ use std::fmt;
 
 use schema::Name;
 
-use crate::{Error, Locket, Machine, SecretFile};
+use crate::{Error, Locket, SecretFile};
 
 /// A locket's directory: each locket it declares, and each sealed file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,27 +62,11 @@ impl Files {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unaccounted`] for a provider's machine whose account is not one of
-    /// `accounts.<vendor>`, [`Error::Unhosted`] for a guest whose host is not a Mac of its locket,
-    /// and [`Error::Grammar`] for a sealed file at a path where no sealed file belongs.
+    /// Returns [`Error::Grammar`] for a sealed file at a path where no sealed file belongs.
     pub fn new<'a>(
         lockets: BTreeMap<Name, Locket>,
         sealed: impl IntoIterator<Item = &'a str>,
     ) -> Result<Files, Error> {
-        for locket in lockets.values() {
-            let accounts = accounts(locket);
-            for (host, configured) in &locket.hosts {
-                match &configured.machine {
-                    Some(Machine::Provided(machine)) => {
-                        locket.account(&accounts, host, machine)?;
-                    }
-                    Some(Machine::Guest(guest)) => {
-                        locket.mac(host, guest)?;
-                    }
-                    None => {}
-                }
-            }
-        }
         let sealed = sealed
             .into_iter()
             .map(str::parse)
@@ -145,7 +129,6 @@ mod tests {
 
     use schema::Name;
 
-    use crate::fixture::*;
     use crate::*;
 
     #[test]
@@ -168,27 +151,5 @@ mod tests {
         assert_matches!(several, Err(Error::Several(names)) if names == [home, work]);
         let other = Name::from_static("other");
         assert_matches!(files.locket(Some(&other)), Err(Error::NoLocket(name)) if name == other);
-    }
-
-    #[test]
-    fn a_guests_host_is_a_mac_of_its_locket() {
-        let guest = |host: Name| {
-            let mut lockets = Fixture::new().printed.lockets;
-            let fixture = lockets.get_mut(&FIXTURE).expect("the fixture");
-            let arm = fixture.hosts.get_mut(&ARM).expect("a Linux host");
-            arm.machine = Some(Machine::Guest(Guest {
-                host,
-                memory: bytesize::ByteSize::gib(4),
-                disk: bytesize::ByteSize::gib(20),
-            }));
-            Files::new(lockets, [])
-        };
-        assert!(guest(MAC).is_ok());
-        for host in [EXETER, Name::from_static("studio")] {
-            assert_matches!(
-                guest(host.clone()),
-                Err(Error::Unhosted { guest, host: named }) if guest == ARM && named == host
-            );
-        }
     }
 }

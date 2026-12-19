@@ -18,7 +18,7 @@ use schema::{Hostname, Name, Placement, Site, native};
 use serde_json::json;
 use tests::guests::probe::Open;
 use tests::vendors::PROJECT;
-use tests::{Builder, Sim, app, each_seed, host, locket, machine};
+use tests::{Builder, Sim, app, each_seed, guest, host, locket};
 
 /// The component that places a NixOS host's sealed files.
 const NIXOS: Name = Name::from_static("nixos");
@@ -318,9 +318,9 @@ const VM: Name = Name::from_static("vm");
 fn guested() -> Locket {
     let mut locket = locket();
     let mut vm = host(Platform::Aarch64Linux, []);
-    vm.machine = Some(machine(json!({ "hypervisor": {
+    vm.guest = Some(guest(json!({
         "host": "laptop", "memory": "4GiB", "disk": "20GiB",
-    }})));
+    })));
     locket.hosts.insert(VM, vm);
     locket
 }

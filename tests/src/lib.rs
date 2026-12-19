@@ -85,7 +85,7 @@ use crate::terminal::Terminal;
 use crate::vendors::{Cloudflare, Github, Google};
 
 /// The canonical locket, and the parts a test builds a locket of.
-pub use manifest::test::{app, host, locket, machine};
+pub use manifest::test::{app, guest, host, locket, machine};
 
 /// The simulated time a wait lasts before it fails. It is twenty minutes, so a wait outlasts a
 /// deploy, which ends after ten minutes without progress.

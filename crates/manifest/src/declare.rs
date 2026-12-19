@@ -20,8 +20,8 @@ use zeroize::Zeroizing;
 use crate::files::filed;
 use crate::secrets::{self, Note, Placed};
 use crate::{
-    Account, Class, Definition, Error, Evaluation, Locket, Machine, Manifest, Place, Printed,
-    Refusal, Role, Runs, SecretFile, accounts,
+    Account, Class, Definition, Error, Evaluation, Locket, Manifest, Need, Place, Printed, Refusal,
+    Role, Runs, SecretFile, Vendored, accounts,
 };
 
 /// The declaration without the buckets' access, with the machines and buckets each vendor must
@@ -178,11 +178,8 @@ impl Manifest<'_> {
     /// the errors of `networks` for the served hostnames,
     /// [`Error::Served`] for hostnames that form no port table ([`Table::of`]),
     /// [`Error::StatedTwice`] for a topic declared twice, [`Error::Settled`] for a setting that
-    /// locket provides, the errors of [`secrets`](Manifest::secrets), [`Error::Unprovided`] for a
-    /// machine whose vendor no component provides,
-    /// [`Error::Unhosted`] for a guest whose host is no Mac of the locket, [`Error::Unswitched`]
-    /// for a Mac with a guest that does not run exactly one component that switches it, and the
-    /// errors of `routed`.
+    /// locket provides, the errors of [`secrets`](Manifest::secrets), of `hosts` and of `buckets`,
+    /// and the errors of `routed`.
     pub fn declare(
         &self,
         root: &Seed<Root>,
@@ -263,85 +260,18 @@ impl Manifest<'_> {
         }
         let every: Vec<Name> = locket.hosts.keys().cloned().collect();
         components.extend(native::components(&every));
-        let mut hosts = BTreeMap::new();
-        let accounts = accounts(locket);
-        let mut machines: BTreeMap<Account, Vec<machine::Machine>> = BTreeMap::new();
-        let mut credentials = BTreeMap::new();
-        for (name, host) in &locket.hosts {
-            let evaluation = evaluations.get(name);
-            let mut configured = None;
-            match &host.machine {
-                Some(Machine::Provided(asked)) => {
-                    let vendor = &asked.vendor;
-                    let provided = release
-                        .get(vendor)
-                        .is_some_and(|definition| commands(locket, vendor, definition))
-                        || placements
-                            .get(vendor)
-                            .is_some_and(|hosts| !hosts.is_empty());
-                    if !provided {
-                        return Err(Error::Unprovided {
-                            host: name.clone(),
-                            vendor: vendor.clone(),
-                        });
-                    }
-                    // For an edge, the vendor's firewall admits the same ports as the edge's own
-                    // firewall. For any other host, it admits nothing.
-                    let ports = match evaluation {
-                        Some(evaluation) if host.roles.contains(&Role::Edge) => {
-                            evaluation.firewall.clone()
-                        }
-                        _ => machine::Ports {
-                            tcp: Vec::new(),
-                            udp: Vec::new(),
-                        },
-                    };
-                    let account = locket.account(&accounts, name, asked)?;
-                    let settings =
-                        serde_json::Value::Object(asked.options.settings.clone()).to_string();
-                    machines
-                        .entry(account.clone())
-                        .or_default()
-                        .push(machine::Machine {
-                            host: name.to_string(),
-                            platform: host.platform,
-                            settings: settings.clone(),
-                            ports,
-                        });
-                    credentials.insert(name.clone(), credential(root, locket, name).to_bytes());
-                    configured = Some(declaration::Machine {
-                        provider: vendor.clone(),
-                        account: account.name,
-                        settings,
-                    });
-                }
-                Some(Machine::Guest(guest)) => {
-                    let mac = locket.mac(name, guest)?;
-                    let component = placer(release, &placements, &Switch::TOPIC, mac)
-                        .ok_or_else(|| Error::Unswitched(mac.clone()))?;
-                    let placed = (placed.entry(mac.clone()))
-                        .or_insert_with(|| Placed::new(component.clone()));
-                    let credential = credential(root, locket, name).to_bytes();
-                    let files = &mut placed.secrets.files;
-                    files.insert(guest_credential(name), credential.to_vec());
-                }
-                None => {}
-            }
-            let declared = declaration::Host {
-                id: seed.child(name).id(),
-                platform: host.platform,
-                system: evaluation.map(|evaluation| evaluation.built()),
-                machine: configured,
-                serve: evaluation
-                    .map(|evaluation| evaluation.serve.clone())
-                    .unwrap_or_default(),
-                egress: evaluation
-                    .map(|evaluation| evaluation.egress.clone())
-                    .unwrap_or_default(),
-            };
-            hosts.insert(name.clone(), declared);
-        }
-        let buckets = buckets(locket, release, &placements, &evaluations, &seed)?;
+        let providers = Providers {
+            locket,
+            release,
+            placements: &placements,
+            accounts: accounts(locket),
+        };
+        let Hosts {
+            declared: hosts,
+            machines,
+            credentials,
+        } = hosts(root, &providers, &evaluations, &mut placed)?;
+        let buckets = buckets(&providers, &evaluations, &seed)?;
         let mut declaration = Declaration {
             locket: locket.name.clone(),
             serial: 0,
@@ -414,47 +344,172 @@ fn cache_key(
     Ok(CacheKey::of(format!("{}-{host}", locket.name), &secret))
 }
 
-/// Returns each bucket that the hosts of `locket` write, keyed by its vendor and its account:
-/// each bucket in a host's `locket.buckets`, written by the component on the host that places
-/// sealed files (`placer`); and the locket's bucket, written by `database` on each host of the
-/// role `database` or `replica`, with a record for each. Each bucket names its writer, the JWK
-/// of the writer's P-256 key, and the issuer of its tokens, which is the locket's relay as
-/// computed by [`identity::issuer`].
-///
-/// # Errors
-///
-/// Returns [`Error::Unprovided`] for a bucket whose vendor no component provides, the errors of
-/// `placer` for a host that has buckets, and [`Error::Unissued`] if a host writes to a bucket and
-/// the locket declares no relay.
-fn buckets(
-    locket: &Locket,
-    release: &BTreeMap<Name, Definition>,
-    placements: &BTreeMap<Name, Vec<Name>>,
-    evaluations: &BTreeMap<&Name, &Evaluation>,
-    seed: &Seed<identity::Locket>,
-) -> Result<BTreeMap<Account, Vec<bucket::Bucket>>, Error> {
-    let issuer = locket.relay_url().as_ref().map(identity::issuer);
-    let accounts = accounts(locket);
-    let provided = |host: &Name, vendor: &Name, account: &str| {
-        let commanded = release
-            .get(vendor)
-            .is_some_and(|definition| commands(locket, vendor, definition));
-        let placed = placements
-            .get(vendor)
-            .is_some_and(|hosts| !hosts.is_empty());
+/// The providers of a locket's vendors, which create its machines and buckets: the components of
+/// `release` that the operator's kernel or a host runs, and the accounts the locket configures.
+struct Providers<'a> {
+    locket: &'a Locket,
+    release: &'a BTreeMap<Name, Definition>,
+    placements: &'a BTreeMap<Name, Vec<Name>>,
+    accounts: BTreeSet<Account>,
+}
+
+impl Providers<'_> {
+    /// Returns the account `account` of `vendor`, whose provider creates `need` of `host`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unprovided`] if no component provides `vendor`: none is named after it,
+    /// or it runs nowhere, as where the locket configures no account of `vendor`; and
+    /// [`Error::Unaccounted`] if `vendor` has no account `account`.
+    fn account(
+        &self,
+        host: &Name,
+        need: Need,
+        vendor: &Name,
+        account: &str,
+    ) -> Result<Account, Error> {
+        let commanded = (self.release.get(vendor))
+            .is_some_and(|definition| commands(self.locket, vendor, definition));
+        let placed = (self.placements.get(vendor)).is_some_and(|hosts| !hosts.is_empty());
         if !commanded && !placed {
             return Err(Error::Unprovided {
                 host: host.clone(),
                 vendor: vendor.clone(),
+                need,
             });
         }
-        let filed = filed(&accounts, vendor, account).cloned();
+        let filed = filed(&self.accounts, vendor, account).cloned();
         filed.ok_or_else(|| Error::Unaccounted {
             host: host.clone(),
             vendor: vendor.clone(),
             account: account.to_owned(),
         })
+    }
+}
+
+/// The hosts of a declaration, and what providers create for them.
+struct Hosts {
+    /// Each host, as the declaration lists it.
+    declared: BTreeMap<Name, declaration::Host>,
+    /// The machines each account's provider creates.
+    machines: BTreeMap<Account, Vec<machine::Machine>>,
+    /// The credential of each host whose machine a provider creates.
+    credentials: BTreeMap<Name, Zeroizing<Vec<u8>>>,
+}
+
+/// Returns each host of the providers' locket as the declaration lists it, as `evaluations`
+/// describes it, with the machines its providers create and their hosts' credentials, derived
+/// from `root`. The credential of each guest is added to its Mac's sealed files in `placed`,
+/// which the component that switches the Mac places.
+///
+/// # Errors
+///
+/// Returns [`Error::Guested`] for a guest that also has a provider's machine,
+/// [`Error::Unhosted`] for a guest whose host is no Mac of the locket, [`Error::Unswitched`] for
+/// a Mac with a guest that does not run exactly one component that switches it, and the errors
+/// of [`Providers::account`] for a provider's machine.
+fn hosts(
+    root: &Seed<Root>,
+    providers: &Providers<'_>,
+    evaluations: &BTreeMap<&Name, &Evaluation>,
+    placed: &mut BTreeMap<Name, Placed>,
+) -> Result<Hosts, Error> {
+    let locket = providers.locket;
+    let seed = root.child(&locket.name);
+    let mut hosts = Hosts {
+        declared: BTreeMap::new(),
+        machines: BTreeMap::new(),
+        credentials: BTreeMap::new(),
     };
+    for (name, host) in &locket.hosts {
+        let evaluation = evaluations.get(name);
+        if let Some(guest) = &host.guest {
+            if host.machine.is_some() {
+                return Err(Error::Guested(name.clone()));
+            }
+            let mac = locket.mac(name, guest)?;
+            let unswitched = || Error::Unswitched {
+                host: mac.clone(),
+                need: Need::Guest(name.clone()),
+            };
+            let release = providers.release;
+            let component = placer(release, providers.placements, &Switch::TOPIC, mac)
+                .ok_or_else(unswitched)?;
+            let placed =
+                (placed.entry(mac.clone())).or_insert_with(|| Placed::new(component.clone()));
+            let credential = credential(root, locket, name).to_bytes();
+            let files = &mut placed.secrets.files;
+            files.insert(guest_credential(name), credential.to_vec());
+        }
+        let mut machine = None;
+        if let Some(Vendored { vendor, options }) = &host.machine {
+            let account = providers.account(name, Need::Machine, vendor, &options.account)?;
+            // For an edge, the vendor's firewall admits the same ports as the edge's own firewall.
+            // For any other host, it admits nothing.
+            let ports = match evaluation {
+                Some(evaluation) if host.roles.contains(&Role::Edge) => evaluation.firewall.clone(),
+                _ => machine::Ports {
+                    tcp: Vec::new(),
+                    udp: Vec::new(),
+                },
+            };
+            let settings = serde_json::Value::Object(options.settings.clone()).to_string();
+            machine = Some(declaration::Machine {
+                provider: vendor.clone(),
+                account: account.name.clone(),
+                settings: settings.clone(),
+            });
+            let machines = hosts.machines.entry(account).or_default();
+            machines.push(machine::Machine {
+                host: name.to_string(),
+                platform: host.platform,
+                settings,
+                ports,
+            });
+            let credential = credential(root, locket, name).to_bytes();
+            hosts.credentials.insert(name.clone(), credential);
+        }
+        let declared = declaration::Host {
+            id: seed.child(name).id(),
+            platform: host.platform,
+            system: evaluation.map(|evaluation| evaluation.built()),
+            machine,
+            serve: evaluation
+                .map(|evaluation| evaluation.serve.clone())
+                .unwrap_or_default(),
+            egress: evaluation
+                .map(|evaluation| evaluation.egress.clone())
+                .unwrap_or_default(),
+        };
+        hosts.declared.insert(name.clone(), declared);
+    }
+    Ok(hosts)
+}
+
+/// Returns each bucket that the hosts of the providers' locket write, keyed by its vendor and
+/// its account: each bucket in a host's `locket.buckets`, written by the component on the host
+/// that places sealed files (`placer`); and the locket's bucket, written by `database` on each
+/// host of the role `database` or `replica`, with a record for each. Each bucket names its
+/// writer, the JWK of the writer's P-256 key, and the issuer of its tokens, which is the
+/// locket's relay as computed by [`identity::issuer`].
+///
+/// # Errors
+///
+/// Returns the errors of [`Providers::account`] for each bucket, [`Error::Unswitched`] for a
+/// host that has buckets but does not run exactly one component that switches it, and
+/// [`Error::Unissued`] if a host writes to a bucket and the locket declares no relay.
+fn buckets(
+    providers: &Providers<'_>,
+    evaluations: &BTreeMap<&Name, &Evaluation>,
+    seed: &Seed<identity::Locket>,
+) -> Result<BTreeMap<Account, Vec<bucket::Bucket>>, Error> {
+    let Providers {
+        locket,
+        release,
+        placements,
+        ..
+    } = *providers;
+    let issuer = locket.relay_url().as_ref().map(identity::issuer);
     let written = |host: &Name,
                    owner: Option<&Name>,
                    writer: &Name,
@@ -486,10 +541,15 @@ fn buckets(
         if configured.is_empty() {
             continue;
         }
-        let writer = placer(release, placements, &Switch::TOPIC, name)
-            .ok_or_else(|| Error::Unswitched(name.clone()))?;
         for (bucket, options) in configured {
-            let account = provided(name, &options.vendor, &options.account)?;
+            let need = || Need::Bucket(bucket.clone());
+            let unswitched = || Error::Unswitched {
+                host: name.clone(),
+                need: need(),
+            };
+            let writer =
+                placer(release, placements, &Switch::TOPIC, name).ok_or_else(unswitched)?;
+            let account = providers.account(name, need(), &options.vendor, &options.account)?;
             let written = written(name, Some(name), writer, bucket, &options.directory)?;
             buckets.entry(account).or_default().push(written);
         }
@@ -500,7 +560,8 @@ fn buckets(
             .with(Role::Database)
             .chain(locket.with(Role::Replica));
         for host in members.collect::<BTreeSet<_>>() {
-            let account = provided(host, &bucket.vendor, &bucket.options.account)?;
+            let need = Need::Bucket(bucket.options.bucket.clone());
+            let account = providers.account(host, need, &bucket.vendor, &bucket.options.account)?;
             let written = written(host, None, &writer, &bucket.options.bucket, "")?;
             buckets.entry(account).or_default().push(written);
         }
@@ -713,16 +774,18 @@ fn component(
     })
 }
 
-/// Checks the hostnames that the locket's apps and its hosts' modules serve, with the hosts as
-/// `evaluations` describes them: the edges must serve them, and no module may declare an address
-/// record for a served hostname. That each is served once, and how, is the port table's to
-/// check ([`Table::of`]).
+/// Checks what the locket's hosts serve and reach, with the hosts as `evaluations` describes
+/// them: an edge serves each hostname that the apps and the modules serve, and the first edge
+/// that runs NixOS, by name, serves the relay; a unit of a host's `locket.egress` reaches the
+/// internet through an edge; and no module declares an address record for a served hostname.
+/// That each hostname is served once, and how, is the port table's to check ([`Table::of`]).
 ///
 /// # Errors
 ///
-/// Returns [`Error::Edgeless`] for a module's hostname, or the locket's relay, if no host is an
-/// edge; and [`Error::Addressed`] for an `A` or `AAAA` record that a module declares for a
-/// served hostname.
+/// Returns [`Error::Edgeless`] for a module's hostname and [`Error::Unproxied`] for a unit of a
+/// host's `locket.egress` if no host is an edge, [`Error::Unrelayed`] for the locket's relay if
+/// no edge runs NixOS, and [`Error::Addressed`] for an `A` or `AAAA` record that a module declares
+/// for a served hostname.
 fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Result<(), Error> {
     let apps = locket.apps.values().flat_map(|app| app.hostnames.iter());
     let modules: Vec<&Hostname> = evaluations
@@ -732,10 +795,23 @@ fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Resu
         .map(|(name, _)| name)
         .collect();
     if locket.with(Role::Edge).next().is_none() {
-        let module = modules.first().map(|name| (*name).clone());
-        if let Some(name) = module.or_else(|| locket.relay.clone()) {
-            return Err(Error::Edgeless(name));
+        if let Some(name) = modules.first() {
+            return Err(Error::Edgeless((*name).clone()));
         }
+        let mut units = (evaluations.iter())
+            .flat_map(|(host, evaluation)| evaluation.egress.keys().map(move |unit| (host, unit)));
+        if let Some((host, unit)) = units.next() {
+            return Err(Error::Unproxied {
+                host: (*host).clone(),
+                unit: unit.clone(),
+            });
+        }
+    }
+    let nixos = |name: &&Name| Class::from(locket.hosts[*name].platform) == Class::Nixos;
+    if let Some(relay) = &locket.relay
+        && !locket.with(Role::Edge).any(|name| nixos(&name))
+    {
+        return Err(Error::Unrelayed(relay.clone()));
     }
     let served: BTreeSet<&Hostname> = apps.chain(modules).collect();
     let records = evaluations
@@ -1138,16 +1214,45 @@ mod tests {
     fn a_machines_vendor_has_a_provider() {
         let mut fixture = Fixture::new();
         let vendor = Name::from_static("absent");
-        fixture.host(&ARM).machine = Some(Machine::Provided(Vendored {
+        fixture.host(&ARM).machine = Some(Vendored {
             vendor: vendor.clone(),
             options: Provided {
                 account: "acme".to_owned(),
                 settings: serde_json::Map::new(),
             },
-        }));
+        });
         assert_matches!(
             fixture.declare(),
-            Err(Error::Unprovided { host, vendor: unprovided }) if host == ARM && unprovided == vendor
+            Err(Error::Unprovided { host, vendor: unprovided, need: Need::Machine })
+                if host == ARM && unprovided == vendor
+        );
+    }
+
+    #[test]
+    fn the_relay_is_served_by_an_edge_that_runs_nixos() {
+        let mut fixture = Fixture::new();
+        fixture.host(&EXETER).roles.remove(&Role::Edge);
+        fixture.host(&MAC).roles.insert(Role::Edge);
+        let relay = Hostname::from_static(RELAY);
+        assert_matches!(fixture.declare(), Err(Error::Unrelayed(name)) if name == relay);
+    }
+
+    #[test]
+    fn a_unit_that_reaches_the_internet_needs_an_edge() {
+        let mut fixture = Fixture::new();
+        fixture.host(&EXETER).roles.remove(&Role::Edge);
+        fixture.locket().relay = None;
+        for host in [ARM, EXETER, MAC] {
+            let evaluation = fixture.evaluation(&host);
+            evaluation.serve.clear();
+            evaluation.egress.clear();
+        }
+        let sync = Name::from_static("sync");
+        let egress = &mut fixture.evaluation(&MAC).egress;
+        egress.insert(sync.clone(), BTreeSet::new());
+        assert_matches!(
+            fixture.declare(),
+            Err(Error::Unproxied { host, unit }) if host == MAC && unit == sync
         );
     }
 
@@ -1497,11 +1602,12 @@ mod tests {
     #[test]
     fn a_guests_credential_is_sealed_to_its_mac_alone_and_no_provider_makes_it() {
         let mut fixture = Fixture::new();
-        fixture.host(&ARM).machine = Some(Machine::Guest(Guest {
-            host: MAC,
+        let guest = |host: Name| Guest {
+            host,
             memory: bytesize::ByteSize::gib(4),
             disk: bytesize::ByteSize::gib(20),
-        }));
+        };
+        fixture.host(&ARM).guest = Some(guest(MAC));
         let declared = fixture.declare().expect("the fixture's declaration");
         assert!(declared.machines.is_empty(), "{:?}", declared.machines);
         let declaration = fixture.declaration();
@@ -1516,32 +1622,48 @@ mod tests {
         let credential = Credential::<identity::Host>::try_from(&secrets.files[&path][..]);
         let credential = credential.expect("the guest's credential, its encoding");
         assert_eq!(credential.seed().id(), fixture.seed(&ARM).id());
-        fixture.host(&ARM).machine = Some(Machine::Guest(Guest {
-            host: EXETER,
-            memory: bytesize::ByteSize::gib(4),
-            disk: bytesize::ByteSize::gib(20),
-        }));
-        assert_matches!(
-            fixture.declare(),
-            Err(Error::Unhosted { guest, host }) if guest == ARM && host == EXETER
-        );
+        for host in [EXETER, Name::from_static("studio")] {
+            fixture.host(&ARM).guest = Some(guest(host.clone()));
+            assert_matches!(
+                fixture.declare(),
+                Err(Error::Unhosted { guest, host: named }) if guest == ARM && named == host
+            );
+        }
     }
 
     #[test]
-    fn a_provided_hosts_credential_is_declared_apart_from_its_machine() {
+    fn a_guest_has_no_providers_machine() {
         let mut fixture = Fixture::new();
-        fixture.host(&EXETER).machine = Some(Machine::Provided(Vendored {
+        fixture.host(&ARM).guest = Some(Guest {
+            host: MAC,
+            memory: bytesize::ByteSize::gib(4),
+            disk: bytesize::ByteSize::gib(20),
+        });
+        fixture.host(&ARM).machine = Some(Vendored {
             vendor: GOOGLE_CLOUD,
             options: Provided {
                 account: "acme".to_owned(),
                 settings: serde_json::Map::new(),
             },
-        }));
-        fixture.host(&ARM).machine = Some(Machine::Guest(Guest {
+        });
+        assert_matches!(fixture.declare(), Err(Error::Guested(host)) if host == ARM);
+    }
+
+    #[test]
+    fn a_provided_hosts_credential_is_declared_apart_from_its_machine() {
+        let mut fixture = Fixture::new();
+        fixture.host(&EXETER).machine = Some(Vendored {
+            vendor: GOOGLE_CLOUD,
+            options: Provided {
+                account: "acme".to_owned(),
+                settings: serde_json::Map::new(),
+            },
+        });
+        fixture.host(&ARM).guest = Some(Guest {
             host: MAC,
             memory: bytesize::ByteSize::gib(4),
             disk: bytesize::ByteSize::gib(20),
-        }));
+        });
         let declared = fixture.declare().expect("the fixture's declaration");
         let acme = fixture.account(&GOOGLE_CLOUD, "acme");
         let machines = declared.machines[&acme].iter();
@@ -1560,13 +1682,13 @@ mod tests {
     fn only_an_edge_admits_ports_from_the_internet() {
         let mut fixture = Fixture::new();
         for host in [ARM, EXETER] {
-            fixture.host(&host).machine = Some(Machine::Provided(Vendored {
+            fixture.host(&host).machine = Some(Vendored {
                 vendor: GOOGLE_CLOUD,
                 options: Provided {
                     account: "acme".to_owned(),
                     settings: serde_json::Map::new(),
                 },
-            }));
+            });
         }
         let declared = fixture.declare().expect("the fixture's declaration");
         let acme = fixture.account(&GOOGLE_CLOUD, "acme");
@@ -1596,21 +1718,26 @@ mod tests {
         select(vec![ARM, EXETER, MAC, Name::from_static("studio")])
     }
 
-    /// Returns any machine: none, a guest of any host, or a machine in any account of a vendor.
-    fn any_machine() -> impl Strategy<Value = Option<Machine>> {
-        let guest = any_host_name().prop_map(|host| {
-            let (memory, disk) = (bytesize::ByteSize::gib(4), bytesize::ByteSize::gib(20));
-            Machine::Guest(Guest { host, memory, disk })
-        });
+    /// Returns any machine: none, or a machine in any account of a vendor.
+    fn any_machine() -> impl Strategy<Value = Option<Vendored<Provided>>> {
         let vendor = select(vec![GOOGLE_CLOUD, CLOUDFLARE, Name::from_static("github")]);
         let account = select(vec!["acme", "example.org", "elsewhere"]);
         let provided = (vendor, account).prop_map(|(vendor, account)| {
             let account = account.to_owned();
             let settings = serde_json::Map::new();
             let options = Provided { account, settings };
-            Machine::Provided(Vendored { vendor, options })
+            Vendored { vendor, options }
         });
-        prop_oneof![Just(None), guest.prop_map(Some), provided.prop_map(Some)]
+        proptest::option::of(provided)
+    }
+
+    /// Returns any guest of any host, or none.
+    fn any_guest() -> impl Strategy<Value = Option<Guest>> {
+        let guest = any_host_name().prop_map(|host| {
+            let (memory, disk) = (bytesize::ByteSize::gib(4), bytesize::ByteSize::gib(20));
+            Guest { host, memory, disk }
+        });
+        proptest::option::of(guest)
     }
 
     /// A host of the fixture as a generated locket configures it, and whether nix evaluated it.
@@ -1618,7 +1745,8 @@ mod tests {
     struct Shape {
         platform: Platform,
         roles: BTreeSet<Role>,
-        machine: Option<Machine>,
+        machine: Option<Vendored<Provided>>,
+        guest: Option<Guest>,
         evaluated: bool,
     }
 
@@ -1635,12 +1763,14 @@ mod tests {
             select(platforms.to_vec()),
             roles,
             any_machine(),
+            any_guest(),
             any::<bool>(),
         );
-        shape.prop_map(|(platform, roles, machine, evaluated)| Shape {
+        shape.prop_map(|(platform, roles, machine, guest, evaluated)| Shape {
             platform,
             roles,
             machine,
+            guest,
             evaluated,
         })
     }
@@ -1677,6 +1807,7 @@ mod tests {
                 host.platform = shape.platform;
                 host.roles = shape.roles;
                 host.machine = shape.machine;
+                host.guest = shape.guest;
                 if !shape.evaluated {
                     let hosts = fixture.printed.hosts.get_mut(&FIXTURE);
                     hosts.expect("the fixture's hosts").remove(&name);

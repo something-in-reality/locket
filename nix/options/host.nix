@@ -18,19 +18,15 @@ in
     };
 
     machine = mkOption {
-      type = types.nullOr (
-        types.attrTag (
-          vendors "machine"
-          // {
-            hypervisor = mkOption {
-              type = types.submodule ./guest.nix;
-              description = "A guest of a Mac of the locket: the Mac's configuration, which the Mac's hypervisor makes and runs.";
-            };
-          }
-        )
-      );
+      type = types.nullOr (types.attrTag (vendors "machine"));
       default = null;
-      description = "The vendor whose provider creates the host's machine, with that vendor's options, or `hypervisor`, a guest of a Mac; null for a machine a person installs.";
+      description = "The vendor whose provider creates the host's machine, with that vendor's options; null for a machine a person installs, or a guest.";
+    };
+
+    guest = mkOption {
+      type = types.nullOr (types.submodule ./guest.nix);
+      default = null;
+      description = "The host as a guest of a Mac of the locket: the Mac's configuration, which the Mac's hypervisor creates and runs; null for a host on a machine of its own.";
     };
 
     roles = mkOption {
