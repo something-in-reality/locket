@@ -535,7 +535,8 @@ workspace: a target for each decoder of bytes that a host reads from a file or a
 - A crate's interface is what its `lib.rs` exports. If a caller needs more, the interface is wrong.
   An item that is public only for a test is a defect. The kernel's builder's `proc`, `clock`, `seed`
   and `sockets` are not: they are how the simulation gives a kernel its programs, clock, randomness
-  and network.
+  and network. Nor is a crate's `fuzz` module, which exists only under `cfg(fuzzing)`, as
+  cargo-fuzz builds it, and exposes a private decoder to its fuzz target.
 - When a crate needs something from the rest of the system, it defines a trait of its own, and
   `kernel` implements it. `kernel` contains no component logic. The one exception: a native
   component implements `kernel::Native`, and its program registers it by name, as a tower
