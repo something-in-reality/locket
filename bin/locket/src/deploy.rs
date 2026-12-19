@@ -22,6 +22,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -268,11 +269,9 @@ impl Observed {
     }
 
     /// Returns each host's addresses from its kernel's status.
-    pub(crate) fn addresses(&self) -> BTreeMap<Name, Vec<String>> {
-        let reported = self.statuses.iter().map(|(host, status)| {
-            let addresses = status.addresses.iter().map(ToString::to_string);
-            (host.clone(), addresses.collect())
-        });
+    pub(crate) fn addresses(&self) -> BTreeMap<Name, Vec<IpAddr>> {
+        let reported = (self.statuses.iter())
+            .map(|(host, status)| (host.clone(), status.addresses.iter().copied().collect()));
         reported.collect()
     }
 }
@@ -296,7 +295,7 @@ struct Deploy<'a> {
     /// The image file of each platform built so far, or `None` where the build failed.
     images: BTreeMap<Platform, Option<PathBuf>>,
     /// Each host that accepted the declaration sent to it, with the addresses in its response.
-    answered: BTreeMap<Name, Vec<String>>,
+    answered: BTreeMap<Name, Vec<IpAddr>>,
 }
 
 impl Deploy<'_> {

@@ -57,7 +57,7 @@ impl Manifest<'_> {
     /// awaited, and [`Error::Unzoned`] for a record, or a pending name, that no zone contains.
     pub fn records(
         &self,
-        addresses: &BTreeMap<Name, Vec<String>>,
+        addresses: &BTreeMap<Name, Vec<IpAddr>>,
         awaited: &BTreeSet<Name>,
     ) -> Result<Addressed, Error> {
         let Manifest {
@@ -103,12 +103,12 @@ impl Manifest<'_> {
                     continue;
                 }
                 let known = addresses.get(host).into_iter().flatten();
-                for (kind, address) in known.filter_map(|address| Some((public(address)?, address)))
+                for (kind, address) in known.filter_map(|&address| Some((kind(address)?, address)))
                 {
                     let record = Record {
                         name: name.to_string(),
                         kind,
-                        value: address.clone(),
+                        value: address.to_string(),
                     };
                     listed.push((name, record));
                     pointed = true;
@@ -133,33 +133,23 @@ impl Manifest<'_> {
     }
 }
 
-/// Returns the record type for `address` if it is a public address: `A` for IPv4 and `AAAA` for
-/// IPv6. Returns `None` for a private, loopback, link-local or unspecified address, or for text
-/// that is not an address.
-fn public(address: &str) -> Option<Kind> {
-    match address.parse::<IpAddr>().ok()? {
-        IpAddr::V4(v4) => {
-            let private = v4.is_private()
-                || v4.is_loopback()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast();
-            (!private).then_some(Kind::A)
-        }
-        IpAddr::V6(v6) => {
-            let private = v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_unique_local()
-                || v6.is_unicast_link_local();
-            (!private).then_some(Kind::Aaaa)
-        }
+/// Returns the record type for `address` unless it is [local](schema::edge::local): `A` for
+/// IPv4 and `AAAA` for IPv6.
+fn kind(address: IpAddr) -> Option<Kind> {
+    if schema::edge::local(address) {
+        return None;
     }
+    Some(match address {
+        IpAddr::V4(_) => Kind::A,
+        IpAddr::V6(_) => Kind::Aaaa,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
     use std::collections::{BTreeMap, BTreeSet};
+    use std::net::{IpAddr, Ipv4Addr};
 
     use schema::provider::dns::{Kind, Record};
     use serde_json::json;
@@ -167,11 +157,21 @@ mod tests {
     use crate::fixture::*;
     use crate::*;
 
+    /// A public IPv4 address of exeter.
+    const PUBLIC: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7));
+
     #[test]
     fn a_hostname_points_at_each_edges_public_addresses() {
         let fixture = Fixture::new();
-        let known = ["203.0.113.7", "2001:db8::7", "10.0.0.7", "fe80::7"];
-        let addresses = BTreeMap::from([(EXETER, known.map(str::to_owned).to_vec())]);
+        let known = [
+            "203.0.113.7",
+            "2001:db8::7",
+            "10.0.0.7",
+            "fe80::7",
+            "100.64.0.7",
+        ];
+        let known = known.map(|address| address.parse().expect("an address"));
+        let addresses = BTreeMap::from([(EXETER, known.to_vec())]);
         let addressed = fixture.manifest().records(&addresses, &BTreeSet::new());
         let zone = fixture.account(&CLOUDFLARE, HOSTNAME.as_str());
         let records = &addressed.expect("the records").records[&zone];
@@ -206,7 +206,7 @@ mod tests {
         let mut fixture = Fixture::new();
         let zones = fixture.locket().accounts.entry(CLOUDFLARE).or_default();
         zones.insert("mail.example.org".to_owned(), json!({}));
-        let addresses = BTreeMap::from([(EXETER, vec!["203.0.113.7".to_owned()])]);
+        let addresses = BTreeMap::from([(EXETER, vec![PUBLIC])]);
         let awaited = BTreeSet::new();
         let addressed = fixture
             .manifest()
@@ -268,7 +268,7 @@ mod tests {
     #[test]
     fn records_alone_give_a_name_no_address() {
         let fixture = Fixture::new();
-        let addresses = BTreeMap::from([(EXETER, vec!["203.0.113.7".to_owned()])]);
+        let addresses = BTreeMap::from([(EXETER, vec![PUBLIC])]);
         let addressed = fixture.manifest().records(&addresses, &BTreeSet::new());
         let zone = fixture.account(&CLOUDFLARE, HOSTNAME.as_str());
         let records = &addressed.expect("the records").records[&zone];

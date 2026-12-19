@@ -13,6 +13,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -553,13 +554,14 @@ fn route(kernel: &Kernel, running: &Running) -> Result<()> {
 
 /// Sends the signed declaration `signed` to all of `hosts` concurrently, retrying each with
 /// backoff while it responds `retry`, for the duration `within` returns for that host. Returns
-/// each host that accepted it, with the IP addresses of its kernel's endpoint from its response.
+/// each host that accepted it, with the IP addresses of its kernel's endpoint from its response,
+/// which lists them as text.
 pub(crate) async fn hand(
     kernel: &Kernel,
     hosts: &[Name],
     signed: &Signed,
     within: impl Fn(&Name) -> Duration,
-) -> BTreeMap<Name, Vec<String>> {
+) -> BTreeMap<Name, Vec<IpAddr>> {
     let component = native::KERNEL;
     let request = Declare {
         envelope: signed.envelope.clone(),
@@ -571,7 +573,9 @@ pub(crate) async fn hand(
         let handed = send(kernel, Some(host), &component, message, within);
         async move {
             let status = tokio::time::timeout(within, handed).await.ok()?.ok()?;
-            Some((host.clone(), status.addresses))
+            let addresses = status.addresses.iter();
+            let addresses = addresses.filter_map(|address| address.parse().ok());
+            Some((host.clone(), addresses.collect()))
         }
     });
     let handed = futures::future::join_all(handed).await;

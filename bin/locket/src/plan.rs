@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Write;
+use std::net::IpAddr;
 
 use anyhow::Result;
 use bytes::Bytes;
@@ -146,7 +147,7 @@ impl Providers<'_> {
     pub(crate) async fn listed<'a>(
         &self,
         asked: impl Iterator<Item = &'a Account>,
-    ) -> (BTreeMap<Name, Vec<String>>, Vec<(Account, schema::Error)>) {
+    ) -> (BTreeMap<Name, Vec<IpAddr>>, Vec<(Account, schema::Error)>) {
         let mut addresses = BTreeMap::new();
         let mut unlisted = Vec::new();
         for asked in asked {
@@ -156,7 +157,8 @@ impl Providers<'_> {
             match self.ask(asked, &request).await {
                 Ok(machines) => {
                     let found = machines.into_iter().filter_map(|machine| {
-                        let addresses = machine.external.into_iter().chain(machine.internal);
+                        let addresses = machine.external.iter().chain(&machine.internal);
+                        let addresses = addresses.filter_map(|address| address.parse().ok());
                         Some((machine.host.parse().ok()?, addresses.collect()))
                     });
                     addresses.extend(found);
@@ -273,10 +275,10 @@ impl Late {
 /// precedence over those from its kernel's response to the declaration in `answered`, which take
 /// precedence over those from its kernel's status in `reported`.
 pub(crate) fn addresses(
-    reported: &BTreeMap<Name, Vec<String>>,
-    answered: &BTreeMap<Name, Vec<String>>,
-    listed: &BTreeMap<Name, Vec<String>>,
-) -> BTreeMap<Name, Vec<String>> {
+    reported: &BTreeMap<Name, Vec<IpAddr>>,
+    answered: &BTreeMap<Name, Vec<IpAddr>>,
+    listed: &BTreeMap<Name, Vec<IpAddr>>,
+) -> BTreeMap<Name, Vec<IpAddr>> {
     let layers = [reported, answered, listed].into_iter().flatten();
     let layers = layers.map(|(host, addresses)| (host.clone(), addresses.clone()));
     layers.collect()
@@ -1066,15 +1068,16 @@ mod tests {
             ]),
             rejected: false,
         };
+        let ip = |address: &str| -> IpAddr { address.parse().expect("an address") };
         let answered = BTreeMap::from([
-            (CLOUD, vec!["203.0.113.8".to_owned()]),
-            (GUEST, vec!["2001:db8::3".to_owned()]),
+            (CLOUD, vec![ip("203.0.113.8")]),
+            (GUEST, vec![ip("2001:db8::3")]),
         ]);
-        let listed = BTreeMap::from([(CLOUD, vec!["203.0.113.9".to_owned()])]);
+        let listed = BTreeMap::from([(CLOUD, vec![ip("203.0.113.9")])]);
         let expected = BTreeMap::from([
-            (CLOUD, vec!["203.0.113.9".to_owned()]),
-            (GUEST, vec!["2001:db8::3".to_owned()]),
-            (LAPTOP, vec!["198.51.100.3".to_owned()]),
+            (CLOUD, vec![ip("203.0.113.9")]),
+            (GUEST, vec![ip("2001:db8::3")]),
+            (LAPTOP, vec![ip("198.51.100.3")]),
         ]);
         let addresses = addresses(&observed.addresses(), &answered, &listed);
         assert_eq!(addresses, expected);

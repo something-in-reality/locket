@@ -2,7 +2,7 @@
 //! connection to such an address for the host software's proxy.
 //!
 //! The kernel links each component's `wasi:http/client` to [`send`], having admitted the request
-//! by the caller's `http` grant. The edge resolves the request's host, refuses every [`local`]
+//! by the caller's `http` grant. The edge resolves the request's host, refuses every [`local`](edge::local)
 //! address, verifies the host's certificate against webpki's roots and the setting [`ROOTS`], and
 //! speaks HTTP/1.1.
 
@@ -15,6 +15,7 @@ use http::uri::Scheme;
 use http::{HeaderValue, Request, Response, header};
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
+use locket::schema::edge;
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, RootCertStore};
@@ -52,7 +53,7 @@ pub(crate) async fn send(request: types::Request) -> Result<types::Response, Err
 }
 
 /// Sends `request` over TLS to its authority, which must name `https` and an address that is
-/// not [`local`], and returns the response, whose body is read as it arrives. Connecting, TLS
+/// not [`local`](edge::local), and returns the response, whose body is read as it arrives. Connecting, TLS
 /// included, takes at most the request's connect timeout, `CONNECT` where it sets none, and the
 /// response's head arrives within its first-byte timeout, `FIRST_BYTE` where it sets none.
 ///
@@ -124,7 +125,7 @@ where
 }
 
 /// Connects to `port` of `host`, a DNS name or an address, at the first address it resolves to
-/// that is not [`local`].
+/// that is not [`local`](edge::local).
 ///
 /// # Errors
 ///
@@ -147,7 +148,7 @@ pub(crate) async fn connect(host: &str, port: u16) -> Result<Tcp, ErrorCode> {
             .collect(),
     };
     let address = (addresses.into_iter())
-        .find(|address| !local(*address))
+        .find(|address| !edge::local(*address))
         .ok_or(ErrorCode::DestinationIpProhibited)?;
     Tcp::connect(SocketAddr::new(address, port))
         .await
@@ -210,96 +211,5 @@ fn tls(error: std::io::Error) -> ErrorCode {
         }
         Some(_) => ErrorCode::TlsProtocolError,
         None => ErrorCode::ConnectionTerminated,
-    }
-}
-
-/// Returns whether `address` is local: an address of the host itself, of the networks it is on,
-/// or of no single host, which no request to the internet reaches.
-///
-/// An IPv4 address is local if it is loopback (`127.0.0.0/8`), private (RFC 1918), link-local
-/// (`169.254.0.0/16`), shared (`100.64.0.0/10`, RFC 6598), in "this network" (`0.0.0.0/8`),
-/// multicast, or the broadcast address. An IPv6 address is local if it is loopback, unspecified,
-/// unique local (`fc00::/7`), link-local, multicast, or in NAT64's local-use prefix
-/// (`64:ff9b:1::/48`, RFC 8215), and an IPv6 address that embeds an IPv4 address (IPv4-mapped,
-/// IPv4-compatible, or NAT64's well-known prefix `64:ff9b::/96`) is local if that address is.
-pub(crate) fn local(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(address) => local_v4(address),
-        IpAddr::V6(address) => match embedded(address) {
-            Some(embedded) => local_v4(embedded),
-            None => {
-                let [first, second, third, ..] = address.segments();
-                address.is_unique_local()
-                    || address.is_unicast_link_local()
-                    || address.is_multicast()
-                    || (first, second, third) == (0x64, 0xff9b, 1)
-            }
-        },
-    }
-}
-
-/// Returns whether the IPv4 address `address` is [`local`].
-fn local_v4(address: Ipv4Addr) -> bool {
-    let [first, second, ..] = address.octets();
-    address.is_loopback()
-        || address.is_private()
-        || address.is_link_local()
-        || (first == 100 && (second & 0xc0) == 64)
-        || first == 0
-        || address.is_multicast()
-        || address.is_broadcast()
-}
-
-/// Returns the IPv4 address embedded in `address`, if it is IPv4-mapped, IPv4-compatible
-/// (including the loopback and unspecified addresses) or in NAT64's well-known prefix.
-fn embedded(address: Ipv6Addr) -> Option<Ipv4Addr> {
-    const NAT64: [u16; 6] = [0x64, 0xff9b, 0, 0, 0, 0];
-    if address.segments()[..6] == NAT64 {
-        let [.., a, b, c, d] = address.octets();
-        return Some(Ipv4Addr::new(a, b, c, d));
-    }
-    address.to_ipv4()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_address_is_local_where_it_is_of_the_host_its_networks_or_no_one_host() {
-        let table = [
-            ("127.0.0.1", true),
-            ("10.0.0.1", true),
-            ("172.16.0.1", true),
-            ("192.168.1.1", true),
-            ("169.254.169.254", true),
-            ("100.64.0.1", true),
-            ("100.127.255.255", true),
-            ("0.0.0.0", true),
-            ("224.0.0.1", true),
-            ("255.255.255.255", true),
-            ("::1", true),
-            ("::", true),
-            ("fd00::1", true),
-            ("fe80::1", true),
-            ("ff02::1", true),
-            ("::ffff:127.0.0.1", true),
-            ("::ffff:10.0.0.1", true),
-            ("::127.0.0.1", true),
-            ("64:ff9b::7f00:1", true),
-            ("64:ff9b:1::8c52:7006", true),
-            ("140.82.112.6", false),
-            ("100.63.255.255", false),
-            ("100.128.0.1", false),
-            ("172.32.0.1", false),
-            ("192.0.2.1", false),
-            ("2606:50c0:8000::154", false),
-            ("::ffff:140.82.112.6", false),
-            ("64:ff9b::8c52:7006", false),
-        ];
-        for (text, expected) in table {
-            let address: IpAddr = text.parse().expect("an address");
-            assert_eq!(local(address), expected, "{text}");
-        }
     }
 }
