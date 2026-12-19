@@ -6,14 +6,12 @@ interface types {
     // What every interface shares: the account a request reaches, and a plan's change and
     // its outcome.
 
-    /// An account of a vendor, `accounts.<vendor>.<name>` of the locket's file; for a provider
-    /// placed on hosts, the host it runs on, with no settings.
+    /// An account of a vendor, `accounts.<vendor>.<name>` of the locket's file.
     record account {
-        /// Its name: the account's, or the host's.
+        /// Its name.
         name: string,
 
-        /// Its options as the JSON nix writes them, which the vendor's provider alone reads; empty
-        /// for a host.
+        /// Its options as the JSON nix writes them, which the vendor's provider alone reads.
         settings: string,
     }
 
@@ -29,27 +27,27 @@ interface types {
         state: string,
     }
 
-    /// A resource as the account holds it, and as it is stated.
+    /// A resource as it exists in the account, and as it is configured.
     record update {
-        /// The resource as the account holds it.
+        /// The resource as it exists in the account.
         %from: %resource,
 
-        /// The resource as stated.
+        /// The resource as configured.
         to: %resource,
     }
 
     /// One change to an account.
     variant change {
-        /// Makes a resource the account lacks.
+        /// Creates a resource the account lacks.
         create(%resource),
 
         /// Changes a resource in place.
         update(update),
 
-        /// Deletes a resource, then makes it as stated.
+        /// Deletes a resource, then creates it as configured.
         replace(update),
 
-        /// Deletes a resource the locket owns and no longer states.
+        /// Deletes a resource the locket owns and no longer configures.
         delete(%resource),
     }
 
@@ -58,12 +56,12 @@ interface types {
         /// The change is applied.
         applied,
 
-        /// The change is not applied, and why: a plan made now no longer contains it as
-        /// consented.
+        /// The change is not applied, and why: a new plan no longer contains it as consented,
+        /// because the account changed since the plan was approved.
         left(string),
     }
 
-    // `machine`: a host's machine as the locket states it, and as an account holds it.
+    // `machine`: a host's machine as the locket configures it, and as it exists in an account.
 
     /// The platform of a host, in nix's names.
     enum platform {
@@ -110,8 +108,8 @@ interface types {
         ports: ports,
     }
 
-    /// A machine as the account holds it.
-    record held {
+    /// A machine as it exists in the account.
+    record existing {
         /// The host's name.
         host: string,
 
@@ -232,13 +230,13 @@ interface types {
     }
 }
 
-/// The machines hosts run on, which a provider makes in its account: plan, then apply each
+/// The machines hosts run on, which a provider creates in its account: plan, then apply each
 /// change.
 ///
-/// A provider changes only what it made for this locket.
+/// A provider changes only what it created for this locket.
 interface machine {
     use locket:kernel/types@3.0.0.{error};
-    use types.{account, change, outcome, machine, held};
+    use types.{account, change, outcome, machine, existing};
 
     /// What a `create` or `replace` creates a machine's disk from. Only `create` carries it, so
     /// no plan carries a credential.
@@ -253,8 +251,8 @@ interface machine {
     }
 
     /// Reads what `account` holds and returns the changes that make it hold `machines`: every
-    /// machine stated, and none the provider made for this locket that is not. Returns none where
-    /// it holds what is stated.
+    /// machine configured, and none the provider created for this locket that is not. Returns none
+    /// where it holds what is configured.
     plan: async func(account: account, machines: list<machine>) -> result<list<change>, error>;
 
     /// Plans `machines` again and makes `consented`, an `update` or `delete`, where the plan
@@ -267,22 +265,22 @@ interface machine {
     /// does not. `provision` is unread if `consented` creates no machine.
     create: async func(account: account, machines: list<machine>, consented: change, provision: provision) -> result<outcome, error>;
 
-    /// Returns each machine the provider made for this locket in `account`, with the addresses
-    /// the account assigned it.
-    machines: async func(account: account) -> result<list<held>, error>;
+    /// Returns each machine the provider created for this locket in `account`, with the
+    /// addresses the account assigned it.
+    machines: async func(account: account) -> result<list<existing>, error>;
 }
 
 /// The DNS records of the locket's hostnames in a zone, which a provider publishes in its account:
 /// plan, then apply each change.
 ///
-/// A provider changes only what it made for this locket.
+/// A provider changes only what it created for this locket.
 interface dns {
     use locket:kernel/types@3.0.0.{error};
     use types.{account, change, outcome, %record};
 
     /// Reads what the zone `account` holds and returns the changes that make it hold `records`:
-    /// every record stated, and none the provider made for this locket that is not. Returns none
-    /// where it holds what is stated.
+    /// every record configured, and none the provider created for this locket that is not.
+    /// Returns none where it holds what is configured.
     plan: async func(account: account, records: list<%record>) -> result<list<change>, error>;
 
     /// Plans `records` again and makes `consented` where the plan holds it as consented; answers
@@ -290,16 +288,16 @@ interface dns {
     apply: async func(account: account, records: list<%record>, consented: change) -> result<outcome, error>;
 }
 
-/// The buckets of object storage a provider makes in its account for hosts' services: plan, then
-/// apply each change.
+/// The buckets of object storage a provider creates in its account for hosts' services: plan,
+/// then apply each change.
 ///
-/// A provider changes only what it made for this locket.
+/// A provider changes only what it created for this locket.
 interface bucket {
     use locket:kernel/types@3.0.0.{error};
     use types.{account, change, outcome, bucket, bucket-access};
 
     /// Reads what `account` holds and returns the changes that make it hold `buckets`. Returns
-    /// none where it holds what is stated.
+    /// none where it holds what is configured.
     plan: async func(account: account, buckets: list<bucket>) -> result<list<change>, error>;
 
     /// Plans `buckets` again and makes `consented` where the plan holds it as consented; answers

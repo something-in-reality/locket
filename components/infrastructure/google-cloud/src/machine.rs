@@ -731,11 +731,11 @@ pub(crate) fn machines(listed: &Listed, locket: &Locket) -> Vec<Machine> {
 
 /// Returns each machine in `listed` that `locket` created, with the addresses the project
 /// assigned to it.
-pub(crate) fn addressed(listed: &Listed, locket: &Locket) -> Vec<machines::Held> {
+pub(crate) fn addressed(listed: &Listed, locket: &Locket) -> Vec<machines::Existing> {
     let instances = listed.instances.iter();
     let ours = instances.filter(|instance| locket.labels(&instance.labels));
     ours.filter_map(|instance| {
-        Some(machines::Held {
+        Some(machines::Existing {
             host: instance.labels.get(HOST)?.clone(),
             external: external(instance),
             internal: internal(instance),

@@ -32,7 +32,7 @@ use bindings::exports::locket::infrastructure::bucket::Guest as Buckets;
 use bindings::exports::locket::infrastructure::machine::{Guest as Machines, Provision};
 use locket::schema::Result;
 use locket::schema::provider::bucket::{Bucket, BucketAccess};
-use locket::schema::provider::machine::{Held, Machine};
+use locket::schema::provider::machine::{Existing, Machine};
 use locket::schema::provider::{Account, Change, Outcome};
 use locket::setting;
 use locket::types;
@@ -91,7 +91,7 @@ impl Machines for Component {
         infrastructure::apply::<Instances>(&project, &machines, &consented, provision).await
     }
 
-    async fn machines(account: Account) -> std::result::Result<Vec<Held>, types::Error> {
+    async fn machines(account: Account) -> std::result::Result<Vec<Existing>, types::Error> {
         Ok(project(&account)?.machines().await?)
     }
 }

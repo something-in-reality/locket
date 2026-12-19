@@ -151,7 +151,7 @@ impl Resources for () {
 
 /// `locket:infrastructure/machine`: the machines that hosts run on.
 pub mod machine {
-    pub use super::types::{Held, Machine, Platform, Ports};
+    pub use super::types::{Existing, Machine, Platform, Ports};
 
     /// The kind of a machine in a plan.
     pub const KIND: &str = "machine";
