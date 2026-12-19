@@ -1,8 +1,7 @@
 //! Exports `verify:prover/prover`. A proof's digest is the bytes of its workload. Its transcript
 //! echoes the input as it arrives, with one added to each byte, and ends the same way the input
 //! ended. A workload tagged `stall` reads its input to the end before it returns, with an empty
-//! transcript. A workload tagged `reject` drops its input and ends its transcript with
-//! `err(reject(..))`. `check` traps on an empty digest.
+//! transcript. `check` traps on an empty digest.
 
 use bindings::exports::verify::prover::prover::{Error, Guest, Proof, Workload};
 use bindings::{wit_future, wit_stream};
@@ -36,13 +35,6 @@ impl Guest for Prover {
         let (mut input, input_ended) = input;
         let (writer, transcript) = wit_stream::new();
         let (end, ended) = wit_future::new(dropped);
-        if workload.tags.iter().any(|tag| tag == "reject") {
-            drop((input, input_ended, writer));
-            let rejected = Err(Error::Reject("the workload is rejected".into()));
-            wit_bindgen::spawn_local(async move { drop(end.write(rejected).await) });
-            let took = u64::from(workload.steps);
-            return Ok((Proof { digest, took }, (transcript, ended)));
-        }
         if workload.tags.iter().any(|tag| tag == "stall") {
             let mut took = 0;
             loop {

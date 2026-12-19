@@ -39,7 +39,7 @@ const BOOT_ID: &str = "proc/sys/kernel/random/boot_id";
 
 /// The network that addresses machines installed by a person: 198.18.0.0/15, reserved by
 /// RFC 2544.
-const BROUGHT: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 0);
+const INSTALLED: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 0);
 
 /// The hosts of a simulation, and the services each one connects to.
 pub(crate) struct Hosts {
@@ -75,7 +75,7 @@ impl std::fmt::Debug for Hosts {
 }
 
 /// The parts that a simulation's hosts are created from.
-pub(crate) struct Made {
+pub(crate) struct Parts {
     pub(crate) directory: PathBuf,
     pub(crate) root: Seed<Root>,
     pub(crate) locket: Name,
@@ -91,24 +91,24 @@ pub(crate) struct Made {
 }
 
 impl Hosts {
-    /// Creates the hosts described by `made`, none of them running.
-    pub(crate) fn new(made: Made) -> Arc<Hosts> {
+    /// Creates the hosts described by `parts`, none of them running.
+    pub(crate) fn new(parts: Parts) -> Arc<Hosts> {
         Arc::new_cyclic(|me: &Weak<Hosts>| Hosts {
-            directory: made.directory,
-            root: made.root,
-            locket: made.locket,
-            network: made.network,
-            loopback: made.loopback,
-            release: made.release,
-            seed: made.seed,
-            clock: made.clock,
-            nix: made.nix,
+            directory: parts.directory,
+            root: parts.root,
+            locket: parts.locket,
+            network: parts.network,
+            loopback: parts.loopback,
+            release: parts.release,
+            seed: parts.seed,
+            clock: parts.clock,
+            nix: parts.nix,
             internet: Internet {
-                vendors: made.vendors,
+                vendors: parts.vendors,
                 hosts: me.clone(),
-                net: made.net,
+                net: parts.net,
             },
-            relay: made.relay,
+            relay: parts.relay,
             machines: Mutex::default(),
             stores: Mutex::default(),
             running: Mutex::default(),
@@ -124,7 +124,7 @@ impl Hosts {
             state: directory.join("state"),
         };
         for path in [&directories.root, &directories.state] {
-            std::fs::create_dir_all(path).expect("the host's directories are made");
+            std::fs::create_dir_all(path).expect("the host's directories are created");
         }
         directories
     }
@@ -187,7 +187,7 @@ impl Hosts {
 
     /// Returns the IP addresses of the machine of `host`. For a machine created by a vendor's
     /// stand-in, this is the address the stand-in lists for it. For a machine installed by a
-    /// person, it is the address in [`BROUGHT`] whose low 17 bits are taken from the first bytes
+    /// person, it is the address in [`INSTALLED`] whose low 17 bits are taken from the first bytes
     /// of the endpoint id derived from the host's credential.
     pub(crate) fn addresses(&self, host: &Name) -> BTreeSet<IpAddr> {
         let instance = format!("{}-{host}", self.locket);
@@ -196,7 +196,7 @@ impl Hosts {
             let id = EndpointId::from(self.credential(host).seed().id());
             let [a, b, c, ..] = *id.as_bytes();
             let low = u32::from_be_bytes([0, a, b, c]) & 0x1_ffff;
-            IpAddr::V4(Ipv4Addr::from(u32::from(BROUGHT) | low))
+            IpAddr::V4(Ipv4Addr::from(u32::from(INSTALLED) | low))
         });
         BTreeSet::from([address])
     }
@@ -316,23 +316,21 @@ impl Hosts {
         self.start(host).await;
     }
 
-    /// Makes each guest of the Mac `mac`, whose root is `root`, as its hypervisor's module does at
+    /// Creates each guest of the Mac `mac`, whose root is `root`, as its hypervisor's module does at
     /// an activation: a guest that does not run and whose credential the Mac's `nix-darwin` placed
-    /// ([`manifest::guest_credential`]) starts with that credential on its ESP. A guest whose
-    /// credential is not placed is not made.
-    pub(crate) fn made(&self, mac: &Name, root: &Path) {
+    /// as `/run/secrets/<guest>.cred` starts with that credential on its ESP. A guest whose
+    /// credential is not placed is not created.
+    pub(crate) fn create_guests(&self, mac: &Name, root: &Path) {
         let locket = self.nix.locket();
         for guest in locket.guests(mac) {
-            let placed = root
-                .join("run/secrets")
-                .join(manifest::guest_credential(guest));
+            let placed = root.join("run/secrets").join(format!("{guest}.cred"));
             if let Ok(credential) = std::fs::read(placed) {
                 self.joined(guest, credential);
             }
         }
     }
 
-    /// Starts `host` in a separate task, as a machine starts once it is made with `credential`
+    /// Starts `host` in a separate task, as a machine starts once it is created with `credential`
     /// on its ESP: by its vendor, or by its Mac's hypervisor.
     pub(crate) fn joined(&self, host: &Name, credential: Vec<u8>) {
         if let Some(hosts) = self.me.upgrade() {
@@ -341,7 +339,7 @@ impl Hosts {
         }
     }
 
-    /// Starts `host`, a machine made with `credential` on its ESP, if the files declare it and it
+    /// Starts `host`, a machine created with `credential` on its ESP, if the files declare it and it
     /// is not running. It boots with that credential.
     async fn join(&self, host: &Name, credential: Vec<u8>) {
         if self.nix.configured(host).is_none() || self.kernel(host).is_some() {
@@ -521,16 +519,6 @@ impl Host {
     #[must_use]
     pub fn addresses(&self) -> BTreeSet<IpAddr> {
         self.hosts.addresses(&self.name)
-    }
-
-    /// Returns the endpoint id of the host's kernel.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the kernel is not running.
-    #[must_use]
-    pub fn id(&self) -> EndpointId {
-        self.kernel().id()
     }
 
     /// Returns the host's kernel.

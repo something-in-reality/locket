@@ -914,7 +914,7 @@ fn certify(
 /// encoding. The Mac's hypervisor writes it on the guest's ESP when it makes the guest's disk
 /// (lib.nix).
 #[must_use]
-pub fn guest_credential(guest: &Name) -> String {
+fn guest_credential(guest: &Name) -> String {
     format!("{guest}.cred")
 }
 
@@ -994,7 +994,7 @@ mod tests {
     use proptest::prelude::*;
     use proptest::sample::select;
 
-    use super::{ACCOUNT_KEY, certificate_key};
+    use super::{ACCOUNT_KEY, certificate_key, guest_credential};
     use crate::fixture::*;
     use crate::*;
 

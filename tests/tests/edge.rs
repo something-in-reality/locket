@@ -24,7 +24,7 @@ use schema::edge::Destination;
 use schema::test::{CLOUD, GUEST, HOSTNAME, SITE};
 use schema::{Hostname, Name};
 use tests::acme::{self, First};
-use tests::{Sim, Tcp, each_seed, locket};
+use tests::{Sim, Tcp, each_seed, installed};
 
 /// A module's hostname.
 const MAIL: Hostname = Hostname::from_static("mail.example.org");
@@ -62,13 +62,6 @@ fn served(host: Name, name: Hostname, public: u16, port: u16, tls: Tls) -> Serve
         tls,
         proxy: true,
     }
-}
-
-/// Returns the canonical locket with its edge, `cloud`, on a machine a person provides.
-fn brought() -> Locket {
-    let mut locket = locket();
-    locket.hosts.get_mut(&CLOUD).expect("cloud").machine = None;
-    locket
 }
 
 /// Starts `locket` with each of `modules` served by the modules of its host.
@@ -120,7 +113,7 @@ fn carries(header: &ProxyHeader<'_>, client: &Tcp) {
 #[test]
 fn an_apps_hostname_is_served_over_https() {
     each_seed(async || {
-        let sim = Sim::new(brought()).await;
+        let sim = Sim::new(installed()).await;
         let request = Request::get(format!("https://{HOSTNAME}/")).body(Bytes::new());
         let response = sim.https(request.expect("a request")).await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -134,7 +127,7 @@ fn an_apps_hostname_is_served_over_https() {
 #[test]
 fn an_app_on_a_host_that_is_no_edge_is_served_through_an_edge() {
     each_seed(async || {
-        let mut locket = brought();
+        let mut locket = installed();
         locket.apps.get_mut(&SITE).expect("the site").hosts = vec![GUEST];
         let sim = Sim::new(locket).await;
         let request = Request::get(format!("https://{HOSTNAME}/")).body(Bytes::new());
@@ -146,7 +139,7 @@ fn an_app_on_a_host_that_is_no_edge_is_served_through_an_edge() {
 #[test]
 fn a_certificate_is_ordered_once_per_name_by_the_first_edge() {
     each_seed(async || {
-        let mut locket = brought();
+        let mut locket = installed();
         let guest = locket.hosts.get_mut(&GUEST).expect("guest");
         guest.roles.insert(Role::Edge);
         let sim = Sim::new(locket).await;
@@ -168,7 +161,7 @@ fn a_certificate_is_ordered_once_per_name_by_the_first_edge() {
 #[test]
 fn a_certificate_with_a_third_left_is_ordered_again() {
     each_seed(async || {
-        let sim = Sim::builder(brought()).acme(First::Ending).start().await;
+        let sim = Sim::builder(installed()).acme(First::Ending).start().await;
         let renewed = async || {
             let tls = sim.tcp(443).await.tls(HOSTNAME.as_str()).await.ok()?;
             let issued = sim.acme().issued();
@@ -182,7 +175,7 @@ fn a_certificate_with_a_third_left_is_ordered_again() {
 #[test]
 fn a_challenge_reaching_another_edge_is_answered_by_the_orderer() {
     each_seed(async || {
-        let mut locket = brought();
+        let mut locket = installed();
         let guest = locket.hosts.get_mut(&GUEST).expect("guest");
         guest.roles.insert(Role::Edge);
         let sim = Sim::builder(locket).undeclared().start().await;
@@ -198,7 +191,7 @@ fn a_challenge_reaching_another_edge_is_answered_by_the_orderer() {
 #[test]
 fn http_redirects_a_served_name_to_https() {
     each_seed(async || {
-        let sim = Sim::new(brought()).await;
+        let sim = Sim::new(installed()).await;
         let request = Request::get("/a?b")
             .header(HOST, HOSTNAME.as_str())
             .body(Bytes::new());
@@ -217,7 +210,7 @@ fn http_redirects_a_served_name_to_https() {
 fn a_raw_port_is_carried_to_its_hosts_port_behind_a_proxy_header() {
     each_seed(async || {
         let modules = vec![served(CLOUD, MAIL, 25, 10025, Tls::Raw)];
-        let sim = serving(brought(), modules).await;
+        let sim = serving(installed(), modules).await;
         let (mut backend, mut client) = {
             let cloud = CLOUD;
             tokio::join!(sim.backend(&cloud, 10025), sim.tcp(25))
@@ -234,7 +227,7 @@ fn a_raw_port_is_carried_to_its_hosts_port_behind_a_proxy_header() {
 fn a_modules_hostname_on_another_host_is_carried_there() {
     each_seed(async || {
         let modules = vec![served(GUEST, MAIL, 25, 10025, Tls::Raw)];
-        let sim = serving(brought(), modules).await;
+        let sim = serving(installed(), modules).await;
         let (mut backend, mut client) = {
             let guest = GUEST;
             tokio::join!(sim.backend(&guest, 10025), sim.tcp(25))
@@ -252,7 +245,7 @@ fn names_sharing_a_port_are_carried_by_their_client_hello_untouched() {
             served(GUEST, MAIL, 8443, 10443, Tls::Passthrough),
             served(GUEST, IMAP, 8443, 10993, Tls::Passthrough),
         ];
-        let sim = serving(brought(), modules).await;
+        let sim = serving(installed(), modules).await;
         let hello = acme::client_hello(IMAP.as_str());
         let connected = async {
             let mut client = sim.tcp(8443).await;
@@ -275,7 +268,7 @@ fn names_sharing_a_port_are_carried_by_their_client_hello_untouched() {
 fn a_terminated_port_carries_plaintext_behind_the_ssl_tlv() {
     each_seed(async || {
         let modules = vec![served(GUEST, MAIL, 993, 1993, Tls::Terminate)];
-        let sim = serving(brought(), modules).await;
+        let sim = serving(installed(), modules).await;
         certified(&sim, &MAIL).await;
         let connected = async {
             let tls = sim.until(async || sim.tcp(993).await.tls(MAIL.as_str()).await.ok());
@@ -302,7 +295,7 @@ fn a_forward_without_proxy_sends_the_bytes_alone() {
     each_seed(async || {
         let mut module = served(CLOUD, MAIL, 25, 10025, Tls::Raw);
         module.proxy = false;
-        let sim = serving(brought(), vec![module]).await;
+        let sim = serving(installed(), vec![module]).await;
         let (mut backend, mut client) = {
             let cloud = CLOUD;
             tokio::join!(sim.backend(&cloud, 10025), sim.tcp(25))
@@ -316,7 +309,7 @@ fn a_forward_without_proxy_sends_the_bytes_alone() {
 fn a_modules_certificate_is_written_to_its_host() {
     each_seed(async || {
         let modules = vec![served(GUEST, MAIL, 25, 10025, Tls::Raw)];
-        let sim = serving(brought(), modules).await;
+        let sim = serving(installed(), modules).await;
         let certificate = certified(&sim, &MAIL).await;
         let written = async || {
             let files = sim.host(&GUEST).state("edge/certificates/mail.example.org");
@@ -351,8 +344,9 @@ async fn access(sim: &Sim, host: &Name, endpoint: EndpointId) -> StatusCode {
 #[test]
 fn the_relay_admits_the_locket_and_each_declared_host() {
     each_seed(async || {
-        let sim = Sim::new(brought()).await;
-        let guest = sim.host(&GUEST).id();
+        let sim = Sim::new(installed()).await;
+        let locket = schema::test::root(sim.seed()).child(&schema::test::LOCKET);
+        let guest = EndpointId::from(locket.child(&GUEST).id());
         assert_eq!(access(&sim, &CLOUD, guest).await, StatusCode::OK);
         let stranger = identity::SecretKey::from_bytes(&[7; 32]).public();
         assert_eq!(access(&sim, &CLOUD, stranger).await, StatusCode::FORBIDDEN);
@@ -368,7 +362,7 @@ async fn egress(to: &[&str]) -> Sim {
     let to: BTreeSet<Destination> = (to.iter())
         .map(|destination| destination.parse().expect("a destination"))
         .collect();
-    let builder = Sim::builder(brought()).evaluate(&GUEST, move |evaluation| {
+    let builder = Sim::builder(installed()).evaluate(&GUEST, move |evaluation| {
         evaluation.egress.insert(UNIT, to);
     });
     builder.start().await

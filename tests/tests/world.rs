@@ -15,7 +15,7 @@ use schema::native;
 use schema::test::GUEST;
 use schema::{Placement, Site};
 use tests::guests::probe::{Allocate, Arguments, Now, Random, Settings};
-use tests::{Sim, app, each_seed, locket};
+use tests::{PLAIN, RUNS, Sim, app, each_seed, locket, placed};
 
 /// The component's directory, below a host's state directory, where the guest `run` appends a
 /// line on each run, as defined in `tests/guests/run`.
@@ -34,31 +34,12 @@ const PREOPENS: &str = "wasi:filesystem/preopens@0.3.2";
 /// Another interface of `wasi:filesystem` the probe imports.
 const DESCRIPTORS: &str = "wasi:filesystem/types@0.3.2";
 
-/// The `component.toml` of an app that configures only its memory.
-const PLAIN: &str = "memory = \"64 MiB\"\n";
-
-/// The `component.toml` of the guest `run`, granted its directory.
-const RUNS: &str = r#"
-memory = "64 MiB"
-
-[grants]
-state = true
-"#;
-
 /// Returns the canonical locket with the app `name` on `guest`.
 fn with_app(name: &str) -> Locket {
     let mut locket = locket();
     let name = name.parse().expect("an app's name");
     locket.apps.insert(name, app([GUEST], []));
     locket
-}
-
-/// Returns the component `component` on `guest`.
-fn placed(component: &str) -> Placement {
-    Placement {
-        component: component.parse().expect("a component's name"),
-        site: Site::Host(GUEST),
-    }
 }
 
 /// Starts the canonical locket with the app `probe` on `guest`, whose `component.toml` is
@@ -68,23 +49,13 @@ async fn probed(component: &str) -> (Sim, Placement) {
         .app("github:test/probe", "probe", component)
         .start()
         .await;
-    (sim, placed("probe"))
-}
-
-/// Returns the state of `placement` in its host's status once `holds` returns true for it.
-async fn state(sim: &Sim, placement: &Placement, holds: impl Fn(&State) -> bool) -> State {
-    sim.until(async || {
-        let status = sim.status(placement.site.host()?).await?;
-        let state = status.components.get(&placement.component)?;
-        holds(state).then(|| state.clone())
-    })
-    .await
+    (sim, placed("probe", GUEST))
 }
 
 /// Sends `guest` the running declaration at the next serial, with the probe's world edited by
 /// `edit` into a world that its `world.wit` does not declare.
-async fn unstated_world(sim: &Sim, probe: &Placement, edit: impl FnOnce(&mut World)) {
-    let handed = sim.unstated(|declaration: &mut Declaration| {
+async fn hand_world(sim: &Sim, probe: &Placement, edit: impl FnOnce(&mut World)) {
+    let handed = sim.edited(|declaration: &mut Declaration| {
         declaration.serial += 1;
         let component = declaration.components.get_mut(&probe.component);
         edit(&mut component.expect("the probe is declared").instance.world);
@@ -101,8 +72,8 @@ async fn unstated_world(sim: &Sim, probe: &Placement, edit: impl FnOnce(&mut Wor
 fn an_import_the_world_does_not_list_fails_the_link() {
     each_seed(async || {
         let (sim, probe) = probed(PLAIN).await;
-        unstated_world(&sim, &probe, |world| world.imports.clear()).await;
-        let failed = state(&sim, &probe, |state| *state != State::Running).await;
+        hand_world(&sim, &probe, |world| world.imports.clear()).await;
+        let failed = sim.state(&probe, |state| *state != State::Running).await;
         assert_matches!(failed, State::Replacing(Some(Ended::Link(_))));
     });
 }
@@ -111,12 +82,12 @@ fn an_import_the_world_does_not_list_fails_the_link() {
 fn a_world_that_lists_one_interface_of_a_package_admits_no_other() {
     each_seed(async || {
         let (sim, probe) = probed(PLAIN).await;
-        unstated_world(&sim, &probe, |world| {
+        hand_world(&sim, &probe, |world| {
             assert!(world.imports.contains(&PREOPENS.to_owned()));
             world.imports.retain(|import| import != DESCRIPTORS);
         })
         .await;
-        let failed = state(&sim, &probe, |state| *state != State::Running).await;
+        let failed = sim.state(&probe, |state| *state != State::Running).await;
         assert_matches!(
             failed,
             State::Replacing(Some(Ended::Link(reason))) if reason.contains(DESCRIPTORS)
@@ -166,7 +137,7 @@ fn an_instance_is_bounded_by_its_memory() {
         assert_eq!(operator.call(&probe, Allocate { size: HELD }).await, Ok(()));
         let past = operator.call(&probe, Allocate { size: MEMORY }).await;
         assert_matches!(past, Err(schema::Error::Retry(_)));
-        let state = state(&sim, &probe, |state| *state != State::Running).await;
+        let state = sim.state(&probe, |state| *state != State::Running).await;
         assert_matches!(state, State::Restarting(Ended::Trap(_)));
     });
 }
@@ -199,7 +170,7 @@ fn run_is_called_once_the_instance_starts() {
 }
 
 #[test]
-fn a_run_component_runs_again_when_its_statement_changes() {
+fn a_run_component_runs_again_when_its_instance_changes() {
     each_seed(async || {
         let sim = running().await;
         sim.until(async || runs(&sim)).await;

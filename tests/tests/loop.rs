@@ -12,15 +12,7 @@ use schema::test::{CLOUD, GUEST, LAPTOP};
 use schema::{Name, Placement, Site, TopicName};
 use tests::guests::prover::Check;
 use tests::guests::prover::bindings::verify::prover::prover::Proof;
-use tests::{Exit, Fault, Op, Sim, Verb, app, each_seed, locket};
-
-/// Returns `locket deploy --yes`.
-fn deploy() -> Verb {
-    Verb::Deploy {
-        locket: None,
-        yes: true,
-    }
-}
+use tests::{Exit, Fault, Op, PLAIN, Sim, app, deploy, each_seed, locket};
 
 #[test]
 fn a_deploy_converges_every_host_on_the_declaration() {
@@ -64,10 +56,9 @@ fn a_request_answers_the_same_on_this_host_or_another() {
         locket
             .apps
             .insert(Name::from_static("client"), app([GUEST], []));
-        let plain = "memory = \"64 MiB\"\n";
         let sim = Sim::builder(locket)
-            .app("github:test/prover", "prover", plain)
-            .app("github:test/client", "site", plain)
+            .app("github:test/prover", "prover", PLAIN)
+            .app("github:test/client", "verifier", PLAIN)
             .start()
             .await;
         let placed = |component: &str, host| Placement {
@@ -88,7 +79,7 @@ fn a_request_answers_the_same_on_this_host_or_another() {
 }
 
 #[test]
-fn a_host_made_again_converges_at_the_next_deploy() {
+fn a_host_created_again_converges_at_the_next_deploy() {
     each_seed(async || {
         let sim = Sim::builder(locket()).undeclared().start().await;
         sim.deploy().await;

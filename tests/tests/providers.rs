@@ -1,12 +1,12 @@
 //! Providers: a deploy brings each vendor's account to what the files configure, so that a plan
-//! made after it changes nothing, and it changes nothing the locket does not own.
+//! computed after it changes nothing, and it changes nothing the locket does not own.
 
 use std::assert_matches;
 
 use manifest::{Bucket, Locket};
 use schema::provider::{Account, bucket};
 use schema::test::CLOUD;
-use schema::{Hostname, Name};
+use schema::{Hostname, Name, Placement, Site};
 use serde_json::{Value, json};
 use tests::vendors::{OWNER, PROJECT, ZONE};
 use tests::{Builder, Exit, Sim, Verb, each_seed, locket, machine};
@@ -98,7 +98,7 @@ fn a_plan_after_a_deploy_is_empty_and_nothing_foreign_changes() {
             .insert("other".to_owned(), other);
         let other = json!({ "name": "other", "location": "US", "storageClass": "STANDARD" });
         sim.google().buckets.insert("other".to_owned(), other);
-        let held = foreign(&sim);
+        let before = foreign(&sim);
         for locket in [
             configured("australia-southeast1-b"),
             configured("australia-southeast1-a"),
@@ -110,7 +110,7 @@ fn a_plan_after_a_deploy_is_empty_and_nothing_foreign_changes() {
             let marks = ['+', '-', '~', '±'];
             let changes = diff.text.lines().filter(|line| line.starts_with(marks));
             assert_eq!(changes.collect::<Vec<_>>(), Vec::<&str>::new());
-            assert_eq!(foreign(&sim), held);
+            assert_eq!(foreign(&sim), before);
         }
     });
 }
@@ -127,7 +127,11 @@ fn a_project_with_no_bucket_is_asked_nothing_of_resource_manager() {
             },
             buckets: Vec::new(),
         };
-        let access = operator.request::<bucket::Access>(&GOOGLE, access);
+        let google = Placement {
+            component: GOOGLE.clone(),
+            site: Site::Operator,
+        };
+        let access = operator.request::<bucket::Access>(&google, access);
         assert_eq!(access.await.expect("no access").value, Vec::new());
         assert_eq!(sim.google().numbered, 0);
     });

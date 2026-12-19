@@ -2047,11 +2047,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "guest-site"
+name = "guest-verifier"
 version = "1.0.0"
 dependencies = [
- "futures",
- "wit-bindgen",
+ "wasip3",
 ]
 
 [[package]]
@@ -5672,7 +5671,6 @@ dependencies = [
  "schema",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "tar",
  "tempfile",
  "tokio",

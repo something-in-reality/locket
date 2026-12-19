@@ -85,20 +85,10 @@ async fn placed(locket: Locket, grants: &str) -> (Sim, Placement) {
     (sim, probe(GUEST))
 }
 
-/// Returns the state of `placement` in its host's status once `holds` returns true for it.
-async fn state(sim: &Sim, placement: &Placement, holds: impl Fn(&State) -> bool) -> State {
-    sim.until(async || {
-        let status = sim.status(placement.site.host()?).await?;
-        let state = status.components.get(&placement.component)?;
-        holds(state).then(|| state.clone())
-    })
-    .await
-}
-
 /// Hands the host of `placement` the running declaration at the next serial, with the grants of
 /// its component edited by `edit` into grants that the files cannot state.
-async fn unstated_grants(sim: &Sim, placement: &Placement, edit: impl FnOnce(&mut Grants)) {
-    let handed = sim.unstated(|declaration| {
+async fn hand_grants(sim: &Sim, placement: &Placement, edit: impl FnOnce(&mut Grants)) {
+    let handed = sim.edited(|declaration| {
         declaration.serial += 1;
         let component = declaration.components.get_mut(&placement.component);
         edit(
@@ -146,14 +136,14 @@ fn a_filesystem_import_sees_only_the_components_own_directory() {
 
 // An app cannot be granted `unsafe`, so the probe is granted it by a declaration of its own.
 #[test]
-fn a_component_with_unsafe_reads_any_host_path() {
+fn an_app_granted_unsafe_by_a_declaration_alone_reads_any_host_path() {
     each_seed(async || {
         let (sim, probe) = started("").await;
         let guest = sim.host(&GUEST);
         let etc = guest.directories().root.join("etc");
-        std::fs::create_dir_all(&etc).expect("the host's directory is made");
+        std::fs::create_dir_all(&etc).expect("the host's directory is created");
         std::fs::write(etc.join("hostname"), "guest").expect("the host's file is written");
-        unstated_grants(&sim, &probe, |grants| grants.r#unsafe = true).await;
+        hand_grants(&sim, &probe, |grants| grants.r#unsafe = true).await;
         let operator = sim.operator();
         let root = async || {
             let given = operator.call(&probe, Directories).await.ok()?;
@@ -170,17 +160,15 @@ fn a_component_with_unsafe_reads_any_host_path() {
 // The files refuse a component that imports `locket:kernel/proc` without `unsafe`, so `shell` is
 // stripped of the grant by a declaration of its own.
 #[test]
-fn a_component_without_unsafe_cannot_link_proc() {
+fn a_component_stripped_of_unsafe_by_a_declaration_alone_cannot_link_proc() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let shell = Placement {
             component: SHELL,
             site: Site::Host(GUEST),
         };
-        unstated_grants(&sim, &shell, |grants| grants.r#unsafe = false).await;
-        let failed = state(&sim, &shell, |state| {
-            matches!(state, State::Replacing(Some(_)))
-        });
+        hand_grants(&sim, &shell, |grants| grants.r#unsafe = false).await;
+        let failed = sim.state(&shell, |state| matches!(state, State::Replacing(Some(_))));
         let unlinked = Ended::Link("`locket:kernel/proc` requires the grant `unsafe`".to_owned());
         assert_eq!(failed.await, State::Replacing(Some(unlinked)));
     });
@@ -305,7 +293,7 @@ fn a_component_without_the_sockets_grant_opens_no_socket() {
         let resolved = operator.call(&probe, resolve).await;
         assert_eq!(resolved, Ok(Err(LookupError::PermanentResolverFailure)));
         let connect = Connect {
-            address: SocketAddr::new(tests::STANDING, 443).to_string(),
+            address: SocketAddr::new(tests::SERVICES, 443).to_string(),
         };
         let connected = operator.call(&probe, connect).await;
         assert_eq!(connected, Ok(Err(SocketError::AccessDenied)));
@@ -403,8 +391,8 @@ fn the_kernel_signs_by_name_with_the_callers_derived_key() {
         let (sim, probe) = started("").await;
         let named = seed(&sim, &probe).named_p256_key("example.org");
         let operator = sim.operator();
-        let held = operator.call(&probe, key("example.org")).await;
-        assert_eq!(held, Ok(identity::jwk(&named)));
+        let key = operator.call(&probe, key("example.org")).await;
+        assert_eq!(key, Ok(identity::jwk(&named)));
         let signed = operator.call(&probe, sign("example.org", b"signed")).await;
         assert_eq!(signed, Ok(identity::sign(&named, b"signed").to_vec()));
     });

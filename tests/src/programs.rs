@@ -3,7 +3,7 @@
 //! `nix` and `nix-store` are run by [`Nix`](crate::Nix) against the machine's store; the programs
 //! of a switch are run by the machine's [`Machine`](crate::machine::Machine); and `sshd -i` with
 //! a configuration echoes its standard input. A Mac's activation creates its guests, as its
-//! hypervisor's module does ([`Hosts::made`]). Any other program is not found, and an invocation
+//! hypervisor's module does ([`Hosts::create_guests`]). Any other program is not found, and an invocation
 //! that a stand-in does not model exits unsuccessfully, as the real program would reject it.
 
 use std::io;
@@ -121,7 +121,7 @@ async fn run(hosts: &Hosts, machine: &Name, root: &Path, command: &Command) -> O
                 hosts.rebooted(machine);
             }
             if activations(machined.ops()) > before {
-                hosts.made(machine, root);
+                hosts.create_guests(machine, root);
             }
             output
         }

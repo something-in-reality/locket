@@ -1,6 +1,6 @@
 //! The network a simulation's kernels reach through `wasi:sockets` ([`Net`]), DNS ([`Dns`]), and
 //! the internet's services: the vendors' APIs and the ACME directory, served over TLS and
-//! HTTP/1.1 at [`STANDING`] ([`Internet`]).
+//! HTTP/1.1 at [`SERVICES`] ([`Internet`]).
 //!
 //! [`Net`] is in memory. Each machine of the simulation is a place on it with its own addresses
 //! and its own loopback; a connection to an address reaches the place that has it, a connection
@@ -36,7 +36,7 @@ use crate::vendors::{Cloudflare, Github, Google};
 /// The address that a name served by a stand-in resolves to if the test configures none. It is
 /// in TEST-NET-1 (RFC 5737) and is not a local address. The internet's services listen on it, as
 /// on every address no machine of the simulation has.
-pub const STANDING: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+pub const SERVICES: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
 
 /// The address of a client on the internet that a test connects from, in TEST-NET-2, apart from
 /// the addresses the Google stand-in reserves in TEST-NET-3.
@@ -51,7 +51,7 @@ pub(crate) const INTERNET: &str = "internet";
 /// The place of a test's client on the network.
 pub(crate) const CLIENTS: &str = "client";
 
-/// The names the internet's services answer at [`STANDING`], each on port 443.
+/// The names the internet's services answer at [`SERVICES`], each on port 443.
 const SERVED: [&str; 4] = [
     ACME,
     "api.cloudflare.com",
@@ -112,10 +112,10 @@ pub(crate) struct Vendors {
 #[derive(Debug, Default)]
 pub struct Dns {
     /// The addresses of each name configured by the test. A name the test does not configure
-    /// resolves to [`STANDING`] if a stand-in serves it, and to nothing otherwise.
+    /// resolves to [`SERVICES`] if a stand-in serves it, and to nothing otherwise.
     pub names: BTreeMap<String, Vec<IpAddr>>,
     /// Each connection the internet's services accepted, in order, as the name its ClientHello
-    /// asked for and the address it was made to.
+    /// asked for and the address it was sent to.
     pub sent: Vec<(String, SocketAddr)>,
 }
 
@@ -126,7 +126,7 @@ impl Dns {
             return Ok(addresses.clone());
         }
         match Vendor::of(name) {
-            Some(_) => Ok(vec![STANDING]),
+            Some(_) => Ok(vec![SERVICES]),
             None => Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("`{name}` resolves to nothing"),
@@ -219,9 +219,9 @@ impl Net {
             port => port,
         };
         at.listeners.retain(|_, sender| !sender.is_closed());
-        let taken = at.listeners.keys().any(|(bound, held)| {
+        let taken = at.listeners.keys().any(|(bound, used)| {
             let family = bound.is_ipv4() == ip.is_ipv4();
-            *held == port
+            *used == port
                 && family
                 && (*bound == ip || bound.is_unspecified() || ip.is_unspecified())
         });
@@ -257,9 +257,9 @@ impl Net {
             from.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
         };
         let source = SocketAddr::new(source, self.port());
-        let held = places.iter().find(|(_, at)| at.addresses.contains(&ip));
-        let held = held.map(|(name, _)| name.clone());
-        let target = match held {
+        let owner = places.iter().find(|(_, at)| at.addresses.contains(&ip));
+        let owner = owner.map(|(name, _)| name.clone());
+        let target = match owner {
             _ if ip.is_loopback() => places.get_mut(place),
             Some(name) => places.get_mut(&name),
             None => places.get_mut(INTERNET),
@@ -298,7 +298,7 @@ pub(crate) struct Reach {
     pub(crate) vendors: Arc<Vendors>,
 }
 
-/// The internet's services: each stand-in, at [`STANDING`] on port 443. An instance created by
+/// The internet's services: each stand-in, at [`SERVICES`] on port 443. An instance created by
 /// the Google stand-in joins its host, as the machine would when it boots.
 #[derive(Clone)]
 pub(crate) struct Internet {
@@ -315,7 +315,7 @@ impl Internet {
     ///
     /// Panics if the port is taken.
     pub(crate) fn serve(self) -> AbortOnDropHandle<()> {
-        self.net.place(INTERNET, BTreeSet::from([STANDING]));
+        self.net.place(INTERNET, BTreeSet::from([SERVICES]));
         let unspecified = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
         let listener = self.net.listen(INTERNET, SocketAddr::new(unspecified, 443));
         let mut listener = listener.expect("the internet's port is free");
@@ -388,8 +388,8 @@ impl Internet {
                 let answer = google.answer(request, hosts.clock.now());
                 let prefix = format!("{}-", hosts.locket);
                 let after = instances(&google);
-                let made = after.iter().filter(|instance| !before.contains(instance));
-                for instance in made {
+                let created = after.iter().filter(|instance| !before.contains(instance));
+                for instance in created {
                     let host = instance.strip_prefix(&prefix).map(str::parse::<Name>);
                     if let (Some(Ok(host)), Some(disk)) = (host, google.boot(instance)) {
                         let esp = Cursor::new(crate::vendors::esp(disk));

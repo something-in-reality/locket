@@ -109,7 +109,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use identity::{Credential, EndpointId, Host, Locket, RelayUrl, Seed};
+use identity::{Credential, Host, Locket, RelayUrl, Seed};
 use schema::Request;
 use schema::declaration::{Component, Declaration, Envelope};
 use schema::{Name, Result};
@@ -224,11 +224,6 @@ impl Kernel {
         let identity = Identity::operator(name, locket, relay);
         let components = components.into_iter().collect();
         Builder::new(identity, Some(components), endpoint, directories)
-    }
-
-    /// Returns the kernel's endpoint id.
-    pub fn id(&self) -> EndpointId {
-        self.inner.endpoint.id()
     }
 
     /// Stores the declaration whose envelope is `envelope` and whose body is `body` if the

@@ -1,0 +1,6 @@
+package test:web;
+
+/// Answers each request with its path; the canonical app's world.
+world web {
+    export wasi:http/handler@0.3.2;
+}

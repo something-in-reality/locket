@@ -1,4 +1,4 @@
-# Exports `wasi:cli/run`: each run is a line of `/data/runs`, and `/data/exit` says how it ends.
+# Exports `wasi:cli/run`: each run is a line of `/state/runs`, and `/state/exit` says how it ends.
 [package]
 name = "guest-run"
 edition.workspace = true

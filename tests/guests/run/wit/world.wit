@@ -1,0 +1,7 @@
+package test:run;
+
+/// Opens its directory, `/state`, and exports `wasi:cli/run`.
+world run {
+    import wasi:filesystem/preopens@0.3.2;
+    export wasi:cli/run@0.3.2;
+}

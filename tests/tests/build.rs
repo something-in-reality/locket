@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use aws_lc_rs::digest::{SHA256, digest};
 use bytes::Bytes;
 use futures::stream;
 use kernel::Message;
@@ -16,8 +17,7 @@ use schema::nix::narinfo::{CacheKey, Hash, NarInfo};
 use schema::nix::{Add, Build, BuildError, Exited, Narinfo, Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE, path, root};
 use schema::{Event as _, Name, Placement, Site};
-use sha2::{Digest as _, Sha256};
-use tests::{Exit, Sim, Verb, each_seed, locket};
+use tests::{Exit, Sim, deploy, each_seed, locket};
 
 /// The component that builds, as the release names it.
 const NIX: Name = Name::from_static("nix");
@@ -27,14 +27,6 @@ const BUILT: &str = "built";
 
 /// The directory of locket's garbage-collector roots: `system::store::ROOTS`.
 const ROOTS: &str = "/nix/var/nix/gcroots/locket";
-
-/// Returns `locket deploy --yes`.
-fn deploy() -> Verb {
-    Verb::Deploy {
-        locket: None,
-        yes: true,
-    }
-}
 
 /// Returns `nix` on `host`.
 fn nix(host: Name) -> Placement {
@@ -70,13 +62,13 @@ fn a_derivation_is_built_once_by_the_first_builder_of_its_platform() {
         switch(&sim, &LAPTOP).await;
         let declaration = sim.declaration();
         let system = |host: &Name| declaration.hosts[host].system.clone().expect("a system");
-        let made = [
+        let expected = [
             (GUEST, system(&CLOUD).derivation.path),
             (LAPTOP, system(&LAPTOP).derivation.path),
         ];
         let builds = sim.nix().builds().into_iter();
-        let builds = builds.filter(|(_, built)| made.iter().any(|(_, path)| path == built));
-        assert_eq!(builds.collect::<Vec<_>>(), made);
+        let builds = builds.filter(|(_, built)| expected.iter().any(|(_, path)| path == built));
+        assert_eq!(builds.collect::<Vec<_>>(), expected);
     });
 }
 
@@ -153,8 +145,8 @@ fn a_host_fetches_what_it_lacks_from_its_builder() {
         let system = switch(&sim, &CLOUD).await.system.expect("a system");
         let builds = sim.nix().builds();
         let built_here = builds.iter().any(|(machine, _)| *machine == CLOUD);
-        let held = sim.nix().holds(&CLOUD, &system);
-        assert_eq!((held, built_here), (true, false));
+        let fetched = sim.nix().holds(&CLOUD, &system);
+        assert_eq!((fetched, built_here), (true, false));
     });
 }
 
@@ -190,7 +182,7 @@ fn a_narinfo_signature_verifies_under_the_builders_key() {
             path: site.path.clone(),
         };
         let served = sim.operator().call(&nix(GUEST), narinfo).await;
-        let served: NarInfo = (served.expect("served").expect("held").parse()).expect("a narinfo");
+        let served: NarInfo = (served.expect("served").expect("found").parse()).expect("a narinfo");
         assert_eq!(served.path, site.path);
         assert_eq!(served.references, BTreeSet::from([system.path]));
         let key = |host: &Name| {
@@ -259,7 +251,7 @@ fn a_nar_signed_by_another_key_is_refused() {
         let forged = async {
             sim.until(async || (sim.declaration().serial > serial).then_some(()))
                 .await;
-            let forged = sim.unstated(|declaration| {
+            let forged = sim.edited(|declaration| {
                 declaration.serial += 1;
                 for builder in &mut declaration.builders {
                     builder.key = CacheKey::of(builder.key.name.clone(), &[7; 32]);
@@ -288,7 +280,8 @@ fn a_builder_adds_through_copy_only_what_the_command_signed() {
         let sim = Sim::new(locket()).await;
         let planted = path("planted");
         let nar = format!("nix-archive-1 {planted}\n").into_bytes();
-        let nar_hash = Hash(Sha256::digest(&nar).into());
+        let digest = digest(&SHA256, &nar);
+        let nar_hash = Hash(digest.as_ref().try_into().expect("a SHA-256 is 32 bytes"));
         let unsigned = NarInfo {
             path: planted.clone(),
             url: NarInfo::file(&nar_hash),

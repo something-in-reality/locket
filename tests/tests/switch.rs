@@ -11,7 +11,7 @@ use schema::nix::Stage::{Confirming, Done, Fetching, Rebooting, Switching};
 use schema::nix::{Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE};
 use schema::{Event as _, Name};
-use tests::{Exit, FAILURE, Op, Refusal, Sim, Verb, each_seed, locket};
+use tests::{Exit, FAILURE, Op, Refusal, Sim, deploy, each_seed, locket};
 
 /// The confirm timeout configured in `nixos`'s `component.toml`.
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(600);
@@ -19,14 +19,6 @@ const CONFIRM_TIMEOUT: Duration = Duration::from_secs(600);
 /// A Linux kernel other than the one the stand-in's systems boot, so a switch to a system with it
 /// reboots.
 const NEW_LINUX: &str = "c-linux-7.3.7";
-
-/// Returns `locket deploy --yes`.
-fn deploy() -> Verb {
-    Verb::Deploy {
-        locket: None,
-        yes: true,
-    }
-}
 
 /// Changes a module of `host` and deploys. Returns how the deploy ended and, once it has ended,
 /// `host`'s switch to the signed declaration.
@@ -256,7 +248,7 @@ fn a_host_with_no_system_fetches_its_apps_and_runs_its_image() {
         let cloud = sim.host(&CLOUD);
         let image = cloud.machine().state().current;
         let serial = sim.declaration().serial + 1;
-        let systemless = sim.unstated(|declaration| {
+        let systemless = sim.edited(|declaration| {
             declaration.serial = serial;
             let host = declaration.hosts.get_mut(&CLOUD).expect("cloud");
             host.system = None;

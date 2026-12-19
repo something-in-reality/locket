@@ -8,17 +8,16 @@ use std::time::Duration;
 use http::Method;
 use manifest::{Bucket, Locket, Role};
 use schema::database::Record;
-use schema::declaration::{Envelope, Item, Platform};
+use schema::declaration::{Envelope, Item};
 use schema::kernel::Status;
-use schema::native;
 use schema::nix::Switch;
 use schema::test::{CLOUD, GUEST, HOSTNAME, LAPTOP};
-use schema::{Event as _, Hostname, Name, Placement, Site};
+use schema::{Event as _, Hostname, Name};
 use serde_json::{Value, json};
-use tests::{Exit, Op, Refusal, Sim, Verb, app, each_seed, expect, guest, host, locket};
-
-/// The canonical locket's hosts.
-const HOSTS: [Name; 3] = [LAPTOP, GUEST, CLOUD];
+use tests::{
+    Exit, HOSTS, Op, Refusal, Sim, VM, Verb, app, deploy, each_seed, expect, guested, installed,
+    kernel, locket,
+};
 
 /// The twenty minutes of the design, the command's `QUIET`: a deploy in which no host changes for
 /// this long ends unfinished.
@@ -32,47 +31,12 @@ fn relayed() -> Locket {
     locket
 }
 
-/// Returns the canonical locket with its edge, `cloud`, on a machine that a person provides.
-fn brought() -> Locket {
-    let mut locket = locket();
-    locket.hosts.get_mut(&CLOUD).expect("cloud").machine = None;
-    locket
-}
-
-/// Returns [`brought`] with a second app, `mirror`, at the hostname of `site`.
+/// Returns [`installed`] with a second app, `mirror`, at the hostname of `site`.
 fn twice() -> Locket {
-    let mut locket = brought();
+    let mut locket = installed();
     let mirror = app([CLOUD], [HOSTNAME]);
     locket.apps.insert(Name::from_static("mirror"), mirror);
     locket
-}
-
-/// The guest of `laptop` in [`guested`].
-const VM: Name = Name::from_static("vm");
-
-/// Returns the canonical locket with [`VM`], a guest of `laptop`, which the Mac's hypervisor makes
-/// when the Mac switches to a system that states it.
-fn guested() -> Locket {
-    let mut locket = locket();
-    let mut vm = host(Platform::Aarch64Linux, []);
-    vm.guest = Some(guest(json!({
-        "host": "laptop", "memory": "4GiB", "disk": "20GiB",
-    })));
-    locket.hosts.insert(VM, vm);
-    locket
-}
-
-/// Returns `locket deploy`, with `--yes` if `yes` is true.
-fn deploy(yes: bool) -> Verb {
-    Verb::Deploy { locket: None, yes }
-}
-
-/// Returns the kernel of `host`.
-fn kernel(host: Name) -> Placement {
-    Placement {
-        component: native::KERNEL,
-        site: Site::Host(host),
-    }
 }
 
 /// The state outside the locket that a deploy changes: each vendor's writes, each declaration in
@@ -111,7 +75,7 @@ fn a_refusal_changes_nothing() {
             .start()
             .await;
         let ops = HOSTS.map(|host| sim.host(&host).machine().ops());
-        let shown = sim.run(deploy(true)).await;
+        let shown = sim.run(deploy()).await;
         assert_matches!(
             shown.exit,
             Err(Refusal::Manifest(manifest::Error::Served(_)))
@@ -132,7 +96,12 @@ fn a_refusal_changes_nothing() {
 fn a_deploy_without_a_terminal_needs_yes() {
     each_seed(async || {
         let sim = Sim::builder(locket()).undeclared().start().await;
-        let shown = sim.run(deploy(false)).await;
+        let shown = sim
+            .run(Verb::Deploy {
+                locket: None,
+                yes: false,
+            })
+            .await;
         assert_matches!(shown.exit, Err(Refusal::Unasked));
     });
 }
@@ -144,7 +113,12 @@ fn a_deploy_the_person_declines_changes_nothing() {
         let started = outside(&sim).await;
         sim.nix().change(&GUEST);
         sim.type_line("n");
-        let shown = sim.run(deploy(false)).await;
+        let shown = sim
+            .run(Verb::Deploy {
+                locket: None,
+                yes: false,
+            })
+            .await;
         assert_matches!(shown.exit, Err(Refusal::Cancelled));
         assert_eq!(outside(&sim).await, started);
     });
@@ -193,7 +167,7 @@ fn a_missed_first_hand_is_recovered() {
         for host in [LAPTOP, GUEST] {
             sim.host(&host).stop().await;
         }
-        let first = sim.run(deploy(true)).await;
+        let first = sim.run(deploy()).await;
         assert_matches!(
             first.exit,
             Ok(Exit::Failed | Exit::Unfinished) | Err(Refusal::Unreachable(_))
@@ -219,7 +193,7 @@ fn a_failed_build_fails_the_deploy_and_switches_no_host() {
         let ops = HOSTS.map(|host| sim.host(&host).machine().ops());
         let new = sim.nix().change(&GUEST);
         sim.nix().fail(&new.derivation.path);
-        let deployed = sim.run(deploy(true)).await;
+        let deployed = sim.run(deploy()).await;
         assert_matches!(deployed.exit, Ok(Exit::Failed));
         assert_eq!(HOSTS.map(|host| sim.host(&host).machine().ops()), ops);
     });
@@ -232,7 +206,7 @@ fn a_deploy_in_which_no_host_changes_for_twenty_minutes_is_unfinished() {
         sim.nix().change(&GUEST);
         sim.nix().hold();
         let started = tokio::time::Instant::now();
-        let deployed = sim.run(deploy(true)).await;
+        let deployed = sim.run(deploy()).await;
         assert_matches!(deployed.exit, Ok(Exit::Unfinished));
         assert!(started.elapsed() >= TWENTY_MINUTES);
     });
@@ -242,7 +216,7 @@ fn a_deploy_in_which_no_host_changes_for_twenty_minutes_is_unfinished() {
 fn one_deploy_runs_at_a_time_on_a_machine() {
     each_seed(async || {
         let sim = Sim::builder(locket()).undeclared().start().await;
-        let (first, second) = tokio::join!(sim.run(deploy(true)), sim.run(deploy(true)));
+        let (first, second) = tokio::join!(sim.run(deploy()), sim.run(deploy()));
         assert_matches!(
             (first.exit, second.exit),
             (Ok(Exit::Converged), Err(Refusal::Locked(_)))
@@ -265,7 +239,7 @@ fn a_diff_runs_beside_a_deploy() {
             sim.nix().release();
             diffed
         };
-        let (deployed, diffed) = tokio::join!(sim.run(deploy(true)), diffed);
+        let (deployed, diffed) = tokio::join!(sim.run(deploy()), diffed);
         assert_matches!(diffed.exit, Ok(Exit::Converged));
         assert_matches!(deployed.exit, Ok(Exit::Converged));
     });
@@ -279,7 +253,7 @@ fn a_failed_copy_to_a_builder_still_follows_the_hosts_that_accepted_the_declarat
         let sim = Sim::new(locket()).await;
         sim.host(&LAPTOP).stop().await;
         sim.nix().change(&CLOUD);
-        let deployed = sim.run(deploy(true)).await;
+        let deployed = sim.run(deploy()).await;
         assert_matches!(deployed.exit, Ok(Exit::Failed));
         for host in [CLOUD, GUEST] {
             let followed = format!("Deployed {host}");
@@ -306,7 +280,7 @@ fn a_deploy_reserves_its_serial_before_it_hands_any_host_its_declaration() {
             guest.start().await;
             serials
         };
-        let (_, published) = tokio::join!(sim.run(deploy(true)), handed);
+        let (_, published) = tokio::join!(sim.run(deploy()), handed);
         assert!(published.contains(&serial), "{published:?}");
     });
 }
@@ -316,7 +290,7 @@ fn the_command_learns_from_the_hosts_a_declaration_handed_to_them_alone() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let running = sim.declaration().serial + 1;
-        let handed = sim.unstated(|declaration| declaration.serial = running);
+        let handed = sim.edited(|declaration| declaration.serial = running);
         for host in HOSTS {
             let hand = handed.clone();
             let taken = sim.operator().call(&kernel(host), hand).await;
@@ -417,8 +391,8 @@ fn a_macs_guest_is_made_when_the_mac_switches_and_then_receives_the_declaration(
             "{}",
             shown.text
         );
-        let held = sim.host(&VM).declaration();
-        assert_eq!(held.map(|declaration| declaration.serial), Some(1));
+        let declared = sim.host(&VM).declaration();
+        assert_eq!(declared.map(|declaration| declaration.serial), Some(1));
         let placer = &sim.declaration().components[&Name::from_static("nix-darwin")];
         let Some(Item(sealed)) = placer.sealed.get(schema::secrets::ITEM) else {
             panic!("the Mac's sealed files are no item: {:?}", placer.sealed);
@@ -445,7 +419,7 @@ fn a_change_that_fails_stops_only_what_follows_from_it() {
             bucket["location"] = json!("US");
         }
         sim.nix().change(&GUEST);
-        let deployed = sim.run(deploy(true)).await;
+        let deployed = sim.run(deploy()).await;
         assert_matches!(deployed.exit, Ok(Exit::Failed));
         let declaration = sim.declaration();
         assert_eq!(declaration.serial, 2);
@@ -468,7 +442,7 @@ fn a_late_plan_applies_only_what_was_consented() {
         let stale = json!({ "id": "r0", "zone_id": "z1", "type": "A", "name": "old.example.org",
             "content": "203.0.113.1", "ttl": 1, "comment": infrastructure::owner(&locket.id()) });
         sim.cloudflare().records.push(stale.clone());
-        let shown = sim.run(deploy(true)).await;
+        let shown = sim.run(deploy()).await;
         assert_matches!(shown.exit, Ok(Exit::Failed));
         let names = |sim: &Sim| -> Vec<Value> {
             let records = sim.cloudflare().records.clone();
@@ -487,9 +461,9 @@ fn a_late_plan_applies_only_what_was_consented() {
 }
 
 #[test]
-fn a_brought_edge_is_addressed_by_its_hand() {
+fn an_installed_edge_is_addressed_where_it_answers_the_declaration() {
     each_seed(async || {
-        let sim = Sim::builder(brought()).undeclared().start().await;
+        let sim = Sim::builder(installed()).undeclared().start().await;
         sim.deploy().await;
         let locket = schema::test::root(sim.seed()).child(&schema::test::LOCKET);
         let address = sim.host(&CLOUD).addresses().into_iter().next();

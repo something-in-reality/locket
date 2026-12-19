@@ -12,7 +12,7 @@ members = [
   "tests/guests/probe",
   "tests/guests/prover",
   "tests/guests/run",
-  "tests/guests/site",
+  "tests/guests/verifier",
   "tests/guests/web",
 ]
 # What `cargo check` and `cargo test` build with no target named: the native crates. A component

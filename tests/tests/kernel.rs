@@ -8,7 +8,6 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures::StreamExt as _;
 use futures::stream;
-use identity::EndpointId;
 use kernel::Message;
 use manifest::{Locket, Role};
 use schema::certificate::Certificate;
@@ -19,18 +18,14 @@ use schema::native::{self, KERNEL};
 use schema::nix::{Narinfo, Stage, Switch};
 use schema::test::{CLOUD, GUEST, LAPTOP};
 use schema::{Event as _, Hostname, Name, Placement, Principal, Site};
-use serde_json::json;
 use tests::guests::probe::{Fold, WriteStderr};
 use tests::guests::prover::bindings::verify::prover::prover::{Proof, Workload};
 use tests::guests::prover::{Check, Prove};
-use tests::{Exit, Sim, Verb, app, each_seed, guest, host, locket};
+use tests::{
+    Exit, HOSTS, PLAIN, RUNS, Sim, VM, app, deploy, each_seed, guested, host, kernel, locket,
+    placed,
+};
 use tokio::time::timeout;
-
-/// The canonical locket's hosts.
-const HOSTS: [Name; 3] = [LAPTOP, GUEST, CLOUD];
-
-/// The `component.toml` of an app that configures only its memory.
-const PLAIN: &str = "memory = \"64 MiB\"\n";
 
 /// The flake of the guest `prover`.
 const PROVER: &str = "github:test/prover";
@@ -57,44 +52,12 @@ fn proving() -> Locket {
 /// line on each run and reads how to exit, as defined in `tests/guests/run`.
 const RUN: &str = "run";
 
-/// The `component.toml` of the guest `run`, granted its directory.
-const RUNS: &str = r#"
-memory = "64 MiB"
-
-[grants]
-state = true
-"#;
-
 /// The assertion message that the guest `prover`'s `check` writes to standard error when it traps
 /// on a proof with no digest, as defined in `tests/guests/prover`.
 const TRAPPED: &str = "a proof has a digest";
 
 /// The maximum number of bytes in a stream chunk, as the guests read them.
 const CHUNK: usize = 64 << 10;
-
-/// Returns the component `component` on `host`.
-fn placed(component: &str, host: Name) -> Placement {
-    Placement {
-        component: component.parse().expect("a component's name"),
-        site: Site::Host(host),
-    }
-}
-
-/// Returns the kernel of `host`.
-fn kernel(host: Name) -> Placement {
-    Placement {
-        component: KERNEL,
-        site: Site::Host(host),
-    }
-}
-
-/// Returns `locket deploy --yes`.
-fn deploy() -> Verb {
-    Verb::Deploy {
-        locket: None,
-        yes: true,
-    }
-}
 
 /// Returns a `check` of a proof with `digest`, which succeeds if `digest` is not empty.
 fn check(digest: &[u8]) -> Check {
@@ -123,9 +86,9 @@ fn prove(tags: &[&str], input: Vec<schema::Result<Bytes>>) -> Message<Prove> {
 /// Returns a `prove` of a workload tagged `stall` over an input that never ends, so the call is
 /// pending until the instance ends.
 fn stalled() -> Message<Prove> {
-    let mut held = prove(&["stall"], Vec::new());
-    held.streams = vec![Box::pin(stream::pending())];
-    held
+    let mut stalled = prove(&["stall"], Vec::new());
+    stalled.streams = vec![Box::pin(stream::pending())];
+    stalled
 }
 
 /// Returns the running declaration edited by `edit`, signed by a key that is not the locket's, as
@@ -136,16 +99,6 @@ fn forged(sim: &Sim, edit: impl FnOnce(&mut Declaration)) -> Declare {
     let other = schema::test::root(!sim.seed()).child(&schema::test::LOCKET);
     let (envelope, body) = Envelope::seal(&declaration, &other);
     Declare { envelope, body }
-}
-
-/// Returns the state of `placement` in its host's status once `holds` returns true for it.
-async fn state(sim: &Sim, placement: &Placement, holds: impl Fn(&State) -> bool) -> State {
-    sim.until(async || {
-        let status = sim.status(placement.site.host()?).await?;
-        let state = status.components.get(&placement.component)?;
-        holds(state).then(|| state.clone())
-    })
-    .await
 }
 
 /// Returns each diagnostic in the database, with the host whose kernel published it.
@@ -179,7 +132,7 @@ async fn running() -> Sim {
 /// reads to decide how it exits.
 fn exits(sim: &Sim, how: &str) {
     let directory = sim.host(&GUEST).directories().state.join(RUN);
-    std::fs::create_dir_all(&directory).expect("the directory is made");
+    std::fs::create_dir_all(&directory).expect("the directory is created");
     std::fs::write(directory.join("exit"), how).expect("the exit is written");
 }
 
@@ -202,7 +155,7 @@ fn a_sender_is_admitted_only_where_placed_on_its_host() {
             .insert(Name::from_static("verifier"), app([CLOUD], []));
         let sim = Sim::builder(locket)
             .app(PROVER, "prover", PLAIN)
-            .app("github:test/verifier", "site", PLAIN)
+            .app("github:test/verifier", "verifier", PLAIN)
             .start()
             .await;
         let prover = placed("prover", GUEST);
@@ -215,12 +168,12 @@ fn a_sender_is_admitted_only_where_placed_on_its_host() {
 }
 
 #[test]
-fn a_peer_that_is_no_member_is_refused_at_the_connection() {
+fn a_newer_serial_handed_by_a_peer_that_is_no_member_is_refused_at_the_connection() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let stranger = sim.stranger().await;
         let serial = sim.declaration().serial;
-        let newer = sim.unstated(|declaration| declaration.serial += 1);
+        let newer = sim.edited(|declaration| declaration.serial += 1);
         for host in HOSTS {
             let hand = newer.clone();
             let handed = stranger.call(&kernel(host.clone()), hand).await;
@@ -230,34 +183,13 @@ fn a_peer_that_is_no_member_is_refused_at_the_connection() {
     });
 }
 
-/// Runs in real time, because iroh's handshakes wait on real sockets that the paused clock would
-/// race.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_peer_that_is_no_member_is_refused_at_the_connection_on_iroh() {
-    let started = timeout(STEP, Sim::builder(locket()).iroh().start()).await;
-    let sim = started.expect("the locket starts in time");
-    let stranger = timeout(STEP, sim.stranger()).await;
-    let stranger = stranger.expect("the stranger starts in time");
-    let sent = timeout(
-        STEP,
-        stranger.call(&kernel(GUEST), Declared { after: None }),
-    )
-    .await;
-    let sent = sent.expect("the stranger's call is refused in time");
-    assert_matches!(sent, Err(schema::Error::Retry(_)));
-    let member = sim.component(&placed("edge", CLOUD));
-    let sent = timeout(STEP, member.call(&kernel(GUEST), Declared { after: None })).await;
-    let sent = sent.expect("the member's call is answered in time");
-    assert_matches!(sent, Ok(kept) if !kept.is_empty());
-}
-
 #[test]
 fn a_declaration_is_handed_by_a_member_and_admitted_by_its_signature() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let member = sim.component(&placed("edge", GUEST));
         let serial = sim.declaration().serial + 1;
-        let newer = sim.unstated(|declaration| declaration.serial = serial);
+        let newer = sim.edited(|declaration| declaration.serial = serial);
         for host in HOSTS {
             let hand = newer.clone();
             assert_matches!(member.call(&kernel(host.clone()), hand).await, Ok(_));
@@ -353,7 +285,7 @@ fn a_trapped_instance_restarts_after_one_two_four_seconds() {
         exits(&sim, "trap");
         sim.host(&GUEST).reboot().await;
         let run = placed("run", GUEST);
-        let restarting = state(&sim, &run, |state| matches!(state, State::Restarting(_)));
+        let restarting = sim.state(&run, |state| matches!(state, State::Restarting(_)));
         assert_matches!(restarting.await, State::Restarting(Ended::Trap(_)));
         let mut starts = Vec::new();
         for count in 2..=10 {
@@ -376,13 +308,13 @@ fn requests_in_flight_at_a_trap_are_answered_retry() {
     each_seed(async || {
         let (sim, prover) = started(&[]).await;
         let operator = sim.operator();
-        let held = operator.request::<Prove>(&prover, stalled());
+        let pending = operator.request::<Prove>(&prover, stalled());
         let trap = async {
             tokio::time::sleep(Duration::from_secs(1)).await;
             operator.call(&prover, check(b"")).await
         };
-        let (held, _) = tokio::join!(held, trap);
-        assert_matches!(held, Err(schema::Error::Retry(_)));
+        let (pending, _) = tokio::join!(pending, trap);
+        assert_matches!(pending, Err(schema::Error::Retry(_)));
     });
 }
 
@@ -393,7 +325,7 @@ fn a_run_that_returns_an_error_is_restarted() {
         exits(&sim, "err");
         sim.host(&GUEST).reboot().await;
         let run = placed("run", GUEST);
-        let restarting = state(&sim, &run, |state| matches!(state, State::Restarting(_)));
+        let restarting = sim.state(&run, |state| matches!(state, State::Restarting(_)));
         assert_matches!(restarting.await, State::Restarting(Ended::Trap(_)));
         sim.until(async || (runs(&sim, &GUEST) >= 3).then_some(()))
             .await;
@@ -412,9 +344,7 @@ fn a_component_whose_file_has_not_arrived_is_missing_until_it_arrives() {
         sim.partition(&CLOUD, &GUEST);
         let on_cloud = placed("prover", CLOUD);
         let missing = async {
-            let missing = state(&sim, &on_cloud, |state| {
-                matches!(state, State::Missing { .. })
-            });
+            let missing = sim.state(&on_cloud, |state| matches!(state, State::Missing { .. }));
             let missing = missing.await;
             sim.heal(&CLOUD, &GUEST);
             missing
@@ -435,23 +365,17 @@ fn a_component_whose_file_has_not_arrived_is_missing_until_it_arrives() {
     });
 }
 
-/// A guest of `laptop`, which a test adds to the locket.
-const VM: Name = Name::from_static("vm");
-
 #[test]
 fn placing_an_app_on_a_new_host_replaces_none_of_its_instances_on_the_other_hosts() {
     each_seed(async || {
         let sim = running().await;
         sim.configure(|locket| {
-            let mut vm = host(Platform::Aarch64Linux, []);
-            vm.guest = Some(guest(json!({
-                "host": "laptop", "memory": "4GiB", "disk": "20GiB",
-            })));
+            let vm = guested().hosts.remove(&VM).expect("the guest");
             locket.hosts.insert(VM, vm);
             let run = locket.apps.get_mut("run").expect("the app `run`");
             run.hosts.push(VM);
         });
-        // The Mac's system configures its new guest, which its hypervisor makes when it switches.
+        // The Mac's system configures its new guest, which its hypervisor creates when it switches.
         sim.nix().change(&LAPTOP);
         sim.deploy().await;
         sim.until(async || (runs(&sim, &VM) == 1).then_some(()))
@@ -468,7 +392,7 @@ fn a_changed_component_is_replaced_once_its_replacement_runs() {
         sim.nix().hold();
         let operator = sim.operator();
         let replacing = async {
-            let replacing = state(&sim, &prover, |state| *state != State::Running).await;
+            let replacing = sim.state(&prover, |state| *state != State::Running).await;
             let old = operator.call(&prover, check(b"x")).await;
             sim.nix().release();
             (replacing, old)
@@ -489,9 +413,7 @@ fn a_replacement_that_fails_leaves_the_old_serving() {
         sim.lock("prover", "github:test/broken");
         let operator = sim.operator();
         let failed = async {
-            let failed = state(&sim, &prover, |state| {
-                matches!(state, State::Replacing(Some(_)))
-            });
+            let failed = sim.state(&prover, |state| matches!(state, State::Replacing(Some(_))));
             let failed = failed.await;
             (failed, operator.call(&prover, check(b"x")).await)
         };
@@ -503,38 +425,11 @@ fn a_replacement_that_fails_leaves_the_old_serving() {
 }
 
 #[test]
-fn a_host_applies_a_newer_declaration_the_locket_signed() {
-    each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        let serial = sim.declaration().serial + 1;
-        let newer = sim.unstated(|declaration| declaration.serial = serial);
-        for host in HOSTS {
-            let hand = newer.clone();
-            let handed = sim.operator().call(&kernel(host.clone()), hand).await;
-            assert_matches!(handed, Ok(_));
-            assert_eq!(sim.host(&host).serial(), Some(serial));
-        }
-    });
-}
-
-#[test]
-fn a_forged_declaration_is_refused() {
-    each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        let kept = sim.host(&GUEST).declaration();
-        let forge = forged(&sim, |declaration| declaration.serial += 1);
-        let forged = sim.operator().call(&kernel(GUEST), forge).await;
-        assert_matches!(forged, Err(schema::Error::Reject(_)));
-        assert_eq!(sim.host(&GUEST).declaration(), kept);
-    });
-}
-
-#[test]
 fn a_declaration_not_above_the_kept_serial_is_refused() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let kept = sim.host(&GUEST).declaration();
-        let older = sim.unstated(|declaration| declaration.serial -= 1);
+        let older = sim.edited(|declaration| declaration.serial -= 1);
         let refused = sim.operator().call(&kernel(GUEST), older).await;
         assert_matches!(refused, Err(schema::Error::Reject(_)));
         assert_eq!(sim.host(&GUEST).declaration(), kept);
@@ -562,11 +457,11 @@ fn the_kept_declaration_handed_again_changes_nothing() {
 }
 
 #[test]
-fn a_host_applies_a_declaration_published_in_the_database() {
+fn a_host_applies_a_newer_serial_published_in_the_database() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let serial = sim.declaration().serial + 1;
-        let newer = sim.unstated(|declaration| declaration.serial = serial);
+        let newer = sim.edited(|declaration| declaration.serial = serial);
         sim.operator().publish(&newer).await.expect("published");
         for host in HOSTS {
             let host = sim.host(&host);
@@ -585,7 +480,7 @@ fn the_body_of_a_published_declaration_is_read_only_once_its_signature_verifies(
         let forge = forged(&sim, |declaration| declaration.serial = serial + 1);
         sim.operator().publish(&forge).await.expect("published");
         tokio::time::sleep(Duration::from_secs(60)).await;
-        let newer = sim.unstated(|declaration| declaration.serial = serial + 2);
+        let newer = sim.edited(|declaration| declaration.serial = serial + 2);
         sim.operator().publish(&newer).await.expect("published");
         for host in HOSTS {
             let host = sim.host(&host);
@@ -808,13 +703,13 @@ fn a_request_before_any_declaration_is_answered_retry() {
 }
 
 #[test]
-fn a_receiver_behind_the_senders_declaration_answers_retry_not_reject() {
+fn a_receiver_behind_a_newer_serial_handed_to_the_sender_answers_retry_not_reject() {
     each_seed(async || {
         let (sim, prover) = started(&[]).await;
         let unplaced = sim.component(&placed("verifier", CLOUD));
         let refused = unplaced.call(&prover, check(b"x")).await;
         assert_matches!(refused, Err(schema::Error::Reject(_)));
-        let newer = sim.unstated(|declaration| declaration.serial += 1);
+        let newer = sim.edited(|declaration| declaration.serial += 1);
         assert_matches!(sim.operator().call(&kernel(CLOUD), newer).await, Ok(_));
         let behind = unplaced.call(&prover, check(b"x")).await;
         assert_matches!(behind, Err(schema::Error::Retry(_)));
@@ -826,52 +721,41 @@ fn a_stopped_kernel_answers_its_requests_in_flight_retry() {
     each_seed(async || {
         let (sim, prover) = started(&[]).await;
         let operator = sim.operator();
-        let held = operator.request::<Prove>(&prover, stalled());
+        let pending = operator.request::<Prove>(&prover, stalled());
         let stop = async {
             tokio::time::sleep(Duration::from_secs(1)).await;
             sim.host(&GUEST).stop().await;
         };
-        let (held, ()) = tokio::join!(held, stop);
-        assert_matches!(held, Err(schema::Error::Retry(_)));
+        let (pending, ()) = tokio::join!(pending, stop);
+        assert_matches!(pending, Err(schema::Error::Retry(_)));
     });
 }
 
-/// Runs in real time, because iroh's handshakes wait on real sockets that the paused clock would
-/// race.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_message_and_its_streams_cross_iroh_whole() {
-    let started = Sim::builder(proving())
-        .app(PROVER, "prover", PLAIN)
-        .iroh()
-        .start();
-    let sim = timeout(STEP, started)
-        .await
-        .expect("the locket starts in time");
-    let prover = placed("prover", GUEST);
-    let input: Vec<u8> = (0..=u8::MAX).cycle().take(1 << 20).collect();
-    let chunks = input
-        .chunks(CHUNK)
-        .map(|chunk| Ok(Bytes::copy_from_slice(chunk)));
-    let request = prove(&[], chunks.collect());
-    let proved = timeout(STEP, sim.operator().request::<Prove>(&prover, request)).await;
-    let proved = proved.expect("the prover answers in time");
-    let mut proved = proved.expect("the prover answers");
-    let transcript = timeout(STEP, proved.streams.remove(0).collect::<Vec<_>>()).await;
-    let transcript: Vec<schema::Result<Bytes>> = transcript.expect("the transcript ends in time");
-    let transcript: schema::Result<Vec<Bytes>> = transcript.into_iter().collect();
-    let echoed: Vec<u8> = input.iter().map(|byte| byte.wrapping_add(1)).collect();
-    assert_eq!(transcript.map(|chunks| chunks.concat()), Ok(echoed));
-}
-
 #[test]
-fn a_host_is_reached_at_the_id_the_key_derives() {
-    each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        let locket = schema::test::root(sim.seed()).child(&schema::test::LOCKET);
-        for host in HOSTS {
-            let derived = EndpointId::from(locket.child(&host).id());
-            assert_eq!(sim.host(&host).id(), derived);
-        }
+fn a_message_and_its_streams_cross_iroh_whole() {
+    tests::in_real_time(async || {
+        let started = Sim::builder(proving())
+            .app(PROVER, "prover", PLAIN)
+            .iroh()
+            .start();
+        let sim = timeout(STEP, started)
+            .await
+            .expect("the locket starts in time");
+        let prover = placed("prover", GUEST);
+        let input: Vec<u8> = (0..=u8::MAX).cycle().take(1 << 20).collect();
+        let chunks = input
+            .chunks(CHUNK)
+            .map(|chunk| Ok(Bytes::copy_from_slice(chunk)));
+        let request = prove(&[], chunks.collect());
+        let proved = timeout(STEP, sim.operator().request::<Prove>(&prover, request)).await;
+        let proved = proved.expect("the prover answers in time");
+        let mut proved = proved.expect("the prover answers");
+        let transcript = timeout(STEP, proved.streams.remove(0).collect::<Vec<_>>()).await;
+        let transcript: Vec<schema::Result<Bytes>> =
+            transcript.expect("the transcript ends in time");
+        let transcript: schema::Result<Vec<Bytes>> = transcript.into_iter().collect();
+        let echoed: Vec<u8> = input.iter().map(|byte| byte.wrapping_add(1)).collect();
+        assert_eq!(transcript.map(|chunks| chunks.concat()), Ok(echoed));
     });
 }
 

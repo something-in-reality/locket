@@ -25,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use aws_lc_rs::digest::{SHA256, digest};
 use manifest::{Evaluation, Input, Locket, Printed, Role, System};
 use parking_lot::Mutex;
 use schema::Name;
@@ -34,7 +35,6 @@ use schema::nix::narinfo::{CacheKey, Hash, NarInfo};
 use schema::provider::machine::Ports;
 use schema::test::path;
 use serde_json::json;
-use sha2::{Digest as _, Sha256};
 use tokio::sync::oneshot;
 
 use crate::programs::Output;
@@ -93,7 +93,8 @@ struct State {
     failing: BTreeSet<StorePath>,
     /// Whether builds wait for [`Nix::release`].
     holding: bool,
-    held: Vec<oneshot::Sender<()>>,
+    /// The builds that wait for [`Nix::release`].
+    paused: Vec<oneshot::Sender<()>>,
     /// The kernel named in each system's bootspec, if it is not [`KERNEL`].
     kernels: BTreeMap<StorePath, String>,
     /// The paths each path refers to, for paths that have references.
@@ -192,12 +193,12 @@ impl Nix {
 
     /// Ends each paused build, and stops pausing later builds.
     pub fn release(&self) {
-        let held = {
+        let paused = {
             let mut state = self.0.lock();
             state.holding = false;
-            std::mem::take(&mut state.held)
+            std::mem::take(&mut state.paused)
         };
-        for build in held {
+        for build in paused {
             let _unheard = build.send(());
         }
     }
@@ -250,12 +251,12 @@ impl Nix {
     /// Also realises the store of `machine` under `root`.
     pub(crate) fn root(&self, machine: &Name, root: PathBuf) {
         let mut state = self.0.lock();
-        let held: Vec<StorePath> = state
+        let stored: Vec<StorePath> = state
             .stores
             .get(machine)
             .map(|store| store.iter().cloned().collect())
             .unwrap_or_default();
-        for path in &held {
+        for path in &stored {
             realise(&state, &root, path);
         }
         let roots = state.roots.entry(machine.clone()).or_default();
@@ -460,7 +461,7 @@ impl Nix {
             state.builds.push((machine.clone(), derivation.clone()));
             state.holding.then(|| {
                 let (sender, receiver) = oneshot::channel();
-                state.held.push(sender);
+                state.paused.push(sender);
                 receiver
             })
         };
@@ -468,13 +469,13 @@ impl Nix {
             drop(released.await);
         }
         let mut state = self.0.lock();
-        let held = state
+        let stored = state
             .stores
             .get(machine)
             .is_some_and(|store| store.contains(derivation));
         let output = state.outputs.get(derivation).cloned();
         let output = match output {
-            Some(output) if held && !state.failing.contains(derivation) => output,
+            Some(output) if stored && !state.failing.contains(derivation) => output,
             _ => {
                 let message = format!("error: builder for '{derivation}' failed with exit code 1");
                 let error = json!({ "action": "msg", "level": 0, "msg": message });
@@ -597,7 +598,7 @@ impl Nix {
                 };
                 let file = root.join(name.trim_start_matches('/'));
                 let parent = file.parent().expect("a link has a directory");
-                std::fs::create_dir_all(parent).expect("the link's directory is made");
+                std::fs::create_dir_all(parent).expect("the link's directory is created");
                 drop(std::fs::remove_file(&file));
                 std::os::unix::fs::symlink(path.as_str(), &file).expect("the root is linked");
             }
@@ -609,7 +610,8 @@ impl Nix {
     fn registration(&self, path: &StorePath) -> String {
         let state = self.0.lock();
         let nar = nar(path);
-        let hash: String = Sha256::digest(&nar)
+        let hash: String = digest(&SHA256, &nar)
+            .as_ref()
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
@@ -661,11 +663,11 @@ impl Nix {
             .collect();
         let (mut adding, mut seen) = (Vec::new(), BTreeSet::new());
         while let Some(path) = pending.pop() {
-            let held = state
+            let stored = state
                 .stores
                 .get(machine)
                 .is_some_and(|store| store.contains(&path));
-            if held || !seen.insert(path.clone()) {
+            if stored || !seen.insert(path.clone()) {
                 continue;
             }
             match cached(&cache, &path, &trusted) {
@@ -709,7 +711,8 @@ fn cached(cache: &Path, path: &StorePath, trusted: &[CacheKey]) -> Result<NarInf
     let invalid = || format!("error: the narinfo of '{path}' is invalid");
     let narinfo: NarInfo = text.parse().map_err(|_| invalid())?;
     let written = std::fs::read(cache.join(&narinfo.url)).map_err(|_| unavailable())?;
-    let hash = Hash(Sha256::digest(&written).into());
+    let digest = digest(&SHA256, &written);
+    let hash = Hash(digest.as_ref().try_into().expect("a SHA-256 is 32 bytes"));
     let size = u64::try_from(written.len()).expect("a NAR's size fits in 64 bits");
     let matches = narinfo.path == *path && hash == narinfo.nar_hash && size == narinfo.nar_size;
     if !matches || written != nar(path) {

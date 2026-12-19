@@ -81,7 +81,7 @@ pub(crate) fn provider() -> Arc<CryptoProvider> {
 pub(crate) fn client(verifier: Arc<dyn ServerCertVerifier>, alpn: &[u8]) -> ClientConfig {
     let mut config = ClientConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
-        .expect("ring supports TLS 1.3 and 1.2")
+        .expect("aws-lc-rs supports TLS 1.3 and 1.2")
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();
@@ -264,13 +264,13 @@ pub(crate) struct Order {
     challenge: &'static str,
     chain: Option<String>,
     /// The certificate request of the order's finalization, while the finalization is paused.
-    held: Option<Vec<u8>>,
+    inner: Option<Vec<u8>>,
 }
 
 /// The stand-in's state: the accounts' keys as JWKs, the orders, the issued chains, the number of
 /// nonces issued and the ones not yet used, and whether finalizations are paused.
 #[derive(Debug, Default)]
-pub(crate) struct Held {
+pub(crate) struct Inner {
     nonces: u64,
     unused: BTreeSet<String>,
     accounts: Vec<Value>,
@@ -279,7 +279,7 @@ pub(crate) struct Held {
     holding: bool,
 }
 
-impl Held {
+impl Inner {
     /// Returns a new nonce, which a single request may use.
     fn nonce(&mut self) -> String {
         self.nonces += 1;
@@ -324,14 +324,14 @@ pub struct Directory {
     served: KeyPair,
     first: First,
     validating: Mutex<Validating>,
-    held: Mutex<Held>,
+    inner: Mutex<Inner>,
 }
 
 impl fmt::Debug for Directory {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Directory")
             .field("first", &self.first)
-            .field("held", &self.held)
+            .field("inner", &self.inner)
             .finish_non_exhaustive()
     }
 }
@@ -367,8 +367,8 @@ fn point(jwk: &Value) -> Option<Vec<u8>> {
 /// # Errors
 ///
 /// Returns a problem unless the JWS is signed with ES256 by the key it names, for the URL `to`,
-/// with an unused nonce issued by `held`. A verified request uses up its nonce.
-fn verified(held: &mut Held, body: &[u8], to: &str) -> Result<(Signer, Value), Answered> {
+/// with an unused nonce issued by `inner`. A verified request uses up its nonce.
+fn verified(inner: &mut Inner, body: &[u8], to: &str) -> Result<(Signer, Value), Answered> {
     let jws: Value = serde_json::from_slice(body).map_err(|_| malformed("the body is no JWS"))?;
     let part = |name: &str| {
         jws[name]
@@ -378,7 +378,7 @@ fn verified(held: &mut Held, body: &[u8], to: &str) -> Result<(Signer, Value), A
     let (encoded, payload, signature) = (part("protected")?, part("payload")?, part("signature")?);
     let protected = decoded(encoded).ok_or_else(|| malformed("the protected header is no JSON"))?;
     let nonce = protected["nonce"].as_str().unwrap_or_default();
-    if !held.unused.remove(nonce) {
+    if !inner.unused.remove(nonce) {
         let detail = "the nonce is not one the server issued, or a request used it";
         return Err(problem(StatusCode::BAD_REQUEST, "badNonce", detail));
     }
@@ -400,7 +400,7 @@ fn verified(held: &mut Held, body: &[u8], to: &str) -> Result<(Signer, Value), A
         (Value::Null, Some(kid)) => {
             let index = (kid.strip_prefix(&account))
                 .and_then(|index| index.parse::<usize>().ok())
-                .filter(|index| *index < held.accounts.len());
+                .filter(|index| *index < inner.accounts.len());
             let Some(index) = index else {
                 let detail = "the JWS names no account the server holds";
                 return Err(problem(
@@ -409,7 +409,7 @@ fn verified(held: &mut Held, body: &[u8], to: &str) -> Result<(Signer, Value), A
                     detail,
                 ));
             };
-            (Signer::Account(index), held.accounts[index].clone())
+            (Signer::Account(index), inner.accounts[index].clone())
         }
         _ => return Err(malformed("the JWS names neither one key nor one account")),
     };
@@ -498,7 +498,7 @@ impl Directory {
             served: ed25519_key(seed, "internet"),
             first,
             validating: Mutex::new(Arc::new(Vec::new)),
-            held: Mutex::new(Held::default()),
+            inner: Mutex::new(Inner::default()),
         }
     }
 
@@ -554,7 +554,7 @@ impl Directory {
 
     /// Returns the chains issued, in order.
     pub fn issued(&self) -> Vec<String> {
-        self.held.lock().issued.clone()
+        self.inner.lock().issued.clone()
     }
 
     /// Responds to `request` as the RFC 8555 resources do, validating a challenge over `net`.
@@ -566,7 +566,7 @@ impl Directory {
     ) -> http::Response<Bytes> {
         let path = request.uri().path().trim_start_matches('/').to_owned();
         let segments: Vec<&str> = path.split('/').collect();
-        let mut held = self.held.lock();
+        let mut inner = self.inner.lock();
         let (status, location, body) = match (request.method(), segments.as_slice()) {
             (&Method::GET, ["directory"]) => {
                 let directory = json!({
@@ -577,14 +577,14 @@ impl Directory {
                 (StatusCode::OK, None, directory.to_string())
             }
             (&Method::HEAD | &Method::GET, ["nonce"]) => (StatusCode::OK, None, String::new()),
-            (&Method::POST, _) => match verified(&mut held, request.body(), &url(&path)) {
-                Ok((signer, payload)) => self.post(&mut held, &segments, signer, &payload, net),
+            (&Method::POST, _) => match verified(&mut inner, request.body(), &url(&path)) {
+                Ok((signer, payload)) => self.post(&mut inner, &segments, signer, &payload, net),
                 Err(refused) => refused,
             },
             _ => (StatusCode::NOT_FOUND, None, String::new()),
         };
-        let nonce = held.nonce();
-        drop(held);
+        let nonce = inner.nonce();
+        drop(inner);
         let mut response = http::Response::builder()
             .status(status)
             .header("replay-nonce", nonce)
@@ -600,7 +600,7 @@ impl Directory {
     /// that order's order, authorization, challenge, finalization and certificate resources.
     fn post(
         self: &Arc<Self>,
-        held: &mut Held,
+        inner: &mut Inner,
         segments: &[&str],
         signer: Signer,
         payload: &Value,
@@ -609,10 +609,10 @@ impl Directory {
         let json = |value: Value| (StatusCode::OK, None, value.to_string());
         let account = match (segments, signer) {
             (["account"], Signer::Key(jwk)) => {
-                let position = held.accounts.iter().position(|held| *held == jwk);
+                let position = inner.accounts.iter().position(|inner| *inner == jwk);
                 let account = position.unwrap_or_else(|| {
-                    held.accounts.push(jwk);
-                    held.accounts.len() - 1
+                    inner.accounts.push(jwk);
+                    inner.accounts.len() - 1
                 });
                 let location = url(&format!("account/{account}"));
                 let body = json!({ "status": "valid" }).to_string();
@@ -629,8 +629,8 @@ impl Directory {
                 let detail = "an order of one DNS name alone is served";
                 return problem(StatusCode::BAD_REQUEST, "rejectedIdentifier", detail);
             };
-            let index = held.orders.len();
-            held.orders.push(Order {
+            let index = inner.orders.len();
+            inner.orders.push(Order {
                 account,
                 name,
                 token: format!("token-{index}"),
@@ -638,9 +638,9 @@ impl Directory {
                 authorization: "pending",
                 challenge: "pending",
                 chain: None,
-                held: None,
+                inner: None,
             });
-            let body = order_json(&held.orders[index], index).to_string();
+            let body = order_json(&inner.orders[index], index).to_string();
             return (
                 StatusCode::CREATED,
                 Some(url(&format!("order/{index}"))),
@@ -651,17 +651,17 @@ impl Directory {
             return (StatusCode::NOT_FOUND, None, String::new());
         };
         let index = index.parse::<usize>().ok();
-        let Some(index) = index.filter(|index| *index < held.orders.len()) else {
+        let Some(index) = index.filter(|index| *index < inner.orders.len()) else {
             return (StatusCode::NOT_FOUND, None, String::new());
         };
-        if held.orders[index].account != account {
+        if inner.orders[index].account != account {
             let detail = "the order is another account's";
             return problem(StatusCode::FORBIDDEN, "unauthorized", detail);
         }
         match *resource {
-            "order" => json(order_json(&held.orders[index], index)),
+            "order" => json(order_json(&inner.orders[index], index)),
             "authz" => {
-                let order = &held.orders[index];
+                let order = &inner.orders[index];
                 json(json!({
                     "identifier": { "type": "dns", "value": order.name },
                     "status": order.authorization,
@@ -669,34 +669,34 @@ impl Directory {
                 }))
             }
             "challenge" => {
-                if held.orders[index].challenge == "pending" {
-                    held.orders[index].challenge = "processing";
+                if inner.orders[index].challenge == "pending" {
+                    inner.orders[index].challenge = "processing";
                     tokio::spawn(Arc::clone(self).validate(index, Arc::clone(net)));
                 }
-                json(challenge_json(&held.orders[index], index))
+                json(challenge_json(&inner.orders[index], index))
             }
-            "finalize" if held.orders[index].status != "ready" => {
+            "finalize" if inner.orders[index].status != "ready" => {
                 let detail = "the order is not ready";
                 problem(StatusCode::FORBIDDEN, "orderNotReady", detail)
             }
             "finalize" => {
                 let csr = payload["csr"].as_str().unwrap_or_default();
                 let csr = URL_SAFE_NO_PAD.decode(csr).unwrap_or_default();
-                let name = BTreeSet::from([held.orders[index].name.clone()]);
+                let name = BTreeSet::from([inner.orders[index].name.clone()]);
                 if requested(&csr) != Some(name) {
                     let detail = "the CSR does not ask for the order's name alone";
                     return problem(StatusCode::BAD_REQUEST, "badCSR", detail);
                 }
-                if held.holding {
-                    held.orders[index].status = "processing";
-                    held.orders[index].held = Some(csr);
+                if inner.holding {
+                    inner.orders[index].status = "processing";
+                    inner.orders[index].inner = Some(csr);
                 } else {
-                    self.finalize(held, index, csr);
+                    self.finalize(inner, index, csr);
                 }
-                json(order_json(&held.orders[index], index))
+                json(order_json(&inner.orders[index], index))
             }
             "certificate" => {
-                let chain = held.orders[index].chain.clone();
+                let chain = inner.orders[index].chain.clone();
                 (StatusCode::OK, None, chain.unwrap_or_default())
             }
             _ => (StatusCode::NOT_FOUND, None, String::new()),
@@ -706,31 +706,32 @@ impl Directory {
     /// Pauses the finalization of each order from now on until [`Directory::release`] is called.
     /// A paused order stays `processing`, and no certificate is issued for it.
     pub fn hold(&self) {
-        self.held.lock().holding = true;
+        self.inner.lock().holding = true;
     }
 
     /// Finalizes each paused order, and stops pausing later finalizations.
     pub fn release(&self) {
-        let mut held = self.held.lock();
-        held.holding = false;
-        for index in 0..held.orders.len() {
-            if let Some(csr) = held.orders[index].held.take() {
-                self.finalize(&mut held, index, csr);
+        let mut inner = self.inner.lock();
+        inner.holding = false;
+        for index in 0..inner.orders.len() {
+            if let Some(csr) = inner.orders[index].inner.take() {
+                self.finalize(&mut inner, index, csr);
             }
         }
     }
 
-    /// Finalizes the order `index` of `held` by issuing the certificate requested by `csr`. If
+    /// Finalizes the order `index` of `inner` by issuing the certificate requested by `csr`. If
     /// the stand-in's `first` is [`First::Ending`], the first certificate for a name is issued
     /// close to its expiry.
-    fn finalize(&self, held: &mut Held, index: usize, csr: Vec<u8>) {
-        let name = &held.orders[index].name;
-        let issued = (held.orders.iter()).any(|order| order.name == *name && order.chain.is_some());
+    fn finalize(&self, inner: &mut Inner, index: usize, csr: Vec<u8>) {
+        let name = &inner.orders[index].name;
+        let issued =
+            (inner.orders.iter()).any(|order| order.name == *name && order.chain.is_some());
         let ending = self.first == First::Ending && !issued;
         let chain = self.issue(csr, ending);
-        held.issued.push(chain.clone());
-        held.orders[index].chain = Some(chain);
-        held.orders[index].status = "valid";
+        inner.issued.push(chain.clone());
+        inner.orders[index].chain = Some(chain);
+        inner.orders[index].status = "valid";
     }
 
     /// Returns the chain of the certificate requested by the verified request `csr`, followed by
@@ -762,9 +763,9 @@ impl Directory {
     /// certificate whose `acmeIdentifier` contains the digest of the key authorization.
     async fn validate(self: Arc<Self>, index: usize, net: Arc<Net>) {
         let (name, authorization) = {
-            let held = self.held.lock();
-            let order = &held.orders[index];
-            let thumbprint = thumbprint(&held.accounts[order.account]);
+            let inner = self.inner.lock();
+            let order = &inner.orders[index];
+            let thumbprint = thumbprint(&inner.accounts[order.account]);
             (order.name.clone(), format!("{}.{thumbprint}", order.token))
         };
         let expected = digest(&SHA256, authorization.as_bytes());
@@ -784,8 +785,8 @@ impl Directory {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
         }
-        let mut held = self.held.lock();
-        let order = &mut held.orders[index];
+        let mut inner = self.inner.lock();
+        let order = &mut inner.orders[index];
         (order.authorization, order.challenge, order.status) = if valid {
             ("valid", "valid", "ready")
         } else {

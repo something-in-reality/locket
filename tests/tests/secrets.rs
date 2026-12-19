@@ -11,14 +11,13 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use identity::{Claims, Credential};
 use manifest::{Bucket, Locket};
-use schema::declaration::{Item, Platform};
+use schema::declaration::Item;
 use schema::kernel::State;
 use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET};
 use schema::{Hostname, Name, Placement, Site, native};
-use serde_json::json;
 use tests::guests::probe::Open;
 use tests::vendors::PROJECT;
-use tests::{Builder, Sim, app, each_seed, guest, host, locket};
+use tests::{Builder, PLAIN, Sim, VM, app, each_seed, guested, locket};
 
 /// The component that places a NixOS host's sealed files.
 const NIXOS: Name = Name::from_static("nixos");
@@ -178,11 +177,11 @@ fn a_buckets_token_file_is_kept_fresh() {
                 .expect("JSON")
         };
         let cloud = sim.host(&CLOUD);
-        let held = || cloud.files(RUN_SECRETS).remove(Path::new(TOKEN));
-        let first = sim.until(async || held()).await;
+        let token = || cloud.files(RUN_SECRETS).remove(Path::new(TOKEN));
+        let first = sim.until(async || token()).await;
         tokio::time::sleep(REFRESH).await;
         let second = sim
-            .until(async || held().filter(|token| *token != first))
+            .until(async || token().filter(|token| *token != first))
             .await;
         let (first, second) = (claims(&first), claims(&second));
         let audience = first["aud"].as_str().expect("an audience");
@@ -265,9 +264,6 @@ const PROBE: Name = Name::from_static("probe");
 /// A second app built from the guest `probe`.
 const OTHER: Name = Name::from_static("other");
 
-/// The `component.toml` of an app that configures only its memory.
-const PLAIN: &str = "memory = \"64 MiB\"\n";
-
 /// The item a test seals to [`PROBE`] on `cloud`.
 const ITEM: &str = "key";
 
@@ -281,7 +277,7 @@ fn open() -> Open {
 // No files seal an item to an app, so the test signs a declaration that seals one to `probe` on
 // `cloud`, and asks each component that might open it.
 #[test]
-fn an_item_opens_only_for_its_component_on_its_host() {
+fn an_item_sealed_by_a_declaration_alone_opens_only_for_its_component_on_its_host() {
     each_seed(async || {
         let mut probing = locket();
         probing.apps.insert(PROBE, app([CLOUD, GUEST], []));
@@ -293,7 +289,7 @@ fn an_item_opens_only_for_its_component_on_its_host() {
             .await;
         let cloud = schema::test::root(sim.seed()).child(&LOCKET).child(&CLOUD);
         let sealed = Item::seal(&cloud, PROBE.as_str(), ITEM, b"opened");
-        let handed = sim.unstated(|declaration| {
+        let handed = sim.edited(|declaration| {
             declaration.serial += 1;
             let probe = declaration.components.get_mut(&PROBE).expect("the probe");
             let item = Item(BTreeMap::from([(CLOUD, sealed)]));
@@ -307,7 +303,11 @@ fn an_item_opens_only_for_its_component_on_its_host() {
                 site: Site::Host(host.clone()),
             };
             assert_matches!(operator.call(&kernel, handed.clone()).await, Ok(_));
-            let declared = || sim.host(&host).declaration().map(|held| held.serial);
+            let declared = || {
+                sim.host(&host)
+                    .declaration()
+                    .map(|declaration| declaration.serial)
+            };
             sim.until(async || (declared() == Some(serial)).then_some(()))
                 .await;
         }
@@ -324,25 +324,11 @@ fn an_item_opens_only_for_its_component_on_its_host() {
     });
 }
 
-/// The guest of `laptop` in [`guested`].
-const VM: Name = Name::from_static("vm");
-
-/// Returns the canonical locket with [`VM`], a guest of `laptop`.
-fn guested() -> Locket {
-    let mut locket = locket();
-    let mut vm = host(Platform::Aarch64Linux, []);
-    vm.guest = Some(guest(json!({
-        "host": "laptop", "memory": "4GiB", "disk": "20GiB",
-    })));
-    locket.hosts.insert(VM, vm);
-    locket
-}
-
 #[test]
 fn a_guests_credential_is_placed_as_its_encoding() {
     each_seed(async || {
         let sim = Sim::builder(guested()).start().await;
-        let file = PathBuf::from(manifest::guest_credential(&VM));
+        let file = PathBuf::from(format!("{VM}.cred"));
         let placed = placed(&sim, &LAPTOP, |files| files.contains_key(&file)).await;
         let credential = Credential::<identity::Host>::try_from(&placed[&file][..]);
         let credential = credential.expect("a host's credential, as its encoding");

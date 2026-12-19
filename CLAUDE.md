@@ -618,6 +618,8 @@ diagnostics, and the standard library's documentation.
 - Time is the kernel's clock over tokio's paused clock, and every key, address, fault and delay
   is derived from one seed. A test sleeps to let time pass and never advances the clock
   directly. Each test runs with several seeds, and a failure reports the seed that reproduces it.
+  The one exception is `kernel::a_message_and_its_streams_cross_iroh_whole`, which runs iroh on
+  loopback in real time, once (`tests::in_real_time`).
 - A test changes things the way a person does: by changing that value or a file, then
   deploying. A test signs a declaration that no files produce only when its name explains what
   the files cannot express. A stand-in rejects what the real system would reject: a call it does

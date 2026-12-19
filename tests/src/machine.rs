@@ -121,7 +121,7 @@ enum Activation {
 
 /// The mutable state of a machine.
 #[derive(Debug)]
-struct Held {
+struct Inner {
     state: State,
     activation: Activation,
     /// The system that the activation unit activates.
@@ -151,7 +151,7 @@ struct Held {
 #[derive(Clone)]
 pub struct Machine {
     host: Name,
-    held: Arc<Mutex<Held>>,
+    inner: Arc<Mutex<Inner>>,
     hosts: Weak<Hosts>,
 }
 
@@ -181,7 +181,7 @@ impl Machine {
             boots: 1,
             boot_id: boot_id(1),
         };
-        let held = Held {
+        let inner = Inner {
             state,
             activation: Activation::Inactive,
             activating: system,
@@ -198,7 +198,7 @@ impl Machine {
         };
         Machine {
             host,
-            held: Arc::new(Mutex::new(held)),
+            inner: Arc::new(Mutex::new(inner)),
             hosts,
         }
     }
@@ -206,11 +206,11 @@ impl Machine {
     /// Returns the machine's state.
     #[must_use]
     pub fn state(&self) -> State {
-        let held = self.held.lock();
+        let inner = self.inner.lock();
         State {
-            activating: (held.activation == Activation::Running).then(|| held.activating.clone()),
-            confirmed: held.root.join(CONFIRMED).exists(),
-            ..held.state.clone()
+            activating: (inner.activation == Activation::Running).then(|| inner.activating.clone()),
+            confirmed: inner.root.join(CONFIRMED).exists(),
+            ..inner.state.clone()
         }
     }
 
@@ -218,31 +218,31 @@ impl Machine {
     /// state are not included.
     #[must_use]
     pub fn ops(&self) -> Vec<Op> {
-        self.held.lock().ops.clone()
+        self.inner.lock().ops.clone()
     }
 
     /// Pauses each activation started from now on until [`Machine::finish`] is called.
     pub fn hold(&self) {
-        self.held.lock().holding = true;
+        self.inner.lock().holding = true;
     }
 
     /// Ends the paused activation, and stops pausing later ones.
     pub fn finish(&self) {
-        let mut held = self.held.lock();
-        held.holding = false;
-        end(&mut held);
+        let mut inner = self.inner.lock();
+        inner.holding = false;
+        end(&mut inner);
     }
 
     /// Makes each activation from now on fail and write [`FAILURE`].
     pub fn fail(&self) {
-        self.held.lock().failing = true;
+        self.inner.lock().failing = true;
     }
 
     /// Boots the system named by the profile from its counted entry, and restarts the host's
     /// kernel. If counted boots fail ([`Machine::fail_boots`]), boots the system that was running
     /// instead.
     pub async fn boot(&self) {
-        reboot(&mut self.held.lock());
+        reboot(&mut self.inner.lock());
         self.restart().await;
     }
 
@@ -250,7 +250,7 @@ impl Machine {
     /// blessed entry, and the machine runs the system it was running, with its profile
     /// unchanged.
     pub fn fail_boots(&self) {
-        self.held.lock().failing_boots = true;
+        self.inner.lock().failing_boots = true;
     }
 
     /// Stops and starts the host's kernel with the current boot id.
@@ -263,25 +263,28 @@ impl Machine {
     /// Boots the system named by the profile from its counted entry if the machine was told to
     /// reboot and has not booted since. Returns whether it booted.
     pub(crate) fn rebooting(&self) -> bool {
-        let mut held = self.held.lock();
-        let rebooting = std::mem::take(&mut held.rebooting);
+        let mut inner = self.inner.lock();
+        let rebooting = std::mem::take(&mut inner.rebooting);
         if rebooting {
-            reboot(&mut held);
+            reboot(&mut inner);
         }
         rebooting
     }
 
     /// Runs `program` with the arguments `words` on the machine. `root` is the host's root.
     pub(crate) fn run(&self, program: &str, words: &[&str], root: &Path) -> Output {
-        let mut held = self.held.lock();
+        let mut inner = self.inner.lock();
         match (program, words) {
-            ("readlink", ["-f", CURRENT, PROFILE]) => {
-                Output::ok(format!("{}\n{}\n", held.state.current, held.state.profile))
-            }
+            ("readlink", ["-f", CURRENT, PROFILE]) => Output::ok(format!(
+                "{}\n{}\n",
+                inner.state.current, inner.state.profile
+            )),
             ("readlink", ["-m", files @ ..]) => Output::ok(
                 files
                     .iter()
-                    .map(|file| format!("{}\n", file.replace(CURRENT, held.state.current.as_str())))
+                    .map(|file| {
+                        format!("{}\n", file.replace(CURRENT, inner.state.current.as_str()))
+                    })
                     .collect::<String>(),
             ),
             ("nix-env", ["--profile", PROFILE, "--set", system]) => {
@@ -291,59 +294,59 @@ impl Machine {
                         1,
                     );
                 };
-                held.state.profile = system.clone();
-                held.ops.push(Op::Profile(system));
+                inner.state.profile = system.clone();
+                inner.ops.push(Op::Profile(system));
                 Output::ok(String::new())
             }
-            ("systemctl", ["show", SHOWN, TIMER, REVERT, ACTIVATION]) => Output::ok(shown(&held)),
+            ("systemctl", ["show", SHOWN, TIMER, REVERT, ACTIVATION]) => Output::ok(shown(&inner)),
             ("systemctl", ["reset-failed", units @ ..])
                 if !units.is_empty() && units.iter().all(|unit| UNITS.contains(unit)) =>
             {
                 if units.contains(&ACTIVATION) {
-                    held.activation = Activation::Inactive;
+                    inner.activation = Activation::Inactive;
                 }
                 Output::ok(String::new())
             }
             ("systemctl", ["start", REVERT]) => {
-                revert(&mut held);
+                revert(&mut inner);
                 Output::ok(String::new())
             }
-            ("systemctl", ["stop", TIMER]) => match held.timer.take() {
+            ("systemctl", ["stop", TIMER]) => match inner.timer.take() {
                 Some(_) => {
-                    held.ops.push(Op::Disarmed);
+                    inner.ops.push(Op::Disarmed);
                     Output::ok(String::new())
                 }
                 None => Output::failed(&format!("Unit {TIMER} not loaded."), 5),
             },
             ("systemctl", ["reboot"]) => {
-                held.rebooting = true;
-                held.ops.push(Op::Rebooted);
+                inner.rebooting = true;
+                inner.ops.push(Op::Rebooted);
                 Output::ok(String::new())
             }
             ("systemd-bless-boot", ["status"]) => {
                 let confirmed = root.join(CONFIRMED).exists();
-                let assessment = match (held.counted, confirmed) {
+                let assessment = match (inner.counted, confirmed) {
                     (false, _) => "clean",
                     (true, false) => "indeterminate",
                     (true, true) => "good",
                 };
                 Output::ok(format!("{assessment}\n"))
             }
-            ("systemd-run", _) => self.transient(&mut held, words),
+            ("systemd-run", _) => self.transient(&mut inner, words),
             ("launchctl", ["kickstart", JOB]) => {
-                if held.failing {
+                if inner.failing {
                     written(&root.join(LOGS).join(OUTPUT));
-                    held.exited = Some(1);
+                    inner.exited = Some(1);
                 } else {
-                    let profile = held.state.profile.clone();
-                    held.state.current = profile.clone();
-                    held.ops.push(Op::Activated(profile));
-                    held.exited = Some(0);
+                    let profile = inner.state.profile.clone();
+                    inner.state.current = profile.clone();
+                    inner.ops.push(Op::Activated(profile));
+                    inner.exited = Some(0);
                 }
                 Output::ok(String::new())
             }
             ("launchctl", ["print", JOB]) => {
-                let code = held
+                let code = inner
                     .exited
                     .map_or("(never exited)".to_owned(), |code| code.to_string());
                 Output::ok(format!(
@@ -358,7 +361,7 @@ impl Machine {
     /// installation of a boot entry. An activation writes its output to the file in [`LOGS`]
     /// named after its unit where its options name that file for both its standard output and
     /// its standard error.
-    fn transient(&self, held: &mut Held, words: &[&str]) -> Output {
+    fn transient(&self, inner: &mut Inner, words: &[&str]) -> Output {
         let refused = || Output::failed("systemd-run: an invocation not modelled", 1);
         let [options @ .., switch, action] = words else {
             return refused();
@@ -381,14 +384,14 @@ impl Machine {
         });
         let named = format!("{LOGS}/{unit}.log");
         let logged = [stdout, stderr] == [Some(named.as_str()); 2];
-        let log = logged.then(|| held.root.join(&named));
+        let log = logged.then(|| inner.root.join(&named));
         let after = options
             .iter()
             .find_map(|word| word.strip_prefix("--on-active="));
         let system = switch
             .strip_suffix("/bin/switch-to-configuration")
             .and_then(|system| match system {
-                PROFILE => Some(held.state.profile.clone()),
+                PROFILE => Some(inner.state.profile.clone()),
                 system => system.parse().ok(),
             });
         let Some(system) = system else {
@@ -403,26 +406,26 @@ impl Machine {
                     return refused();
                 };
                 let period = Duration::from_secs(seconds);
-                let elapsing = Arc::downgrade(&self.held);
+                let elapsing = Arc::downgrade(&self.inner);
                 let timer = tokio::spawn(async move {
                     tokio::time::sleep(period).await;
-                    if let Some(held) = elapsing.upgrade() {
-                        let mut held = held.lock();
-                        held.timer = None;
-                        revert(&mut held);
+                    if let Some(inner) = elapsing.upgrade() {
+                        let mut inner = inner.lock();
+                        inner.timer = None;
+                        revert(&mut inner);
                     }
                 });
-                held.timer = Some(AbortOnDropHandle::new(timer));
-                held.ops.push(Op::Armed(period));
+                inner.timer = Some(AbortOnDropHandle::new(timer));
+                inner.ops.push(Op::Armed(period));
             }
-            (BOOT, None) => held.ops.push(Op::Installed(system)),
+            (BOOT, None) => inner.ops.push(Op::Installed(system)),
             (_, Some(_)) => return refused(),
             (_, None) => {
-                held.activation = Activation::Running;
-                held.activating = system;
-                held.log = log;
-                if !held.holding {
-                    end(held);
+                inner.activation = Activation::Running;
+                inner.activating = system;
+                inner.log = log;
+                if !inner.holding {
+                    end(inner);
                 }
             }
         }
@@ -430,68 +433,68 @@ impl Machine {
     }
 }
 
-/// Reverts `held` to the system named by its profile, as the rollback service does. The timer
+/// Reverts `inner` to the system named by its profile, as the rollback service does. The timer
 /// stays armed until it elapses or is stopped.
-fn revert(held: &mut Held) {
-    let profile = held.state.profile.clone();
-    held.state.current = profile.clone();
-    held.ops.push(Op::Reverted(profile));
+fn revert(inner: &mut Inner) {
+    let profile = inner.state.profile.clone();
+    inner.state.current = profile.clone();
+    inner.ops.push(Op::Reverted(profile));
 }
 
 /// Ends the running activation. The machine then runs the activated system, unless activations
 /// are set to fail, in which case the activation is marked failed.
-fn end(held: &mut Held) {
-    if held.activation != Activation::Running {
+fn end(inner: &mut Inner) {
+    if inner.activation != Activation::Running {
         return;
     }
-    if held.failing {
-        held.activation = Activation::Failed;
-        if let Some(log) = &held.log {
+    if inner.failing {
+        inner.activation = Activation::Failed;
+        if let Some(log) = &inner.log {
             written(log);
         }
         return;
     }
-    let system = held.activating.clone();
-    held.state.current = system.clone();
-    held.activation = Activation::Inactive;
-    held.ops.push(Op::Activated(system));
+    let system = inner.activating.clone();
+    inner.state.current = system.clone();
+    inner.activation = Activation::Inactive;
+    inner.ops.push(Op::Activated(system));
 }
 
-/// Boots `held` into the system named by its profile from its counted entry. If counted boots
+/// Boots `inner` into the system named by its profile from its counted entry. If counted boots
 /// fail, boots the system that was running from the previously blessed entry instead.
-fn reboot(held: &mut Held) {
-    if held.failing_boots {
-        booted(held, false);
+fn reboot(inner: &mut Inner) {
+    if inner.failing_boots {
+        booted(inner, false);
         return;
     }
-    held.state.current = held.state.profile.clone();
-    booted(held, true);
+    inner.state.current = inner.state.profile.clone();
+    booted(inner, true);
 }
 
-/// Starts a boot of `held`, counted if `counted` is true, with no transient units and no file
+/// Starts a boot of `inner`, counted if `counted` is true, with no transient units and no file
 /// that confirms it.
-fn booted(held: &mut Held, counted: bool) {
-    held.timer = None;
-    held.activation = Activation::Inactive;
-    held.counted = counted;
-    match std::fs::remove_file(held.root.join(CONFIRMED)) {
+fn booted(inner: &mut Inner, counted: bool) {
+    inner.timer = None;
+    inner.activation = Activation::Inactive;
+    inner.counted = counted;
+    match std::fs::remove_file(inner.root.join(CONFIRMED)) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
             panic!("the boot's confirmation is not removed: {error}")
         }
         Ok(()) | Err(_) => {}
     }
-    held.state.boots += 1;
-    held.state.boot_id = boot_id(held.state.boots);
+    inner.state.boots += 1;
+    inner.state.boot_id = boot_id(inner.state.boots);
 }
 
 /// Returns the output of `systemctl show` for the rollback units and the activation unit.
-fn shown(held: &Held) -> String {
-    let timer = if held.timer.is_some() {
+fn shown(inner: &Inner) -> String {
+    let timer = if inner.timer.is_some() {
         "active"
     } else {
         "inactive"
     };
-    let (activation, result) = match held.activation {
+    let (activation, result) = match inner.activation {
         Activation::Inactive => ("inactive", "success"),
         Activation::Running => ("activating", "success"),
         Activation::Failed => ("failed", "exit-code"),
@@ -518,7 +521,7 @@ fn output(option: &str) -> [Option<&str>; 2] {
 /// Writes [`FAILURE`] as the last line of the file `log`, as a failing activation does.
 fn written(log: &Path) {
     if let Some(directory) = log.parent() {
-        std::fs::create_dir_all(directory).expect("the log's directory is made");
+        std::fs::create_dir_all(directory).expect("the log's directory is created");
     }
     std::fs::write(log, format!("{FAILURE}\n")).expect("the log is written");
 }
