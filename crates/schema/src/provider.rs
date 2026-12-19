@@ -210,7 +210,7 @@ pub mod dns {
 
 /// `locket:infrastructure/bucket`: the object storage buckets that the services of hosts write to.
 pub mod bucket {
-    pub use super::types::{Bucket, BucketAccess};
+    pub use super::types::{Bucket, BucketAccess, BucketHost, Writer};
 
     /// The kind of a bucket in a plan.
     pub const KIND: &str = "bucket";

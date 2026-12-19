@@ -17,6 +17,7 @@ use object_store::client::{
 };
 use object_store::gcp::{GcpCredential, GoogleCloudStorageBuilder};
 use parking_lot::Mutex;
+use schema::Name;
 use schema::declaration::Bucket;
 use serde::Deserialize;
 
@@ -28,13 +29,14 @@ const EXCHANGE: &str = "https://sts.googleapis.com/v1/token";
 /// How long before its expiry an access token is exchanged again.
 const EARLY: Duration = Duration::from_secs(60);
 
-/// Returns the store of `bucket`, reached through `kernel`.
+/// Returns the store of `bucket`, reached through `kernel` with the tokens of `host`'s
+/// `database`.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Bucket`] for a bucket whose URL is not `gs://<name>`, or that `object_store`
-/// cannot build.
-pub(crate) fn store(bucket: &Bucket, kernel: Handle) -> Result<Arc<dyn ObjectStore>> {
+/// Returns [`Error::Bucket`] for a bucket whose URL is not `gs://<name>`, that names no audience
+/// for `host`, or that `object_store` cannot build.
+pub(crate) fn store(bucket: &Bucket, host: &Name, kernel: Handle) -> Result<Arc<dyn ObjectStore>> {
     let name = bucket
         .url
         .strip_prefix("gs://")
@@ -44,9 +46,10 @@ pub(crate) fn store(bucket: &Bucket, kernel: Handle) -> Result<Arc<dyn ObjectSto
         source,
     };
     let name = name.ok_or_else(|| unusable(None))?;
+    let audience = bucket.audiences.get(host).ok_or_else(|| unusable(None))?;
     let credentials = Federated {
         kernel: kernel.clone(),
-        audience: bucket.audience.clone(),
+        audience: audience.clone(),
         cached: Mutex::new(None),
     };
     let store = GoogleCloudStorageBuilder::new()

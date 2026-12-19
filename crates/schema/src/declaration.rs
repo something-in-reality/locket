@@ -326,14 +326,15 @@ impl FromStr for Tls {
 }
 
 /// A vendor's bucket in which the database keeps bodies, and how its instances access it: with a
-/// token of each host's `database` for `audience`, exchanged at the vendor, as returned by its
-/// provider's `access`.
+/// token of each host's `database` for that host's audience, exchanged at the vendor, as returned
+/// by its provider's `access`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Bucket {
     /// The bucket in the vendor's URL scheme, such as `gs://acme-home-bodies`.
     pub url: String,
-    /// The audience of the host's tokens, which the vendor's token exchange accepts.
-    pub audience: String,
+    /// The audience of the tokens of each host's `database`, by host, which the vendor's token
+    /// exchange accepts.
+    pub audiences: BTreeMap<Name, String>,
 }
 
 impl Bucket {
@@ -1536,7 +1537,7 @@ mod tests {
     #[test]
     fn the_format_belongs_to_the_declarations_shape() {
         let shape = hex(&crate::schema_hash::<Declaration>());
-        expect!["format 1: 67c2cc342d346d5a"].assert_eq(&format!("format {FORMAT}: {shape}"));
+        expect!["format 1: 82f171a4dab817df"].assert_eq(&format!("format {FORMAT}: {shape}"));
     }
 
     #[test]
@@ -1544,7 +1545,7 @@ mod tests {
         expect![[r#"
             Envelope 508384c7573d03f6
             System 041a81326827d4dc
-            Declaration 67c2cc342d346d5a
+            Declaration 82f171a4dab817df
             Host 3d9f505c5c9abad6
             Platform 4ca45adfd164c8cd
             Machine b8be30b0b91c6c78

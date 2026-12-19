@@ -169,7 +169,8 @@ pub enum Error {
     /// A host is a guest of a Mac and also has a provider's machine.
     #[error("`{0}` is a guest, so it has no provider's `machine`")]
     Guested(Name),
-    /// A provider returned access to a bucket that the declaration does not configure.
+    /// A provider returned access to a bucket, or for a writer of it, that the declaration does
+    /// not configure.
     #[error("unknown bucket `{bucket}` in the access returned by its provider")]
     UnknownBucket {
         /// The host the access names, or none for the locket's bucket.

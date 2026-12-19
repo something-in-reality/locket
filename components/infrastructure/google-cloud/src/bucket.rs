@@ -10,7 +10,7 @@
 
 use infrastructure::Held;
 use locket::schema::provider::Resource;
-use locket::schema::provider::bucket::{Bucket, BucketAccess, KIND};
+use locket::schema::provider::bucket::{Bucket, BucketAccess, KIND, Writer};
 use serde_json::{Value, json};
 
 use crate::account::Buckets;
@@ -48,7 +48,7 @@ pub(crate) fn stated(
     })?;
     let class = buckets.storage_class.as_deref().unwrap_or(STANDARD);
     let name = match &bucket.host {
-        Some(host) => format!("{project}-{}-{host}-{}", locket.name, bucket.name),
+        Some(host) => format!("{project}-{}-{}-{}", locket.name, host.name, bucket.name),
         None => format!("{project}-{}-{}", locket.name, bucket.name),
     };
     Ok(Stored {
@@ -105,39 +105,44 @@ pub(crate) fn change(from: &Stored, to: &Stored) -> Result<Value> {
 /// Google's Security Token Service, which exchanges a host's token for an access token.
 const EXCHANGE: &str = "https://sts.googleapis.com/v1/token";
 
-/// Returns the access that the writer of `bucket` needs to write `stored`, the Cloud Storage
-/// bucket for it in the project numbered `number`, for `locket`. This is the bucket's URL, the
-/// audience of the writer's own provider in the locket's pool ([`pool`](crate::pool)), and an
-/// `external_account` credential that exchanges the token that `nixos` stores in the bucket's
-/// directory as `token`.
+/// Returns the access that `writer`, a writer of `bucket`, needs to write `stored`, the Cloud
+/// Storage bucket for it in the project numbered `number`, for `locket`. This is the bucket's URL
+/// and the audience of the writer's own provider in the locket's pool ([`pool`](crate::pool)),
+/// and for a host's bucket, an `external_account` credential that exchanges the token that
+/// `nixos` stores in the bucket's directory as `token`.
 pub(crate) fn access(
     bucket: &Bucket,
+    writer: &Writer,
     stored: &Stored,
     number: &str,
     locket: &Locket,
 ) -> BucketAccess {
-    let audience = crate::pool::audience(number, locket, &bucket.writer);
-    let credential = json!({
-        "type": "external_account",
-        "audience": audience,
-        "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
-        "token_url": EXCHANGE,
-        "credential_source": {
-            "file": format!("{}/token", bucket.directory),
-            "format": { "type": "text" },
-        },
-    });
-    BucketAccess {
-        host: bucket.host.clone(),
+    let audience = crate::pool::audience(number, locket, &writer.subject);
+    let mut access = BucketAccess {
+        host: bucket.host.as_ref().map(|host| host.name.clone()),
         name: bucket.name.clone(),
+        writer: writer.subject.clone(),
         url: format!("gs://{}", stored.name),
         audience,
-        environment: vec![(
-            "GOOGLE_APPLICATION_CREDENTIALS".to_owned(),
-            format!("{}/credential.json", bucket.directory),
-        )],
-        files: vec![("credential.json".to_owned(), credential.to_string())],
+        environment: Vec::new(),
+        files: Vec::new(),
+    };
+    if let Some(host) = &bucket.host {
+        let credential = json!({
+            "type": "external_account",
+            "audience": access.audience,
+            "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+            "token_url": EXCHANGE,
+            "credential_source": {
+                "file": format!("{}/token", host.directory),
+                "format": { "type": "text" },
+            },
+        });
+        let path = format!("{}/credential.json", host.directory);
+        access.environment = vec![("GOOGLE_APPLICATION_CREDENTIALS".to_owned(), path)];
+        access.files = vec![("credential.json".to_owned(), credential.to_string())];
     }
+    access
 }
 
 /// Returns the request body that creates `bucket` in `locket`. The bucket is labelled with the
@@ -160,6 +165,7 @@ mod tests {
     use std::assert_matches;
 
     use locket::schema::identity::{Root, Seed};
+    use locket::schema::provider::bucket::BucketHost;
 
     use super::*;
 
@@ -180,15 +186,21 @@ mod tests {
             name: "test".to_owned(),
             id: root.child(&"test".parse().expect("a locket's name")).id(),
         };
-        let bucket = Bucket {
-            host: Some("forge".to_owned()),
-            name: "backup".to_owned(),
-            writer: "component:nixos@forge".to_owned(),
+        let writer = Writer {
+            subject: "component:nixos@forge".to_owned(),
             key: "{}".to_owned(),
-            issuer: "https://relay.example.org".to_owned(),
-            directory: "/run/buckets/backup".to_owned(),
         };
-        let access = access(&bucket, &backup("EU", "STANDARD"), "123456789", &locket);
+        let bucket = Bucket {
+            host: Some(BucketHost {
+                name: "forge".to_owned(),
+                directory: "/run/buckets/backup".to_owned(),
+            }),
+            name: "backup".to_owned(),
+            writers: vec![writer.clone()],
+            issuer: "https://relay.example.org".to_owned(),
+        };
+        let stored = backup("EU", "STANDARD");
+        let access = access(&bucket, &writer, &stored, "123456789", &locket);
         let pool = format!("locket-{}", locket.label())[..32].to_owned();
         let audience = format!(
             "//iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/{pool}/providers/{}",
@@ -207,6 +219,7 @@ mod tests {
         let written = BucketAccess {
             host: Some("forge".to_owned()),
             name: "backup".to_owned(),
+            writer: "component:nixos@forge".to_owned(),
             url: "gs://acme-test-forge-backup".to_owned(),
             audience,
             environment: vec![(
@@ -216,6 +229,45 @@ mod tests {
             files: vec![("credential.json".to_owned(), credential.to_string())],
         };
         assert_eq!(access, written);
+    }
+
+    #[test]
+    fn each_writer_of_the_lockets_bucket_has_its_own_audience_and_no_files() {
+        let root = Seed::<Root>::from_hex(&"11".repeat(32)).expect("64 hex characters");
+        let locket = Locket {
+            name: "test".to_owned(),
+            id: root.child(&"test".parse().expect("a locket's name")).id(),
+        };
+        let writer = |host: &str| Writer {
+            subject: format!("component:database@{host}"),
+            key: "{}".to_owned(),
+        };
+        let bucket = Bucket {
+            host: None,
+            name: "bodies".to_owned(),
+            writers: vec![writer("cloud"), writer("vm")],
+            issuer: "https://relay.example.org".to_owned(),
+        };
+        let stored = Stored {
+            name: "acme-test-bodies".to_owned(),
+            location: "EU".to_owned(),
+            class: "STANDARD".to_owned(),
+        };
+        let accessed = (bucket.writers.iter())
+            .map(|writer| access(&bucket, writer, &stored, "123456789", &locket));
+        let accessed: Vec<(String, usize)> = accessed
+            .map(|access| {
+                (
+                    access.audience,
+                    access.environment.len() + access.files.len(),
+                )
+            })
+            .collect();
+        let audience = |host: &str| {
+            let subject = format!("component:database@{host}");
+            (crate::pool::audience("123456789", &locket, &subject), 0)
+        };
+        assert_eq!(accessed, [audience("cloud"), audience("vm")]);
     }
 
     #[test]

@@ -45,6 +45,17 @@ pub struct Declared {
     /// The sealed files of each host that reads any, without the buckets' access, by host, with
     /// the component that places them.
     secrets: BTreeMap<Name, Placed>,
+    /// Each writer of a bucket of [`buckets`](Declared::buckets), by its tokens' subject.
+    writers: BTreeMap<String, Writer>,
+}
+
+/// A component on a host that writes a bucket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Writer {
+    /// The host.
+    host: Name,
+    /// The component.
+    component: Name,
 }
 
 /// Returns the platform each app of `locket` is built on, keyed by the app's name: the first
@@ -271,7 +282,7 @@ impl Manifest<'_> {
             machines,
             credentials,
         } = hosts(root, &providers, &evaluations, &mut placed)?;
-        let buckets = buckets(&providers, &evaluations, &seed)?;
+        let (buckets, writers) = buckets(&providers, &evaluations, &seed, &database)?;
         let mut declaration = Declaration {
             locket: locket.name.clone(),
             serial: 0,
@@ -307,6 +318,7 @@ impl Manifest<'_> {
             buckets,
             notes,
             secrets: placed,
+            writers,
         })
     }
 }
@@ -505,12 +517,19 @@ fn hosts(
     Ok(hosts)
 }
 
+/// The buckets each account's provider must provide, and each of their writers by its tokens'
+/// subject.
+type Buckets = (
+    BTreeMap<Account, Vec<bucket::Bucket>>,
+    BTreeMap<String, Writer>,
+);
+
 /// Returns each bucket that the hosts of the providers' locket write, keyed by its vendor and
-/// its account: each bucket in a host's `locket.buckets`, written by the component on the host
-/// that places sealed files (`placer`); and the locket's bucket, written by `database` on each
-/// host of the role `database` or `replica`, with a record for each. Each bucket names its
-/// writer, the JWK of the writer's P-256 key, and the issuer of its tokens, which is the
-/// locket's relay as computed by [`identity::issuer`].
+/// its account, and each of its writers by its tokens' subject: each bucket in a host's
+/// `locket.buckets`, written by the component on the host that places sealed files (`placer`);
+/// and the locket's bucket, written by `database` on `database`, the database's host, and on each
+/// host of the role `replica`. Each bucket names each writer with the JWK of its P-256 key, and
+/// the issuer of their tokens, which is the locket's relay as computed by [`identity::issuer`].
 ///
 /// # Errors
 ///
@@ -521,71 +540,76 @@ fn buckets(
     providers: &Providers<'_>,
     evaluations: &BTreeMap<&Name, &Evaluation>,
     seed: &Seed<identity::Locket>,
-) -> Result<BTreeMap<Account, Vec<bucket::Bucket>>, Error> {
+    database: &Name,
+) -> Result<Buckets, Error> {
     let Providers {
         locket,
         release,
         placements,
         ..
     } = *providers;
-    let issuer = locket.relay_url().as_ref().map(identity::issuer);
-    let written = |host: &Name,
-                   owner: Option<&Name>,
-                   writer: &Name,
-                   bucket: &str,
-                   directory: &str|
-     -> Result<bucket::Bucket, Error> {
-        let issuer = issuer
-            .clone()
-            .ok_or_else(|| Error::Unissued(host.clone()))?;
+    let relay = locket.relay_url().as_ref().map(identity::issuer);
+    let issuer = |host: &Name| relay.clone().ok_or_else(|| Error::Unissued(host.clone()));
+    let mut writers = BTreeMap::new();
+    let mut writer = |host: &Name, component: &Name| {
         let placement = schema::Placement {
-            component: writer.clone(),
+            component: component.clone(),
             site: Site::Host(host.clone()),
         };
-        let key = seed.child(host).component(writer).p256_key();
-        Ok(bucket::Bucket {
-            host: owner.map(Name::to_string),
-            name: bucket.to_owned(),
-            writer: schema::Principal::Component(placement).to_string(),
+        let subject = schema::Principal::Component(placement).to_string();
+        let key = seed.child(host).component(component).p256_key();
+        let typed = Writer {
+            host: host.clone(),
+            component: component.clone(),
+        };
+        writers.insert(subject.clone(), typed);
+        bucket::Writer {
+            subject,
             key: identity::jwk(&key),
-            issuer,
-            directory: directory.to_owned(),
-        })
+        }
     };
     let mut buckets: BTreeMap<Account, Vec<bucket::Bucket>> = BTreeMap::new();
     for name in locket.hosts.keys() {
         let Some(configured) = evaluations.get(name).map(|evaluation| &evaluation.buckets) else {
             continue;
         };
-        if configured.is_empty() {
-            continue;
-        }
         for (bucket, options) in configured {
             let need = || Need::Bucket(bucket.clone());
             let unswitched = || Error::Unswitched {
                 host: name.clone(),
                 need: need(),
             };
-            let writer =
+            let placer =
                 placer(release, placements, &Switch::TOPIC, name).ok_or_else(unswitched)?;
             let account = providers.account(name, need(), &options.vendor, &options.account)?;
-            let written = written(name, Some(name), writer, bucket, &options.directory)?;
-            buckets.entry(account).or_default().push(written);
+            buckets.entry(account).or_default().push(bucket::Bucket {
+                host: Some(bucket::BucketHost {
+                    name: name.to_string(),
+                    directory: options.directory.clone(),
+                }),
+                name: bucket.clone(),
+                writers: vec![writer(name, placer)],
+                issuer: issuer(name)?,
+            });
         }
     }
     if let Some(bucket) = &locket.bucket {
-        let writer = native::DATABASE;
-        let members = locket
-            .with(Role::Database)
-            .chain(locket.with(Role::Replica));
-        for host in members.collect::<BTreeSet<_>>() {
-            let need = Need::Bucket(bucket.options.bucket.clone());
-            let account = providers.account(host, need, &bucket.vendor, &bucket.options.account)?;
-            let written = written(host, None, &writer, &bucket.options.bucket, "")?;
-            buckets.entry(account).or_default().push(written);
-        }
+        let need = Need::Bucket(bucket.options.bucket.clone());
+        let options = &bucket.options;
+        let account = providers.account(database, need, &bucket.vendor, &options.account)?;
+        let members = [database].into_iter().chain(locket.with(Role::Replica));
+        let members: BTreeSet<&Name> = members.collect();
+        let written = members
+            .into_iter()
+            .map(|host| writer(host, &native::DATABASE));
+        buckets.entry(account).or_default().push(bucket::Bucket {
+            host: None,
+            name: options.bucket.clone(),
+            writers: written.collect(),
+            issuer: issuer(database)?,
+        });
     }
-    Ok(buckets)
+    Ok((buckets, writers))
 }
 
 /// Returns the component of `release` that `placements` places on `host` whose grant writes
@@ -622,19 +646,18 @@ impl Declared {
 
     /// Returns the declaration with `accessed`, the access that the buckets' providers returned
     /// for each bucket's writer, and each host's sealed files sealed under the root key `root`.
-    /// The locket's bucket becomes the declaration's [`bucket`](Declaration::bucket), and its
-    /// authorities `database`'s `http` grant ([`declaration::Bucket::authorities`]). Every other
-    /// bucket becomes files of its host, placed by its writer: `buckets/<name>/url`,
-    /// `buckets/<name>/environment` with one `KEY=value` line per variable, each file the vendor
-    /// names, and the token file `buckets/<name>/token` for the bucket's audience. The files of
-    /// each host are one item, [`ITEM`](schema::secrets::ITEM), of the component that places
-    /// them, sealed to the host.
+    /// The locket's bucket becomes the declaration's [`bucket`](Declaration::bucket), with the
+    /// audience of each of its writers' hosts, and its authorities `database`'s `http` grant
+    /// ([`declaration::Bucket::authorities`]). Every other bucket becomes files of its host,
+    /// placed by its writer: `buckets/<name>/url`, `buckets/<name>/environment` with one
+    /// `KEY=value` line per variable, each file the vendor names, and the token file
+    /// `buckets/<name>/token` for the writer's audience. The files of each host are one item,
+    /// [`ITEM`](schema::secrets::ITEM), of the component that places them, sealed to the host.
     ///
     /// # Errors
     ///
     /// Returns [`Error::UnknownBucket`] for an access to a bucket that
-    /// [`buckets`](Declared::buckets) does not list, or lists with a host or a writer that the
-    /// declaration does not contain.
+    /// [`buckets`](Declared::buckets) does not list, or for a writer it does not list.
     ///
     /// # Panics
     ///
@@ -655,31 +678,29 @@ impl Declared {
                 host: access.host.clone(),
                 bucket: access.name.clone(),
             };
-            let bucket = (listed.clone())
-                .find(|bucket| bucket.host == access.host && bucket.name == access.name)
-                .ok_or_else(unknown)?;
-            let Some(host) = &bucket.host else {
-                let bucket = declaration::Bucket {
-                    url: access.url.clone(),
-                    audience: access.audience.clone(),
-                };
-                let database = declaration.components.get_mut(&native::DATABASE);
-                let database = database.expect("every declaration lists `database`");
-                database.instance.grants.http = bucket.authorities();
-                declaration.bucket = Some(bucket);
+            let bucket = (listed.clone()).find(|bucket| {
+                let host = bucket.host.as_ref().map(|host| &host.name);
+                host == access.host.as_ref() && bucket.name == access.name
+            });
+            let written = bucket.is_some_and(|bucket| {
+                let mut writers = bucket.writers.iter();
+                writers.any(|writer| writer.subject == access.writer)
+            });
+            let writer = self.writers.get(&access.writer).filter(|_| written);
+            let Writer { host, component } = writer.ok_or_else(unknown)?;
+            if access.host.is_none() {
+                let bucket = declaration
+                    .bucket
+                    .get_or_insert_with(|| declaration::Bucket {
+                        url: access.url.clone(),
+                        audiences: BTreeMap::new(),
+                    });
+                (bucket.audiences).insert(host.clone(), access.audience.clone());
                 continue;
-            };
-            let host: Name = host.parse().map_err(|_| unknown())?;
-            let Ok(schema::Principal::Component(writer)) = bucket.writer.parse() else {
-                return Err(unknown());
-            };
-            let writer = writer.component;
-            if !declaration.components.contains_key(&writer) {
-                return Err(unknown());
             }
             let secrets = &mut placed
-                .entry(host)
-                .or_insert_with(|| Placed::new(writer))
+                .entry(host.clone())
+                .or_insert_with(|| Placed::new(component.clone()))
                 .secrets;
             let directory = format!("buckets/{}", access.name);
             let environment: String = access
@@ -698,6 +719,11 @@ impl Declared {
             }
             let token = format!("{directory}/token");
             secrets.tokens.insert(token, access.audience.clone());
+        }
+        if let Some(bucket) = &declaration.bucket {
+            let database = declaration.components.get_mut(&native::DATABASE);
+            let database = database.expect("every declaration lists `database`");
+            database.instance.grants.http = bucket.authorities();
         }
         for (host, Placed { component, secrets }) in placed {
             let value = Zeroizing::new(schema::encode(&secrets));
@@ -958,7 +984,7 @@ mod tests {
     use schema::edge::Conflict;
     use schema::interface;
     use schema::kernel::Status;
-    use schema::provider::bucket::BucketAccess;
+    use schema::provider::bucket::{self, BucketAccess};
     use schema::provider::dns::Kind;
     use schema::provider::machine::Ports;
     use schema::secrets::{ITEM, Secrets};
@@ -1400,6 +1426,7 @@ mod tests {
         let access = BucketAccess {
             host: Some(EXETER.to_string()),
             name: "backup".to_owned(),
+            writer: format!("component:{NIXOS}@exeter"),
             url: "gs://acme-fixture-exeter-backup".to_owned(),
             audience: audience.to_owned(),
             environment: vec![("KEY".to_owned(), "value".to_owned())],
@@ -1423,7 +1450,8 @@ mod tests {
         };
         assert_eq!(secrets, expected);
         let writers = declared.buckets.values().flatten();
-        let writers: Vec<&str> = writers.map(|bucket| bucket.writer.as_str()).collect();
+        let writers = writers.flat_map(|bucket| &bucket.writers);
+        let writers: Vec<&str> = writers.map(|writer| writer.subject.as_str()).collect();
         assert_eq!(writers, [format!("component:{NIXOS}@exeter")]);
         let (_, mac) = placed(&fixture, &declaration, &MAC);
         assert_eq!(
@@ -1490,6 +1518,7 @@ mod tests {
         let access = BucketAccess {
             host: Some(EXETER.to_string()),
             name: "elsewhere".to_owned(),
+            writer: format!("component:{NIXOS}@exeter"),
             url: "gs://elsewhere".to_owned(),
             audience: "https://iam.googleapis.com/fixture".to_owned(),
             environment: Vec::new(),
@@ -1502,7 +1531,7 @@ mod tests {
     }
 
     #[test]
-    fn the_lockets_bucket_is_declared_written_by_each_members_database_and_in_its_grant() {
+    fn the_lockets_bucket_is_written_by_each_members_database_with_its_own_audience() {
         let mut fixture = Fixture::new();
         fixture.locket().bucket = Some(Vendored {
             vendor: GOOGLE_CLOUD,
@@ -1514,26 +1543,34 @@ mod tests {
         fixture.host(&ARM).roles.insert(Role::Replica);
         let declared = fixture.declare().expect("the fixture's declaration");
         let lockets = declared.buckets.values().flatten();
-        let writers: Vec<&str> = (lockets.filter(|bucket| bucket.host.is_none()))
-            .map(|bucket| bucket.writer.as_str())
+        let [locket] = <[&bucket::Bucket; 1]>::try_from(
+            lockets
+                .filter(|bucket| bucket.host.is_none())
+                .collect::<Vec<_>>(),
+        )
+        .expect("one record of the locket's bucket");
+        let writers: Vec<&str> = (locket.writers.iter())
+            .map(|writer| writer.subject.as_str())
             .collect();
         assert_eq!(
             writers,
             ["component:database@arm", "component:database@exeter"]
         );
-        let access = BucketAccess {
+        let access = |host: &Name| BucketAccess {
             host: None,
             name: "bodies".to_owned(),
+            writer: format!("component:database@{host}"),
             url: "gs://acme-fixture-bodies".to_owned(),
-            audience: "https://iam.googleapis.com/fixture".to_owned(),
+            audience: format!("https://iam.googleapis.com/{host}"),
             environment: Vec::new(),
             files: Vec::new(),
         };
-        let declaration = declared.declaration(&fixture.root, std::slice::from_ref(&access));
+        let declaration = declared.declaration(&fixture.root, &[access(&ARM), access(&EXETER)]);
         let declaration = declaration.expect("the declaration");
+        let audience = |host: &Name| (host.clone(), access(host).audience);
         let bucket = declaration::Bucket {
-            url: access.url,
-            audience: access.audience,
+            url: "gs://acme-fixture-bodies".to_owned(),
+            audiences: BTreeMap::from([audience(&ARM), audience(&EXETER)]),
         };
         let granted = &declaration.components[&native::DATABASE]
             .instance
@@ -1786,13 +1823,21 @@ mod tests {
         })
     }
 
-    /// Returns any access a provider may return for a bucket, named by any host or none.
+    /// Returns any access a provider may return for a bucket, named by any host or none, for any
+    /// writer.
     fn any_access() -> impl Strategy<Value = BucketAccess> {
         let host = proptest::option::of(select(vec!["exeter", "arm", "studio", "no host"]));
-        let name = select(vec!["backup", "elsewhere"]);
-        (host, name).prop_map(|(host, name)| BucketAccess {
+        let name = select(vec!["backup", "elsewhere", "store"]);
+        let writer = select(vec![
+            "component:nixos@exeter",
+            "component:database@arm",
+            "component:database@exeter",
+            "component:nixos@studio",
+        ]);
+        (host, name, writer).prop_map(|(host, name, writer)| BucketAccess {
             host: host.map(str::to_owned),
             name: name.to_owned(),
+            writer: writer.to_owned(),
             url: "gs://bucket".to_owned(),
             audience: "https://iam.googleapis.com/fixture".to_owned(),
             environment: Vec::new(),

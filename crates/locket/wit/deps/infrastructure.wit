@@ -169,50 +169,65 @@ interface types {
 
     // `bucket`: a bucket a host's services or the database write, and what they write it with.
 
-    /// A bucket a host's module states, `locket.buckets.<name>`, or the locket's own, `bucket`, with
-    /// one of its writers. The locket's bucket has a record for each writer.
-    record bucket {
-        /// The host whose services write it, or none for the locket's bucket.
-        host: option<string>,
-
-        /// Its name on the host, or in the locket.
+    /// The host whose services write a bucket, and where it places the bucket's files.
+    record bucket-host {
+        /// The host's name.
         name: string,
 
-        /// The principal whose tokens write it, as the tokens' subject: for a bucket of the host's
-        /// services, the component that places the host's sealed files, `component:nixos@<host>`
-        /// or `component:nix-darwin@<host>`; for the locket's bucket, `component:database@<host>`
-        /// for each host of the role `database` or `replica`.
-        writer: string,
-
-        /// The JWK of the writer's P-256 key, which signs its tokens.
-        key: string,
-
-        /// The issuer of the writer's tokens, an HTTPS URL.
-        issuer: string,
-
-        /// Where the host places the bucket's files.
+        /// The directory in which the host places the bucket's files.
         directory: string,
     }
 
-    /// What a host's services, or the database, need to write a bucket, through its vendor's token
-    /// exchange.
-    record bucket-access {
-        /// The host whose services write it, or none for the locket's bucket.
-        host: option<string>,
+    /// A component on a host whose tokens write a bucket.
+    record writer {
+        /// The writer as its tokens' subject: `component:nixos@forge`.
+        subject: string,
+
+        /// The JWK of its P-256 key, which signs its tokens.
+        key: string,
+    }
+
+    /// A bucket a host's module configures, `locket.buckets.<name>`, or the locket's own,
+    /// `bucket`.
+    record bucket {
+        /// The host whose services write it, or none for the locket's bucket, which has no files.
+        host: option<bucket-host>,
 
         /// Its name on the host, or in the locket.
         name: string,
+
+        /// Its writers: for a bucket of the host's services, the component that places the host's
+        /// sealed files, `component:nixos@<host>` or `component:nix-darwin@<host>`; for the
+        /// locket's bucket, `component:database@<host>` for each host of the role `database` or
+        /// `replica`.
+        writers: list<writer>,
+
+        /// The issuer of the writers' tokens, an HTTPS URL.
+        issuer: string,
+    }
+
+    /// What one writer of a bucket needs to write it, through its vendor's token exchange.
+    record bucket-access {
+        /// The host whose services write the bucket, or none for the locket's bucket.
+        host: option<string>,
+
+        /// The bucket's name on the host, or in the locket.
+        name: string,
+
+        /// The writer, as its tokens' subject.
+        writer: string,
 
         /// The bucket in its vendor's URL scheme: `gs://acme-home-vm-backup`.
         url: string,
 
-        /// The audience of the host's tokens, which the vendor's exchange admits.
+        /// The audience of the writer's tokens, which the vendor's exchange admits.
         audience: string,
 
         /// The vendor's own environment variables of its SDKs: `GOOGLE_APPLICATION_CREDENTIALS`.
         environment: list<tuple<string, string>>,
 
-        /// The files the environment names, by name in the bucket's directory.
+        /// The files the environment names, by name in the bucket's directory; none for the
+        /// locket's bucket.
         files: list<tuple<string, string>>,
     }
 }
@@ -291,7 +306,7 @@ interface bucket {
     /// `left` where it does not.
     apply: async func(account: account, buckets: list<bucket>, consented: change) -> result<outcome, error>;
 
-    /// Returns what the hosts' services need to write each of `buckets`.
+    /// Returns what each writer of each of `buckets` needs to write it.
     access: async func(account: account, buckets: list<bucket>) -> result<list<bucket-access>, error>;
 }
 

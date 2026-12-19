@@ -104,8 +104,7 @@ impl Buckets for Component {
         let (project, stored) = stored(&account, &buckets)?;
         let pools = pool::stated(&buckets, &locket()?)?;
         let bindings = pool::bindings(&buckets, &stored);
-        let mut changes =
-            infrastructure::plan::<project::Buckets>(&project, &once(&stored)).await?;
+        let mut changes = infrastructure::plan::<project::Buckets>(&project, &stored).await?;
         changes.extend(infrastructure::plan::<pool::Pools>(&project, &pools).await?);
         changes.extend(infrastructure::plan::<pool::Bindings>(&project, &bindings).await?);
         Ok(changes)
@@ -127,8 +126,7 @@ impl Buckets for Component {
                 infrastructure::apply::<pool::Bindings>(&project, &bindings, &consented, ()).await?
             }
             _ => {
-                infrastructure::apply::<project::Buckets>(&project, &once(&stored), &consented, ())
-                    .await?
+                infrastructure::apply::<project::Buckets>(&project, &stored, &consented, ()).await?
             }
         };
         Ok(outcome)
@@ -144,10 +142,10 @@ impl Buckets for Component {
         let (project, stored) = stored(&account, &buckets)?;
         let number = project.number().await?;
         let locket = locket()?;
-        let access = buckets
-            .iter()
-            .zip(&stored)
-            .map(|(bucket, stored)| bucket::access(bucket, stored, &number, &locket));
+        let access = buckets.iter().zip(&stored).flat_map(|(bucket, stored)| {
+            let writers = bucket.writers.iter();
+            writers.map(|writer| bucket::access(bucket, writer, stored, &number, &locket))
+        });
         Ok(access.collect())
     }
 }
@@ -173,15 +171,6 @@ fn project(account: &Account) -> Result<Project> {
 /// Returns the error of the first machine that [`machine::stated`] refuses.
 fn stated(machines: &[Machine]) -> std::result::Result<Vec<machine::Machine>, Error> {
     machines.iter().map(machine::stated).collect()
-}
-
-/// Returns each bucket of `stored` once: the locket's bucket has a record for each writer.
-fn once(stored: &[Stored]) -> Vec<Stored> {
-    let mut seen = std::collections::BTreeSet::new();
-    let unique = stored
-        .iter()
-        .filter(|stored| seen.insert(stored.name.clone()));
-    unique.cloned().collect()
 }
 
 /// Returns the project `account`, and the Cloud Storage bucket in that project for each of

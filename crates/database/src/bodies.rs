@@ -94,7 +94,7 @@ impl Bodies {
                 shared: true,
             });
         }
-        let store = crate::bucket::store(bucket, kernel.clone())?;
+        let store = crate::bucket::store(bucket, &self.host, kernel.clone())?;
         *held = Some((bucket.url.clone(), Arc::clone(&store)));
         Ok(Place {
             store,

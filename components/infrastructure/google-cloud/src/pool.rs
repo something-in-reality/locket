@@ -102,8 +102,8 @@ pub(crate) struct Provider {
     pub(crate) keys: BTreeMap<String, String>,
 }
 
-/// Returns the pool that `buckets` require for `locket`, with a provider for each writer, or no
-/// pool if `buckets` is empty.
+/// Returns the pool that `buckets` require for `locket`, with a provider for each of their
+/// writers, or no pool if `buckets` is empty.
 ///
 /// # Errors
 ///
@@ -119,13 +119,14 @@ pub(crate) fn stated(buckets: &[Bucket], locket: &Locket) -> Result<Vec<Pool>> {
             other: other.issuer.clone(),
         });
     }
-    let providers = buckets.iter().map(|bucket| {
-        let writer = Provider {
-            issuer: bucket.issuer.clone(),
-            condition: Some(condition(&bucket.writer)),
-            keys: BTreeMap::from([(kid(&bucket.key)?, bucket.key.clone())]),
+    let writers = buckets.iter().flat_map(|bucket| &bucket.writers);
+    let providers = writers.map(|writer| {
+        let held = Provider {
+            issuer: first.issuer.clone(),
+            condition: Some(condition(&writer.subject)),
+            keys: BTreeMap::from([(kid(&writer.key)?, writer.key.clone())]),
         };
-        Ok((provider(&bucket.writer), writer))
+        Ok((provider(&writer.subject), held))
     });
     Ok(vec![Pool {
         id: id(locket),
@@ -147,16 +148,17 @@ pub(crate) struct Binding {
     pub(crate) subject: String,
 }
 
-/// Returns the binding of the writer of each of `buckets` to the matching Cloud Storage bucket in
-/// `stored`.
+/// Returns the binding of each writer of each of `buckets` to the matching Cloud Storage bucket
+/// in `stored`.
 pub(crate) fn bindings(buckets: &[Bucket], stored: &[Stored]) -> Vec<Binding> {
     let pairs = buckets.iter().zip(stored);
-    pairs
-        .map(|(bucket, stored)| Binding {
+    let bound = pairs.flat_map(|(bucket, stored)| {
+        bucket.writers.iter().map(|writer| Binding {
             bucket: stored.name.clone(),
-            subject: bucket.writer.clone(),
+            subject: writer.subject.clone(),
         })
-        .collect()
+    });
+    bound.collect()
 }
 
 /// Returns the principal of `subject` in the pool of `locket` in the project numbered `number`.
@@ -484,8 +486,22 @@ impl Kind for Bindings {
 #[cfg(test)]
 mod tests {
     use locket::schema::identity::{Root, Seed};
+    use locket::schema::provider::bucket::{BucketHost, Writer};
 
     use super::*;
+
+    /// Returns the bucket `backup` of `host`, written by `writers`.
+    fn backup(host: &str, writers: Vec<Writer>) -> Bucket {
+        Bucket {
+            host: Some(BucketHost {
+                name: host.to_owned(),
+                directory: "/run/buckets/backup".to_owned(),
+            }),
+            name: "backup".to_owned(),
+            writers,
+            issuer: "https://relay.example.org".to_owned(),
+        }
+    }
 
     // The kernel issues a component a token for any audience; what the token reaches is decided
     // here, by the subject the writer's binding names.
@@ -496,14 +512,11 @@ mod tests {
             name: "test".to_owned(),
             id: root.child(&"test".parse().expect("a locket's name")).id(),
         };
-        let bucket = Bucket {
-            host: Some("forge".to_owned()),
-            name: "backup".to_owned(),
-            writer: "component:nixos@forge".to_owned(),
+        let writer = Writer {
+            subject: "component:nixos@forge".to_owned(),
             key: "{}".to_owned(),
-            issuer: "https://relay.example.org".to_owned(),
-            directory: "/run/buckets/backup".to_owned(),
         };
+        let bucket = backup("forge", vec![writer]);
         let stored = Stored {
             name: "acme-test-forge-backup".to_owned(),
             location: "EU".to_owned(),
@@ -526,13 +539,12 @@ mod tests {
             name: "test".to_owned(),
             id: root.child(&"test".parse().expect("a locket's name")).id(),
         };
-        let bucket = |host: &str| Bucket {
-            host: Some(host.to_owned()),
-            name: "backup".to_owned(),
-            writer: format!("component:nixos@{host}"),
-            key: json!({ "kty": "EC", "kid": host }).to_string(),
-            issuer: "https://relay.example.org".to_owned(),
-            directory: "/run/buckets/backup".to_owned(),
+        let bucket = |host: &str| {
+            let writer = Writer {
+                subject: format!("component:nixos@{host}"),
+                key: json!({ "kty": "EC", "kid": host }).to_string(),
+            };
+            backup(host, vec![writer])
         };
         let [pool] = <[Pool; 1]>::try_from(
             stated(&[bucket("forge"), bucket("vm")], &locket).expect("a pool"),
