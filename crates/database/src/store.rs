@@ -253,7 +253,8 @@ impl Store {
         time: u64,
         topics: &BTreeMap<TopicName, Retention>,
     ) -> Result<()> {
-        self.write(|change| change.retain(time, topics, Expiry::Remove(author)))
+        let released = self.released(time)?;
+        self.write(|change| change.retain(time, topics, Expiry::Remove(author), &released))
     }
 
     /// Deletes the events of each topic of `topics` that its period outlives at `time`, unbinding
@@ -264,7 +265,25 @@ impl Store {
     ///
     /// Returns the store's failure.
     pub(crate) fn expire(&self, time: u64, topics: &BTreeMap<TopicName, Retention>) -> Result<()> {
-        self.write(|change| change.retain(time, topics, Expiry::Unbind))
+        let released = self.released(time)?;
+        self.write(|change| change.retain(time, topics, Expiry::Unbind, &released))
+    }
+
+    /// Returns each body released a day before `time`, read without the lock that writes take,
+    /// so that the scan delays no write; a write forgets those still released ([`Change::forget`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns the store's failure.
+    fn released(&self, time: u64) -> Result<Vec<Hash>> {
+        let mut released = Vec::new();
+        for guard in self.released.iter() {
+            let (hash, since) = guard.into_inner()?;
+            if decode::<u64>(&since)?.saturating_add(GRACE) < time {
+                released.push(hash_of(&hash)?);
+            }
+        }
+        Ok(released)
     }
 
     /// Stores `records`, which the primary holds after the last event and at or before `upto`,
@@ -702,13 +721,14 @@ impl<'a> Change<'a> {
     }
 
     /// Deletes the events of each topic of `topics` that its period outlives at `time`, does with
-    /// each key whose newest value that deletes as `expiry` says, and forgets each body released
-    /// a day before `time`.
+    /// each key whose newest value that deletes as `expiry` says, and forgets each body of
+    /// `released` still released a day before `time`.
     fn retain(
         &mut self,
         time: u64,
         topics: &BTreeMap<TopicName, Retention>,
         expiry: Expiry<'_>,
+        released: &[Hash],
     ) -> Result<()> {
         let time = time.max(self.time());
         let mut removed = Vec::new();
@@ -752,19 +772,20 @@ impl<'a> Change<'a> {
                 self.put(&topic, offset, removal, at + 1 == count, topics)?;
             }
         }
-        self.forget(time)
+        self.forget(time, released)
     }
 
-    /// Forgets each body released a day before `time`.
-    fn forget(&mut self, time: u64) -> Result<()> {
-        for guard in self.store.released.iter() {
-            let (hash, released) = guard.into_inner()?;
-            let hash = hash_of(&hash)?;
-            if decode::<u64>(&released)?.saturating_add(GRACE) < time
-                && !self.released.contains_key(&hash)
-            {
-                self.released.insert(hash, None);
-                self.bodies.insert(hash, false);
+    /// Forgets each body of `released` that the store still records as released a day before
+    /// `time`: one held again since it was read is kept.
+    fn forget(&mut self, time: u64, released: &[Hash]) -> Result<()> {
+        for hash in released {
+            if self.released.contains_key(hash) {
+                continue;
+            }
+            let since: Option<u64> = self.store.get(&self.store.released, hash.0)?;
+            if since.is_some_and(|since| since.saturating_add(GRACE) < time) {
+                self.released.insert(*hash, None);
+                self.bodies.insert(*hash, false);
             }
         }
         Ok(())
