@@ -24,8 +24,6 @@ net = { path = "../crates/net" }
 schema = { path = "../crates/schema" }
 serde = "1"
 tokio = { version = "1", default-features = false }
-# The types the target `codec` decodes against, from a component written as text.
-wasmtime = { version = "=51.0.0", default-features = false, features = ["wat"] }
 
 [[bin]]
 name = "codec"

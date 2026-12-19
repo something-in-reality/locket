@@ -9,10 +9,10 @@
 use std::sync::LazyLock;
 
 use kernel::fuzz;
+use kernel::fuzz::wasmtime::component::Component;
+use kernel::fuzz::wasmtime::component::types::{ComponentItem, Type};
+use kernel::fuzz::wasmtime::{Config, Engine, Store};
 use libfuzzer_sys::fuzz_target;
-use wasmtime::component::Component;
-use wasmtime::component::types::{ComponentItem, Type};
-use wasmtime::{Config, Engine, Store};
 
 /// A component that imports the functions whose parameters the target decodes. `streams` takes
 /// lists of elements encoded in no bytes, which a kernel does not carry.

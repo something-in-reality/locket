@@ -1569,7 +1569,6 @@ dependencies = [
  "schema",
  "serde",
  "tokio",
- "wasmtime",
 ]
 
 [[package]]

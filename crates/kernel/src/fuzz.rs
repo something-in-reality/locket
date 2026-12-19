@@ -1,6 +1,9 @@
-//! The codec, as the fuzz target `codec` runs it. Only cargo-fuzz sets `cfg(fuzzing)`.
+//! The codec, as the fuzz target `codec` runs it, and the kernel's wasmtime, through which the
+//! target writes its component, so that its version is pinned once. Only cargo-fuzz sets
+//! `cfg(fuzzing)`.
 
 use futures::stream::{self, StreamExt as _};
+pub use wasmtime;
 use wasmtime::Store;
 use wasmtime::component::Val;
 use wasmtime::component::types::Type;
