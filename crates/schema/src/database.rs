@@ -49,8 +49,9 @@ pub const BATCH: usize = 256;
 /// principal, and every read is admitted by the principal's grants.
 ///
 /// An append returns once and classifies its failure. A subscription waits for the database and
-/// resumes on its own; reading a key's newest event folds the topic up to the first bookmark. A
-/// read fails only if the database refuses it for good. A caller that needs a deadline sets one.
+/// resumes on its own while one primary serves it; reading a key's newest event folds the topic
+/// up to the first bookmark. A read fails only if the database refuses it for good. A caller that
+/// needs a deadline sets one.
 pub trait Database {
     /// The reason the database did not perform the requested operation.
     type Error: From<Error>;
@@ -58,7 +59,9 @@ pub trait Database {
     /// The items of an admitted subscription: the events the topic holds, a bookmark, then each
     /// batch followed by its bookmark. If the instance serving it is lost, the subscription
     /// resumes after the last yielded item, without repeating any item. It ends after the first
-    /// failure that is not transient, which it yields.
+    /// failure that is not transient, which it yields, and with a transient failure once a
+    /// declaration names another primary than the one that served it: that primary's events may
+    /// differ from those yielded, so a new subscription folds them from the start.
     type Items: Stream<Item = Result<Item, Self::Error>> + Unpin;
 
     /// A body's bytes as this side of the database carries them, written into a put or read.
@@ -86,6 +89,10 @@ pub trait Database {
     /// Reports `error` for an event of `topic` at or before `bookmark` whose value is not of the
     /// topic's type, and which a [`Table`] folded as no value.
     fn undecodable(topic: &TopicName, bookmark: Offset, error: &postcard::Error);
+
+    /// Returns whether `error` is transient: an operation that failed with it may succeed if
+    /// repeated, and a subscription that ended with it is made again ([`Followed`]).
+    fn is_transient(error: &Self::Error) -> bool;
 }
 
 /// The reason a [`Topic`] or a [`Subscription`] failed on its own side of the [`Database`].

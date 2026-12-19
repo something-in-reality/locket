@@ -69,6 +69,16 @@ pub enum Error {
         /// The offset.
         offset: Offset,
     },
+    /// The declaration names another primary than the one that served a subscription, whose
+    /// events may differ from those it yielded: the subscription ends, and a new one reads the
+    /// new primary's.
+    #[error("the database's primary moved from `{from}` to `{to}`")]
+    Moved {
+        /// The primary that served the subscription.
+        from: Name,
+        /// The primary the declaration names.
+        to: Name,
+    },
     /// A typed topic failed on its own side.
     #[error(transparent)]
     Topic(#[from] schema::database::Error),
@@ -90,14 +100,16 @@ impl Error {
 }
 
 impl Transient for Error {
-    /// An unavailable database, a failed store, a follower that holds events the primary lacks
-    /// and a body cut short by a transient failure may answer if asked again.
+    /// An unavailable database, a failed store, a follower that holds events the primary lacks,
+    /// a body cut short by a transient failure and a subscription whose primary moved may answer
+    /// if asked again.
     fn is_transient(&self) -> bool {
         match self {
             Error::Unavailable(_)
             | Error::Store(_)
             | Error::Behind { .. }
-            | Error::Diverged { .. } => true,
+            | Error::Diverged { .. }
+            | Error::Moved { .. } => true,
             Error::Body(error) => error.is_transient(),
             Error::Denied { .. }
             | Error::Invalid(_)

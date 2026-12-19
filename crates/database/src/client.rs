@@ -179,6 +179,27 @@ impl schema::database::Database for Client {
     fn undecodable(topic: &TopicName, bookmark: Offset, error: &postcard::Error) {
         tracing::warn!("an event of `{topic}` at or before {bookmark} is not its type: {error}");
     }
+
+    fn is_transient(error: &Error) -> bool {
+        Transient::is_transient(error)
+    }
+}
+
+/// Returns `contents`, which notify `read` as each chunk is read.
+fn flowing(contents: Contents, read: watch::Sender<()>) -> Contents {
+    contents.inspect(move |_| read.send_replace(())).boxed()
+}
+
+/// Returns once [`FORWARDED`] passes with no chunk of a body read, notified on `reads`, and once
+/// it passes after every body has ended: an append's deadline, which bounds reaching the primary
+/// and its answer but not a body's transfer, however long, while its bytes keep flowing.
+async fn stalled(mut reads: watch::Receiver<()>) {
+    while let Ok(read) = tokio::time::timeout(FORWARDED, reads.changed()).await {
+        if read.is_err() {
+            tokio::time::sleep(FORWARDED).await;
+            return;
+        }
+    }
 }
 
 /// Returns the primary of this host, waiting for it while the declaration makes the host the
@@ -283,9 +304,10 @@ type Served = BoxStream<'static, Result<Item>>;
 
 /// Subscribes as `request` asks, and returns the items once the primary admits the subscription.
 /// When the primary is lost, the items resume after the last one yielded, once it admits them
-/// again.
+/// again; once the declaration names another primary, whose events may differ from those
+/// yielded, they end with [`Error::Moved`].
 async fn subscribe(shared: Arc<Shared>, request: peer::Subscribe) -> Result<Items> {
-    let mut served = serve(&shared, &request).await?;
+    let (primary, mut served) = serve(&shared, &request, None).await?;
     let (sender, receiver) = Items::channel();
     let task = tokio::spawn(async move {
         // The offset every yielded item is at or before, and the last bookmark yielded, if any:
@@ -315,7 +337,7 @@ async fn subscribe(shared: Arc<Shared>, request: peer::Subscribe) -> Result<Item
                     }
                     continue;
                 }
-                Some(Err(Error::Unavailable(error))) => error.to_string(),
+                Some(Err(error)) if error.is_transient() => schema::Report::new(&error).to_string(),
                 Some(Err(error)) => {
                     drop(sender.send(Err(error)).await);
                     return;
@@ -328,8 +350,8 @@ async fn subscribe(shared: Arc<Shared>, request: peer::Subscribe) -> Result<Item
                 start: Start::After(last),
                 ..request.clone()
             };
-            match serve(&shared, &resumed).await {
-                Ok(resumed) => served = resumed,
+            match serve(&shared, &resumed, Some(&primary)).await {
+                Ok((_, resumed)) => served = resumed,
                 Err(error) => {
                     drop(sender.send(Err(error)).await);
                     return;
@@ -341,25 +363,31 @@ async fn subscribe(shared: Arc<Shared>, request: peer::Subscribe) -> Result<Item
 }
 
 /// Returns the items of `request` from the primary, on this host or another, attempted again after
-/// each of [`WAITS`] while it does not answer.
+/// each of [`WAITS`] while it does not answer, and the host of the primary that serves them.
 ///
 /// # Errors
 ///
-/// Returns a refusal other than [`Error::Unavailable`].
-async fn serve(shared: &Shared, request: &peer::Subscribe) -> Result<Served> {
+/// Returns [`Error::Moved`] where the primary is not `began`, the primary that served the
+/// subscription before, and a refusal other than [`Error::Unavailable`].
+async fn serve(
+    shared: &Shared,
+    request: &peer::Subscribe,
+    began: Option<&Name>,
+) -> Result<(Name, Served)> {
     let served = move || async move {
         match local(shared).await {
             Some(member) => {
+                moved(began, &member.host)?;
                 let peer::Subscribe {
                     author,
                     topic,
                     key,
                     start,
                 } = request.clone();
-                let items = member.subscribe(author, topic, key, start);
-                items.map(|items| items.boxed())
+                let items = member.subscribe(author, topic, key, start)?;
+                Ok((member.host.clone(), items.boxed()))
             }
-            None => forwarded(shared, request).await,
+            None => forwarded(shared, request, began).await,
         }
     };
     served
@@ -370,13 +398,19 @@ async fn serve(shared: &Shared, request: &peer::Subscribe) -> Result<Served> {
         .await
 }
 
-/// Sends `request` to the primary on another host, and returns the items it serves.
+/// Sends `request` to the primary on another host, and returns its host and the items it serves.
 ///
 /// # Errors
 ///
-/// Returns the primary's refusal, and [`Error::Unavailable`] where it does not answer.
-async fn forwarded(shared: &Shared, request: &peer::Subscribe) -> Result<Served> {
+/// Returns [`Error::Moved`] where the primary is not `began`, the primary's refusal, and
+/// [`Error::Unavailable`] where it does not answer.
+async fn forwarded(
+    shared: &Shared,
+    request: &peer::Subscribe,
+    began: Option<&Name>,
+) -> Result<(Name, Served)> {
     let primary = primary(shared)?;
+    moved(began, &primary)?;
     let message = peer::message(request, Vec::new());
     let response = shared
         .kernel()?
@@ -393,5 +427,21 @@ async fn forwarded(shared: &Shared, request: &peer::Subscribe) -> Result<Served>
         Ok(Delivery::End(refusal)) => Err(refusal.error(serial)),
         Err(error) => Err(Error::unavailable(error)),
     });
-    Ok(items.boxed())
+    Ok((primary, items.boxed()))
+}
+
+/// Returns whether a subscription that `began` served may be served by `primary`: by the primary
+/// that served it before, if any.
+///
+/// # Errors
+///
+/// Returns [`Error::Moved`] for another primary.
+fn moved(began: Option<&Name>, primary: &Name) -> Result<()> {
+    match began {
+        Some(began) if began != primary => Err(Error::Moved {
+            from: began.clone(),
+            to: primary.clone(),
+        }),
+        Some(_) | None => Ok(()),
+    }
 }

@@ -136,6 +136,10 @@ impl schema::database::Database for Routed {
     fn undecodable(topic: &TopicName, bookmark: Offset, error: &postcard::Error) {
         tracing::warn!("an event of `{topic}` at or before {bookmark} is not its type: {error}");
     }
+
+    fn is_transient(error: &Error) -> bool {
+        error.is_transient()
+    }
 }
 
 /// Stores in `inner` each newer declaration published on the topic of [`Envelope`], as read from

@@ -184,27 +184,6 @@ impl<E: Event, D: Database> Topic<E, D> {
         Subscription::new(&self.database, &E::TOPIC, Some(&key.to_string()), start).await
     }
 
-    /// Subscribes to the topic, and folds its current state.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Topic::subscribe`] and of [`Subscription::changed`].
-    pub async fn follow(&self) -> Result<Followed<E, D>, D::Error> {
-        Followed::new(self.subscribe(Start::Newest).await?).await
-    }
-
-    /// Subscribes to only `key` of the topic, and folds its current state.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`Topic::follow`].
-    pub async fn follow_key(&self, key: &E::Key) -> Result<Followed<E, D>, D::Error>
-    where
-        E::Key: fmt::Display,
-    {
-        Followed::new(self.subscribe_key(key, Start::Newest).await?).await
-    }
-
     /// Appends `put`, which has no condition, and returns its offset.
     async fn put(&self, put: Put<D::Contents>) -> Result<Offset, D::Error> {
         let appended = self.database.append(vec![put]).await?;
@@ -221,6 +200,29 @@ impl<E: Event, D: Database> Topic<E, D> {
         };
         let event = event.decode::<E>().map_err(Error::Decode)?;
         Ok(event.value.is_some().then_some(event))
+    }
+}
+
+impl<E: Event, D: Database + Clone> Topic<E, D> {
+    /// Subscribes to the topic, and folds its current state.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Topic::subscribe`] and of [`Subscription::changed`].
+    pub async fn follow(&self) -> Result<Followed<E, D>, D::Error> {
+        Followed::fold(self.database.clone(), &E::TOPIC, None).await
+    }
+
+    /// Subscribes to only `key` of the topic, and folds its current state.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Topic::follow`].
+    pub async fn follow_key(&self, key: &E::Key) -> Result<Followed<E, D>, D::Error>
+    where
+        E::Key: fmt::Display,
+    {
+        Followed::fold(self.database.clone(), &E::TOPIC, Some(key.to_string())).await
     }
 }
 
@@ -332,10 +334,16 @@ impl<V: DeserializeOwned, D: Database> Subscription<V, D> {
     }
 }
 
-/// A subscription and the [`Table`] it folds: the current state of a topic, kept up to date.
+/// A subscription and the [`Table`] it folds: the current state of a topic, kept up to date. When
+/// the subscription ends with a transient failure, as it does once a declaration names another
+/// primary, it is made again and the table folded from the start.
 pub struct Followed<V, D: Database> {
+    database: D,
+    key: Option<String>,
     subscription: Subscription<V, D>,
     table: Table<V>,
+    /// Whether the subscription ended with a transient failure, so it is made again.
+    ended: bool,
 }
 
 impl<V, D: Database> fmt::Debug for Followed<V, D> {
@@ -347,19 +355,29 @@ impl<V, D: Database> fmt::Debug for Followed<V, D> {
     }
 }
 
-impl<V: DeserializeOwned, D: Database> Followed<V, D> {
-    /// Folds `subscription` up to its next bookmark, so that the table contains the current
+impl<V: DeserializeOwned, D: Database + Clone> Followed<V, D> {
+    /// Subscribes to `topic`, or only to its key `key`, through `database` from each key's newest
+    /// value, and folds it up to the first bookmark, so that the table contains the current
     /// state of the topic.
     ///
     /// # Errors
     ///
-    /// Returns the same errors as [`Subscription::changed`].
-    pub async fn new(mut subscription: Subscription<V, D>) -> Result<Followed<V, D>, D::Error> {
+    /// Returns the errors of [`Subscription::new`] and of [`Subscription::changed`].
+    async fn fold(
+        database: D,
+        topic: &TopicName,
+        key: Option<String>,
+    ) -> Result<Followed<V, D>, D::Error> {
+        let start = Start::Newest;
+        let mut subscription = Subscription::new(&database, topic, key.as_deref(), start).await?;
         let mut table = Table::default();
         subscription.changed(&mut table).await?;
         Ok(Followed {
+            database,
+            key,
             subscription,
             table,
+            ended: false,
         })
     }
 
@@ -369,30 +387,44 @@ impl<V: DeserializeOwned, D: Database> Followed<V, D> {
     }
 
     /// Folds the subscription into the table up to its next bookmark, and returns once the topic
-    /// has changed. Cancel safe, like [`Subscription::changed`].
+    /// has changed. If the subscription ends with a transient failure, it is made again, and the
+    /// table replaced by its fold up to the first bookmark. Cancel safe, like
+    /// [`Subscription::changed`].
     ///
     /// # Errors
     ///
-    /// Returns the same errors as [`Subscription::changed`].
+    /// Returns the same errors as [`Subscription::changed`], and those of [`Subscription::new`].
     pub async fn changed(&mut self) -> Result<(), D::Error> {
-        self.subscription.changed(&mut self.table).await
+        if !self.ended {
+            match self.subscription.changed(&mut self.table).await {
+                Err(error) if D::is_transient(&error) => self.ended = true,
+                changed => return changed,
+            }
+        }
+        let topic = self.subscription.topic.clone();
+        *self = Followed::fold(self.database.clone(), &topic, self.key.clone()).await?;
+        Ok(())
     }
 
     /// Folds the subscription into the table until its bookmark is at or past `offset`, in the
-    /// same way as [`Subscription::reach`].
+    /// same way as [`Subscription::reach`], making it again as [`Followed::changed`] does.
     ///
     /// # Errors
     ///
-    /// Returns the same errors as [`Subscription::changed`].
+    /// Returns the same errors as [`Followed::changed`].
     pub async fn reach(&mut self, offset: Offset) -> Result<(), D::Error> {
-        self.subscription.reach(&mut self.table, offset).await
+        while self.table.bookmark() < offset || !self.table.caught_up() {
+            self.changed().await?;
+        }
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
-    use std::sync::Mutex;
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
 
     use futures::FutureExt as _;
     use futures::channel::mpsc;
@@ -406,10 +438,10 @@ mod tests {
     use crate::{Principal, encode};
 
     /// A database in memory without bodies: each append is stored, and a subscription yields the
-    /// current state of the topic and a bookmark, and then ends.
-    #[derive(Debug, Default)]
+    /// current state of the topic and a bookmark, and then ends. Clones share it.
+    #[derive(Debug, Clone, Default)]
     struct Memory {
-        events: Mutex<Vec<Record>>,
+        events: Arc<Mutex<Vec<Record>>>,
     }
 
     impl Database for Memory {
@@ -461,6 +493,49 @@ mod tests {
         }
 
         fn undecodable(_: &TopicName, _: Offset, _: &postcard::Error) {}
+
+        fn is_transient(_: &Error) -> bool {
+            false
+        }
+    }
+
+    /// A database whose subscriptions each yield the next of its lists of items, then end with
+    /// [`crate::Error::Retry`], as one does once a declaration names another primary.
+    #[derive(Debug, Clone, Default)]
+    struct Moving {
+        subscriptions: Arc<Mutex<VecDeque<Vec<Item>>>>,
+    }
+
+    impl Database for Moving {
+        type Error = crate::Error;
+        type Items = BoxStream<'static, Result<Item, crate::Error>>;
+        type Contents = ();
+
+        async fn append(&self, _: Vec<Put<()>>) -> crate::Result<Result<Offset, Conflict>> {
+            Err(crate::Error::Reject("the database is read only".to_owned()))
+        }
+
+        async fn subscribe(
+            &self,
+            _: &TopicName,
+            _: Option<&str>,
+            _: Start,
+        ) -> crate::Result<Self::Items> {
+            let mut subscriptions = self.subscriptions.lock().expect("unpoisoned");
+            let items = subscriptions.pop_front().unwrap_or_default();
+            let moved = crate::Error::Retry("the primary moved".to_owned());
+            Ok(stream::iter(items.into_iter().map(Ok).chain([Err(moved)])).boxed())
+        }
+
+        async fn read(&self, _: &Hash) -> crate::Result<()> {
+            Ok(())
+        }
+
+        fn undecodable(_: &TopicName, _: Offset, _: &postcard::Error) {}
+
+        fn is_transient(error: &crate::Error) -> bool {
+            error.is_transient()
+        }
     }
 
     /// Returns the event of `status` at `offset`, as yielded by a subscription.
@@ -520,6 +595,24 @@ mod tests {
             let held = followed.table().get(CLOUD.as_str());
             let held = held.map(|event| (event.offset, event.value.clone()));
             assert_eq!(held, Some((offset, Some(cloud))));
+        });
+    }
+
+    #[test]
+    fn a_followed_topic_is_folded_again_once_its_subscription_ends_transiently() {
+        let declaration = declaration();
+        let (cloud, guest) = (status(&declaration, &CLOUD), status(&declaration, &GUEST));
+        let moving = Moving::default();
+        moving.subscriptions.lock().expect("unpoisoned").extend([
+            vec![event(1, &cloud), Item::Bookmark(Offset::from(1))],
+            vec![event(1, &guest), Item::Bookmark(Offset::from(1))],
+        ]);
+        let topic = Topic::<Status, Moving>::from(moving);
+        block_on(async {
+            let mut followed = topic.follow().await.expect("folded");
+            followed.changed().await.expect("folded again");
+            let keys: Vec<Option<&str>> = followed.table().iter().map(|(key, _)| key).collect();
+            assert_eq!(keys, [Some(GUEST.as_str())]);
         });
     }
 

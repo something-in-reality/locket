@@ -111,6 +111,10 @@ impl schema::database::Database for Database {
     fn undecodable(topic: &TopicName, bookmark: Offset, error: &postcard::Error) {
         eprintln!("an event of `{topic}` at or before {bookmark} is not its type: {error}");
     }
+
+    fn is_transient(error: &Error) -> bool {
+        error.is_transient()
+    }
 }
 
 /// A body's bytes: chunks, then how they ended. Written into a put, or read from the database.

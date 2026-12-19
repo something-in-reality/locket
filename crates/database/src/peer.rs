@@ -132,6 +132,7 @@ impl Refusal {
         match error {
             Error::Unavailable(_)
             | Error::Behind { .. }
+            | Error::Moved { .. }
             | Error::Bucket { .. }
             | Error::Topic(_) => Refusal::Unavailable(report),
             Error::Denied { author, topic, how } => Refusal::Denied {

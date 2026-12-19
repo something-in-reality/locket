@@ -288,6 +288,37 @@ fn a_subscription_resumes_after_the_primary_is_lost_without_repeating() {
 }
 
 #[test]
+fn a_subscription_ends_once_a_declaration_names_another_primary() {
+    each_seed(async || {
+        let sim = Sim::new(replicated()).await;
+        tokio::time::sleep(BEGUN).await;
+        let log = sim.operator().database();
+        let mut items = (log.subscribe(&Diagnostic::TOPIC, None, Start::All))
+            .await
+            .expect("the operator reads every topic");
+        sim.host(&CLOUD).stop().await;
+        sim.configure(|locket| *locket = promoted());
+        let deploy = Verb::Deploy {
+            locket: None,
+            yes: true,
+        };
+        drop(sim.run(deploy).await);
+        // The operator's kernel receives the declaration the deploy signed.
+        drop(sim.operator());
+        let ended = loop {
+            match items.next().await {
+                Some(Ok(_)) => {}
+                ended => break ended,
+            }
+        };
+        assert_matches!(
+            ended,
+            Some(Err(database::Error::Moved { from, to })) if from == CLOUD && to == GUEST
+        );
+    });
+}
+
+#[test]
 fn every_host_reads_one_order() {
     each_seed(async || {
         let sim = Sim::new(replicated()).await;
