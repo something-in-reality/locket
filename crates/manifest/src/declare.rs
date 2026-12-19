@@ -898,9 +898,8 @@ fn credential(root: &Seed<Root>, locket: &Locket, host: &Name) -> Credential<ide
 /// # Errors
 ///
 /// [`Error::UnknownHost`] for a component on a host that the declaration does not contain,
-/// [`Error::Unrouted`] for an import that is not exported by exactly one component,
-/// [`Error::UnknownTopic`] for a grant of a topic that the declaration does not contain, and
-/// [`Error::Unhandled`] for a grant to watch a topic whose handler the component does not export.
+/// [`Error::Unrouted`] for an import that is not exported by exactly one component, and
+/// [`Error::UnknownTopic`] for a grant of a topic that the declaration does not contain.
 fn routed(declaration: &Declaration) -> Result<(), Error> {
     for (name, component) in &declaration.components {
         if let Some(host) =

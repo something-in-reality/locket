@@ -27,7 +27,7 @@ pub(crate) const SEALED: [&str; 4] = [
 /// The fixture locket's name, from its `locket.nix`.
 pub(crate) const FIXTURE: Name = Name::from_static("fixture");
 
-/// The hostname of the relay that the starter configures for the fixture, which issues its
+/// The hostname of the relay that [`Fixture::new`] configures for the fixture, which issues its
 /// tokens.
 pub(crate) const RELAY: &str = "relay.example.org";
 
@@ -40,7 +40,7 @@ pub(crate) const ARM: Name = Name::from_static("arm");
 /// The fixture's Mac.
 pub(crate) const MAC: Name = Name::from_static("mac");
 
-/// The app the starter places on exeter, as the canonical locket places `site`.
+/// The app that [`Fixture::new`] places on exeter, as the canonical locket places `site`.
 pub(crate) const SITE: Name = Name::from_static("site");
 
 /// The hostname [`SITE`] serves.
@@ -157,11 +157,11 @@ impl Fixture {
     }
 }
 
-/// Returns the definition of each component in `components/`, alone or in the directory of its
-/// area.
 /// The definition of each component of locket's release, read once for every test.
 static RELEASE: LazyLock<BTreeMap<Name, Definition>> = LazyLock::new(release);
 
+/// Returns the definition of each component in `components/`, alone or in the directory of its
+/// area.
 fn release() -> BTreeMap<Name, Definition> {
     let entries = |directory: &Path| -> Vec<PathBuf> {
         let entries = std::fs::read_dir(directory).expect("the release's components");

@@ -29,9 +29,9 @@ use crate::{Error, Refusal, Role, parse};
 /// [grants]
 /// state = true                            # a private directory at `/state`
 /// http = ["api.example.org"]             # over https, on 443 or the port given as `host:port`
-/// topics = { "verify:proof" = "read", "verify:request" = "write" }
+/// topics = { "site.notes.v1" = "write" }
 ///
-/// [topics."verify:request"]               # a topic this component writes
+/// [topics."site.notes.v1"]                # a topic this component writes
 /// retention = "30 days"                   # a period, or `forever`; or `compact = true`
 /// ```
 ///

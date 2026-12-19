@@ -4,44 +4,41 @@ use std::str::FromStr;
 
 use identity::RelayUrl;
 use schema::{Hostname, Name};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use crate::Error;
-use crate::locket::relay;
 
-/// A host's host file: the locket's name, the host's name, the locket's relay, and the public
-/// half of the host's credential. The host's system installs it at [`HostFile::PATH`], where the
-/// command reads it on a machine that has none of the locket's files.
+/// A host's host file: the locket's name, the host's name, and the locket's relay. The host's
+/// system installs it at [`HostFile::PATH`], where the command reads it on a machine that has
+/// none of the locket's files.
 ///
 /// ```toml
 /// locket = "home"
 /// host   = "laptop"
 /// relay  = "relay.example.org"  # if the locket configures one
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HostFile {
     /// The locket's name, from which its key is derived.
     pub locket: Name,
     /// The host's name.
     pub host: Name,
     /// The relay that every host's endpoint uses in addition to iroh's, or `None` to use only
-    /// iroh's.
+    /// iroh's. The file names it by its hostname.
+    #[serde(default, deserialize_with = "relay")]
     pub relay: Option<RelayUrl>,
+}
+
+/// Reads the relay served at a hostname, or none.
+fn relay<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<RelayUrl>, D::Error> {
+    let hostname = Option::<Hostname>::deserialize(deserializer)?;
+    Ok(hostname.as_ref().map(crate::locket::relay))
 }
 
 impl HostFile {
     /// The path at which a host's system installs its host file.
     pub const PATH: &'static str = "/etc/locket/host.toml";
-}
-
-/// A host file as written in TOML.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct File {
-    locket: Name,
-    host: Name,
-    #[serde(default)]
-    relay: Option<Hostname>,
 }
 
 impl FromStr for HostFile {
@@ -54,16 +51,7 @@ impl FromStr for HostFile {
     /// Returns [`Error::Syntax`] for text that is not TOML, and [`Error::Value`] for an unknown
     /// key or a value its grammar rejects. The relay's value must be a DNS name.
     fn from_str(text: &str) -> Result<HostFile, Error> {
-        let File {
-            locket,
-            host,
-            relay: hostname,
-        } = crate::parse(text, HostFile::PATH)?;
-        Ok(HostFile {
-            locket,
-            host,
-            relay: hostname.as_ref().map(relay),
-        })
+        crate::parse(text, HostFile::PATH)
     }
 }
 

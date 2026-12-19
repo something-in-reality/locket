@@ -221,7 +221,7 @@ pub enum Error {
         /// The host.
         host: Name,
     },
-    /// A component is granted a topic or a container that the declaration does not contain.
+    /// A component is granted a topic that the declaration does not contain.
     #[error("`{component}` is granted unknown topic `{topic}`")]
     UnknownTopic {
         /// The component.
