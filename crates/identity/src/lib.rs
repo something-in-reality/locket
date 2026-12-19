@@ -34,7 +34,7 @@
 //! |---|---|
 //! | NixOS host | A `Credential<Host>`, as the systemd credential `locket`: the file [`Credential::PATH`] on its ESP, written by its provider or installed by the person who sets up the machine |
 //! | Mac | A `Credential<Host>` at [`Credential::DARWIN_PATH`] |
-//! | Component | Nothing: the host's kernel derives the component's seed, signs with it, and passes it as the setting `key` if the component's grants name it |
+//! | Component | Nothing: the host's kernel derives the component's seed and signs, derives and opens with it for the component, through `locket:kernel/identity` |
 //!
 //! # Examples
 //!

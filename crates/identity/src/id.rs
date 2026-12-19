@@ -10,7 +10,7 @@ use postcard_schema::schema::NamedType;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::level::{Component, Host, Level, Locket};
+use crate::level::{Host, Level, Locket};
 
 /// The public half of a [`Seed<L>`](crate::Seed): its endpoint id, typed by level.
 ///
@@ -130,13 +130,6 @@ impl From<Id<Host>> for EndpointId {
 /// Returns the endpoint id that the operator binds with the locket's key.
 impl From<Id<Locket>> for EndpointId {
     fn from(id: Id<Locket>) -> Self {
-        id.endpoint_id
-    }
-}
-
-/// Returns the endpoint id that the component binds.
-impl From<Id<Component>> for EndpointId {
-    fn from(id: Id<Component>) -> Self {
         id.endpoint_id
     }
 }

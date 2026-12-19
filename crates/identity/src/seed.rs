@@ -4,7 +4,7 @@ use std::fmt;
 #[cfg(unix)]
 use std::io::Write as _;
 use std::marker::PhantomData;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use iroh_base::{SecretKey, Signature};
 use zeroize::Zeroizing;
@@ -60,7 +60,6 @@ use crate::sealed::Sealed;
 /// ```
 pub struct Seed<L> {
     bytes: Zeroizing<[u8; 32]>,
-    path: Option<PathBuf>,
     level: PhantomData<L>,
 }
 
@@ -69,7 +68,6 @@ impl<L: Level> Seed<L> {
     pub(crate) fn new(bytes: Zeroizing<[u8; 32]>) -> Self {
         Seed {
             bytes,
-            path: None,
             level: PhantomData,
         }
     }
@@ -100,13 +98,6 @@ impl<L: Level> Seed<L> {
     /// Returns the bytes of the seed.
     pub(crate) fn as_bytes(&self) -> &[u8; 32] {
         &self.bytes
-    }
-
-    /// Returns the file that [`Seed::read`] read the seed from, or `None` for a generated or
-    /// derived seed.
-    #[must_use]
-    pub fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
     }
 
     /// Returns the ed25519 endpoint key of the seed.
@@ -646,8 +637,7 @@ impl Seed<Root> {
     /// std::fs::write(&path, format!("{}\n", "07".repeat(32)))?;
     ///
     /// let root = Seed::<Root>::read(&path)?;
-    /// assert_eq!(root.id(), Seed::<Root>::read(&path)?.id());
-    /// assert_eq!(root.path(), Some(path.as_path()));
+    /// assert_eq!(root.id(), Seed::<Root>::from_hex(&"07".repeat(32))?.id());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
@@ -662,11 +652,7 @@ impl Seed<Root> {
             path: path.to_owned(),
         };
         let text = std::str::from_utf8(&contents).map_err(|_| invalid())?;
-        let seed = Seed::from_hex(text).map_err(|_| invalid())?;
-        Ok(Seed {
-            path: Some(path.to_owned()),
-            ..seed
-        })
+        Seed::from_hex(text).map_err(|_| invalid())
     }
 }
 
