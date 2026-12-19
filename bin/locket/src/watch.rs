@@ -603,7 +603,7 @@ impl Query {
 /// time `now`. The line contains its time to the second, its component, the count of the
 /// component's lines dropped before it (if any), and the text. The event's host is its author's.
 fn line(query: &Query, event: &Record, now: Timestamp) -> Option<String> {
-    let host = &event.author.placement()?.host;
+    let host = event.author.placement()?.site.host()?;
     let diagnostic = schema::decode::<Diagnostic>(event.value.as_deref()?).ok()?;
     let millisecond = i64::try_from(event.time).ok()?;
     let time = Timestamp::from_millisecond(millisecond).ok()?;

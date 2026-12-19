@@ -16,9 +16,9 @@ use schema::database::{Start, Table};
 use schema::declaration::{Declaration, Envelope, Platform};
 use schema::kernel::{Declare, Declared, Diagnostic, Ended, State, Status};
 use schema::native;
-use schema::nix::{Stage, Switch};
+use schema::nix::{Narinfo, Stage, Switch};
 use schema::test::{CLOUD, GUEST, LAPTOP};
-use schema::{Event as _, Hostname, Name, Placement, Principal};
+use schema::{Event as _, Hostname, Name, Placement, Principal, Site};
 use tests::guests::probe::{Fold, WriteStderr};
 use tests::guests::prover::bindings::verify::prover::prover::{Proof, Workload};
 use tests::guests::prover::{Check, Prove};
@@ -78,7 +78,7 @@ const CHUNK: usize = 64 << 10;
 fn placed(component: &str, host: Name) -> Placement {
     Placement {
         component: component.parse().expect("a component's name"),
-        host,
+        site: Site::Host(host),
     }
 }
 
@@ -86,7 +86,7 @@ fn placed(component: &str, host: Name) -> Placement {
 fn kernel(host: Name) -> Placement {
     Placement {
         component: KERNEL,
-        host,
+        site: Site::Host(host),
     }
 }
 
@@ -143,7 +143,7 @@ fn forged(sim: &Sim, edit: impl FnOnce(&mut Declaration)) -> Declare {
 /// Returns the state of `placement` in its host's status once `holds` returns true for it.
 async fn state(sim: &Sim, placement: &Placement, holds: impl Fn(&State) -> bool) -> State {
     sim.until(async || {
-        let status = sim.status(&placement.host).await?;
+        let status = sim.status(placement.site.host()?).await?;
         let state = status.components.get(&placement.component)?;
         holds(state).then(|| state.clone())
     })
@@ -155,7 +155,7 @@ async fn diagnostics(sim: &Sim) -> Vec<(Name, Diagnostic)> {
     let records = sim.records(&Diagnostic::TOPIC).await.into_iter();
     let decoded = records.map(|record| record.decode::<Diagnostic>().expect("a diagnostic"));
     let lines = decoded.filter_map(|record| {
-        let host = record.author.placement()?.host.clone();
+        let host = record.author.placement()?.site.host()?.clone();
         Some((host, record.value?))
     });
     lines.collect()
@@ -300,20 +300,51 @@ fn a_host_with_no_declaration_takes_one_from_the_lockets_key_alone() {
     });
 }
 
+/// Returns the component `component` at the operator's site, which the command runs.
+fn operators(component: &str) -> Placement {
+    Placement {
+        component: component.parse().expect("a component's name"),
+        site: Site::Operator,
+    }
+}
+
 #[test]
-fn the_operator_is_whoever_holds_the_lockets_key() {
+fn only_the_command_is_the_operator() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
+        let provider = sim.component(&operators("cloudflare"));
         for host in HOSTS {
             let declared = sim
                 .operator()
-                .call(&kernel(host), Declared { after: None })
+                .call(&kernel(host.clone()), Declared { after: None })
                 .await;
             assert_matches!(declared, Ok(kept) if !kept.is_empty());
+            let refused = provider.call(&kernel(host), Declared { after: None }).await;
+            assert_matches!(refused, Err(schema::Error::Reject(_)));
         }
         let records = sim.records(&Envelope::TOPIC).await;
         let authors: Vec<Principal> = records.into_iter().map(|record| record.author).collect();
         assert_eq!(authors, [Principal::Operator]);
+    });
+}
+
+#[test]
+fn a_request_from_an_operator_component_is_admitted_by_its_route() {
+    each_seed(async || {
+        let sim = Sim::new(locket()).await;
+        let edge = sim.component(&operators("edge"));
+        for host in HOSTS {
+            let declared = edge.call(&kernel(host), Declared { after: None }).await;
+            assert_matches!(declared, Ok(kept) if !kept.is_empty());
+        }
+        let unmade = Narinfo {
+            serial: sim.declaration().serial,
+            path: schema::test::path("unmade"),
+        };
+        let builder = placed("nix", GUEST);
+        let refused = edge.call(&builder, unmade.clone()).await;
+        assert_matches!(refused, Err(schema::Error::Reject(_)));
+        assert_eq!(sim.operator().call(&builder, unmade).await, Ok(None));
     });
 }
 

@@ -13,7 +13,7 @@ use schema::nix::narinfo::CacheKey;
 use schema::provider::dns::Kind;
 use schema::provider::{bucket, machine};
 use schema::secrets::ITEM;
-use schema::{Event as _, Hostname, Name, Retention, TopicName, native, setting};
+use schema::{Event as _, Hostname, Name, OPERATOR, Retention, Site, TopicName, native, setting};
 use zeroize::Zeroizing;
 
 use crate::files::filed;
@@ -70,10 +70,11 @@ fn platforms(locket: &Locket) -> BTreeSet<Platform> {
         .collect()
 }
 
-/// Returns the components that the operator's kernel runs, which no declaration contains. These
+/// Returns the components that the operator's kernel runs, each at the operator's site. These
 /// are each component of `release` that lists `command`, and each that lists `account` if
-/// `locket` configures an account of the vendor it is named after. A component receives its
-/// vendor's token from `tokens` as its setting `token`.
+/// `locket` configures an account of the vendor it is named after; the declaration lists each
+/// of them there too. A component receives its vendor's token from `tokens` as its setting
+/// `token`, which no declaration contains.
 ///
 /// # Errors
 ///
@@ -97,6 +98,7 @@ pub fn command(
             source: declaration::Source::Release,
             world: stated.world.clone(),
             hosts: Vec::new(),
+            operator: true,
             hostnames: Vec::new(),
             settings: values,
             sealed: BTreeMap::new(),
@@ -166,16 +168,17 @@ impl Manifest<'_> {
     ///
     /// Each host is declared with its system from `printed`, as a store path and the derivation
     /// that builds it. A host missing from `printed` runs its image, serves no hostname, and reads
-    /// no sealed file. A component of the release runs on each host that its `runs` places it on. An
-    /// app runs from its build's output where the locket's file places it. Each native component
-    /// runs on every host. A host's `locket.serve` is its [`serve`](declaration::Host::serve),
+    /// no sealed file. A component of the release runs on each host that its `runs` places it on,
+    /// and at the operator's site if the command runs it ([`command`]). An app runs from its
+    /// build's output where the locket's file places it. Each native component runs on every host
+    /// and at the operator's site. A host's `locket.serve` is its [`serve`](declaration::Host::serve),
     /// which the edges serve. The key of each served hostname's certificate is sealed to its
     /// holders, and the ACME account's to the orderer, as items of `edge` (`certify`).
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Databases`] unless exactly one host has the role `database`,
-    /// [`Error::Unbuildable`] for a host
+    /// Returns [`Error::ReservedHost`] for a host named [`OPERATOR`], [`Error::Databases`] unless
+    /// exactly one host has the role `database`, [`Error::Unbuildable`] for a host
     /// whose platform has no builder, [`Error::Reserved`] for an app with the name of a component of
     /// locket, [`Error::Runs`] for an app whose `component.toml` sets `runs`, [`Error::Refused`]
     /// for an app granted `unsafe` or `sockets`, the errors of [`Definition::grants`], the errors
@@ -199,6 +202,9 @@ impl Manifest<'_> {
             apps,
             ..
         } = *self;
+        if let Some(name) = locket.hosts.keys().find(|name| **name == OPERATOR) {
+            return Err(Error::ReservedHost(name.clone()));
+        }
         let databases: Vec<Name> = locket.with(Role::Database).cloned().collect();
         let [database] = <[Name; 1]>::try_from(databases).map_err(Error::Databases)?;
         let builders = platforms(locket);
@@ -225,13 +231,15 @@ impl Manifest<'_> {
         let mut components = BTreeMap::new();
         for (name, stated) in release {
             let hosts = &placements[name];
-            if hosts.is_empty() {
+            let operator = commands(locket, name, stated);
+            if hosts.is_empty() && !operator {
                 continue;
             }
             produce(&stated.component.topics)?;
             let values = stated.component.settings.clone();
             let source = declaration::Source::Release;
-            let component = component(name, stated, source, hosts.clone(), values)?;
+            let placed = (hosts.clone(), operator);
+            let component = component(name, stated, source, placed, values)?;
             components.insert(name.clone(), component);
         }
         let natives: BTreeSet<Name> = native::components()
@@ -263,7 +271,8 @@ impl Manifest<'_> {
             produce(&stated.component.topics)?;
             let source = declaration::Source::Store(flake.built.clone());
             let values = stated.component.settings.clone();
-            let mut component = component(name, stated, source, app.hosts.clone(), values)?;
+            let placed = (app.hosts.clone(), false);
+            let mut component = component(name, stated, source, placed, values)?;
             component.hostnames = app.hostnames.clone();
             components.insert(name.clone(), component);
         }
@@ -273,6 +282,7 @@ impl Manifest<'_> {
                 source: declaration::Source::Native,
                 world,
                 hosts: every.clone(),
+                operator: true,
                 hostnames: Vec::new(),
                 settings: BTreeMap::new(),
                 sealed: BTreeMap::new(),
@@ -472,7 +482,7 @@ fn buckets(
             .ok_or_else(|| Error::Unissued(host.clone()))?;
         let placement = schema::Placement {
             component: writer.clone(),
-            host: host.clone(),
+            site: Site::Host(host.clone()),
         };
         let key = seed.child(host).component(writer).p256_key();
         Ok(bucket::Bucket {
@@ -640,8 +650,8 @@ fn seal(component: &mut declaration::Component, item: String, host: Name, sealed
 /// The setting of a provider that contains its vendor's token.
 const TOKEN: &str = "token";
 
-/// Returns the component `name`, declared as `stated`, run from `source` on `hosts`, with the
-/// settings `values` and no item.
+/// Returns the component `name`, declared as `stated`, run from `source` on the hosts of `placed`
+/// and, if it says so, at the operator's site, with the settings `values` and no item.
 ///
 /// # Errors
 ///
@@ -651,7 +661,7 @@ fn component(
     name: &Name,
     stated: &Definition,
     source: declaration::Source,
-    hosts: Vec<Name>,
+    (hosts, operator): (Vec<Name>, bool),
     values: BTreeMap<String, String>,
 ) -> Result<declaration::Component, Error> {
     if let Some(setting) = values.keys().find(|setting| setting::is_kernels(setting)) {
@@ -665,6 +675,7 @@ fn component(
         source,
         world: stated.world.clone(),
         hosts,
+        operator,
         hostnames: Vec::new(),
         settings: values,
         sealed: BTreeMap::new(),
@@ -828,7 +839,7 @@ mod tests {
     use schema::provider::dns::Kind;
     use schema::provider::machine::Ports;
     use schema::secrets::{ITEM, Secrets};
-    use schema::{Event as _, Hostname, Name, Retention, TopicName, native};
+    use schema::{Event as _, Hostname, Name, OPERATOR, Retention, TopicName, native};
 
     use proptest::collection::{btree_set, vec};
     use proptest::prelude::*;
@@ -1095,10 +1106,12 @@ mod tests {
     }
 
     #[test]
-    fn native_components_run_on_every_host() {
+    fn native_components_run_on_every_host_and_at_the_operators_site() {
         let declaration = Fixture::new().declaration();
         for (name, ..) in native::components() {
-            assert_eq!(declaration.components[&name].hosts, [ARM, EXETER, MAC]);
+            let component = &declaration.components[&name];
+            assert_eq!(component.hosts, [ARM, EXETER, MAC]);
+            assert!(component.operator, "`{name}`");
         }
     }
 
@@ -1106,15 +1119,17 @@ mod tests {
     fn release_components_run_where_their_runs_place_them() {
         let released = (Fixture::new().declaration().components.into_iter())
             .filter(|(_, component)| component.source == declaration::Source::Release);
-        let placed: BTreeMap<Name, Vec<Name>> = released
-            .map(|(name, component)| (name, component.hosts))
+        let placed: BTreeMap<Name, (Vec<Name>, bool)> = released
+            .map(|(name, component)| (name, (component.hosts, component.operator)))
             .collect();
         let stated = BTreeMap::from([
-            (Name::from_static("nix"), vec![ARM, EXETER, MAC]),
-            (Name::from_static("nix-darwin"), vec![MAC]),
-            (NIXOS, vec![ARM, EXETER]),
-            (EDGE, vec![ARM, EXETER, MAC]),
-            (Name::from_static("shell"), vec![ARM, EXETER, MAC]),
+            (CLOUDFLARE, (vec![], true)),
+            (EDGE, (vec![ARM, EXETER, MAC], true)),
+            (GOOGLE_CLOUD, (vec![], true)),
+            (Name::from_static("nix"), (vec![ARM, EXETER, MAC], false)),
+            (Name::from_static("nix-darwin"), (vec![MAC], false)),
+            (NIXOS, (vec![ARM, EXETER], false)),
+            (Name::from_static("shell"), (vec![ARM, EXETER, MAC], false)),
         ]);
         assert_eq!(placed, stated);
     }
@@ -1351,6 +1366,41 @@ mod tests {
         assert_eq!(token(&CLOUDFLARE), Some("cloudflare-token"));
         assert_eq!(token(&GOOGLE_CLOUD), Some("google-token"));
         assert_eq!(token(&deployer), None);
+    }
+
+    #[test]
+    fn the_declaration_lists_each_component_the_command_runs_at_the_operators_site() {
+        let fixture = Fixture::new();
+        let locket = &fixture.files.lockets[&FIXTURE];
+        let tokens = BTreeMap::from([(CLOUDFLARE, "cloudflare-token".to_owned())]);
+        let run = command(locket, &fixture.release, &tokens).expect("the command's");
+        let declaration = fixture.declaration();
+        let operators: Vec<&Name> = (declaration.components.iter())
+            .filter(|(_, component)| component.operator)
+            .map(|(name, _)| name)
+            .collect();
+        let natives = native::components().map(|(name, ..)| name);
+        let mut expected: Vec<&Name> = run.keys().chain(&natives).collect();
+        expected.sort();
+        assert_eq!(operators, expected);
+        for (name, component) in &run {
+            let declared = &declaration.components[name];
+            assert_eq!(
+                (&declared.world, &declared.grants),
+                (&component.world, &component.grants)
+            );
+            assert!(!declared.settings.contains_key("token"), "`{name}`");
+        }
+        assert!(declaration.components[&CLOUDFLARE].hosts.is_empty());
+        assert!(!declaration.components[&SITE].operator);
+    }
+
+    #[test]
+    fn a_host_named_operator_is_refused() {
+        let mut fixture = Fixture::new();
+        let arm = fixture.locket().hosts[&ARM].clone();
+        fixture.locket().hosts.insert(OPERATOR, arm);
+        assert_matches!(fixture.declare(), Err(Error::ReservedHost(host)) if host == OPERATOR);
     }
 
     #[test]

@@ -63,7 +63,7 @@ use schema::database::{Database as _, Offset, Put, Record, Start, Subscription, 
 use schema::declaration::{Declaration, Envelope, Platform};
 use schema::kernel::{Declare, Diagnostic, State, Status};
 use schema::nix::{Attempt, Build, Switch};
-use schema::{Event, Name, Placement, Principal, TopicName};
+use schema::{Event, Name, Placement, Principal, Site, TopicName};
 use schema::{Request, native};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio_rustls::TlsConnector;
@@ -534,7 +534,7 @@ impl Command {
             self.machine.clone(),
             self.root.clone(),
         );
-        Arc::new(move |name, seed, _, components, directories| {
+        Arc::new(move |name, seed, relay, components, directories| {
             let hosts = Arc::clone(&hosts);
             let programs = Programs {
                 machine: machine.clone(),
@@ -549,12 +549,13 @@ impl Command {
                         BTreeSet::new(),
                     )
                     .await;
-                let builder = Kernel::operator(name, seed, components, endpoint, directories)
-                    .release(&hosts.release)
-                    .proc(programs)
-                    .clock(hosts.clock)
-                    .seed(hosts.seed)
-                    .sockets(hosts.reach(OPERATOR));
+                let builder =
+                    Kernel::operator(name, seed, relay, components, endpoint, directories)
+                        .release(&hosts.release)
+                        .proc(programs)
+                        .clock(hosts.clock)
+                        .seed(hosts.seed)
+                        .sockets(hosts.reach(OPERATOR));
                 anyhow::Ok(builder)
             }
             .boxed()
@@ -816,11 +817,11 @@ pub struct Client {
 }
 
 /// The component a request is sent to: one placed on a host, or one run by the sending client's
-/// own kernel, in the way the operator's kernel runs each provider that no host is declared to
-/// run.
+/// own kernel, in the way the operator's kernel runs each component the command runs.
 #[derive(Debug, Clone, Copy)]
 pub enum Target<'a> {
-    /// The placement's component, on its host.
+    /// The placement's component, on its host, or on the client's own kernel for the operator's
+    /// site.
     Placed(&'a Placement),
     /// The named component, on the client's own kernel.
     Here(&'a Name),
@@ -868,7 +869,7 @@ impl Client {
         request: impl Into<Message<R>>,
     ) -> schema::Result<Message<R::Response>> {
         let (host, component) = match to.into() {
-            Target::Placed(placement) => (Some(&placement.host), &placement.component),
+            Target::Placed(placement) => (placement.site.host(), &placement.component),
             Target::Here(component) => (None, component),
         };
         let sent = self.kernel.request(&self.sender, host, component, request);
@@ -1114,14 +1115,25 @@ impl Sim {
         }
     }
 
-    /// Returns the component of `placement`, which accesses the locket from its host's kernel.
+    /// Returns the component of `placement`, which accesses the locket from its host's kernel,
+    /// or, at the operator's site, from the operator's kernel, which first receives the running
+    /// declaration ([`Sim::declaration`]).
     ///
     /// # Panics
     ///
     /// Panics if the host's kernel is not running.
     #[must_use]
     pub fn component(&self, placement: &Placement) -> Client {
-        let host = &placement.host;
+        let Site::Host(host) = &placement.site else {
+            self.introduce();
+            return Client {
+                kernel: self.operator.clone(),
+                sender: placement.component.clone(),
+                database: self
+                    .database
+                    .client(Principal::Component(placement.clone())),
+            };
+        };
         let kernel = self.hosts.kernel(host);
         let database = self.hosts.database(host);
         let (Some(kernel), Some(database)) = (kernel, database) else {
@@ -1406,7 +1418,7 @@ impl Sim {
         let sender = Name::from_static(native::KERNEL);
         let principal = Principal::Component(Placement {
             component: sender.clone(),
-            host,
+            site: Site::Host(host),
         });
         let database = database.client(principal);
         Client {

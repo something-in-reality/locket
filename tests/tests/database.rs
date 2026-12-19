@@ -23,7 +23,7 @@ use schema::kernel::{Diagnostic, Ended, State, Status};
 use schema::native;
 use schema::nix::{Build, BuildError, BuildStage, Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, HOSTNAME};
-use schema::{Event as _, Hostname, Name, Placement, TopicName};
+use schema::{Event as _, Hostname, Name, Placement, Site, TopicName};
 use tests::guests::probe::bindings::test::probe::probe as guest;
 use tests::guests::probe::{Append, Read};
 use tests::{EPOCH, Exit, Sim, Verb, app, each_seed, host, locket};
@@ -64,7 +64,7 @@ const BETWEEN: Duration = Duration::from_secs(30);
 fn kernel(host: Name) -> Placement {
     Placement {
         component: KERNEL,
-        host,
+        site: Site::Host(host),
     }
 }
 
@@ -72,7 +72,7 @@ fn kernel(host: Name) -> Placement {
 fn placed(component: &str, host: Name) -> Placement {
     Placement {
         component: component.parse().expect("a component's name"),
-        host,
+        site: Site::Host(host),
     }
 }
 
@@ -835,7 +835,7 @@ async fn written(sim: &Sim, author: &Placement, put: Put<()>) {
 }
 
 /// Asserts that the database refuses `put` from `author`, whose grant lets it write the topic,
-/// because the topic's event type does not let its host write the key.
+/// because the topic's event type does not let its host write the key, or it has no host.
 async fn denied(sim: &Sim, author: &Placement, put: Put<()>) {
     let principal = schema::Principal::Component(author.clone());
     match sim
@@ -910,6 +910,43 @@ fn a_host_that_is_not_the_orderer_cannot_publish_a_certificate() {
         });
         denied(&sim, &guest, certificate.clone()).await;
         written(&sim, &cloud, certificate).await;
+    });
+}
+
+/// Returns `edge` at the operator's site, which the command runs.
+fn operators_edge() -> Placement {
+    Placement {
+        component: Name::from_static("edge"),
+        site: Site::Operator,
+    }
+}
+
+#[test]
+fn a_component_at_the_operators_site_reads_by_its_grants() {
+    each_seed(async || {
+        let sim = Sim::new(locket()).await;
+        let edge = sim.component(&operators_edge()).database();
+        let read = edge.subscribe(&Certificate::TOPIC, None, Start::All).await;
+        assert_matches!(read, Ok(_));
+        let author = schema::Principal::Component(operators_edge());
+        let refused = edge.subscribe(&Switch::TOPIC, None, Start::All).await;
+        assert_matches!(
+            refused,
+            Err(database::Error::Denied { author: denied, topic, how: Mode::Read })
+                if denied == author && topic == Switch::TOPIC
+        );
+    });
+}
+
+#[test]
+fn a_component_at_the_operators_site_writes_no_key_of_lockets_topics() {
+    each_seed(async || {
+        let sim = Sim::new(locket()).await;
+        let certificate = Put::set(&Certificate {
+            name: HOSTNAME,
+            chain: String::from("-----BEGIN CERTIFICATE-----"),
+        });
+        denied(&sim, &operators_edge(), certificate).await;
     });
 }
 

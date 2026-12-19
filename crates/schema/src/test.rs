@@ -4,7 +4,8 @@
 //! `cloud`, which runs the database and is the edge. The app `site` runs on `cloud` at
 //! `example.org`; `manifest`'s `test::locket` is its file as nix evaluates it. [`declaration`] is
 //! the declaration computed from it without the components of the release, under the root seed of
-//! the simulation with seed 0, as pinned by the crate `tests`.
+//! the simulation with seed 0, as pinned by the crate `tests`. Its native components run on every
+//! host and at the operator's site.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -127,6 +128,7 @@ pub fn declaration() -> Declaration {
             exports: vec![HTTP_HANDLER.to_owned()],
         },
         hosts: vec![CLOUD],
+        operator: false,
         hostnames: vec![HOSTNAME],
         settings: BTreeMap::new(),
         sealed: BTreeMap::new(),
@@ -139,6 +141,7 @@ pub fn declaration() -> Declaration {
             source: Source::Native,
             world,
             hosts: every.clone(),
+            operator: true,
             hostnames: Vec::new(),
             settings: BTreeMap::new(),
             sealed: BTreeMap::new(),

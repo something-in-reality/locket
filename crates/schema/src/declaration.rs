@@ -32,7 +32,8 @@ use zeroize::Zeroizing;
 use crate::database::{Hash, Put};
 use crate::edge::Destination;
 use crate::{
-    Event, Hostname, Name, ParseError, Placement, Principal, Result, Retention, TopicName, nix,
+    Event, Hostname, Name, ParseError, Placement, Principal, Result, Retention, Site, TopicName,
+    nix,
 };
 
 /// The format of the [`Declaration`] this crate reads and writes: the `format` of each
@@ -404,6 +405,9 @@ pub struct Component {
     pub world: World,
     /// The hosts that the component runs on, one instance on each.
     pub hosts: Vec<Name>,
+    /// Whether the component also runs at the operator's site, in the kernel of the command:
+    /// each native component, and each component of the release that the command runs.
+    pub operator: bool,
     /// The hostnames that the component serves: `edge` sends each request for one to its
     /// `wasi:http/handler`.
     pub hostnames: Vec<Hostname>,
@@ -423,6 +427,14 @@ impl Component {
     /// Returns whether the component runs on `host`.
     pub fn runs_on(&self, host: &str) -> bool {
         self.hosts.iter().any(|placed| placed == host)
+    }
+
+    /// Returns whether the component runs at `site`: on the host, or at the operator's site.
+    pub fn runs_at(&self, site: &Site) -> bool {
+        match site {
+            Site::Host(host) => self.runs_on(host),
+            Site::Operator => self.operator,
+        }
     }
 
     /// Returns the store path and derivation of the component's WebAssembly, if it is an app.
@@ -724,18 +736,18 @@ impl Declaration {
             .filter(move |built| seen.insert(&built.path))
     }
 
-    /// Returns whether the declaration assigns the component of `placement` to its host.
+    /// Returns whether the declaration assigns the component of `placement` to its site.
     pub fn places(&self, placement: &Placement) -> bool {
         self.components
             .get(placement.component.as_str())
-            .is_some_and(|component| component.runs_on(&placement.host))
+            .is_some_and(|component| component.runs_at(&placement.site))
     }
 
     /// Returns whether `principal` may send a request for `interface` to the component `target`.
     ///
-    /// The operator may send any request. A component may send it if the declaration assigns the
-    /// component to its host, its world imports `interface`, and `target` exports it, that is, if
-    /// a route binds its import to `target`.
+    /// The operator, the command, may send any request. A component may send it if the
+    /// declaration assigns the component to its site, its world imports `interface`, and
+    /// `target` exports it, that is, if a route binds its import to `target`.
     pub fn admits(&self, principal: &Principal, target: &str, interface: &str) -> bool {
         match principal {
             Principal::Operator => true,
@@ -748,7 +760,7 @@ impl Declaration {
         }
     }
 
-    /// Returns whether the component at `placement` is assigned to its host and has a grant to
+    /// Returns whether the component at `placement` is assigned to its site and has a grant to
     /// access `topic` with mode `how`.
     pub fn uses(&self, placement: &Placement, topic: &TopicName, how: Mode) -> bool {
         self.places(placement)
@@ -769,12 +781,12 @@ impl Declaration {
 
     /// Returns whether `principal` may append `put`, given that it has a grant for the put's
     /// topic. For one of locket's own topics, a put's value must be the topic's event and its key
-    /// the event's key, and a removal has no value; the operator may write any key, and a
-    /// component only a key that its host may write under the rule of the topic's event
-    /// ([`Event::writes`]). A put to any other topic is allowed.
+    /// the event's key, and a removal has no value; the operator may write any key, a component
+    /// on a host only a key that its host may write under the rule of the topic's event
+    /// ([`Event::writes`]), and a component at the operator's site none. A put to any other
+    /// topic is allowed.
     pub fn writes<B>(&self, principal: &Principal, put: &Put<B>) -> bool {
-        let host = principal.placement().map(|placement| &placement.host);
-        crate::writes(self, host, put)
+        crate::writes(self, principal, put)
     }
 }
 
@@ -1033,16 +1045,18 @@ mod tests {
         let interfaces: BTreeSet<&String> = worlds
             .flat_map(|world| world.imports.iter().chain(&world.exports))
             .collect();
+        let hosts = declaration.hosts.keys().cloned().map(Site::Host);
+        let sites: Vec<Site> = hosts.chain([Site::Operator]).collect();
         for (name, sender) in components {
-            for host in declaration.hosts.keys() {
+            for site in &sites {
                 let placement = Placement {
                     component: name.clone(),
-                    host: host.clone(),
+                    site: site.clone(),
                 };
                 let principal = Principal::Component(placement);
                 for (target, exporter) in components {
                     for &interface in &interfaces {
-                        let routed = sender.runs_on(host)
+                        let routed = sender.runs_at(site)
                             && sender.world.imports.contains(interface)
                             && exporter.world.exports.contains(interface);
                         let admitted = declaration.admits(&principal, target, interface);
@@ -1114,7 +1128,7 @@ mod tests {
     fn kernel(host: &Name) -> Principal {
         Principal::Component(Placement {
             component: Name::from_static(KERNEL),
-            host: host.clone(),
+            site: Site::Host(host.clone()),
         })
     }
 
@@ -1254,6 +1268,30 @@ mod tests {
     }
 
     #[test]
+    fn a_component_at_the_operators_site_writes_no_key_of_lockets_topics() {
+        let declaration = crate::test::declaration();
+        let operators = Principal::Component(Placement {
+            component: Name::from_static(KERNEL),
+            site: Site::Operator,
+        });
+        let guest = crate::encode(&crate::test::status(&declaration, &GUEST));
+        for put in [
+            put(&Status::TOPIC, Some("guest"), Some(guest)),
+            put(&Diagnostic::TOPIC, None, None),
+            put(&Envelope::TOPIC, None, None),
+        ] {
+            assert!(!declaration.writes(&operators, &put), "`{}`", put.topic);
+            assert!(
+                declaration.writes(&Principal::Operator, &put),
+                "`{}`",
+                put.topic
+            );
+        }
+        let notes = TopicName::from_static("site.notes.v1");
+        assert!(declaration.writes(&operators, &put(&notes, Some("a"), Some(vec![1]))));
+    }
+
+    #[test]
     fn a_read_grant_reads_and_a_write_grant_reads_and_writes() {
         let named = TopicName::from_static("site.uploads.v1");
         let granted = |mode| BTreeMap::from([(named.clone(), mode)]);
@@ -1340,7 +1378,7 @@ mod tests {
     #[test]
     fn the_format_belongs_to_the_declarations_shape() {
         let shape = hex(&crate::schema_hash::<Declaration>());
-        expect!["format 1: 6905a52ecaeaa36d"].assert_eq(&format!("format {FORMAT}: {shape}"));
+        expect!["format 1: a0eb489b779aa8c0"].assert_eq(&format!("format {FORMAT}: {shape}"));
     }
 
     #[test]
@@ -1348,11 +1386,11 @@ mod tests {
         expect![[r#"
             Envelope 508384c7573d03f6
             System 041a81326827d4dc
-            Declaration 6905a52ecaeaa36d
+            Declaration a0eb489b779aa8c0
             Host 3d9f505c5c9abad6
             Platform 4ca45adfd164c8cd
             Machine b8be30b0b91c6c78
-            Component 2aab09367c65a3db
+            Component 1351a3712e6fb7ff
             Source 7b97a36c0cd0e7c5
             World 8f906a1f47187c91
             Item 4c937fd54c0dc375

@@ -321,7 +321,7 @@ mod tests {
         let client = database.client(Principal::Operator);
         let author = Principal::Component(schema::Placement {
             component: Name::from_static(native::KERNEL),
-            host: CLOUD,
+            site: schema::Site::Host(CLOUD),
         });
         let line = Diagnostic {
             component: Name::from_static(native::KERNEL),

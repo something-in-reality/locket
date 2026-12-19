@@ -7,7 +7,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use schema::database::{Hash, Item, Offset, Put, Record, Start};
-use schema::{Name, Placement, Principal, TopicName, native};
+use schema::{Name, Placement, Principal, Site, TopicName, native};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -26,7 +26,7 @@ const ANSWER: Duration = Duration::from_secs(5);
 pub(crate) fn author(host: &Name) -> Principal {
     Principal::Component(Placement {
         component: Name::from_static(native::DATABASE),
-        host: host.clone(),
+        site: Site::Host(host.clone()),
     })
 }
 

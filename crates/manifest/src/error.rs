@@ -66,6 +66,10 @@ pub enum Error {
     /// An app has the name of a component of locket's release, or of a native component.
     #[error("app name `{0}` is reserved for a component of locket")]
     Reserved(Name),
+    /// A host has the name of the operator's site, [`OPERATOR`](schema::OPERATOR), which a
+    /// principal's text and the seeds of the operator's components use.
+    #[error("host name `{0}` is reserved for the operator's site")]
+    ReservedHost(Name),
     /// An app's `component.toml` specifies where it runs; for an app, only the locket's file
     /// may specify that.
     #[error("unexpected key `runs` in `component.toml` of app `{0}`")]

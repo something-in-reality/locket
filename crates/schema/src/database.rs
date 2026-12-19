@@ -609,7 +609,7 @@ mod tests {
     #[test]
     fn schemas() {
         expect![[r#"
-            Record 93e9f284c06fe6bc
+            Record ff2569093e377a25
             Put 98b60248a1ff6136
             Offset c10094b6072d260a
             Hash dd4363a16c5b5741
@@ -617,7 +617,7 @@ mod tests {
             Expected 7fbefeeb335a33d2
             Conflict c41715d7ecd23734
             Start 6c10467ae7591d8e
-            Item 280490b4556664aa
+            Item ec3b534adc2b8c95
             Append 621e0c188e824124
             Subscribe f2550ca15b9bcd6b
             Read 4ee3c36702bed291

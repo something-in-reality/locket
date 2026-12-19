@@ -132,7 +132,7 @@ mod tests {
     use schema::database::Body;
     use schema::kernel::Status;
     use schema::test::{CLOUD, GUEST, SITE, declaration, status};
-    use schema::{Event as _, Placement};
+    use schema::{Event as _, Placement, Site};
 
     use super::*;
 
@@ -149,7 +149,7 @@ mod tests {
     fn site() -> Principal {
         Principal::Component(Placement {
             component: SITE,
-            host: CLOUD,
+            site: Site::Host(CLOUD),
         })
     }
 
@@ -206,7 +206,7 @@ mod tests {
         let kernel = |host| {
             Principal::Component(Placement {
                 component: schema::Name::from_static(schema::native::KERNEL),
-                host,
+                site: Site::Host(host),
             })
         };
         let guest = status(&declaration, &GUEST);

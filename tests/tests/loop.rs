@@ -9,7 +9,7 @@ use std::time::Duration;
 use schema::database::Record;
 use schema::kernel::Status;
 use schema::test::{CLOUD, GUEST, LAPTOP};
-use schema::{Name, Placement, TopicName};
+use schema::{Name, Placement, Site, TopicName};
 use tests::guests::prover::Check;
 use tests::guests::prover::bindings::verify::prover::prover::Proof;
 use tests::{Exit, Fault, Op, Sim, Verb, app, each_seed, locket};
@@ -72,7 +72,7 @@ fn a_request_answers_the_same_on_this_host_or_another() {
             .await;
         let placed = |component: &str, host| Placement {
             component: component.parse().expect("a component's name"),
-            host,
+            site: Site::Host(host),
         };
         let client = sim.component(&placed("client", GUEST));
         let check = || Check {

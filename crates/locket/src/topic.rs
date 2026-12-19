@@ -9,7 +9,7 @@ use std::task::{Context, Poll, ready};
 
 use futures::Stream;
 use schema::database::{Body, Conflict, Expected, Hash, Item, Offset, Put, Record, Start};
-use schema::{Error, Placement, Principal, Result, TopicName};
+use schema::{Error, Placement, Principal, Result, Site, TopicName};
 use wit_bindgen::{
     FutureReader, FutureWriter, JoinHandle, StreamReader, StreamResult, StreamWriter,
 };
@@ -296,7 +296,7 @@ impl Stream for Items {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Reject`] for an event whose author is not a valid component and host name,
+/// Returns [`Error::Reject`] for an event whose author is not a valid component and site name,
 /// whose body's hash is not 32 bytes, or whose time is before the Unix epoch or out of range.
 fn item_of(topic: &TopicName, item: wit::Item) -> Result<Item> {
     let event = match item {
@@ -306,7 +306,10 @@ fn item_of(topic: &TopicName, item: wit::Item) -> Result<Item> {
     let author = match event.author {
         wit::Principal::Component(placement) => Principal::Component(Placement {
             component: placement.component.parse()?,
-            host: placement.host.parse()?,
+            site: match placement.site {
+                wit::Site::Host(host) => Site::Host(host.parse()?),
+                wit::Site::Operator => Site::Operator,
+            },
         }),
         wit::Principal::Operator => Principal::Operator,
     };
@@ -381,7 +384,7 @@ mod tests {
     fn an_event_whose_author_body_or_time_does_not_parse_is_refused() {
         let unnamed = wit::Principal::Component(wit::Placement {
             component: "Not a name".to_owned(),
-            host: "cloud".to_owned(),
+            site: wit::Site::Host("cloud".to_owned()),
         });
         let hash = || Hash::of(b"a").0.to_vec();
         let refused = [

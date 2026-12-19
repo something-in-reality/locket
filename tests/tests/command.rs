@@ -13,7 +13,7 @@ use schema::kernel::Status;
 use schema::native;
 use schema::nix::Switch;
 use schema::test::{CLOUD, GUEST, HOSTNAME, LAPTOP};
-use schema::{Event as _, Hostname, Name, Placement};
+use schema::{Event as _, Hostname, Name, Placement, Site};
 use serde_json::{Value, json};
 use tests::{Exit, Op, Refusal, Sim, Verb, app, each_seed, expect, host, locket, machine};
 
@@ -71,7 +71,7 @@ fn deploy(yes: bool) -> Verb {
 fn kernel(host: Name) -> Placement {
     Placement {
         component: Name::from_static(native::KERNEL),
-        host,
+        site: Site::Host(host),
     }
 }
 
@@ -305,9 +305,11 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + host cloud: aarch64-linux on google-cloud acme {"machine-type":"c4a-standard-1","zone":"australia-southeast1-b"}
             + host guest: aarch64-linux
             + host laptop: aarch64-darwin
-            + component database: on cloud, guest, laptop
-            + component edge: on cloud, guest, laptop
-            + component kernel: on cloud, guest, laptop
+            + component cloudflare: at the operator's site
+            + component database: on cloud, guest, laptop and at the operator's site
+            + component edge: on cloud, guest, laptop and at the operator's site
+            + component google-cloud: at the operator's site
+            + component kernel: on cloud, guest, laptop and at the operator's site
             + component nix: on guest, laptop
             + component nix-darwin: on laptop
             + component nixos: on cloud, guest
@@ -323,7 +325,9 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + builders: guest (aarch64-linux), laptop (aarch64-darwin)
             + database: cloud
             + edges: cloud
+            + grants cloudflare: http api.cloudflare.com
             + grants edge: state; sockets; topics locket.certificate.v4 write
+            + grants google-cloud: http oauth2.googleapis.com, compute.googleapis.com, storage.googleapis.com, cloudresourcemanager.googleapis.com, iam.googleapis.com
             + grants nix: unsafe; topics locket.build.v3 write
             + grants nix-darwin: unsafe; topics locket.switch.v4 write
             + grants nixos: unsafe; topics locket.switch.v4 write

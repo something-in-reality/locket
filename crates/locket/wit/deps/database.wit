@@ -19,17 +19,26 @@ interface database {
     /// The BLAKE3 hash of a body: 32 bytes.
     type hash = list<u8>;
 
-    /// A component on a host.
+    /// Where a component runs.
+    variant site {
+        /// The host named.
+        host(string),
+        /// The operator's site: the kernel of the command, which runs the components the
+        /// declaration lists there.
+        operator,
+    }
+
+    /// A component at a site.
     record placement {
         component: string,
-        host: string,
+        site: site,
     }
 
     /// Who an event is of.
     variant principal {
-        /// A component, on the host named.
+        /// A component, at the site named.
         component(placement),
-        /// Whoever holds the locket's key.
+        /// The operator: the command itself.
         operator,
     }
 

@@ -13,7 +13,7 @@ use schema::declaration::{Declaration, World};
 use schema::kernel::{Ended, State};
 use schema::native;
 use schema::test::GUEST;
-use schema::{Name, Placement};
+use schema::{Name, Placement, Site};
 use tests::guests::probe::{Allocate, Arguments, Now, Random, Settings};
 use tests::{Sim, app, each_seed, locket};
 
@@ -57,7 +57,7 @@ fn with_app(name: &str) -> Locket {
 fn placed(component: &str) -> Placement {
     Placement {
         component: component.parse().expect("a component's name"),
-        host: GUEST,
+        site: Site::Host(GUEST),
     }
 }
 
@@ -74,7 +74,7 @@ async fn probed(component: &str) -> (Sim, Placement) {
 /// Returns the state of `placement` in its host's status once `holds` returns true for it.
 async fn state(sim: &Sim, placement: &Placement, holds: impl Fn(&State) -> bool) -> State {
     sim.until(async || {
-        let status = sim.status(&placement.host).await?;
+        let status = sim.status(placement.site.host()?).await?;
         let state = status.components.get(&placement.component)?;
         holds(state).then(|| state.clone())
     })
@@ -91,7 +91,7 @@ async fn unstated_world(sim: &Sim, probe: &Placement, edit: impl FnOnce(&mut Wor
     });
     let kernel = Placement {
         component: Name::from_static(native::KERNEL),
-        host: GUEST,
+        site: Site::Host(GUEST),
     };
     let handed = sim.operator().call(&kernel, handed).await;
     assert_matches!(handed, Ok(_));

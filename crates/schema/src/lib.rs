@@ -82,14 +82,16 @@ pub trait Request: Serialize + DeserializeOwned + Schema + Send + 'static {
 /// The sender of a request, as verified by the kernel that delivers it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
 pub enum Principal {
-    /// A component on the named host.
+    /// A component at its site: on a host, or at the operator's site, in the command's kernel.
     Component(Placement),
-    /// The operator: anyone who has the locket's key.
+    /// The operator: the command itself. In the command's kernel, its own component `kernel`,
+    /// which sends the command's requests, and the command's client of the database; to any other
+    /// kernel, a request from the locket's key whose sender is `kernel`.
     Operator,
 }
 
 impl Principal {
-    /// Returns the component and its host if the principal is a component, otherwise `None`.
+    /// Returns the component and its site if the principal is a component, otherwise `None`.
     pub fn placement(&self) -> Option<&Placement> {
         match self {
             Principal::Component(placement) => Some(placement),
@@ -99,11 +101,12 @@ impl Principal {
 }
 
 impl fmt::Display for Principal {
-    /// Writes the principal, as `component:database@exeter` or `operator`.
+    /// Writes the principal, as `component:database@exeter`, `component:edge@operator` or
+    /// `operator`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Principal::Component(placement) => {
-                write!(f, "component:{}@{}", placement.component, placement.host)
+                write!(f, "component:{}@{}", placement.component, placement.site)
             }
             Principal::Operator => f.write_str("operator"),
         }
@@ -120,15 +123,16 @@ impl FromStr for Principal {
     /// Returns [`ParseError`] if the text is not a principal.
     fn from_str(s: &str) -> Result<Principal, ParseError> {
         let invalid =
-            || ParseError::new("principal: `component:<component>@<host>` or `operator`", s);
+            || ParseError::new("principal: `component:<component>@<site>` or `operator`", s);
         Ok(match s.split_once(':') {
             None if s == "operator" => Principal::Operator,
             Some(("component", placement)) => {
-                let (component, host) = placement.split_once('@').ok_or_else(invalid)?;
-                let name = |name: &str| name.parse().map_err(|error| invalid().with_source(error));
+                let (component, site) = placement.split_once('@').ok_or_else(invalid)?;
                 Principal::Component(Placement {
-                    component: name(component)?,
-                    host: name(host)?,
+                    component: component
+                        .parse()
+                        .map_err(|error| invalid().with_source(error))?,
+                    site: site.parse().map_err(|error| invalid().with_source(error))?,
                 })
             }
             _ => return Err(invalid()),
@@ -158,13 +162,73 @@ pub mod setting {
     }
 }
 
-/// A component on one of its hosts.
+/// A component at one of its sites.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
 pub struct Placement {
     /// The component's name in the declaration.
     pub component: Name,
-    /// The host's name in the declaration.
-    pub host: Name,
+    /// Where it runs.
+    pub site: Site,
+}
+
+/// Where a component runs: on a host, or at the operator's site, in the kernel of the command,
+/// which runs each component the declaration lists there.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
+pub enum Site {
+    /// The host of this name in the declaration.
+    Host(Name),
+    /// The operator's site.
+    Operator,
+}
+
+/// The name of the operator's site, [`Site::Operator`], in a principal's text and in the path of
+/// the seeds of its components: `operator`. No host has this name.
+pub const OPERATOR: Name = Name::from_static("operator");
+
+impl Site {
+    /// Returns the site's name: the host's, or [`OPERATOR`]. The seed of a component at the site
+    /// is the site's child of the locket's seed by this name, then the component's.
+    pub fn name(&self) -> &Name {
+        static NAMED: Name = OPERATOR;
+        match self {
+            Site::Host(host) => host,
+            Site::Operator => &NAMED,
+        }
+    }
+
+    /// Returns the host, or `None` for the operator's site.
+    pub fn host(&self) -> Option<&Name> {
+        match self {
+            Site::Host(host) => Some(host),
+            Site::Operator => None,
+        }
+    }
+}
+
+impl fmt::Display for Site {
+    /// Writes the site's [`name`](Site::name).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name().as_str())
+    }
+}
+
+impl FromStr for Site {
+    type Err = identity::Error;
+
+    /// Parses a site in the form written by [`Display`](fmt::Display): [`OPERATOR`] is the
+    /// operator's site, and any other name a host.
+    ///
+    /// # Errors
+    ///
+    /// Returns `identity`'s error if the text is not a name.
+    fn from_str(s: &str) -> Result<Site, identity::Error> {
+        let name: Name = s.parse()?;
+        Ok(if name == OPERATOR {
+            Site::Operator
+        } else {
+            Site::Host(name)
+        })
+    }
 }
 
 /// The reason a request has no response: the `error` of `locket:kernel/types`, which every
@@ -409,13 +473,23 @@ pub fn retention() -> [(TopicName, Retention); 6] {
     own().map(|own| (own.topic, own.retention))
 }
 
-/// Returns whether `declaration` allows `put` by a component on `host`, or by the operator if
-/// `host` is `None`. For one of locket's own topics, the topic's [`Own::writes`] decides; a put
-/// to any other topic is allowed.
-fn writes<B>(declaration: &Declaration, host: Option<&Name>, put: &database::Put<B>) -> bool {
+/// Returns whether `declaration` allows `put` by `principal`. For one of locket's own topics, the
+/// topic's [`Own::writes`] decides for the operator and for a component on a host, by its host;
+/// a component at the operator's site has no host, so it writes none of their keys. A put to any
+/// other topic is allowed.
+fn writes<B>(declaration: &Declaration, principal: &Principal, put: &database::Put<B>) -> bool {
     let mut own = own().into_iter();
-    own.find(|own| own.topic == put.topic)
-        .is_none_or(|own| (own.writes)(declaration, host, put.key.as_deref(), put.value.as_deref()))
+    let Some(own) = own.find(|own| own.topic == put.topic) else {
+        return true;
+    };
+    let host = match principal {
+        Principal::Operator => None,
+        Principal::Component(placement) => match &placement.site {
+            Site::Host(host) => Some(host),
+            Site::Operator => return false,
+        },
+    };
+    (own.writes)(declaration, host, put.key.as_deref(), put.value.as_deref())
 }
 
 /// Returns the postcard encoding of `value`.
@@ -489,11 +563,15 @@ mod tests {
 
     #[test]
     fn a_principal_round_trips_through_its_text() {
-        let site = Principal::Component(Placement {
-            component: SITE,
-            host: CLOUD,
-        });
-        for principal in [site, Principal::Operator] {
+        let placed = |site| {
+            Principal::Component(Placement {
+                component: SITE,
+                site,
+            })
+        };
+        let (hosted, operators) = (placed(Site::Host(CLOUD)), placed(Site::Operator));
+        assert_eq!(operators.to_string(), "component:site@operator");
+        for principal in [hosted, operators, Principal::Operator] {
             let read = principal.to_string().parse::<Principal>();
             assert_eq!(read.expect("a principal's text"), principal);
         }
@@ -600,10 +678,11 @@ mod tests {
     #[test]
     fn schemas() {
         expect![[r#"
-            Principal 4fde73f00081cc7d
-            Placement 2db939e9575e3023
+            Principal a383eba85c7cb352
+            Placement 3fbf99a603d6c84c
+            Site 1df5d9d587ca7064
             Error 85f31568386043f4
         "#]]
-        .assert_eq(&schemas!(Principal, Placement, Error));
+        .assert_eq(&schemas!(Principal, Placement, Site, Error));
     }
 }

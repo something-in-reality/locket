@@ -13,7 +13,7 @@ use schema::nix::Stage::Fetching;
 use schema::nix::narinfo::{CacheKey, NarInfo};
 use schema::nix::{Build, BuildError, Exited, Narinfo, Switch};
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE, path};
-use schema::{Event as _, Name, Placement};
+use schema::{Event as _, Name, Placement, Site};
 use tests::{Exit, Sim, Verb, each_seed, locket};
 
 /// The component that builds, as the release names it.
@@ -37,7 +37,7 @@ fn deploy() -> Verb {
 fn nix(host: Name) -> Placement {
     Placement {
         component: NIX,
-        host,
+        site: Site::Host(host),
     }
 }
 

@@ -1,11 +1,12 @@
 //! [`Inner`]: a kernel's state, and the kernel's single operation: delivering a request from a
 //! principal to a component's export if the declaration admits it.
 //!
-//! A kernel runs the components of its [`Assignment`], which act as its principal ([`Identity`]),
-//! and admits requests by its membership, the declaration it applies. A host's kernel derives its
-//! assignment from that declaration and its host's name, and its components act as themselves on
-//! the host. The operator's kernel is given its assignment, and its components act as the
-//! operator.
+//! A kernel runs the components of its [`Assignment`], each acting as itself at the kernel's site
+//! ([`Identity`]), and admits requests by its membership, the declaration it applies. A host's
+//! kernel derives its assignment from that declaration and its host's name, and its components
+//! act as themselves on the host. The operator's kernel is given its assignment, and its
+//! components act as themselves at the operator's site; its own component, `kernel`, which sends
+//! the command's requests, is the operator.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -15,13 +16,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use futures::future::BoxFuture;
-use identity::{Credential, EndpointId, Host, Id, Locket, Seed};
+use identity::{Credential, EndpointId, Host, Id, Locket, RelayUrl, Seed};
 use parking_lot::Mutex;
 use schema::declaration::{Declaration, Envelope, Source, Unopened};
 use schema::interface::http::{CLIENT as HTTP_CLIENT, HANDLER as HTTP_HANDLER};
 use schema::kernel::{Diagnostic, Ended, State, Status};
 use schema::native;
-use schema::{Error, Name, Placement, Principal, Result};
+use schema::{Error, Name, OPERATOR, Placement, Principal, Result, Site};
 use tokio::sync::{Notify, mpsc, watch};
 
 use crate::assignment::{Assignment, At};
@@ -41,8 +42,9 @@ type Raw = Message<Vec<u8>>;
 /// lost and counted in the component's next diagnostic.
 const DIAGNOSTICS: usize = 256;
 
-/// The identity of a kernel: the principal its components act as, and the keys they use. A host's
-/// kernel uses its host's credential; the operator's kernel uses the locket's key.
+/// The identity of a kernel: the site its components act at, and the seeds of their keys. A
+/// host's kernel uses its host's credential; the operator's kernel uses the locket's key, and the
+/// seed of the operator's site derived from it.
 pub(crate) enum Identity {
     /// The kernel of the host with this credential.
     Host(Credential<Host>),
@@ -50,30 +52,65 @@ pub(crate) enum Identity {
     Operator {
         /// The locket's name.
         locket: Name,
-        /// The locket's seed, shared by the signers of all its components.
-        seed: Arc<Seed<Locket>>,
+        /// The locket's seed: its id verifies declarations, and its endpoint key is the
+        /// operator's.
+        seed: Seed<Locket>,
+        /// The seed of the operator's site, the locket's seed's child [`OPERATOR`], from which
+        /// each of its components' seeds is derived.
+        site: Seed<Host>,
+        /// The locket's relay, which issues its components' tokens, if the locket has one.
+        relay: Option<RelayUrl>,
     },
 }
 
 impl Identity {
-    /// Returns the principal the component `component` of this kernel acts as.
-    pub(crate) fn principal(&self, component: &Name) -> Principal {
-        match self {
-            Identity::Host(credential) => Principal::Component(Placement {
-                component: component.clone(),
-                host: credential.names().host.clone(),
-            }),
-            Identity::Operator { .. } => Principal::Operator,
+    /// Returns the identity of the operator's kernel of the locket `locket`, whose seed is `seed`
+    /// and whose relay is `relay`.
+    pub(crate) fn operator(locket: Name, seed: Seed<Locket>, relay: Option<RelayUrl>) -> Identity {
+        let site = seed.child(&OPERATOR);
+        Identity::Operator {
+            locket,
+            seed,
+            site,
+            relay,
         }
     }
 
-    /// Returns the P-256 key of the component `component` of this kernel: derived from the
-    /// component's seed on a host, and the locket's key on the operator's kernel, whose
-    /// components act as the operator.
-    pub(crate) fn p256_key(&self, component: &Name) -> p256::ecdsa::SigningKey {
+    /// Returns the site of the kernel's components: its host, or the operator's site.
+    pub(crate) fn site(&self) -> Site {
         match self {
-            Identity::Host(credential) => credential.seed().component(component).p256_key(),
-            Identity::Operator { seed, .. } => seed.p256_key(),
+            Identity::Host(credential) => Site::Host(credential.names().host.clone()),
+            Identity::Operator { .. } => Site::Operator,
+        }
+    }
+
+    /// Returns the seed of the kernel's site, from which the seed of each of its components is
+    /// derived ([`Seed::component`]), and with which the items sealed to them open.
+    pub(crate) fn seed(&self) -> &Seed<Host> {
+        match self {
+            Identity::Host(credential) => credential.seed(),
+            Identity::Operator { site, .. } => site,
+        }
+    }
+
+    /// Returns the locket's relay, which issues the tokens of the kernel's components, if the
+    /// locket has one.
+    pub(crate) fn relay(&self) -> Option<&RelayUrl> {
+        match self {
+            Identity::Host(credential) => credential.relay(),
+            Identity::Operator { relay, .. } => relay.as_ref(),
+        }
+    }
+
+    /// Returns the principal the component `component` of this kernel acts as: the component at
+    /// the kernel's site, or, for the operator's kernel's own component `kernel`, the operator.
+    pub(crate) fn principal(&self, component: &Name) -> Principal {
+        match self {
+            Identity::Host(_) => Principal::Component(Placement {
+                component: component.clone(),
+                site: self.site(),
+            }),
+            Identity::Operator { .. } => operators(component),
         }
     }
 
@@ -115,6 +152,20 @@ impl Identity {
             Identity::Host(_) => applied?.hosts.get(host).map(|listed| listed.id.into()),
             Identity::Operator { seed, .. } => Some(seed.child(host).id().into()),
         }
+    }
+}
+
+/// Returns the principal of the component `component` of the operator's kernel: the operator for
+/// the kernel's own component, `kernel`, which sends the command's requests, and otherwise the
+/// component at the operator's site.
+fn operators(component: &Name) -> Principal {
+    if component.as_str() == native::KERNEL {
+        Principal::Operator
+    } else {
+        Principal::Component(Placement {
+            component: component.clone(),
+            site: Site::Operator,
+        })
     }
 }
 
@@ -496,7 +547,8 @@ impl Inner {
 
     /// Handles `request` from the endpoint `peer`, a member, and returns the response. The
     /// request's principal is its sender on the host the declaration lists with the peer's key,
-    /// or the operator if the peer's key is the locket's key.
+    /// or, if the peer's key is the locket's key, the sender of the operator's kernel
+    /// ([`Inner::principal`]).
     ///
     /// # Errors
     ///
@@ -513,21 +565,22 @@ impl Inner {
     }
 
     /// Returns the principal of `component` at the endpoint `peer`, if the peer is a member: the
-    /// component on the host the declaration lists with the peer's key, or the operator if the
-    /// peer's key is the locket's key. The only member of a kernel that has no declaration is the
-    /// operator.
+    /// component on the host the declaration lists with the peer's key, or, if the peer's key is
+    /// the locket's key, the operator for its component `kernel` and the component at the
+    /// operator's site for any other. The only member of a kernel that has no declaration is the
+    /// operator's kernel.
     pub(crate) fn principal(&self, peer: EndpointId, component: &Name) -> Option<Principal> {
         match self.host_of(peer) {
             Some(host) => Some(Principal::Component(Placement {
                 component: component.clone(),
-                host,
+                site: Site::Host(host),
             })),
-            None => self.operator(peer).then_some(Principal::Operator),
+            None => self.operator(peer).then(|| operators(component)),
         }
     }
 
-    /// Admits `request` from `principal` if the principal is the operator, or if the applied
-    /// declaration admits it.
+    /// Admits `request` from `principal` if the principal is the operator, the command, or if
+    /// the applied declaration admits it.
     ///
     /// # Errors
     ///

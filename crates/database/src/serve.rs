@@ -1,15 +1,15 @@
 //! The requests an instance answers. Those of `locket:database/peer`, and who may send each:
-//! `append`, `subscribe` and `read` from any host's `database`, for an author on its own host, or
-//! from the operator, for the operator, to the primary; `follow` and `fetch` from a follower's
-//! `database`, to the primary; and `offset` from the primary's `database`, to a follower. Those
-//! of `locket:database/database` ([`operation`]), each the operation of the principal that sent it.
+//! `append`, `subscribe` and `read` from the instance of `database` at any site, for an author of
+//! its own kernel, to the primary; `follow` and `fetch` from a follower's `database`, to the
+//! primary; and `offset` from the primary's `database`, to a follower. Those of
+//! `locket:database/database` ([`operation`]), each the operation of the principal that sent it.
 
 use std::sync::Arc;
 
 use futures::StreamExt as _;
 use schema::Request as _;
 use schema::database::{Append, Database as _, Read, Subscribe};
-use schema::{Error as Refused, Name, Principal, TopicName, native};
+use schema::{Error as Refused, Principal, Site, TopicName, native};
 use serde::Serialize;
 
 use crate::client::{Client, Items};
@@ -41,14 +41,13 @@ pub(crate) async fn handle(
         primary.ok_or_else(|| Refused::Retry("`database` here is not the primary".into()))
     };
     let declared = |role: Role| -> schema::Result<()> {
-        let host = speaker
-            .as_ref()
-            .ok_or_else(|| refused("the operator is not a member"))?;
         let declared = declaration.as_deref();
-        if declared.and_then(|declaration| Role::of(declaration, Some(host))) == Some(role) {
+        if declared.and_then(|declaration| Role::of(declaration, speaker.host())) == Some(role) {
             Ok(())
         } else {
-            Err(refused(&format!("`{host}` is not the database's {role:?}")))
+            Err(refused(&format!(
+                "`{speaker}` is not the database's {role:?}"
+            )))
         }
     };
     match function {
@@ -175,34 +174,33 @@ pub(crate) async fn operation(
     }
 }
 
-/// Returns the host whose `database` sent a request, or `None` for the operator.
+/// Returns the site whose `database` sent a request.
 ///
 /// # Errors
 ///
 /// Returns [`schema::Error::Reject`] for any other sender.
-fn speaker(from: &Principal) -> schema::Result<Option<Name>> {
+fn speaker(from: &Principal) -> schema::Result<Site> {
     match from {
-        Principal::Operator => Ok(None),
         Principal::Component(placement) if placement.component.as_str() == native::DATABASE => {
-            Ok(Some(placement.host.clone()))
+            Ok(placement.site.clone())
         }
-        Principal::Component(_) => {
+        Principal::Component(_) | Principal::Operator => {
             Err(refused(&format!("{from} is not an instance of `database`")))
         }
     }
 }
 
-/// Returns whether the instance on `speaker`, or the operator, may speak for `author`: a host's
-/// instance for its own components, and the operator for itself.
+/// Returns whether the instance at `speaker` may speak for `author`: an instance for the
+/// principals of its own kernel, which are the components at its site and, at the operator's
+/// site, the operator, whose client of the database the command's kernel runs.
 ///
 /// # Errors
 ///
 /// Returns [`schema::Error::Reject`] where it may not.
-fn spoken(speaker: &Option<Name>, author: &Principal) -> schema::Result<()> {
-    let own = match (speaker, author) {
-        (None, Principal::Operator) => true,
-        (Some(host), Principal::Component(placement)) => placement.host == *host,
-        _ => false,
+fn spoken(speaker: &Site, author: &Principal) -> schema::Result<()> {
+    let own = match author {
+        Principal::Component(placement) => placement.site == *speaker,
+        Principal::Operator => *speaker == Site::Operator,
     };
     if own {
         Ok(())

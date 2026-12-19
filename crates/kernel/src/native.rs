@@ -250,6 +250,7 @@ mod tests {
                 exports: vec![ECHO.to_owned()],
             },
             hosts: hosts.to_vec(),
+            operator: true,
             hostnames: Vec::new(),
             settings: BTreeMap::new(),
             sealed: BTreeMap::new(),
@@ -285,6 +286,7 @@ mod tests {
         let kernel = Kernel::operator(
             LOCKET,
             locket,
+            None,
             components.clone(),
             endpoint,
             directories(&directory),
@@ -348,7 +350,7 @@ mod tests {
         );
         let from = Principal::Component(schema::Placement {
             component: echo(),
-            host: CLOUD,
+            site: schema::Site::Host(CLOUD),
         });
         assert_eq!(
             *echoes[&GUEST].handled.lock(),

@@ -164,8 +164,10 @@ A locket is a directory that is also a standard flake.
 `schema::Declaration` contains a serial number; each host with its key, platform, system (a store
 path and its derivation), machine and what its modules serve; the database's hosts and replicas,
 its bucket, the builders with the platforms they build and the keys that sign their caches, and
-the edges; each component with its source, world, hosts, hostnames,
-settings, items and grants; and each topic with its retention.
+the edges; each component with its source, world, hosts, whether it runs at the operator's site,
+hostnames, settings, items and grants; and each topic with its retention. The components at the
+operator's site are those the command runs, listed by the rule that chooses them, and the native
+components; the vendor tokens the command gives its own kernel are in no declaration.
 
 - It is a function of the files and of the resources that exist. A declaration equal to the one
   running is not signed again. A locket's first declaration has serial 1.
@@ -240,8 +242,11 @@ It guarantees that a component reaches nothing outside its world, that every req
 principal that cannot be forged, that a component that fails is restarted, and that the host runs
 exactly what the newest signed declaration specifies.
 
-- A principal is a component on a host, or the *operator*. The kernel identifies the principal of
-  every request, and `database` records the principal as the author of every event.
+- A principal is a component on a host or at the operator's site, or the *operator*: the command
+  itself. The kernel identifies the principal of every request, and `database` records the
+  principal as the author of every event. A request from the locket's key is the operator's if
+  its sender is `kernel`, and otherwise its sender's at the operator's site, written
+  `component:<component>@operator`; no host is named `operator`.
 - The kernel is the WASI host. It has no HTTP client and no TLS: it carries a `wasi:http` request
   between components as a message, a component's `wasi:http/client` to `edge`, and the request
   `edge` sends through `locket:kernel/apps` to the `wasi:http/handler` of the app it names, as
@@ -256,7 +261,9 @@ exactly what the newest signed declaration specifies.
   key only where a format it writes needs one: `derive(purpose)` returns the key derived for the
   caller and a typed purpose, a nix cache's signing key, a unit's token at the edge's proxy, or
   the host key of the host's sshd. It answers `open(name)` with the item the declaration seals to
-  the caller on its host, opened with the host's seed.
+  the caller at its site, opened with the site's seed. Each key derives from the caller's seed:
+  the child of its site's seed by its name, where a host's seed is the locket's child by the
+  host's name and the operator's site's the child `operator`.
 - A component's source is native, the release (installed with the package), or a store path its
   host fetches. A component whose file has not arrived yet is waiting, not failed.
 - Each component runs as one long-lived instance per host with bounded memory. An instance is
@@ -410,8 +417,10 @@ token, issued by the locket's relay, so no vendor key is stored.
 
 The operator runs `locket` on any machine. It runs a kernel in its own process, keyed with the
 locket's key, which every host accepts; that kernel runs each provider that is not assigned to a
-host. Only the command reads the key and decrypts account tokens. Each subcommand decrypts only
-what it uses.
+host, and `edge`. The components its kernel runs act as themselves at the operator's site, held to
+the routes and grants the declaration lists for them there; only the command itself, through its
+kernel's own component `kernel`, is the operator. Only the command reads the key and decrypts
+account tokens. Each subcommand decrypts only what it uses.
 
 The subcommands are `deploy`, `diff`, `status`, `logs`, `ssh`, `new`, `seal`, `key` and `update`.
 The exit code is 0 when converged, 1 on failure, 2 for a usage error, 75 when unfinished and 130

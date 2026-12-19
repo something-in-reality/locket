@@ -22,7 +22,7 @@ use crate::nix::Nix;
 
 /// Returns the builder of the operator's kernel for the named locket, with the given seed as its
 /// key, running the given components in the given directories. The kernel's endpoint is bound
-/// on the locket's relay if the locket configures one.
+/// on the locket's relay if the locket configures one, which also issues its components' tokens.
 pub type Kernels = Arc<
     dyn Fn(
             Name,
@@ -114,12 +114,13 @@ impl Machine {
         let kernels: Kernels = Arc::new(|name, seed, relay, components, directories| {
             async move {
                 let endpoint = net::Endpoint::builder(seed.endpoint_key())
-                    .relay(relay)
+                    .relay(relay.clone())
                     .bind()
                     .await?;
                 Ok(Kernel::operator(
                     name,
                     seed,
+                    relay,
                     components,
                     endpoint,
                     directories,

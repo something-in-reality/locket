@@ -13,7 +13,7 @@ use identity::Credential;
 use manifest::{Bucket, Locket};
 use schema::declaration::{Item, Platform};
 use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET};
-use schema::{Hostname, Name, Placement, native};
+use schema::{Hostname, Name, Placement, Site, native};
 use serde_json::json;
 use tests::guests::probe::Open;
 use tests::vendors::PROJECT;
@@ -216,7 +216,7 @@ fn an_item_opens_only_for_its_component_on_its_host() {
         for host in [CLOUD, GUEST] {
             let kernel = Placement {
                 component: Name::from_static(native::KERNEL),
-                host: host.clone(),
+                site: Site::Host(host.clone()),
             };
             assert_matches!(operator.call(&kernel, handed.clone()).await, Ok(_));
             let declared = || sim.host(&host).declaration().map(|held| held.serial);
@@ -225,7 +225,7 @@ fn an_item_opens_only_for_its_component_on_its_host() {
         }
         let at = |component: &Name, host: &Name| Placement {
             component: component.clone(),
-            host: host.clone(),
+            site: Site::Host(host.clone()),
         };
         let opened = operator.call(&at(&PROBE, &CLOUD), open()).await;
         assert_eq!(opened, Ok(Some(b"opened".to_vec())));

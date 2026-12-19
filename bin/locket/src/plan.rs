@@ -772,11 +772,15 @@ fn host_summary(host: &Host) -> String {
     format!("{platform} on {provider} {account} {}", machine.settings)
 }
 
-/// Returns where a new component runs.
+/// Returns where a new component runs: on its hosts, and at the operator's site.
 fn placement(component: &Component) -> String {
-    match component.hosts.as_slice() {
-        [] => "on no host".to_owned(),
-        hosts => format!("on {}", hosts.join(", ")),
+    let hosts = (!component.hosts.is_empty()).then(|| format!("on {}", component.hosts.join(", ")));
+    let operator = component.operator.then_some("at the operator's site");
+    match (hosts, operator) {
+        (Some(hosts), Some(operator)) => format!("{hosts} and {operator}"),
+        (Some(hosts), None) => hosts,
+        (None, Some(operator)) => operator.to_owned(),
+        (None, None) => "on no host".to_owned(),
     }
 }
 

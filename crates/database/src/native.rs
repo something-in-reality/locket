@@ -10,7 +10,7 @@ use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use kernel::{Handle, Message, State};
 use schema::database::{Body, Expected, Hash, Item, Offset, Put, Record, Start};
-use schema::{Error, Principal, TopicName};
+use schema::{Error, Principal, Site, TopicName};
 use tokio::sync::{oneshot, watch};
 use wasmtime::StoreContextMut;
 use wasmtime::component::{
@@ -252,7 +252,10 @@ fn item_of(item: Item) -> wit::Item {
     let author = match author {
         Principal::Component(placement) => wit::Principal::Component(wit::Placement {
             component: placement.component.to_string(),
-            host: placement.host.to_string(),
+            site: match placement.site {
+                Site::Host(host) => wit::Site::Host(host.to_string()),
+                Site::Operator => wit::Site::Operator,
+            },
         }),
         Principal::Operator => wit::Principal::Operator,
     };

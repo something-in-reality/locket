@@ -62,8 +62,8 @@ impl Transient for Refused {
 }
 
 /// Admits a request for `interface` from `principal` to `target`, by `declaration`, the one the
-/// kernel applies: the operator's always, and a component's along a route of the declaration
-/// ([`Declaration::admits`]).
+/// kernel applies: the operator's, the command's, always, and a component's, at any site, along a
+/// route of the declaration ([`Declaration::admits`]).
 ///
 /// # Errors
 ///
@@ -93,10 +93,10 @@ pub(crate) fn admit(
 mod tests {
     use std::assert_matches;
 
-    use schema::Placement;
     use schema::interface::database::DATABASE;
     use schema::native::{DATABASE as DATABASE_COMPONENT, KERNEL};
     use schema::test::{CLOUD, SITE, declaration};
+    use schema::{Placement, Site};
 
     use super::*;
 
@@ -104,7 +104,7 @@ mod tests {
     fn on_cloud(component: Name) -> Principal {
         Principal::Component(Placement {
             component,
-            host: CLOUD,
+            site: Site::Host(CLOUD),
         })
     }
 

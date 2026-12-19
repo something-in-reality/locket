@@ -6,9 +6,11 @@
 //! component, or by another kernel reached through the kernel's [`net::Endpoint`]. Every request
 //! is admitted in one place, by the declaration. A request from a component is admitted if the
 //! declaration assigns the component and routes its import to the target
-//! ([`Declaration::admits`]). A request from the operator is admitted if its endpoint's key is the
-//! locket's key. The kernel's endpoint accepts connections only from members: a host listed in the
-//! declaration, or the operator, which is the only member of a kernel that has no declaration.
+//! ([`Declaration::admits`]). A request from the locket's key is the operator's, the command's,
+//! if its sender is `kernel`, and is admitted; any other sender there is a component at the
+//! operator's site, admitted like any component. The kernel's endpoint accepts connections only
+//! from members: a host listed in the declaration, or the operator's kernel, which is the only
+//! member of a kernel that has no declaration.
 //! The response to a request is the `ok` value of its function's `result<_, error>`, and the
 //! `error` value is the request's error.
 //!
@@ -30,9 +32,9 @@
 //! admits and which hosts are the database's members. A host's kernel ([`Kernel::host`]) also
 //! derives what it runs from that declaration: the components it assigns to the host, each acting
 //! as itself there. It publishes its status and its components' diagnostics. The operator's
-//! kernel ([`Kernel::operator`]) runs the components the command places on the operator and the
-//! native components, each acting as the operator, and writes its components' standard error to
-//! this process's standard error.
+//! kernel ([`Kernel::operator`]) runs the components the command runs and the native components,
+//! each acting as itself at the operator's site but its own component, `kernel`, which is the
+//! operator, and writes its components' standard error to this process's standard error.
 //!
 //! # Linking a component
 //!
@@ -104,7 +106,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use identity::{Credential, EndpointId, Host, Locket, Seed};
+use identity::{Credential, EndpointId, Host, Locket, RelayUrl, Seed};
 use schema::Request;
 use schema::declaration::{Component, Declaration, Envelope};
 use schema::{Name, Result};
@@ -200,22 +202,22 @@ impl Kernel {
         Builder::new(Identity::Host(credential), None, endpoint, directories)
     }
 
-    /// Returns a builder for the operator's kernel of the locket `name`, whose key is `locket`.
-    /// The kernel runs `components`, the components the command places on the operator, each with
-    /// its settings given as values, and the native components, whatever declaration it applies.
-    /// The declarations it applies decide only its membership. The kernel and its components act
-    /// as the operator. `endpoint` must be bound with the locket's key.
+    /// Returns a builder for the operator's kernel of the locket `name`, whose key is `locket`
+    /// and whose relay, if it has one, is `relay`. The kernel runs `components`, the components
+    /// the command runs, each with its settings given as values, and the native components,
+    /// whatever declaration it applies. The declarations it applies decide its membership and
+    /// admit the requests of its components. Its own component, `kernel`, acts as the operator,
+    /// and every other acts as itself at the operator's site, with keys derived from the seed of
+    /// the site [`OPERATOR`](schema::OPERATOR). `endpoint` must be bound with the locket's key.
     pub fn operator(
         name: Name,
         locket: Seed<Locket>,
+        relay: Option<RelayUrl>,
         components: impl IntoIterator<Item = (Name, Component)>,
         endpoint: net::Endpoint,
         directories: Directories,
     ) -> Builder {
-        let identity = Identity::Operator {
-            locket: name,
-            seed: Arc::new(locket),
-        };
+        let identity = Identity::operator(name, locket, relay);
         let assignment = Assignment::new(components.into_iter().collect());
         Builder::new(identity, Some(assignment), endpoint, directories)
     }

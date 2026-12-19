@@ -10,14 +10,14 @@ use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::Method;
-use identity::{Claims, Credential, Names, Purpose, Seed};
+use identity::{Claims, Purpose, Seed};
 use manifest::Locket;
 use p256::pkcs8::DecodePrivateKey as _;
 use schema::declaration::Grants;
 use schema::kernel::{Ended, State};
 use schema::native;
 use schema::test::{CLOUD, GUEST};
-use schema::{Hostname, Name, Placement, Principal};
+use schema::{Hostname, Name, Placement, Principal, Site};
 use tests::guests::probe::bindings::wasi::filesystem::types::ErrorCode as FilesystemError;
 use tests::guests::probe::bindings::wasi::http::types::ErrorCode as HttpError;
 use tests::guests::probe::bindings::wasi::sockets::ip_name_lookup::ErrorCode as LookupError;
@@ -65,7 +65,7 @@ fn granted(grants: &str) -> String {
 fn probe(host: Name) -> Placement {
     Placement {
         component: Name::from_static("probe"),
-        host,
+        site: Site::Host(host),
     }
 }
 
@@ -88,7 +88,7 @@ async fn placed(locket: Locket, grants: &str) -> (Sim, Placement) {
 /// Returns the state of `placement` in its host's status once `holds` returns true for it.
 async fn state(sim: &Sim, placement: &Placement, holds: impl Fn(&State) -> bool) -> State {
     sim.until(async || {
-        let status = sim.status(&placement.host).await?;
+        let status = sim.status(placement.site.host()?).await?;
         let state = status.components.get(&placement.component)?;
         holds(state).then(|| state.clone())
     })
@@ -105,7 +105,7 @@ async fn unstated_grants(sim: &Sim, placement: &Placement, edit: impl FnOnce(&mu
     });
     let kernel = Placement {
         component: Name::from_static(native::KERNEL),
-        host: placement.host.clone(),
+        site: placement.site.clone(),
     };
     let handed = sim.operator().call(&kernel, handed).await;
     assert_matches!(handed, Ok(_));
@@ -170,7 +170,7 @@ fn a_component_without_unsafe_cannot_link_proc() {
         let sim = Sim::new(locket()).await;
         let shell = Placement {
             component: SHELL,
-            host: GUEST,
+            site: Site::Host(GUEST),
         };
         unstated_grants(&sim, &shell, |grants| grants.r#unsafe = false).await;
         let failed = state(&sim, &shell, |state| {
@@ -355,15 +355,12 @@ fn a_locket_that_states_no_relay_issues_no_token() {
     });
 }
 
-/// Returns the seed of `placement` in the canonical locket, derived from `sim`'s root.
+/// Returns the seed of `placement` in the canonical locket, derived from `sim`'s root: the
+/// component's child of its site's.
 fn seed(sim: &Sim, placement: &Placement) -> Seed<identity::Component> {
-    let names = Names {
-        locket: schema::test::LOCKET,
-        host: placement.host.clone(),
-    };
-    let root = schema::test::root(sim.seed());
-    Credential::new(&root, names, None)
-        .seed()
+    let locket = schema::test::root(sim.seed()).child(&schema::test::LOCKET);
+    locket
+        .child(placement.site.name())
         .component(&placement.component)
 }
 
@@ -473,7 +470,7 @@ fn the_shells_host_key_is_the_one_the_client_expects() {
         let sim = Sim::new(locket()).await;
         let shell = Placement {
             component: SHELL,
-            host: GUEST,
+            site: Site::Host(GUEST),
         };
         let guest = sim.host(&GUEST);
         let written = sim
