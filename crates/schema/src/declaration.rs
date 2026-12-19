@@ -1185,7 +1185,9 @@ mod tests {
         exporter.instance.world.exports = vec!["test:x/y@1.2.0".to_owned()];
         let importer = components.get_mut(&SITE).expect("the app");
         importer.instance.world.imports = imports.to_vec();
-        let routed = imports.each_ref().map(|import| declaration.route(&SITE, import));
+        let routed = imports
+            .each_ref()
+            .map(|import| declaration.route(&SITE, import));
         let database = DATABASE;
         let exporter = Some(database.as_str());
         assert_eq!(routed, [exporter, exporter, None, None]);

@@ -80,8 +80,7 @@ pub mod interface {
         };
         let at = semver::Version::parse(at);
         let wanted = semver::VersionReq::parse(&format!("^{wanted}"));
-        exported == imported
-            && at.is_ok_and(|at| wanted.is_ok_and(|wanted| wanted.matches(&at)))
+        exported == imported && at.is_ok_and(|at| wanted.is_ok_and(|wanted| wanted.matches(&at)))
     }
 }
 
@@ -474,7 +473,10 @@ mod tests {
         assert!(!serves("a:b/c@2.0.0", "a:b/c@1.0.0"));
         assert!(!serves("a:b/d@1.2.0", "a:b/c@1.0.0"));
         assert!(serves("wasi:http/handler@0.3.2", "wasi:http/handler@0.3.0"));
-        assert!(!serves("wasi:http/handler@0.4.0", "wasi:http/handler@0.3.0"));
+        assert!(!serves(
+            "wasi:http/handler@0.4.0",
+            "wasi:http/handler@0.3.0"
+        ));
         assert!(serves("a:b/c", "a:b/c"));
     }
 
