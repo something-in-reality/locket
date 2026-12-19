@@ -33,7 +33,8 @@ use futures::{FutureExt as _, StreamExt as _};
 use parking_lot::Mutex;
 use schema::database::Hash;
 use schema::declaration::{self, Source, WASM};
-use schema::{Error, Name, Result, kernel};
+use schema::kernel::{self, Ended};
+use schema::{Error, Name, Result};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_util::task::AbortOnDropHandle;
 use wasmtime::component::types::ComponentItem;
@@ -107,65 +108,9 @@ pub(crate) fn changes(
     stops.chain(rest).collect()
 }
 
-/// Returns `ended` in the form a component's state reports it.
-fn shown(ended: &Ended) -> kernel::Ended {
-    let report = |error: &dyn std::error::Error| schema::Report::new(error).to_string();
-    match ended {
-        Ended::Stopped => kernel::Ended::Stopped,
-        Ended::Native => kernel::Ended::Native,
-        Ended::Unreleased => kernel::Ended::Unreleased,
-        Ended::Read { file, source } => kernel::Ended::Read {
-            file: file.display().to_string(),
-            report: report(source),
-        },
-        Ended::Compile(source) => kernel::Ended::Compile(report(&**source)),
-        Ended::Link(source) => kernel::Ended::Link(report(&**source)),
-        Ended::State(source) => kernel::Ended::State(report(source)),
-        Ended::Instantiate(source) => kernel::Ended::Instantiate(report(&**source)),
-        Ended::Exports(source) => kernel::Ended::Exports(report(&**source)),
-        Ended::Trap(source) => kernel::Ended::Trap(report(&**source)),
-    }
-}
-
-/// The reason an instance failed to start or ended.
-#[derive(Debug, thiserror::Error)]
-enum Ended {
-    /// The kernel stopped.
-    #[error("kernel stopped")]
-    Stopped,
-    /// The component is native and is not loaded.
-    #[error("native component not loaded")]
-    Native,
-    /// The component comes from the release, and the kernel has no release.
-    #[error("kernel has no release")]
-    Unreleased,
-    /// The component's WebAssembly file cannot be read.
-    #[error("failed to read `{}`", file.display())]
-    Read {
-        /// The file.
-        file: PathBuf,
-        /// The cause of the failure.
-        #[source]
-        source: io::Error,
-    },
-    /// The component's WebAssembly is not a component.
-    #[error("failed to compile")]
-    Compile(#[source] Box<dyn std::error::Error + Send + Sync>),
-    /// An import cannot be linked.
-    #[error("failed to link")]
-    Link(#[source] Box<dyn std::error::Error + Send + Sync>),
-    /// The instance's state cannot be created.
-    #[error("failed to create state")]
-    State(#[from] state::Error),
-    /// The instance fails to start.
-    #[error("failed to instantiate")]
-    Instantiate(#[source] Box<dyn std::error::Error + Send + Sync>),
-    /// An export cannot be resolved.
-    #[error("failed to resolve exports")]
-    Exports(#[source] Box<dyn std::error::Error + Send + Sync>),
-    /// The instance trapped, or its `wasi:cli/run` returned an error.
-    #[error("trapped")]
-    Trap(#[source] Box<dyn std::error::Error + Send + Sync>),
+/// Returns `error` and its sources on one line, as a component's state reports it.
+fn report(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> String {
+    schema::Report::new(&*error.into()).to_string()
 }
 
 /// A call in an instance's loop.
@@ -320,7 +265,7 @@ impl Slot {
     }
 
     /// Returns why the slot's instance ended, if it is restarting.
-    fn ended(&self) -> Option<kernel::Ended> {
+    fn ended(&self) -> Option<Ended> {
         match self.state() {
             kernel::State::Restarting(ended) => Some(ended),
             _ => None,
@@ -440,8 +385,8 @@ impl Task {
         loop {
             let loaded = match self.load().await {
                 Ok(loaded) => loaded,
-                Err(ended) => {
-                    self.ended("loading failed", &ended);
+                Err(state) => {
+                    self.ended("loading failed", state);
                     let wait = waits.next().expect("the waits are without end");
                     self.refusing(tokio::time::sleep(wait)).await;
                     continue;
@@ -454,7 +399,7 @@ impl Task {
                     Ok(()) => return,
                     Err(ended) => ended,
                 };
-                self.ended("instance ended", &ended);
+                self.ended("instance ended", kernel::State::Restarting(ended));
                 if started.elapsed() > LONGEST {
                     waits = WAITS.build();
                 }
@@ -464,23 +409,14 @@ impl Task {
         }
     }
 
-    /// Reports the component as waiting if its file is not on the host yet. Otherwise reports it
-    /// as restarting because of `ended`, and records `what` followed by `ended` as a diagnostic.
-    fn ended(&self, what: &str, ended: &Ended) {
-        let state = match ended {
-            Ended::Read { file, source } if source.kind() == io::ErrorKind::NotFound => {
-                kernel::State::Missing {
-                    file: file.display().to_string(),
-                }
-            }
-            _ => {
-                let reason = schema::Report::new(ended).to_string();
-                if let Some(inner) = self.inner.upgrade() {
-                    inner.diagnostic(&self.name, &format!("{what}: {reason}"));
-                }
-                kernel::State::Restarting(shown(ended))
-            }
-        };
+    /// Reports the component's state as `state`: waiting for its file, or restarting. A restart
+    /// is also recorded as a diagnostic: `what`, followed by why the instance ended.
+    fn ended(&self, what: &str, state: kernel::State) {
+        if let kernel::State::Restarting(ended) = &state
+            && let Some(inner) = self.inner.upgrade()
+        {
+            inner.diagnostic(&self.name, &format!("{what}: {ended}"));
+        }
         self.shown.set(state);
     }
 
@@ -497,29 +433,41 @@ impl Task {
         }
     }
 
-    /// Reads, compiles and links the component.
-    fn load(&self) -> impl Future<Output = std::result::Result<Loaded, Ended>> + use<> {
+    /// Reads, compiles and links the component. Returns the component's state if it does not
+    /// load: [`Missing`](kernel::State::Missing) if its file is not on the host yet, and
+    /// otherwise [`Restarting`](kernel::State::Restarting) with the reason.
+    fn load(&self) -> impl Future<Output = std::result::Result<Loaded, kernel::State>> + use<> {
         let inner = self.inner.clone();
         let (name, assignment) = (self.name.clone(), self.assignment.clone());
         let file = match inner.upgrade() {
             Some(inner) => file(&inner, &name, &self.instance.source),
             None => Err(Ended::Stopped),
         };
+        let failed = kernel::State::Restarting;
         async move {
-            let file = file?;
+            let file = file.map_err(failed)?;
             let wasm = match crate::blocking(|| std::fs::read(&file)) {
                 Ok(wasm) => Bytes::from(wasm),
-                Err(source) => return Err(Ended::Read { file, source }),
+                Err(error) => {
+                    let file = file.display().to_string();
+                    return Err(match error.kind() {
+                        io::ErrorKind::NotFound => kernel::State::Missing { file },
+                        _ => failed(Ended::Read {
+                            file,
+                            report: report(error),
+                        }),
+                    });
+                }
             };
             let component = engine::compile(Hash::of(&wasm), wasm)
                 .await
-                .map_err(|error| Ended::Compile(error.into()))?;
-            let inner = inner.upgrade().ok_or(Ended::Stopped)?;
+                .map_err(|error| failed(Ended::Compile(report(error))))?;
+            let inner = inner.upgrade().ok_or_else(|| failed(Ended::Stopped))?;
             let linker = state::linker(&inner, &assignment, &name, &component)
-                .map_err(|error| Ended::Link(error.into()))?;
+                .map_err(|error| failed(Ended::Link(report(error))))?;
             let pre = linker
                 .instantiate_pre(&component)
-                .map_err(|error| Ended::Link(error.into()))?;
+                .map_err(|error| failed(Ended::Link(report(error))))?;
             Ok(Loaded { pre, component })
         }
     }
@@ -533,7 +481,8 @@ impl Task {
             &self.name,
             &self.instance,
             generation,
-        )?;
+        )
+        .map_err(|error| Ended::State(report(error)))?;
         drop(inner);
         let mut store = engine::store(state);
         store.limiter(|state| &mut state.memory);
@@ -541,9 +490,9 @@ impl Task {
             .pre
             .instantiate_async(&mut store)
             .await
-            .map_err(|error| Ended::Instantiate(error.into()))?;
+            .map_err(|error| Ended::Instantiate(report(error)))?;
         let exports = exports(&loaded.component, instance, &mut store)
-            .map_err(|error| Ended::Exports(error.into()))?;
+            .map_err(|error| Ended::Exports(report(error)))?;
         let inner = self.inner.upgrade().ok_or(Ended::Stopped)?;
         inner.loaded(&self.name, &self.shown);
         drop(inner);
@@ -553,7 +502,7 @@ impl Task {
             .await;
         served
             .and_then(|served| served)
-            .map_err(|error| Ended::Trap(error.into()))
+            .map_err(|error| Ended::Trap(report(error)))
     }
 }
 
