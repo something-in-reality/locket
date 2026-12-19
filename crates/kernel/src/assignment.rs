@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use schema::declaration::{self, Component, Declaration};
-use schema::{Name, native};
+use schema::{Name, interface, native};
 
 /// The components a kernel runs, and the target of each of their imports.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -105,6 +105,16 @@ impl Assignment {
     /// binds it.
     pub(crate) fn route(&self, component: &Name, interface: &str) -> Option<&Route> {
         self.routes.get(&(component.clone(), interface.to_owned()))
+    }
+
+    /// Returns the target of the import of the component `component` that `export`, an interface
+    /// the kernel serves at its own version, serves ([`interface::serves`]): an import of that
+    /// version or an earlier compatible one, if a route binds it.
+    pub(crate) fn served(&self, component: &Name, export: &str) -> Option<&Route> {
+        let imports = &self.components.get(component)?.instance.world.imports;
+        (imports.iter())
+            .filter(|import| interface::serves(export, import))
+            .find_map(|import| self.route(component, import))
     }
 }
 
@@ -203,6 +213,23 @@ mod tests {
     #[test]
     fn an_import_whose_target_no_host_runs_is_delivered_nowhere() {
         assert_eq!(delivered(&calling(&[]), &GUEST), At::Nowhere);
+    }
+
+    #[test]
+    fn an_import_the_kernel_serves_at_a_later_compatible_version_is_found_by_that_version() {
+        let mut declaration = calling(&[CLOUD]);
+        let callee = callee(&[]).0;
+        let exporter = declaration.components.get_mut(&callee).expect("the callee");
+        exporter.instance.world.exports = vec!["test:call/call@1.2.0".to_owned()];
+        let assignment = Assignment::of(&declaration, &CLOUD);
+        let caller = caller(&[]).0;
+        let served = |export| {
+            assignment
+                .served(&caller, export)
+                .map(|route| &route.target)
+        };
+        assert_eq!(served("test:call/call@1.2.0"), Some(&callee));
+        assert_eq!(served("test:call/call@2.0.0"), None);
     }
 
     #[test]

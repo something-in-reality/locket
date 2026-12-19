@@ -769,7 +769,9 @@ impl Inner {
 
     /// Sends `request` from `sender`, a component of this kernel, to the component the assignment
     /// routes its `wasi:http/client` to, `edge`, on this kernel, and returns its response. The
-    /// request is denied unless `sender`'s `http` grant admits it ([`web::grants`]).
+    /// import is the one the kernel's version serves, so a component built against an earlier
+    /// compatible version reaches `edge` too ([`Assignment::served`]). The request is denied unless
+    /// `sender`'s `http` grant admits it ([`web::grants`]).
     ///
     /// # Errors
     ///
@@ -794,7 +796,7 @@ impl Inner {
         if !granted {
             return Err(HttpError::HttpRequestDenied);
         }
-        let route = assignment.route(sender, HTTP_CLIENT);
+        let route = assignment.served(sender, HTTP_CLIENT);
         let route = route.ok_or(HttpError::DestinationNotFound)?;
         let jobs = (self.jobs(&route.target))
             .map_err(|refused| HttpError::from(web::unreachable(&refused.into())))?;
