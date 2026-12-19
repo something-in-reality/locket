@@ -33,6 +33,10 @@ pub enum Error {
     /// builder after it sends the builder the declaration, so the build is attempted again.
     #[error("derivation `{0}` is not in the store yet")]
     Uncopied(StorePath),
+    /// A builder's narinfo of a path that is not content-addressed carries no signature by a
+    /// key the declaration trusts, so nix would refuse it.
+    #[error("narinfo of `{0}` has no signature by a trusted key")]
+    Unsigned(StorePath),
 }
 
 impl schema::Transient for Error {
@@ -43,7 +47,9 @@ impl schema::Transient for Error {
         match self {
             Error::Locket(error) => error.is_transient(),
             Error::Fetch(_) | Error::Uncopied(_) => true,
-            Error::Exited(_) | Error::Invalid { .. } | Error::Uncached(_) => false,
+            Error::Exited(_) | Error::Invalid { .. } | Error::Uncached(_) | Error::Unsigned(_) => {
+                false
+            }
         }
     }
 }
@@ -67,7 +73,9 @@ impl From<Error> for SwitchError {
             },
             Error::Fetch(error) => SwitchError::from(*error),
             Error::Uncached(path) => SwitchError::Uncached { path },
-            error @ Error::Uncopied(_) => SwitchError::Rejected(error.to_string()),
+            error @ (Error::Uncopied(_) | Error::Unsigned(_)) => {
+                SwitchError::Rejected(error.to_string())
+            }
         }
     }
 }
@@ -76,9 +84,10 @@ impl From<Error> for BuildError {
     /// Converts the error into the failure that ended a build.
     fn from(error: Error) -> BuildError {
         match error {
-            error @ (Error::Locket(_) | Error::Uncached(_) | Error::Uncopied(_)) => {
-                BuildError::Rejected(error.to_string())
-            }
+            error @ (Error::Locket(_)
+            | Error::Uncached(_)
+            | Error::Uncopied(_)
+            | Error::Unsigned(_)) => BuildError::Rejected(error.to_string()),
             Error::Exited(exited) => BuildError::Exited(exited),
             Error::Invalid { what, value } => BuildError::Unreadable {
                 what: what.to_owned(),

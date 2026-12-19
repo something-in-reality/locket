@@ -101,6 +101,8 @@ struct State {
     references: BTreeMap<StorePath, Vec<StorePath>>,
     /// Each path `nix copy` added, with the machine it added it to, in order.
     copied: Vec<(Name, StorePath)>,
+    /// The machines whose `nix copy` fails, as it does while the daemon does not answer.
+    unanswered: BTreeSet<Name>,
 }
 
 /// An in-memory nix. Clones share the same state.
@@ -184,6 +186,17 @@ impl Nix {
     /// Makes each build of `derivation` fail and write nix's final lines.
     pub fn fail(&self, derivation: &StorePath) {
         self.0.lock().failing.insert(derivation.clone());
+    }
+
+    /// Makes each `nix copy` on `machine` from now on fail, as it does while the daemon does not
+    /// answer, or succeed again.
+    pub fn answer_copies(&self, machine: &Name, answering: bool) {
+        let mut state = self.0.lock();
+        if answering {
+            state.unanswered.remove(machine);
+        } else {
+            state.unanswered.insert(machine.clone());
+        }
     }
 
     /// Pauses each build from now on until [`Nix::release`] is called.
@@ -658,6 +671,10 @@ impl Nix {
             _ => return Output::failed("error: an invocation of nix not modelled", 1),
         };
         let mut state = self.0.lock();
+        if state.unanswered.contains(machine) {
+            let socket = "/nix/var/nix/daemon-socket/socket";
+            return Output::failed(&format!("error: cannot connect to socket at '{socket}'"), 1);
+        }
         let root = state
             .roots
             .get(machine)

@@ -242,7 +242,24 @@ fn a_host_writes_only_the_nars_it_lacks() {
 }
 
 #[test]
-fn a_nar_signed_by_another_key_is_refused() {
+fn a_fetch_whose_copy_fails_is_attempted_again() {
+    each_seed(async || {
+        let sim = Sim::new(locket()).await;
+        let new = sim.nix().change(&CLOUD);
+        sim.nix().answer_copies(&CLOUD, false);
+        let answered = async {
+            tokio::time::sleep(Duration::from_secs(120)).await;
+            assert!(!sim.nix().holds(&CLOUD, &new.path));
+            sim.nix().answer_copies(&CLOUD, true);
+        };
+        let (deployed, ()) = tokio::join!(sim.run(deploy()), answered);
+        assert_matches!(deployed.exit, Ok(Exit::Converged));
+        assert!(sim.nix().holds(&CLOUD, &new.path));
+    });
+}
+
+#[test]
+fn a_narinfo_signed_by_no_trusted_key_ends_the_switch() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let serial = sim.declaration().serial;
@@ -267,7 +284,7 @@ fn a_nar_signed_by_another_key_is_refused() {
         let mut switches = switches.filter_map(|record| record.decode::<Switch>().ok()?.value);
         let last = switches.rfind(|switch| switch.host == CLOUD);
         let refused = (last.as_ref()).is_some_and(|switch| {
-            let failed = matches!(switch.stage, Stage::Done(Err(SwitchError::Exited(_))));
+            let failed = matches!(switch.stage, Stage::Done(Err(SwitchError::Rejected(_))));
             switch.serial == serial + 2 && failed
         });
         assert!(refused, "{last:?}");

@@ -159,18 +159,19 @@ pub async fn dump(path: &StorePath) -> Result<(StreamReader<u8>, Child)> {
 /// Adds `paths` and their closures to the host's store, for the declaration of `serial`. Paths
 /// that nix's own substituters have are substituted. For the rest, the host follows the
 /// narinfos of the builder's cache that `locket:nix/cache` connects to, from each path it lacks
-/// through the references to the paths it lacks; writes those narinfos and their NARs to a
-/// [`Cache`]; and adds them with `nix copy`, trusting signatures by `keys` alone.
+/// through the references to the paths it lacks, checking each as it is read as `nix copy`
+/// will; writes those narinfos and their NARs to a [`Cache`]; and adds them with `nix copy`,
+/// trusting signatures by `keys` alone.
 ///
 /// # Errors
 ///
 /// Returns the builder's rejection or [`Error::Uncached`] for a path it has no narinfo of, which
 /// end the fetch; [`Error::Locket`] with [`Retry`](locket::schema::Error::Retry) if the builder
 /// cannot respond now or a NAR ends with `retry`; [`Error::Invalid`] for a narinfo that does not
-/// parse or names another path; [`Error::Exited`], with nix's last lines, if `nix copy` refuses
-/// the fetched paths, as when a signature by none of `keys` verifies; and [`Error::Fetch`] if
-/// the host's store fails otherwise. Every error except the rejection, [`Error::Uncached`],
-/// [`Error::Invalid`] and [`Error::Exited`] is transient.
+/// parse or names another path; [`Error::Unsigned`] for a narinfo that is not content-addressed
+/// and has no signature by one of `keys`; and [`Error::Fetch`] if the host's store fails
+/// otherwise, `nix copy` included. Every error except the rejection, [`Error::Uncached`],
+/// [`Error::Invalid`] and [`Error::Unsigned`] is transient.
 pub async fn fetch(serial: u64, paths: &[StorePath], keys: &[CacheKey]) -> Result<()> {
     let local = |error: Error| match error {
         error @ Error::Locket(_) => error,
@@ -185,7 +186,7 @@ pub async fn fetch(serial: u64, paths: &[StorePath], keys: &[CacheKey]) -> Resul
     if lacking.is_empty() {
         return Ok(());
     }
-    let narinfos = followed(serial, &lacking).await?;
+    let narinfos = followed(serial, &lacking, keys).await?;
     let cache = Cache::create(FETCH).await.map_err(local)?;
     for narinfo in narinfos.values() {
         let (nar, end) = nix::cache::nar(narinfo.path.to_string()).await?;
@@ -195,18 +196,22 @@ pub async fn fetch(serial: u64, paths: &[StorePath], keys: &[CacheKey]) -> Resul
     }
     let copied = cache.copy(&lacking, keys).await;
     let removed = cache.remove().await;
-    copied?;
+    copied.map_err(local)?;
     removed.map_err(local)
 }
 
 /// Returns the narinfo of each path of `lacking`, and of each path one of them refers to,
 /// directly or not, that the store lacks, as the builder's cache serves them for the declaration
-/// of `serial`.
+/// of `serial`, each signed by one of `keys` unless it is content-addressed ([`signed`]).
 ///
 /// # Errors
 ///
 /// As [`fetch`].
-async fn followed(serial: u64, lacking: &[StorePath]) -> Result<BTreeMap<StorePath, NarInfo>> {
+async fn followed(
+    serial: u64,
+    lacking: &[StorePath],
+    keys: &[CacheKey],
+) -> Result<BTreeMap<StorePath, NarInfo>> {
     let mut narinfos = BTreeMap::new();
     let mut next = lacking.to_vec();
     while !next.is_empty() {
@@ -220,6 +225,7 @@ async fn followed(serial: u64, lacking: &[StorePath]) -> Result<BTreeMap<StorePa
                     what: "narinfo",
                     value: served.clone(),
                 })?;
+            signed(&narinfo, keys)?;
             referred.extend(narinfo.references.iter().cloned());
             narinfos.insert(path, narinfo);
         }
@@ -231,6 +237,20 @@ async fn followed(serial: u64, lacking: &[StorePath]) -> Result<BTreeMap<StorePa
             .map_err(|error| Error::Fetch(Box::new(error)))?;
     }
     Ok(narinfos)
+}
+
+/// Checks that `nix copy`, trusting `keys` alone, accepts `narinfo` as signed: that it is
+/// content-addressed, or a signature by one of `keys` verifies.
+///
+/// # Errors
+///
+/// Returns [`Error::Unsigned`] where it does not.
+fn signed(narinfo: &NarInfo, keys: &[CacheKey]) -> Result<()> {
+    if narinfo.ca.is_some() || keys.iter().any(|key| narinfo.verifies(key)) {
+        Ok(())
+    } else {
+        Err(Error::Unsigned(narinfo.path.clone()))
+    }
 }
 
 /// Adds `path` as a root, the link `name` in [`ROOTS`], so nix's garbage collector keeps it and
@@ -335,5 +355,34 @@ async fn opened() -> Result<Option<Descriptor>> {
         Ok(roots) => Ok(Some(roots)),
         Err(ErrorCode::NoEntry) => Ok(None),
         Err(code) => Err(failed(&format!("open `{ROOTS}`"), code).into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use locket::schema::nix::narinfo::Hash;
+    use locket::schema::test::path;
+
+    use super::*;
+
+    #[test]
+    fn a_fetched_narinfo_is_refused_unless_signed_by_a_trusted_key_or_content_addressed() {
+        let (trusted, other) = ([1; 32], [2; 32]);
+        let keys = [CacheKey::of("test-guest".to_owned(), &trusted)];
+        let unsigned = NarInfo::uncompressed(path("site"), Hash([0; 32]), 1, BTreeSet::new(), None);
+        let signed_by = |secret: &[u8; 32]| {
+            let mut narinfo = unsigned.clone();
+            narinfo.sign("test-guest", secret);
+            narinfo
+        };
+        let addressed = NarInfo {
+            ca: Some(format!("fixed:r:sha256:{}", Hash([0; 32]).base32())),
+            ..unsigned.clone()
+        };
+        assert!(signed(&signed_by(&trusted), &keys).is_ok());
+        assert!(signed(&addressed, &keys).is_ok());
+        let refused = |narinfo: &NarInfo| matches!(signed(narinfo, &keys), Err(Error::Unsigned(_)));
+        assert!(refused(&unsigned));
+        assert!(refused(&signed_by(&other)));
     }
 }
