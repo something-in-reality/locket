@@ -11,8 +11,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use schema::Name;
+use schema::nix::Switch;
 use schema::secrets::Secrets;
+use schema::{Event as _, Name};
 use zeroize::Zeroizing;
 
 use crate::{Error, Host, Manifest, SecretFile, SecretName, UserName, declare};
@@ -138,7 +139,8 @@ impl Manifest<'_> {
             if held.is_empty() {
                 continue;
             }
-            let placer = declare::placer(release, &placed, name)?;
+            let placer = declare::placer(release, &placed, &Switch::TOPIC, name)
+                .ok_or_else(|| Error::Unswitched(name.clone()))?;
             secrets.extend(held.into_iter().map(|(file, path)| Secret {
                 host: name.clone(),
                 file,

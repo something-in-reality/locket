@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use identity::{Credential, Names, Purpose, Root, Seed};
 use p256::pkcs8::{EncodePrivateKey as _, LineEnding};
+use schema::certificate::Certificate;
 use schema::declaration::{self, Declaration, Item, Mode, Platform};
 use schema::edge::{self, Table};
 use schema::interface::nix::CACHE;
@@ -78,7 +79,8 @@ fn platforms(locket: &Locket) -> BTreeSet<Platform> {
 ///
 /// # Errors
 ///
-/// Returns the errors of [`Definition::grants`].
+/// Returns [`Error::Settled`] for a setting that the kernel provides, and the errors of
+/// [`Definition::grants`].
 pub fn command(
     locket: &Locket,
     release: &BTreeMap<Name, Definition>,
@@ -93,20 +95,8 @@ pub fn command(
         if let Some(token) = tokens.get(name) {
             values.insert(TOKEN.to_owned(), token.clone());
         }
-        let grants = stated.grants(name)?;
-        let component = declaration::Component {
-            instance: declaration::Instance {
-                source: declaration::Source::Release,
-                world: stated.world.clone(),
-                settings: values,
-                grants,
-                memory: Some(stated.component.memory),
-            },
-            hosts: Vec::new(),
-            operator: true,
-            hostnames: Vec::new(),
-            sealed: BTreeMap::new(),
-        };
+        let source = declaration::Source::Release;
+        let component = component(name, stated, source, (Vec::new(), true), values)?;
         command.insert(name.clone(), component);
     }
     Ok(command)
@@ -331,7 +321,8 @@ impl Manifest<'_> {
                 }
                 Some(Machine::Guest(guest)) => {
                     let mac = locket.mac(name, guest)?;
-                    let component = placer(release, &placements, mac)?;
+                    let component = placer(release, &placements, &Switch::TOPIC, mac)
+                        .ok_or_else(|| Error::Unswitched(mac.clone()))?;
                     let placed = (placed.entry(mac.clone()))
                         .or_insert_with(|| Placed::new(component.clone()));
                     let credential = credential(root, locket, name).to_bytes();
@@ -379,7 +370,7 @@ impl Manifest<'_> {
             topics,
         };
         let table = Table::of(&declaration)?;
-        certify(&mut declaration, &table, &seed);
+        certify(&mut declaration, &table, &seed, (release, &placements));
         routed(&declaration)?;
         notes.sort();
         Ok(Declared {
@@ -489,7 +480,8 @@ fn buckets(
         if stated.is_empty() {
             continue;
         }
-        let writer = placer(release, placements, name)?;
+        let writer = placer(release, placements, &Switch::TOPIC, name)
+            .ok_or_else(|| Error::Unswitched(name.clone()))?;
         for (bucket, stated) in stated {
             let account = provided(name, &stated.vendor, &stated.account)?;
             let written = written(name, Some(name), writer, bucket, &stated.directory)?;
@@ -510,30 +502,29 @@ fn buckets(
     Ok(buckets)
 }
 
-/// Returns the component of `release` that places the sealed files of `host`: the one that
-/// `placements` places on it whose grant writes `locket.switch`, the topic of [`Switch`], which
-/// activates the host (`nixos` on NixOS, `nix-darwin` on a Mac).
-///
-/// # Errors
-///
-/// Returns [`Error::Unswitched`] unless exactly one such component runs on `host`.
+/// Returns the component of `release` that `placements` places on `host` whose grant writes
+/// `topic`, or `None` unless exactly one does. The one that writes `locket.switch`, the topic of
+/// [`Switch`], activates the host and places its sealed files (`nixos` on NixOS, `nix-darwin` on
+/// a Mac); the one that writes `locket.certificate`, the topic of [`Certificate`], holds the
+/// host's certificates' keys (`edge`).
 pub(crate) fn placer<'a>(
     release: &'a BTreeMap<Name, Definition>,
     placements: &BTreeMap<Name, Vec<Name>>,
+    topic: &TopicName,
     host: &Name,
-) -> Result<&'a Name, Error> {
+) -> Option<&'a Name> {
     let placers: Vec<&Name> = (release.iter())
-        .filter(|(name, stated)| {
+        .filter(|(name, definition)| {
             let placed = placements
                 .get(*name)
                 .is_some_and(|hosts| hosts.contains(host));
-            placed && stated.component.grants.uses(&Switch::TOPIC, Mode::Write)
+            placed && definition.component.grants.uses(topic, Mode::Write)
         })
         .map(|(name, _)| name)
         .collect();
     match placers[..] {
-        [placer] => Ok(placer),
-        _ => Err(Error::Unswitched(host.clone())),
+        [placer] => Some(placer),
+        _ => None,
     }
 }
 
@@ -709,43 +700,48 @@ fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Resu
     Ok(())
 }
 
-/// The component that serves the locket's hostnames and holds their certificates' keys.
-const EDGE: Name = Name::from_static("edge");
-
-/// The item of `edge` that holds the ACME account's key, on the orderer.
+/// The item that holds the ACME account's key, on the orderer.
 pub(crate) const ACCOUNT_KEY: &str = "account-key";
 
-/// Returns the item of `edge` that holds the key of the certificate of `name`.
+/// Returns the item that holds the key of the certificate of `name`.
 pub(crate) fn certificate_key(name: &Hostname) -> String {
     format!("key:{name}")
 }
 
-/// Seals, as items of `edge`, the key of the certificate of each hostname of `table` to each of
-/// its [`holders`](edge::holders), as the item [`certificate_key`], and the ACME account's key to
-/// the [`orderer`](edge::orderer), as the item [`ACCOUNT_KEY`]. Each key is derived
-/// from the locket's key by its name, `certificate <hostname>` or `acme`, and is encoded as
-/// PKCS #8 in PEM. Seals nothing without `edge`.
-fn certify(declaration: &mut Declaration, table: &Table, locket: &Seed<identity::Locket>) {
+/// Seals the key of the certificate of each hostname of `table` to each of its
+/// [`holders`](edge::holders), as the item [`certificate_key`], and the ACME account's key to the
+/// [`orderer`](edge::orderer), as the item [`ACCOUNT_KEY`]. Each is sealed to the host's
+/// [`placer`] of `locket.certificate` among `release` as `placements` places it, and a host with
+/// no such component is sealed no key. Each key is derived from the locket's key by its name,
+/// `certificate <hostname>` or `acme`, and is encoded as PKCS #8 in PEM.
+fn certify(
+    declaration: &mut Declaration,
+    table: &Table,
+    locket: &Seed<identity::Locket>,
+    (release, placements): (&BTreeMap<Name, Definition>, &BTreeMap<Name, Vec<Name>>),
+) {
     let pem = |key: p256::ecdsa::SigningKey| {
         let pem = key.to_pkcs8_pem(LineEnding::LF);
         pem.expect("a P-256 key encodes as PKCS #8").to_string()
     };
-    let mut held = Vec::new();
+    let mut keys = Vec::new();
     for name in table.names() {
         let key = pem(locket.named_p256_key(&format!("certificate {name}")));
         for host in edge::holders(declaration, name) {
-            held.push((certificate_key(name), host.clone(), key.clone()));
+            keys.push((certificate_key(name), host.clone(), key.clone()));
         }
     }
     if let Some(orderer) = edge::orderer(declaration) {
         let key = pem(locket.named_p256_key("acme"));
-        held.push((ACCOUNT_KEY.to_owned(), orderer.clone(), key));
+        keys.push((ACCOUNT_KEY.to_owned(), orderer.clone(), key));
     }
-    let Some(component) = declaration.components.get_mut(&EDGE) else {
-        return;
-    };
-    for (item, host, key) in held {
-        let sealed = Item::seal(&locket.child(&host), &EDGE, &item, key.as_bytes());
+    for (item, host, key) in keys {
+        let Some(name) = placer(release, placements, &Certificate::TOPIC, &host) else {
+            continue;
+        };
+        let component = declaration.components.get_mut(name);
+        let component = component.expect("a component placed on a host is declared");
+        let sealed = Item::seal(&locket.child(&host), name, &item, key.as_bytes());
         seal(component, item, host, sealed);
     }
 }
