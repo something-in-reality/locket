@@ -72,7 +72,7 @@ pub struct Connect {
 /// The proxy's answer to a client that asked for a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
-    /// The connection is made.
+    /// The connection is established.
     Connected,
     /// The destination did not answer, or is local.
     Unreached,

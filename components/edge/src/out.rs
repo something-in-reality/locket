@@ -31,7 +31,7 @@ use crate::io::within;
 /// simulation's own in a test.
 pub(crate) const ROOTS: &str = "roots";
 
-/// The port of a request to the internet whose authority states none.
+/// The port of a request to the internet whose authority names none.
 const HTTPS: u16 = 443;
 
 /// The longest a request takes to connect, TLS included, where it sets no connect timeout.

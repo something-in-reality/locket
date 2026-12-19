@@ -1,6 +1,6 @@
 [package]
 name = "nix"
-description = "Makes what the declaration states of its builder's platforms, and serves its store"
+description = "Builds what the declaration assigns to its builder's platforms, and serves its store"
 version.workspace = true
 license.workspace = true
 edition.workspace = true

@@ -289,30 +289,30 @@ pub async fn unroot(name: &str) -> Result<()> {
     }
 }
 
-/// Updates the links in [`ROOTS`] named `<prefix>-<hash part>` to match `stated`. Adds a root
-/// for each path in `stated` that has none, and removes each link with `prefix` that names no
-/// path in `stated`.
+/// Updates the links in [`ROOTS`] named `<prefix>-<hash part>` to match `kept`. Adds a root
+/// for each path in `kept` that has none, and removes each link with `prefix` that names no
+/// path in `kept`.
 ///
 /// # Errors
 ///
 /// Returns the first error of [`root`], [`roots`] or [`unroot`].
-pub async fn keep(prefix: &str, stated: &[StorePath]) -> Result<()> {
+pub async fn keep(prefix: &str, kept: &[StorePath]) -> Result<()> {
     let named = |path: &StorePath| format!("{prefix}-{}", path.hash_part());
-    let held = roots().await?;
-    for path in stated {
-        if !held.contains(&named(path)) {
+    let rooted = roots().await?;
+    for path in kept {
+        if !rooted.contains(&named(path)) {
             root(&named(path), path).await?;
         }
     }
-    let stated: BTreeSet<String> = stated.iter().map(named).collect();
+    let kept: BTreeSet<String> = kept.iter().map(named).collect();
     let own = |name: &&String| {
         name.strip_prefix(prefix)
             .is_some_and(|rest| rest.starts_with('-'))
     };
-    for name in held
+    for name in rooted
         .iter()
         .filter(own)
-        .filter(|name| !stated.contains(*name))
+        .filter(|name| !kept.contains(*name))
     {
         unroot(name).await?;
     }

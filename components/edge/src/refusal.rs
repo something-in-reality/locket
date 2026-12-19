@@ -38,7 +38,7 @@ pub(crate) enum Refusal {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
-    /// The connection failed after it was made.
+    /// The connection failed after it was established.
     #[error("the connection failed")]
     Cut(#[from] io::Error),
     /// A client of the proxy sent something other than a `CONNECT` request.

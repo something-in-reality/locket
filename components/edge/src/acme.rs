@@ -5,7 +5,7 @@
 //! command and sealed to the orderer alone; the directory is the setting [`DIRECTORY`]. Its
 //! requests go out through the edge's own [`out::fetch`](crate::out::fetch). While an order is in
 //! progress, the challenge's response is a certificate signed by the hostname's own key, so no key
-//! is made on a host; any edge that receives the CA's connection carries it here.
+//! is generated on a host; any edge that receives the CA's connection carries it here.
 
 use std::io;
 use std::pin::Pin;
@@ -63,7 +63,7 @@ pub(crate) enum Error {
     /// The CA refused a request, or did not answer.
     #[error("ACME request failed")]
     Acme(#[from] instant_acme::Error),
-    /// The response to the challenge, or the request for the certificate, could not be made.
+    /// The response to the challenge, or the request for the certificate, could not be created.
     #[error("failed to sign")]
     Signing(#[from] rcgen::Error),
     /// The account key's item holds no PKCS #8 key in PEM.
@@ -86,7 +86,7 @@ pub(crate) enum Error {
     Unissued(Hostname),
 }
 
-/// Returns the orderer's ACME account at `directory`, made from the account key in `pem` if the
+/// Returns the orderer's ACME account at `directory`, created from the account key in `pem` if the
 /// CA has none of it.
 ///
 /// # Errors
@@ -172,8 +172,12 @@ impl Drop for Answering {
 ///
 /// # Errors
 ///
-/// Returns rcgen's error if the certificate cannot be made.
-pub fn response(name: &Hostname, key: &Key, digest: &[u8]) -> Result<CertifiedKey, rcgen::Error> {
+/// Returns rcgen's error if the certificate cannot be created.
+pub(crate) fn response(
+    name: &Hostname,
+    key: &Key,
+    digest: &[u8],
+) -> Result<CertifiedKey, rcgen::Error> {
     let mut params = CertificateParams::new(vec![name.to_string()])?;
     params.distinguished_name = DistinguishedName::new();
     params.custom_extensions = vec![CustomExtension::new_acme_identifier(digest)];
