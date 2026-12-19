@@ -531,8 +531,7 @@ pub(crate) fn exporter<'d>(
     interface: &str,
 ) -> Option<&'d Name> {
     let exports = |component: &Component| {
-        (component.runs_on(host))
-            && (component.instance.world.exports.iter()).any(|export| export == interface)
+        (component.runs_on(host)) && component.instance.world.exports(interface)
     };
     let exporter = declaration
         .components

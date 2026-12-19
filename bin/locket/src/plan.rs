@@ -39,14 +39,7 @@ pub(crate) fn accounts(
     interface: &str,
 ) -> Vec<Account> {
     let exports = |vendor: &Name| {
-        (command.get(vendor)).is_some_and(|component| {
-            component
-                .instance
-                .world
-                .exports
-                .iter()
-                .any(|export| export == interface)
-        })
+        (command.get(vendor)).is_some_and(|component| component.instance.world.exports(interface))
     };
     (accounts.iter())
         .filter(|account| exports(&account.vendor))

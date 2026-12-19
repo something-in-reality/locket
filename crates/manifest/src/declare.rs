@@ -369,8 +369,7 @@ fn cache_key(
     host: &Name,
 ) -> Result<CacheKey, Error> {
     let serving = |component: &declaration::Component| {
-        component.runs_on(host)
-            && (component.instance.world.exports.iter()).any(|export| export == CACHE)
+        component.runs_on(host) && component.instance.world.exports(CACHE)
     };
     let (name, _) = (components.iter())
         .find(|(_, component)| serving(component))

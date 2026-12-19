@@ -506,6 +506,14 @@ pub struct World {
     pub exports: Vec<String>,
 }
 
+impl World {
+    /// Returns whether the world exports `interface`.
+    #[must_use]
+    pub fn exports(&self, interface: &str) -> bool {
+        lists(&self.exports, interface)
+    }
+}
+
 /// An item sealed to a component: for each host it is for, keyed by the host's name, the
 /// encoding of `identity::Sealed` under the host's seed, with the component's name and the item's
 /// name as the two parts of associated data. The component opens it on each of those hosts
@@ -912,7 +920,7 @@ fn writes<B>(declaration: &Declaration, principal: &Principal, put: &Put<B>) -> 
 fn exporters<'a>(components: &'a BTreeMap<Name, Component>, interface: &str) -> Vec<&'a str> {
     components
         .iter()
-        .filter(|(_, component)| lists(&component.instance.world.exports, interface))
+        .filter(|(_, component)| component.instance.world.exports(interface))
         .map(|(name, _)| name.as_str())
         .collect()
 }
@@ -1185,7 +1193,7 @@ mod tests {
                     for &interface in &interfaces {
                         let routed = sender.runs_at(site)
                             && sender.instance.world.imports.contains(interface)
-                            && exporter.instance.world.exports.contains(interface)
+                            && exporter.instance.world.exports(interface)
                             && (name == target
                                 || !exporter.instance.world.imports.contains(interface));
                         let admitted = declaration.admits(&principal, target, interface);
