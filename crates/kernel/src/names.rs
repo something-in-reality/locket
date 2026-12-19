@@ -19,12 +19,7 @@ pub(crate) fn served(name: &str) -> bool {
 /// Returns whether `name` and `other`, each an interface with its version, are one interface at
 /// any versions.
 pub(crate) fn same(name: &str, other: &str) -> bool {
-    unversioned(name) == unversioned(other)
-}
-
-/// Returns `name`, an interface with its version, without its version.
-fn unversioned(name: &str) -> &str {
-    name.split_once('@').map_or(name, |(name, _)| name)
+    interface::unversioned(name) == interface::unversioned(other)
 }
 
 /// Returns whether `name` is an interface, at any version, of a WASI package that the kernel

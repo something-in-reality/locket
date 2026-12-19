@@ -82,6 +82,15 @@ pub mod interface {
         let wanted = semver::VersionReq::parse(&format!("^{wanted}"));
         exported == imported && at.is_ok_and(|at| wanted.is_ok_and(|wanted| wanted.matches(&at)))
     }
+
+    /// Returns `interface`, named with its version or without, without its version:
+    /// `locket:database/database` for `locket:database/database@2.0.0`.
+    #[must_use]
+    pub fn unversioned(interface: &str) -> &str {
+        interface
+            .split_once('@')
+            .map_or(interface, |(name, _)| name)
+    }
 }
 
 /// A call to one function of an interface, and the type of its response.

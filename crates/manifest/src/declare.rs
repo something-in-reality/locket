@@ -781,7 +781,7 @@ fn refusal(definition: &Definition) -> Option<Refusal> {
         import.starts_with("locket:")
             && !OPEN
                 .iter()
-                .any(|open| unversioned(open) == unversioned(import))
+                .any(|open| interface::unversioned(open) == interface::unversioned(import))
     };
     if let Some(import) = definition.world.imports.iter().find(internal) {
         return Some(Refusal::Import(import.clone()));
@@ -794,13 +794,6 @@ fn refusal(definition: &Definition) -> Option<Refusal> {
         (*how == Mode::Write && topic.namespace() == "locket").then(|| topic.clone())
     };
     grants.topics.iter().find_map(lockets).map(Refusal::Write)
-}
-
-/// Returns `interface`, an interface with its version, without its version.
-fn unversioned(interface: &str) -> &str {
-    interface
-        .split_once('@')
-        .map_or(interface, |(name, _)| name)
 }
 
 /// Returns the component `name`, defined by `definition`, run from `source` on the hosts of
