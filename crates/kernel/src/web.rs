@@ -25,6 +25,7 @@ use wasmtime_wasi_http::{Error, RequestOptions, WasiBody, WasiHttpHooks, WasiHtt
 use crate::Message;
 use crate::inner::Inner;
 use crate::instance::Jobs;
+use crate::refused::Refused;
 use crate::state::State;
 
 /// A `wasi:http` request as the kernel forwards it.
@@ -320,7 +321,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> 
                 let inner = accessor.with(|mut store| store.get().apps.inner.clone());
                 let delivered = match inner.upgrade() {
                     Some(inner) => inner.app(&app, request).await,
-                    None => Err(schema::Error::Retry("kernel stopped".into())),
+                    None => Err(Refused::Stopped.into()),
                 };
                 let response = match delivered {
                     Ok(response) => Ok(accessor.with(

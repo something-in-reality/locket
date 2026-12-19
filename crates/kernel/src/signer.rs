@@ -17,6 +17,7 @@ use wasmtime_wasi::HostWallClock;
 use crate::bindings::identity as served;
 use crate::clock::Clock;
 use crate::inner::Inner;
+use crate::refused::Refused;
 use crate::state::State;
 
 /// The keys and claims a component signs with: its seed, from which the P-256 key for its tokens
@@ -64,10 +65,8 @@ impl Signer {
     /// Returns [`Error::Retry`] while the kernel has no declaration or has stopped, and
     /// [`Error::Reject`] if the item does not open under the site's seed.
     pub(crate) fn open(&self, item: &str) -> schema::Result<Option<Vec<u8>>> {
-        let stopped = || Error::Retry("the kernel has stopped".into());
-        let kernel = self.kernel.upgrade().ok_or_else(stopped)?;
-        let undeclared = || Error::Retry("no declaration".into());
-        let declaration = kernel.declaration().ok_or_else(undeclared)?;
+        let kernel = self.kernel.upgrade().ok_or(Refused::Stopped)?;
+        let declaration = kernel.declaration().ok_or(Refused::Undeclared)?;
         let site = kernel.identity.site();
         let sealed = (declaration.components.get(&self.component))
             .and_then(|component| component.sealed.get(item))

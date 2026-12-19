@@ -679,7 +679,7 @@ impl Inner {
     /// under the target's name, or to the export of the target's instance.
     async fn deliver(&self, principal: Principal, request: Head, message: Raw) -> Result<Raw> {
         if self.stopped.load(Ordering::SeqCst) {
-            return Err(Error::Retry("kernel stopped".into()));
+            return Err(Refused::Stopped.into());
         }
         self.admit(&principal, &request)?;
         if request.target.as_str() == native::KERNEL {
@@ -701,19 +701,26 @@ impl Inner {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Retry`] if the kernel has no assignment, or the assignment includes
-    /// `target` but nothing runs it here, a native component that is not registered; and
-    /// [`Error::Reject`] if the assignment does not include `target`.
-    fn jobs(&self, target: &str) -> Result<Jobs> {
-        let assignment = self.assignment().ok_or_else(undeclared)?;
+    /// Returns [`Refused::Undeclared`] if the kernel has no assignment, [`Refused::Absent`] if
+    /// the assignment does not include `target`, and [`Refused::Unready`] if it does but no
+    /// instance runs it here: one is loading, or `target` is a native component that is not
+    /// registered.
+    fn jobs(&self, target: &Name) -> std::result::Result<Jobs, Refused> {
+        let assignment = self.assignment().ok_or(Refused::Undeclared)?;
         let slots = self.slots.lock();
-        match slots.get(target) {
-            Some(placed) => Ok(placed.jobs()),
-            None if assignment.components.contains_key(target) => {
-                Err(Error::Retry(format!("`{target}` is not running here")))
-            }
-            None => Err(Error::Reject(format!("`{target}` does not run here"))),
+        if let Some(placed) = slots.get(target) {
+            return Ok(placed.jobs());
         }
+        let component = assignment.components.get(target);
+        let component = component.ok_or_else(|| Refused::Absent(target.clone()))?;
+        let state = match component.source {
+            Source::Native => self.native_state(target),
+            Source::Release | Source::Store(_) => State::Loading,
+        };
+        Err(Refused::Unready {
+            component: target.clone(),
+            state,
+        })
     }
 
     /// Returns the target of the import `interface` of the component `sender` of this kernel:
@@ -744,7 +751,9 @@ impl Inner {
         let (client, _) = (assignment.components.iter())
             .find(|(_, component)| exports(component))
             .ok_or(wasmtime_wasi_http::Error::DestinationNotFound)?;
-        let jobs = self.jobs(client).map_err(web::unreachable)?;
+        let jobs = self
+            .jobs(client)
+            .map_err(|refused| web::unreachable(refused.into()))?;
         jobs.client(request).await
     }
 
@@ -798,9 +807,7 @@ impl Target for Routed {
         );
         let function = function.to_owned();
         Box::pin(async move {
-            let inner = inner
-                .upgrade()
-                .ok_or_else(|| Error::Retry("kernel stopped".into()))?;
+            let inner = inner.upgrade().ok_or(Refused::Stopped)?;
             let (target, host) = inner.target(&sender, &interface, &message)?;
             let head = Head {
                 serial: inner.serial(),
@@ -854,4 +861,40 @@ impl Kept {
 /// Returns the error for a request a kernel cannot route because it has no declaration yet.
 fn undeclared() -> Error {
     Refused::Undeclared.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use schema::test::{LOCKET, SITE, root};
+
+    use super::*;
+    use crate::{Directories, Kernel};
+
+    #[tokio::test(start_paused = true)]
+    async fn a_target_the_kernel_does_not_run_is_absent_and_one_it_runs_unready_until_it_answers() {
+        let locket = root(0).child(&LOCKET);
+        let network = net::Network::new(0);
+        let endpoint = network.endpoint(EndpointId::from(locket.id()), BTreeSet::new());
+        let directory = tempfile::tempdir().expect("a directory");
+        let directories = Directories {
+            root: directory.path().join("root"),
+            state: directory.path().join("state"),
+        };
+        let kernel = Kernel::operator(LOCKET, locket, None, BTreeMap::new(), endpoint, directories)
+            .start()
+            .await
+            .expect("the kernel starts");
+        let absent = kernel.inner.jobs(&SITE).map(drop);
+        assert_matches!(absent, Err(Refused::Absent(target)) if target == SITE);
+        let database = Name::from_static(native::DATABASE);
+        let unregistered = kernel.inner.jobs(&database).map(drop);
+        assert_matches!(
+            unregistered,
+            Err(Refused::Unready { component, state: State::Restarting(Ended::Native) })
+                if component == database
+        );
+    }
 }

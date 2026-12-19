@@ -22,6 +22,7 @@ use wasmtime_wasi::HostWallClock;
 
 use crate::Message;
 use crate::inner::Inner;
+use crate::refused::Refused;
 use crate::signer::Signer;
 use crate::state::State;
 use crate::web::{HttpRequest, HttpResponse};
@@ -165,7 +166,7 @@ impl Handle {
 
 /// Returns the error of a request through the handle of a kernel that has stopped.
 fn stopped() -> Error {
-    Error::Retry("kernel stopped".into())
+    Refused::Stopped.into()
 }
 
 #[cfg(test)]

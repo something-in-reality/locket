@@ -2,13 +2,17 @@
 
 use identity::EndpointId;
 use schema::declaration::Declaration;
+use schema::kernel::State;
 use schema::{Name, Principal, Transient};
 
 /// Why a kernel does not deliver a request: a decision of its admission or of its routing, made
-/// from the declaration it applies. A request returns it as [`schema::Error`], `retry` where
-/// [`Transient::is_transient`] says so.
+/// from the declaration it applies, or the state of the kernel or of the target's instance. A
+/// request returns it as [`schema::Error`], `retry` where [`Transient::is_transient`] says so.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Refused {
+    /// The kernel has stopped, and delivers nothing again.
+    #[error("kernel stopped")]
+    Stopped,
     /// The kernel has no declaration yet.
     #[error("no declaration")]
     Undeclared,
@@ -50,14 +54,42 @@ pub(crate) enum Refused {
         /// The host the request names.
         host: Name,
     },
+    /// The kernel does not run the target.
+    #[error("`{0}` does not run here")]
+    Absent(Name),
+    /// The kernel runs the target, but no instance of it answers: it is loading, restarting or
+    /// not registered, or its instance ended before it answered.
+    #[error("`{component}` is not running: {}", why(.state))]
+    Unready {
+        /// The target.
+        component: Name,
+        /// The target's state.
+        state: State,
+    },
 }
 
 impl Transient for Refused {
-    /// Returns whether the request may be delivered later: once the kernel has a declaration, or
-    /// once the declaration lists the peer's host. Every other refusal is the declaration's,
-    /// which only a new deploy changes.
+    /// Returns whether the request may be delivered later: once the kernel has a declaration,
+    /// once the declaration lists the peer's host, once a kernel runs again, or once the target's
+    /// instance is running. Every other refusal is the declaration's, which only a new deploy
+    /// changes.
     fn is_transient(&self) -> bool {
-        matches!(self, Refused::Undeclared | Refused::Stranger(_))
+        matches!(
+            self,
+            Refused::Stopped | Refused::Undeclared | Refused::Stranger(_) | Refused::Unready { .. }
+        )
+    }
+}
+
+/// Returns a short description of why a component in `state` is not serving.
+fn why(state: &State) -> String {
+    match state {
+        State::Running => String::from("its instance ended"),
+        State::Loading => String::from("loading"),
+        State::Missing { file } => format!("`{file}` is not on the host"),
+        State::Restarting(ended) | State::Replacing(Some(ended)) => ended.to_string(),
+        State::Replacing(None) => String::from("replacing"),
+        State::Failed(reason) => reason.clone(),
     }
 }
 
@@ -94,6 +126,7 @@ mod tests {
     use std::assert_matches;
 
     use schema::interface::database::DATABASE;
+    use schema::kernel::Ended;
     use schema::native::{DATABASE as DATABASE_COMPONENT, KERNEL};
     use schema::test::{CLOUD, SITE, declaration};
     use schema::{Placement, Site};
@@ -122,6 +155,49 @@ mod tests {
         let refused = admit(None, &kernel, &database, DATABASE);
         assert_matches!(&refused, Err(Refused::Undeclared));
         assert!(refused.is_err_and(|refused| refused.is_transient()));
+    }
+
+    #[test]
+    fn a_stopped_kernel_refuses_for_now() {
+        assert!(Refused::Stopped.is_transient());
+        let refused = schema::Error::from(Refused::Stopped);
+        assert_eq!(refused, schema::Error::Retry("kernel stopped".to_owned()));
+    }
+
+    #[test]
+    fn a_target_whose_instance_is_not_running_is_refused_for_now() {
+        for state in [
+            State::Loading,
+            State::Running,
+            State::Restarting(Ended::Native),
+            State::Replacing(None),
+        ] {
+            let unready = Refused::Unready {
+                component: SITE,
+                state,
+            };
+            assert!(unready.is_transient(), "{unready}");
+        }
+        let loading = Refused::Unready {
+            component: SITE,
+            state: State::Loading,
+        };
+        let refused = schema::Error::from(loading);
+        assert_eq!(
+            refused,
+            schema::Error::Retry("`site` is not running: loading".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_target_that_does_not_run_here_is_refused_for_good() {
+        let absent = Refused::Absent(SITE);
+        assert!(!absent.is_transient());
+        let refused = schema::Error::from(absent);
+        assert_eq!(
+            refused,
+            schema::Error::Reject("`site` does not run here".to_owned())
+        );
     }
 
     #[test]

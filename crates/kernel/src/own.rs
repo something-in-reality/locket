@@ -23,6 +23,7 @@ use tokio::time::MissedTickBehavior;
 
 use crate::inner::{Inner, Kept};
 use crate::link::Target;
+use crate::refused::Refused;
 use crate::wire::Head;
 use crate::{Message, message};
 
@@ -64,7 +65,7 @@ pub(crate) async fn handle(inner: &Inner, request: &Head, message: Message) -> R
                 let newer = |kept: &Kept| kept.newest().is_some_and(|newest| newest.serial > after);
                 let mut kept = inner.watch_kept();
                 let waited = kept.wait_for(newer).await;
-                waited.map_err(|_| Error::Retry("kernel stopped".into()))?;
+                waited.map_err(|_| Refused::Stopped)?;
             }
             message::encode(Message::from(inner.kept()))
         }

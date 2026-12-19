@@ -48,6 +48,7 @@ use wasmtime_wasi_http::p3::bindings::Service;
 use crate::Message;
 use crate::assignment::Assignment;
 use crate::inner::Inner;
+use crate::refused::Refused;
 use crate::state::State;
 use crate::web::{self, HttpRequest, HttpResponse};
 use crate::{engine, link, names, state};
@@ -125,20 +126,6 @@ fn shown(ended: &Ended) -> kernel::Ended {
     }
 }
 
-/// Returns a short description of why a component in `state` is not serving.
-fn why(state: &kernel::State) -> String {
-    match state {
-        kernel::State::Running => String::from("its instance ended"),
-        kernel::State::Loading => String::from("loading"),
-        kernel::State::Missing { file } => format!("`{file}` is not on the host"),
-        kernel::State::Restarting(ended) | kernel::State::Replacing(Some(ended)) => {
-            ended.to_string()
-        }
-        kernel::State::Replacing(None) => String::from("replacing"),
-        kernel::State::Failed(reason) => reason.clone(),
-    }
-}
-
 /// The reason an instance failed to start or ended.
 #[derive(Debug, thiserror::Error)]
 enum Ended {
@@ -189,20 +176,30 @@ type Job = Box<dyn for<'a> FnOnce(&'a Accessor<State>, &'a Exports) -> Call<'a> 
 /// The sending side of a component's jobs.
 #[derive(Clone)]
 pub(crate) struct Jobs {
-    name: Arc<str>,
+    name: Name,
     jobs: mpsc::UnboundedSender<Job>,
     shown: Shown,
 }
 
 impl Jobs {
+    /// Returns the refusal of a job that no instance of the component answers, with the
+    /// component's state.
+    fn unready(&self) -> Refused {
+        Refused::Unready {
+            component: self.name.clone(),
+            state: self.shown.state.lock().clone(),
+        }
+    }
+
     /// Runs `job` in the instance's loop, concurrently with other jobs, and returns its result:
     /// a trap, or the job's own result. A job sent while the component is loading waits for the
     /// instance.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Retry`], with the reason, if the component failed to load, the instance
-    /// ended before `job` finished, or the instance trapped during `job`.
+    /// Returns [`Refused::Unready`] if the component's task has ended, or its instance ended
+    /// before `job` finished, and [`Error::Retry`], with the trap, if the instance trapped
+    /// during `job`.
     async fn call<R, F>(&self, job: F) -> Result<R>
     where
         R: Send + 'static,
@@ -215,13 +212,9 @@ impl Jobs {
             Box::pin(async move { drop(reply.send(job(accessor, exports).await)) })
         });
         if self.jobs.send(job).is_err() {
-            return Err(Error::Retry(format!("`{}` stopped", self.name)));
+            return Err(self.unready().into());
         }
-        let ended = || {
-            let why = why(&self.shown.state.lock());
-            Error::Retry(format!("`{}` is not running: {why}", self.name))
-        };
-        let answered = answer.await.map_err(|_| ended())?;
+        let answered = answer.await.map_err(|_| self.unready())?;
         answered.map_err(|trap| Error::Retry(format!("{trap:#}")))
     }
 
@@ -305,7 +298,7 @@ impl Slot {
         Slot {
             component,
             jobs: Jobs {
-                name: name.as_str().into(),
+                name: name.clone(),
                 jobs,
                 shown: shown.clone(),
             },
