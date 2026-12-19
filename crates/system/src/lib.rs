@@ -153,12 +153,14 @@ pub enum Due {
 }
 
 /// Returns the next step for work specified by the declaration with `serial`, given the last
-/// attempt.
+/// attempt and whether its outcome is `present`.
 ///
 /// If there is no attempt or the attempt is for an older serial, a new attempt begins. An attempt
 /// at this serial that has not ended is resumed. An attempt at this serial that has ended is final
-/// until a declaration with a newer serial. A transient failure within an attempt is retried and
-/// never ends the attempt.
+/// until a declaration with a newer serial, for as long as its outcome is present: a failure's
+/// always is, and a success's while its effect remains, such as the system a host switched to or
+/// the path a builder built. Otherwise a new attempt begins. A transient failure within an attempt
+/// is retried and never ends the attempt.
 ///
 /// # Examples
 ///
@@ -166,15 +168,16 @@ pub enum Due {
 /// use locket::schema::nix::Attempt;
 /// use system::{Due, due};
 ///
-/// assert_eq!(due(2, None), Due::Begin);
-/// assert_eq!(due(2, Some(Attempt { serial: 1, ended: true })), Due::Begin);
-/// assert_eq!(due(2, Some(Attempt { serial: 2, ended: false })), Due::Resume);
-/// assert_eq!(due(2, Some(Attempt { serial: 2, ended: true })), Due::Done);
+/// assert_eq!(due(2, None, false), Due::Begin);
+/// assert_eq!(due(2, Some(Attempt { serial: 1, ended: true }), true), Due::Begin);
+/// assert_eq!(due(2, Some(Attempt { serial: 2, ended: false }), true), Due::Resume);
+/// assert_eq!(due(2, Some(Attempt { serial: 2, ended: true }), true), Due::Done);
+/// assert_eq!(due(2, Some(Attempt { serial: 2, ended: true }), false), Due::Begin);
 /// ```
-pub fn due(serial: u64, attempt: Option<Attempt>) -> Due {
+pub fn due(serial: u64, attempt: Option<Attempt>, present: bool) -> Due {
     match attempt {
-        Some(attempt) if attempt.serial >= serial && attempt.ended => Due::Done,
-        Some(attempt) if attempt.serial >= serial => Due::Resume,
+        Some(attempt) if attempt.serial >= serial && !attempt.ended => Due::Resume,
+        Some(attempt) if attempt.serial >= serial && present => Due::Done,
         Some(_) | None => Due::Begin,
     }
 }
@@ -258,10 +261,11 @@ mod tests {
     }
 
     #[test]
-    fn due_begins_resumes_or_stands_by_serial() {
+    fn an_ended_attempt_is_final_for_its_serial_while_its_outcome_is_present() {
         let attempt = |serial, ended| Some(Attempt { serial, ended });
         let attempts = [None, attempt(1, true), attempt(2, false), attempt(2, true)];
         let expected = [Due::Begin, Due::Begin, Due::Resume, Due::Done];
-        assert_eq!(attempts.map(|attempt| due(2, attempt)), expected);
+        assert_eq!(attempts.map(|attempt| due(2, attempt, true)), expected);
+        assert_eq!(due(2, attempt(2, true), false), Due::Begin);
     }
 }

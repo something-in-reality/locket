@@ -44,7 +44,7 @@ use std::time::Duration;
 
 use locket::schema::nix::{Stage, StorePath, SwitchError};
 use system::Error;
-use system::host::Step;
+use system::host::{Step, Unit};
 
 /// The transient unit of the rollback: its timer, and the service the timer starts to revert.
 pub(crate) const ROLLBACK: &str = "locket-rollback";
@@ -85,18 +85,6 @@ impl FromStr for ConfirmTimeout {
             .parse()
             .map(|seconds| ConfirmTimeout(Duration::from_secs(seconds)))
     }
-}
-
-/// The state of a systemd unit.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) enum Unit {
-    /// Not running: inactive, or not loaded.
-    #[default]
-    Inactive,
-    /// Running, starting or stopping, or a timer waiting to elapse.
-    Active,
-    /// Failed. Contains the reason: the last lines it wrote, or systemd's result.
-    Failed(String),
 }
 
 /// The assessment of the host's current boot, as printed by `systemd-bless-boot status`.

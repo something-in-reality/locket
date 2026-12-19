@@ -34,19 +34,22 @@ pub(crate) enum Act<'a> {
 }
 
 /// Returns the action a builder takes under the declaration of `serial` for a store path missing
-/// from its store. `built` describes how the builder builds the path, or is `None` if it does not, and
-/// `last` is the newest build of `built`'s derivation. The action follows what [`due`] returns
-/// for `last`, except that a build that ended `Ok` is started again, because the store no longer
-/// has its output.
+/// from its store. `built` describes how the builder builds the path, or is `None` if it does
+/// not, and `last` is the newest build of `built`'s derivation. The action follows what [`due`]
+/// returns for `last`, whose outcome is present only where it failed: the store lacks the output
+/// of a build that ended `Ok`.
 pub(crate) fn next<'a>(serial: u64, built: Option<&Built>, last: Option<&'a Build>) -> Act<'a> {
     if built.is_none() {
         return Act::Unbuilt;
     }
-    let stage = last.map(|build| &build.stage);
-    match (due(serial, last.map(Build::attempt)), stage) {
-        (Due::Done, Some(BuildStage::Done(Err(error)))) => Act::Failed(error),
-        (Due::Resume, _) => Act::Resume,
-        (Due::Begin | Due::Done, _) => Act::Begin,
+    let failed = last.and_then(|build| match &build.stage {
+        BuildStage::Done(Err(error)) => Some(error),
+        BuildStage::Done(Ok(())) | BuildStage::Building => None,
+    });
+    match due(serial, last.map(Build::attempt), failed.is_some()) {
+        Due::Begin => Act::Begin,
+        Due::Resume => Act::Resume,
+        Due::Done => failed.map_or(Act::Begin, Act::Failed),
     }
 }
 

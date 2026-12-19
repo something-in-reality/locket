@@ -363,8 +363,10 @@ events up to an offset, so that a follower declared the primary loses only the e
 
 A *controller* is a component that subscribes to the database and reconciles toward its fold,
 over a table that includes every event it appended itself. A single rule decides whether work for
-a declaration is attempted again: `due(serial, attempt)`, over the attempt the database records
-for that serial.
+a declaration is attempted again: `due(serial, attempt, present)`, over the attempt the database
+records for that serial and whether its outcome is still present. A failure's always is; a
+switch's success while the host runs or boots its system, and a build's while the store has its
+output.
 
 **Building.** Locket has no cache besides nix's own substituters and its builders. `nix` on a
 builder realises what the declaration lists for the platforms it builds, records each build, and

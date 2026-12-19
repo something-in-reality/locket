@@ -37,7 +37,7 @@ use crate::command::Checks;
 use crate::layout::Layout;
 use crate::switch::{
     ACTIVATION, Act, CONFIRM_TIMEOUT, CONFIRMED, ConfirmTimeout, Observed, REVERT, ROLLBACK, RUN,
-    SWITCH, TIMER, Unit,
+    SWITCH, TIMER,
 };
 
 /// The directory of the store.
@@ -201,22 +201,10 @@ async fn observe(target: &StorePath, links: Links, fetched: bool) -> Result<Obse
         reboots: reboots(target).await?,
         timer,
         revert,
-        activation: failure(activation).await?,
+        activation: activation.logged(&command::log(SWITCH)).await?,
         boot: String::from_utf8_lossy(&assessment).parse()?,
         confirmed: locket::filesystem::read(RUN, CONFIRMED).await?.is_some(),
     })
-}
-
-/// Returns the activation's unit, which is `unit`. A failed activation carries the last lines
-/// of its log, if it wrote any.
-async fn failure(unit: Unit) -> Result<Unit> {
-    match unit {
-        Unit::Failed(result) => {
-            let lines = system::log::last(&command::log(SWITCH)).await?;
-            Ok(Unit::Failed(if lines.is_empty() { result } else { lines }))
-        }
-        unit => Ok(unit),
-    }
 }
 
 /// Returns whether switching from the running system to `target` requires a reboot, according

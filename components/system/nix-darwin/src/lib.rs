@@ -28,9 +28,9 @@ use locket::proc::Command;
 use locket::schema::Report;
 use locket::schema::nix::{Stage, StorePath};
 use system::Result;
-use system::host::{self, Acted, Links, Platform, Step, taken};
+use system::host::{self, Acted, Links, Platform, Step, Unit, taken};
 
-use crate::switch::{Act, Job, LABEL, Observed};
+use crate::switch::{Act, LABEL, Observed};
 
 /// The launchd control program.
 pub(crate) const LAUNCHCTL: &str = "launchctl";
@@ -125,14 +125,11 @@ async fn activate(target: &StorePath) -> Result<()> {
 
 /// Returns the state of the activation's job. A failed job carries the last lines of its output,
 /// if it wrote any.
-async fn job() -> Result<Job> {
+async fn job() -> Result<Unit> {
     let printed = Process::start(print()).await?.output().await?;
-    let status = match switch::job(&String::from_utf8_lossy(&printed)) {
-        Job::Failed(status) => status,
-        job => return Ok(job),
-    };
-    let last = system::log::last(ACTIVATION).await?;
-    Ok(Job::Failed(if last.is_empty() { status } else { last }))
+    switch::job(&String::from_utf8_lossy(&printed))
+        .logged(ACTIVATION)
+        .await
 }
 
 /// The wit-bindgen bindings for the world in `world.wit`, and the export of [`Component`].

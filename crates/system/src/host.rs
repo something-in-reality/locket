@@ -6,7 +6,8 @@
 //! Each switch belongs to a declaration's serial. A switch at an older serial that has fetched
 //! and not ended is finished first, because it is changing the host. Otherwise, [`due`] decides
 //! what is due for the declaration's serial: a switch at this serial that has ended, whether
-//! applied or rejected, remains final until a declaration with a newer serial. A switch begins
+//! applied or rejected, remains final until a declaration with a newer serial, unless it was
+//! applied and the host neither runs nor boots its system. A switch begins
 //! at `Fetching`: the host fetches the paths the declaration assigns to it ([`holds`]) and adds
 //! roots for its apps, then switches to its system if the declaration configures one that the
 //! host does not run. If the declaration configures no system, the switch ends once the host has
@@ -152,13 +153,12 @@ pub async fn switch<P: Platform>(mut platform: P, declared: &Declared) -> Result
     let mut fetched = None;
     loop {
         let links = Links::read().await?;
-        let Some(target) = target(declared, &host, switches.last(), &links) else {
+        let Some((target, reached)) = target(declared, &host, switches.last(), &links) else {
             if fetched.is_none() {
                 fetch(declared, &host).await?;
             }
             return Ok(());
         };
-        let reached = stage(&target, switches.last(), &links).cloned();
         let has_fetched = fetched == Some(target.serial);
         let observed = match &target.system {
             Some(system) => {
@@ -220,40 +220,45 @@ struct Target {
 }
 
 /// Returns the target of `host`'s switch, given `declared`, the host's newest switch `last`, and
-/// `links`, the systems the host runs and boots. The newest envelope names the serial and the
-/// system.
+/// `links`, the systems the host runs and boots, with the stage the switch to it has reached
+/// (`None` if none has begun). The newest envelope names the serial and the system.
 ///
 /// The target is an older switch that is past its fetch and has not ended. Otherwise it is the
-/// declaration, if a switch at its serial is due, or if one ended `Ok` but the host neither runs
-/// nor boots its system, as when a recreated machine runs its image. Returns `None` if there is
-/// no target.
-fn target(declared: &Declared, host: &str, last: Option<&Switch>, links: &Links) -> Option<Target> {
+/// declaration, where [`due`] returns that a switch at its serial is due. The outcome of a switch
+/// that ended `Ok` is present while the host runs or boots its system, so a switch begins again
+/// where the host does neither, as when a recreated machine runs its image. Returns `None` if
+/// there is no target.
+fn target(
+    declared: &Declared,
+    host: &str,
+    last: Option<&Switch>,
+    links: &Links,
+) -> Option<(Target, Option<Stage>)> {
     let serial = declared.envelope.serial;
     if let Some(last) = last.filter(|last| last.serial < serial && changing(last)) {
-        return Some(Target {
+        let target = Target {
             serial: last.serial,
             system: last.system.clone(),
-        });
+        };
+        return Some((target, Some(last.stage.clone())));
     }
     let system = declared.envelope.systems.get(host);
     let target = Target {
         serial,
         system: system.map(|system| system.path.clone()),
     };
-    match due(serial, last.map(Switch::attempt)) {
-        Due::Done if !undone(&target, last, links) => None,
-        Due::Done | Due::Begin | Due::Resume => Some(target),
-    }
-}
-
-/// Returns whether `last` ended `Ok` at the serial of `target` while the host neither runs nor
-/// boots the system of `target`, in which case the switch must be performed again.
-fn undone(target: &Target, last: Option<&Switch>, links: &Links) -> bool {
-    let ended = last.is_some_and(|last| {
-        last.serial == target.serial && matches!(last.stage, Stage::Done(Ok(())))
+    let runs = |system: &StorePath| links.current == *system || links.profile == *system;
+    let present = last.is_none_or(|last| {
+        last.serial != serial
+            || !matches!(last.stage, Stage::Done(Ok(())))
+            || target.system.as_ref().is_none_or(runs)
     });
-    let held = |system: &StorePath| links.current == *system || links.profile == *system;
-    ended && target.system.as_ref().is_some_and(|system| !held(system))
+    let stage = match due(serial, last.map(Switch::attempt), present) {
+        Due::Done => return None,
+        Due::Begin => None,
+        Due::Resume => last.filter(|last| last.serial == serial),
+    };
+    Some((target, stage.map(|last| last.stage.clone())))
 }
 
 /// Returns whether `switch` has changed the system the host runs or boots and has not ended.
@@ -262,17 +267,6 @@ fn changing(switch: &Switch) -> bool {
         switch.stage,
         Stage::Switching | Stage::Rebooting { .. } | Stage::Confirming
     )
-}
-
-/// Returns the stage of the host's switch toward `target`, if the host's newest switch `last` is
-/// at the target's serial and need not be performed again ([`target`]). Returns `None` if no
-/// switch has begun.
-fn stage<'a>(target: &Target, last: Option<&'a Switch>, links: &Links) -> Option<&'a Stage> {
-    if undone(target, last, links) {
-        return None;
-    }
-    last.filter(|switch| switch.serial == target.serial)
-        .map(|switch| &switch.stage)
 }
 
 /// Fetches the paths `declared` assigns to `host` ([`holds`]) with [`store::fetch`], trusting the
@@ -309,7 +303,36 @@ pub fn set_profile(system: &StorePath) -> Command {
 /// Returns the command that prints the system the host runs and the system its profile names,
 /// one per line, with each link fully resolved.
 fn links() -> Command {
-    Command::new(READLINK, ["-f", CURRENT, PROFILE].map(str::to_owned))
+    Command::new(READLINK, ["-f", CURRENT, PROFILE])
+}
+
+/// The state of a unit that a switch runs: a systemd unit on NixOS, or a launchd job on a Mac.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Unit {
+    /// Not running, and its last run, if any, did not fail.
+    #[default]
+    Inactive,
+    /// Running, starting or stopping, or a timer waiting to elapse.
+    Active,
+    /// Not running, and its last run failed. Contains the reason: the last lines it wrote, or the
+    /// service manager's result.
+    Failed(String),
+}
+
+impl Unit {
+    /// Returns the unit, with the reason of a failure replaced by the last lines of its file `log`
+    /// in [`LOGS`](crate::log::LOGS), where it wrote any.
+    ///
+    /// # Errors
+    ///
+    /// As [`log::last`](crate::log::last).
+    pub async fn logged(self, log: &str) -> Result<Unit> {
+        let Unit::Failed(result) = self else {
+            return Ok(self);
+        };
+        let lines = crate::log::last(log).await?;
+        Ok(Unit::Failed(if lines.is_empty() { result } else { lines }))
+    }
 }
 
 /// The systems named by a host's links.
@@ -497,7 +520,7 @@ mod tests {
             system: Some(path("system-older")),
         };
         let target = target(&declared(declaration), GUEST.as_str(), Some(&older), &links);
-        assert_eq!(target, Some(finished));
+        assert_eq!(target, Some((finished, Some(Stage::Switching))));
     }
 
     #[test]
@@ -519,6 +542,6 @@ mod tests {
         };
         let again = Target { serial: 1, system };
         let target = target(&declared(declaration), GUEST.as_str(), Some(&ended), &links);
-        assert_eq!(target, Some(again));
+        assert_eq!(target, Some((again, None)));
     }
 }
