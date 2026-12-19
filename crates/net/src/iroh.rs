@@ -1056,6 +1056,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_member_removed_is_refused_at_its_next_stream() {
+        let loopback = Loopback::default();
+        let a = bound(&loopback, 1, |_| false).await;
+        let member = a.id();
+        let b = Arc::new(bound(&loopback, 2, move |peer| peer == member).await);
+        echo(b.clone());
+        let called = timeout(STEP, a.call(b.id(), Message::from(vec![1]))).await;
+        let called = called.expect("the call is answered in time");
+        assert_matches!(called, Ok(Message { value, .. }) if value == [1]);
+        b.admit(|_| false);
+        let refused = timeout(STEP, a.call(b.id(), Message::from(vec![2]))).await;
+        let refused = refused.expect("the call is refused in time");
+        assert_matches!(refused, Err(Error::Refused { peer }) if peer == b.id());
+    }
+
+    #[tokio::test]
     async fn callers_that_connect_at_once_share_one_connection() {
         let connections = Mutex::new(HashMap::new());
         let connects = Arc::new(std::sync::atomic::AtomicUsize::new(0));

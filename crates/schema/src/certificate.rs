@@ -78,18 +78,21 @@ mod tests {
     use crate::test::{CLOUD, GUEST, HOSTNAME, declaration};
 
     #[test]
-    fn a_certificate_is_written_by_the_orderer_alone() {
+    fn certificates_and_orders_are_written_by_the_orderer_alone() {
         let mut declaration = declaration();
-        let writes =
-            |declaration: &Declaration, host| Certificate::writes(declaration, &host, &HOSTNAME);
+        let writes = |declaration: &Declaration, host| {
+            let certificate = Certificate::writes(declaration, &host, &HOSTNAME);
+            let order = Order::writes(declaration, &host, &HOSTNAME);
+            (certificate, order)
+        };
         assert_eq!(
             [CLOUD, GUEST].map(|host| writes(&declaration, host)),
-            [true, false]
+            [(true, true), (false, false)]
         );
         declaration.edges = vec![GUEST, CLOUD];
         assert_eq!(
             [CLOUD, GUEST].map(|host| writes(&declaration, host)),
-            [false, true]
+            [(false, false), (true, true)]
         );
     }
 

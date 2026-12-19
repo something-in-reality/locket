@@ -228,3 +228,29 @@ fn delivered(items: Result<Items>, serial: u64) -> Message {
     });
     peer::message(&Answer::Ok(()), vec![net::framed(deliveries)])
 }
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+
+    use schema::Placement;
+    use schema::test::CLOUD;
+
+    use super::*;
+
+    #[test]
+    fn only_an_instance_of_database_speaks_for_its_site() {
+        let on_cloud = |component| {
+            Principal::Component(Placement {
+                component,
+                site: Site::Host(CLOUD),
+            })
+        };
+        assert_eq!(
+            speaker(&on_cloud(native::DATABASE)).ok(),
+            Some(Site::Host(CLOUD))
+        );
+        assert_matches!(speaker(&on_cloud(native::KERNEL)), Err(Refused::Reject(_)));
+        assert_matches!(speaker(&Principal::Operator), Err(Refused::Reject(_)));
+    }
+}

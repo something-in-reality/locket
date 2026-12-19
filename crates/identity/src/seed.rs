@@ -799,6 +799,31 @@ mod tests {
         );
     }
 
+    // The keys, derived from the known-answer root, pin each purpose's context and the encoding of
+    // its material, so that no change can re-key a builder's cache, a unit's token or a host's
+    // sshd.
+    #[test]
+    fn each_purpose_derives_its_known_key() {
+        let host = fixture::known_root()
+            .child(&name("dev"))
+            .child(&name("dev-3"));
+        let derived = |component: &str, purpose| {
+            hex::encode(*host.component(&name(component)).derive(purpose))
+        };
+        assert_eq!(
+            [
+                derived("nix", Purpose::NixCache),
+                derived("edge", Purpose::Egress(name("stalwart"))),
+                derived("shell", Purpose::SshHost),
+            ],
+            [
+                "c840d30e2e696798bb81350ba7bc101a05d4200104476ab90991be59af8cce08",
+                "46fd3d3eb45f8632a0f0241ff3101b80d0939eafe5ac98b2579159aee6a9a556",
+                "c26b36d5cb46a57fd57dc696ad124f7e7575ac630f7b2cf805ff2faebfaf61f6",
+            ]
+        );
+    }
+
     /// Returns the public half of `key` as the `x` and `y` of its JWK.
     fn coordinates(key: &p256::ecdsa::SigningKey) -> (String, String) {
         let jwk: serde_json::Value = serde_json::from_str(&crate::jwk(key)).expect("a JWK");
