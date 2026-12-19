@@ -4912,6 +4912,7 @@ dependencies = [
  "wasmtime",
  "wit-bindgen",
  "wit-parser 0.264.0",
+ "zeroize",
 ]
 
 [[package]]

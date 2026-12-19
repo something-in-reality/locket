@@ -3,8 +3,6 @@
 use std::borrow::Cow;
 use std::path::Path;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use iroh_base::RelayUrl;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -120,14 +118,6 @@ impl<L: Level> Credential<L> {
             contents: Cow::Borrowed(&self.contents),
         };
         Zeroizing::new(persisted.encode())
-    }
-
-    /// Returns the encoding of the credential in standard base64, which is zeroized on drop: the
-    /// form a sealed setting carries it in, since a setting is text. [`Credential::try_from`]
-    /// reads it as it reads the encoding.
-    #[must_use]
-    pub fn to_base64(&self) -> Zeroizing<String> {
-        Zeroizing::new(STANDARD.encode(self.to_bytes()))
     }
 
     /// Returns the principal's seed.
@@ -268,29 +258,14 @@ impl Credential<Host> {
 impl<L: Level> TryFrom<&[u8]> for Credential<L> {
     type Error = Error;
 
-    /// Decodes a credential from its encoding, or from the encoding in standard base64
-    /// ([`Credential::to_base64`]), with ASCII whitespace around it. The encoding starts with its
-    /// version, a byte below every character of base64.
+    /// Decodes a credential from its encoding ([`Credential::to_bytes`]).
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Version`] if another version of locket wrote the bytes, [`Error::Base64`]
-    /// if they are text that is not base64, [`Error::Decode`] if they are not the encoding of a
-    /// credential, and [`Error::Level`] if they are the credential of another level.
+    /// Returns [`Error::Version`] if another version of locket wrote the bytes, [`Error::Decode`]
+    /// if they are not the encoding of a credential, and [`Error::Level`] if they are the
+    /// credential of another level.
     fn try_from(bytes: &[u8]) -> Result<Self> {
-        let text = bytes.trim_ascii();
-        let decoded;
-        let bytes = if text.first().is_some_and(u8::is_ascii_graphic) {
-            let format = Persisted::NAME;
-            decoded = Zeroizing::new(
-                STANDARD
-                    .decode(text)
-                    .map_err(|_| Error::Base64 { format })?,
-            );
-            decoded.as_slice()
-        } else {
-            bytes
-        };
         let Persisted {
             level,
             seed,
@@ -384,21 +359,6 @@ mod tests {
             assert_eq!(read.locket(), runner.locket());
             assert_eq!(read.relay(), runner.relay());
         }
-    }
-
-    #[test]
-    fn a_credential_reads_from_its_base64_as_from_its_encoding() {
-        let host = known(Some(RELAY));
-        let text = format!("{}\n", *host.to_base64());
-        let read = Credential::<Host>::try_from(text.as_bytes()).expect("a host's credential");
-        assert_eq!(*read.to_bytes(), *host.to_bytes());
-        let refused = Credential::<Host>::try_from(b"not base64!".as_slice());
-        assert_matches!(
-            refused,
-            Err(Error::Base64 {
-                format: "a credential"
-            })
-        );
     }
 
     #[test]

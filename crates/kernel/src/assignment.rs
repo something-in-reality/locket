@@ -73,6 +73,7 @@ impl Assignment {
                 hosts: Vec::new(),
                 hostnames: Vec::new(),
                 settings: BTreeMap::new(),
+                sealed: BTreeMap::new(),
                 grants,
                 memory: None,
             });
@@ -131,6 +132,7 @@ mod tests {
             hosts: hosts.to_vec(),
             hostnames: Vec::new(),
             settings: BTreeMap::new(),
+            sealed: BTreeMap::new(),
             grants: Default::default(),
             memory: Some(1 << 20),
         }

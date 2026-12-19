@@ -62,9 +62,6 @@ pub(crate) enum Error {
     /// The component's state directory cannot be created or opened.
     #[error("failed to open the state directory")]
     State(#[source] Box<dyn std::error::Error + Send + Sync>),
-    /// A sealed setting cannot be opened.
-    #[error(transparent)]
-    Setting(#[from] crate::setting::Error),
 }
 
 impl fmt::Debug for State {
@@ -82,7 +79,7 @@ impl State {
     ///
     /// # Errors
     ///
-    /// Returns an error if a grant's directory or a sealed setting cannot be opened.
+    /// Returns an error if a grant's directory cannot be opened.
     pub(crate) fn new(
         inner: &Arc<Inner>,
         assignment: &Assignment,
@@ -143,9 +140,9 @@ impl State {
                 inner: Arc::downgrade(inner),
                 component: name.clone(),
             },
-            config: crate::setting::variables(&inner.identity, name, component, state.as_deref())?,
+            config: crate::setting::variables(&inner.identity, component, state.as_deref()),
             extensions,
-            identity: Signer::of(&inner.identity, name, inner.clock.clone()),
+            identity: Signer::of(inner, name),
             proc: inner.proc.clone(),
             sockets: Arc::clone(&inner.sockets),
             memory: Memory {

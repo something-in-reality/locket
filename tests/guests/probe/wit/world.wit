@@ -61,6 +61,9 @@ interface probe {
     /// `locket:kernel/identity`'s `sign` of `data` by the key named `name`.
     sign: async func(name: string, data: list<u8>) -> result<list<u8>, error>;
 
+    /// `locket:kernel/identity`'s `open` of the item `name`.
+    open: async func(name: string) -> result<option<list<u8>>, error>;
+
     /// A put's body: its bytes, and whether its future is `ok`, or dropped unwritten.
     record body {
         bytes: list<u8>,

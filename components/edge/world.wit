@@ -5,8 +5,9 @@ package locket:edge-component;
 /// hostname and sends each request to the app by name through `locket:kernel/apps`, and carries
 /// each connection for a module's hostname to the edge of the host that serves it, through
 /// `locket:edge`. The first edge orders each certificate over ACME and publishes its chain on
-/// `locket.certificate.v4`. On every host it writes the certificates of its modules' hostnames to
-/// files, follows its kernel's declarations through `locket:kernel/host`, answers the relay's
+/// `locket.certificate.v4`. On every host it opens the certificates' keys sealed to it through
+/// `locket:kernel/identity`, writes the certificates of its modules' hostnames to files, follows
+/// its kernel's declarations through `locket:kernel/host`, answers the relay's
 /// access check, and runs the proxy for host software, each unit
 /// authenticated by the token it derives through `locket:kernel/identity`. It exports
 /// `wasi:http/client`, through which every component reaches the internet.

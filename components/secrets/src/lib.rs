@@ -1,29 +1,30 @@
 //! `secrets`: the opener, which writes the host's secrets as files for the host's services and
 //! users.
 //!
-//! It exports `locket:secrets/opener`, so the `locket` command passes it, as its settings, each
-//! secret that the host's modules read; the kernel opens each secret sealed to the host. Each time
-//! it starts, it writes each setting as a file in `/run/secrets`, which its grant `unsafe` reaches
-//! below `/`, at the setting's name, which is a relative path: a service's secret at `<name>`, a
-//! user's at `<user>/<name>`. It writes a file only if its content differs from the setting's
-//! value, and removes every other file in the directory (`plan`), so a run that changes no setting
-//! changes no file. Each file is written completely before it is renamed to its final name.
-//! The kernel restarts it when a declaration changes its settings, so the directory contains the
-//! settings of the newest declaration.
+//! It exports `locket:secrets/opener`, so the `locket` command seals to it, as the item
+//! [`ITEM`], the host's sealed files ([`Secrets`](sealed::Secrets)), which it opens through
+//! `locket:kernel/identity`. Each time it starts, it writes each file in `/run/secrets`, which
+//! its grant `unsafe` reaches below `/`, at its path: a service's secret at `<name>`, a user's at
+//! `<user>/<name>`. It writes a file only if its content differs, and removes every other file
+//! in the directory but the token files (`plan`), so a run that changes no file changes nothing.
+//! Each file is written completely before it is renamed to its final name. The kernel replaces
+//! it when a declaration changes its items, so the directory contains the files of the newest
+//! declaration.
 //!
-//! Its setting `TOKENS` lists the files in which it keeps fresh tokens, one line per file with
-//! the file's path and the audience of its token. A bucket's services exchange the token with the
+//! It keeps each token file of the item fresh: a bucket's services exchange the token with the
 //! bucket's vendor (workload identity federation). It writes each token, then rewrites it every
-//! `REFRESH`, with tokens signed by `locket:kernel/identity`.
+//! `REFRESH`, with tokens signed by `locket:kernel/identity`; a failed write is retried with
+//! backoff ([`locket::retry`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::time::Duration;
 
 use bindings::exports::wasi::cli::run::Guest;
-use locket::config::store;
 use locket::filesystem::failed;
 use locket::identity;
-use locket::schema::{Error, Result};
+use locket::schema::secrets::{self as sealed, ITEM};
+use locket::schema::{Error, Report, Result};
 use wasip3::filesystem::types::{
     Descriptor, DescriptorFlags, DescriptorType, ErrorCode, OpenFlags, PathFlags,
 };
@@ -32,85 +33,48 @@ use wasip3::filesystem::types::{
 /// `locket.secretsDirectory`.
 pub(crate) const DIRECTORY: &str = "/run/secrets";
 
-/// The setting that lists the token files, one line per file with its path and audience.
-pub(crate) const TOKENS: &str = "tokens";
-
 /// How often each token is rewritten: twice during its one-hour lifetime.
 pub(crate) const REFRESH: Duration = Duration::from_secs(30 * 60);
-
-/// How long to wait before requesting a token again after signing failed.
-const AGAIN: Duration = Duration::from_secs(30);
-
-/// Returns the token files listed in `setting`, each as its path and audience.
-///
-/// # Errors
-///
-/// Returns [`Error::Reject`] if a line is not a path followed by an audience, or if the path does
-/// not name a file.
-pub(crate) fn tokens(setting: &str) -> Result<Vec<(String, String)>> {
-    setting
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| {
-            let (path, audience) = line.trim().split_once(' ').ok_or_else(|| {
-                Error::Reject(format!("expected `<path> <audience>`, found `{line}`"))
-            })?;
-            file(path)?;
-            Ok((path.to_owned(), audience.trim().to_owned()))
-        })
-        .collect()
-}
 
 /// The changes a run applies to the directory.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Plan {
     /// The files to write, keyed by path, with their content.
-    pub(crate) writes: BTreeMap<String, String>,
+    pub(crate) writes: BTreeMap<String, Vec<u8>>,
     /// The paths of the files to remove.
     pub(crate) removals: BTreeSet<String>,
 }
 
-/// Returns the plan that writes `settings` into a directory containing the files `present`, keyed
-/// by their path below the directory, with their content. Afterwards the directory contains a file
-/// for each setting except the kernel's settings and [`TOKENS`], the token files `kept`, and no
-/// other files. A setting whose file already contains its value is not written.
+/// Returns the plan that writes the files of `secrets` into a directory containing the files
+/// `present`, keyed by their path below the directory, with their content. Afterwards the
+/// directory contains each file of `secrets`, its token files, and no other files. A file that
+/// already has its content is not written.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Reject`] if a setting's name is not a relative path of plain names, that is,
-/// if one of its components is empty, starts with `.`, or contains NUL.
-pub(crate) fn plan(
-    settings: impl IntoIterator<Item = (String, String)>,
-    present: BTreeMap<String, Vec<u8>>,
-    kept: &BTreeSet<String>,
-) -> Result<Plan> {
-    let settings: BTreeMap<String, String> = settings
-        .into_iter()
-        .filter(|(name, _)| !locket::schema::setting::is_kernels(name) && name != TOKENS)
-        .map(|(name, value)| file(&name).map(|()| (name, value)))
-        .collect::<Result<_>>()?;
-    let removals = present
-        .keys()
-        .filter(|path| !settings.contains_key(*path) && !kept.contains(*path))
-        .cloned()
-        .collect();
-    let writes = settings
-        .into_iter()
-        .filter(|(name, value)| present.get(name).map(Vec::as_slice) != Some(value.as_bytes()))
+/// Returns [`Error::Reject`] if a path of a file or a token file is not a relative path of plain
+/// names, that is, if one of its components is empty, starts with `.`, or contains NUL.
+pub(crate) fn plan(secrets: &sealed::Secrets, present: &BTreeMap<String, Vec<u8>>) -> Result<Plan> {
+    let mut paths = secrets.files.keys().chain(secrets.tokens.keys());
+    paths.try_for_each(|path| file(path))?;
+    let kept =
+        |path: &String| secrets.files.contains_key(path) || secrets.tokens.contains_key(path);
+    let removals = present.keys().filter(|path| !kept(path)).cloned().collect();
+    let writes = (secrets.files.iter())
+        .filter(|(path, content)| present.get(*path) != Some(*content))
+        .map(|(path, content)| (path.clone(), content.clone()))
         .collect();
     Ok(Plan { writes, removals })
 }
 
-/// Checks that `name` is a relative path of plain names, so that a write to it cannot leave the
+/// Checks that `path` is a relative path of plain names, so that a write to it cannot leave the
 /// directory.
-fn file(name: &str) -> Result<()> {
+fn file(path: &str) -> Result<()> {
     let plain = |part: &str| !part.is_empty() && !part.starts_with('.') && !part.contains('\0');
-    if name.split('/').all(plain) {
+    if path.split('/').all(plain) {
         Ok(())
     } else {
-        Err(Error::Reject(format!(
-            "setting `{name}` does not name a file"
-        )))
+        Err(Error::Reject(format!("`{path}` does not name a file")))
     }
 }
 
@@ -124,55 +88,62 @@ fn written(name: &str) -> String {
 }
 
 /// The component: it exports `wasi:cli/run` and `locket:secrets/opener`.
-struct Secrets;
+struct Opener;
 
-impl Guest for Secrets {
+impl Guest for Opener {
     async fn run() -> std::result::Result<(), ()> {
-        let tokens = match store::get(TOKENS) {
-            Ok(setting) => tokens(&setting.unwrap_or_default()),
-            Err(error) => Err(Error::from(error)),
-        };
-        let tokens = tokens.map_err(|error| eprintln!("tokens not read: {error}"))?;
-        let kept: BTreeSet<String> = tokens.iter().map(|(path, _)| path.clone()).collect();
-        place(&kept)
-            .await
-            .map_err(|error| eprintln!("settings not placed: {error}"))?;
-        if tokens.is_empty() {
-            return Ok(());
-        }
-        loop {
-            let wait = match refresh(&tokens).await {
-                Ok(()) => REFRESH,
-                Err(error) => {
-                    eprintln!("tokens not written: {error}");
-                    AGAIN
-                }
-            };
-            locket::sleep(wait).await;
-        }
+        let placed = locket::retry("placing the host's secrets", Error::is_transient, place).await;
+        let tokens = placed.map_err(|error| {
+            eprintln!(
+                "failed to place the host's secrets: {}",
+                Report::new(&error)
+            );
+        })?;
+        match refresh(&tokens).await {}
     }
 }
 
-/// Writes a fresh token to each file in `tokens`.
-async fn refresh(tokens: &[(String, String)]) -> Result<()> {
+/// Opens the host's item, writes its files to the directory, and returns its token files, each
+/// by its path with its audience.
+async fn place() -> Result<BTreeMap<String, String>> {
+    let secrets = match identity::open(ITEM.to_owned()).await? {
+        Some(opened) => locket::schema::decode(&opened)?,
+        None => sealed::Secrets::default(),
+    };
     let directory = locket::filesystem::directory(DIRECTORY).await?;
-    for (path, audience) in tokens {
-        let token = identity::token(audience.clone()).await?;
-        write(&directory, path, token.as_bytes()).await?;
-    }
-    Ok(())
-}
-
-/// Writes the settings to the directory, keeping the token files `kept`.
-async fn place(kept: &BTreeSet<String>) -> Result<()> {
-    let directory = locket::filesystem::directory(DIRECTORY).await?;
-    let plan = plan(store::get_all()?, files(&directory).await?, kept)?;
-    for (name, value) in &plan.writes {
-        write(&directory, name, value.as_bytes()).await?;
+    let plan = plan(&secrets, &files(&directory).await?)?;
+    for (name, content) in &plan.writes {
+        write(&directory, name, content).await?;
     }
     for name in plan.removals {
         let removed = directory.unlink_file_at(name.clone()).await;
         removed.map_err(|code| failed(&format!("remove `{name}`"), code))?;
+    }
+    Ok(secrets.tokens)
+}
+
+/// Writes a fresh token to each file of `tokens` now and every [`REFRESH`]. A write that fails
+/// transiently is retried with backoff.
+async fn refresh(tokens: &BTreeMap<String, String>) -> Infallible {
+    loop {
+        if !tokens.is_empty() {
+            let written = locket::retry("writing the tokens", Error::is_transient, || {
+                write_tokens(tokens)
+            });
+            if let Err(error) = written.await {
+                eprintln!("failed to write the tokens: {}", Report::new(&error));
+            }
+        }
+        locket::sleep(REFRESH).await;
+    }
+}
+
+/// Writes a fresh token to each file of `tokens`.
+async fn write_tokens(tokens: &BTreeMap<String, String>) -> Result<()> {
+    let directory = locket::filesystem::directory(DIRECTORY).await?;
+    for (path, audience) in tokens {
+        let token = identity::token(audience.clone()).await?;
+        write(&directory, path, token.as_bytes()).await?;
     }
     Ok(())
 }
@@ -277,14 +248,14 @@ async fn write(directory: &Descriptor, name: &str, content: &[u8]) -> Result<()>
         .map_err(failed)
 }
 
-/// The wit-bindgen bindings for the world in `world.wit`, and the exports of [`Secrets`].
+/// The wit-bindgen bindings for the world in `world.wit`, and the exports of [`Opener`].
 mod bindings {
     #![expect(
         unsafe_code,
         reason = "wit-bindgen generates the canonical ABI's unsafe glue"
     )]
 
-    use super::Secrets;
+    use super::Opener;
 
     wit_bindgen::generate!({
         path: ["../../crates/locket/wit", "world.wit"],
@@ -294,7 +265,6 @@ mod bindings {
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
             "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
-            "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
             "locket:kernel/types@3.0.0": ::locket::types,
             "locket:kernel/identity@3.0.0": ::locket::identity,
             "wasi:cli/run@0.3.2": generate,
@@ -302,7 +272,7 @@ mod bindings {
         },
     });
 
-    export!(Secrets with_types_in self);
+    export!(Opener with_types_in self);
 }
 
 #[cfg(test)]
@@ -310,12 +280,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_unchanged_setting_writes_no_file() {
-        let settings = [("resend-key".to_owned(), "re_1".to_owned())];
+    fn an_unchanged_file_is_not_written() {
+        let secrets = sealed::Secrets {
+            files: BTreeMap::from([("resend-key".to_owned(), b"re_1".to_vec())]),
+            tokens: BTreeMap::new(),
+        };
         let present = BTreeMap::from([("resend-key".to_owned(), b"re_1".to_vec())]);
-        assert_eq!(
-            plan(settings, present, &BTreeSet::new()),
-            Ok(Plan::default())
-        );
+        assert_eq!(plan(&secrets, &present), Ok(Plan::default()));
     }
 }

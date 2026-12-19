@@ -3,22 +3,21 @@
 //! A host reads each of its `locket.secrets`. A secret with no owner is the file of a part that
 //! the host is, `modules/<module>/<part>/secrets/<name>.secret`. A secret with an owner is the
 //! owner's own file, `users/<owner>/secrets/<name>.secret`, or otherwise a part's file with that
-//! name. Each secret is a setting of the component on the host that places sealed files, which is
-//! the component whose world exports `locket:secrets/opener`. The setting is named by the
-//! secret's name, or by `<owner>/<name>` for an owner's secret.
+//! name. The component on the host that places sealed files (`placer`) places each secret at its
+//! path below the host's secrets directory: the secret's name, or `<owner>/<name>` for an
+//! owner's secret. A host's files are one item of that component, sealed to the host
+//! ([`Secrets`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use identity::Seed;
 use schema::Name;
-use schema::declaration::Setting;
-use schema::interface::secrets::OPENER;
+use schema::secrets::Secrets;
 use zeroize::Zeroizing;
 
 use crate::{Error, Host, Manifest, SecretFile, SecretName, UserName, declare};
 
-/// A sealed file that a host reads, as a setting of the component that places it.
+/// A sealed file that a host reads, and where the component that places it places it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Secret {
     /// The host.
@@ -27,8 +26,29 @@ pub struct Secret {
     pub file: SecretFile,
     /// The component on the host that places the secret.
     pub component: Name,
-    /// The name of the setting: the secret's name, or `<user>/<name>` for a user's secret.
-    pub setting: String,
+    /// The path below the host's secrets directory: the secret's name, or `<user>/<name>` for a
+    /// user's secret.
+    pub path: String,
+}
+
+/// The sealed files of a host, and the component on the host that places them, to which they
+/// are sealed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Placed {
+    /// The component that places the files.
+    pub(crate) component: Name,
+    /// The files, and the token files kept fresh.
+    pub(crate) secrets: Secrets,
+}
+
+impl Placed {
+    /// Returns no files, placed by `component`.
+    pub(crate) fn new(component: Name) -> Placed {
+        Placed {
+            component,
+            secrets: Secrets::default(),
+        }
+    }
 }
 
 /// A message about the files for a person to read. A note does not affect the declaration.
@@ -63,9 +83,9 @@ impl fmt::Display for Note {
 
 impl Manifest<'_> {
     /// Returns each sealed file that each host of `locket` in `files` reads, as `printed` contains
-    /// it, placed by the component of `release` on the host that exports
-    /// `locket:secrets/opener`. Also returns a note for each owned secret that no file contains and
-    /// for each file that no host of any locket in `files` reads.
+    /// it, placed by the component of `release` on the host that places sealed files. Also returns
+    /// a note for each owned secret that no file contains and for each file that no host of any
+    /// locket in `files` reads.
     ///
     /// # Errors
     ///
@@ -118,22 +138,12 @@ impl Manifest<'_> {
             if held.is_empty() {
                 continue;
             }
-            let openers: Vec<&Name> = placed
-                .iter()
-                .filter(|(component, hosts)| {
-                    let world = &release[*component].world;
-                    hosts.contains(name) && world.exports.iter().any(|export| export == OPENER)
-                })
-                .map(|(component, _)| component)
-                .collect();
-            let [opener] = openers[..] else {
-                return Err(Error::Unopened(name.clone()));
-            };
-            secrets.extend(held.into_iter().map(|(file, setting)| Secret {
+            let placer = declare::placer(release, &placed, name)?;
+            secrets.extend(held.into_iter().map(|(file, path)| Secret {
                 host: name.clone(),
                 file,
-                component: opener.clone(),
-                setting,
+                component: placer.clone(),
+                path,
             }));
         }
         let mut read: BTreeSet<&SecretFile> = secrets.iter().map(|secret| &secret.file).collect();
@@ -219,26 +229,23 @@ fn part(
     }
 }
 
-/// Returns the settings for `secrets`: each secret whose value `opened` contains, sealed to its
-/// host in the locket whose seed is `locket`. The result maps each component and setting to the
-/// bytes sealed to each host.
-pub(crate) fn settings(
-    locket: &Seed<identity::Locket>,
+/// Returns the files of each host that `secrets` lists, by host: each secret whose value
+/// `opened` contains, at its path, with the component that places it.
+pub(crate) fn placed(
     secrets: &[Secret],
     opened: &BTreeMap<SecretFile, Zeroizing<String>>,
-) -> BTreeMap<Name, BTreeMap<String, BTreeMap<Name, Vec<u8>>>> {
-    let mut settings: BTreeMap<Name, BTreeMap<String, BTreeMap<Name, Vec<u8>>>> = BTreeMap::new();
+) -> BTreeMap<Name, Placed> {
+    let mut placed: BTreeMap<Name, Placed> = BTreeMap::new();
     for secret in secrets {
         let Some(value) = opened.get(&secret.file) else {
             continue;
         };
-        let host = locket.child(&secret.host);
-        let bytes = Setting::seal(&host, &secret.component, &secret.setting, value);
-        let setting = settings.entry(secret.component.clone()).or_default();
-        let to = setting.entry(secret.setting.clone()).or_default();
-        to.insert(secret.host.clone(), bytes);
+        let host = (placed.entry(secret.host.clone()))
+            .or_insert_with(|| Placed::new(secret.component.clone()));
+        let files = &mut host.secrets.files;
+        files.insert(secret.path.clone(), value.as_bytes().to_vec());
     }
-    settings
+    placed
 }
 
 #[cfg(test)]
@@ -275,7 +282,7 @@ mod tests {
         );
         let read = |fixture: &Fixture| {
             let (secrets, _) = fixture.manifest().secrets().expect("the secrets");
-            let token = |secret: &Secret| secret.host == EXETER && secret.setting == "alice/token";
+            let token = |secret: &Secret| secret.host == EXETER && secret.path == "alice/token";
             secrets.into_iter().find(token).map(|secret| secret.file)
         };
         fixture.files.sealed.insert(part.clone());

@@ -5,13 +5,13 @@
 //! request; the database's values and its typed topics ([`database`]); the [`Event`]s of locket's
 //! topics ([`certificate`], [`kernel`], [`nix`]); what the edges serve ([`edge`]); the requests
 //! that native components send each other ([`native`]), and the messages two kernels exchange to
-//! carry them ([`wire`]); the remote shell's request ([`shell`]); and the values of the provider
-//! interfaces ([`provider`]).
+//! carry them ([`wire`]); the remote shell's request ([`shell`]); a host's sealed files
+//! ([`secrets`]); and the values of the provider interfaces ([`provider`]).
 //! Each is encoded as postcard on the wire and at rest, and a test next to each
 //! pins its [`schema_hash`].
 //!
 //! The [`Name`]s of lockets, hosts and components, and the ids and seeds that sign the
-//! declaration and seal its settings, are defined in [`identity`].
+//! declaration and seal its items, are defined in [`identity`].
 //!
 //! A request's [`Error`] is `retry` or `reject`, and its text is the chain of an error's sources
 //! written on one line by [`Report`].
@@ -53,6 +53,7 @@ pub mod native;
 pub mod nix;
 pub mod provider;
 mod report;
+pub mod secrets;
 pub mod shell;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test;
@@ -256,7 +257,6 @@ impl Transient for identity::Error {
             | identity::Error::Signature
             | identity::Error::Version { .. }
             | identity::Error::Level { .. }
-            | identity::Error::Base64 { .. }
             | identity::Error::Decode { .. } => false,
         }
     }

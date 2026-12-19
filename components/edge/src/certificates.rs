@@ -1,8 +1,8 @@
 //! The certificates of the locket's hostnames: the keys sealed to this host, the chains of
 //! `locket.certificate.v4`, when the orderer orders each one, and the files a host's modules read.
 //!
-//! The command derives each hostname's key from the locket's key and seals it, as the setting
-//! [`setting`] of the hostname, to every edge and to the host whose modules serve it. A chain is
+//! The command derives each hostname's key from the locket's key and seals it, as the item
+//! [`item`] of the hostname, to every edge and to the host whose modules serve it. A chain is
 //! used only with the key it certifies. The edge of the host whose modules serve a hostname
 //! writes `certificates/<hostname>/key.pem`, then `chain.pem`, under its state directory, each
 //! whole, whenever the chain changes; a unit of the module restarts on the change of `chain.pem`.
@@ -26,14 +26,14 @@ use crate::state::{self, Served};
 /// modules, one directory per hostname.
 pub const DIRECTORY: &str = "certificates";
 
-/// Returns the setting that holds the key of `name`'s certificate: `key:<name>`.
-pub fn setting(name: &Hostname) -> String {
+/// Returns the item that holds the key of `name`'s certificate: `key:<name>`.
+pub fn item(name: &Hostname) -> String {
     format!("key:{name}")
 }
 
 /// The key of a certificate, as PKCS #8 in PEM.
 pub struct Key {
-    /// The key as the setting holds it.
+    /// The key as the item holds it.
     pub pem: String,
     /// The key as rcgen signs with it: a request for a certificate, or a challenge's response.
     pub pair: rcgen::KeyPair,
@@ -67,15 +67,14 @@ impl Key {
         })
     }
 
-    /// Returns the key of `name` that the setting [`setting`] holds on this host, or `None` if
-    /// this host holds none.
+    /// Returns the key of `name` that the item [`item`] holds on this host, or `None` if this
+    /// host holds none.
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`Key::from_pem`].
-    pub fn of(name: &Hostname) -> Result<Option<Key>> {
-        let pem: Option<String> = locket::optional_setting(&setting(name))?;
-        pem.as_deref().map(Key::from_pem).transpose()
+    /// Returns the errors of [`opened`].
+    pub async fn of(name: &Hostname) -> Result<Option<Key>> {
+        opened(&item(name)).await
     }
 
     /// Returns the DER of the key's public half, as a certificate states it.
@@ -138,6 +137,22 @@ pub fn renewal(chain: Option<&Chain>, key: &Key) -> SystemTime {
     }
 }
 
+/// Returns the key that the item `item` holds on this host, opened through
+/// `locket:kernel/identity`, or `None` if this host holds no such item.
+///
+/// # Errors
+///
+/// Returns the kernel's error, and the errors of [`Key::from_pem`], also for an item that is not
+/// UTF-8.
+pub async fn opened(item: &str) -> Result<Option<Key>> {
+    let Some(opened) = locket::identity::open(item.to_owned()).await? else {
+        return Ok(None);
+    };
+    let pem = String::from_utf8(opened)
+        .map_err(|_| Error::Reject(format!("invalid key: item `{item}` is not UTF-8")))?;
+    Key::from_pem(&pem).map(Some)
+}
+
 /// Returns the chains of `table`, by hostname, that parse.
 pub fn chains(table: &Table<Certificate>) -> BTreeMap<Hostname, Chain> {
     let events = table.iter().filter_map(|(_, record)| record.value.as_ref());
@@ -155,7 +170,7 @@ pub(crate) async fn apply(served: &Served, table: &Table<Certificate>) {
     let chains = chains(table);
     let mut certified = BTreeMap::new();
     for (name, chain) in &chains {
-        let key = match Key::of(name) {
+        let key = match Key::of(name).await {
             Ok(Some(key)) => key,
             Ok(None) => continue,
             Err(error) => {

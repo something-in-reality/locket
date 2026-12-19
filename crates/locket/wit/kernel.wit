@@ -31,7 +31,8 @@ interface types {
 /// the component on its host, each a function of the locket's key, the component's principal, a
 /// name and P-256; no component holds the private key of one. A component holds a key of its own
 /// only where a format it writes needs a signature the kernel does not make: `derive` returns it,
-/// by its purpose.
+/// by its purpose. The items the declaration seals to the component on its host, the kernel
+/// opens: `open` returns each by its name.
 interface identity {
     use types.{error};
 
@@ -71,6 +72,13 @@ interface identity {
     ///
     /// `reject` for a unit whose name is not a DNS label.
     derive: async func(purpose: purpose) -> result<list<u8>, error>;
+
+    /// Returns the item `name` sealed to the component on this host, opened: `none` if the
+    /// declaration seals no item of that name to it here.
+    ///
+    /// `retry` while the kernel has no declaration, and `reject` for an item that does not open
+    /// under the host's seed.
+    open: async func(name: string) -> result<option<list<u8>>, error>;
 }
 
 /// Runs any program of the host, as the kernel's user. Served by every kernel to a component

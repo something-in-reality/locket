@@ -129,6 +129,7 @@ pub fn declaration() -> Declaration {
         hosts: vec![CLOUD],
         hostnames: vec![HOSTNAME],
         settings: BTreeMap::new(),
+        sealed: BTreeMap::new(),
         grants: Grants::default(),
         memory: Some(MEMORY),
     };
@@ -140,6 +141,7 @@ pub fn declaration() -> Declaration {
             hosts: every.clone(),
             hostnames: Vec::new(),
             settings: BTreeMap::new(),
+            sealed: BTreeMap::new(),
             grants,
             memory: None,
         };

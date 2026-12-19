@@ -3264,6 +3264,7 @@ dependencies = [
  "thiserror 2.0.21",
  "wit-bindgen",
  "wit-parser",
+ "zeroize",
 ]
 
 [[package]]

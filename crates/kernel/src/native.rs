@@ -89,7 +89,7 @@ impl fmt::Debug for Handle {
 impl Handle {
     /// Returns the handle of the native component `name` of `inner`.
     pub(crate) fn new(inner: &Arc<Inner>, name: &Name) -> Handle {
-        let signer = Signer::of(&inner.identity, name, inner.clock.clone());
+        let signer = Signer::of(inner, name);
         Handle {
             inner: Arc::downgrade(inner),
             name: name.clone(),
@@ -252,6 +252,7 @@ mod tests {
             hosts: hosts.to_vec(),
             hostnames: Vec::new(),
             settings: BTreeMap::new(),
+            sealed: BTreeMap::new(),
             grants: Grants::default(),
             memory: None,
         }

@@ -2,19 +2,21 @@
 //! its named keys and signatures ([`Signer`]). Each named key is a P-256 key derived from the
 //! component's seed and the name under a separate context, so no name yields the tokens' key. A
 //! key for a purpose ([`identity::Purpose`]) is derived from the same seed under the purpose's
-//! context, and is the one key a component receives.
+//! context, and is the one key a component receives. An item the declaration seals to the
+//! component on the kernel's host is opened with the host's seed ([`Signer::open`]).
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use identity::{Claims, Component, Locket, Purpose, Seed};
 use p256::ecdsa::SigningKey;
-use schema::{Error, Name};
+use schema::declaration::Item;
+use schema::{Error, Name, Report};
 use wasmtime::component::{Accessor, HasData, Linker};
 use wasmtime_wasi::HostWallClock;
 
 use crate::bindings::identity as served;
 use crate::clock::Clock;
-use crate::inner::Identity;
+use crate::inner::{Identity, Inner};
 use crate::state::State;
 
 /// The seed a component's named keys are derived from: the component's own seed on a host, and
@@ -44,7 +46,8 @@ impl Named {
 
 /// The keys and claims a principal signs with: the P-256 key for its tokens, the seed of its
 /// named keys, the tokens' issuer, and the principal as the tokens' subject. A token may name any
-/// audience; the service that accepts it decides what its subject reaches.
+/// audience; the service that accepts it decides what its subject reaches. It also opens the
+/// items sealed to the component on its kernel's host.
 pub(crate) struct Signer {
     key: Arc<SigningKey>,
     named: Arc<Named>,
@@ -54,12 +57,17 @@ pub(crate) struct Signer {
     subject: String,
     /// The kernel's clock, whose wall time is a token's issue time.
     pub(crate) clock: Clock,
+    /// The kernel, whose declaration and host's seed open an item.
+    kernel: Weak<Inner>,
+    /// The component's name, under which its items are sealed.
+    component: Name,
 }
 
 impl Signer {
-    /// Returns the signer of the component `name` on the kernel identified by `identity`, whose
-    /// tokens are issued at `clock`'s wall time.
-    pub(crate) fn of(identity: &Identity, name: &Name, clock: Clock) -> Signer {
+    /// Returns the signer of the component `name` on the kernel `inner`, whose tokens are issued
+    /// at the kernel's wall time.
+    pub(crate) fn of(inner: &Arc<Inner>, name: &Name) -> Signer {
+        let identity = &inner.identity;
         let (named, issuer) = match identity {
             Identity::Host(credential) => (
                 Named::Component(credential.seed().component(name)),
@@ -72,8 +80,41 @@ impl Signer {
             named: Arc::new(named),
             issuer,
             subject: identity.principal(name).to_string(),
-            clock,
+            clock: inner.clock.clone(),
+            kernel: Arc::downgrade(inner),
+            component: name.clone(),
         }
+    }
+
+    /// Returns the item `item` that the kernel's declaration seals to the component on its host,
+    /// opened with the host's seed, or `None` if it seals no item of that name to it there. The
+    /// operator's kernel opens no item.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] while the kernel has no declaration or has stopped, and
+    /// [`Error::Reject`] if the item does not open under the host's seed.
+    pub(crate) fn open(&self, item: &str) -> schema::Result<Option<Vec<u8>>> {
+        let stopped = || Error::Retry("the kernel has stopped".into());
+        let kernel = self.kernel.upgrade().ok_or_else(stopped)?;
+        let Identity::Host(credential) = &kernel.identity else {
+            return Ok(None);
+        };
+        let undeclared = || Error::Retry("no declaration".into());
+        let declaration = kernel.declaration().ok_or_else(undeclared)?;
+        let host = &credential.names().host;
+        let sealed = (declaration.components.get(&self.component))
+            .and_then(|component| component.sealed.get(item))
+            .and_then(|sealed| sealed.0.get(host));
+        let Some(sealed) = sealed else {
+            return Ok(None);
+        };
+        let opened = Item::open(credential.seed(), &self.component, item, sealed);
+        let opened = opened.map_err(|error| {
+            let error = Report::new(&error);
+            Error::Reject(format!("failed to open item `{item}`: {error}"))
+        })?;
+        Ok(Some(opened.to_vec()))
     }
 
     /// Returns the principal's OIDC ID token for `audience`, issued now.
@@ -137,5 +178,9 @@ impl<T> served::HostWithStore<T> for Served {
             served::Purpose::SshHost => Purpose::SshHost,
         };
         Ok(Ok(named.derive(purpose)))
+    }
+
+    async fn open(accessor: &Accessor<T, Self>, name: String) -> Answer<Option<Vec<u8>>> {
+        Ok(accessor.with(|mut access| access.get().open(&name)))
     }
 }

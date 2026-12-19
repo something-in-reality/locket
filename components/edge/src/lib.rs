@@ -12,7 +12,7 @@
 //!
 //! **Certificates.** The first edge of the declaration orders each hostname's certificate over
 //! ACME and publishes its chain on `locket.certificate.v4`; each key is derived from the locket's
-//! key by the command and sealed to the hosts that use it, as the setting `key:<hostname>`. Every
+//! key by the command and sealed to the hosts that use it, as the item `key:<hostname>`. Every
 //! instance follows the topic: an edge serves each chain whose key it holds, and the host whose
 //! modules serve a hostname writes its key and chain to files for them ([`certificates`]).
 //!

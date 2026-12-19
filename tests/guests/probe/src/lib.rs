@@ -262,6 +262,10 @@ impl Guest for Probe {
         identity::sign(name, data).await
     }
 
+    async fn open(name: String) -> Result<Option<Vec<u8>>, Error> {
+        identity::open(name).await
+    }
+
     async fn append(
         topic: String,
         key: String,

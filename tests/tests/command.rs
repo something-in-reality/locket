@@ -8,7 +8,7 @@ use std::time::Duration;
 use http::Method;
 use manifest::{Bucket, Locket, Role};
 use schema::database::Record;
-use schema::declaration::{Envelope, Platform, Setting};
+use schema::declaration::{Envelope, Item, Platform};
 use schema::kernel::Status;
 use schema::native;
 use schema::nix::Switch;
@@ -380,10 +380,9 @@ fn a_macs_guest_is_made_when_the_mac_switches_and_then_receives_the_declaration(
         );
         let held = sim.host(&VM).declaration();
         assert_eq!(held.map(|declaration| declaration.serial), Some(1));
-        let secrets = &sim.declaration().components[&Name::from_static("secrets")];
-        let setting = secrets.settings.get(&manifest::guest_credential(&VM));
-        let Some(Setting::Sealed(sealed)) = setting else {
-            panic!("the guest's credential is no sealed setting: {setting:?}");
+        let placer = &sim.declaration().components[&Name::from_static("secrets")];
+        let Some(Item(sealed)) = placer.sealed.get(schema::secrets::ITEM) else {
+            panic!("the Mac's sealed files are no item: {:?}", placer.sealed);
         };
         assert_eq!(sealed.keys().collect::<Vec<_>>(), [&LAPTOP]);
     });

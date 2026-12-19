@@ -1,17 +1,23 @@
-//! Secrets: the kernel opens the secrets sealed to its host, and `secrets` writes each of its
-//! settings as a file in `/run/secrets` and keeps each bucket's token file up to date.
+//! Secrets: the kernel opens the items sealed to a component on its host, and the component
+//! that places a host's sealed files writes each of them in `/run/secrets` and keeps each
+//! bucket's token file up to date.
 
+use std::assert_matches;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use identity::Credential;
 use manifest::{Bucket, Locket};
-use schema::test::{CLOUD, GUEST};
-use schema::{Hostname, Name};
+use schema::declaration::{Item, Platform};
+use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET};
+use schema::{Hostname, Name, Placement, native};
+use serde_json::json;
+use tests::guests::probe::Open;
 use tests::vendors::PROJECT;
-use tests::{Builder, Sim, each_seed, locket};
+use tests::{Builder, Sim, app, each_seed, host, locket, machine};
 
 /// The directory `secrets` is granted, as configured in its `component.toml`.
 const RUN_SECRETS: &str = "run/secrets";
@@ -135,7 +141,7 @@ fn a_buckets_token_file_is_kept_fresh() {
             })
             .start()
             .await;
-        let locket = schema::test::root(sim.seed()).child(&schema::test::LOCKET);
+        let locket = schema::test::root(sim.seed()).child(&LOCKET);
         let pool = &format!("locket-{}", locket.id().to_z32())[..32];
         let audience = format!(
             "//iam.googleapis.com/projects/{NUMBER}/locations/global/workloadIdentityPools/{pool}/providers/locket"
@@ -162,5 +168,97 @@ fn a_buckets_token_file_is_kept_fresh() {
             second["iat"].as_u64() > first["iat"].as_u64(),
             "{first} then {second}"
         );
+    });
+}
+
+/// The app that opens items, which [`OTHER`] is a second build of.
+const PROBE: Name = Name::from_static("probe");
+
+/// A second app built from the guest `probe`.
+const OTHER: Name = Name::from_static("other");
+
+/// The `component.toml` of an app that configures only its memory.
+const PLAIN: &str = "memory = \"64 MiB\"\n";
+
+/// The item a test seals to [`PROBE`] on `cloud`.
+const ITEM: &str = "key";
+
+/// Returns the probe's `open` of [`ITEM`].
+fn open() -> Open {
+    Open {
+        name: ITEM.to_owned(),
+    }
+}
+
+// No files seal an item to an app, so the test signs a declaration that seals one to `probe` on
+// `cloud`, and asks each component that might open it.
+#[test]
+fn an_item_opens_only_for_its_component_on_its_host() {
+    each_seed(async || {
+        let mut probing = locket();
+        probing.apps.insert(PROBE, app([CLOUD, GUEST], []));
+        probing.apps.insert(OTHER, app([CLOUD], []));
+        let sim = Sim::builder(probing)
+            .app("github:test/probe", "probe", PLAIN)
+            .app("github:test/other", "probe", PLAIN)
+            .start()
+            .await;
+        let cloud = schema::test::root(sim.seed()).child(&LOCKET).child(&CLOUD);
+        let sealed = Item::seal(&cloud, PROBE.as_str(), ITEM, b"opened");
+        let handed = sim.unstated(|declaration| {
+            declaration.serial += 1;
+            let probe = declaration.components.get_mut(&PROBE).expect("the probe");
+            let item = Item(BTreeMap::from([(CLOUD, sealed)]));
+            probe.sealed.insert(ITEM.to_owned(), item);
+        });
+        let serial = handed.envelope.serial;
+        let operator = sim.operator();
+        for host in [CLOUD, GUEST] {
+            let kernel = Placement {
+                component: Name::from_static(native::KERNEL),
+                host: host.clone(),
+            };
+            assert_matches!(operator.call(&kernel, handed.clone()).await, Ok(_));
+            let declared = || sim.host(&host).declaration().map(|held| held.serial);
+            sim.until(async || (declared() == Some(serial)).then_some(()))
+                .await;
+        }
+        let at = |component: &Name, host: &Name| Placement {
+            component: component.clone(),
+            host: host.clone(),
+        };
+        let opened = operator.call(&at(&PROBE, &CLOUD), open()).await;
+        assert_eq!(opened, Ok(Some(b"opened".to_vec())));
+        for elsewhere in [at(&PROBE, &GUEST), at(&OTHER, &CLOUD)] {
+            let opened = operator.call(&elsewhere, open()).await;
+            assert_eq!(opened, Ok(None), "{elsewhere:?}");
+        }
+    });
+}
+
+/// The guest of `laptop` in [`guested`].
+const VM: Name = Name::from_static("vm");
+
+/// Returns the canonical locket with [`VM`], a guest of `laptop`.
+fn guested() -> Locket {
+    let mut locket = locket();
+    let mut vm = host(Platform::Aarch64Linux, []);
+    vm.machine = Some(machine(json!({ "hypervisor": {
+        "host": "laptop", "memory": "4GiB", "disk": "20GiB",
+    }})));
+    locket.hosts.insert(VM, vm);
+    locket
+}
+
+#[test]
+fn a_guests_credential_is_placed_as_its_encoding() {
+    each_seed(async || {
+        let sim = Sim::builder(guested()).start().await;
+        let file = PathBuf::from(manifest::guest_credential(&VM));
+        let placed = placed(&sim, &LAPTOP, |files| files.contains_key(&file)).await;
+        let credential = Credential::<identity::Host>::try_from(&placed[&file][..]);
+        let credential = credential.expect("a host's credential, as its encoding");
+        let vm = schema::test::root(sim.seed()).child(&LOCKET).child(&VM);
+        assert_eq!(credential.seed().id(), vm.id());
     });
 }

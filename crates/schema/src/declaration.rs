@@ -27,6 +27,7 @@ use postcard_schema::Schema;
 use postcard_schema::schema::{DataModelType, NamedType, NamedValue};
 use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, IfIsHumanReadable, serde_as};
+use zeroize::Zeroizing;
 
 use crate::database::{Hash, Put};
 use crate::edge::Destination;
@@ -406,8 +407,11 @@ pub struct Component {
     /// The hostnames that the component serves: `edge` sends each request for one to its
     /// `wasi:http/handler`.
     pub hostnames: Vec<Hostname>,
-    /// The component's settings, which it reads through `wasi:config`.
-    pub settings: BTreeMap<String, Setting>,
+    /// The component's settings, plain values that it reads through `wasi:config`.
+    pub settings: BTreeMap<String, String>,
+    /// The items sealed to the component, by name, which it opens through
+    /// `locket:kernel/identity`.
+    pub sealed: BTreeMap<String, Item>,
     /// What the component's imports may access.
     pub grants: Grants,
     /// The maximum memory of an instance, in bytes, or `None` for a native component, which uses
@@ -455,68 +459,55 @@ pub struct World {
     pub exports: Vec<String>,
 }
 
-/// A setting of a component.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub enum Setting {
-    /// A value.
-    Value(String),
-    /// A secret, sealed to each of the component's hosts that may read it, keyed by host name.
-    /// Each entry is the encoding of `identity::Sealed`, under the host's seed, with the
-    /// component's name and the setting's name as the two parts of associated data. On a host
-    /// without an entry, the component does not have the setting.
-    Sealed(BTreeMap<Name, Vec<u8>>),
-}
+/// An item sealed to a component: for each host it is for, keyed by the host's name, the
+/// encoding of `identity::Sealed` under the host's seed, with the component's name and the item's
+/// name as the two parts of associated data. The component opens it on each of those hosts
+/// through `locket:kernel/identity`; on any other host it has no item of that name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Item(pub BTreeMap<Name, Vec<u8>>);
 
-impl Setting {
-    /// Returns `value`, the setting `setting` of the component `component`, sealed to the host
-    /// whose seed is `host`: the bytes that [`Setting::Sealed`] contains for the host.
+impl Item {
+    /// Returns `value`, the item `item` of the component `component`, sealed to the host whose
+    /// seed is `host`: the bytes that an [`Item`] contains for the host.
     ///
     /// # Examples
     ///
     /// ```
-    /// use schema::declaration::Setting;
+    /// use schema::declaration::Item;
     /// use schema::identity::{Root, Seed};
     ///
     /// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
-    /// let sealed = Setting::seal(&host, "secrets", "token", "re_123");
-    /// assert_eq!(Setting::open(&host, "secrets", "token", &sealed)?, "re_123");
+    /// let sealed = Item::seal(&host, "nixos", "token", b"re_123");
+    /// assert_eq!(*Item::open(&host, "nixos", "token", &sealed)?, b"re_123");
     /// # Ok::<(), schema::identity::Error>(())
     /// ```
     #[must_use]
-    pub fn seal(
-        host: &Seed<identity::Host>,
-        component: &str,
-        setting: &str,
-        value: &str,
-    ) -> Vec<u8> {
-        host.seal(&associated(component, setting), value.as_bytes())
-            .encode()
+    pub fn seal(host: &Seed<identity::Host>, component: &str, item: &str, value: &[u8]) -> Vec<u8> {
+        host.seal(&associated(component, item), value).encode()
     }
 
-    /// Returns the value that [`Setting::seal`] sealed to the host whose seed is `host`, as the
-    /// setting `setting` of the component `component`.
+    /// Returns the value that [`Item::seal`] sealed to the host whose seed is `host`, as the item
+    /// `item` of the component `component`. It is zeroized when dropped.
     ///
     /// # Errors
     ///
     /// Returns [`identity::Error::Decode`] if `sealed` is not a sealed value, and
-    /// [`identity::Error::Open`] if it does not open under `host`, `component` and `setting`, or
-    /// if the opened bytes are not UTF-8.
+    /// [`identity::Error::Open`] if it does not open under `host`, `component` and `item`.
     pub fn open(
         host: &Seed<identity::Host>,
         component: &str,
-        setting: &str,
+        item: &str,
         sealed: &[u8],
-    ) -> identity::Result<String> {
+    ) -> identity::Result<Zeroizing<Vec<u8>>> {
         let sealed = Sealed::decode(sealed)?;
-        let value = host.open(&associated(component, setting), &sealed)?;
-        String::from_utf8(value.to_vec()).map_err(|_| identity::Error::Open)
+        host.open(&associated(component, item), &sealed)
     }
 }
 
-/// Returns the associated data under which a setting is sealed: the component's name, then the
-/// setting's name, each as a separate part.
-fn associated<'a>(component: &'a str, setting: &'a str) -> [&'a [u8]; 2] {
-    [component.as_bytes(), setting.as_bytes()]
+/// Returns the associated data under which an item is sealed: the component's name, then the
+/// item's name, each as a separate part.
+fn associated<'a>(component: &'a str, item: &'a str) -> [&'a [u8]; 2] {
+    [component.as_bytes(), item.as_bytes()]
 }
 
 /// What a component may reach outside itself. An import without a grant reaches nothing.
@@ -1279,17 +1270,17 @@ mod tests {
     }
 
     #[test]
-    fn a_sealed_setting_opens_only_for_its_host_component_and_name() {
+    fn an_item_opens_only_for_its_host_component_and_name() {
         let (cloud, guest) = (canonical().child(&CLOUD), canonical().child(&GUEST));
-        let sealed = Setting::seal(&cloud, "secrets", "token", "re_123");
-        let opened = Setting::open(&cloud, "secrets", "token", &sealed);
-        assert_eq!(opened.expect("its host, component and name"), "re_123");
-        for (host, component, setting) in [
-            (&guest, "secrets", "token"),
+        let sealed = Item::seal(&cloud, "nixos", "token", b"re_123");
+        let opened = Item::open(&cloud, "nixos", "token", &sealed);
+        assert_eq!(*opened.expect("its host, component and name"), b"re_123");
+        for (host, component, item) in [
+            (&guest, "nixos", "token"),
             (&cloud, "site", "token"),
-            (&cloud, "secrets", "key"),
+            (&cloud, "nixos", "key"),
         ] {
-            let opened = Setting::open(host, component, setting, &sealed);
+            let opened = Item::open(host, component, item, &sealed);
             assert_matches!(opened, Err(identity::Error::Open));
         }
     }
@@ -1349,7 +1340,7 @@ mod tests {
     #[test]
     fn the_format_belongs_to_the_declarations_shape() {
         let shape = hex(&crate::schema_hash::<Declaration>());
-        expect!["format 1: 14db3749d2c3a78d"].assert_eq(&format!("format {FORMAT}: {shape}"));
+        expect!["format 1: 6905a52ecaeaa36d"].assert_eq(&format!("format {FORMAT}: {shape}"));
     }
 
     #[test]
@@ -1357,14 +1348,14 @@ mod tests {
         expect![[r#"
             Envelope 508384c7573d03f6
             System 041a81326827d4dc
-            Declaration 14db3749d2c3a78d
+            Declaration 6905a52ecaeaa36d
             Host 3d9f505c5c9abad6
             Platform 4ca45adfd164c8cd
             Machine b8be30b0b91c6c78
-            Component ab8b57208f0c0340
+            Component 2aab09367c65a3db
             Source 7b97a36c0cd0e7c5
             World 8f906a1f47187c91
-            Setting 7abaeaeaa71feb77
+            Item 4c937fd54c0dc375
             Grants 9a2bd8eac5e89a1f
             Mode 1d104b3630824737
             Forward 536f9e577be55cad
@@ -1380,7 +1371,7 @@ mod tests {
             Component,
             Source,
             World,
-            Setting,
+            Item,
             Grants,
             Mode,
             Forward,

@@ -212,7 +212,7 @@ impl Orders {
     ) -> SystemTime {
         let mut wake = SystemTime::now() + LOOK;
         for name in served.table.names() {
-            let key = match Key::of(name) {
+            let key = match Key::of(name).await {
                 Ok(Some(key)) => key,
                 Ok(None) => {
                     eprintln!("no key for the certificate of `{name}`");
@@ -282,11 +282,13 @@ impl Orders {
         name: &Hostname,
         key: &Key,
     ) -> std::result::Result<String, Unordered> {
-        let setting =
-            |name| locket::setting::<String>(name).map_err(|error| Unordered::Setting(name, error));
         if self.account.is_none() {
-            let directory = setting(acme::DIRECTORY)?;
-            let pem = setting(acme::ACCOUNT_KEY)?;
+            let directory = locket::setting::<String>(acme::DIRECTORY)
+                .map_err(|error| Unordered::Setting(acme::DIRECTORY, error))?;
+            let item = |error| Unordered::Item(acme::ACCOUNT_KEY, error);
+            let opened = locket::identity::open(acme::ACCOUNT_KEY.to_owned()).await;
+            let unheld = || Error::Reject("not sealed to this host".to_owned());
+            let pem = opened.map_err(item)?.ok_or_else(|| item(unheld()))?;
             self.account = Some(acme::account(&directory, &pem).await?);
         }
         let account = self.account.as_ref().expect("the account is open");
@@ -300,6 +302,9 @@ enum Unordered {
     /// A setting of the orderer's account is missing.
     #[error("failed to read the setting `{0}`")]
     Setting(&'static str, #[source] Error),
+    /// An item of the orderer's account does not open.
+    #[error("failed to open the item `{0}`")]
+    Item(&'static str, #[source] Error),
     /// The order failed.
     #[error(transparent)]
     Acme(#[from] acme::Error),

@@ -59,12 +59,6 @@ pub enum Error {
         /// The level it was read as.
         expected: &'static str,
     },
-    /// The text is not standard base64.
-    #[error("invalid base64 for {format}")]
-    Base64 {
-        /// The format the text was read as.
-        format: &'static str,
-    },
     /// The bytes are not the canonical encoding of any value.
     #[error("failed to decode {format}")]
     Decode {

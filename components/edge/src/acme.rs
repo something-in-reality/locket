@@ -1,7 +1,7 @@
 //! ACME (RFC 8555) on the orderer: ordering a hostname's certificate for its derived key with the
 //! TLS-ALPN-01 challenge (RFC 8737), and answering that challenge.
 //!
-//! The orderer's account key is the setting [`ACCOUNT_KEY`], derived from the locket's key by the
+//! The orderer's account key is the item [`ACCOUNT_KEY`], derived from the locket's key by the
 //! command and sealed to the orderer alone; the directory is the setting [`DIRECTORY`]. Its
 //! requests go out through the edge's own [`out::fetch`](crate::out::fetch). While an order is in
 //! progress, the challenge's response is a certificate signed by the hostname's own key, so no key
@@ -33,7 +33,7 @@ use crate::certificates::Key;
 use crate::hello::ACME_TLS;
 use crate::state;
 
-/// The setting that holds the orderer's ACME account key, as PKCS #8 in PEM.
+/// The item that holds the orderer's ACME account key, as PKCS #8 in PEM.
 pub const ACCOUNT_KEY: &str = "account-key";
 
 /// The setting that holds the URL of the ACME directory.
@@ -66,7 +66,7 @@ pub enum Error {
     /// The response to the challenge, or the request for the certificate, could not be made.
     #[error("failed to sign")]
     Signing(#[from] rcgen::Error),
-    /// The account key's setting holds no PKCS #8 key in PEM.
+    /// The account key's item holds no PKCS #8 key in PEM.
     #[error("the ACME account key is not PKCS #8 in PEM")]
     Unkeyed(#[source] rustls::pki_types::pem::Error),
     /// The CA offers no TLS-ALPN-01 challenge for the hostname.
@@ -93,8 +93,8 @@ pub enum Error {
 ///
 /// Returns [`Error::Unkeyed`] if `pem` holds no PKCS #8 key, and [`Error::Acme`] if the CA refuses
 /// the account.
-pub async fn account(directory: &str, pem: &str) -> Result<Account, Error> {
-    let der = PrivatePkcs8KeyDer::from_pem_slice(pem.as_bytes()).map_err(Error::Unkeyed)?;
+pub async fn account(directory: &str, pem: &[u8]) -> Result<Account, Error> {
+    let der = PrivatePkcs8KeyDer::from_pem_slice(pem).map_err(Error::Unkeyed)?;
     let key = instant_acme::Key::from_pkcs8_der(der.clone_key())?;
     let (account, _) = Account::builder_with_http(Box::new(Http))
         .create_from_key((key, PrivateKeyDer::Pkcs8(der)), directory.to_owned())

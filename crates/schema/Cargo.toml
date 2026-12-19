@@ -38,6 +38,8 @@ http.workspace = true
 ed25519-dalek.workspace = true
 # A narinfo's signatures and a cache's key, written in base64.
 base64.workspace = true
+# An item opened, which is zeroized when dropped.
+zeroize.workspace = true
 # The values of the providers' and `deploy`'s interfaces, generated from their WIT.
 wit-bindgen.workspace = true
 proptest = { workspace = true, optional = true }
