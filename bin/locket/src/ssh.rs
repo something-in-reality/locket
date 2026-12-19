@@ -1,10 +1,10 @@
-//! `ssh` opens a shell on a host through the host's `shell` component, which runs `sshd -i` for
-//! each session.
+//! `ssh` opens a shell on a host through the host's component that exports `locket:shell/shell`,
+//! which runs `sshd -i` for each session.
 //!
 //! The operator's kernel runs no components. It connects to the host at the endpoint id derived
-//! from the key for the host's name, and reads nothing from the database. The session's keys are
-//! derived from the key, so no client file is written. The session attaches to the terminal of
-//! the current process.
+//! from the key for the host's name, asks it for its declaration to find that component, and
+//! reads nothing from the database. The session's keys are derived from the key, so no client file
+//! is written. The session attaches to the terminal of the current process.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -14,45 +14,50 @@ use bytes::Bytes;
 use futures::TryStreamExt as _;
 use futures::stream::BoxStream;
 use kernel::Message;
-use schema::shell::{Open, SHELL};
-use schema::{Name, native};
+use schema::shell::Open;
+use schema::{Request as _, native};
 use tokio_util::io::{ReaderStream, StreamReader};
 
-use crate::operator::{Operator, Within};
-use crate::{Exit, HostRef, Machine, key};
+use crate::operator::{self, Operator, Within};
+use crate::{Exit, Machine, Target, key};
 
 /// The number of bytes the session's input buffers before its writer waits.
 const BUFFER: usize = 64 * 1024;
 
-/// Opens a shell, or runs `argv`, on the host named by `target` (`[USER@][LOCKET/]HOST`) in the
-/// locket that `within` reaches from `machine`. The session runs as the user named in `target`,
-/// otherwise as the machine's user. Returns the session's exit status. The operator's kernel
-/// sends the request [`Open`] to the host's `shell`, and SSH runs over the stream in the response.
+/// Opens a shell, or runs `argv`, on the host named by `target` in the locket that `within`
+/// reaches from `machine`. The session runs as the user named in `target`, otherwise as the
+/// machine's user. Returns the session's exit status. The operator's kernel sends the request
+/// [`Open`] to the component of the host that exports its interface, as the host's declaration
+/// configures it, and SSH runs over the stream in the response.
 ///
 /// # Errors
 ///
-/// Returns an error if `target` is not a host, or if reading the key, starting the kernel, the
-/// request or the session fails.
+/// Returns an error if the host does not respond or no component of its declaration exports
+/// [`Open`]'s interface, and if reading the key, starting the kernel, the request or the session
+/// fails.
 pub(crate) async fn ssh(
     machine: &Machine,
     within: &Within,
-    target: &str,
+    target: &Target,
     argv: &[String],
 ) -> Result<Exit> {
-    let (user, host) = match target.split_once('@') {
-        Some((user, host)) if !user.is_empty() => (user.to_owned(), host),
-        Some(_) => return Err(anyhow!("invalid target: missing user before `@`")),
-        None => (machine.user.clone()?, target),
+    let user = match &target.user {
+        Some(user) => user.clone(),
+        None => machine.user.clone()?,
     };
-    let host: HostRef = host
-        .parse()
-        .with_context(|| format!("invalid host `{host}`"))?;
     let root = key::read(machine)?;
-    let address = within.address(machine, host.locket.as_ref()).await?;
+    let address = within.address(machine, target.host.locket.as_ref()).await?;
     let operator = Operator::new(&root, address, machine);
-    let host = host.host;
-    let keys = ::ssh::ClientKeys::new(&operator.seed(), &host);
+    let host = &target.host.host;
     let kernel = operator.kernel(BTreeMap::new()).await?.kernel;
+    let unreached = || format!("failed to reach `{host}`");
+    let stored = operator::stored(&kernel, Some(host)).await;
+    let declaration = (stored.with_context(unreached)?)
+        .and_then(|signed| signed.open(&operator.seed().id()).ok())
+        .with_context(|| format!("`{host}` has no declaration"))?;
+    let shell = operator::exporter(&declaration, host, Open::INTERFACE)
+        .with_context(|| format!("no component of `{host}` exports `{}`", Open::INTERFACE))?;
+    let keys = ::ssh::ClientKeys::new(&operator.seed(), host, shell);
     let (input, writer) = tokio::io::simplex(BUFFER);
     let input: BoxStream<'static, schema::Result<Bytes>> =
         Box::pin(ReaderStream::new(input).map_err(|error| schema::Error::Retry(error.to_string())));
@@ -60,11 +65,10 @@ pub(crate) async fn ssh(
         value: Open,
         streams: vec![input],
     };
-    let (sender, shell) = (native::KERNEL, Name::from_static(SHELL));
     let response = kernel
-        .request::<Open>(&sender, Some(&host), &shell, message)
+        .request::<Open>(&native::KERNEL, Some(host), shell, message)
         .await
-        .map_err(|error| anyhow!(error).context(format!("failed to reach `{host}`")))?;
+        .map_err(|error| anyhow!(error).context(unreached()))?;
     let output = response
         .streams
         .into_iter()

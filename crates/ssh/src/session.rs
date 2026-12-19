@@ -52,7 +52,8 @@ const SSH_VDISABLE: u32 = 255;
 /// #     stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 /// #     locket: Seed<Locket>,
 /// # ) -> ssh::Result<()> {
-/// let keys = ssh::ClientKeys::new(&locket, &"dev-3".parse().expect("a name"));
+/// let name = |name: &str| name.parse().expect("a name");
+/// let keys = ssh::ClientKeys::new(&locket, &name("dev-3"), &name("shell"));
 /// let session = ssh::Session::connect(stream, &keys, "root").await?;
 /// let argv = ["uname".to_owned(), "-a".to_owned()];
 /// let exit = session.attach(&argv).await?;
@@ -101,31 +102,11 @@ impl Session {
         Ok(Session { handle })
     }
 
-    /// Runs `argv` on the host, or the user's login shell if `argv` is empty, with `stdin`,
-    /// `stdout` and `stderr` as its standard streams, and returns how it exited.
+    /// Runs `argv` on the host, or the user's login shell if `argv` is empty, with this
+    /// process's standard streams, and returns how it exited.
     ///
     /// Each word of `argv` is quoted, so the user's shell on the host runs `argv` as given. The
-    /// end of `stdin` closes the command's input. The streams carry bytes unchanged.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Quote`], [`Error::Session`], [`Error::Terminal`] and [`Error::Closed`].
-    pub async fn exec(
-        &self,
-        argv: &[String],
-        stdin: impl AsyncRead + Unpin,
-        stdout: impl AsyncWrite + Unpin,
-        stderr: impl AsyncWrite + Unpin,
-    ) -> Result<Exit> {
-        let channel = self.channel().await?;
-        start(&channel, argv).await?;
-        // No control is sent, so the sender is dropped.
-        let (_, controls) = mpsc::unbounded_channel();
-        relay(channel, stdin, stdout, stderr, controls).await
-    }
-
-    /// Runs `argv` like [`Session::exec`] with this process's standard streams, and returns how
-    /// it exited.
+    /// end of standard input closes the command's input. The streams carry bytes unchanged.
     ///
     /// If `argv` is empty and standard input is a terminal, the login shell runs in a terminal on
     /// the host. The local terminal stays in raw mode until the session ends, on every exit path,
@@ -134,7 +115,7 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// [`Error::Terminal`] and the errors of [`Session::exec`].
+    /// [`Error::Quote`], [`Error::Session`], [`Error::Terminal`] and [`Error::Closed`].
     pub async fn attach(&self, argv: &[String]) -> Result<Exit> {
         let channel = self.channel().await?;
         if let Ok(colorterm) = std::env::var("COLORTERM") {
@@ -469,10 +450,12 @@ mod tests {
     use tokio::io::DuplexStream;
 
     use super::*;
-    use crate::keys::SHELL;
 
     /// The host whose sshd a test reaches.
     const HOST: Name = Name::from_static("dev-3");
+
+    /// The component that runs the host's sshd.
+    const SHELL: Name = Name::from_static("shell");
 
     /// The one user the stand-in sshd admits.
     const ROOT: &str = "root";
@@ -483,7 +466,7 @@ mod tests {
         root.child(&Name::from_static("dev"))
     }
 
-    /// Returns the host key that `shell` on `host` derives, as the host's sshd reads it.
+    /// Returns the host key that [`SHELL`] on `host` derives, as the host's sshd reads it.
     fn host_key(locket: &Seed<Locket>, host: &Name) -> PrivateKey {
         let scalar = locket
             .child(host)
@@ -574,18 +557,21 @@ mod tests {
     /// Returns how `argv` exits in a session with a stand-in sshd that ends it with `exit`.
     async fn run(argv: &[&str], exit: Exit) -> Result<Exit> {
         let locket = locket();
-        let keys = ClientKeys::new(&locket, &HOST);
+        let keys = ClientKeys::new(&locket, &HOST, &SHELL);
         let stream = sshd(host_key(&locket, &HOST), &keys, exit);
         let session = Session::connect(stream, &keys, ROOT).await?;
         let argv: Vec<String> = argv.iter().map(|word| (*word).to_owned()).collect();
+        let channel = session.channel().await?;
+        start(&channel, &argv).await?;
+        let (_, controls) = mpsc::unbounded_channel();
         let (input, output, error) = (tokio::io::empty(), tokio::io::sink(), tokio::io::sink());
-        session.exec(&argv, input, output, error).await
+        relay(channel, input, output, error, controls).await
     }
 
     #[tokio::test]
     async fn a_host_key_other_than_the_derived_one_is_refused() {
         let locket = locket();
-        let keys = ClientKeys::new(&locket, &HOST);
+        let keys = ClientKeys::new(&locket, &HOST, &SHELL);
         let another = host_key(&locket, &Name::from_static("dev-4"));
         let stream = sshd(another, &keys, Exit::Status(0));
         let connected = Session::connect(stream, &keys, ROOT).await;
@@ -595,7 +581,7 @@ mod tests {
     #[tokio::test]
     async fn a_user_the_host_does_not_admit_is_refused_by_name() {
         let locket = locket();
-        let keys = ClientKeys::new(&locket, &HOST);
+        let keys = ClientKeys::new(&locket, &HOST, &SHELL);
         let stream = sshd(host_key(&locket, &HOST), &keys, Exit::Status(0));
         let connected = Session::connect(stream, &keys, "nobody").await;
         assert_matches!(connected, Err(Error::Refused { user }) if user == "nobody");

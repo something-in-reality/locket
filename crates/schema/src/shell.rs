@@ -1,13 +1,9 @@
 //! The remote shell.
 //!
-//! The component [`SHELL`] of locket's release runs on every host and handles [`Open`], which the
-//! operator sends.
+//! A component of locket's release runs on every host and handles [`Open`], which the operator
+//! sends to the component that the host's declaration lists as exporting its interface.
 
 include!(concat!(env!("OUT_DIR"), "/shell/shell.rs"));
-
-/// The component that opens a session of the remote shell on a host, which the command reaches by
-/// its name.
-pub const SHELL: &str = "shell";
 
 #[cfg(test)]
 mod tests {

@@ -1,4 +1,4 @@
-package locket:shell@1.0.0;
+package locket:shell@2.0.0;
 
 /// The remote shell, which the component `shell` of locket's release exports on every host.
 interface shell {

@@ -91,7 +91,7 @@ pub enum Verb {
     Ssh {
         /// Host to connect to: `[USER@][LOCKET/]HOST`
         #[arg(value_name = "HOST")]
-        target: String,
+        target: Target,
         /// Command to run [default: a login shell]
         #[arg(last = true)]
         command: Vec<String>,
@@ -270,6 +270,43 @@ impl fmt::Display for HostRef {
     }
 }
 
+/// A shell's host as named on the command line: `[USER@][LOCKET/]HOST`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    /// The user the shell runs as, or `None` for the user running the command.
+    pub user: Option<String>,
+    /// The host.
+    pub host: HostRef,
+}
+
+/// An error parsing a [`Target`].
+#[derive(Debug, thiserror::Error)]
+pub enum InvalidTarget {
+    /// The target has an `@` with no user before it.
+    #[error("missing user before `@`")]
+    User,
+    /// The host is not `[LOCKET/]HOST`.
+    #[error(transparent)]
+    Host(#[from] identity::Error),
+}
+
+impl std::str::FromStr for Target {
+    type Err = InvalidTarget;
+
+    /// Parses `[USER@][LOCKET/]HOST`.
+    fn from_str(text: &str) -> Result<Target, InvalidTarget> {
+        let (user, host) = match text.split_once('@') {
+            Some(("", _)) => return Err(InvalidTarget::User),
+            Some((user, host)) => (Some(user.to_owned()), host),
+            None => (None, text),
+        };
+        Ok(Target {
+            user,
+            host: host.parse()?,
+        })
+    }
+}
+
 /// How a command ended, as reported by its exit code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
@@ -325,7 +362,7 @@ mod tests {
 
     use schema::test::{CLOUD, LOCKET};
 
-    use super::{Exit, HostRef};
+    use super::{Exit, HostRef, InvalidTarget, Target};
 
     #[test]
     fn exit_codes_are_0_1_2_75_130() {
@@ -355,5 +392,22 @@ mod tests {
             "Test/cloud".parse::<HostRef>(),
             Err(identity::Error::Value { .. })
         );
+    }
+
+    #[test]
+    fn a_target_is_an_optional_user_and_a_host() {
+        let host = HostRef {
+            locket: Some(LOCKET),
+            host: CLOUD,
+        };
+        let named = Target {
+            user: Some("alice".to_owned()),
+            host: host.clone(),
+        };
+        let alone = Target { user: None, host };
+        assert_eq!("alice@test/cloud".parse::<Target>().ok(), Some(named));
+        assert_eq!("test/cloud".parse::<Target>().ok(), Some(alone));
+        assert_matches!("@cloud".parse::<Target>(), Err(InvalidTarget::User));
+        assert_matches!("alice@Cloud".parse::<Target>(), Err(InvalidTarget::Host(_)));
     }
 }

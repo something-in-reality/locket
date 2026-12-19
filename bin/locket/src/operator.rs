@@ -522,6 +522,24 @@ pub(crate) fn after(
     Ok(Some(Expected::of(published.after)))
 }
 
+/// Returns the component of `declaration` that runs on `host` and exports `interface`, or `None`
+/// if none does.
+pub(crate) fn exporter<'d>(
+    declaration: &'d Declaration,
+    host: &Name,
+    interface: &str,
+) -> Option<&'d Name> {
+    let exports = |component: &Component| {
+        (component.runs_on(host))
+            && (component.instance.world.exports.iter()).any(|export| export == interface)
+    };
+    let exporter = declaration
+        .components
+        .iter()
+        .find(|(_, component)| exports(component));
+    exporter.map(|(name, _)| name)
+}
+
 /// Declares `running` to `kernel`, which uses it to route the command's requests.
 ///
 /// # Errors

@@ -1,7 +1,7 @@
 //! [`ClientKeys`]: the operator's keys for a session with a host's sshd.
 //!
 //! The user key is the operator's ed25519 key, which is the locket's key. The host key is the
-//! P-256 key that the host's component `shell` derives for [`Purpose::SshHost`] from its seed. The
+//! P-256 key that the host's shell component derives for [`Purpose::SshHost`] from its seed. The
 //! operator derives both from the locket's seed, so no key is generated or copied.
 
 use std::fmt;
@@ -12,9 +12,6 @@ use ssh_key::public::{EcdsaPublicKey, KeyData};
 use ssh_key::{PrivateKey, PublicKey};
 use zeroize::Zeroizing;
 
-/// The name of the component whose key for [`Purpose::SshHost`] is a host's host key.
-pub(crate) const SHELL: Name = Name::from_static("shell");
-
 /// The operator's keys for a host's sshd: the operator's own key, used to authenticate, and the
 /// only host key it accepts from that host.
 pub struct ClientKeys {
@@ -23,15 +20,16 @@ pub struct ClientKeys {
 }
 
 impl ClientKeys {
-    /// Returns the operator's keys for the host `host` of the locket with seed `seed`.
+    /// Returns the operator's keys for the host `host` of the locket with seed `seed`, whose
+    /// sshd runs in the component `shell`.
     ///
     /// # Panics
     ///
     /// Never panics: a key derived for [`Purpose::SshHost`] is a scalar of P-256, and a P-256
     /// key is a NIST P-256 point.
     #[must_use]
-    pub fn new(seed: &Seed<Locket>, host: &Name) -> ClientKeys {
-        let scalar = seed.child(host).component(&SHELL).derive(Purpose::SshHost);
+    pub fn new(seed: &Seed<Locket>, host: &Name, shell: &Name) -> ClientKeys {
+        let scalar = seed.child(host).component(shell).derive(Purpose::SshHost);
         let key = p256::ecdsa::SigningKey::from_slice(scalar.as_slice())
             .expect("a key derived for `ssh-host` is a scalar of P-256");
         let point = key.verifying_key().to_sec1_point(false);

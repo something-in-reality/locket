@@ -779,12 +779,7 @@ async fn copy_to(
     builder: &Name,
     derivations: &BTreeSet<StorePath>,
 ) -> Result<()> {
-    let store = (declaration.components.iter())
-        .find(|(_, component)| {
-            component.runs_on(builder)
-                && (component.instance.world.exports.iter()).any(|export| export == COPY)
-        })
-        .map(|(name, _)| name.clone())
+    let store = operator::exporter(declaration, builder, COPY)
         .with_context(|| format!("no component of `{builder}` exports `{COPY}`"))?;
     let derivations: Vec<StorePath> = derivations.iter().cloned().collect();
     let requisites = nix.requisites(&derivations).await?;
@@ -794,7 +789,7 @@ async fn copy_to(
             paths: requisites.clone(),
         };
         let message = || Message::from(request.clone());
-        let missing = send(kernel, Some(builder), &store, message, ASK).await?;
+        let missing = send(kernel, Some(builder), store, message, ASK).await?;
         if missing.is_empty() {
             return Ok(());
         }
@@ -809,7 +804,7 @@ async fn copy_to(
             },
             streams: vec![nars.boxed()],
         };
-        let added = kernel.request::<Add>(&sender, Some(builder), &store, message);
+        let added = kernel.request::<Add>(&sender, Some(builder), store, message);
         let fed = async move {
             for narinfo in &narinfos {
                 let mut nar = nix.dump(&narinfo.path)?;

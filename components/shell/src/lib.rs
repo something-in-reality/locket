@@ -175,7 +175,7 @@ async fn open(
 /// # Panics
 ///
 /// Never panics: an ed25519 key has an OpenSSH encoding.
-pub fn authorized_keys(locket: &str) -> Result<String> {
+fn authorized_keys(locket: &str) -> Result<String> {
     let id: Id<Locket> = locket.trim().parse()?;
     let key = PublicKey::from(Ed25519PublicKey(*id.as_bytes()));
     let line = key
@@ -186,7 +186,7 @@ pub fn authorized_keys(locket: &str) -> Result<String> {
 
 /// Returns the `sshd_config` of sshd's files in `directory`, the directory's path on the host.
 /// Paths are quoted because they may contain spaces.
-pub fn sshd_config(directory: &str) -> String {
+fn sshd_config(directory: &str) -> String {
     let lines = [
         format!("HostKey \"{directory}/{KEY}\""),
         format!("AuthorizedKeysFile \"{directory}/{AUTHORIZED_KEYS}\""),
@@ -224,7 +224,7 @@ mod bindings {
             "locket:kernel/identity@3.0.0": ::locket::identity,
             "locket:kernel/proc@3.0.0": ::locket::proc,
             "wasi:cli/run@0.3.2": generate,
-            "locket:shell/shell@1.0.0": generate,
+            "locket:shell/shell@2.0.0": generate,
         },
     });
 

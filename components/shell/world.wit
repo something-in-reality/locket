@@ -11,5 +11,5 @@ world shell {
     import locket:kernel/proc@3.0.0;
 
     export wasi:cli/run@0.3.2;
-    export locket:shell/shell@1.0.0;
+    export locket:shell/shell@2.0.0;
 }
