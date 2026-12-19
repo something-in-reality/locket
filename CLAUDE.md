@@ -218,7 +218,7 @@ same style.
 | `wasi:sockets` | The kernel | Every port and address; `edge` alone has it |
 | `wasi:filesystem` | The kernel | A private directory (`state`), or the host's whole filesystem (`unsafe`) |
 | `wasi:http/client` | `edge` | Authorities it calls over `https`, on 443 or a configured port, which the kernel admits each request by; `edge` refuses every local address |
-| `locket:kernel/apps` | The kernel, to the components of its own host | Nothing; it reaches the `wasi:http/handler` of the app it names. Only `edge` imports it: the release's worlds do, and the files refuse an app that does |
+| `locket:kernel/apps` | The kernel, to the components of its own host | Nothing; it reaches the `wasi:http/handler` of the app it names. Only `edge` imports it: no other world of the release does, and the files refuse an app that does |
 | `locket:kernel/host` | The kernel of its own host | Nothing; it answers the declarations that kernel stores |
 | `wasi:config/store` | The kernel | Its settings |
 | `locket:kernel/identity` | The kernel | Nothing |
@@ -301,8 +301,9 @@ exactly what the newest signed declaration specifies.
   `database` reach each other this way too, with the requests of `locket:database/peer`: forwarding
   and replication. A component that imports one of locket's interfaces that it also exports
   reaches its own instance on the host that its request's first value names, and no other
-  component is admitted to that interface. A WASI interface has no such rule, so an app of WASI's
-  `middleware` world, which imports and exports `wasi:http/handler`, is served.
+  component is admitted to that interface. A WASI interface has no such rule, so the kernel is
+  admitted to an app of WASI's `middleware` world, which imports and exports `wasi:http/handler`;
+  the kernel links no component's import of `wasi:http/handler`, so such an app does not start.
 - An endpoint is a member if the declaration lists its key or its key is the locket's key. A
   host with no declaration has the locket's key as its only member. Connections are accepted only
   from members, and each member may hold a bounded number of connections. A component's request,
@@ -340,7 +341,8 @@ events up to an offset, so that a follower declared the primary loses only the e
   at an offset. Otherwise the append returns a conflict with the key's newest offset, if it has
   a value.
 - An append returns once, with its failure classified; its deadline bounds reaching the primary
-  and its answer, not a body's transfer, which takes as long as its bytes keep flowing. A refusal
+  and its answer, not a body's transfer, which takes as long as it keeps progressing: the
+  deadline restarts as each chunk is read and as each 8 MiB part reaches the bucket. A refusal
   names the serial of the declaration that judged it; a host that has a newer declaration returns
   `retry` for a refusal for good, and each instance carries whether a failure is transient. A
   subscription waits for the database and resumes on its own while one primary serves it; once a

@@ -90,7 +90,7 @@ let
 
   # The host that serves the relay of the locket `locket`: its first edge that runs NixOS, by
   # name, as its first edge orders the certificates; null for a locket with none, whose relay the
-  # manifest refuses. This is the one place the choice is made: the manifest reads it from the
+  # manifest refuses. This is the one place that chooses it: the manifest reads it from the
   # relay's `locket.serve` on the host, and points the relay's name at that host alone.
   relayerOf =
     locket:
@@ -185,8 +185,9 @@ let
   # A guest's disk is created from its platform's image, and its credential is the systemd
   # credential `locket` that its kernel loads from its ESP (nixos.nix). The command seals the
   # credential to the Mac, whose `nix-darwin` places it at `credentialOf` in
-  # `locket.secretsDirectory`, as the Mac's `evaluated` names it; the hypervisor's activation reads
-  # it as root only while the guest has no disk, and writes it on the ESP of the disk it creates.
+  # `locket.secretsDirectory`, as the Mac's `evaluated` names it. At each activation, the Mac's
+  # activation reads it as root and hands a copy to the hypervisor's user, and the hypervisor
+  # writes it on the ESP of a disk it creates.
   system =
     locket: of: composed: name: host:
     let
