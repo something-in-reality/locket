@@ -599,6 +599,34 @@ fn a_subscription_yields_the_topic_as_it_stood_then_a_bookmark_then_each_batch()
 }
 
 #[test]
+fn a_subscription_yields_a_backlog_of_many_pages_in_order_then_a_bookmark() {
+    each_seed(async || {
+        let sim = Sim::new(locket()).await;
+        let log = sim.operator().database();
+        let mut appended = Vec::new();
+        for _ in 0..4 {
+            let batch = (0..200).map(|_| note("a", Some(vec![1]))).collect();
+            let first = log.append(batch).await.expect("appended");
+            let first = u64::from(first.expect("no conflict"));
+            appended.extend((first..first + 200).map(Offset::from));
+        }
+        let mut items = (log.subscribe(&NOTES, None, Start::All).await).expect("admitted");
+        let mut read = Vec::new();
+        let bookmark = loop {
+            match items.next().await.expect("an item").expect("admitted") {
+                Item::Event(record) => read.push(record.offset),
+                Item::Bookmark(bookmark) => break bookmark,
+            }
+        };
+        assert_eq!(read, appended);
+        assert!(
+            bookmark >= appended[799],
+            "the bookmark follows the backlog"
+        );
+    });
+}
+
+#[test]
 fn a_newest_subscription_never_yields_an_event_its_batch_replaces() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
@@ -1138,6 +1166,23 @@ fn an_unfinished_body_appends_nothing() {
 }
 
 #[test]
+fn a_body_appends_however_long_its_transfer_takes_while_its_bytes_keep_flowing() {
+    each_seed(async || {
+        let sim = Sim::new(locket()).await;
+        let chunks = futures::stream::iter(0..9_u8).then(async |chunk| {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            Ok(Bytes::from(vec![chunk]))
+        });
+        let put = Put {
+            body: Some(chunks.boxed()),
+            ..note("a", Some(vec![1]))
+        };
+        let appended = sim.operator().database().append(vec![put]).await;
+        assert_matches!(appended, Ok(Ok(_)), "a body sent over 90 seconds appends");
+    });
+}
+
+#[test]
 fn a_body_is_read_only_through_an_event_its_reader_may_read() {
     each_seed(async || {
         let (sim, probe) = probed(locket(), CLOUD, Mode::Write).await;
@@ -1191,23 +1236,6 @@ fn a_replica_fetches_each_body_it_lacks() {
             both.then_some(())
         };
         sim.until(fetched).await;
-    });
-}
-
-#[test]
-fn a_body_appends_however_long_its_transfer_takes_while_its_bytes_keep_flowing() {
-    each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        let chunks = futures::stream::iter(0..9_u8).then(async |chunk| {
-            tokio::time::sleep(Duration::from_secs(10)).await;
-            Ok(Bytes::from(vec![chunk]))
-        });
-        let put = Put {
-            body: Some(chunks.boxed()),
-            ..note("a", Some(vec![1]))
-        };
-        let appended = sim.operator().database().append(vec![put]).await;
-        assert_matches!(appended, Ok(Ok(_)), "a body sent over 90 seconds appends");
     });
 }
 

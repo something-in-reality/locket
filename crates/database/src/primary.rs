@@ -249,7 +249,16 @@ struct Subscription {
 }
 
 impl Subscription {
-    /// Sends the subscription's items on `sender`: the held events its start names, a bookmark,
+    /// Returns the member serving the subscription.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unavailable`] once the member is dropped.
+    fn member(&self) -> Result<Arc<Member>> {
+        (self.member.upgrade()).ok_or_else(|| Error::unavailable("member stopped"))
+    }
+
+    /// Sends the subscription's items on `sender`: the stored events its start names, a bookmark,
     /// then each batch and its bookmark, until the reader drops them or a declaration withdraws
     /// the author's grant.
     ///
@@ -257,36 +266,34 @@ impl Subscription {
     ///
     /// Returns [`Error::Denied`] once a declaration withdraws the grant, and the store's failure.
     async fn serve(&self, sender: &mpsc::Sender<Result<Item>>) -> Result<()> {
-        let (mut stored, mut declarations, stopped, upto) = {
-            let member = self
-                .member
-                .upgrade()
-                .ok_or_else(|| Error::unavailable("member stopped"))?;
+        let (mut stored, mut declarations, stopped, view) = {
+            let member = self.member()?;
             let view = member.store.view();
-            let upto = crate::blocking(|| view.offset())?;
-            let held = match self.start {
-                Start::All => self.batches(&member, Offset::ZERO, upto)?.0,
-                Start::After(after) => self.batches(&member, after, upto)?.0,
-                Start::Newest => {
-                    let newest = crate::blocking(|| view.newest(&self.topic, self.key.as_deref()))?;
-                    vec![newest]
-                }
-            };
-            for records in held {
-                for record in records {
-                    if sender.send(Ok(Item::Event(record))).await.is_err() {
-                        return Ok(());
-                    }
-                }
-            }
             (
                 member.store.stored(),
                 member.declarations.clone(),
                 member.stopped.clone(),
-                upto,
+                view,
             )
         };
-        if sender.send(Ok(Item::Bookmark(upto))).await.is_err() {
+        let upto = crate::blocking(|| view.offset())?;
+        let after = match self.start {
+            Start::All => Offset::ZERO,
+            Start::After(after) => after,
+            Start::Newest => {
+                let newest = crate::blocking(|| view.newest(&self.topic, self.key.as_deref()))?;
+                for record in newest {
+                    if sender.send(Ok(Item::Event(record))).await.is_err() {
+                        return Ok(());
+                    }
+                }
+                upto
+            }
+        };
+        drop(view);
+        if self.send(sender, after, upto).await?.is_none()
+            || sender.send(Ok(Item::Bookmark(upto))).await.is_err()
+        {
             return Ok(());
         }
         let mut last = upto;
@@ -311,19 +318,9 @@ impl Subscription {
             if now <= last {
                 continue;
             }
-            let member = self
-                .member
-                .upgrade()
-                .ok_or_else(|| Error::unavailable("member stopped"))?;
-            let (batches, found) = self.batches(&member, last, now)?;
-            drop(member);
-            for records in batches {
-                for record in records {
-                    if sender.send(Ok(Item::Event(record))).await.is_err() {
-                        return Ok(());
-                    }
-                }
-            }
+            let Some(found) = self.send(sender, last, now).await? else {
+                return Ok(());
+            };
             if found && sender.send(Ok(Item::Bookmark(now))).await.is_err() {
                 return Ok(());
             }
@@ -331,31 +328,40 @@ impl Subscription {
         }
     }
 
-    /// Returns the subscription's events after `after` and at or before `upto`, a page at a time;
-    /// from a subscription that starts from the newest events, less each event its page replaces.
-    /// Also returns whether the topic has any event in that range, of the subscription's key or
-    /// another, after which the subscription yields a bookmark.
-    fn batches(
+    /// Sends on `sender` the subscription's events after `after` and at or before `upto`, as each
+    /// page is read; from a subscription that starts from the newest events, less each event its
+    /// page replaces. Returns whether the topic has any event in that range, of the subscription's
+    /// key or another, after which the subscription yields a bookmark; or `None` once the reader
+    /// drops the items.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unavailable`] once the member is dropped, and the store's failure.
+    async fn send(
         &self,
-        member: &Member,
+        sender: &mpsc::Sender<Result<Item>>,
         after: Offset,
         upto: Offset,
-    ) -> Result<(Vec<Vec<Record>>, bool)> {
-        let view = member.store.view();
-        let (mut pages, mut found) = (Vec::new(), false);
-        let mut from = after;
+    ) -> Result<Option<bool>> {
+        let (mut from, mut found) = (after, false);
         while from < upto {
+            let view = self.member()?.store.view();
             let (records, reached, any) =
                 crate::blocking(|| view.events(&self.topic, self.key.as_deref(), from, upto))?;
+            drop(view);
             found |= any;
             let records = match self.start {
                 Start::All | Start::After(_) => records,
                 Start::Newest => newest(records),
             };
-            pages.push(records);
+            for record in records {
+                if sender.send(Ok(Item::Event(record))).await.is_err() {
+                    return Ok(None);
+                }
+            }
             from = reached;
         }
-        Ok((pages, found))
+        Ok(Some(found))
     }
 }
 
