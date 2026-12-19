@@ -32,9 +32,10 @@ const BUFFER: usize = 64 * 1024;
 ///
 /// # Errors
 ///
-/// Returns an error if the host does not respond or not exactly one component of its
-/// declaration exports [`Open`]'s interface ([`operator::exporter`]), and if reading the key,
-/// starting the kernel, the request or the session fails.
+/// Returns an error if the host does not respond, has no declaration or one that this version
+/// cannot read, such as one of a newer format, which the error names, or if not exactly one
+/// component of its declaration exports [`Open`]'s interface ([`operator::exporter`]); and if
+/// reading the key, starting the kernel, the request or the session fails.
 pub(crate) async fn ssh(
     machine: &Machine,
     within: &Within,
@@ -52,9 +53,10 @@ pub(crate) async fn ssh(
     let kernel = operator.kernel(BTreeMap::new()).await?.kernel;
     let unreached = || format!("failed to reach `{host}`");
     let stored = operator::stored(&kernel, Some(host)).await;
-    let declaration = (stored.with_context(unreached)?)
-        .and_then(|signed| signed.open(&operator.seed().id()).ok())
+    let stored = (stored.with_context(unreached)?)
         .with_context(|| format!("`{host}` has no declaration"))?;
+    let declaration = (stored.open(&operator.seed().id()))
+        .with_context(|| format!("failed to read the declaration of `{host}`"))?;
     let shell = operator::exporter(&declaration, host, Open::INTERFACE)?;
     let keys = ::ssh::ClientKeys::new(&operator.seed(), host, shell);
     let (input, writer) = tokio::io::simplex(BUFFER);
