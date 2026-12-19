@@ -192,15 +192,23 @@ pub(crate) async fn read(inner: Weak<Inner>, database: Routed, mut kept: watch::
 }
 
 /// Stores in `inner` the declaration in `event`: its envelope, and its body as read from
-/// `database`. Reads nothing for an event without both, or for a serial the kernel already
-/// stores or has passed.
+/// `database`. Reads no body for an event without both, for a serial the kernel already stores or
+/// has passed, or for an envelope that the locket's key did not sign.
 async fn apply(inner: &Weak<Inner>, database: &Routed, event: Record) {
     let envelope = event.value.as_deref().map(schema::decode::<Envelope>);
     let (Some(Ok(envelope)), Some(body)) = (envelope, event.body) else {
         return;
     };
-    let held = inner.upgrade().and_then(|inner| inner.newest());
-    if held.is_some_and(|held| envelope.serial <= held) {
+    let checked =
+        (inner.upgrade()).map(|inner| (inner.newest(), envelope.verify(&inner.identity.locket())));
+    let Some((newest, signed)) = checked else {
+        return;
+    };
+    if newest.is_some_and(|newest| envelope.serial <= newest) {
+        return;
+    }
+    if let Err(error) = signed {
+        tracing::debug!("the published declaration is not signed by the locket's key: {error}");
         return;
     }
     let body = match contents(database, &body.hash).await {
