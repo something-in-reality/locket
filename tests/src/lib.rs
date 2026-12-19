@@ -101,10 +101,6 @@ pub const EPOCH: Duration = Duration::from_secs(1_767_225_600);
 /// guest `web`.
 const SITE: &str = "github:example/site";
 
-/// The directory a simulation's files are created under. It is the memory filesystem, because a
-/// simulation's machines keep their disks in memory, so a write does not wait on a device.
-const MEMORY: &str = "/dev/shm";
-
 /// The component named by a ledger's lines.
 const LEDGER: &str = "ledger";
 
@@ -343,7 +339,7 @@ impl Builder {
     /// Panics if the release or a guest is not built (the `wasm` step of `nix/gate`), the files
     /// declare no locket, a kernel does not start, or the deploy does not converge.
     pub async fn start(self) -> Sim {
-        let directory = tempfile::tempdir_in(MEMORY).expect("a temporary directory");
+        let directory = tempfile::tempdir().expect("a temporary directory");
         let seed = SEED
             .get()
             .expect("a simulation starts in `each_seed` or `in_real_time`");
