@@ -14,17 +14,36 @@ cargo-fuzz = true
 [dependencies]
 bytes = "1"
 cloudflare = { path = "../components/infrastructure/cloudflare" }
+database = { path = "../crates/database" }
 edge = { path = "../components/edge" }
 futures = { version = "0.3", default-features = false, features = ["executor", "std"] }
 identity = { path = "../crates/identity" }
+kernel = { path = "../crates/kernel" }
 libfuzzer-sys = "0.4"
 net = { path = "../crates/net" }
 schema = { path = "../crates/schema" }
 serde = "1"
+tokio = { version = "1", default-features = false }
+# The types the target `codec` decodes against, from a component written as text.
+wasmtime = { version = "=51.0.0", default-features = false, features = ["wat"] }
+
+[[bin]]
+name = "codec"
+path = "fuzz_targets/codec.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "credential"
 path = "fuzz_targets/credential.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "database"
+path = "fuzz_targets/database.rs"
 test = false
 doc = false
 bench = false
@@ -39,6 +58,13 @@ bench = false
 [[bin]]
 name = "frames"
 path = "fuzz_targets/frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hello"
+path = "fuzz_targets/hello.rs"
 test = false
 doc = false
 bench = false

@@ -34,6 +34,8 @@ mod acme;
 mod carry;
 mod certificates;
 mod egress;
+#[cfg(fuzzing)]
+pub mod fuzz;
 mod hello;
 mod inbound;
 mod io;

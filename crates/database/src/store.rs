@@ -824,6 +824,12 @@ fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     schema::decode(bytes).map_err(|error| Error::Corrupt(Unreadable::Value(error)))
 }
 
+/// Decodes `bytes` as a [`Position`] and returns its encoding, for the fuzz target `database`.
+#[cfg(fuzzing)]
+pub(crate) fn position(bytes: &[u8]) -> Option<Vec<u8>> {
+    crate::fuzz::encoded::<Position>(bytes)
+}
+
 /// Returns the eight big-endian bytes of `offset`: the key of `log`, and the end of the keys of
 /// `events` and `references`.
 fn be(offset: Offset) -> [u8; 8] {

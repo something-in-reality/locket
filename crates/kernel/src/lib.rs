@@ -121,6 +121,8 @@ mod bindings;
 mod clock;
 mod codec;
 mod engine;
+#[cfg(fuzzing)]
+pub mod fuzz;
 mod inner;
 mod instance;
 mod link;
