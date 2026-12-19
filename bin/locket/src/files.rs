@@ -162,7 +162,7 @@ fn unseal(root: &Seed<Root>, directory: &Path, path: &Path) -> Result<Option<Zer
 ///
 /// # Errors
 ///
-/// Returns an error if `path` is not a relative path made of plain names.
+/// Returns an error if `path` is not a relative path of plain names.
 fn associated(path: &Path) -> Result<String> {
     let names: Option<Vec<&str>> = path
         .components()

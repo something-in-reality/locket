@@ -105,10 +105,10 @@ pub enum Unset {
 }
 
 impl Machine {
-    /// Returns the machine this process runs on: the working directory, `$LOCKET_KEY_FILE` or `~/.config/locket/key`, `$USER`, `/`, `$XDG_STATE_HOME`
-    /// or `~/.local/state`, the release named by `LOCKET_COMPONENTS`, the system's programs, a
-    /// kernel on iroh, and standard input, output and error. A part that the environment does not
-    /// configure is [`Unset`].
+    /// Returns the machine this process runs on: the working directory, `$LOCKET_KEY_FILE` or
+    /// `~/.config/locket/key`, `$USER`, `/`, `$XDG_STATE_HOME` or `~/.local/state`, the release
+    /// named by `LOCKET_COMPONENTS`, the system's programs, a kernel on iroh, and standard input,
+    /// output and error. A part that the environment does not configure is [`Unset`].
     #[must_use]
     pub fn this() -> Machine {
         let kernels: Kernels = Arc::new(|name, seed, relay, components, directories| {

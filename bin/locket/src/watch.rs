@@ -1,4 +1,4 @@
-//! Displays what the hosts publish on the database. [`Standing`] is a host's progress toward the
+//! Displays what the hosts publish on the database. [`Phase`] is a host's progress toward the
 //! declaration, computed from its kernel's status, its switch and its builder's builds. `status`
 //! shows it once or on every change. A deploy's [`follow`] shows each change until every host
 //! has finished. `logs` prints the lines a host's components wrote to standard error.
@@ -32,7 +32,7 @@ pub(crate) const QUIET: Duration = Duration::from_secs(1200);
 /// A host's progress toward a declaration, computed from its switch, its builder's builds and
 /// its kernel's status.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Standing {
+pub(crate) enum Phase {
     /// The build of one of its store paths failed at the declaration's serial.
     Unbuilt {
         /// The store path.
@@ -63,8 +63,8 @@ pub(crate) enum Standing {
     Runs,
 }
 
-impl Standing {
-    /// Returns the standing of the host `name` of `declaration`, from its kernel's `status`, its
+impl Phase {
+    /// Returns the phase of the host `name` of `declaration`, from its kernel's `status`, its
     /// newest `switch`, and `builds`, the newest build of each derivation.
     #[must_use]
     pub(crate) fn of(
@@ -73,20 +73,20 @@ impl Standing {
         status: Option<&Status>,
         switch: Option<&Switch>,
         builds: &BTreeMap<StorePath, Build>,
-    ) -> Standing {
+    ) -> Phase {
         let serial = declaration.serial;
-        let held: Vec<&Built> = declaration.holds(name).collect();
+        let outputs: Vec<&Built> = declaration.holds(name).collect();
         let build = |built: &Built| {
             let build = builds.get(&built.derivation.path)?;
             (build.serial >= serial).then_some(build)
         };
-        for built in &held {
+        for built in &outputs {
             if let Some(Build {
                 stage: BuildStage::Done(Err(reason)),
                 ..
             }) = build(built)
             {
-                return Standing::Unbuilt {
+                return Phase::Unbuilt {
                     path: built.path.clone(),
                     reason: reason.clone(),
                 };
@@ -94,25 +94,25 @@ impl Standing {
         }
         let switch = switch.filter(|switch| switch.serial >= serial);
         match switch.map(|switch| &switch.stage) {
-            Some(Stage::Done(Err(reason))) => return Standing::Reverted(reason.clone()),
+            Some(Stage::Done(Err(reason))) => return Phase::Reverted(reason.clone()),
             Some(Stage::Done(Ok(()))) => {}
-            Some(stage) => return Standing::Switching(stage.clone()),
-            None if held.is_empty() => {}
+            Some(stage) => return Phase::Switching(stage.clone()),
+            None if outputs.is_empty() => {}
             None => {
-                let building = held.iter().find(|built| {
+                let building = outputs.iter().find(|built| {
                     build(built).is_some_and(|build| build.stage == BuildStage::Building)
                 });
                 return match building {
-                    Some(built) => Standing::Building(built.path.clone()),
-                    None => Standing::Fetching,
+                    Some(built) => Phase::Building(built.path.clone()),
+                    None => Phase::Fetching,
                 };
             }
         }
         let Some(status) = status else {
-            return Standing::Silent;
+            return Phase::Silent;
         };
         if status.serial != Some(serial) {
-            return Standing::Applying(status.serial);
+            return Phase::Applying(status.serial);
         }
         let placed =
             (declaration.components.iter()).filter(|(_, component)| component.runs_on(name));
@@ -120,70 +120,68 @@ impl Standing {
             match status.components.get(component) {
                 Some(State::Running) => {}
                 Some(state) => {
-                    return Standing::Waiting {
+                    return Phase::Waiting {
                         component: component.clone(),
                         state: state.clone(),
                     };
                 }
                 None => {
-                    return Standing::Waiting {
+                    return Phase::Waiting {
                         component: component.clone(),
                         state: State::Loading,
                     };
                 }
             }
         }
-        Standing::Runs
+        Phase::Runs
     }
 
     /// Returns whether the host is done, has failed, or is still pending.
     #[must_use]
     pub(crate) fn progress(&self) -> Progress {
         match self {
-            Standing::Runs => Progress::Done,
-            Standing::Unbuilt { .. }
-            | Standing::Reverted(_)
-            | Standing::Waiting {
+            Phase::Runs => Progress::Done,
+            Phase::Unbuilt { .. }
+            | Phase::Reverted(_)
+            | Phase::Waiting {
                 state: State::Restarting(_) | State::Failed(_),
                 ..
             } => Progress::Failed,
-            Standing::Silent
-            | Standing::Building(_)
-            | Standing::Fetching
-            | Standing::Switching(_)
-            | Standing::Applying(_)
-            | Standing::Waiting { .. } => Progress::Pending,
+            Phase::Silent
+            | Phase::Building(_)
+            | Phase::Fetching
+            | Phase::Switching(_)
+            | Phase::Applying(_)
+            | Phase::Waiting { .. } => Progress::Pending,
         }
     }
 
-    /// Returns the line a deploy prints when `host` reaches this standing.
+    /// Returns the line a deploy prints when `host` reaches this phase.
     #[must_use]
     pub(crate) fn line(&self, host: &Name) -> Line {
         match self {
-            Standing::Unbuilt { path, reason } => {
+            Phase::Unbuilt { path, reason } => {
                 Line::error(format!("failed to build `{path}` for {host}: {reason}"))
             }
-            Standing::Reverted(reason) => Line::error(format!("failed to switch {host}: {reason}")),
-            Standing::Building(path) => Line::status("Building", format!("`{path}` for {host}")),
-            Standing::Fetching => {
-                Line::status("Waiting", format!("for {host} to fetch store paths"))
-            }
-            Standing::Switching(stage) => match stage {
+            Phase::Reverted(reason) => Line::error(format!("failed to switch {host}: {reason}")),
+            Phase::Building(path) => Line::status("Building", format!("`{path}` for {host}")),
+            Phase::Fetching => Line::status("Waiting", format!("for {host} to fetch store paths")),
+            Phase::Switching(stage) => match stage {
                 Stage::Fetching => Line::status("Fetching", format!("store paths on {host}")),
                 Stage::Switching => Line::status("Switching", host.to_string()),
                 Stage::Rebooting { .. } => Line::status("Rebooting", host.to_string()),
                 Stage::Confirming => Line::status("Confirming", format!("switch of {host}")),
                 Stage::Done(_) => Line::status("Switched", host.to_string()),
             },
-            Standing::Silent => Line::status("Waiting", format!("for status from {host}")),
-            Standing::Applying(Some(serial)) => {
+            Phase::Silent => Line::status("Waiting", format!("for status from {host}")),
+            Phase::Applying(Some(serial)) => {
                 Line::status("Waiting", format!("for {host} (at serial {serial})"))
             }
-            Standing::Applying(None) => {
+            Phase::Applying(None) => {
                 Line::status("Waiting", format!("for {host} (no declaration)"))
             }
-            Standing::Waiting { component, state } => serving(host, component, state),
-            Standing::Runs => Line::status("Deployed", host.to_string()),
+            Phase::Waiting { component, state } => serving(host, component, state),
+            Phase::Runs => Line::status("Deployed", host.to_string()),
         }
     }
 }
@@ -227,33 +225,33 @@ pub(crate) fn verdict(progress: impl IntoIterator<Item = Progress>) -> Option<Ex
     })
 }
 
-/// The last standing shown for each host while following a deploy.
+/// The last phase shown for each host while following a deploy.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Following {
-    shown: BTreeMap<Name, Standing>,
+    shown: BTreeMap<Name, Phase>,
 }
 
 impl Following {
-    /// Folds in `standings`, read `quiet` after any host last changed. Returns a line for each
-    /// host whose standing changed, and how following ends, or `None` while a host is pending.
-    /// A host in `unmade` counts as failed and gets no line. Following ends unfinished once
+    /// Folds in `phases`, read `quiet` after any host last changed. Returns a line for each
+    /// host whose phase changed, and how following ends, or `None` while a host is pending.
+    /// A host in `uncreated` counts as failed and gets no line. Following ends unfinished once
     /// [`QUIET`] passes with no host changing.
     pub(crate) fn fold(
         &mut self,
-        standings: &BTreeMap<Name, Standing>,
-        unmade: &BTreeSet<Name>,
+        phases: &BTreeMap<Name, Phase>,
+        uncreated: &BTreeSet<Name>,
         quiet: Duration,
     ) -> (Vec<Line>, Option<Exit>) {
-        let followed = standings.iter().filter(|(host, _)| !unmade.contains(*host));
+        let followed = phases.iter().filter(|(host, _)| !uncreated.contains(*host));
         let mut lines = Vec::new();
-        for (host, standing) in followed.clone() {
-            if self.shown.get(host) != Some(standing) {
-                lines.push(standing.line(host));
-                self.shown.insert(host.clone(), standing.clone());
+        for (host, phase) in followed.clone() {
+            if self.shown.get(host) != Some(phase) {
+                lines.push(phase.line(host));
+                self.shown.insert(host.clone(), phase.clone());
             }
         }
-        let progress = followed.map(|(_, standing)| standing.progress());
-        let progress = progress.chain(unmade.iter().map(|_| Progress::Failed));
+        let progress = followed.map(|(_, phase)| phase.progress());
+        let progress = progress.chain(uncreated.iter().map(|_| Progress::Failed));
         let exit = match verdict(progress) {
             None if lines.is_empty() && quiet >= QUIET => Some(Exit::Unfinished),
             exit => exit,
@@ -299,8 +297,8 @@ impl Tables {
         statuses.collect()
     }
 
-    /// Returns each host of `declaration` with its standing and its status.
-    fn standings(&self, declaration: &Declaration) -> BTreeMap<Name, (Standing, Option<Status>)> {
+    /// Returns each host of `declaration` with its phase and its status.
+    fn phases(&self, declaration: &Declaration) -> BTreeMap<Name, (Phase, Option<Status>)> {
         let (statuses, switches) = (self.statuses.table(), self.switches.table());
         let builds: BTreeMap<StorePath, Build> = (self.builds.table().iter())
             .filter_map(|(_, event)| {
@@ -312,9 +310,8 @@ impl Tables {
             .map(|host| {
                 let status = statuses.get(host).and_then(|event| event.value.clone());
                 let switch = switches.get(host).and_then(|event| event.value.clone());
-                let standing =
-                    Standing::of(declaration, host, status.as_ref(), switch.as_ref(), &builds);
-                (host.clone(), (standing, status))
+                let phase = Phase::of(declaration, host, status.as_ref(), switch.as_ref(), &builds);
+                (host.clone(), (phase, status))
             })
             .collect()
     }
@@ -322,10 +319,10 @@ impl Tables {
     /// Returns whether an attempt at `declaration`'s serial was rejected: a build of a store path
     /// that a host has, or a host's switch.
     pub(crate) fn rejected(&self, declaration: &Declaration) -> bool {
-        let standings = self.standings(declaration);
-        standings.values().any(|(standing, _)| {
-            matches!(standing, Standing::Unbuilt { .. } | Standing::Reverted(_))
-        })
+        let phases = self.phases(declaration);
+        phases
+            .values()
+            .any(|(phase, _)| matches!(phase, Phase::Unbuilt { .. } | Phase::Reverted(_)))
     }
 
     /// Returns once a table is folded up to its subscription's next bookmark, or `false` if a
@@ -340,10 +337,10 @@ impl Tables {
     }
 }
 
-/// Follows the hosts of `declaration` on the database of `kernel`, counting each host in `unmade` as
-/// failed. Writes each line [`Following::fold`] returns to `out`, until it returns how following
-/// ends. If the tables cannot be read within [`QUIET`] after a host last changed, following ends
-/// unfinished.
+/// Follows the hosts of `declaration` on the database of `local`, counting each host in
+/// `uncreated` as failed. Writes each line [`Following::fold`] returns to `out`, until it returns
+/// how following ends. If the tables cannot be read within [`QUIET`] after a host last changed,
+/// following ends unfinished.
 ///
 /// # Errors
 ///
@@ -351,7 +348,7 @@ impl Tables {
 pub(crate) async fn follow(
     local: &Local,
     declaration: &Declaration,
-    unmade: &BTreeSet<Name>,
+    uncreated: &BTreeSet<Name>,
     out: &mut (dyn Write + Send),
 ) -> Result<Exit> {
     let mut following = Following::default();
@@ -364,11 +361,10 @@ pub(crate) async fn follow(
         };
         let mut tables = tables.map_err(Refusal::Unreachable)?;
         loop {
-            let standings = tables.standings(declaration).into_iter();
-            let standings: BTreeMap<Name, Standing> = standings
-                .map(|(host, (standing, _))| (host, standing))
-                .collect();
-            let (lines, exit) = following.fold(&standings, unmade, moved.elapsed());
+            let phases = tables.phases(declaration).into_iter();
+            let phases: BTreeMap<Name, Phase> =
+                phases.map(|(host, (phase, _))| (host, phase)).collect();
+            let (lines, exit) = following.fold(&phases, uncreated, moved.elapsed());
             if !lines.is_empty() {
                 moved = Instant::now();
             }
@@ -396,12 +392,12 @@ pub(crate) struct Shown {
     pub(crate) watch: bool,
 }
 
-/// Returns what `status` prints for `standings`: a table with a row per host with its version,
+/// Returns what `status` prints for `phases`: a table with a row per host with its version,
 /// serial and running components, and its system if `long` is set; then the line a deploy
 /// prints for each host that does not run the declaration, and for each component not running.
 fn status_table(
     declaration: &Declaration,
-    standings: &BTreeMap<Name, (Standing, Option<Status>)>,
+    phases: &BTreeMap<Name, (Phase, Option<Status>)>,
     long: bool,
 ) -> String {
     let mut header = vec!["HOST", "VERSION", "SERIAL", "RUNNING"];
@@ -410,7 +406,7 @@ fn status_table(
     }
     let mut hosts = vec![header.into_iter().map(str::to_owned).collect::<Vec<_>>()];
     let mut lines = Vec::new();
-    for (name, (standing, status)) in standings {
+    for (name, (phase, status)) in phases {
         let (version, serial, running) = match status {
             Some(status) => {
                 let running = (status.components.values())
@@ -434,8 +430,8 @@ fn status_table(
         hosts.push(row);
         let stopped = (status.iter().flat_map(|status| &status.components))
             .filter(|(_, state)| **state != State::Running);
-        if !matches!(standing, Standing::Runs | Standing::Waiting { .. }) {
-            lines.push(standing.line(name));
+        if !matches!(phase, Phase::Runs | Phase::Waiting { .. }) {
+            lines.push(phase.line(name));
         }
         lines.extend(stopped.map(|(component, state)| serving(name, component, state)));
     }
@@ -469,7 +465,7 @@ fn table(rows: &[Vec<String>]) -> String {
     text
 }
 
-/// Writes to `out` what each host of the running declaration runs, with its standing, for the
+/// Writes to `out` what each host of the running declaration runs, with its phase, for the
 /// locket `locket` that `within` finds from `machine`. With [`Shown::watch`], writes it again
 /// on every change. Exits converged if every host runs the declaration, failed if one failed,
 /// and unfinished otherwise.
@@ -495,8 +491,8 @@ pub(crate) async fn status(
         .map_err(Refusal::Unreachable)?;
     let mut last = None;
     loop {
-        let standings = tables.standings(&declaration);
-        let table = status_table(&declaration, &standings, shown.long);
+        let phases = tables.phases(&declaration);
+        let table = status_table(&declaration, &phases, shown.long);
         if last.as_ref() != Some(&table) {
             if last.is_some() {
                 writeln!(out)?;
@@ -505,7 +501,7 @@ pub(crate) async fn status(
             last = Some(table);
         }
         if !shown.watch {
-            let progress = standings.values().map(|(standing, _)| standing.progress());
+            let progress = phases.values().map(|(phase, _)| phase.progress());
             return Ok(verdict(progress).unwrap_or(Exit::Unfinished));
         }
         if !tables.changed().await {
@@ -673,57 +669,56 @@ mod tests {
     use schema::nix::{Build, BuildError, BuildStage, Stage, Switch, SwitchError};
     use schema::test::{CLOUD, GUEST, SITE};
 
-    use super::{Following, Moment, QUIET, Query, Standing, verdict};
+    use super::{Following, Moment, Phase, QUIET, Query, verdict};
     use crate::Exit;
     use crate::line::Line;
 
     #[test]
     fn a_failed_host_makes_the_verdict_failed() {
-        let failed = Standing::Reverted(SwitchError::Unconfirmed);
-        let progress =
-            |standings: &[Standing]| standings.iter().map(Standing::progress).collect::<Vec<_>>();
+        let failed = Phase::Reverted(SwitchError::Unconfirmed);
+        let progress = |phases: &[Phase]| phases.iter().map(Phase::progress).collect::<Vec<_>>();
         let verdicts = [
-            verdict(progress(&[Standing::Runs, failed.clone()])),
-            verdict(progress(&[Standing::Runs, Standing::Runs])),
-            verdict(progress(&[failed, Standing::Fetching])),
+            verdict(progress(&[Phase::Runs, failed.clone()])),
+            verdict(progress(&[Phase::Runs, Phase::Runs])),
+            verdict(progress(&[failed, Phase::Fetching])),
         ];
         assert_eq!(verdicts, [Some(Exit::Failed), Some(Exit::Converged), None]);
     }
 
     #[test]
     fn nothing_moving_for_the_quiet_period_is_unfinished() {
-        let standings = BTreeMap::from([(CLOUD, Standing::Fetching), (GUEST, Standing::Runs)]);
+        let phases = BTreeMap::from([(CLOUD, Phase::Fetching), (GUEST, Phase::Runs)]);
         let mut following = Following::default();
         let none = BTreeSet::new();
-        let shown = following.fold(&standings, &none, Duration::ZERO);
+        let shown = following.fold(&phases, &none, Duration::ZERO);
         let lines = vec![
             Line::status("Waiting", "for cloud to fetch store paths"),
             Line::status("Deployed", "guest"),
         ];
         assert_eq!(shown, (lines, None));
-        let before = following.fold(&standings, &none, QUIET - Duration::from_secs(1));
+        let before = following.fold(&phases, &none, QUIET - Duration::from_secs(1));
         assert_eq!(before, (Vec::new(), None));
-        let quiet = following.fold(&standings, &none, QUIET);
+        let quiet = following.fold(&phases, &none, QUIET);
         assert_eq!(quiet, (Vec::new(), Some(Exit::Unfinished)));
     }
 
     #[test]
     fn a_host_that_moves_begins_the_quiet_period_again() {
-        let mut standings = BTreeMap::from([(CLOUD, Standing::Fetching), (GUEST, Standing::Runs)]);
+        let mut phases = BTreeMap::from([(CLOUD, Phase::Fetching), (GUEST, Phase::Runs)]);
         let mut following = Following::default();
         let none = BTreeSet::new();
-        following.fold(&standings, &none, Duration::ZERO);
-        standings.insert(CLOUD, Standing::Switching(Stage::Switching));
-        let moved = following.fold(&standings, &none, QUIET);
+        following.fold(&phases, &none, Duration::ZERO);
+        phases.insert(CLOUD, Phase::Switching(Stage::Switching));
+        let moved = following.fold(&phases, &none, QUIET);
         let line = Line::status("Switching", "cloud");
         assert_eq!(moved, (vec![line], None));
     }
 
     #[test]
     fn a_host_whose_machine_was_not_made_is_failed() {
-        let standings = BTreeMap::from([(CLOUD, Standing::Silent), (GUEST, Standing::Runs)]);
+        let phases = BTreeMap::from([(CLOUD, Phase::Silent), (GUEST, Phase::Runs)]);
         let mut following = Following::default();
-        let folded = following.fold(&standings, &BTreeSet::from([CLOUD]), Duration::ZERO);
+        let folded = following.fold(&phases, &BTreeSet::from([CLOUD]), Duration::ZERO);
         let line = Line::status("Deployed", "guest");
         assert_eq!(folded, (vec![line], Some(Exit::Failed)));
     }
@@ -772,9 +767,9 @@ mod tests {
         let failed = BuildError::Rejected("refused".into());
         let (done, none) = (switch(Stage::Done(Ok(()))), BTreeMap::new());
         let of = |status: Option<&Status>, switch: Option<&Switch>, builds: &BTreeMap<_, _>| {
-            Standing::of(&declaration, &GUEST, status, switch, builds)
+            Phase::of(&declaration, &GUEST, status, switch, builds)
         };
-        let standings = [
+        let phases = [
             of(
                 Some(&status),
                 Some(&done),
@@ -794,23 +789,23 @@ mod tests {
             of(Some(&status), Some(&done), &none),
         ];
         let expected = [
-            Standing::Unbuilt {
+            Phase::Unbuilt {
                 path: system.path.clone(),
                 reason: failed,
             },
-            Standing::Reverted(SwitchError::Unconfirmed),
-            Standing::Switching(Stage::Confirming),
-            Standing::Building(system.path.clone()),
-            Standing::Fetching,
-            Standing::Silent,
-            Standing::Applying(None),
-            Standing::Waiting {
+            Phase::Reverted(SwitchError::Unconfirmed),
+            Phase::Switching(Stage::Confirming),
+            Phase::Building(system.path.clone()),
+            Phase::Fetching,
+            Phase::Silent,
+            Phase::Applying(None),
+            Phase::Waiting {
                 component: first,
                 state: State::Loading,
             },
-            Standing::Runs,
+            Phase::Runs,
         ];
-        assert_eq!(standings, expected);
+        assert_eq!(phases, expected);
     }
 
     #[test]

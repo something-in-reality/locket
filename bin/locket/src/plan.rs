@@ -60,7 +60,7 @@ pub(crate) struct Planned<S> {
     /// The account.
     pub(crate) asked: Account,
     /// The resources configured in it.
-    pub(crate) stated: S,
+    pub(crate) configured: S,
     /// The provider's plan, or the error it returned instead.
     pub(crate) plan: schema::Result<Vec<Change>>,
 }
@@ -88,15 +88,18 @@ impl Providers<'_> {
         send(self.kernel, None, &asked.vendor, message, ASK).await
     }
 
-    /// Returns the plan of each account in `stated` for the resources configured in it.
-    pub(crate) async fn plan<S: Resources>(&self, stated: Vec<(Account, S)>) -> Vec<Planned<S>> {
-        let mut plans = Vec::with_capacity(stated.len());
-        for (asked, stated) in stated {
-            let request = stated.clone().plan(asked.provided());
+    /// Returns the plan of each account in `configured` for the resources configured in it.
+    pub(crate) async fn plan<S: Resources>(
+        &self,
+        configured: Vec<(Account, S)>,
+    ) -> Vec<Planned<S>> {
+        let mut plans = Vec::with_capacity(configured.len());
+        for (asked, configured) in configured {
+            let request = configured.clone().plan(asked.provided());
             let plan = self.ask(&asked, &request).await;
             plans.push(Planned {
                 asked,
-                stated,
+                configured,
                 plan,
             });
         }
@@ -111,10 +114,10 @@ impl Providers<'_> {
         configured: &BTreeMap<Account, Vec<T>>,
     ) -> Vec<(Account, Vec<T>)> {
         let listed = accounts(self.command, self.accounts, interface).into_iter();
-        let mut stated: BTreeMap<Account, Vec<T>> =
+        let mut resources: BTreeMap<Account, Vec<T>> =
             listed.map(|asked| (asked, Vec::new())).collect();
-        stated.extend(configured.clone());
-        stated.into_iter().collect()
+        resources.extend(configured.clone());
+        resources.into_iter().collect()
     }
 
     /// Returns the access each bucket's writer needs, for each account in `buckets` that
@@ -152,11 +155,11 @@ impl Providers<'_> {
             };
             match self.ask(asked, &request).await {
                 Ok(machines) => {
-                    let held = machines.into_iter().filter_map(|machine| {
+                    let found = machines.into_iter().filter_map(|machine| {
                         let addresses = machine.external.into_iter().chain(machine.internal);
                         Some((machine.host.parse().ok()?, addresses.collect()))
                     });
-                    addresses.extend(held);
+                    addresses.extend(found);
                 }
                 Err(error) => unlisted.push((asked.clone(), error)),
             }
@@ -180,8 +183,10 @@ impl Providers<'_> {
         streams: impl Fn() -> Vec<BoxStream<'static, schema::Result<Bytes>>>,
         out: &mut (dyn Write + Send),
     ) -> Result<bool> {
-        let Planned { asked, stated, .. } = planned;
-        let request = (stated.clone()).apply(asked.provided(), change.clone(), provision);
+        let Planned {
+            asked, configured, ..
+        } = planned;
+        let request = (configured.clone()).apply(asked.provided(), change.clone(), provision);
         let message = || Message {
             value: request.clone(),
             streams: streams(),
@@ -232,13 +237,13 @@ impl Late {
 
 /// Returns each host's known addresses. Addresses from its machine's provider in `listed` take
 /// precedence over those from its kernel's response to the declaration in `answered`, which take
-/// precedence over those from its kernel's status in `held`.
+/// precedence over those from its kernel's status in `reported`.
 pub(crate) fn addresses(
-    held: &BTreeMap<Name, Vec<String>>,
+    reported: &BTreeMap<Name, Vec<String>>,
     answered: &BTreeMap<Name, Vec<String>>,
     listed: &BTreeMap<Name, Vec<String>>,
 ) -> BTreeMap<Name, Vec<String>> {
-    let layers = [held, answered, listed].into_iter().flatten();
+    let layers = [reported, answered, listed].into_iter().flatten();
     let layers = layers.map(|(host, addresses)| (host.clone(), addresses.clone()));
     layers.collect()
 }
@@ -298,7 +303,7 @@ impl Plan {
         let unaddressed = (declared.hosts())
             .filter(|host| addresses.get(*host).is_none_or(Vec::is_empty))
             .cloned();
-        let awaited: BTreeSet<Name> = makes(&machines).into_keys().chain(unaddressed).collect();
+        let awaited: BTreeSet<Name> = creates(&machines).into_keys().chain(unaddressed).collect();
         let addressed =
             (prepared.manifest().records(&addresses, &awaited)).map_err(Refusal::Manifest)?;
         let pending = |zone: &Account| -> Vec<String> {
@@ -319,9 +324,9 @@ impl Plan {
             }
         });
         let records = providers.plan(ready).await;
-        let stated = providers.configured(BUCKET, &declared.buckets);
-        let (accessed, unaccessed) = providers.access(&stated).await;
-        let buckets = providers.plan(stated).await;
+        let configured = providers.configured(BUCKET, &declared.buckets);
+        let (accessed, unaccessed) = providers.access(&configured).await;
+        let buckets = providers.plan(configured).await;
         let mut declaration = (declared.declaration(root, &accessed)).map_err(Refusal::Manifest)?;
         declaration.serial = (observed.declaration()).map_or(1, |running| running.serial + 1);
         let accounted = accounts(providers.command, providers.accounts, ACCOUNT);
@@ -345,8 +350,8 @@ impl Plan {
     /// Returns each host whose machine the plan creates or replaces, with its account and the
     /// change that creates it.
     #[must_use]
-    pub(crate) fn makes(&self) -> BTreeMap<Name, (&Account, &Change)> {
-        makes(&self.machines)
+    pub(crate) fn creates(&self) -> BTreeMap<Name, (&Account, &Change)> {
+        creates(&self.machines)
     }
 
     /// Returns the platform of the NixOS host whose machine `change` creates, which is the
@@ -354,7 +359,7 @@ impl Plan {
     /// a NixOS host's machine.
     #[must_use]
     pub(crate) fn image(&self, change: &Change) -> Option<Platform> {
-        let platform = self.declaration.hosts.get(&made(change)?)?.platform;
+        let platform = self.declaration.hosts.get(&created(change)?)?.platform;
         (Class::from(platform) == Class::Nixos).then_some(platform)
     }
 
@@ -422,8 +427,9 @@ impl Plan {
 
 impl fmt::Display for Plan {
     /// Writes the plan, one item per line: the notes from the files, a warning for each
-    /// component newly granted `unsafe`, the declaration's changes and every grant, each provider's changes or its error, each late zone with what it may
-    /// create or update, and each store path a builder will build.
+    /// component newly granted `unsafe`, the declaration's changes and every grant, each
+    /// provider's changes or its error, each late zone with what it may create or update, and
+    /// each store path a builder will build.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut lines: Vec<Line> = self
             .notes
@@ -548,21 +554,23 @@ pub(crate) fn mac<'l>(locket: &'l manifest::Locket, host: &Name) -> Option<&'l N
 
 /// Returns each host whose machine one of `machines` creates or replaces, with its account and
 /// the change that creates it.
-pub(crate) fn makes(
+pub(crate) fn creates(
     machines: &[Planned<Vec<machine::Machine>>],
 ) -> BTreeMap<Name, (&Account, &Change)> {
     let planned =
         (machines.iter()).filter_map(|planned| Some((&planned.asked, planned.plan.as_ref().ok()?)));
-    let made = planned.flat_map(|(asked, changes)| {
-        (changes.iter()).filter_map(move |change| Some((made(change)?, (asked, change))))
+    let created = planned.flat_map(|(asked, changes)| {
+        (changes.iter()).filter_map(move |change| Some((created(change)?, (asked, change))))
     });
-    made.collect()
+    created.collect()
 }
 
 /// Returns the host whose machine `change` creates or replaces.
-pub(crate) fn made(change: &Change) -> Option<Name> {
+pub(crate) fn created(change: &Change) -> Option<Name> {
     match change {
-        Change::Create(made) | Change::Replace(Update { to: made, .. }) => made.name.parse().ok(),
+        Change::Create(resource) | Change::Replace(Update { to: resource, .. }) => {
+            resource.name.parse().ok()
+        }
         Change::Update(_) | Change::Delete(_) => None,
     }
 }
@@ -578,10 +586,9 @@ fn same(a: &Declaration, b: &Declaration) -> bool {
 /// Returns a line for each store path in `declaration` that a builder builds and `running` does
 /// not contain: each host's system and each app's output, with the derivation and its platform.
 fn builds(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line> {
-    let stated = |declaration: &Declaration| -> BTreeMap<String, Built> {
-        let systems = (declaration.hosts.iter()).filter_map(|(host, stated)| {
-            Some((format!("system for {host}"), stated.system.clone()?))
-        });
+    let outputs = |declaration: &Declaration| -> BTreeMap<String, Built> {
+        let systems = (declaration.hosts.iter())
+            .filter_map(|(name, host)| Some((format!("system for {name}"), host.system.clone()?)));
         let apps = (declaration.components.iter()).filter_map(|(name, component)| match &component
             .instance
             .source
@@ -591,14 +598,14 @@ fn builds(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line>
         });
         systems.chain(apps).collect()
     };
-    let held: BTreeSet<Built> = running
-        .map(stated)
+    let existing: BTreeSet<Built> = running
+        .map(outputs)
         .unwrap_or_default()
         .into_values()
         .collect();
-    stated(declaration)
+    outputs(declaration)
         .into_iter()
-        .filter(|(_, built)| !held.contains(built))
+        .filter(|(_, built)| !existing.contains(built))
         .map(|(of, built)| {
             let derivation = &built.derivation;
             Line::change(
@@ -659,12 +666,12 @@ fn changes(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line
 /// Returns a warning for each component that `declaration` grants `unsafe` and `running`, the
 /// declaration the hosts run (if any), does not.
 fn unsafe_granted(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line> {
-    let held = |name: &Name| {
+    let granted = |name: &Name| {
         let component = running.and_then(|running| running.components.get(name));
         component.is_some_and(|component| component.instance.grants.r#unsafe)
     };
     (declaration.components.iter())
-        .filter(|(name, component)| component.instance.grants.r#unsafe && !held(name))
+        .filter(|(name, component)| component.instance.grants.r#unsafe && !granted(name))
         .map(|(name, _)| {
             Line::warning(format!(
                 "`{name}` is granted `unsafe`: it can do anything its hosts can"
@@ -943,14 +950,14 @@ mod tests {
             name: name.to_owned(),
             state: Some("192.0.2.1".to_owned()),
         };
-        let made = Change::Create(record("www.example.org A"));
+        let created = Change::Create(record("www.example.org A"));
         let other = Change::Create(record("mail.example.org A"));
         let updated = Change::Update(Update {
             from: record("www.example.org AAAA"),
             to: record("www.example.org AAAA"),
         });
         let deleted = Change::Delete(record("www.example.org A"));
-        let plan = [made, other.clone(), updated, deleted.clone()];
+        let plan = [created, other.clone(), updated, deleted.clone()];
         assert_eq!(late.unconsented(&plan), [&other, &deleted]);
     }
 

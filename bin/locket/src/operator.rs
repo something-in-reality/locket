@@ -295,8 +295,8 @@ impl<'a> Operator<'a> {
         let relay = self.address.relay.clone();
         let directory = directories.state.join(native::DATABASE.as_str());
         let database = Database::new(None, directory, Arc::new(InMemory::new()));
-        let made = (self.machine.kernels)(name, self.seed(), relay, components, directories);
-        let builder = made.await.context("failed to bind the endpoint")?;
+        let bound = (self.machine.kernels)(name, self.seed(), relay, components, directories);
+        let builder = bound.await.context("failed to bind the endpoint")?;
         let builder =
             (builder.release(&release.components)).native(native::DATABASE, database.clone());
         let kernel = builder

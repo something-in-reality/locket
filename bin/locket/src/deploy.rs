@@ -180,18 +180,18 @@ impl Prepared {
         let tokens = directory.tokens(root)?;
         let command =
             manifest::command(&directory.locket, &release, &tokens).map_err(Refusal::Manifest)?;
-        let stated = Manifest::new(
+        let manifest = Manifest::new(
             &directory.files,
             &directory.locket,
             &release,
             &printed,
             &apps,
         );
-        let (secrets, _) = stated.secrets().map_err(Refusal::Manifest)?;
+        let (secrets, _) = manifest.secrets().map_err(Refusal::Manifest)?;
         let opened = (secrets.iter())
             .map(|secret| Ok((secret.file.clone(), directory.open(root, &secret.file)?)))
             .collect::<Result<_>>()?;
-        let declared = stated.declare(root, &opened).map_err(Refusal::Manifest)?;
+        let declared = manifest.declare(root, &opened).map_err(Refusal::Manifest)?;
         Ok(Prepared {
             directory,
             printed,
@@ -269,11 +269,11 @@ impl Observed {
 
     /// Returns each host's addresses from its kernel's status.
     pub(crate) fn addresses(&self) -> BTreeMap<Name, Vec<String>> {
-        let held = self.statuses.iter().map(|(host, status)| {
+        let reported = self.statuses.iter().map(|(host, status)| {
             let addresses = status.addresses.iter().map(ToString::to_string);
             (host.clone(), addresses.collect())
         });
-        held.collect()
+        reported.collect()
     }
 }
 
@@ -341,15 +341,21 @@ impl Deploy<'_> {
             self.publish(out).await?;
         }
         let declaration = self.current().declaration.clone();
-        let held = observed.addresses();
+        let reported = observed.addresses();
         let unaddressed = (declaration.hosts.keys())
-            .filter(|host| held.get(*host).is_none_or(Vec::is_empty))
+            .filter(|host| reported.get(*host).is_none_or(Vec::is_empty))
             .cloned();
         let hosts: BTreeSet<Name> = behind(&declaration, &observed.serials)
             .chain(unaddressed)
             .collect();
-        let made: BTreeSet<Name> = self.plan.makes().into_keys().collect();
-        let within = |host: &Name| if made.contains(host) { QUIET } else { HANDED };
+        let created: BTreeSet<Name> = self.plan.creates().into_keys().collect();
+        let within = |host: &Name| {
+            if created.contains(host) {
+                QUIET
+            } else {
+                HANDED
+            }
+        };
         let unanswered = self.hand(&hosts, &lost, within, out).await?;
         let (guests, refused): (BTreeSet<Name>, BTreeSet<Name>) = unanswered
             .into_iter()
@@ -371,19 +377,19 @@ impl Deploy<'_> {
             writeln!(out, "{line}")?;
             copied &= self.copy(builder, out).await?;
         }
-        let unmade = if copied {
+        let uncreated = if copied {
             if !reserved {
                 self.publish(out).await?;
             }
-            let unmade = self.hand(&guests, &lost, |_| QUIET, out).await?;
-            self.refused(&unmade, out)?;
-            unmade
+            let uncreated = self.hand(&guests, &lost, |_| QUIET, out).await?;
+            self.refused(&uncreated, out)?;
+            uncreated
         } else {
             failed = true;
             guests
         };
-        let unmade: BTreeSet<Name> = unmade.into_iter().chain(lost).collect();
-        let followed = watch::follow(self.local, &declaration, &unmade, out).await?;
+        let uncreated: BTreeSet<Name> = uncreated.into_iter().chain(lost).collect();
+        let followed = watch::follow(self.local, &declaration, &uncreated, out).await?;
         Ok(if failed { Exit::Failed } else { followed })
     }
 
@@ -497,8 +503,8 @@ impl Deploy<'_> {
         }
         let credentials = &self.prepared.declared.credentials;
         for (planned, change) in changes {
-            let made = plan::made(change);
-            let credential = made.as_ref().and_then(|host| credentials.get(host));
+            let created = plan::created(change);
+            let credential = created.as_ref().and_then(|host| credentials.get(host));
             let (provision, image) = match (self.plan.image(change), credential) {
                 (Some(platform), Some(credential)) => match &self.images[&platform] {
                     Some(image) => {
@@ -507,7 +513,7 @@ impl Deploy<'_> {
                     }
                     None => {
                         all = false;
-                        lost.extend(made);
+                        lost.extend(created);
                         continue;
                     }
                 },
@@ -519,16 +525,16 @@ impl Deploy<'_> {
                 .await?
             {
                 all = false;
-                lost.extend(made);
+                lost.extend(created);
             }
         }
         Ok(all)
     }
 
-    /// Asks the provider of `late` for its plan of `stated`, once, and writes the plan to `out`.
-    /// Returns the plan with only the changes the person consented to, and whether the provider
-    /// returned a plan that changes nothing else. A refused change is written with the deploy to
-    /// run again.
+    /// Asks the provider of `late` for its plan of `configured`, once, and writes the plan to
+    /// `out`. Returns the plan with only the changes the person consented to, and whether the
+    /// provider returned a plan that changes nothing else. A refused change is written with the
+    /// deploy to run again.
     ///
     /// # Errors
     ///
@@ -536,12 +542,12 @@ impl Deploy<'_> {
     async fn late<S: Resources>(
         &self,
         late: &Late,
-        stated: S,
+        configured: S,
         out: &mut (dyn Write + Send),
     ) -> Result<(Planned<S>, bool)> {
         let asked = &late.asked;
         writeln!(out, "{}", Line::status("Planning", asked.to_string()))?;
-        let planned = self.providers.plan(vec![(asked.clone(), stated)]).await;
+        let planned = self.providers.plan(vec![(asked.clone(), configured)]).await;
         let mut planned = planned
             .into_iter()
             .next()
@@ -579,8 +585,8 @@ impl Deploy<'_> {
     async fn records(&self, late: &Late, out: &mut (dyn Write + Send)) -> Result<bool> {
         let machines = self.plan.machines.iter().map(|planned| &planned.asked);
         let (listed, _) = self.providers.listed(machines).await;
-        let held = self.observed.addresses();
-        let addresses = plan::addresses(&held, &self.answered, &listed);
+        let reported = self.observed.addresses();
+        let addresses = plan::addresses(&reported, &self.answered, &listed);
         let addressed = match self
             .prepared
             .manifest()
@@ -593,8 +599,8 @@ impl Deploy<'_> {
                 return Ok(false);
             }
         };
-        let stated = addressed.records.get(&late.asked).cloned();
-        let (planned, consented) = self.late(late, stated.unwrap_or_default(), out).await?;
+        let records = addressed.records.get(&late.asked).cloned();
+        let (planned, consented) = self.late(late, records.unwrap_or_default(), out).await?;
         Ok(applied(self.providers, &[planned], out).await? && consented)
     }
 
@@ -657,7 +663,7 @@ impl Deploy<'_> {
     }
 
     /// Writes a warning for each of `hosts`, which did not accept the declaration, with how a
-    /// person installs a host that no provider creates, or which Mac makes a guest; each may
+    /// person installs a host that no provider creates, or which Mac creates a guest; each may
     /// still read the declaration once it is published.
     ///
     /// # Errors
@@ -672,7 +678,7 @@ impl Deploy<'_> {
                 (declaration.hosts.get(host)).is_some_and(|host| host.machine.is_none());
             let help = match self.mac(host) {
                 Some(mac) => Some(format!(
-                    "{host} is a guest of {mac}, made when {mac} switches"
+                    "{host} is a guest of {mac}, created when {mac} switches"
                 )),
                 None if installed => Some(format!(
                     "a person installs {host}: see `locket key credential {host}`"

@@ -37,10 +37,10 @@ pub(crate) fn read(machine: &Machine) -> Result<Seed<Root>> {
 /// Returns an error if the path cannot be checked or the file cannot be written.
 pub(crate) fn ensure(machine: &Machine) -> Result<()> {
     let path = &machine.key.clone()?;
-    let held = path
+    let exists = path
         .try_exists()
         .with_context(|| format!("failed to read `{}`", path.display()))?;
-    if held {
+    if exists {
         return Ok(());
     }
     let root = Seed::<Root>::create_new(path)
@@ -139,10 +139,10 @@ pub(crate) fn export(machine: &Machine, out: &mut (dyn Write + Send)) -> Result<
 /// terminal, the words are not a valid key, or the file cannot be written.
 pub(crate) async fn import(machine: &Machine) -> Result<Exit> {
     let path = &machine.key.clone()?;
-    let held = path
+    let exists = path
         .try_exists()
         .with_context(|| format!("failed to read `{}`", path.display()))?;
-    if held {
+    if exists {
         bail!("key `{}` already exists", path.display());
     }
     let typed = machine
