@@ -3,13 +3,17 @@
 # called from: one run at a time on this machine, and a build directory per worktree. Cargo names
 # a workspace's own crates by their path within the workspace, so two worktrees sharing a build
 # directory would reuse each other's artifacts and build-script output. A nextest command reads
-# nix/nextest.toml.
+# nix/nextest.toml, and its tests create their temporary files in memory, where a store's sync
+# does not wait on the disk.
 set -euo pipefail
 top=$(git rev-parse --show-toplevel)
 builds="$HOME/.cargo/build"
 mkdir -p "$builds"
 if [ "${1-}" = nextest ] && [ $# -ge 2 ]; then
   set -- "$1" "$2" --config-file "$top/nix/nextest.toml" "${@:3}"
+  if [ -d /dev/shm ]; then
+    export TMPDIR=/dev/shm
+  fi
 fi
 # The build directory is also the environment's, which cargo-nextest's own cargo reads.
 export CARGO_BUILD_BUILD_DIR="$builds/locket-$(basename "$top")"
