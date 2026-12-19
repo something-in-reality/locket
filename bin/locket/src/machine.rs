@@ -143,10 +143,12 @@ impl Machine {
 
     /// Returns nix, run through the machine's programs.
     pub(crate) fn nix(&self) -> Nix<'_> {
-        Nix {
-            proc: &*self.proc,
-            root: &self.root,
-        }
+        Nix { machine: self }
+    }
+
+    /// Returns the absolute path `path` as this process reads it: under the machine's root.
+    pub(crate) fn path(&self, path: &Path) -> PathBuf {
+        self.root.join(path.strip_prefix("/").unwrap_or(path))
     }
 
     /// Returns the line read from the terminal after `prompt`, as [`Terminal::line`] does,
@@ -184,10 +186,7 @@ impl Machine {
     /// Returns [`Refusal::Manifest`] if the host file does not parse, and an error if it cannot
     /// be read.
     pub(crate) fn host_file(&self) -> Result<Option<HostFile>> {
-        let relative = Path::new(HostFile::PATH)
-            .strip_prefix("/")
-            .expect("the host file's path is absolute");
-        let path = self.root.join(relative);
+        let path = self.path(Path::new(HostFile::PATH));
         let text = match std::fs::read_to_string(&path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             read => read.with_context(|| format!("failed to read `{}`", path.display()))?,

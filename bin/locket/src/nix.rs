@@ -18,7 +18,7 @@ use std::path::Path;
 
 use bytes::Bytes;
 use futures::stream::BoxStream;
-use kernel::{Command, Proc, Process};
+use kernel::{Command, Process};
 use manifest::{Definition, Flake, Locket, Printed};
 use schema::Name;
 use schema::declaration::{Built, Platform};
@@ -26,6 +26,8 @@ use schema::nix::narinfo::NarInfo;
 use schema::nix::{Derivation, Exited, StorePath};
 use serde::de::DeserializeOwned;
 use tokio::io::AsyncReadExt as _;
+
+use crate::Machine;
 
 /// The maximum number of lines of a program's standard error included in its failure.
 const LINES: usize = 10;
@@ -86,13 +88,12 @@ pub enum Error {
     },
 }
 
-/// nix, run through the programs of the machine that the command runs on.
+/// nix, run through the programs of the machine that the command runs on. The store paths it
+/// prints are read under the machine's root.
 #[derive(Clone, Copy)]
 pub(crate) struct Nix<'a> {
-    /// The machine's programs.
-    pub(crate) proc: &'a dyn Proc,
-    /// The machine's root, under which the store paths that nix prints are read.
-    pub(crate) root: &'a Path,
+    /// The machine.
+    pub(crate) machine: &'a Machine,
 }
 
 impl Nix<'_> {
@@ -140,10 +141,7 @@ impl Nix<'_> {
         let input = (printed.apps.get(locket)).and_then(|apps| apps.get(name));
         let input = input.ok_or_else(unbuilt)?;
         let package = input.packages.get(&platform).ok_or_else(unbuilt)?;
-        let relative = Path::new(input.source.as_str());
-        let directory = &self
-            .root
-            .join(relative.strip_prefix("/").unwrap_or(relative));
+        let directory = &self.machine.path(Path::new(input.source.as_str()));
         let definition = Definition::read(directory).map_err(|source| Error::Definition {
             app: name.clone(),
             source,
@@ -218,7 +216,7 @@ impl Nix<'_> {
         let arguments = ["--dump".to_owned(), path.to_string()];
         let command = program("nix-store", arguments);
         let shown = shown(&command);
-        let process = (self.proc.spawn(command)).map_err(|source| Error::Run {
+        let process = (self.machine.proc.spawn(command)).map_err(|source| Error::Run {
             command: shown,
             source,
         })?;
@@ -314,7 +312,7 @@ impl Nix<'_> {
             mut stderr,
             status,
             ..
-        } = self.proc.spawn(command).map_err(failed)?;
+        } = self.machine.proc.spawn(command).map_err(failed)?;
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let (read, _) = tokio::join!(stdout.read_to_end(&mut out), stderr.read_to_end(&mut err));
         let status = status.await.map_err(failed)?;

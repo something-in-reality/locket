@@ -112,7 +112,6 @@ pub(crate) async fn deploy(
         prepared: &prepared,
         providers,
         running: observed.running.clone(),
-        directory: &prepared.directory.path,
         images: BTreeMap::new(),
         answered: BTreeMap::new(),
     };
@@ -292,8 +291,6 @@ struct Deploy<'a> {
     providers: Providers<'a>,
     /// The declaration the hosts are moved to: the running one, until the plan's is signed.
     running: Option<Running>,
-    /// The locket's directory, whose flake declares each platform's image.
-    directory: &'a Path,
     /// The image file of each platform built so far, or `None` where the build failed.
     images: BTreeMap<Platform, Option<PathBuf>>,
     /// Each host that accepted the declaration sent to it, with the addresses in its response.
@@ -450,7 +447,8 @@ impl Deploy<'_> {
             let line = Line::status("Building", format!("image for {platform}"));
             writeln!(out, "{line}")?;
             let machine = self.operator.machine();
-            let image = image(machine, self.directory, platform, out).await?;
+            let directory = &self.prepared.directory.path;
+            let image = image(machine, directory, platform, out).await?;
             all &= image.is_some();
             self.images.insert(platform, image);
         }
@@ -855,7 +853,7 @@ async fn image(
 ) -> Result<Option<PathBuf>> {
     let realised = async {
         let output = machine.nix().image(directory, platform).await?.to_string();
-        let output = under(&machine.root, Path::new(&output));
+        let output = machine.path(Path::new(&output));
         anyhow::Ok(output.join(format!("base-{platform}.raw.zst")))
     };
     match realised.await {
@@ -882,11 +880,6 @@ fn read(image: &Path) -> BoxStream<'static, schema::Result<Bytes>> {
         }
     });
     content.boxed()
-}
-
-/// Returns the absolute path `path` resolved under `root`.
-fn under(root: &Path, path: &Path) -> PathBuf {
-    root.join(path.strip_prefix("/").unwrap_or(path))
 }
 
 #[cfg(test)]
