@@ -92,8 +92,6 @@ wit-parser.workspace = true
 heck.workspace = true
 
 [dev-dependencies]
-# The patterns of nix/tree.toml.
-glob.workspace = true
 # The host key that `shell` writes, as PKCS #8.
 p256.workspace = true
 # The PROXY protocol header the edge writes before a module's connection.

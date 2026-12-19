@@ -204,9 +204,6 @@ fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tar = { version = "0.4", default-features = false }
 
-# The tree's layering test: the patterns of nix/tree.toml.
-glob = "0.3"
-
 # The database's store on a member: its events and their indexes.
 fjall = "3.1.13"
 

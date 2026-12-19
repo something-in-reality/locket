@@ -510,9 +510,9 @@ in `crates/`; components are in `components/`, by area where an area has several
 is named after its directory, except the command's, `cli`, beside the SDK `locket`.
 `bin/launcher` is not a cargo package: it is the program launchd runs on a Mac, which runs
 `locketd` or the activation as its child, one file that rustc builds alone.
-`nix/tree.toml` lists every dependency a crate may have within the tree, and `tests/tests/tree.rs`
-checks cargo's dependency graph against it. `fuzz/` is cargo-fuzz's crate, outside the workspace:
-a target for each decoder of bytes that a host reads from a file or a peer.
+`nix/tree.toml` lists every dependency a crate may have within the tree, and `nix/gate`'s step
+`tree` checks cargo's dependency graph against it. `fuzz/` is cargo-fuzz's crate, outside the
+workspace: a target for each decoder of bytes that a host reads from a file or a peer.
 
 | Crate | Contents | May depend on |
 |---|---|---|

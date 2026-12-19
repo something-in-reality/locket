@@ -13,8 +13,9 @@
 #
 #   fmt     Formats the Rust and the nix in place with the dev shell's `treefmt`, which `nix fmt`
 #           runs, and names each file it changed.
-#   tree    Each crate's dependencies on the tree against nix/tree.toml, and no symbolic link in
-#           the sources, so every generator reads the one WIT root (tests/tests/tree.rs).
+#   tree    Each crate's dependencies on the tree, as cargo's metadata lists them, against
+#           nix/tree.toml (nix/tree.nix); then no symbolic link in the sources, so every generator
+#           reads the one WIT root, and no locket interface written by name (tests/tests/tree.rs).
 #   wasm    The components for wasm32-wasip3 as a release builds them, into
 #           target/wasm32-wasip3/release where the tests load them from, and each component laid
 #           out as a release holds it (nix/scripts/component.sh) in target/components/<name>/,
@@ -175,6 +176,14 @@ step_fmt() {
 }
 
 step_tree() {
+  local refused
+  nix/cg metadata --format-version 1 --no-deps --locked >"$out/metadata.json" || return
+  refused=$(nix eval --impure --raw --expr \
+    "import $top/nix/tree.nix { top = \"$top\"; metadata = \"$top/$out/metadata.json\"; }") || return
+  if [ -n "$refused" ]; then
+    printf 'arrows nix/tree.toml does not list:\n%s\n' "$refused"
+    return 1
+  fi
   nix/cg test --workspace --test main --locked -- tree::
 }
 
