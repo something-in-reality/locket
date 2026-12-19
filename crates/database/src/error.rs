@@ -235,6 +235,21 @@ impl Failed {
             ),
         }
     }
+
+    /// Returns whether the store failed in its files rather than in what they contain: a file
+    /// operation on the store or its directory failed, or another opening locks fjall's
+    /// database.
+    pub(crate) fn is_files(&self) -> bool {
+        matches!(
+            self,
+            Failed::Io(_)
+                | Failed::Events(
+                    fjall::Error::Io(_)
+                        | fjall::Error::Storage(LsmError::Io(_))
+                        | fjall::Error::Locked
+                )
+        )
+    }
 }
 
 /// Returns whether a file operation that failed with `error` may succeed if attempted again.

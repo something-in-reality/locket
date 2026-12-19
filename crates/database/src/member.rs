@@ -137,11 +137,15 @@ impl std::fmt::Debug for Member {
 }
 
 /// Returns `error`, the store's failure to open, as the database unavailable until the store
-/// opens: a directory that cannot be created or opened, as on a disk a person repairs, is
-/// attempted again, and a store of another format stays refused.
+/// opens where its files failed
+/// ([`Failed::is_files`](crate::error::Failed::is_files)): a directory that cannot be created or
+/// opened, as on a disk a person repairs, or a store another opening locks, is attempted again. A
+/// damaged store, and a store of another format, stay refused.
 fn unopened(error: Error) -> Error {
     match error {
-        Error::Store(failed) => Error::unavailable(Unanswered::Unopened(failed)),
+        Error::Store(failed) if failed.is_files() => {
+            Error::unavailable(Unanswered::Unopened(failed))
+        }
         error => error,
     }
 }
@@ -154,7 +158,8 @@ impl Member {
     /// # Errors
     ///
     /// Returns [`Error::Unavailable`] while the store's directory cannot be created or opened,
-    /// [`Error::Corrupt`] for a store of another format, and the errors of [`Member::begin`].
+    /// [`Error::Corrupt`] for a store of another format, [`Error::Store`] for a damaged one, and
+    /// the errors of [`Member::begin`].
     async fn start(
         shared: &Arc<Shared>,
         role: Role,
@@ -295,4 +300,22 @@ async fn sweep_bodies(member: &Member) -> Result<()> {
         return Ok(());
     }
     member.bodies.sweep(&place, &member.store).await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use super::*;
+    use crate::error::Failed;
+
+    #[test]
+    fn a_store_that_fails_to_open_is_attempted_again_only_where_its_files_failed() {
+        let retried = |failed| unopened(Error::Store(failed)).is_unavailable();
+        assert!(retried(Failed::Io(io::ErrorKind::PermissionDenied.into())));
+        assert!(retried(Failed::Events(fjall::Error::Locked)));
+        for damaged in [fjall::Error::Unrecoverable, fjall::Error::InvalidTrailer] {
+            assert!(!retried(Failed::Events(damaged)));
+        }
+    }
 }
