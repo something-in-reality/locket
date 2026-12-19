@@ -462,6 +462,16 @@ pub(crate) fn ordered() -> bool {
     Handle::current().runtime_flavor() == RuntimeFlavor::CurrentThread
 }
 
+/// Returns the directory of the release this build is installed with, for
+/// [`Builder::release`]: the directory that `LOCKET_COMPONENTS` names in the build environment,
+/// otherwise in the runtime environment.
+#[must_use]
+pub fn installed() -> Option<PathBuf> {
+    option_env!("LOCKET_COMPONENTS")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("LOCKET_COMPONENTS").map(PathBuf::from))
+}
+
 /// Runs the blocking function `f` on the calling task's thread and returns its result. On a
 /// multi-threaded runtime, the thread's other tasks are first moved to another worker
 /// ([`tokio::task::block_in_place`]). On a single-threaded runtime, where every task runs in the
