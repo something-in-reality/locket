@@ -271,32 +271,35 @@ fn a_subscription_resumes_after_the_primary_is_lost_without_repeating() {
 }
 
 #[test]
-fn a_subscription_ends_once_a_declaration_names_another_primary() {
+fn a_subscription_ends_as_soon_as_its_host_applies_a_declaration_naming_another_primary() {
     each_seed(async || {
         let sim = Sim::new(replicated()).await;
         tokio::time::sleep(BEGUN).await;
-        let log = sim.operator().database();
-        let mut items = (log.subscribe(&Diagnostic::TOPIC, None, Start::All))
-            .await
-            .expect("the operator reads every topic");
-        sim.host(&CLOUD).stop().await;
-        sim.configure(|locket| *locket = promoted());
-        let deploy = Verb::Deploy {
-            locket: None,
-            yes: true,
-        };
-        drop(sim.run(deploy).await);
-        // The operator's kernel receives the declaration the deploy signed.
-        drop(sim.operator());
-        let ended = loop {
-            match items.next().await {
-                Some(Ok(_)) => {}
-                ended => break ended,
+        let reader = sim.component(&placed(KERNEL.as_str(), GUEST));
+        let mut items = (reader
+            .database()
+            .subscribe(&Envelope::TOPIC, None, Start::All))
+        .await
+        .expect("a kernel reads the declarations");
+        // Only the subscriber's host is handed the declaration: the old primary still serves it.
+        let promoted = sim.edited(|declaration| {
+            declaration.serial += 1;
+            declaration.database = GUEST;
+            declaration.replicas = vec![CLOUD];
+        });
+        let handed = sim.operator().call(&kernel(GUEST), promoted).await;
+        assert_matches!(handed, Ok(_));
+        let ended = tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                match items.next().await {
+                    Some(Ok(_)) => {}
+                    ended => break ended,
+                }
             }
-        };
+        });
         assert_matches!(
-            ended,
-            Some(Err(database::Error::Moved { from, to })) if from == CLOUD && to == GUEST
+            ended.await,
+            Ok(Some(Err(database::Error::Moved { from, to }))) if from == CLOUD && to == GUEST
         );
     });
 }

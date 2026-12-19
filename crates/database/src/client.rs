@@ -319,13 +319,14 @@ type Served = BoxStream<'static, Result<Item>>;
 
 /// Subscribes as `request` asks, and returns the items once the primary admits the subscription.
 /// When the primary is lost, the items resume after the last one yielded, once it admits them
-/// again; once the declaration names another primary, whose events may differ from those
+/// again; as soon as the declaration names another primary, whose events may differ from those
 /// yielded, they end with [`Error::Moved`].
 async fn subscribe(
     shared: Arc<Shared>,
     topic: TopicName,
     request: Forwarded<Subscribe>,
 ) -> Result<Items> {
+    let mut declarations = shared.declarations();
     let (primary, mut served) = serve(&shared, &topic, &request, None).await?;
     let (sender, receiver) = Items::channel();
     let task = tokio::spawn(async move {
@@ -333,8 +334,24 @@ async fn subscribe(
         // the first bookmark is yielded even at offset zero, when the database holds no event.
         let (mut last, mut bookmarked) = (Offset::ZERO, None);
         let mut waits = WAITS.build();
+        let mut declared = true;
         loop {
-            let ended = match served.next().await {
+            let next = tokio::select! {
+                next = served.next() => next,
+                changed = declarations.changed(), if declared => {
+                    declared = changed.is_ok();
+                    let declaration = declarations.borrow_and_update().clone();
+                    let moved = declaration.map_or(Ok(()), |declaration| {
+                        moved(Some(&primary), &declaration.database)
+                    });
+                    if let Err(moved) = moved {
+                        drop(sender.send(Err(moved)).await);
+                        return;
+                    }
+                    continue;
+                }
+            };
+            let ended = match next {
                 Some(Ok(item)) => {
                     let item = match item {
                         Item::Event(event) if event.offset > last => {
