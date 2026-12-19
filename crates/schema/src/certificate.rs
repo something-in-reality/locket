@@ -8,6 +8,9 @@
 //! The topic keeps an event for the lifetime of a certificate, so the certificate of a name that
 //! nothing serves any more expires.
 //!
+//! `locket.order.v1` contains each name whose last order failed ([`Order`]), keyed by the name,
+//! which the orderer folds to know when it orders the name again.
+//!
 //! [`orderer`]: crate::edge::orderer
 //! [`holders`]: crate::edge::holders
 
@@ -41,6 +44,32 @@ impl Event for Certificate {
     }
 }
 
+/// The orders of a name's certificate that failed in a row. The orderer writes it after each
+/// failed order of the name, and removes the name once an order succeeds; it orders the name again
+/// after a wait that grows with `failures`, counted from the database's time of the event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
+pub struct Order {
+    /// The name.
+    pub name: Hostname,
+    /// The number of its orders that failed in a row, at least 1.
+    pub failures: u32,
+}
+
+impl Event for Order {
+    const TOPIC: TopicName = TopicName::from_static("locket.order.v1");
+    type Key = Hostname;
+
+    fn key(&self) -> Hostname {
+        self.name.clone()
+    }
+
+    /// Returns whether `host` is the orderer: it alone writes orders.
+    fn writes(declaration: &Declaration, host: &Name, _: &Hostname) -> bool {
+        crate::edge::orderer(declaration) == Some(host)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use expect_test::expect;
@@ -68,7 +97,8 @@ mod tests {
     fn schemas() {
         expect![[r#"
             Certificate 0c3df0528903be84
+            Order c83ca67263f2503b
         "#]]
-        .assert_eq(&schemas!(Certificate));
+        .assert_eq(&schemas!(Certificate, Order));
     }
 }

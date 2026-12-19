@@ -457,7 +457,7 @@ impl Own {
 }
 
 /// Returns each of locket's own topics.
-fn own() -> [Own; 6] {
+fn own() -> [Own; 7] {
     [
         Own::keyless::<Envelope>(Retention::Forever),
         Own::keyed::<nix::Build>(Retention::Period(PERIOD)),
@@ -465,11 +465,12 @@ fn own() -> [Own; 6] {
         Own::keyed::<kernel::Status>(Retention::Compact),
         Own::keyless::<kernel::Diagnostic>(Retention::Period(PERIOD)),
         Own::keyed::<certificate::Certificate>(Retention::Period(LIFETIME)),
+        Own::keyed::<certificate::Order>(Retention::Compact),
     ]
 }
 
 /// Returns each of locket's own topics with its retention.
-pub fn retention() -> [(TopicName, Retention); 6] {
+pub fn retention() -> [(TopicName, Retention); 7] {
     own().map(|own| (own.topic, own.retention))
 }
 
@@ -551,6 +552,7 @@ mod tests {
             status in any::<kernel::Status>(),
             diagnostic in any::<kernel::Diagnostic>(),
             certificate in any::<certificate::Certificate>(),
+            order in any::<certificate::Order>(),
         ) {
             round_trips(&envelope)?;
             round_trips(&build)?;
@@ -558,6 +560,7 @@ mod tests {
             round_trips(&status)?;
             round_trips(&diagnostic)?;
             round_trips(&certificate)?;
+            round_trips(&order)?;
         }
     }
 
