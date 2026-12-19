@@ -66,7 +66,7 @@ interface database {
     variant item {
         event(event),
         /// Every event of the subscription at or before this offset has been yielded. One follows
-        /// the events the topic held when the subscription was admitted, and one each batch read
+        /// the events the topic had when the subscription was admitted, and one each batch read
         /// after; each is above the one before.
         bookmark(offset),
     }

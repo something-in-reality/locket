@@ -4,8 +4,8 @@
 //!
 //! A body is written to `staging/<host>/<n>` while it is hashed, then moved to `bodies/<hash>`
 //! once the store holds it. A body the store no longer holds is deleted ([`Bodies::sweep`]). Moving
-//! a body into place and deleting one are each made under [`Bodies::lock`], with the store's state
-//! read under it, so that a body held again is never deleted.
+//! a body into place and deleting one are each done under [`Bodies::lock`], with the store's state
+//! read under it, so that a body the store keeps again is never deleted.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -36,7 +36,7 @@ pub(crate) struct Bodies {
     bucket: Mutex<Option<(String, Arc<dyn ObjectStore>)>>,
     /// The number of the next staged body.
     staged: AtomicU64,
-    /// Held while a body is moved into place or deleted.
+    /// Locked while a body is moved into place or deleted.
     moving: tokio::sync::Mutex<()>,
 }
 
@@ -366,21 +366,21 @@ mod tests {
     async fn a_sweep_deletes_each_body_the_store_does_not_hold() {
         let directory = tempfile::tempdir().expect("a directory");
         let store = Store::open(directory.path()).expect("the store opens");
-        let (held, other) = (Hash::of(b"body"), Hash::of(b"other"));
-        store.hold(0, &[held]).expect("held");
+        let (kept, other) = (Hash::of(b"body"), Hash::of(b"other"));
+        store.hold(0, &[kept]).expect("kept");
         let disk = Arc::new(InMemory::new());
         let bodies = Bodies::new(Name::from_static("cloud"), disk.clone());
         let place = Place {
             store: disk.clone(),
             shared: false,
         };
-        for hash in [held, other] {
+        for hash in [kept, other] {
             disk.put(&path(&hash), PutPayload::from_static(b"body"))
                 .await
                 .expect("kept");
         }
         bodies.sweep(&place, &store).await.expect("swept");
-        assert!(Bodies::contains(&place, &held).await.expect("listed"));
+        assert!(Bodies::contains(&place, &kept).await.expect("listed"));
         assert!(!Bodies::contains(&place, &other).await.expect("listed"));
     }
 }

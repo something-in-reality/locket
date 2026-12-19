@@ -47,7 +47,7 @@ pub(crate) fn store(bucket: &Bucket, kernel: Handle) -> Result<Arc<dyn ObjectSto
     let credentials = Federated {
         kernel: kernel.clone(),
         audience: bucket.audience.clone(),
-        held: Mutex::new(None),
+        cached: Mutex::new(None),
     };
     let store = GoogleCloudStorageBuilder::new()
         .with_bucket_name(name)
@@ -156,7 +156,7 @@ struct Federated {
     /// The audience of the host's token, which the exchange admits.
     audience: String,
     /// The access token, and when it expires on the kernel's clock.
-    held: Mutex<Option<(Arc<GcpCredential>, SystemTime)>>,
+    cached: Mutex<Option<(Arc<GcpCredential>, SystemTime)>>,
 }
 
 impl std::fmt::Debug for Federated {
@@ -180,7 +180,7 @@ impl CredentialProvider for Federated {
 
     async fn get_credential(&self) -> object_store::Result<Arc<GcpCredential>> {
         let now = self.kernel.now();
-        if let Some((credential, expires)) = &*self.held.lock()
+        if let Some((credential, expires)) = &*self.cached.lock()
             && now + EARLY < *expires
         {
             return Ok(Arc::clone(credential));
@@ -236,7 +236,7 @@ impl CredentialProvider for Federated {
             bearer: exchanged.access_token,
         });
         let expires = now + Duration::from_secs(exchanged.expires_in);
-        *self.held.lock() = Some((Arc::clone(&credential), expires));
+        *self.cached.lock() = Some((Arc::clone(&credential), expires));
         Ok(credential)
     }
 }

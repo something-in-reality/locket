@@ -23,8 +23,8 @@ pub(crate) fn start(
     shared: Weak<Shared>,
 ) -> [tokio::task::JoinHandle<()>; 2] {
     let (named, fetched) = mpsc::unbounded_channel();
-    let held = crate::blocking(|| member.store.held()).unwrap_or_default();
-    for hash in held {
+    let kept = crate::blocking(|| member.store.bodies()).unwrap_or_default();
+    for hash in kept {
         if named.send(hash).is_err() {
             break;
         }

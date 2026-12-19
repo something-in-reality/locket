@@ -1,5 +1,5 @@
 //! The store of a member, one fjall database: the events, the order they were stored in, the
-//! newest event of each key, the events that name each body, and the bodies held.
+//! newest event of each key, the events that name each body, and the bodies it keeps.
 //!
 //! | keyspace | key | value |
 //! |---|---|---|
@@ -8,14 +8,14 @@
 //! | `events` | topic, 0, offset | [`Stored`] |
 //! | `newest` | topic, 0, 0 or 1 and the key | its newest offset, and whether that event has a value |
 //! | `references` | hash, offset | the topic of the event at the offset, which names the body |
-//! | `bodies` | hash | nothing: the body is held |
-//! | `released` | hash | when the last event naming it was deleted, or it was held |
+//! | `bodies` | hash | nothing: the store keeps the body |
+//! | `released` | hash | when the last event naming it was deleted, or it was kept |
 //!
 //! Each value is the postcard of its type, and each offset in a key is its eight big-endian bytes,
 //! so that keys sort by offset.
 //!
 //! The primary writes its events; a follower stores the events it receives at their offsets.
-//! Each write is one batch, and writes are made one at a time.
+//! Each write is one batch, and writes are committed one at a time.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -122,7 +122,7 @@ pub(crate) struct Store {
     references: Keyspace,
     bodies: Keyspace,
     released: Keyspace,
-    /// Held while a write is computed and committed, so that writes are made one at a time.
+    /// Locked while a write is computed and committed, so that writes are committed one at a time.
     writing: Mutex<()>,
     /// The offset of the last event, published after each write.
     stored: watch::Sender<Offset>,
@@ -214,13 +214,13 @@ impl Store {
     }
 
     /// Appends `batch` by `author` at `time`, at the offsets after the last, if every put's
-    /// condition holds and every body it names is held. In a topic `topics` compacts, each event
+    /// condition holds and the store keeps every body it names. In a topic `topics` compacts, each event
     /// deletes the older event of its key.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Unavailable`] if a body was released before its event was appended, so
-    /// the append may be made again, and the store's failure.
+    /// the append may be sent again, and the store's failure.
     pub(crate) fn append(
         &self,
         author: &Principal,
@@ -302,7 +302,7 @@ impl Store {
         self.get(&self.newest, keyed(topic, key))
     }
 
-    /// Returns whether the body `hash` is held.
+    /// Returns whether the store keeps the body `hash`.
     ///
     /// # Errors
     ///
@@ -325,14 +325,14 @@ impl Store {
         Ok(topics)
     }
 
-    /// Returns each held body.
+    /// Returns each body the store keeps.
     ///
     /// # Errors
     ///
     /// Returns the store's failure.
-    pub(crate) fn held(&self) -> Result<Vec<Hash>> {
-        let held = self.bodies.iter().map(|guard| hash_of(&guard.key()?));
-        held.collect()
+    pub(crate) fn bodies(&self) -> Result<Vec<Hash>> {
+        let kept = self.bodies.iter().map(|guard| hash_of(&guard.key()?));
+        kept.collect()
     }
 
     /// Returns a view of the store as it is now, which later writes do not change.
@@ -526,7 +526,7 @@ impl<'a> Change<'a> {
         }
     }
 
-    /// Returns whether the body `hash` is held.
+    /// Returns whether the store keeps the body `hash`.
     fn holds(&self, hash: &Hash) -> Result<bool> {
         match self.bodies.get(hash) {
             Some(changed) => Ok(*changed),
@@ -560,7 +560,7 @@ impl<'a> Change<'a> {
     }
 
     /// Stores the event `stored` of `topic` at `offset`, after the last event; `end` if it ends
-    /// its batch. The body it names is held. In a topic `topics` compacts, it deletes the older
+    /// its batch. The store keeps the body it names. In a topic `topics` compacts, it deletes the older
     /// event of its key.
     fn put(
         &mut self,
@@ -614,7 +614,7 @@ impl<'a> Change<'a> {
         Ok(())
     }
 
-    /// Appends `batch` by `author` at `time` if every condition holds and every body is held.
+    /// Appends `batch` by `author` at `time` if every condition holds and the store keeps every body.
     fn append(
         &mut self,
         author: &Principal,
@@ -800,8 +800,8 @@ impl<'a> Change<'a> {
                 None => batch.remove(&store.references, key),
             }
         }
-        for (hash, held) in self.bodies {
-            if held {
+        for (hash, kept) in self.bodies {
+            if kept {
                 batch.insert(&store.bodies, hash.0, schema::encode(&()));
             } else {
                 batch.remove(&store.bodies, hash.0);
@@ -1059,7 +1059,7 @@ mod tests {
             Err(Error::Unavailable(_)),
             "an unheld body is released"
         );
-        opened.store.hold(0, &[body.hash]).expect("held");
+        opened.store.hold(0, &[body.hash]).expect("kept");
         assert_matches!(opened.append(0, &[named]), Ok(_));
         let topics = BTreeMap::from([(NOTES, Retention::Period(1))]);
         opened.retain(10_000, &topics);
@@ -1067,15 +1067,15 @@ mod tests {
             opened.store.naming(&body.hash).expect("naming"),
             BTreeSet::new()
         );
-        assert!(opened.store.holds(&body.hash).expect("held"));
+        assert!(opened.store.holds(&body.hash).expect("kept"));
         opened.retain(10_000 + GRACE + 1, &topics);
-        assert!(!opened.store.holds(&body.hash).expect("held"));
+        assert!(!opened.store.holds(&body.hash).expect("kept"));
     }
 
     #[test]
     fn a_follower_stores_what_it_receives_at_the_primarys_offsets() {
         let primary = Opened::new();
-        primary.store.hold(0, &[body().hash]).expect("held");
+        primary.store.hold(0, &[body().hash]).expect("kept");
         let named = Put {
             body: Some(body()),
             ..note("a", Some(1))
@@ -1093,7 +1093,7 @@ mod tests {
         assert_eq!(named, [body().hash]);
         assert_eq!(follower.log(), primary.log());
         assert_eq!(follower.store.offset(), Offset::from(3));
-        assert!(follower.store.holds(&body().hash).expect("held"));
+        assert!(follower.store.holds(&body().hash).expect("kept"));
         assert_eq!(
             follower.store.naming(&body().hash).expect("naming"),
             BTreeSet::from([NOTES])

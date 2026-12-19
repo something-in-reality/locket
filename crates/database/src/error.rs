@@ -12,7 +12,7 @@ use crate::admit::Invalid;
 /// Why the database did not perform an operation.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// No instance that could perform it answered in time. An append may still have been made.
+    /// No instance that could perform it answered in time. The batch of an append may still have been appended.
     #[error("database unavailable")]
     Unavailable(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The author has no grant for the topic, or may not write the key or the value.
