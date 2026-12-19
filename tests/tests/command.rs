@@ -252,6 +252,43 @@ fn one_deploy_runs_at_a_time_on_a_machine() {
 }
 
 #[test]
+fn a_diff_runs_beside_a_deploy() {
+    each_seed(async || {
+        let sim = Sim::new(locket()).await;
+        let serial = sim.declaration().serial;
+        sim.nix().change(&GUEST);
+        sim.nix().hold();
+        let diffed = async {
+            sim.until(async || (sim.declaration().serial > serial).then_some(()))
+                .await;
+            let diffed = sim.run(Verb::Diff { locket: None }).await;
+            sim.nix().release();
+            diffed
+        };
+        let (deployed, diffed) = tokio::join!(sim.run(deploy(true)), diffed);
+        assert_matches!(diffed.exit, Ok(Exit::Converged));
+        assert_matches!(deployed.exit, Ok(Exit::Converged));
+    });
+}
+
+// `laptop` is stopped, so the copy to the builder of its platform fails after the declaration is
+// sent; `cloud` and `guest` accepted it, and the deploy prints each line of following them.
+#[test]
+fn a_failed_copy_to_a_builder_still_follows_the_hosts_that_accepted_the_declaration() {
+    each_seed(async || {
+        let sim = Sim::new(locket()).await;
+        sim.host(&LAPTOP).stop().await;
+        sim.nix().change(&CLOUD);
+        let deployed = sim.run(deploy(true)).await;
+        assert_matches!(deployed.exit, Ok(Exit::Failed));
+        for host in [CLOUD, GUEST] {
+            let followed = format!("Deployed {host}");
+            assert!(deployed.text.contains(&followed), "{}", deployed.text);
+        }
+    });
+}
+
+#[test]
 fn a_deploy_reserves_its_serial_before_it_hands_any_host_its_declaration() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;

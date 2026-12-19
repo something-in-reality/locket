@@ -111,6 +111,19 @@ fn a_hosts_changed_sealed_file_is_placed_without_replacing_nixos_on_any_host() {
 }
 
 #[test]
+fn a_file_sealed_in_a_subdirectory_is_written_in_the_lockets_directory() {
+    each_seed(async || {
+        let sim = secrets().start().await;
+        sim.seal_in("modules/base", RESEND_KEY, "re_2").await;
+        sim.deploy().await;
+        placed(&sim, &CLOUD, |files| {
+            files.get(Path::new("resend-key")) == Some(&b"re_2".to_vec())
+        })
+        .await;
+    });
+}
+
+#[test]
 fn a_host_places_only_the_files_sealed_to_it() {
     each_seed(async || {
         let sim = secrets()

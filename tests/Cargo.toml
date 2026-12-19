@@ -57,8 +57,9 @@ serde_json.workspace = true
 # `edge`'s `component.toml` as the simulation releases it.
 toml.workspace = true
 tempfile.workspace = true
-# Each host's bodies, in memory.
+# Each host's bodies, in memory, counting each read.
 object_store.workspace = true
+async-trait.workspace = true
 # The schedule of faults, drawn from the seed.
 rand.workspace = true
 expect-test.workspace = true

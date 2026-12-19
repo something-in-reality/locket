@@ -27,6 +27,7 @@
 //! [`Sim::tcp`]) and listens on a host's loopback as its service ([`Sim::backend`]).
 
 pub mod acme;
+mod bodies;
 mod clock;
 pub mod guests;
 mod hosts;
@@ -585,9 +586,9 @@ impl Command {
         }
     }
 
-    /// Runs `verb` in the locket's directory, with its kernels' state in `state` and `input` as
-    /// standard input. Returns how it ended and what it printed.
-    async fn run(&self, state: &str, verb: Verb, input: Vec<u8>) -> Shown {
+    /// Runs `verb` as `locket -C <directory> <verb>`, with its kernels' state in `state` and
+    /// `input` as standard input. Returns how it ended and what it printed.
+    async fn run(&self, state: &str, directory: &Path, verb: Verb, input: Vec<u8>) -> Shown {
         let terminal = Terminal {
             typed: Arc::clone(&self.typed),
             input,
@@ -595,7 +596,7 @@ impl Command {
         };
         let machine = self.machine(state, terminal.clone());
         let arguments = cli::Arguments {
-            directory: Some(self.files.clone()),
+            directory: Some(directory.to_owned()),
             verb,
         };
         // The command's future is boxed, so a test's own future does not hold its whole layout.
@@ -610,17 +611,28 @@ impl Command {
     ///
     /// Panics if the file cannot be written.
     async fn write(&self, path: &str, contents: &str) {
-        let Ok(sealed) = path.parse::<SecretFile>() else {
+        if path.parse::<SecretFile>().is_ok() {
+            self.seal(&self.files, path, contents).await;
+        } else {
             let file = self.files.join(path);
             std::fs::create_dir_all(file.parent().expect("a file has a directory")).expect("made");
             std::fs::write(file, contents).expect("the file is written");
-            return;
-        };
+        }
+    }
+
+    /// Seals `contents` as the file `path` with `locket -C <directory> seal <path>`, the value on
+    /// standard input.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `path` does not name a sealed file, or the command does not seal it.
+    async fn seal(&self, directory: &Path, path: &str, contents: &str) {
         let verb = Verb::Seal {
-            path: sealed,
+            path: path.parse().expect("a sealed file's path"),
             from: None,
         };
-        let shown = self.run(SEAL, verb, contents.as_bytes().to_vec()).await;
+        let shown = self.run(SEAL, directory, verb, contents.as_bytes().to_vec());
+        let shown = shown.await;
         assert!(
             matches!(shown.exit, Ok(Exit::Converged)),
             "`{path}` is not sealed: {shown:?}"
@@ -1026,6 +1038,18 @@ impl Sim {
         self.command.write(path, contents).await;
     }
 
+    /// Seals `contents` as the file `path` of the locket's directory, as [`Sim::write`] does, but
+    /// with `locket seal` run in `directory`, a subdirectory of the locket's directory.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `path` does not name a sealed file, or the command does not seal it.
+    pub async fn seal_in(&self, directory: &str, path: &str, contents: &str) {
+        let directory = self.command.files.join(directory);
+        std::fs::create_dir_all(&directory).expect("the subdirectory is created");
+        self.command.seal(&directory, path, contents).await;
+    }
+
     /// Locks the input `input` of the locket's flake to the flake `source` in `flake.lock`, as
     /// `locket update` does when the input moves.
     pub fn lock(&self, input: &str, source: &str) {
@@ -1054,7 +1078,8 @@ impl Sim {
     /// Runs the command `verb` in the locket's directory, as `locket -C <files> <verb>`, with no
     /// standard input. Returns how it ended and what it printed.
     pub async fn run(&self, verb: Verb) -> Shown {
-        self.command.run(STATE, verb, Vec::new()).await
+        let files = &self.command.files;
+        self.command.run(STATE, files, verb, Vec::new()).await
     }
 
     /// Deploys the locket's files as `locket deploy --yes` does, and returns what it printed.

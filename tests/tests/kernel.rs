@@ -12,7 +12,7 @@ use identity::EndpointId;
 use kernel::Message;
 use manifest::{Locket, Role};
 use schema::certificate::Certificate;
-use schema::database::{Start, Table};
+use schema::database::{Hash, Start, Table};
 use schema::declaration::{Declaration, Envelope, Platform};
 use schema::kernel::{Declare, Declared, Diagnostic, Ended, State, Status};
 use schema::native::{self, KERNEL};
@@ -576,6 +576,28 @@ fn a_host_applies_a_declaration_published_in_the_database() {
     });
 }
 
+// Each host has a minute to read the forged declaration, then applies the newer one.
+#[test]
+fn the_body_of_a_published_declaration_is_read_only_once_its_signature_verifies() {
+    each_seed(async || {
+        let sim = Sim::new(locket()).await;
+        let serial = sim.declaration().serial;
+        let forge = forged(&sim, |declaration| declaration.serial = serial + 1);
+        sim.operator().publish(&forge).await.expect("published");
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let newer = sim.unstated(|declaration| declaration.serial = serial + 2);
+        sim.operator().publish(&newer).await.expect("published");
+        for host in HOSTS {
+            let host = sim.host(&host);
+            sim.until(async || (host.serial() == Some(serial + 2)).then_some(()))
+                .await;
+        }
+        let primary = sim.host(&CLOUD);
+        assert_eq!(primary.reads(&Hash::of(&forge.body)), 0);
+        assert_ne!(primary.reads(&Hash::of(&newer.body)), 0);
+    });
+}
+
 #[test]
 fn a_host_starts_from_its_stored_declaration_without_the_database() {
     each_seed(async || {
@@ -587,6 +609,21 @@ fn a_host_starts_from_its_stored_declaration_without_the_database() {
         assert_eq!(guest.declaration(), Some(kept));
         let checked = sim.until(async || sim.operator().call(&prover, check(b"x")).await.ok());
         assert!(checked.await);
+    });
+}
+
+#[test]
+fn a_host_whose_stored_declaration_does_not_decode_starts_without_one_until_it_is_handed_one() {
+    each_seed(async || {
+        let sim = Sim::new(locket()).await;
+        let guest = sim.host(&GUEST);
+        guest.stop().await;
+        let stored = guest.directories().state.join(KERNEL.as_str());
+        std::fs::write(stored.join("declaration"), b"no declaration").expect("written");
+        guest.start().await;
+        assert_eq!(guest.serial(), None);
+        sim.deploy().await;
+        assert_eq!(guest.serial(), Some(sim.declaration().serial));
     });
 }
 
@@ -679,7 +716,8 @@ fn a_line_on_standard_error_is_a_diagnostic() {
 }
 
 #[test]
-fn lines_written_faster_than_the_database_takes_them_are_dropped_and_counted_in_the_next_diagnostic() {
+fn lines_written_faster_than_the_database_takes_them_are_dropped_and_counted_in_the_next_diagnostic()
+ {
     each_seed(async || {
         let sim = Sim::builder(with(&["probe"], &[GUEST]))
             .app("github:test/probe", "probe", PLAIN)

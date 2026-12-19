@@ -12,9 +12,11 @@ use kernel::{Directories, Kernel};
 use net::{Loopback, Network};
 use object_store::memory::InMemory;
 use parking_lot::Mutex;
+use schema::database::Hash;
 use schema::declaration::Declaration;
 use schema::{Name, native};
 
+use crate::bodies::Bodies;
 use crate::clock::Paused;
 use crate::internet::{Internet, Net, Reach};
 use crate::machine::Machine;
@@ -57,9 +59,8 @@ pub(crate) struct Hosts {
     pub(crate) nix: Nix,
     pub(crate) internet: Internet,
     machines: Mutex<BTreeMap<Name, Machine>>,
-    /// The store in which each host's `database` keeps bodies, in place of its disk. It is in
-    /// memory, so every read and write is ordered with the simulation's tasks.
-    stores: Mutex<BTreeMap<Name, InMemory>>,
+    /// The store in which each host's `database` keeps bodies, in place of its disk.
+    stores: Mutex<BTreeMap<Name, Bodies>>,
     /// Each running host's kernel, and the database it runs.
     running: Mutex<BTreeMap<Name, (Kernel, Database)>>,
     me: Weak<Hosts>,
@@ -140,7 +141,7 @@ impl Hosts {
     }
 
     /// Returns the store of the bodies of `host`, creating it on first use.
-    pub(crate) fn store(&self, host: &Name) -> InMemory {
+    pub(crate) fn store(&self, host: &Name) -> Bodies {
         self.stores.lock().entry(host.clone()).or_default().clone()
     }
 
@@ -483,7 +484,13 @@ impl Host {
     /// Returns the store in which the host's `database` keeps bodies, as stored on its disk.
     #[must_use]
     pub fn bodies(&self) -> InMemory {
-        self.hosts.store(&self.name)
+        self.hosts.store(&self.name).store()
+    }
+
+    /// Returns the number of times the host's `database` read the body `hash` from its store.
+    #[must_use]
+    pub fn reads(&self, hash: &Hash) -> usize {
+        self.hosts.store(&self.name).reads(hash)
     }
 
     /// Returns the serial of the declaration the host's kernel applies, or `None` if it has none.
