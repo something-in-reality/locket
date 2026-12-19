@@ -607,11 +607,15 @@ diagnostics, and the standard library's documentation.
 - `nix/check run` type-checks the tree whenever a source changes. `nix/check <paths>` waits for its
   round of the sources as they are, then prints its diagnostics for the given paths, such as
   `crates/kernel` or `components/system/nix`. Nothing else runs cargo while code is being written.
-- `nix run .#gate` proves a commit, one gate at a time per machine: `fmt`, `tree`, `wasm`, `clippy`,
-  `test`, `doc`. `--from <step>` resumes, `--only <step>` runs one; logs are in `target/gate/`.
-- `nix flake check` is the full proof, for CI and once per branch before it merges: the package,
-  the launcher's lint, the image on Linux, the app template and the nix checks.
-  `nix run .#gate -- --full` runs it after the gate.
+- Commit each change, and run the gate once per batch of related commits. A branch runs
+  `--all` before it is reported, and `main` runs `--full` once per merged wave.
+- `nix run .#gate` proves a batch, one gate at a time per machine: `fmt`, `tree`, `wasm`, `clippy`,
+  `test`, `fuzz`, `doc`, with the tests of `tests` for one seed. A step whose inputs (the files it
+  reads, the dev shell, the seeds) are those of its last pass in the worktree prints `cached`.
+  `--from <step>` resumes, `--only <step>` runs one; logs are in `target/gate/`.
+- `nix run .#gate -- --all` runs every test for every seed. `--full` then runs `nix flake check`,
+  the full proof and CI's: the package, the launcher's lint, the image on Linux, the app template
+  and the nix checks.
 - `nix/soak [<rounds>] [<seconds>]` runs what the gate cannot afford: the tests of `tests` over
   random seeds, printing the seeds of a round that fails, then each fuzz target beyond its corpus.
 - `nix build .#default` builds the package (`locket`, `locketd`, the release).

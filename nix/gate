@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# The proof of a commit, `nix run .#gate`, the dev shell's `locket-gate` and `nix/gate`: each step
+# The proof of a batch of commits, `nix run .#gate`, the dev shell's `locket-gate` and `nix/gate`: each step
 # on cargo's warm build directory of the worktree (nix/cg), cheapest first. A step that fails ends
 # the gate, having reported every failure of its own. One gate runs at a time on this machine:
 # another waits for it.
 #
-#   nix/gate [--full] [--from <step> | --only <step>] [<nextest argument>...]
+#   nix/gate [--all | --full] [--from <step> | --only <step>] [<nextest argument>...]
+#
+# Without a tier, the gate is the inner loop: each step, with the tests of the crate `tests` for
+# one seed. `--all`, which a branch passes before it is reported, runs them for each seed, 1, 2 and
+# 3. `--full`, which `main` passes once per merged wave, is `--all`, then the step `flake`.
 #
 #   fmt     Formats the Rust and the nix in place with the dev shell's `treefmt`, which `nix fmt`
 #           runs, and names each file it changed.
@@ -18,12 +22,18 @@
 #   clippy  Clippy with warnings denied, on the `locket` binary as it is released and on the
 #           workspace.
 #   test    The workspace's tests, with the arguments given to `cargo nextest run`, which reads
-#           nix/nextest.toml (nix/cg); then its doc tests, which nextest does not run; then each
-#           fuzz target of fuzz/ over its corpus, each input once.
+#           nix/nextest.toml (nix/cg); then its doc tests, which nextest does not run.
+#   fuzz    Each fuzz target of fuzz/ over its corpus, each input once.
 #   doc     The workspace's rustdoc, with warnings denied.
 #   flake   With `--full` only: `nix flake check`, the flake's checks built in nix's sandbox
 #           (nix/checks.nix), once the dependency builds they reuse, `packages.deps`, are pinned as
 #           a garbage collector root, ~/.cache/locket/deps-<hash of Cargo.lock>.
+#
+# A step other than `fmt` whose inputs are those of its last pass in this worktree prints `cached`
+# and does not run. Its inputs are the contents of the files it reads, untracked files included, as git hashes
+# them; the dev shell, by the store paths and flags it sets; and, for `test`, the seeds. A pass of
+# `--all` is also a pass of `test` for one seed. `test` with nextest arguments runs only the tests
+# they select, so it is never cached and records no pass. `rm -r target/gate` forgets every pass.
 #
 # `--from <step>` begins at that step, where the earlier ones passed on the tree as it is, and
 # `--only <step>` runs that step alone. Each step prints one line, its name, whether it passed,
@@ -35,18 +45,27 @@ out=target/gate
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/locket
 mkdir -p "$out" "$cache"
 
-steps=(fmt tree wasm clippy test doc)
-if [ "${1-}" = --full ]; then
-  steps+=(flake)
-  shift
-fi
+usage="usage: nix/gate [--all | --full] [--from <step> | --only <step>] [<nextest argument>...], a step being one of: fmt tree wasm clippy test fuzz doc flake"
+steps=(fmt tree wasm clippy test fuzz doc)
+tier=one
+case "${1-}" in
+  --all)
+    tier=all
+    shift
+    ;;
+  --full)
+    tier=all
+    steps+=(flake)
+    shift
+    ;;
+esac
 from=${steps[0]}
 if [ "${1-}" = --from ] || [ "${1-}" = --only ]; then
   from=${2-}
-  case " fmt tree wasm clippy test doc flake " in
+  case " fmt tree wasm clippy test fuzz doc flake " in
     *" $from "*) ;;
     *)
-      echo "usage: nix/gate [--full] [--from <step> | --only <step>] [<nextest argument>...], a step being one of: fmt tree wasm clippy test doc flake" >&2
+      echo "$usage" >&2
       exit 2
       ;;
   esac
@@ -70,7 +89,74 @@ components() {
   dirname components/*/Cargo.toml components/*/*/Cargo.toml
 }
 
-# Prints a line for each formatted source, its hash and its name.
+# Prints each file of the worktree that the dep-info files $@ list, which cargo writes beside each
+# artifact: each source of each crate of the workspace it was built from, and each file a build
+# script reads.
+listed() {
+  sed -n 's/^[^:]*: //p' "$@" 2>/dev/null | tr ' ' '\n' | grep "^$top/" |
+    xargs -r realpath -m --relative-to="$top" | grep -v '^\(fuzz/\)\?target/' | sort -u
+}
+
+# The paths each step reads, as git pathspecs. Each reads the gate, the toolchain and the
+# manifests; `wasm` and `fuzz` read the components and the fuzz targets, and the files cargo lists
+# for what they built last. A file a change makes one of them read is listed by a file it read.
+gate=(nix/gate nix/cg rust-toolchain.toml Cargo.lock '*Cargo.toml' .cargo)
+paths_tree=(. ':!/CLAUDE.md' ':!/README.md' ':!/LICENSE')
+paths_clippy=("${paths_tree[@]}")
+paths_test=("${paths_tree[@]}")
+paths_doc=("${paths_tree[@]}")
+paths_flake=(.)
+paths_wasm() {
+  echo components tests/guests nix/scripts/component.sh "${gate[@]}"
+  listed target/wasm32-wasip3/release/*.d
+}
+paths_fuzz() {
+  echo fuzz "${gate[@]}"
+  listed fuzz/target/*/release/*.d
+}
+
+# The worktree as it is, untracked files included, as an index of its own, from which `inputs`
+# reads the hash of each file.
+snapshot() {
+  cp "$(git rev-parse --git-path index)" "$out/index"
+  GIT_INDEX_FILE=$out/index git add --all
+}
+
+# Prints what the dev shell gives cargo: the store paths of its programs, and the variables the
+# compilers and linkers read.
+shell() {
+  direnv exec "$top" env 2>/dev/null | grep -E '^(PATH|CARGO_[A-Z0-9_]*|RUST[A-Z_]*|(CC|CXX|AR|LD|CFLAGS)(_[a-z0-9_]+)?|NIX_(CFLAGS_COMPILE|LDFLAGS|CC|BINTOOLS))=' | sort
+}
+
+# Prints the hash of the inputs of step $1, with the lines $2... added to them.
+inputs() {
+  local step=$1 paths
+  shift
+  case $step in
+    wasm | fuzz) mapfile -t paths < <("paths_$step" | tr ' ' '\n') ;;
+    *)
+      paths="paths_$step[@]"
+      paths=("${!paths}")
+      ;;
+  esac
+  {
+    echo "$step"
+    GIT_INDEX_FILE=$out/index git ls-files --stage -- "${paths[@]}"
+    echo "$environment"
+    printf '%s\n' "$@"
+  } | sha256sum | cut -c 1-64
+}
+
+# Prints a line for each output of the step `wasm` that the tests read, which changes when the
+# output is written again.
+built() {
+  {
+    find target/wasm32-wasip3/release -maxdepth 1 -name '*.wasm' -printf '%p %s %T@\n'
+    find target/components -type f -printf '%p %s %T@\n'
+  } 2>/dev/null | sort
+}
+
+# Formatted sources: a line for each, its hash and its name.
 formatted() {
   git ls-files -z -- '*.rs' '*.nix' | xargs -0 sha256sum 2>/dev/null
 }
@@ -83,7 +169,7 @@ step_fmt() {
 }
 
 step_tree() {
-  nix/cg test -p tests --test tree --locked
+  nix/cg test --workspace --test main --locked -- tree::
 }
 
 step_wasm() {
@@ -105,11 +191,20 @@ step_clippy() {
   return "$failed"
 }
 
+# The tests of `tests` run for one seed, or with `--all` for the seeds they choose themselves.
 step_test() {
+  if [ "$tier" = one ]; then
+    LOCKET_SEEDS=1 nix/cg nextest run --workspace --locked --no-fail-fast "$@" || return
+  else
+    env -u LOCKET_SEEDS nix/cg nextest run --workspace --locked --no-fail-fast "$@" || return
+  fi
+  nix/cg test --doc --workspace --locked --no-fail-fast
+}
+
+step_fuzz() {
   local targets target
-  nix/cg nextest run --workspace --locked --no-fail-fast "$@" || return
-  nix/cg test --doc --workspace --locked --no-fail-fast || return
   targets=$(nix/cg fuzz list) || return
+  nix/cg fuzz build --sanitizer none || return
   for target in $targets; do
     nix/cg fuzz run --sanitizer none "$target" -- -runs=0 || return
   done
@@ -127,10 +222,35 @@ step_flake() {
   nix flake check
 }
 
+# Prints the inputs of a pass of step $1, and the inputs of each other pass that is also one of
+# it. Prints nothing for a step that is never cached.
+passes() {
+  case $1 in
+    fmt) ;;
+    wasm) inputs wasm "$(built)" ;;
+    test)
+      if [ "$nextest" -eq 0 ]; then
+        inputs test "$tier"
+        inputs test all
+      fi
+      ;;
+    *) inputs "$1" ;;
+  esac
+}
+
+environment=$(shell)
+nextest=$#
+snapshot
 begun=
 for step in "${steps[@]}"; do
   [ "$step" = "$from" ] && begun=1
   [ -n "$begun" ] || continue
+  known=$(passes "$step")
+  if [ -n "$known" ] && [ -s "$out/$step.pass" ] && grep -qxF -f "$out/$step.pass" <<<"$known"; then
+    echo "$step cached"
+    continue
+  fi
+  rm -f "$out/$step.pass"
   started=$(date +%s)
   if [ "$step" = test ]; then
     "step_$step" "$@" 3>&1 >"$out/$step.log" 2>&1
@@ -144,4 +264,9 @@ for step in "${steps[@]}"; do
     exit 1
   fi
   echo "$step passed ${seconds}s"
+  # The steps after `fmt` read the sources as it formatted them.
+  [ "$step" != fmt ] || snapshot
+  # A pass records its inputs as they were before it ran, with the files it lists now.
+  pass=$(passes "$step")
+  [ -z "$pass" ] || echo "${pass%%$'\n'*}" >"$out/$step.pass"
 done

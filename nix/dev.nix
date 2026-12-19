@@ -40,7 +40,7 @@
     {
       apps.gate = {
         program = command "locket-gate" "gate";
-        meta.description = "The proof of a commit: fmt, tree, wasm, clippy, test and doc";
+        meta.description = "The proof of a batch of commits: fmt, tree, wasm, clippy, test, fuzz and doc";
       };
 
       devShells.default = pkgs.mkShell {
