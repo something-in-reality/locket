@@ -6,7 +6,7 @@
 
 use std::fmt::Debug;
 
-use edge::proxy::{self, Read};
+use edge::fuzz::{Read, connect, credentials, greeting, request};
 use libfuzzer_sys::fuzz_target;
 
 /// Reads `bytes` with `parse`, and a message it reads again from the bytes it took, and from
@@ -32,8 +32,8 @@ fn check<T: PartialEq + Debug>(parse: fn(&[u8]) -> Read<T>, bytes: &[u8]) {
 }
 
 fuzz_target!(|bytes: &[u8]| {
-    check(proxy::greeting, bytes);
-    check(proxy::credentials, bytes);
-    check(proxy::request, bytes);
-    check(proxy::connect, bytes);
+    check(greeting, bytes);
+    check(credentials, bytes);
+    check(request, bytes);
+    check(connect, bytes);
 });

@@ -40,7 +40,7 @@ mod hello;
 mod inbound;
 mod io;
 mod out;
-pub mod proxy;
+mod proxy;
 mod refusal;
 mod relay;
 mod run;

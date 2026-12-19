@@ -48,11 +48,11 @@ const FIELDS: usize = 32;
 
 /// A message of a client, read: its value, and the number of bytes it took. `None` while the bytes
 /// are only the start of the message.
-pub type Read<T> = std::result::Result<Option<(T, usize)>, Answer>;
+pub(crate) type Read<T> = std::result::Result<Option<(T, usize)>, Answer>;
 
 /// The user and password a client presents.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Credentials {
+pub(crate) struct Credentials {
     /// The user: a unit's name.
     pub(crate) user: String,
     /// The password: the unit's token.
@@ -62,7 +62,7 @@ pub struct Credentials {
 /// An HTTP `CONNECT` request: its destination, and the credentials of its
 /// `Proxy-Authorization` field, if it has one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Connect {
+pub(crate) struct Connect {
     /// Where the client asks to connect.
     pub(crate) destination: Destination,
     /// The credentials it presents.
@@ -71,7 +71,7 @@ pub struct Connect {
 
 /// The proxy's answer to a client that asked for a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Answer {
+pub(crate) enum Answer {
     /// The connection is established.
     Connected,
     /// The destination did not answer, or is local.
@@ -125,7 +125,7 @@ impl Answer {
 /// # Errors
 ///
 /// Returns [`Answer::Unsupported`] for a greeting of another version.
-pub fn greeting(bytes: &[u8]) -> Read<bool> {
+pub(crate) fn greeting(bytes: &[u8]) -> Read<bool> {
     let Some(&[version, count]) = bytes.first_chunk() else {
         return Ok(None);
     };
@@ -145,7 +145,7 @@ pub fn greeting(bytes: &[u8]) -> Read<bool> {
 ///
 /// Returns [`Answer::Unauthenticated`] for a negotiation of another version, or a username or a
 /// password that is not UTF-8.
-pub fn credentials(bytes: &[u8]) -> Read<Credentials> {
+pub(crate) fn credentials(bytes: &[u8]) -> Read<Credentials> {
     let Some(&[version, length]) = bytes.first_chunk() else {
         return Ok(None);
     };
@@ -176,7 +176,7 @@ pub fn credentials(bytes: &[u8]) -> Read<Credentials> {
 ///
 /// Returns [`Answer::Unsupported`] for a request of another version, a command other than
 /// `CONNECT`, an address of an unknown type, or a name that is not UTF-8.
-pub fn request(bytes: &[u8]) -> Read<Destination> {
+pub(crate) fn request(bytes: &[u8]) -> Read<Destination> {
     let Some(&[version, command, _, kind]) = bytes.first_chunk() else {
         return Ok(None);
     };
@@ -223,7 +223,7 @@ pub fn request(bytes: &[u8]) -> Read<Destination> {
 /// Returns [`Answer::Unsupported`] for a head that is not an HTTP/1 request's, a method other
 /// than `CONNECT`, a target that is no destination, or more than 32 fields, and
 /// [`Answer::Unauthenticated`] for a `Proxy-Authorization` field that is not `Basic` credentials.
-pub fn connect(bytes: &[u8]) -> Read<Connect> {
+pub(crate) fn connect(bytes: &[u8]) -> Read<Connect> {
     let mut fields = [httparse::EMPTY_HEADER; FIELDS];
     let mut head = httparse::Request::new(&mut fields);
     let used = match head.parse(bytes) {
