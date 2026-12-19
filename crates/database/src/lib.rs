@@ -40,19 +40,19 @@
 //! use database::Database;
 //! use identity::{Credential, Host};
 //! use kernel::{Directories, Kernel};
-//! use schema::{Name, native};
+//! use schema::native;
 //!
 //! # async fn run(
 //! #     credential: Credential<Host>,
 //! #     endpoint: net::Endpoint,
 //! #     directories: Directories,
 //! # ) -> Result<(), Box<dyn std::error::Error>> {
-//! let directory = directories.state.join(native::DATABASE);
+//! let directory = directories.state.join(native::DATABASE.as_str());
 //! let bodies = object_store::memory::InMemory::new();
 //! let host = credential.names().host.clone();
 //! let database = Database::new(Some(host), directory, Arc::new(bodies));
 //! let kernel = Kernel::host(credential, endpoint, directories)
-//!     .native(Name::from_static(native::DATABASE), database.clone())
+//!     .native(native::DATABASE, database.clone())
 //!     .start()
 //!     .await?;
 //! # Ok(())
@@ -286,7 +286,7 @@ mod tests {
     use schema::declaration::Envelope;
     use schema::kernel::Diagnostic;
     use schema::test::{CLOUD, LOCKET, declaration, root};
-    use schema::{Event as _, Name, Principal, native};
+    use schema::{Event as _, Principal, native};
 
     use super::*;
 
@@ -306,11 +306,11 @@ mod tests {
         };
         let database = Database::new(
             Some(CLOUD),
-            directories.state.join(native::DATABASE),
+            directories.state.join(native::DATABASE.as_str()),
             Arc::new(InMemory::new()),
         );
         let kernel = Kernel::host(credential, endpoint, directories)
-            .native(Name::from_static(native::DATABASE), database.clone())
+            .native(native::DATABASE, database.clone())
             .start()
             .await
             .expect("the kernel starts");
@@ -320,11 +320,11 @@ mod tests {
             .expect("the declaration applies");
         let client = database.client(Principal::Operator);
         let author = Principal::Component(schema::Placement {
-            component: Name::from_static(native::KERNEL),
+            component: native::KERNEL,
             site: schema::Site::Host(CLOUD),
         });
         let line = Diagnostic {
-            component: Name::from_static(native::KERNEL),
+            component: native::KERNEL,
             line: "a line".to_owned(),
             lost: 0,
         };
@@ -340,7 +340,7 @@ mod tests {
         );
         let body = || futures::stream::iter([Ok(Bytes::from_static(b"body"))]).boxed();
         let put = Put::publish(&Diagnostic {
-            component: Name::from_static(native::KERNEL),
+            component: native::KERNEL,
             line: "with a body".to_owned(),
             lost: 0,
         });

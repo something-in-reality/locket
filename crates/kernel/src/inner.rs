@@ -159,7 +159,7 @@ impl Identity {
 /// the kernel's own component, `kernel`, which sends the command's requests, and otherwise the
 /// component at the operator's site.
 fn operators(component: &Name) -> Principal {
-    if component.as_str() == native::KERNEL {
+    if *component == native::KERNEL {
         Principal::Operator
     } else {
         Principal::Component(Placement {
@@ -251,7 +251,8 @@ impl Inner {
             natives,
         } = builder;
         let state = &directories.state;
-        std::fs::create_dir_all(state.join(native::KERNEL)).map_err(crate::Error::State)?;
+        std::fs::create_dir_all(state.join(native::KERNEL.as_str()))
+            .map_err(crate::Error::State)?;
         let host = identity.host().cloned();
         let (diagnostics, published) = mpsc::channel(DIAGNOSTICS);
         let inner = Arc::new_cyclic(|me: &Weak<Inner>| Inner {
@@ -320,7 +321,7 @@ impl Inner {
     fn kept_file(&self) -> PathBuf {
         self.directories
             .state
-            .join(native::KERNEL)
+            .join(native::KERNEL.as_str())
             .join("declaration")
     }
 
@@ -468,7 +469,7 @@ impl Inner {
     fn native_state(&self, name: &Name) -> State {
         match self.natives.get(name) {
             Some(native) => native.state().borrow().clone(),
-            None if name.as_str() == native::KERNEL => match &self.kept.borrow().unread {
+            None if *name == native::KERNEL => match &self.kept.borrow().unread {
                 Some((envelope, _)) => State::Failed(Unopened::Format(envelope.format).to_string()),
                 None => State::Running,
             },
@@ -683,7 +684,7 @@ impl Inner {
             return Err(Refused::Stopped.into());
         }
         self.admit(&principal, &request)?;
-        if request.target.as_str() == native::KERNEL {
+        if request.target == native::KERNEL {
             return crate::own::handle(self, &request, message).await;
         }
         if let Some(native) = self.natives.get(&request.target) {
@@ -780,7 +781,7 @@ impl Inner {
             .parse()?;
         let head = Head {
             serial: Some(declaration.serial),
-            sender: Name::from_static(native::KERNEL),
+            sender: native::KERNEL,
             target: app.parse()?,
             interface: HTTP_HANDLER.to_owned(),
             function: "handle".to_owned(),
@@ -891,7 +892,7 @@ mod tests {
             .expect("the kernel starts");
         let absent = kernel.inner.jobs(&SITE).map(drop);
         assert_matches!(absent, Err(Refused::Absent(target)) if target == SITE);
-        let database = Name::from_static(native::DATABASE);
+        let database = native::DATABASE;
         let unregistered = kernel.inner.jobs(&database).map(drop);
         assert_matches!(
             unregistered,

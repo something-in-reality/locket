@@ -841,7 +841,7 @@ async fn copy_to(
         .with_context(|| format!("no component of `{builder}` exports `{COPY}`"))?;
     let derivations: Vec<StorePath> = derivations.iter().cloned().collect();
     let requisites = nix.requisites(&derivations).await?;
-    let sender = Name::from_static(native::KERNEL);
+    let sender = native::KERNEL;
     let add = || async {
         let request = Missing {
             paths: requisites.clone(),

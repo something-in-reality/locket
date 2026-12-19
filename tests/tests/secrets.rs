@@ -225,7 +225,7 @@ fn an_item_opens_only_for_its_component_on_its_host() {
         let operator = sim.operator();
         for host in [CLOUD, GUEST] {
             let kernel = Placement {
-                component: Name::from_static(native::KERNEL),
+                component: native::KERNEL,
                 site: Site::Host(host.clone()),
             };
             assert_matches!(operator.call(&kernel, handed.clone()).await, Ok(_));

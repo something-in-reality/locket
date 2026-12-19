@@ -655,11 +655,11 @@ impl Command {
             root: self.root.clone(),
             state: self.root.join(OPERATOR).join(locket.as_str()),
         };
-        let directory = directories.state.join(native::DATABASE);
+        let directory = directories.state.join(native::DATABASE.as_str());
         let database = Database::new(None, directory, Arc::new(InMemory::new()));
         let made = (self.kernels())(locket.clone(), seed, relay, components, directories);
         let builder = made.await.expect("the endpoint binds");
-        let builder = builder.native(Name::from_static(native::DATABASE), database.clone());
+        let builder = builder.native(native::DATABASE, database.clone());
         let kernel = builder.start().await.expect("the operator's kernel starts");
         (kernel, database)
     }
@@ -968,7 +968,10 @@ impl Sim {
         let id = self.root.child(&self.locket).id();
         let runs = std::fs::read_dir(self.command.root.join(STATE)).into_iter();
         let kept = runs.flatten().flatten().filter_map(|run| {
-            let file = run.path().join(self.locket.as_str()).join(native::KERNEL);
+            let file = run
+                .path()
+                .join(self.locket.as_str())
+                .join(native::KERNEL.as_str());
             let bytes = std::fs::read(file.join("declaration")).ok()?;
             let kept = schema::decode::<Vec<(Envelope, Vec<u8>)>>(&bytes).ok()?;
             let mut opened = kept.iter().rev();
@@ -1123,7 +1126,7 @@ impl Sim {
         self.introduce();
         Client {
             kernel: self.operator.clone(),
-            sender: Name::from_static(native::KERNEL),
+            sender: native::KERNEL,
             database: self.database.client(Principal::Operator),
         }
     }
@@ -1415,10 +1418,10 @@ impl Sim {
             root: directory.join("root"),
             state: directory.join("state"),
         };
-        let directory = directories.state.join(native::DATABASE);
+        let directory = directories.state.join(native::DATABASE.as_str());
         let database = Database::new(Some(host.clone()), directory, Arc::new(InMemory::new()));
         let kernel = Kernel::host(credential, endpoint, directories)
-            .native(Name::from_static(native::DATABASE), database.clone())
+            .native(native::DATABASE, database.clone())
             .clock(self.hosts.clock)
             .seed(self.seed)
             .start()
@@ -1428,7 +1431,7 @@ impl Sim {
         kernel
             .declare(envelope, body)
             .expect("the stranger holds the declaration");
-        let sender = Name::from_static(native::KERNEL);
+        let sender = native::KERNEL;
         let principal = Principal::Component(Placement {
             component: sender.clone(),
             site: Site::Host(host),

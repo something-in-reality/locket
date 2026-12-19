@@ -70,7 +70,7 @@ fn deploy(yes: bool) -> Verb {
 /// Returns the kernel of `host`.
 fn kernel(host: Name) -> Placement {
     Placement {
-        component: Name::from_static(native::KERNEL),
+        component: native::KERNEL,
         site: Site::Host(host),
     }
 }

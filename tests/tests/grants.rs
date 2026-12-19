@@ -109,7 +109,7 @@ async fn unstated_grants(sim: &Sim, placement: &Placement, edit: impl FnOnce(&mu
         );
     });
     let kernel = Placement {
-        component: Name::from_static(native::KERNEL),
+        component: native::KERNEL,
         site: placement.site.clone(),
     };
     let handed = sim.operator().call(&kernel, handed).await;

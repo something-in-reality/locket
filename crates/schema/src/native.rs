@@ -12,11 +12,11 @@ use crate::kernel::{Diagnostic, Status};
 use crate::{Event, Name};
 
 /// The kernel, on every host.
-pub const KERNEL: &str = "kernel";
+pub const KERNEL: Name = Name::from_static("kernel");
 
 /// The database, on every host: its primary on the host with the role `database`, a follower on
 /// a host with the role `replica`, and a client of the primary on any other.
-pub const DATABASE: &str = "database";
+pub const DATABASE: Name = Name::from_static("database");
 
 /// Returns the name, world and grants of each native component.
 ///
@@ -24,7 +24,7 @@ pub const DATABASE: &str = "database";
 pub fn components() -> [(Name, World, Grants); 2] {
     [
         (
-            Name::from_static(KERNEL),
+            KERNEL,
             kernel(),
             Grants {
                 topics: BTreeMap::from([
@@ -35,7 +35,7 @@ pub fn components() -> [(Name, World, Grants); 2] {
                 ..Grants::default()
             },
         ),
-        (Name::from_static(DATABASE), database(), Grants::default()),
+        (DATABASE, database(), Grants::default()),
     ]
 }
 

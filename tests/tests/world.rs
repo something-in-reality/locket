@@ -13,7 +13,7 @@ use schema::declaration::{Declaration, World};
 use schema::kernel::{Ended, State};
 use schema::native;
 use schema::test::GUEST;
-use schema::{Name, Placement, Site};
+use schema::{Placement, Site};
 use tests::guests::probe::{Allocate, Arguments, Now, Random, Settings};
 use tests::{Sim, app, each_seed, locket};
 
@@ -90,7 +90,7 @@ async fn unstated_world(sim: &Sim, probe: &Placement, edit: impl FnOnce(&mut Wor
         edit(&mut component.expect("the probe is declared").instance.world);
     });
     let kernel = Placement {
-        component: Name::from_static(native::KERNEL),
+        component: native::KERNEL,
         site: Site::Host(GUEST),
     };
     let handed = sim.operator().call(&kernel, handed).await;

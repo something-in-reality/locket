@@ -25,7 +25,7 @@ const ANSWER: Duration = Duration::from_secs(5);
 /// Returns the principal the database's own events are authored by: `database` on `host`.
 pub(crate) fn author(host: &Name) -> Principal {
     Principal::Component(Placement {
-        component: Name::from_static(native::DATABASE),
+        component: native::DATABASE,
         site: Site::Host(host.clone()),
     })
 }

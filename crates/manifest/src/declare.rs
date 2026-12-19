@@ -515,7 +515,7 @@ fn buckets(
         }
     }
     if let Some(bucket) = &locket.bucket {
-        let writer = Name::from_static(native::DATABASE);
+        let writer = native::DATABASE;
         let members = locket
             .with(Role::Database)
             .chain(locket.with(Role::Replica));
@@ -933,7 +933,7 @@ mod tests {
 
     #[test]
     fn an_app_may_not_take_a_components_name() {
-        for name in [NIXOS, Name::from_static(native::DATABASE)] {
+        for name in [NIXOS, native::DATABASE] {
             let mut fixture = Fixture::new();
             let site = fixture.locket().apps.remove(&SITE).expect("the app");
             fixture.locket().apps.insert(name.clone(), site);

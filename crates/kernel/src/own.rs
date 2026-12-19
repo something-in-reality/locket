@@ -83,7 +83,7 @@ pub(crate) struct Routed(Arc<dyn Target>);
 impl Routed {
     /// Returns the database as the kernel `inner` reaches it.
     pub(crate) fn new(inner: &Inner) -> Routed {
-        Routed(inner.route(&Name::from_static(native::KERNEL), Append::INTERFACE))
+        Routed(inner.route(&native::KERNEL, Append::INTERFACE))
     }
 
     /// Sends `request` through the route and returns the response.
@@ -398,7 +398,7 @@ mod tests {
             .expect("the declaration applies");
         let routed = Routed::new(&kernel.inner);
         let line = Diagnostic {
-            component: Name::from_static(native::KERNEL),
+            component: native::KERNEL,
             line: "a line".to_owned(),
             lost: 0,
         };

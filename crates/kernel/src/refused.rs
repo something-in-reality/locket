@@ -143,15 +143,15 @@ mod tests {
 
     #[test]
     fn the_operator_is_admitted_with_no_declaration() {
-        let database = Name::from_static(DATABASE_COMPONENT);
+        let database = DATABASE_COMPONENT;
         let admitted = admit(None, &Principal::Operator, &database, DATABASE);
         assert_matches!(admitted, Ok(()));
     }
 
     #[test]
     fn a_component_is_refused_for_now_until_its_kernel_has_a_declaration() {
-        let kernel = on_cloud(Name::from_static(KERNEL));
-        let database = Name::from_static(DATABASE_COMPONENT);
+        let kernel = on_cloud(KERNEL);
+        let database = DATABASE_COMPONENT;
         let refused = admit(None, &kernel, &database, DATABASE);
         assert_matches!(&refused, Err(Refused::Undeclared));
         assert!(refused.is_err_and(|refused| refused.is_transient()));
@@ -203,8 +203,8 @@ mod tests {
     #[test]
     fn a_component_is_admitted_along_a_route_alone() {
         let declaration = declaration();
-        let kernel = on_cloud(Name::from_static(KERNEL));
-        let database = Name::from_static(DATABASE_COMPONENT);
+        let kernel = on_cloud(KERNEL);
+        let database = DATABASE_COMPONENT;
         assert_matches!(
             admit(Some(&declaration), &kernel, &database, DATABASE),
             Ok(())

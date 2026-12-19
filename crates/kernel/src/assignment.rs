@@ -216,9 +216,13 @@ mod tests {
     #[test]
     fn the_operator_runs_its_components_and_every_native_with_each_import_here() {
         let assignment = Assignment::new(BTreeMap::from([caller(&[]), callee(&[])]));
-        let names: Vec<_> = assignment.components.keys().map(Name::as_str).collect();
-        let expected = ["callee", "caller", native::KERNEL, native::DATABASE];
-        let mut expected: Vec<_> = expected.into_iter().collect();
+        let names: Vec<_> = assignment.components.keys().cloned().collect();
+        let mut expected = vec![
+            callee(&[]).0,
+            caller(&[]).0,
+            native::KERNEL,
+            native::DATABASE,
+        ];
         expected.sort_unstable();
         assert_eq!(names, expected);
         let called = assignment.route(&caller(&[]).0, CALL).expect("a route");
@@ -228,8 +232,8 @@ mod tests {
         );
         let stored = assignment.route(&caller(&[]).0, DATABASE).expect("a route");
         assert_eq!(
-            (stored.target.as_str(), stored.native, &stored.at),
-            (native::DATABASE, true, &At::Here)
+            (&stored.target, stored.native, &stored.at),
+            (&native::DATABASE, true, &At::Here)
         );
     }
 }

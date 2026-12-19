@@ -18,7 +18,7 @@ use database::Database;
 use identity::{Credential, Host};
 use kernel::{Directories, Kernel};
 use object_store::local::LocalFileSystem;
-use schema::{Name, Report, native};
+use schema::{Report, native};
 use tokio::signal::unix::{SignalKind, signal};
 
 /// Runs a host's kernel until a signal.
@@ -116,7 +116,7 @@ async fn run(arguments: Arguments) -> Result<(), Failure> {
         state: arguments.state,
     };
     let host = credential.names().host.clone();
-    let directory = directories.state.join(native::DATABASE);
+    let directory = directories.state.join(native::DATABASE.as_str());
     let path = directory.join("bodies");
     std::fs::create_dir_all(&path).map_err(|source| Failure::Directory {
         path: path.clone(),
@@ -128,7 +128,7 @@ async fn run(arguments: Arguments) -> Result<(), Failure> {
     })?;
     let database = Database::new(Some(host), directory, Arc::new(bodies));
     let kernel = Kernel::host(credential, endpoint, directories)
-        .native(Name::from_static(native::DATABASE), database)
+        .native(native::DATABASE, database)
         .release(release)
         .start()
         .await

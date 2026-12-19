@@ -223,10 +223,7 @@ mod tests {
             site: Site::Operator,
         });
         assert_eq!(kernel.inner.identity.principal(&PROVIDER), principal);
-        let kernels = kernel
-            .inner
-            .identity
-            .principal(&Name::from_static(native::KERNEL));
+        let kernels = kernel.inner.identity.principal(&native::KERNEL);
         assert_eq!(kernels, Principal::Operator);
         let key = root(0)
             .child(&LOCKET)

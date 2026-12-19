@@ -205,7 +205,7 @@ mod tests {
         assert!(subscribe(&declaration, &site(), &NOTES, None).is_ok());
         let kernel = |host| {
             Principal::Component(Placement {
-                component: schema::Name::from_static(schema::native::KERNEL),
+                component: schema::native::KERNEL,
                 site: Site::Host(host),
             })
         };

@@ -20,7 +20,7 @@ use schema::database::{
 };
 use schema::declaration::{Envelope, Mode, Platform};
 use schema::kernel::{Diagnostic, Ended, State, Status};
-use schema::native;
+use schema::native::{self, KERNEL};
 use schema::nix::{Build, BuildError, BuildStage, Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, HOSTNAME};
 use schema::{Event as _, Hostname, Name, Placement, Site, TopicName};
@@ -28,9 +28,6 @@ use tests::guests::probe::bindings::test::probe::probe as guest;
 use tests::guests::probe::{Append, Read};
 use tests::{EPOCH, Exit, Sim, Verb, app, each_seed, host, locket};
 use tokio_util::task::AbortOnDropHandle;
-
-/// The kernel, a native component of every host.
-const KERNEL: Name = Name::from_static(native::KERNEL);
 
 /// A topic used by the tests. The operator is granted every topic, and an app that is granted
 /// this topic declares it.
@@ -194,7 +191,7 @@ fn a_demoted_primary_does_not_follow_a_history_unlike_its_own() {
         }
         cloud.start().await;
         drop(sim.run(deploy()).await);
-        let database = Name::from_static(native::DATABASE);
+        let database = native::DATABASE;
         let refused = async || {
             let status = sim.status(&CLOUD).await?;
             let state = status.components.get(&database)?;

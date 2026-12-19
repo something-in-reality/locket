@@ -60,7 +60,7 @@ pub(crate) async fn ssh(
         value: Open,
         streams: vec![input],
     };
-    let (sender, shell) = (Name::from_static(native::KERNEL), Name::from_static(SHELL));
+    let (sender, shell) = (native::KERNEL, Name::from_static(SHELL));
     let response = kernel
         .request::<Open>(&sender, Some(&host), &shell, message)
         .await

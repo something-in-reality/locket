@@ -181,7 +181,7 @@ pub(crate) async fn operation(
 /// Returns [`schema::Error::Reject`] for any other sender.
 fn speaker(from: &Principal) -> schema::Result<Site> {
     match from {
-        Principal::Component(placement) if placement.component.as_str() == native::DATABASE => {
+        Principal::Component(placement) if placement.component == native::DATABASE => {
             Ok(placement.site.clone())
         }
         Principal::Component(_) | Principal::Operator => {

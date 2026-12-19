@@ -261,10 +261,10 @@ impl Hosts {
             root: directories.root.clone(),
             hosts: self.me.clone(),
         };
-        let directory = directories.state.join(native::DATABASE);
+        let directory = directories.state.join(native::DATABASE.as_str());
         let database = Database::new(Some(host.clone()), directory, Arc::new(self.store(host)));
         let kernel = Kernel::host(credential, endpoint, directories)
-            .native(Name::from_static(native::DATABASE), database.clone())
+            .native(native::DATABASE, database.clone())
             .release(&self.release)
             .proc(programs)
             .clock(self.clock)

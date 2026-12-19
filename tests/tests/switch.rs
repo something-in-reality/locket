@@ -69,8 +69,7 @@ fn a_kernel_installs_a_declaration_whose_format_it_cannot_read_through_the_syste
         let unread = State::Failed(format!("unsupported declaration format {format}"));
         let failed = async || {
             let status = sim.status(&GUEST).await?;
-            (status.components.get(&Name::from_static(native::KERNEL)) == Some(&unread))
-                .then_some(())
+            (status.components.get(&native::KERNEL) == Some(&unread)).then_some(())
         };
         sim.until(failed).await;
     });

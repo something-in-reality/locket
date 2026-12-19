@@ -20,7 +20,7 @@ use identity::EndpointId;
 use net::Incoming;
 pub(crate) use schema::wire::Head;
 use schema::wire::{Answer, Request};
-use schema::{Error, Name, Result, native};
+use schema::{Error, Result, native};
 use tokio::task::JoinSet;
 
 use crate::Message;
@@ -61,7 +61,7 @@ pub(crate) struct Members(pub(crate) Weak<Inner>);
 
 impl net::Members for Members {
     fn contains(&self, peer: EndpointId) -> bool {
-        let kernel = Name::from_static(native::KERNEL);
+        let kernel = native::KERNEL;
         let inner = self.0.upgrade();
         inner.is_some_and(|inner| inner.principal(peer, &kernel).is_some())
     }

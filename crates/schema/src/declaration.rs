@@ -1042,13 +1042,16 @@ mod tests {
     fn a_route_binds_an_import_to_its_one_exporter() {
         let mut declaration = declaration();
         let database = interface::database::DATABASE;
-        assert_eq!(declaration.route(KERNEL, database), Some(DATABASE));
+        assert_eq!(
+            declaration.route(&KERNEL, database),
+            Some(DATABASE.as_str())
+        );
         assert_eq!(declaration.route(&SITE, database), None);
-        let exporter = declaration.components[DATABASE].clone();
+        let exporter = declaration.components[&DATABASE].clone();
         declaration
             .components
             .insert(Name::from_static("another"), exporter);
-        assert_eq!(declaration.route(KERNEL, database), None);
+        assert_eq!(declaration.route(&KERNEL, database), None);
     }
 
     #[test]
@@ -1143,7 +1146,7 @@ mod tests {
     /// Returns the component `kernel` on `host`.
     fn kernel(host: &Name) -> Principal {
         Principal::Component(Placement {
-            component: Name::from_static(KERNEL),
+            component: KERNEL,
             site: Site::Host(host.clone()),
         })
     }
@@ -1287,7 +1290,7 @@ mod tests {
     fn a_component_at_the_operators_site_writes_no_key_of_lockets_topics() {
         let declaration = crate::test::declaration();
         let operators = Principal::Component(Placement {
-            component: Name::from_static(KERNEL),
+            component: KERNEL,
             site: Site::Operator,
         });
         let guest = crate::encode(&crate::test::status(&declaration, &GUEST));

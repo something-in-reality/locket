@@ -296,12 +296,12 @@ impl<'a> Operator<'a> {
         let directories = self.directories()?;
         let name = self.address.locket.clone();
         let relay = self.address.relay.clone();
-        let directory = directories.state.join(native::DATABASE);
+        let directory = directories.state.join(native::DATABASE.as_str());
         let database = Database::new(None, directory, Arc::new(InMemory::new()));
         let made = (self.machine.kernels)(name, self.seed(), relay, components, directories);
         let builder = made.await.context("failed to bind the endpoint")?;
-        let builder = (builder.release(&release.components))
-            .native(Name::from_static(native::DATABASE), database.clone());
+        let builder =
+            (builder.release(&release.components)).native(native::DATABASE, database.clone());
         let kernel = builder
             .start()
             .await
@@ -384,7 +384,7 @@ impl<'a> Operator<'a> {
     /// Returns the newest declaration, if any, that each host of the address that responds within
     /// [`ASKED`] stores.
     async fn kept(&self, kernel: &Kernel) -> BTreeMap<Name, Option<Signed>> {
-        let component = Name::from_static(native::KERNEL);
+        let component = native::KERNEL;
         let asked = self.address.hosts.iter().map(|host| {
             let component = &component;
             async move {
@@ -544,7 +544,7 @@ pub(crate) async fn hand(
     signed: &Signed,
     within: impl Fn(&Name) -> Duration,
 ) -> BTreeMap<Name, Vec<String>> {
-    let component = Name::from_static(native::KERNEL);
+    let component = native::KERNEL;
     let request = Declare {
         envelope: signed.envelope.clone(),
         body: signed.body.clone(),
@@ -576,7 +576,7 @@ pub(crate) async fn send<R: Request>(
     message: impl Fn() -> Message<R>,
     within: Duration,
 ) -> schema::Result<R::Response> {
-    let sender = Name::from_static(native::KERNEL);
+    let sender = native::KERNEL;
     let attempt = || async {
         let response = kernel
             .request::<R>(&sender, host, component, message())

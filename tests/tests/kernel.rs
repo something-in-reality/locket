@@ -15,7 +15,7 @@ use schema::certificate::Certificate;
 use schema::database::{Start, Table};
 use schema::declaration::{Declaration, Envelope, Platform};
 use schema::kernel::{Declare, Declared, Diagnostic, Ended, State, Status};
-use schema::native;
+use schema::native::{self, KERNEL};
 use schema::nix::{Narinfo, Stage, Switch};
 use schema::test::{CLOUD, GUEST, LAPTOP};
 use schema::{Event as _, Hostname, Name, Placement, Principal, Site};
@@ -28,9 +28,6 @@ use tokio::time::timeout;
 
 /// The canonical locket's hosts.
 const HOSTS: [Name; 3] = [LAPTOP, GUEST, CLOUD];
-
-/// The kernel, a native component of every host.
-const KERNEL: Name = Name::from_static(native::KERNEL);
 
 /// The `component.toml` of an app that configures only its memory.
 const PLAIN: &str = "memory = \"64 MiB\"\n";
@@ -727,7 +724,7 @@ fn a_database_store_that_does_not_open_is_not_running_until_it_opens() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let guest = sim.host(&GUEST);
-        let store = guest.directories().state.join(native::DATABASE);
+        let store = guest.directories().state.join(native::DATABASE.as_str());
         drop(std::fs::remove_dir_all(&store));
         std::fs::write(&store, b"").expect("a file where the store's directory is");
         sim.configure(|locket| {
@@ -738,7 +735,7 @@ fn a_database_store_that_does_not_open_is_not_running_until_it_opens() {
         assert_matches!(deployed.exit, Ok(Exit::Failed), "{}", deployed.text);
         let restarting = async || {
             let published = sim.status(&GUEST).await?;
-            let database = published.components.get(native::DATABASE)?;
+            let database = published.components.get(&native::DATABASE)?;
             matches!(database, State::Restarting(_)).then_some(())
         };
         sim.until(restarting).await;
