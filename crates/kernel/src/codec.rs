@@ -39,6 +39,14 @@ pub(crate) enum Error {
     /// Bytes remain past the values.
     #[error("{0} bytes past the values")]
     Trailing(usize),
+    /// A list or map claims more elements than bytes remain, while each element takes a byte.
+    #[error("a length of {length} past the {left} bytes left")]
+    Length {
+        /// The number of elements claimed.
+        length: usize,
+        /// The number of bytes left.
+        left: usize,
+    },
     /// A stream among the values was not carried.
     #[error("failed to carry a stream")]
     Stream(#[source] Box<dyn std::error::Error + Send + Sync>),
@@ -62,6 +70,9 @@ pub(crate) enum Uncarried {
     /// `flags` of more than 64 flags, which no integer holds.
     #[error("flags of more than 64")]
     Flags,
+    /// A list or map whose elements are encoded in no bytes, so its length bounds nothing.
+    #[error("a list of elements encoded in no bytes")]
+    Unsized,
 }
 
 impl From<Uncarried> for Error {
@@ -130,7 +141,7 @@ pub(crate) fn decode(
 
 /// Returns whether `ty` and every type within it can be carried: not a resource, a `future`
 /// other than a stream's end, an `error-context`, a `stream` of an element type other than `u8`,
-/// or `flags` of more than 64.
+/// `flags` of more than 64, or a list or map whose elements are encoded in no bytes ([`sized`]).
 ///
 /// # Errors
 ///
@@ -153,8 +164,12 @@ pub(crate) fn carried(ty: &Type) -> Result<()> {
         | Type::Enum(_) => Ok(()),
         Type::Flags(flags) if flags.names().len() > 64 => Err(Uncarried::Flags.into()),
         Type::Flags(_) => Ok(()),
+        Type::List(list) if !sized(&list.ty()) => Err(Uncarried::Unsized.into()),
         Type::List(list) => carried(&list.ty()),
         Type::FixedLengthList(list) => carried(&list.ty()),
+        Type::Map(map) if !(sized(&map.key()) || sized(&map.value())) => {
+            Err(Uncarried::Unsized.into())
+        }
         Type::Map(map) => {
             carried(&map.key())?;
             carried(&map.value())
@@ -178,6 +193,22 @@ pub(crate) fn carried(ty: &Type) -> Result<()> {
         Type::Own(_) | Type::Borrow(_) => Err(Uncarried::Resource.into()),
         Type::Future(_) => Err(Uncarried::Future.into()),
         Type::ErrorContext => Err(Uncarried::ErrorContext.into()),
+    }
+}
+
+/// Returns whether every value of `ty` is encoded in at least one byte. Only a stream, which is
+/// carried apart from the values, a stream paired with its end, and a record, tuple or fixed-length
+/// list of such types are encoded in none.
+fn sized(ty: &Type) -> bool {
+    match ty {
+        Type::Stream(_) | Type::Future(_) | Type::Own(_) | Type::Borrow(_) | Type::ErrorContext => {
+            false
+        }
+        Type::Tuple(tuple) if is_ended(tuple) => false,
+        Type::Tuple(tuple) => tuple.types().any(|ty| sized(&ty)),
+        Type::Record(record) => record.fields().any(|field| sized(&field.ty)),
+        Type::FixedLengthList(list) => list.len() > 0 && sized(&list.ty()),
+        _ => true,
     }
 }
 
@@ -375,6 +406,20 @@ impl<'a> Decoder<'a, '_> {
         Ok(value)
     }
 
+    /// Reads the length of a list or map, each of whose elements takes at least a byte.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Length`] if the length is larger than the bytes left.
+    fn length(&mut self) -> Result<usize> {
+        let length: usize = self.take()?;
+        let left = self.bytes.len();
+        if length > left {
+            return Err(Error::Length { length, left });
+        }
+        Ok(length)
+    }
+
     /// Reads a value of `ty`.
     fn value(&mut self, ty: &Type) -> Result<Val> {
         Ok(match ty {
@@ -392,7 +437,7 @@ impl<'a> Decoder<'a, '_> {
             Type::Char => Val::Char(self.take()?),
             Type::String => Val::String(self.take::<&str>()?.to_owned()),
             Type::List(list) => {
-                let length: usize = self.take()?;
+                let length = self.length()?;
                 let ty = list.ty();
                 Val::List(
                     (0..length)
@@ -406,7 +451,7 @@ impl<'a> Decoder<'a, '_> {
                 Val::FixedLengthList(values.collect::<Result<_>>()?)
             }
             Type::Map(map) => {
-                let length: usize = self.take()?;
+                let length = self.length()?;
                 let (key, value) = (map.key(), map.value());
                 let entries = (0..length).map(|_| Ok((self.value(&key)?, self.value(&value)?)));
                 Val::Map(entries.collect::<Result<_>>()?)
@@ -520,6 +565,8 @@ mod tests {
             (type $wide (flags "a" "b" "c" "d" "e" "f" "g" "h" "i" "j"))
             (export "wide" (type $wide' (eq $wide)))
             (type $provision (record (field "image" (stream u8)) (field "credential" (list u8))))
+            (type $error (variant (case "retry" string) (case "reject" string)))
+            (export "error" (type $error' (eq $error)))
             (export "provision" (type $provision' (eq $provision)))
             (export "thing" (type $thing (sub resource)))
             (export "zoo" (func
@@ -545,7 +592,8 @@ mod tests {
             (export "uncarried" (func
               (param "thing" (own $thing))
               (param "future" (future u8))
-              (param "stream" (stream u32))))))
+              (param "stream" (stream u32))
+              (param "ended" (list (tuple (stream u8) (future (result (error $error'))))))))))
         )
     "#;
 
@@ -839,7 +887,21 @@ mod tests {
                 Err(Error::Uncarried(Uncarried::Resource)),
                 Err(Error::Uncarried(Uncarried::Future)),
                 Err(Error::Uncarried(Uncarried::Stream)),
+                Err(Error::Uncarried(Uncarried::Unsized)),
             ]
+        );
+    }
+
+    #[test]
+    fn a_length_past_the_bytes_left_is_refused() {
+        let types = [param("bytes")];
+        let refused = decoded(&[0xe8, 0x07, 1, 2, 3], &types);
+        assert_matches!(
+            refused,
+            Err(Error::Length {
+                length: 1000,
+                left: 3
+            })
         );
     }
 }
