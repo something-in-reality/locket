@@ -325,18 +325,22 @@ events up to an offset, so that a follower declared the primary loses only the e
 - A put can be conditional: it states the value its key must have, absent or its newest event
   at an offset. Otherwise the append returns a conflict with the key's newest offset, if it has
   a value.
-- An append returns once, with its failure classified. A refusal names the serial of the
-  declaration that judged it; a host that has a newer declaration returns `retry`. A
-  subscription waits for the database and resumes on its own; a caller that needs a deadline sets
-  one.
+- An append returns once, with its failure classified; its deadline bounds reaching the primary
+  and its answer, not a body's transfer, which takes as long as its bytes keep flowing. A refusal
+  names the serial of the declaration that judged it; a host that has a newer declaration returns
+  `retry` for a refusal for good, and each instance carries whether a failure is transient. A
+  subscription waits for the database and resumes on its own while one primary serves it; once a
+  declaration names another, it ends with `retry`, and a followed topic folds again from the new
+  primary. A caller that needs a deadline sets one.
 - An event's type defines which host may write a key, as a function of the declaration: a host
   writes its own status and switch, a platform's builder writes builds, and the first edge
   writes certificates and orders. A put's value must be its topic's event type and its key the
   event's own key; a removal is admitted by its key. The primary refuses any other put, and any
   put without a grant.
-- Each topic has a *retention*: forever, a period, or *compaction* (the newest event per key).
-  When an event that is its key's newest value expires, a removal is appended for the key. A body
-  lives while a retained event names it, and a day after.
+- Each topic has a *retention*: forever, a period, or *compaction* (the newest event per key),
+  where each event deletes the older event of its key as it is written. When an event that is its
+  key's newest value expires, a removal is appended for the key. A body lives while a retained
+  event names it, and a day after.
 - The declaration's one `database` host is the *primary*, and its `replica` hosts are *followers*.
   The primary orders the events and stores them in fjall; bodies are stored through `object_store`,
   in the declaration's bucket, which `database` reaches through `edge` like any request to the

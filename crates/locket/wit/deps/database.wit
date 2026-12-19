@@ -125,9 +125,11 @@ interface database {
     /// Subscribes to `topic`, or to its key `key` alone, from `start`; returns once the database
     /// admits it. The events it begins with include every append acknowledged before it returns.
     ///
-    /// The stream ends only when dropped, or when the future resolves `reject` because a newer
-    /// declaration no longer lets the component read the topic. Across the loss of the primary
-    /// the database resumes it after the last item yielded, with no item repeated. `reject` where
+    /// The stream ends when dropped; when the future resolves `reject` because a newer
+    /// declaration no longer lets the component read the topic; or when it resolves `retry`
+    /// because a declaration names another primary, whose events may differ from those yielded,
+    /// so a new subscription reads them from the start. Across the loss of the primary the
+    /// database resumes it after the last item yielded, with no item repeated. `reject` where
     /// the component may not read the topic, or the topic or key is invalid.
     subscribe: async func(topic: string, key: option<string>, start: start)
         -> result<tuple<stream<item>, future<result<_, error>>>, error>;
