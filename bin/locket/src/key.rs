@@ -179,11 +179,12 @@ fn words(path: &Path, out: Option<&mut (dyn Write + Send)>) -> Result<Id<Root>> 
 const ROW: usize = 6;
 
 /// Returns `words`, separated by spaces, as lines of [`ROW`] words numbered from 1. The words are
-/// written only into the returned string, which is zeroized when dropped.
+/// written only into the returned string, which is zeroized when dropped and reserved up front
+/// ([`reserved`]), so it never grows and leaves no copy of the words behind.
 fn rows(words: &str) -> Zeroizing<String> {
     use std::fmt::Write as _;
 
-    let mut text = Zeroizing::new(String::new());
+    let mut text = Zeroizing::new(String::with_capacity(reserved(words)));
     for (index, word) in words.split(' ').enumerate() {
         let column = index % ROW;
         if column > 0 {
@@ -200,11 +201,24 @@ fn rows(words: &str) -> Zeroizing<String> {
     text
 }
 
+/// Returns the most bytes [`rows`] writes for `words`: each word's letters, padded to 8, with
+/// its number, a space after the number and a separator after the word.
+fn reserved(words: &str) -> usize {
+    words.len() + words.split(' ').count() * (8 + 4)
+}
+
 #[cfg(test)]
 mod tests {
     use identity::{Root, Seed};
 
-    use super::{rows, words};
+    use super::{reserved, rows, words};
+
+    #[test]
+    fn the_words_rows_are_written_into_a_string_that_never_grows() {
+        let words = Seed::<Root>::generate().words();
+        let written = rows(&words);
+        assert_eq!(written.capacity(), reserved(&words));
+    }
 
     #[test]
     fn key_export_refuses_a_non_terminal() {
