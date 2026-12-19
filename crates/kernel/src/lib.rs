@@ -425,11 +425,12 @@ impl Builder {
         // A host's kernel publishes its status and its components' diagnostics.
         if let Some(diagnostics) = diagnostics {
             tasks.push(tokio::spawn(own::publish_status(
-                weak,
+                weak.clone(),
                 inner.changed.clone(),
                 routed.clone(),
             )));
-            tasks.push(tokio::spawn(own::publish_diagnostics(diagnostics, routed)));
+            let published = own::publish_diagnostics(weak, diagnostics, routed);
+            tasks.push(tokio::spawn(published));
         }
         Ok(Kernel {
             inner,

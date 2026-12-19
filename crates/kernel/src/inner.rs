@@ -305,6 +305,12 @@ impl Inner {
         }
     }
 
+    /// Counts `lines` more lines of the component `component` as lost, which its next diagnostic
+    /// reports.
+    pub(crate) fn lose(&self, component: &Name, lines: u64) {
+        *self.lost.lock().entry(component.clone()).or_default() += lines;
+    }
+
     /// Returns the declarations stored in the kernel's state directory, each its envelope and
     /// body, or none if it stores none. A file that cannot be read or decoded is warned of, and
     /// none are returned.
@@ -900,21 +906,27 @@ mod tests {
     use super::*;
     use crate::{Directories, Kernel};
 
-    #[tokio::test(start_paused = true)]
-    async fn a_target_the_kernel_does_not_run_is_absent_and_one_it_runs_unready_until_it_answers() {
+    /// Starts the operator's kernel of the canonical locket in `directory`, with the native
+    /// components declared and none registered.
+    async fn operator(directory: &tempfile::TempDir) -> Kernel {
         let locket = root(0).child(&LOCKET);
         let network = net::Network::new(0);
         let endpoint = network.endpoint(EndpointId::from(locket.id()), BTreeSet::new());
-        let directory = tempfile::tempdir().expect("a directory");
         let directories = Directories {
             root: directory.path().join("root"),
             state: directory.path().join("state"),
         };
         let components = native::components(&[]);
-        let kernel = Kernel::operator(LOCKET, locket, None, components, endpoint, directories)
+        Kernel::operator(LOCKET, locket, None, components, endpoint, directories)
             .start()
             .await
-            .expect("the kernel starts");
+            .expect("the kernel starts")
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_target_the_kernel_does_not_run_is_absent_and_one_it_runs_unready_until_it_answers() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let kernel = operator(&directory).await;
         let absent = kernel.inner.jobs(&SITE).map(drop);
         assert_matches!(absent, Err(Refused::Absent(target)) if target == SITE);
         let database = native::DATABASE;
@@ -924,5 +936,23 @@ mod tests {
             Err(Refused::Unready { component, state: State::Restarting(Ended::Native) })
                 if component == database
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_diagnostic_that_fails_to_publish_is_counted_as_lost() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let kernel = operator(&directory).await;
+        let (lines, received) = mpsc::channel(1);
+        let line = Diagnostic {
+            component: SITE,
+            line: "a line".to_owned(),
+            lost: 2,
+        };
+        lines.send(line).await.expect("the channel is open");
+        drop(lines);
+        let inner = Arc::downgrade(&kernel.inner);
+        let database = crate::own::database(&kernel.inner);
+        crate::own::publish_diagnostics(inner, received, database).await;
+        assert_eq!(kernel.inner.lost.lock().get(&SITE), Some(&3));
     }
 }

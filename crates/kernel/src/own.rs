@@ -350,12 +350,21 @@ fn holds(
     newest.is_some_and(|(_, newest)| newest == status)
 }
 
-/// Publishes each diagnostic received from `lines` on the topic of [`Diagnostic`], as the kernel.
-pub(crate) async fn publish_diagnostics(mut lines: mpsc::Receiver<Diagnostic>, database: Routed) {
+/// Publishes each diagnostic received from `lines` on the topic of [`Diagnostic`], as the kernel
+/// `inner`. A diagnostic that fails to publish is lost with the lines lost before it, and the
+/// component's next diagnostic counts them ([`Inner::lose`]).
+pub(crate) async fn publish_diagnostics(
+    inner: Weak<Inner>,
+    mut lines: mpsc::Receiver<Diagnostic>,
+    database: Routed,
+) {
     let diagnostics = Topic::<Diagnostic, Routed>::from(database);
     while let Some(diagnostic) = lines.recv().await {
         if let Err(error) = diagnostics.publish(&diagnostic).await {
             tracing::debug!("failed to publish a diagnostic: {error}");
+            if let Some(inner) = inner.upgrade() {
+                inner.lose(&diagnostic.component, diagnostic.lost + 1);
+            }
         }
     }
 }
