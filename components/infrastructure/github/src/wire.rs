@@ -195,10 +195,10 @@ impl Repository {
             ("has_wiki", self.has_wiki.map(Value::Bool)),
             ("archived", self.archived.map(Value::Bool)),
         ];
-        let held = fields
+        let present = fields
             .into_iter()
             .filter_map(|(field, value)| Some((field.to_owned(), value?)));
-        Value::Object(held.collect())
+        Value::Object(present.collect())
     }
 }
 

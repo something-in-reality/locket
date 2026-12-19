@@ -42,7 +42,7 @@ pub struct Stamp {
     /// Where the ESP is, once the partition table names it.
     esp: Option<Range<u64>>,
     /// The ESP's bytes taken.
-    held: Blocks,
+    buffered: Blocks,
 }
 
 impl Stamp {
@@ -53,7 +53,7 @@ impl Stamp {
             taken: 0,
             head: Vec::new(),
             esp: None,
-            held: Blocks::default(),
+            buffered: Blocks::default(),
         }
     }
 
@@ -73,7 +73,7 @@ impl Stamp {
         match esp(&self.head)? {
             None => Ok(Vec::new()),
             Some(esp) => {
-                self.held = Blocks::new(esp.end - esp.start);
+                self.buffered = Blocks::new(esp.end - esp.start);
                 self.esp = Some(esp);
                 let head = std::mem::take(&mut self.head);
                 self.pass(0, &head)
@@ -112,11 +112,11 @@ impl Stamp {
         }
         let (from, to) = (start.max(esp.start), end.min(esp.end));
         if from < to {
-            self.held.put(from - esp.start, slice(from, to));
+            self.buffered.put(from - esp.start, slice(from, to));
             if to == esp.end {
-                let mut held = std::mem::take(&mut self.held);
-                write(&mut held, &self.credential)?;
-                runs.extend(held.runs(esp.start));
+                let mut buffered = std::mem::take(&mut self.buffered);
+                write(&mut buffered, &self.credential)?;
+                runs.extend(buffered.runs(esp.start));
             }
         }
         if end > esp.end {
@@ -290,12 +290,12 @@ mod tests {
             .map(|entry| entry.expect("an entry").file_name())
             .collect();
         names.sort();
-        let held = root.open_file(CREDENTIAL).ok().map(|mut file| {
-            let mut held = Vec::new();
-            file.read_to_end(&mut held).expect("its bytes");
-            held
+        let credential = root.open_file(CREDENTIAL).ok().map(|mut file| {
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).expect("its bytes");
+            bytes
         });
-        (names, held)
+        (names, credential)
     }
 
     /// Returns a raw GPT disk of [`DISK`] bytes whose one partition, of `kind`, is a FAT volume
@@ -349,9 +349,9 @@ mod tests {
             assert_eq!(written[..esp.start as usize], disk[..esp.start as usize]);
             assert_eq!(written[esp.end as usize..], disk[esp.end as usize..]);
             let volume = Cursor::new(written[esp.start as usize..esp.end as usize].to_vec());
-            let (names, held) = read(volume);
+            let (names, credential) = read(volume);
             assert_eq!(names, ["loader", "old"]);
-            assert_eq!(held.as_deref(), Some(&b"credential"[..]));
+            assert_eq!(credential.as_deref(), Some(&b"credential"[..]));
         }
     }
 

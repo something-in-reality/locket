@@ -7,7 +7,7 @@
 use http::Method;
 use infrastructure::disk::Stamp;
 use infrastructure::image::Image;
-use infrastructure::{Held, Kind};
+use infrastructure::{Found, Kind};
 use locket::schema;
 use locket::schema::provider::Resource;
 use locket::schema::provider::machine as machines;
@@ -182,8 +182,8 @@ impl Project {
         Ok(machine::addressed(&self.listed().await?, &self.locket))
     }
 
-    /// Creates or changes the machine of `host` to match `stated`, using `provision` if its
-    /// instance is created, or deletes the machine if `stated` is `None`. Performs each of
+    /// Creates or changes the machine of `host` to match `configured`, using `provision` if its
+    /// instance is created, or deletes the machine if `configured` is `None`. Performs each of
     /// [`machine::steps`] from `listed`, the project's resources as the plan read them, in order.
     ///
     /// # Panics
@@ -195,11 +195,11 @@ impl Project {
         &self,
         listed: &machine::Listed,
         host: &str,
-        stated: Option<&Machine>,
+        configured: Option<&Machine>,
         mut provision: Option<Provision>,
     ) -> Result<()> {
-        for step in &machine::steps(host, stated, listed, &self.locket)? {
-            self.take(step, stated, &mut provision).await?;
+        for step in &machine::steps(host, configured, listed, &self.locket)? {
+            self.take(step, configured, &mut provision).await?;
         }
         Ok(())
     }
@@ -219,7 +219,8 @@ impl Project {
         machine: Option<&Machine>,
         provision: &mut Option<Provision>,
     ) -> Result<()> {
-        let stated = || machine.expect("steps upload and make an instance of a stated machine");
+        let configured =
+            || machine.expect("steps upload and create an instance of a configured machine");
         let client = &self.client;
         let compute = |path: &str| client.compute(path);
         match step {
@@ -277,12 +278,12 @@ impl Project {
                 let address: Option<wire::Address> = client.find(&url).await?;
                 let address =
                     address
-                        .and_then(|held| held.address)
+                        .and_then(|found| found.address)
                         .ok_or_else(|| Error::Unaddressed {
                             address: name.clone(),
                         })?;
                 let instance = machine::insert(
-                    stated(),
+                    configured(),
                     settings,
                     &self.locket,
                     client.project(),
@@ -378,8 +379,8 @@ impl Kind for Instances {
         machine::resource(machine)
     }
 
-    fn as_stated(held: &Machine, stated: &Machine) -> Machine {
-        machine::as_stated(held, stated)
+    fn as_configured(existing: &Machine, configured: &Machine) -> Machine {
+        machine::as_configured(existing, configured)
     }
 
     fn replaces(from: &Machine, to: &Machine) -> bool {
@@ -388,12 +389,12 @@ impl Kind for Instances {
 
     async fn list(
         project: &Project,
-        stated: &[Machine],
-    ) -> schema::Result<(Vec<Held<Machine>>, machine::Listed)> {
+        configured: &[Machine],
+    ) -> schema::Result<(Vec<Found<Machine>>, machine::Listed)> {
         let listed = project.listed().await?;
-        machine::check(stated, &listed, &project.locket)?;
-        let held = machine::machines(&listed, &project.locket);
-        Ok((held.into_iter().map(Held::owned).collect(), listed))
+        machine::check(configured, &listed, &project.locket)?;
+        let existing = machine::machines(&listed, &project.locket);
+        Ok((existing.into_iter().map(Found::owned).collect(), listed))
     }
 
     async fn create(
@@ -449,12 +450,12 @@ impl Kind for Buckets {
         bucket::resource(stored)
     }
 
-    async fn list(project: &Project, _: &[Stored]) -> schema::Result<(Vec<Held<Stored>>, ())> {
+    async fn list(project: &Project, _: &[Stored]) -> schema::Result<(Vec<Found<Stored>>, ())> {
         let buckets = project.client.buckets().await?;
-        let held = buckets
+        let found = buckets
             .iter()
-            .map(|held| bucket::held(held, &project.locket));
-        Ok((held.collect(), ()))
+            .map(|listed| bucket::found(listed, &project.locket));
+        Ok((found.collect(), ()))
     }
 
     async fn create(project: &Project, (): &(), stored: &Stored, (): ()) -> schema::Result<()> {

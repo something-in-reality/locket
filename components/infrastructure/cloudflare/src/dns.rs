@@ -150,13 +150,13 @@ impl Value {
         })
     }
 
-    /// Reads the data of `held`, a record of type `kind` as Cloudflare stores it.
-    fn held(kind: Kind, held: &DnsRecord) -> Option<Value> {
-        let data = held.data.as_ref();
+    /// Reads the data of `stored`, a record of type `kind` as Cloudflare stores it.
+    fn read(kind: Kind, stored: &DnsRecord) -> Option<Value> {
+        let data = stored.data.as_ref();
         Some(match kind {
             Kind::Mx => Value::Mx {
-                preference: held.priority.unwrap_or_default(),
-                exchange: normal(&held.content),
+                preference: stored.priority.unwrap_or_default(),
+                exchange: normal(&stored.content),
             },
             Kind::Srv => match data {
                 Some(Data {
@@ -166,12 +166,14 @@ impl Value {
                     target: Some(target),
                     ..
                 }) => Value::Srv {
-                    priority: priority.or(held.priority).unwrap_or_default(),
+                    priority: priority.or(stored.priority).unwrap_or_default(),
                     weight: *weight,
                     port: *port,
                     target: normal(target),
                 },
-                _ => Value::parse(kind, &format!("{} {}", held.priority?, held.content)).ok()?,
+                _ => {
+                    Value::parse(kind, &format!("{} {}", stored.priority?, stored.content)).ok()?
+                }
             },
             Kind::Caa => match data {
                 Some(Data {
@@ -184,7 +186,7 @@ impl Value {
                     tag: tag.to_ascii_lowercase(),
                     value: value.clone(),
                 },
-                _ => Value::parse(kind, &held.content).ok()?,
+                _ => Value::parse(kind, &stored.content).ok()?,
             },
             Kind::Tlsa => match data {
                 Some(Data {
@@ -199,10 +201,10 @@ impl Value {
                     matching_type: *matching_type,
                     certificate: certificate.to_ascii_lowercase(),
                 },
-                _ => Value::parse(kind, &held.content).ok()?,
+                _ => Value::parse(kind, &stored.content).ok()?,
             },
             Kind::A | Kind::Aaaa | Kind::Cname | Kind::Ns | Kind::Txt => {
-                Value::parse(kind, &held.content).ok()?
+                Value::parse(kind, &stored.content).ok()?
             }
         })
     }
@@ -338,26 +340,26 @@ pub(crate) fn canonical(record: &Record) -> Result<Record, Error> {
     })
 }
 
-/// Returns `held` as a record, or `None` if its type is not one that locket can declare.
-pub(crate) fn held(held: &DnsRecord) -> Option<Record> {
-    let kind = held.kind.parse().ok()?;
-    let value = Value::held(kind, held)?;
+/// Returns `stored` as a record, or `None` if its type is not one that locket can declare.
+pub(crate) fn read(stored: &DnsRecord) -> Option<Record> {
+    let kind = stored.kind.parse().ok()?;
+    let value = Value::read(kind, stored)?;
     Some(Record {
-        name: normal(&held.name),
+        name: normal(&stored.name),
         kind,
         value: value.to_string(),
     })
 }
 
-/// Returns whether the locket `locket` created `held`, that is, whether its comment is the
+/// Returns whether the locket `locket` created `stored`, that is, whether its comment is the
 /// locket's owner text.
-pub(crate) fn owned(held: &DnsRecord, locket: &Id<Locket>) -> bool {
-    (held.comment.as_deref()).is_some_and(|comment| infrastructure::is_owner(comment, locket))
+pub(crate) fn owned(stored: &DnsRecord, locket: &Id<Locket>) -> bool {
+    (stored.comment.as_deref()).is_some_and(|comment| infrastructure::is_owner(comment, locket))
 }
 
-/// Returns whether `held` is owned by the locket `locket` and equals `record` in canonical form.
-pub(crate) fn is(held: &DnsRecord, record: &Record, locket: &Id<Locket>) -> bool {
-    owned(held, locket) && self::held(held).as_ref() == Some(record)
+/// Returns whether `stored` is owned by the locket `locket` and equals `record` in canonical form.
+pub(crate) fn is(stored: &DnsRecord, record: &Record, locket: &Id<Locket>) -> bool {
+    owned(stored, locket) && read(stored).as_ref() == Some(record)
 }
 
 /// Returns `record` in canonical form, as written by a create or a change, with `mark` as its
@@ -538,7 +540,7 @@ mod tests {
                 data: written.data,
                 comment: Some(written.comment),
             };
-            prop_assert_eq!(Value::held(kind, &stored), Some(value));
+            prop_assert_eq!(Value::read(kind, &stored), Some(value));
         }
     }
 

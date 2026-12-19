@@ -93,7 +93,7 @@ pub(crate) struct Tables {
 impl Settings {
     /// Returns the things the settings declare for the owner `login`: its organization, each member,
     /// and each repository with its own settings overriding the shared ones.
-    pub(crate) fn stated(&self, login: &str) -> Vec<Resource> {
+    pub(crate) fn configured(&self, login: &str) -> Vec<Resource> {
         let organization = (self.organization.iter())
             .map(|organization| resource(ORGANIZATION, login, &fields(organization)));
         let members = (self.members.iter().flatten())
@@ -228,7 +228,7 @@ impl Repository {
 
 /// The owner's current contents of the tables its settings declare.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Held {
+pub(crate) struct Contents {
     /// The organization's settings, if they are configured.
     pub(crate) organization: Option<Value>,
     /// Each member and its role, if the settings declare the members.
@@ -237,9 +237,9 @@ pub(crate) struct Held {
     pub(crate) repositories: Vec<(String, Value)>,
 }
 
-/// Returns whether `stated` lists the thing of `kind` named `name`, ignoring case.
-fn listed(stated: &[Resource], kind: &str, name: &str) -> bool {
-    stated
+/// Returns whether `configured` lists the thing of `kind` named `name`, ignoring case.
+fn listed(configured: &[Resource], kind: &str, name: &str) -> bool {
+    configured
         .iter()
         .any(|thing| thing.kind == kind && thing.name.eq_ignore_ascii_case(name))
 }
@@ -249,52 +249,56 @@ fn archived(value: &Value) -> bool {
     value[ARCHIVED] == json!(true)
 }
 
-/// Returns the things that currently exist for an owner whose current contents are `held`, given
-/// `stated`, the things its settings declare, and `tables`, the tables they declare. The result
-/// contains each declared thing that exists, under the name the settings use, and each member or
-/// repository missing from a declared table.
-pub(crate) fn holds(stated: &[Resource], tables: Tables, held: &Held) -> Vec<Resource> {
-    let mut holds = Vec::new();
-    for thing in stated {
+/// Returns the things that currently exist for an owner whose current contents are `contents`,
+/// given `configured`, the things its settings declare, and `tables`, the tables they declare. The
+/// result contains each declared thing that exists, under the name the settings use, and each
+/// member or repository missing from a declared table.
+pub(crate) fn existing(
+    configured: &[Resource],
+    tables: Tables,
+    contents: &Contents,
+) -> Vec<Resource> {
+    let mut existing = Vec::new();
+    for thing in configured {
         let value = match thing.kind.as_str() {
-            ORGANIZATION => held.organization.clone(),
-            MEMBER => (held.members.iter())
+            ORGANIZATION => contents.organization.clone(),
+            MEMBER => (contents.members.iter())
                 .find(|(user, _)| user.eq_ignore_ascii_case(&thing.name))
                 .map(|(_, role)| json!({ "role": role })),
-            _ => (held.repositories.iter())
+            _ => (contents.repositories.iter())
                 .find(|(name, _)| name.eq_ignore_ascii_case(&thing.name))
-                .map(|(_, held)| held.clone()),
+                .map(|(_, value)| value.clone()),
         };
         if let Some(value) = value {
-            holds.push(resource(&thing.kind, &thing.name, &value));
+            existing.push(resource(&thing.kind, &thing.name, &value));
         }
     }
     if tables.members {
-        let unlisted = (held.members.iter())
-            .filter(|(user, _)| !listed(stated, MEMBER, user))
+        let unlisted = (contents.members.iter())
+            .filter(|(user, _)| !listed(configured, MEMBER, user))
             .map(|(user, role)| resource(MEMBER, user, &json!({ "role": role })));
-        holds.extend(unlisted);
+        existing.extend(unlisted);
     }
     if tables.repositories {
-        let unlisted = (held.repositories.iter())
-            .filter(|(name, _)| !listed(stated, REPOSITORY, name))
-            .map(|(name, held)| resource(REPOSITORY, name, held));
-        holds.extend(unlisted);
+        let unlisted = (contents.repositories.iter())
+            .filter(|(name, _)| !listed(configured, REPOSITORY, name))
+            .map(|(name, value)| resource(REPOSITORY, name, value));
+        existing.extend(unlisted);
     }
-    holds
+    existing
 }
 
-/// Returns `held` as read through `stated`, the thing the settings declare under the same name.
-/// A repository that is archived and that the settings declare archived is compared by its
-/// `archived` field only, so `stated` is returned. Any other thing is read by the fields the
+/// Returns `existing` as read through `configured`, the thing the settings declare under the same
+/// name. A repository that is archived and that the settings declare archived is compared by its
+/// `archived` field only, so `configured` is returned. Any other thing is read by the fields the
 /// settings configure
 /// ([`read`]).
-pub(crate) fn as_stated(held: &Resource, stated: &Resource) -> Resource {
-    let stated_archived = |thing: &Resource| state(thing).is_ok_and(|value| archived(&value));
-    if held.kind == REPOSITORY && stated_archived(held) && stated_archived(stated) {
-        return stated.clone();
+pub(crate) fn as_configured(existing: &Resource, configured: &Resource) -> Resource {
+    let is_archived = |thing: &Resource| state(thing).is_ok_and(|value| archived(&value));
+    if existing.kind == REPOSITORY && is_archived(existing) && is_archived(configured) {
+        return configured.clone();
     }
-    read(held, stated)
+    read(existing, configured)
 }
 
 #[cfg(test)]
@@ -304,7 +308,7 @@ mod tests {
     use infrastructure::account::{resource, state};
     use serde_json::json;
 
-    use super::{Held, MEMBER, REPOSITORY, Role, Settings, Tables, as_stated, holds};
+    use super::{Contents, MEMBER, REPOSITORY, Role, Settings, Tables, as_configured, existing};
     use crate::error::Error;
 
     /// Returns the settings of the owner `acme` from `json`.
@@ -330,19 +334,19 @@ mod tests {
             "repository": { "visibility": "private", "has_wiki": false },
             "repositories": { "site": { "visibility": "public" } },
         }));
-        let stated = parsed.expect("valid settings").stated("acme");
+        let configured = parsed.expect("valid settings").configured("acme");
         let fields = json!({ "visibility": "public", "has_wiki": false, "archived": false });
-        assert_eq!(stated, [resource(REPOSITORY, "site", &fields)]);
+        assert_eq!(configured, [resource(REPOSITORY, "site", &fields)]);
     }
 
     #[test]
-    fn a_member_or_repository_missing_from_a_declared_table_is_held() {
-        let stated = [resource(MEMBER, "alice", &json!({ "role": "admin" }))];
+    fn a_member_or_repository_missing_from_a_declared_table_is_listed_as_existing() {
+        let configured = [resource(MEMBER, "alice", &json!({ "role": "admin" }))];
         let tables = Tables {
             members: true,
             repositories: false,
         };
-        let held = Held {
+        let contents = Contents {
             organization: None,
             members: vec![
                 ("Alice".to_owned(), Role::Admin),
@@ -350,8 +354,8 @@ mod tests {
             ],
             repositories: vec![("site".to_owned(), json!({ "archived": false }))],
         };
-        let held = holds(&stated, tables, &held);
-        let names: Vec<(&str, &str)> = (held.iter())
+        let existing = existing(&configured, tables, &contents);
+        let names: Vec<(&str, &str)> = (existing.iter())
             .map(|thing| (thing.kind.as_str(), thing.name.as_str()))
             .collect();
         assert_eq!(names, [(MEMBER, "alice"), (MEMBER, "bob")]);
@@ -359,32 +363,32 @@ mod tests {
 
     #[test]
     fn an_archived_repository_configured_archived_is_compared_by_archived_alone() {
-        let held = resource(
+        let existing = resource(
             REPOSITORY,
             "old",
             &json!({ "archived": true, "has_wiki": true }),
         );
-        let stated = resource(
+        let configured = resource(
             REPOSITORY,
             "old",
             &json!({ "archived": true, "has_wiki": false }),
         );
-        assert_eq!(as_stated(&held, &stated), stated);
+        assert_eq!(as_configured(&existing, &configured), configured);
     }
 
     #[test]
     fn a_repository_configured_unarchived_is_compared_by_its_fields() {
-        let held = resource(
+        let existing = resource(
             REPOSITORY,
             "site",
             &json!({ "archived": true, "has_wiki": true }),
         );
-        let stated = resource(
+        let configured = resource(
             REPOSITORY,
             "site",
             &json!({ "archived": false, "has_wiki": false }),
         );
-        let read = state(&as_stated(&held, &stated)).expect("a JSON state");
+        let read = state(&as_configured(&existing, &configured)).expect("a JSON state");
         assert_eq!(read, json!({ "archived": true, "has_wiki": true }));
     }
 }

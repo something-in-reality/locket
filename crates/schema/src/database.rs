@@ -91,7 +91,7 @@ pub trait Database {
     fn undecodable(topic: &TopicName, bookmark: Offset, error: &postcard::Error);
 
     /// Returns whether `error` is transient: an operation that failed with it may succeed if
-    /// repeated, and a subscription that ended with it is made again ([`Followed`]).
+    /// repeated, and a subscription that ended with it is created again ([`Followed`]).
     fn is_transient(error: &Self::Error) -> bool;
 }
 
@@ -416,8 +416,8 @@ pub enum Item<V = Vec<u8>> {
     /// An event of the topic.
     Event(Record<V>),
     /// Every event of the subscription at or before this offset has been yielded. One bookmark
-    /// follows the events the topic held when the subscription was admitted, and one follows each
-    /// batch read after that; each is above the one before.
+    /// follows the events the topic contained when the subscription was admitted, and one follows
+    /// each batch read after that; each is above the one before.
     Bookmark(Offset),
 }
 

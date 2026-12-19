@@ -235,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn a_name_of_an_edge_being_made_is_pending() {
+    fn a_name_of_an_edge_being_created_is_pending() {
         let fixture = Fixture::new();
         let awaited = BTreeSet::from([EXETER]);
         let addressed = fixture.manifest().records(&BTreeMap::new(), &awaited);

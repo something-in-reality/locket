@@ -67,7 +67,7 @@ impl Accounts for Component {
     async fn plan(account: Account) -> std::result::Result<Vec<Change>, types::Error> {
         let settings = settings(&account)?;
         let zone = zone(&account)?;
-        infrastructure::plan::<Things>(&zone, &settings.stated(zone.name())).await
+        infrastructure::plan::<Things>(&zone, &settings.configured(zone.name())).await
     }
 
     async fn apply(
@@ -76,8 +76,8 @@ impl Accounts for Component {
     ) -> std::result::Result<Outcome, types::Error> {
         let settings = settings(&account)?;
         let zone = zone(&account)?;
-        let stated = settings.stated(zone.name());
-        infrastructure::apply::<Things>(&zone, &stated, &consented, ()).await
+        let configured = settings.configured(zone.name());
+        infrastructure::apply::<Things>(&zone, &configured, &consented, ()).await
     }
 }
 

@@ -181,7 +181,7 @@ let
   # public ports; each part of its `modules` and of its users, refused by the module system where
   # of another class; and, with users, hjem placing their parts' and their own `home/`.
   #
-  # A guest's disk is made from its platform's image, and its credential is the systemd
+  # A guest's disk is created from its platform's image, and its credential is the systemd
   # credential `locket` that its kernel loads from its ESP (nixos.nix). The command seals the
   # credential to the Mac, whose `nix-darwin` places it at `credentialOf` in
   # `locket.secretsDirectory`, as the Mac's `evaluated` names it; the hypervisor's activation reads

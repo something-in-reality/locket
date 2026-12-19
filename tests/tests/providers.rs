@@ -79,14 +79,14 @@ fn a_plan_after_a_deploy_is_empty_and_nothing_foreign_changes() {
             .start()
             .await;
         sim.cloudflare()
-            .hold("A", "www.example.org", "192.0.2.1", None);
+            .add("A", "www.example.org", "192.0.2.1", None);
         sim.cloudflare()
             .settings
             .insert("ssl".to_owned(), json!("full"));
         sim.github()
             .members
             .insert("bob".to_owned(), "member".to_owned());
-        sim.github().hold("old", false);
+        sim.github().add("old", false);
         let link = format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}");
         let other = json!({ "name": "other", "zone": format!("{link}/zones/australia-southeast1-b"),
             "machineType": format!("{link}/zones/australia-southeast1-b/machineTypes/e2-small"),

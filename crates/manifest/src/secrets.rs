@@ -244,7 +244,7 @@ mod tests {
     use crate::*;
 
     #[test]
-    fn an_unowned_secret_is_held_by_a_part_of_the_host() {
+    fn an_unowned_secret_is_stored_by_a_part_of_the_host() {
         let mut fixture = Fixture::new();
         let sync = "modules/base/host/secrets/sync-key.secret"
             .parse()
@@ -277,7 +277,7 @@ mod tests {
     }
 
     #[test]
-    fn a_secret_held_by_two_parts_is_refused() {
+    fn a_secret_stored_by_two_parts_is_refused() {
         let mut fixture = Fixture::new();
         let file = |path: &str| path.parse::<SecretFile>().expect("a sealed file");
         let base = file("modules/base/host/secrets/resend-key.secret");
@@ -303,7 +303,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unread_or_unheld_secret_is_noted() {
+    fn an_unread_or_missing_secret_is_noted() {
         let mut fixture = Fixture::new();
         let file = |path: &str| path.parse::<SecretFile>().expect("a sealed file");
         let unread = file("modules/web/site/secrets/unused.secret");

@@ -271,12 +271,12 @@ in
               vendor = mkOption {
                 type = types.str;
                 example = "google-cloud";
-                description = "The vendor whose provider makes the bucket, of `accounts`.";
+                description = "The vendor whose provider creates the bucket, of `accounts`.";
               };
               account = mkOption {
                 type = types.str;
                 example = "acme";
-                description = "The account of the vendor it is made in, of `accounts.<vendor>`.";
+                description = "The account of the vendor it is created in, of `accounts.<vendor>`.";
               };
               directory = mkOption {
                 type = types.str;

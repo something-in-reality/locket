@@ -126,7 +126,7 @@ impl Session {
         let stdin = io::stdin();
         let raw = if argv.is_empty() && termios::isatty(&stdin) {
             let size = termios::tcgetwinsize(&stdin).map_err(terminal)?;
-            let held = termios::tcgetattr(&stdin).map_err(terminal)?;
+            let current = termios::tcgetattr(&stdin).map_err(terminal)?;
             // If `TERM` is unset, it is sent empty, as OpenSSH does.
             let term = std::env::var("TERM").unwrap_or_default();
             channel
@@ -137,7 +137,7 @@ impl Session {
                     size.ws_row.into(),
                     size.ws_xpixel.into(),
                     size.ws_ypixel.into(),
-                    &modes(&held),
+                    &modes(&current),
                 )
                 .await
                 .map_err(Error::Session)?;
@@ -153,7 +153,7 @@ impl Session {
                     }
                 }
             });
-            Some(Raw::enter(held)?)
+            Some(Raw::enter(current)?)
         } else {
             None
         };
@@ -372,9 +372,9 @@ fn terminal(error: impl Into<io::Error>) -> Error {
     Error::Terminal(error.into())
 }
 
-/// Returns the control characters of `held`, the local terminal's modes, encoded as SSH terminal
+/// Returns the control characters of `current`, the local terminal's modes, encoded as SSH terminal
 /// modes, in the form OpenSSH sends them with a terminal request.
-fn modes(held: &Termios) -> Vec<(Pty, u32)> {
+fn modes(current: &Termios) -> Vec<(Pty, u32)> {
     [
         (Pty::VINTR, SpecialCodeIndex::VINTR),
         (Pty::VQUIT, SpecialCodeIndex::VQUIT),
@@ -392,7 +392,7 @@ fn modes(held: &Termios) -> Vec<(Pty, u32)> {
         (Pty::VDISCARD, SpecialCodeIndex::VDISCARD),
     ]
     .into_iter()
-    .map(|(mode, index)| (mode, control(held.special_codes[index])))
+    .map(|(mode, index)| (mode, control(current.special_codes[index])))
     .collect()
 }
 
@@ -407,23 +407,23 @@ fn control(code: u8) -> u32 {
 
 /// The local terminal in raw mode. Dropping it restores the terminal's previous modes.
 struct Raw {
-    held: Termios,
+    previous: Termios,
 }
 
 impl Raw {
-    /// Puts the terminal on standard input, whose current modes are `held`, in raw mode.
-    fn enter(held: Termios) -> Result<Raw> {
-        let mut raw = held.clone();
+    /// Puts the terminal on standard input, whose current modes are `previous`, in raw mode.
+    fn enter(previous: Termios) -> Result<Raw> {
+        let mut raw = previous.clone();
         raw.make_raw();
         termios::tcsetattr(io::stdin(), OptionalActions::Drain, &raw).map_err(terminal)?;
-        Ok(Raw { held })
+        Ok(Raw { previous })
     }
 }
 
 impl Drop for Raw {
     fn drop(&mut self) {
         // If restoring fails, the terminal is gone and has no modes to restore.
-        let _ = termios::tcsetattr(io::stdin(), OptionalActions::Drain, &self.held);
+        let _ = termios::tcsetattr(io::stdin(), OptionalActions::Drain, &self.previous);
     }
 }
 

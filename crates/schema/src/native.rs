@@ -21,8 +21,8 @@ pub const DATABASE: Name = Name::from_static("database");
 /// Returns each native component by name, as a declaration lists it: on `hosts` and at the
 /// operator's site, with its world and grants.
 ///
-/// The kernel reads `locket.declaration.v8` and publishes `locket.status.v5` and
-/// `locket.diagnostic.v3`.
+/// The kernel reads [`Envelope::TOPIC`] and publishes [`Status::TOPIC`] and
+/// [`Diagnostic::TOPIC`].
 #[must_use]
 pub fn components(hosts: &[Name]) -> BTreeMap<Name, Component> {
     let component = |world: World, grants: Grants| Component {

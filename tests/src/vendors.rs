@@ -53,10 +53,13 @@ pub(crate) fn tokens(locket: &manifest::Locket) -> BTreeMap<Name, String> {
         ("google-cloud", google.to_string()),
         ("github", GITHUB_TOKEN.to_owned()),
     ];
-    let held = tokens
+    let tokens = tokens
         .into_iter()
         .map(|(vendor, token)| (Name::from_static(vendor), token));
-    held.filter(|(vendor, _)| (locket.accounts.get(vendor)).is_some_and(|held| !held.is_empty()))
+    tokens
+        .filter(|(vendor, _)| {
+            (locket.accounts.get(vendor)).is_some_and(|accounts| !accounts.is_empty())
+        })
         .collect()
 }
 
@@ -161,7 +164,7 @@ impl Default for Cloudflare {
 
 impl Cloudflare {
     /// Adds a record to [`ZONE`] with the comment `comment`.
-    pub fn hold(&mut self, kind: &str, name: &str, content: &str, comment: Option<&str>) {
+    pub fn add(&mut self, kind: &str, name: &str, content: &str, comment: Option<&str>) {
         self.next += 1;
         let id = format!("r{}", self.next);
         let record = json!({ "id": id, "zone_id": "z1", "type": kind, "name": name, "content": content, "ttl": 1, "comment": comment });
@@ -199,7 +202,7 @@ impl Cloudflare {
             answer(StatusCode::OK, &body)
         };
         let segments: Vec<&str> = path.split('/').collect();
-        let held = |zone: &str| self.zones.iter().any(|(id, _)| id == zone);
+        let exists = |zone: &str| self.zones.iter().any(|(id, _)| id == zone);
         match (request.method().clone(), segments.as_slice()) {
             (Method::GET, ["zones"]) => list(
                 self.zones
@@ -228,21 +231,21 @@ impl Cloudflare {
             }
             (Method::GET, ["zones", "z1", "bot_management"]) => ok(self.bot_management.clone()),
             (Method::PUT, ["zones", "z1", "bot_management"]) => {
-                if let (Some(held), Value::Object(fields)) =
+                if let (Some(existing), Value::Object(fields)) =
                     (self.bot_management.as_object_mut(), body(request))
                 {
-                    held.extend(fields);
+                    existing.extend(fields);
                 }
                 ok(self.bot_management.clone())
             }
-            (Method::GET, ["zones", zone, "dns_records"]) if held(zone) => list(
+            (Method::GET, ["zones", zone, "dns_records"]) if exists(zone) => list(
                 self.records
                     .iter()
                     .filter(|record| record["zone_id"] == *zone)
                     .cloned()
                     .collect(),
             ),
-            (Method::POST, ["zones", zone, "dns_records"]) if held(zone) => {
+            (Method::POST, ["zones", zone, "dns_records"]) if exists(zone) => {
                 let written = body(request);
                 self.next += 1;
                 let mut record = written.clone();
@@ -601,12 +604,12 @@ impl Google {
                 }
             }
             "addresses" => {
-                let held: Vec<&Value> = self
+                let assigned: Vec<&Value> = self
                     .resources(collection)
                     .map(|it| &it["address"])
                     .collect();
                 let mut free = (7..).map(|host| json!(format!("203.0.113.{host}")));
-                let free = free.find(|address| !held.contains(&address));
+                let free = free.find(|address| !assigned.contains(&address));
                 resource["address"] = free.expect("an address is free");
             }
             _ => {}
@@ -772,12 +775,12 @@ impl Google {
                 };
                 bytes.extend_from_slice(request.body());
                 if range.ends_with("/*") {
-                    let held = format!("bytes=0-{}", bytes.len() - 1);
+                    let received = format!("bytes=0-{}", bytes.len() - 1);
                     self.uploads.insert(id, (bucket, object, bytes));
                     let mut response = empty(StatusCode::PERMANENT_REDIRECT);
                     response.headers_mut().insert(
                         header::RANGE,
-                        held.parse().expect("a range is a header's value"),
+                        received.parse().expect("a range is a header's value"),
                     );
                     return response;
                 }
@@ -833,7 +836,7 @@ fn missing() -> http::Response<Bytes> {
 
 impl Github {
     /// Adds the repository `name`, archived if `archived` is true.
-    pub fn hold(&mut self, name: &str, archived: bool) {
+    pub fn add(&mut self, name: &str, archived: bool) {
         let repository = json!({
             "id": self.repositories.len() + 1, "name": name, "private": false,
             "visibility": "public", "description": null, "has_issues": true,
@@ -868,17 +871,17 @@ impl Github {
             (Method::GET, ["users", _]) => missing(),
             (Method::GET, ["orgs", OWNER]) => ok(&self.organization),
             (Method::PATCH, ["orgs", OWNER]) => {
-                if let (Some(held), Value::Object(fields)) =
+                if let (Some(existing), Value::Object(fields)) =
                     (self.organization.as_object_mut(), body(request))
                 {
-                    held.extend(fields);
+                    existing.extend(fields);
                 }
                 ok(&self.organization)
             }
             (Method::GET, ["orgs", OWNER, "members"]) => {
                 let role = query.get("role").cloned().unwrap_or_default();
                 let members: Vec<Value> = (self.members.iter())
-                    .filter(|(_, held)| **held == role)
+                    .filter(|(_, current)| **current == role)
                     .map(|(login, _)| json!({ "login": login, "type": "User" }))
                     .collect();
                 ok(&json!(members))
@@ -897,8 +900,8 @@ impl Github {
                     .unwrap_or("member")
                     .to_owned();
                 let state = match self.members.get_mut(*user) {
-                    Some(held) => {
-                        held.clone_from(&role);
+                    Some(current) => {
+                        current.clone_from(&role);
                         "active"
                     }
                     None => {
@@ -909,11 +912,11 @@ impl Github {
                 ok(&json!({ "role": role, "state": state }))
             }
             (Method::DELETE, ["orgs", OWNER, "memberships", user]) => {
-                let held = self
+                let removed = self
                     .members
                     .remove(*user)
                     .or(self.invitations.remove(*user));
-                match held {
+                match removed {
                     Some(_) => empty(StatusCode::NO_CONTENT),
                     None => missing(),
                 }
@@ -926,8 +929,11 @@ impl Github {
                     .as_str()
                     .unwrap_or_default()
                     .to_owned();
-                self.hold(&name, false);
-                let repository = self.repositories.get_mut(&name).expect("held");
+                self.add(&name, false);
+                let repository = self
+                    .repositories
+                    .get_mut(&name)
+                    .expect("the repository just added");
                 repository["private"] = json!(true);
                 repository["visibility"] = json!("private");
                 let repository = repository.clone();
@@ -964,8 +970,8 @@ impl Github {
                     }
                     repository["private"] = json!(visibility != "public");
                 }
-                if let Some(held) = repository.as_object_mut() {
-                    held.extend(fields);
+                if let Some(existing) = repository.as_object_mut() {
+                    existing.extend(fields);
                 }
                 ok(repository)
             }
@@ -1034,9 +1040,9 @@ pub(crate) fn credential<V: std::io::Read + std::io::Write + std::io::Seek>(volu
         .root_dir()
         .open_file(infrastructure::disk::CREDENTIAL)
         .expect("the credential's file");
-    let mut held = Vec::new();
-    file.read_to_end(&mut held).expect("its bytes");
-    held
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).expect("its bytes");
+    bytes
 }
 
 /// Returns the bytes of the ESP of `disk`, a raw GPT disk.

@@ -264,7 +264,7 @@ pub(crate) struct Order {
     challenge: &'static str,
     chain: Option<String>,
     /// The certificate request of the order's finalization, while the finalization is paused.
-    inner: Option<Vec<u8>>,
+    pending: Option<Vec<u8>>,
 }
 
 /// The stand-in's state: the accounts' keys as JWKs, the orders, the issued chains, the number of
@@ -638,7 +638,7 @@ impl Directory {
                 authorization: "pending",
                 challenge: "pending",
                 chain: None,
-                inner: None,
+                pending: None,
             });
             let body = order_json(&inner.orders[index], index).to_string();
             return (
@@ -689,7 +689,7 @@ impl Directory {
                 }
                 if inner.holding {
                     inner.orders[index].status = "processing";
-                    inner.orders[index].inner = Some(csr);
+                    inner.orders[index].pending = Some(csr);
                 } else {
                     self.finalize(inner, index, csr);
                 }
@@ -714,7 +714,7 @@ impl Directory {
         let mut inner = self.inner.lock();
         inner.holding = false;
         for index in 0..inner.orders.len() {
-            if let Some(csr) = inner.orders[index].inner.take() {
+            if let Some(csr) = inner.orders[index].pending.take() {
                 self.finalize(&mut inner, index, csr);
             }
         }

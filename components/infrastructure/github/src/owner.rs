@@ -3,7 +3,7 @@
 
 use http::Method;
 use infrastructure::account::state;
-use infrastructure::{Held, Kind};
+use infrastructure::{Found, Kind};
 use locket::schema;
 use locket::schema::provider::Resource;
 use serde_json::{Map, Value, json};
@@ -53,10 +53,10 @@ impl Owner {
         owner.ok_or_else(|| Error::NoOwner(login.clone()))
     }
 
-    /// Returns the members of the organization, listed by role. Each member in `stated` that is
+    /// Returns the members of the organization, listed by role. Each member in `configured` that is
     /// missing from those lists but has a pending invitation is included with the role of the
     /// invitation.
-    async fn members(&self, stated: &[Resource]) -> Result<Vec<(String, account::Role)>> {
+    async fn members(&self, configured: &[Resource]) -> Result<Vec<(String, account::Role)>> {
         let login = &self.login;
         let mut members = Vec::new();
         for role in [account::Role::Admin, account::Role::Member] {
@@ -65,7 +65,7 @@ impl Owner {
             members.extend(users.into_iter().map(|user| (user.login, role)));
         }
         let listed = |name: &str| (members.iter()).any(|(user, _)| user.eq_ignore_ascii_case(name));
-        let unlisted: Vec<&str> = (stated.iter())
+        let unlisted: Vec<&str> = (configured.iter())
             .filter(|thing| thing.kind == MEMBER && !listed(&thing.name))
             .map(|thing| thing.name.as_str())
             .collect();
@@ -107,29 +107,29 @@ impl Owner {
     /// # Errors
     ///
     /// [`Error::User`] if the settings declare organization tables for a user.
-    async fn read(&self, stated: &[Resource]) -> Result<account::Held> {
+    async fn read(&self, configured: &[Resource]) -> Result<account::Contents> {
         let owner = self.owner().await?;
         if self.settings.is_organization() && !owner.is_organization() {
             return Err(Error::User(self.login.clone()));
         }
-        let mut held = account::Held::default();
-        if stated.iter().any(|thing| thing.kind == ORGANIZATION) {
+        let mut contents = account::Contents::default();
+        if configured.iter().any(|thing| thing.kind == ORGANIZATION) {
             let route = format!("orgs/{}", self.login);
             let organization: wire::Organization =
                 self.client.call(Method::GET, &route, None).await?;
-            held.organization = Some(organization.state());
+            contents.organization = Some(organization.state());
         }
         let tables = self.settings.tables();
         if tables.members {
-            held.members = self.members(stated).await?;
+            contents.members = self.members(configured).await?;
         }
         if tables.repositories {
             let repositories = self.repositories(&owner).await?;
-            held.repositories = (repositories.iter())
+            contents.repositories = (repositories.iter())
                 .map(|repository| (repository.name.clone(), repository.state()))
                 .collect();
         }
-        Ok(held)
+        Ok(contents)
     }
 
     /// Sets `fields` of the repository `name`, in the order GitHub requires: an unarchive, the
@@ -165,7 +165,7 @@ impl Owner {
     /// Creates or updates the thing `to`, whose current state is `from` if it exists.
     async fn make(&self, from: Option<&Resource>, to: &Resource) -> Result<()> {
         let login = &self.login;
-        let stated = state(to)?;
+        let configured = state(to)?;
         let from = from.map(state).transpose()?;
         match to.kind.as_str() {
             ORGANIZATION => {
@@ -173,12 +173,15 @@ impl Owner {
                     change: "create",
                     login: login.clone(),
                 })?;
-                let fields = Value::Object(changed(&from, &stated));
+                let fields = Value::Object(changed(&from, &configured));
                 self.patch(&format!("orgs/{login}"), fields).await
             }
             MEMBER => {
                 let route = format!("orgs/{login}/memberships/{}", to.name);
-                let _: Value = self.client.call(Method::PUT, &route, Some(&stated)).await?;
+                let _: Value = self
+                    .client
+                    .call(Method::PUT, &route, Some(&configured))
+                    .await?;
                 Ok(())
             }
             REPOSITORY => {
@@ -192,7 +195,7 @@ impl Owner {
                     let _: Value = self.client.call(Method::POST, &route, Some(&body)).await?;
                 }
                 let from = from.unwrap_or_else(|| json!({}));
-                self.edit(&to.name, changed(&from, &stated)).await
+                self.edit(&to.name, changed(&from, &configured)).await
             }
             kind => unreachable!("the settings configure no {kind}"),
         }
@@ -215,14 +218,17 @@ impl Kind for Things {
         thing.clone()
     }
 
-    fn as_stated(held: &Resource, stated: &Resource) -> Resource {
-        account::as_stated(held, stated)
+    fn as_configured(existing: &Resource, configured: &Resource) -> Resource {
+        account::as_configured(existing, configured)
     }
 
-    async fn list(owner: &Owner, stated: &[Resource]) -> schema::Result<(Vec<Held<Resource>>, ())> {
-        let held = owner.read(stated).await?;
-        let holds = account::holds(stated, owner.settings.tables(), &held);
-        Ok((holds.into_iter().map(Held::owned).collect(), ()))
+    async fn list(
+        owner: &Owner,
+        configured: &[Resource],
+    ) -> schema::Result<(Vec<Found<Resource>>, ())> {
+        let contents = owner.read(configured).await?;
+        let existing = account::existing(configured, owner.settings.tables(), &contents);
+        Ok((existing.into_iter().map(Found::owned).collect(), ()))
     }
 
     async fn create(owner: &Owner, (): &(), thing: &Resource, (): ()) -> schema::Result<()> {

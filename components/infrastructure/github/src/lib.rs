@@ -28,16 +28,16 @@ struct Component;
 impl Guest for Component {
     async fn plan(account: Account) -> Result<Vec<Change>, types::Error> {
         let settings = Settings::parse(&account.name, &account.settings)?;
-        let stated = settings.stated(&account.name);
+        let configured = settings.configured(&account.name);
         let owner = Owner::new(setting(TOKEN)?, &account.name, settings);
-        infrastructure::plan::<Things>(&owner, &stated).await
+        infrastructure::plan::<Things>(&owner, &configured).await
     }
 
     async fn apply(account: Account, consented: Change) -> Result<Outcome, types::Error> {
         let settings = Settings::parse(&account.name, &account.settings)?;
-        let stated = settings.stated(&account.name);
+        let configured = settings.configured(&account.name);
         let owner = Owner::new(setting(TOKEN)?, &account.name, settings);
-        infrastructure::apply::<Things>(&owner, &stated, &consented, ()).await
+        infrastructure::apply::<Things>(&owner, &configured, &consented, ()).await
     }
 }
 

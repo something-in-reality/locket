@@ -425,7 +425,7 @@ fn a_replacement_that_fails_leaves_the_old_serving() {
 }
 
 #[test]
-fn a_declaration_not_above_the_kept_serial_is_refused() {
+fn a_declaration_not_above_the_stored_serial_is_refused() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let kept = sim.host(&GUEST).declaration();
@@ -437,7 +437,7 @@ fn a_declaration_not_above_the_kept_serial_is_refused() {
 }
 
 #[test]
-fn the_kept_declaration_handed_again_changes_nothing() {
+fn the_stored_declaration_handed_again_changes_nothing() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let status = sim.status(&GUEST).await;
@@ -540,7 +540,7 @@ fn a_host_runs_only_the_components_placed_on_it() {
 }
 
 #[test]
-fn the_kernel_answers_the_declaration_it_keeps() {
+fn the_kernel_answers_the_declaration_it_stores() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let declared = sim

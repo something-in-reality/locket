@@ -1,4 +1,4 @@
-# A zone of Cloudflare, `accounts.cloudflare.<zone>`, which holds the records of the hostnames
+# A zone of Cloudflare, `accounts.cloudflare.<zone>`, which contains the records of the hostnames
 # below its name: its settings and its bot management.
 { lib, ... }:
 let

@@ -8,7 +8,7 @@
 //! labelled with the locket's id; a staging bucket, which is also labelled with a host, is not one
 //! of the locket's buckets.
 
-use infrastructure::Held;
+use infrastructure::Found;
 use locket::schema::provider::Resource;
 use locket::schema::provider::bucket::{Bucket, BucketAccess, KIND, Writer};
 use serde_json::{Value, json};
@@ -36,7 +36,7 @@ pub(crate) struct Stored {
 /// # Errors
 ///
 /// Returns [`Error::NoBuckets`] if the project's settings have no `buckets`.
-pub(crate) fn stated(
+pub(crate) fn configured(
     bucket: &Bucket,
     project: &str,
     locket: &Locket,
@@ -58,16 +58,16 @@ pub(crate) fn stated(
     })
 }
 
-/// Returns `held`, a bucket that exists in the project, and whether `locket` created it: whether
+/// Returns `listed`, a bucket that exists in the project, and whether `locket` created it: whether
 /// it is labelled with the locket's id and has no host label, as a staging bucket has.
-pub(crate) fn held(held: &wire::Bucket, locket: &Locket) -> Held<Stored> {
-    Held {
+pub(crate) fn found(listed: &wire::Bucket, locket: &Locket) -> Found<Stored> {
+    Found {
         thing: Stored {
-            name: held.name.clone(),
-            location: held.location.to_ascii_uppercase(),
-            class: held.storage_class.to_ascii_uppercase(),
+            name: listed.name.clone(),
+            location: listed.location.to_ascii_uppercase(),
+            class: listed.storage_class.to_ascii_uppercase(),
         },
-        owned: locket.labels(&held.labels) && !held.labels.contains_key(HOST),
+        owned: locket.labels(&listed.labels) && !listed.labels.contains_key(HOST),
     }
 }
 

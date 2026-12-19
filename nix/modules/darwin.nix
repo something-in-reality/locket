@@ -118,8 +118,8 @@ in
           (lib.mkBefore ''
             /usr/bin/install -d -o root -g wheel -m 0711 ${secrets}
           '')
-          # Each owner's directory, root's, made where it is absent, which the owner lists, and whose
-          # inherited entry gives the owner each file written there to read.
+          # Each owner's directory, root's, created where it is absent, which the owner lists, and
+          # whose inherited entry gives the owner each file written there to read.
           (lib.concatMapStrings (owner: ''
             if [ ! -d ${secrets}/${owner} ]; then
               /usr/bin/install -d -o root -g wheel -m 0700 ${secrets}/${owner}

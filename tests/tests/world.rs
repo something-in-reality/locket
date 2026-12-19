@@ -22,11 +22,11 @@ use tests::{PLAIN, RUNS, Sim, app, each_seed, locket, placed};
 const RUN: &str = "run";
 
 /// The memory limit a test sets on the probe's instance. It has room for the instance and for
-/// [`HELD`], but not for twice [`HELD`].
+/// [`ALLOCATED`], but not for twice [`ALLOCATED`].
 const MEMORY: u64 = 16 << 20;
 
 /// The memory a test has the probe allocate within [`MEMORY`].
-const HELD: u64 = 4 << 20;
+const ALLOCATED: u64 = 4 << 20;
 
 /// An interface of `wasi:filesystem` the probe imports.
 const PREOPENS: &str = "wasi:filesystem/preopens@0.3.2";
@@ -134,7 +134,10 @@ fn an_instance_is_bounded_by_its_memory() {
     each_seed(async || {
         let (sim, probe) = probed(&format!("memory = \"{} MiB\"\n", MEMORY >> 20)).await;
         let operator = sim.operator();
-        assert_eq!(operator.call(&probe, Allocate { size: HELD }).await, Ok(()));
+        assert_eq!(
+            operator.call(&probe, Allocate { size: ALLOCATED }).await,
+            Ok(())
+        );
         let past = operator.call(&probe, Allocate { size: MEMORY }).await;
         assert_matches!(past, Err(schema::Error::Retry(_)));
         let state = sim.state(&probe, |state| *state != State::Running).await;

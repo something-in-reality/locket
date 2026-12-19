@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 
 use infrastructure::account::{read, resource, state};
-use infrastructure::{Held, Kind};
+use infrastructure::{Found, Kind};
 use locket::schema::Result;
 use locket::schema::identity::{Id, Locket};
 use locket::schema::provider::Resource;
@@ -62,15 +62,15 @@ impl Zone {
     fn id_of(&self, records: &[DnsRecord], record: &Record) -> String {
         let found = records
             .iter()
-            .find(|held| dns::is(held, record, &self.locket));
+            .find(|stored| dns::is(stored, record, &self.locket));
         let found = found.expect("a plan's change names a record the listing read");
         found.id.clone()
     }
 
-    /// Returns the zone's value of each setting in `stated`. Settings missing from the zone's
+    /// Returns the zone's value of each setting in `configured`. Settings missing from the zone's
     /// list of settings are read individually by id.
-    async fn settings(&self, id: &str, stated: &[Resource]) -> Result<Vec<Setting>> {
-        let wanted: Vec<&str> = (stated.iter())
+    async fn settings(&self, id: &str, configured: &[Resource]) -> Result<Vec<Setting>> {
+        let wanted: Vec<&str> = (configured.iter())
             .filter(|thing| thing.kind == SETTING)
             .map(|thing| thing.name.as_str())
             .collect();
@@ -89,16 +89,16 @@ impl Zone {
     /// Sets the thing `to`, whose current value is `from` if it exists.
     async fn set(&self, from: Option<&Resource>, to: &Resource) -> Result<()> {
         let id = self.id().await?;
-        let stated = state(to)?;
+        let configured = state(to)?;
         match to.kind.as_str() {
             SETTING => {
-                self.client.set_setting(&id, &to.name, &stated).await?;
+                self.client.set_setting(&id, &to.name, &configured).await?;
             }
             BOT_MANAGEMENT => {
-                let held = account::bot_management(self.client.bot_management(&id).await?);
+                let current = account::bot_management(self.client.bot_management(&id).await?);
                 let from = from.map(state).transpose()?;
                 let from = from.unwrap_or_else(|| Value::Object(serde_json::Map::new()));
-                let fields = account::put(&held, &from, &stated);
+                let fields = account::put(&current, &from, &configured);
                 self.client.put_bot_management(&id, &fields).await?;
             }
             _ => return Err(absent(&self.name, to).into()),
@@ -122,17 +122,20 @@ impl Kind for Records {
         dns::resource(record)
     }
 
-    async fn list(zone: &Zone, stated: &[Record]) -> Result<(Vec<Held<Record>>, Vec<DnsRecord>)> {
-        dns::within(&zone.name, stated)?;
+    async fn list(
+        zone: &Zone,
+        configured: &[Record],
+    ) -> Result<(Vec<Found<Record>>, Vec<DnsRecord>)> {
+        dns::within(&zone.name, configured)?;
         let records = zone.client.records(&zone.id().await?).await?;
-        let held = records.iter().filter_map(|record| {
-            Some(Held {
-                thing: dns::held(record)?,
+        let found = records.iter().filter_map(|record| {
+            Some(Found {
+                thing: dns::read(record)?,
                 owned: dns::owned(record, &zone.locket),
             })
         });
-        let held = held.collect();
-        Ok((held, records))
+        let found = found.collect();
+        Ok((found, records))
     }
 
     async fn create(zone: &Zone, _: &Vec<DnsRecord>, record: &Record, (): ()) -> Result<()> {
@@ -158,11 +161,15 @@ impl Kind for Records {
     }
 }
 
-/// Returns each thing of `stated` as it exists in a zone whose settings are `settings` and whose
-/// bot management is `bot` if it was read. A thing the zone does not have is omitted, so a plan
-/// creates it.
-fn existing(stated: &[Resource], settings: &[Setting], bot: Option<&Value>) -> Vec<Held<Resource>> {
-    let existing = stated.iter().filter_map(|thing| {
+/// Returns each thing of `configured` as it exists in a zone whose settings are `settings` and
+/// whose bot management is `bot` if it was read. A thing the zone does not have is omitted, so a
+/// plan creates it.
+fn existing(
+    configured: &[Resource],
+    settings: &[Setting],
+    bot: Option<&Value>,
+) -> Vec<Found<Resource>> {
+    let existing = configured.iter().filter_map(|thing| {
         let value = match thing.kind.as_str() {
             SETTING => (settings.iter())
                 .find(|setting| setting.id == thing.name)
@@ -170,7 +177,7 @@ fn existing(stated: &[Resource], settings: &[Setting], bot: Option<&Value>) -> V
             BOT_MANAGEMENT => bot.cloned(),
             _ => None,
         };
-        Some(Held::owned(resource(&thing.kind, &thing.name, &value?)))
+        Some(Found::owned(resource(&thing.kind, &thing.name, &value?)))
     });
     existing.collect()
 }
@@ -200,21 +207,21 @@ impl Kind for Things {
         thing.clone()
     }
 
-    fn as_stated(held: &Resource, stated: &Resource) -> Resource {
-        read(held, stated)
+    fn as_configured(found: &Resource, configured: &Resource) -> Resource {
+        read(found, configured)
     }
 
-    async fn list(zone: &Zone, stated: &[Resource]) -> Result<(Vec<Held<Resource>>, ())> {
+    async fn list(zone: &Zone, configured: &[Resource]) -> Result<(Vec<Found<Resource>>, ())> {
         let id = zone.id().await?;
-        let settings = zone.settings(&id, stated).await?;
-        let bot = if stated.iter().any(|thing| thing.kind == BOT_MANAGEMENT) {
+        let settings = zone.settings(&id, configured).await?;
+        let bot = if configured.iter().any(|thing| thing.kind == BOT_MANAGEMENT) {
             Some(account::bot_management(
                 zone.client.bot_management(&id).await?,
             ))
         } else {
             None
         };
-        Ok((existing(stated, &settings, bot.as_ref()), ()))
+        Ok((existing(configured, &settings, bot.as_ref()), ()))
     }
 
     async fn create(zone: &Zone, (): &(), thing: &Resource, (): ()) -> Result<()> {
@@ -253,8 +260,8 @@ mod tests {
     }
 
     #[test]
-    fn a_setting_the_zone_does_not_have_is_not_held() {
-        let stated = [
+    fn a_setting_the_zone_does_not_have_is_not_listed() {
+        let configured = [
             resource(SETTING, "ssl", &json!("strict")),
             resource(SETTING, "always_use_tls", &json!("on")),
         ];
@@ -262,8 +269,11 @@ mod tests {
             id: "ssl".to_owned(),
             value: Some(json!("full")),
         }];
-        let held = existing(&stated, &settings, None);
-        let names: Vec<&str> = held.iter().map(|held| held.thing.name.as_str()).collect();
+        let found = existing(&configured, &settings, None);
+        let names: Vec<&str> = found
+            .iter()
+            .map(|found| found.thing.name.as_str())
+            .collect();
         assert_eq!(names, ["ssl"]);
     }
 

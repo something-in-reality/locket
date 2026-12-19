@@ -85,8 +85,8 @@ impl Bodies {
                 shared: false,
             });
         };
-        let mut held = self.bucket.lock();
-        if let Some((url, store)) = &*held
+        let mut cached = self.bucket.lock();
+        if let Some((url, store)) = &*cached
             && *url == bucket.url
         {
             return Ok(Place {
@@ -95,7 +95,7 @@ impl Bodies {
             });
         }
         let store = crate::bucket::store(bucket, &self.host, kernel.clone())?;
-        *held = Some((bucket.url.clone(), Arc::clone(&store)));
+        *cached = Some((bucket.url.clone(), Arc::clone(&store)));
         Ok(Place {
             store,
             shared: true,

@@ -14,7 +14,7 @@ use crate::ParseError;
 /// The maximum length of a topic, in bytes.
 const MAX_TOPIC: usize = 228;
 
-/// A topic: `<namespace>.<name>.v<major>`, such as `locket.status.v4`, in at most 228 bytes. The
+/// A topic: `<namespace>.<name>.v<major>`, such as `locket.status.v5`, in at most 228 bytes. The
 /// major version names the shape of the topic's events, so a changed shape is a new topic.
 ///
 /// The namespace and the name are each a label: words of lowercase letters and digits, each
@@ -116,7 +116,7 @@ identity::text!(
 );
 
 impl TopicName {
-    /// Returns the topic's namespace, such as `locket` for `locket.status.v4`.
+    /// Returns the topic's namespace, such as `locket` for `locket.status.v5`.
     #[must_use]
     pub fn namespace(&self) -> &str {
         (self.0.split_once('.')).map_or(&self.0, |(namespace, _)| namespace)

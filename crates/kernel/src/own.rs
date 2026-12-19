@@ -21,7 +21,7 @@ use schema::{Error, Name, Request, Result, TopicName, native};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::MissedTickBehavior;
 
-use crate::inner::{Inner, Kept, Routed};
+use crate::inner::{Inner, Routed, Stored};
 use crate::instance::WAITS;
 use crate::refused::Refused;
 use crate::wire::Head;
@@ -57,12 +57,13 @@ pub(crate) async fn handle(inner: &Inner, request: &Head, message: Message) -> R
         Declared::FUNCTION => {
             let Declared { after } = message::decode::<Declared>(message)?.value;
             if let Some(after) = after {
-                let newer = |kept: &Kept| kept.newest().is_some_and(|newest| newest.serial > after);
-                let mut kept = inner.watch_kept();
-                let waited = kept.wait_for(newer).await;
+                let newer =
+                    |stored: &Stored| stored.newest().is_some_and(|newest| newest.serial > after);
+                let mut stored = inner.watch_stored();
+                let waited = stored.wait_for(newer).await;
                 waited.map_err(|_| Refused::Stopped)?;
             }
-            message::encode(Message::from(inner.kept()))
+            message::encode(Message::from(inner.stored()))
         }
         _ => Err(unhandled().into()),
     }
@@ -145,14 +146,18 @@ impl schema::database::Database for Routed {
 /// Stores in `inner` each newer declaration published on the topic of [`Envelope`], as read from
 /// `database`, the kernel's route to it: first the newest, then each one as it is published.
 /// Subscribes again, with backoff, if the database refuses the subscription, or once the kernel
-/// stores another declaration, as reported by `kept`. Returns once the kernel is dropped.
-pub(crate) async fn read(inner: Weak<Inner>, database: Routed, mut kept: watch::Receiver<Kept>) {
+/// stores another declaration, as reported by `stored`. Returns once the kernel is dropped.
+pub(crate) async fn read(
+    inner: Weak<Inner>,
+    database: Routed,
+    mut stored: watch::Receiver<Stored>,
+) {
     let published = Topic::<Envelope, Routed>::from(database.clone());
     let mut waits = WAITS.build();
     loop {
         let subscribed = tokio::select! {
             biased;
-            changed = kept.changed() => match changed {
+            changed = stored.changed() => match changed {
                 Ok(()) => continue,
                 Err(_) => return,
             },
@@ -168,7 +173,7 @@ pub(crate) async fn read(inner: Weak<Inner>, database: Routed, mut kept: watch::
         while let Some(newest) = &mut newest {
             let item = tokio::select! {
                 biased;
-                changed = kept.changed() => match changed {
+                changed = stored.changed() => match changed {
                     Ok(()) => continue,
                     Err(_) => return,
                 },
@@ -188,7 +193,7 @@ pub(crate) async fn read(inner: Weak<Inner>, database: Routed, mut kept: watch::
         tokio::select! {
             biased;
             () = tokio::time::sleep(wait) => {}
-            changed = kept.changed() => if changed.is_err() {
+            changed = stored.changed() => if changed.is_err() {
                 return;
             },
         }

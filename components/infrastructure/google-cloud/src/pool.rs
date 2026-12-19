@@ -18,7 +18,7 @@ use aws_lc_rs::digest;
 use backon::{BackoffBuilder as _, ConstantBuilder};
 
 use http::Method;
-use infrastructure::{Held, Kind};
+use infrastructure::{Found, Kind};
 use locket::schema;
 use locket::schema::provider::Resource;
 use locket::schema::provider::bucket::Bucket;
@@ -109,7 +109,7 @@ pub(crate) struct Provider {
 ///
 /// Returns [`Error::Issuers`] if the buckets name more than one issuer, [`Error::Jwk`] if a
 /// bucket's key is not a JWK, and [`Error::Kid`] if it has no `kid`.
-pub(crate) fn stated(buckets: &[Bucket], locket: &Locket) -> Result<Vec<Pool>> {
+pub(crate) fn configured(buckets: &[Bucket], locket: &Locket) -> Result<Vec<Pool>> {
     let Some(first) = buckets.first() else {
         return Ok(Vec::new());
     };
@@ -121,12 +121,12 @@ pub(crate) fn stated(buckets: &[Bucket], locket: &Locket) -> Result<Vec<Pool>> {
     }
     let writers = buckets.iter().flat_map(|bucket| &bucket.writers);
     let providers = writers.map(|writer| {
-        let held = Provider {
+        let declared = Provider {
             issuer: first.issuer.clone(),
             condition: Some(condition(&writer.subject)),
             keys: BTreeMap::from([(kid(&writer.key)?, writer.key.clone())]),
         };
-        Ok((provider(&writer.subject), held))
+        Ok((provider(&writer.subject), declared))
     });
     Ok(vec![Pool {
         id: id(locket),
@@ -198,10 +198,10 @@ fn provider_body(provider: &Provider) -> Value {
     })
 }
 
-/// Returns the provider that Google's `held` describes, with its id.
-fn held_provider(held: &Value) -> Option<(String, Provider)> {
-    let (_, id) = held["name"].as_str()?.rsplit_once('/')?;
-    let oidc = &held["oidc"];
+/// Returns the provider that Google's `listed` describes, with its id.
+fn listed_provider(listed: &Value) -> Option<(String, Provider)> {
+    let (_, id) = listed["name"].as_str()?.rsplit_once('/')?;
+    let oidc = &listed["oidc"];
     let jwks: Value = oidc["jwksJson"]
         .as_str()
         .and_then(|jwks| serde_json::from_str(jwks).ok())
@@ -211,7 +211,7 @@ fn held_provider(held: &Value) -> Option<(String, Provider)> {
         .collect();
     let provider = Provider {
         issuer: oidc["issuerUri"].as_str().unwrap_or_default().to_owned(),
-        condition: held["attributeCondition"].as_str().map(str::to_owned),
+        condition: listed["attributeCondition"].as_str().map(str::to_owned),
         keys,
     };
     Some((id.to_owned(), provider))
@@ -287,7 +287,7 @@ impl Kind for Pools {
         }
     }
 
-    async fn list(project: &Project, _: &[Pool]) -> schema::Result<(Vec<Held<Pool>>, ())> {
+    async fn list(project: &Project, _: &[Pool]) -> schema::Result<(Vec<Found<Pool>>, ())> {
         let found: Option<Value> = project.client().find(&pool_url(project)).await?;
         let Some(found) = found.filter(|found| found["state"] != "DELETED") else {
             return Ok((Vec::new(), ()));
@@ -299,14 +299,14 @@ impl Kind for Pools {
             .as_array()
             .into_iter())
         .flatten()
-        .filter(|held| held["state"] != "DELETED")
-        .filter_map(held_provider)
+        .filter(|provider| provider["state"] != "DELETED")
+        .filter_map(listed_provider)
         .collect();
         let pool = Pool {
             id: id(project.locket()),
             providers,
         };
-        Ok((vec![Held { thing: pool, owned }], ()))
+        Ok((vec![Found { thing: pool, owned }], ()))
     }
 
     async fn create(project: &Project, (): &(), pool: &Pool, (): ()) -> schema::Result<()> {
@@ -328,14 +328,17 @@ impl Kind for Pools {
     }
 
     async fn update(project: &Project, (): &(), from: &Pool, to: &Pool) -> schema::Result<()> {
-        let held: BTreeSet<&String> = from.providers.keys().collect();
-        for id in held.iter().filter(|id| !to.providers.contains_key(**id)) {
+        let existing: BTreeSet<&String> = from.providers.keys().collect();
+        for id in existing
+            .iter()
+            .filter(|id| !to.providers.contains_key(**id))
+        {
             project.client().remove(&provider_url(project, id)).await?;
         }
         for (id, provider) in &to.providers {
             match from.providers.get(id) {
                 None => create_provider(project, id, provider).await?,
-                Some(held) if held != provider => {
+                Some(existing) if existing != provider => {
                     let url = format!(
                         "{}?updateMask=oidc.issuerUri,oidc.jwksJson,attributeCondition",
                         provider_url(project, id)
@@ -371,13 +374,13 @@ impl Bindings {
             .await
     }
 
-    /// Updates the policy of `bucket` so that `member` has [`ROLE`] if `held` is true, and does
+    /// Updates the policy of `bucket` so that `member` has [`ROLE`] if `granted` is true, and does
     /// not have it otherwise.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Unbucketed`] if the project has no bucket `bucket` yet.
-    async fn bind(project: &Project, bucket: &str, member: &str, held: bool) -> Result<()> {
+    async fn bind(project: &Project, bucket: &str, member: &str, granted: bool) -> Result<()> {
         let mut policy =
             Bindings::policy(project, bucket)
                 .await?
@@ -399,7 +402,7 @@ impl Bindings {
                 binding
             })
             .collect();
-        if held {
+        if granted {
             bindings.push(json!({ "role": ROLE, "members": [member] }));
         }
         policy["bindings"] = Value::Array(bindings);
@@ -426,13 +429,13 @@ impl Kind for Bindings {
         }
     }
 
-    /// Lists the bindings of the buckets named in `stated`. The project's number is requested
-    /// only if `stated` names at least one bucket.
+    /// Lists the bindings of the buckets named in `configured`. The project's number is requested
+    /// only if `configured` names at least one bucket.
     async fn list(
         project: &Project,
-        stated: &[Binding],
-    ) -> schema::Result<(Vec<Held<Binding>>, ())> {
-        let mut buckets: Vec<&str> = stated
+        configured: &[Binding],
+    ) -> schema::Result<(Vec<Found<Binding>>, ())> {
+        let mut buckets: Vec<&str> = configured
             .iter()
             .map(|binding| binding.bucket.as_str())
             .collect();
@@ -442,7 +445,7 @@ impl Kind for Bindings {
         }
         let number = project.number().await?;
         let prefix = principal(&number, project.locket(), "");
-        let mut held = Vec::new();
+        let mut found = Vec::new();
         for bucket in buckets {
             let Some(policy) = Bindings::policy(project, bucket).await? else {
                 continue;
@@ -452,15 +455,15 @@ impl Kind for Bindings {
                 .iter()
                 .filter(|binding| binding["role"] == ROLE)
                 .flat_map(|binding| binding["members"].as_array().cloned().unwrap_or_default());
-            held.extend(members.filter_map(|member| {
+            found.extend(members.filter_map(|member| {
                 let subject = member.as_str()?.strip_prefix(&prefix)?;
-                Some(Held::owned(Binding {
+                Some(Found::owned(Binding {
                     bucket: bucket.to_owned(),
                     subject: subject.to_owned(),
                 }))
             }));
         }
-        Ok((held, ()))
+        Ok((found, ()))
     }
 
     async fn create(project: &Project, (): &(), binding: &Binding, (): ()) -> schema::Result<()> {
@@ -547,15 +550,18 @@ mod tests {
             backup(host, vec![writer])
         };
         let [pool] = <[Pool; 1]>::try_from(
-            stated(&[bucket("forge"), bucket("vm")], &locket).expect("a pool"),
+            configured(&[bucket("forge"), bucket("vm")], &locket).expect("a pool"),
         )
         .expect("one pool");
         for host in ["forge", "vm"] {
             let writer = format!("component:nixos@{host}");
-            let held = &pool.providers[&provider(&writer)];
-            let kids: Vec<&str> = held.keys.keys().map(String::as_str).collect();
+            let declared = &pool.providers[&provider(&writer)];
+            let kids: Vec<&str> = declared.keys.keys().map(String::as_str).collect();
             assert_eq!(kids, [host]);
-            assert_eq!(held.condition, Some(format!("assertion.sub == '{writer}'")));
+            assert_eq!(
+                declared.condition,
+                Some(format!("assertion.sub == '{writer}'"))
+            );
         }
         assert_eq!(pool.providers.len(), 2);
     }

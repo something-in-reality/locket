@@ -336,13 +336,13 @@ impl<V: DeserializeOwned, D: Database> Subscription<V, D> {
 
 /// A subscription and the [`Table`] it folds: the current state of a topic, kept up to date. When
 /// the subscription ends with a transient failure, as it does once a declaration names another
-/// primary, it is made again and the table folded from the start.
+/// primary, it is created again and the table folded from the start.
 pub struct Followed<V, D: Database> {
     database: D,
     key: Option<String>,
     subscription: Subscription<V, D>,
     table: Table<V>,
-    /// Whether the subscription ended with a transient failure, so it is made again.
+    /// Whether the subscription ended with a transient failure, so it is created again.
     ended: bool,
 }
 
@@ -387,7 +387,7 @@ impl<V: DeserializeOwned, D: Database + Clone> Followed<V, D> {
     }
 
     /// Folds the subscription into the table up to its next bookmark, and returns once the topic
-    /// has changed. If the subscription ends with a transient failure, it is made again, and the
+    /// has changed. If the subscription ends with a transient failure, it is created again, and the
     /// table replaced by its fold up to the first bookmark. Cancel safe, like
     /// [`Subscription::changed`].
     ///

@@ -417,7 +417,11 @@ impl Builder {
         let routed = own::database(&inner);
         let mut tasks = vec![
             tokio::spawn(wire::accept(weak.clone(), inner.endpoint.clone())),
-            tokio::spawn(own::read(weak.clone(), routed.clone(), inner.watch_kept())),
+            tokio::spawn(own::read(
+                weak.clone(),
+                routed.clone(),
+                inner.watch_stored(),
+            )),
         ];
         // A host's kernel publishes its status and its components' diagnostics.
         if let Some(diagnostics) = diagnostics {

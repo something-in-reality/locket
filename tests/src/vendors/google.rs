@@ -84,12 +84,12 @@ fn query(request: &http::Request<Bytes>) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// Returns a completed IAM long-running operation whose response is `held`.
-fn done(held: &Value) -> http::Response<Bytes> {
-    let name = held["name"].as_str().unwrap_or_default();
+/// Returns a completed IAM long-running operation whose response is `response`.
+fn done(response: &Value) -> http::Response<Bytes> {
+    let name = response["name"].as_str().unwrap_or_default();
     answer(
         StatusCode::OK,
-        &json!({ "name": format!("{name}/operations/done"), "done": true, "response": held }),
+        &json!({ "name": format!("{name}/operations/done"), "done": true, "response": response }),
     )
 }
 
@@ -279,16 +279,16 @@ impl Google {
         let query = query(request);
         let asked = |name: &str| query.get(name).cloned().unwrap_or_default();
         match (request.method().clone(), segments.as_slice()) {
-            (Method::GET, [pool]) => self
-                .pools
-                .get(*pool)
-                .map_or_else(|| absent(&path), |held| answer(StatusCode::OK, held)),
+            (Method::GET, [pool]) => self.pools.get(*pool).map_or_else(
+                || absent(&path),
+                |existing| answer(StatusCode::OK, existing),
+            ),
             (Method::GET, [pool, "providers"]) => {
                 if !self.pools.contains_key(*pool) {
                     return absent(&path);
                 }
                 let listed: Vec<&Value> = (self.providers.iter())
-                    .filter(|((held, _), _)| held == pool)
+                    .filter(|((of, _), _)| of == pool)
                     .map(|(_, provider)| provider)
                     .collect();
                 answer(
@@ -298,20 +298,21 @@ impl Google {
             }
             (Method::GET, [pool, "providers", provider]) => {
                 let key = ((*pool).to_owned(), (*provider).to_owned());
-                self.providers
-                    .get(&key)
-                    .map_or_else(|| absent(&path), |held| answer(StatusCode::OK, held))
+                self.providers.get(&key).map_or_else(
+                    || absent(&path),
+                    |existing| answer(StatusCode::OK, existing),
+                )
             }
             (Method::POST, []) => {
                 let pool = asked("workloadIdentityPoolId");
                 if self.pools.contains_key(&pool) {
                     return conflict(&pool);
                 }
-                let mut held = body(request);
-                held["name"] = json!(format!("{}/{pool}", pools()));
-                held["state"] = json!("ACTIVE");
-                self.pools.insert(pool, held.clone());
-                done(&held)
+                let mut created = body(request);
+                created["name"] = json!(format!("{}/{pool}", pools()));
+                created["state"] = json!("ACTIVE");
+                self.pools.insert(pool, created.clone());
+                done(&created)
             }
             (Method::POST, [pool, "providers"]) => {
                 if !self.pools.contains_key(*pool) {
@@ -321,14 +322,14 @@ impl Google {
                 if self.providers.contains_key(&key) {
                     return conflict(&key.1);
                 }
-                let mut held = body(request);
-                if let Some(refused) = unissued(&held) {
+                let mut created = body(request);
+                if let Some(refused) = unissued(&created) {
                     return refused;
                 }
-                held["name"] = json!(format!("{}/{pool}/providers/{}", pools(), key.1));
-                held["state"] = json!("ACTIVE");
-                self.providers.insert(key, held.clone());
-                done(&held)
+                created["name"] = json!(format!("{}/{pool}/providers/{}", pools(), key.1));
+                created["state"] = json!("ACTIVE");
+                self.providers.insert(key, created.clone());
+                done(&created)
             }
             (Method::PATCH, [pool, "providers", provider]) => {
                 let key = ((*pool).to_owned(), (*provider).to_owned());
@@ -336,39 +337,39 @@ impl Google {
                 let Some(stored) = self.providers.get_mut(&key) else {
                     return absent(&path);
                 };
-                let held = &mut stored.clone();
+                let updated = &mut stored.clone();
                 for field in asked("updateMask").split(',') {
                     let pointer = format!("/{}", field.replace('.', "/"));
                     if let Some(value) = changed.pointer(&pointer) {
                         let (parent, last) = pointer.rsplit_once('/').unwrap_or_default();
                         let parent = if parent.is_empty() {
-                            Some(&mut *held)
+                            Some(&mut *updated)
                         } else {
-                            held.pointer_mut(parent)
+                            updated.pointer_mut(parent)
                         };
                         if let Some(Value::Object(parent)) = parent {
                             parent.insert(last.to_owned(), value.clone());
                         }
                     }
                 }
-                if let Some(refused) = unissued(held) {
+                if let Some(refused) = unissued(updated) {
                     return refused;
                 }
-                *stored = held.clone();
+                *stored = updated.clone();
                 done(stored)
             }
             (Method::DELETE, [pool, "providers", provider]) => {
                 let key = ((*pool).to_owned(), (*provider).to_owned());
                 self.providers
                     .remove(&key)
-                    .map_or_else(|| absent(&path), |held| done(&held))
+                    .map_or_else(|| absent(&path), |removed| done(&removed))
             }
             (Method::DELETE, [pool]) => {
-                let Some(held) = self.pools.remove(*pool) else {
+                let Some(removed) = self.pools.remove(*pool) else {
                     return absent(&path);
                 };
-                self.providers.retain(|(held, _), _| held != pool);
-                done(&held)
+                self.providers.retain(|(of, _), _| of != pool);
+                done(&removed)
             }
             _ => absent(&path),
         }
@@ -422,10 +423,10 @@ impl Google {
     pub fn admits(&self, audience: &str, token: &str) -> Option<String> {
         let prefix = format!("//iam.googleapis.com/{}/", pools());
         let (pool, provider) = audience.strip_prefix(&prefix)?.split_once("/providers/")?;
-        let held = self
+        let existing = self
             .providers
             .get(&(pool.to_owned(), provider.to_owned()))?;
-        admitted(held, audience, token)
+        admitted(existing, audience, token)
     }
 
     /// Returns the policy of `bucket`. Until a policy is set, it grants nothing.
@@ -542,11 +543,11 @@ impl Google {
                         let source = percent_decode_str(source).decode_utf8_lossy();
                         let source = source.trim_start_matches('/');
                         let (from, name) = source.split_once('/').unwrap_or((source, ""));
-                        let held = self.objects.get(&(from.to_owned(), name.to_owned()));
-                        let Some(held) = held.cloned() else {
+                        let original = self.objects.get(&(from.to_owned(), name.to_owned()));
+                        let Some(original) = original.cloned() else {
                             return failed(StatusCode::NOT_FOUND, "NoSuchKey");
                         };
-                        held
+                        original
                     }
                     None => request.body().to_vec(),
                 };
@@ -566,7 +567,7 @@ impl Google {
     /// Returns the listing of each object in `bucket` whose name begins with `prefix`.
     fn listing(&self, bucket: &str, prefix: &str) -> http::Response<Bytes> {
         let contents: Vec<Listed> = (self.objects.iter())
-            .filter(|((held, name), _)| held == bucket && name.starts_with(prefix))
+            .filter(|((of, name), _)| of == bucket && name.starts_with(prefix))
             .map(|((_, name), content)| Listed {
                 key: name.clone(),
                 size: content.len(),

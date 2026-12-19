@@ -715,7 +715,7 @@ mod tests {
     }
 
     #[test]
-    fn a_host_whose_machine_was_not_made_is_failed() {
+    fn a_host_whose_machine_was_not_created_is_failed() {
         let phases = BTreeMap::from([(CLOUD, Phase::Silent), (GUEST, Phase::Runs)]);
         let mut following = Following::default();
         let folded = following.fold(&phases, &BTreeSet::from([CLOUD]), Duration::ZERO);
@@ -724,7 +724,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hosts_standing_reads_its_switch_then_builds_then_status() {
+    fn a_hosts_phase_reads_its_switch_then_builds_then_status() {
         let declaration = schema::test::declaration();
         let system = declaration.hosts[&GUEST].system.clone().expect("a system");
         let derivation = system.derivation.path.clone();

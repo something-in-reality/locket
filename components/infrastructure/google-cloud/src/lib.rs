@@ -10,23 +10,23 @@
 //! credential.
 //!
 //! A machine is a Compute Engine instance, `<locket>-<host>`, on the locket's network,
-//! `<locket>`, in auto mode with an MTU of 1500, made before the locket's first machine and
+//! `<locket>`, in auto mode with an MTU of 1500, created before the locket's first machine and
 //! deleted after its last, with the static external address `<locket>-<host>` of its region,
-//! reserved before it is made and released after it is deleted. Its settings are its options in
+//! reserved before it is created and released after it is deleted. Its settings are its options in
 //! `machine.nix`: `zone`, `machine-type`, `disk` and `snapshots = { every, keep }`. Its boot
-//! disk's snapshot schedule is the resource policy `<locket>-<host>` of its region, made after
+//! disk's snapshot schedule is the resource policy `<locket>-<host>` of its region, created after
 //! the instance, attached to its boot disk, changed in place, and deleted after the instance. A
-//! machine whose zone or platform changes is replaced: its instance is deleted, then made again
-//! with the address of its region. Its boot disk is made from its image, imported as the image
+//! machine whose zone or platform changes is replaced: its instance is deleted, then created again
+//! with the address of its region. Its boot disk is created from its image, imported as the image
 //! `<locket>-<host>-boot`, with the provision's credential written on its ESP
 //! ([`infrastructure::disk::Stamp`]).
 //! The image is imported through a staging bucket, `<project>-<locket>-<host>`; the image and the
-//! bucket are deleted once the instance is made, with each other image the locket labelled. Its
+//! bucket are deleted once the instance is created, with each other image the locket labelled. Its
 //! ports are admitted from anywhere by its firewall rule, `<locket>-<host>`. A host's bucket is a
-//! Cloud Storage bucket, `<project>-<locket>-<host>-<name>`. What the provider makes is labelled
+//! Cloud Storage bucket, `<project>-<locket>-<host>-<name>`. What the provider creates is labelled
 //! `locket` with the locket's id in z-base-32, its setting `locket-id`, or names the locket as its
-//! [owner](infrastructure::owner) in its description: what carries it is what a plan holds, and a stated
-//! name the project holds without it is refused.
+//! [owner](infrastructure::owner) in its description: what carries it is what a plan compares,
+//! and a configured name that exists in the project without it is refused.
 
 use bindings::exports::locket::infrastructure::bucket::Guest as Buckets;
 use bindings::exports::locket::infrastructure::machine::{Guest as Machines, Provision};
@@ -64,7 +64,7 @@ impl Machines for Component {
         account: Account,
         machines: Vec<Machine>,
     ) -> std::result::Result<Vec<Change>, types::Error> {
-        let machines = stated(&machines)?;
+        let machines = configured(&machines)?;
         infrastructure::plan::<Instances>(&project(&account)?, &machines).await
     }
 
@@ -73,7 +73,7 @@ impl Machines for Component {
         machines: Vec<Machine>,
         consented: Change,
     ) -> std::result::Result<Outcome, types::Error> {
-        let machines = stated(&machines)?;
+        let machines = configured(&machines)?;
         let project = project(&account)?;
         infrastructure::change::<Instances>(&project, &machines, &consented).await
     }
@@ -84,7 +84,7 @@ impl Machines for Component {
         consented: Change,
         provision: Provision,
     ) -> std::result::Result<Outcome, types::Error> {
-        let machines = stated(&machines)?;
+        let machines = configured(&machines)?;
         let project = project(&account)?;
         infrastructure::apply::<Instances>(&project, &machines, &consented, provision).await
     }
@@ -100,7 +100,7 @@ impl Buckets for Component {
         buckets: Vec<Bucket>,
     ) -> std::result::Result<Vec<Change>, types::Error> {
         let (project, stored) = stored(&account, &buckets)?;
-        let pools = pool::stated(&buckets, &locket()?)?;
+        let pools = pool::configured(&buckets, &locket()?)?;
         let bindings = pool::bindings(&buckets, &stored);
         let mut changes = infrastructure::plan::<project::Buckets>(&project, &stored).await?;
         changes.extend(infrastructure::plan::<pool::Pools>(&project, &pools).await?);
@@ -116,7 +116,7 @@ impl Buckets for Component {
         let (project, stored) = stored(&account, &buckets)?;
         let outcome = match consented.resource().kind.as_str() {
             pool::POOL => {
-                let pools = pool::stated(&buckets, &locket()?)?;
+                let pools = pool::configured(&buckets, &locket()?)?;
                 infrastructure::apply::<pool::Pools>(&project, &pools, &consented, ()).await?
             }
             pool::BINDING => {
@@ -162,13 +162,13 @@ fn project(account: &Account) -> Result<Project> {
     Ok(Project::new(account.name.clone(), key, locket()?))
 }
 
-/// Returns `machines` with their settings parsed ([`machine::stated`]).
+/// Returns `machines` with their settings parsed ([`machine::configured`]).
 ///
 /// # Errors
 ///
-/// Returns the error of the first machine that [`machine::stated`] refuses.
-fn stated(machines: &[Machine]) -> std::result::Result<Vec<machine::Machine>, Error> {
-    machines.iter().map(machine::stated).collect()
+/// Returns the error of the first machine that [`machine::configured`] refuses.
+fn configured(machines: &[Machine]) -> std::result::Result<Vec<machine::Machine>, Error> {
+    machines.iter().map(machine::configured).collect()
 }
 
 /// Returns the project `account`, and the Cloud Storage bucket in that project for each of
@@ -182,9 +182,14 @@ fn stored(account: &Account, buckets: &[Bucket]) -> Result<(Project, Vec<Stored>
     let what = format!("project `{}`", account.name);
     let settings: Settings = infrastructure::settings(&what, &account.settings)?;
     let locket = locket()?;
-    let stored = buckets
-        .iter()
-        .map(|stated| bucket::stated(stated, &account.name, &locket, settings.buckets.as_ref()));
+    let stored = buckets.iter().map(|configured| {
+        bucket::configured(
+            configured,
+            &account.name,
+            &locket,
+            settings.buckets.as_ref(),
+        )
+    });
     Ok((project(account)?, stored.collect::<Result<_, Error>>()?))
 }
 

@@ -42,7 +42,7 @@ pub(crate) struct Settings {
 impl Settings {
     /// Returns the things the settings declare for the zone `zone`: each setting, then the bot
     /// management.
-    pub(crate) fn stated(&self, zone: &str) -> Vec<Resource> {
+    pub(crate) fn configured(&self, zone: &str) -> Vec<Resource> {
         let settings = self
             .settings
             .iter()
@@ -207,22 +207,22 @@ pub(crate) enum SbfmVerifiedBots {
     Block,
 }
 
-/// Returns the bot management `held`, as stored by Cloudflare, without its null fields.
-pub(crate) fn bot_management(held: Value) -> Value {
-    match held {
+/// Returns the bot management `existing`, as stored by Cloudflare, without its null fields.
+pub(crate) fn bot_management(existing: Value) -> Value {
+    match existing {
         Value::Object(mut fields) => {
             fields.retain(|_, value| !value.is_null());
             Value::Object(fields)
         }
-        held => held,
+        existing => existing,
     }
 }
 
 /// Returns the fields to send for a change of the bot management from `from` to `to`, both as
-/// the settings configure them, to a zone whose current bot management is `held`. The result
-/// contains each field that changes. For an object field, it contains the members of `held`
+/// the settings configure them, to a zone whose current bot management is `existing`. The result
+/// contains each field that changes. For an object field, it contains the members of `existing`
 /// overlaid with the members configured in `to`.
-pub(crate) fn put(held: &Value, from: &Value, to: &Value) -> Value {
+pub(crate) fn put(existing: &Value, from: &Value, to: &Value) -> Value {
     let Value::Object(to) = to else {
         return to.clone();
     };
@@ -230,11 +230,11 @@ pub(crate) fn put(held: &Value, from: &Value, to: &Value) -> Value {
         .iter()
         .filter(|(field, value)| from.get(*field) != Some(*value));
     let fields = changed.map(|(field, value)| {
-        let value = match (held.get(field), value) {
-            (Some(Value::Object(held)), Value::Object(stated)) => {
-                let mut members = held.clone();
+        let value = match (existing.get(field), value) {
+            (Some(Value::Object(existing)), Value::Object(configured)) => {
+                let mut members = existing.clone();
                 members.retain(|_, member| !member.is_null());
-                members.extend(stated.clone());
+                members.extend(configured.clone());
                 Value::Object(members)
             }
             _ => value.clone(),

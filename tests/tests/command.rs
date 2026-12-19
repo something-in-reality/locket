@@ -381,7 +381,7 @@ fn status_shows_each_hosts_serial_and_components() {
 }
 
 #[test]
-fn a_macs_guest_is_made_when_the_mac_switches_and_then_receives_the_declaration() {
+fn a_macs_guest_is_created_when_the_mac_switches_and_then_receives_the_declaration() {
     each_seed(async || {
         let sim = Sim::builder(guested()).undeclared().start().await;
         let shown = sim.deploy().await;

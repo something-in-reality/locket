@@ -193,7 +193,7 @@ pub(crate) struct Inner {
     assignment: Mutex<Option<Arc<Assignment>>>,
     /// The declarations the kernel stores: the one it applies, and a newer one whose format it
     /// cannot read. The newest one's serial is compared with any declaration received later.
-    kept: watch::Sender<Kept>,
+    stored: watch::Sender<Stored>,
     /// Locked while a declaration is compared with the applied one, stored and applied.
     declaring: Mutex<()>,
     slots: Mutex<BTreeMap<Name, Placed>>,
@@ -263,7 +263,7 @@ impl Inner {
             natives,
             proc,
             applied: watch::Sender::new(None),
-            kept: watch::Sender::new(Kept::default()),
+            stored: watch::Sender::new(Stored::default()),
             declaring: Mutex::default(),
             slots: Mutex::default(),
             sockets,
@@ -276,7 +276,7 @@ impl Inner {
             native.start(Handle::new(&inner, name));
         }
         inner.endpoint.admit(wire::Members(Arc::downgrade(&inner)));
-        for (envelope, body) in inner.stored() {
+        for (envelope, body) in inner.read_stored() {
             if let Err(error) = inner.declare(envelope, body) {
                 tracing::warn!("failed to apply the stored declaration: {error}");
             }
@@ -314,8 +314,8 @@ impl Inner {
     /// Returns the declarations stored in the kernel's state directory, each its envelope and
     /// body, or none if it stores none. A file that cannot be read or decoded is warned of, and
     /// none are returned.
-    fn stored(&self) -> Vec<(Envelope, Vec<u8>)> {
-        let bytes = match std::fs::read(self.kept_file()) {
+    fn read_stored(&self) -> Vec<(Envelope, Vec<u8>)> {
+        let bytes = match std::fs::read(self.stored_file()) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
             Err(error) => {
@@ -330,7 +330,7 @@ impl Inner {
     }
 
     /// Returns the file in which the kernel stores its declaration.
-    fn kept_file(&self) -> PathBuf {
+    fn stored_file(&self) -> PathBuf {
         self.directories
             .state
             .join(native::KERNEL.as_str())
@@ -376,18 +376,18 @@ impl Inner {
 
     /// Returns the declarations the kernel stores, each its envelope and body: the one it
     /// applies, then a newer one whose format it cannot read, if any.
-    pub(crate) fn kept(&self) -> Vec<(Envelope, Vec<u8>)> {
-        self.kept.borrow().list()
+    pub(crate) fn stored(&self) -> Vec<(Envelope, Vec<u8>)> {
+        self.stored.borrow().list()
     }
 
     /// Returns the serial of the newest declaration the kernel stores.
     pub(crate) fn newest(&self) -> Option<u64> {
-        self.kept.borrow().newest().map(|newest| newest.serial)
+        self.stored.borrow().newest().map(|newest| newest.serial)
     }
 
     /// Returns a receiver of each change to the declarations the kernel stores.
-    pub(crate) fn watch_kept(&self) -> watch::Receiver<Kept> {
-        self.kept.subscribe()
+    pub(crate) fn watch_stored(&self) -> watch::Receiver<Stored> {
+        self.stored.subscribe()
     }
 
     /// Stores the declaration whose envelope is `envelope` and whose body is `body` if the
@@ -407,7 +407,7 @@ impl Inner {
             Err(error) => return Err(Refused::Invalid(error).into()),
         };
         let _declaring = self.declaring.lock();
-        let newest = self.kept.borrow().newest().cloned();
+        let newest = self.stored.borrow().newest().cloned();
         if newest.as_ref() == Some(&envelope) {
             return Ok(());
         }
@@ -418,15 +418,15 @@ impl Inner {
             return Err(Refused::Older { serial, stored }.into());
         }
         let Some(declaration) = opened else {
-            self.kept
-                .send_modify(|kept| kept.unread = Some((envelope, body)));
+            self.stored
+                .send_modify(|stored| stored.unread = Some((envelope, body)));
             self.store();
             self.changed.notify_one();
             return Ok(());
         };
         let declaration = Arc::new(declaration);
-        self.kept.send_modify(|kept| {
-            *kept = Kept {
+        self.stored.send_modify(|stored| {
+            *stored = Stored {
                 applied: Some((envelope, body, declaration.clone())),
                 unread: None,
             };
@@ -444,8 +444,8 @@ impl Inner {
 
     /// Writes the stored declarations to the kernel's state directory.
     fn store(&self) {
-        let bytes = schema::encode(&self.kept());
-        if let Err(error) = keep(&self.kept_file(), &bytes) {
+        let bytes = schema::encode(&self.stored());
+        if let Err(error) = save(&self.stored_file(), &bytes) {
             tracing::warn!("failed to store the declaration: {error}");
         }
     }
@@ -482,7 +482,7 @@ impl Inner {
     fn native_state(&self, name: &Name) -> State {
         match self.natives.get(name) {
             Some(native) => native.state().borrow().clone(),
-            None if *name == native::KERNEL => match &self.kept.borrow().unread {
+            None if *name == native::KERNEL => match &self.stored.borrow().unread {
                 Some((envelope, _)) => State::Failed(Unopened::Format(envelope.format).to_string()),
                 None => State::Running,
             },
@@ -853,7 +853,7 @@ impl Routed {
 
 /// Atomically writes `bytes`, the encoded stored declarations, to `path`, readable only by its
 /// owner.
-fn keep(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
+fn save(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
 
@@ -865,7 +865,7 @@ fn keep(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
 
 /// The declarations a kernel stores.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Kept {
+pub(crate) struct Stored {
     /// The declaration it applies: its envelope, its body, and the declaration.
     applied: Option<(Envelope, Vec<u8>, Arc<Declaration>)>,
     /// A declaration newer than the applied one, whose format the kernel cannot read: its
@@ -873,7 +873,7 @@ pub(crate) struct Kept {
     unread: Option<(Envelope, Vec<u8>)>,
 }
 
-impl Kept {
+impl Stored {
     /// Returns the envelope of the newest declaration.
     pub(crate) fn newest(&self) -> Option<&Envelope> {
         let unread = self.unread.as_ref().map(|(envelope, _)| envelope);

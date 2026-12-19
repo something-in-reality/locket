@@ -56,7 +56,7 @@ impl Archive {
         header.set_entry_type(tar::EntryType::GNUSparse);
         let gnu = header
             .as_gnu_mut()
-            .expect("a header made by `new_gnu` is GNU's");
+            .expect("a header created by `new_gnu` is GNU's");
         gnu.set_real_size(real);
         let [data, hole, ..] = &mut gnu.sparse;
         data.set_offset(0);
@@ -83,7 +83,7 @@ impl Archive {
         if self.written + bytes.len() as u64 > self.size {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "the disk is larger than its stated size",
+                "the disk is larger than its declared size",
             ));
         }
         self.encoder.write_all(bytes)?;
@@ -113,7 +113,7 @@ impl Archive {
         if self.written < self.size {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
-                "the disk is shorter than its stated size",
+                "the disk is shorter than its declared size",
             ));
         }
         let padding = self.written.next_multiple_of(BLOCK) - self.written;
@@ -168,16 +168,18 @@ mod tests {
     }
 
     #[test]
-    fn a_disk_larger_than_its_stated_size_is_refused() {
+    fn a_disk_larger_than_its_declared_size_is_refused() {
         let mut archive = Archive::new(2999).expect("a header");
         let refused = archive.write(&BYTES).map_err(|error| error.kind());
         assert_eq!(refused, Err(io::ErrorKind::InvalidData));
     }
 
     #[test]
-    fn a_disk_shorter_than_its_stated_size_is_refused() {
+    fn a_disk_shorter_than_its_declared_size_is_refused() {
         let mut archive = Archive::new(3001).expect("a header");
-        archive.write(&BYTES).expect("bytes within the stated size");
+        archive
+            .write(&BYTES)
+            .expect("bytes within the declared size");
         let refused = archive.finish().map_err(|error| error.kind());
         assert_eq!(refused, Err(io::ErrorKind::UnexpectedEof));
     }

@@ -2,7 +2,7 @@
 //! planning changes and then applying them.
 //!
 //! A provider exports a resource interface for a vendor's accounts. Each thing in an account has
-//! a [`Kind`]. The kind lists the things in the account, each as a [`Held`] with whether the
+//! a [`Kind`]. The kind lists the things in the account, each as a [`Found`] with whether the
 //! locket owns it, and creates, updates and deletes them. [`plan`] reads the account and returns
 //! the changes needed to reach the configured state, without changing anything. The changes are
 //! the `diff` of the configured things and the things the locket owns, each as a [`Resource`]
@@ -45,7 +45,7 @@ const OWNER: &str = "locket ";
 ///
 /// A thing is identified by the kind and name of its [`Resource`]. An existing thing matches the
 /// configured thing of the same name if their resource states are equal after the existing one
-/// is converted to the configured form ([`Kind::as_stated`]).
+/// is converted to the configured form ([`Kind::as_configured`]).
 #[expect(
     async_fn_in_trait,
     reason = "a component's futures stay on its one thread"
@@ -70,10 +70,10 @@ pub trait Kind {
     /// Returns `thing` as a plan displays it, with its kind, name and state.
     fn resource(thing: &Self::Resource) -> Resource;
 
-    /// Returns `held` in the form used by `stated`, the configured thing of the same name. The
-    /// default returns `held` unchanged.
-    fn as_stated(held: &Self::Resource, _stated: &Self::Resource) -> Self::Resource {
-        held.clone()
+    /// Returns `existing` in the form used by `configured`, the configured thing of the same
+    /// name. The default returns `existing` unchanged.
+    fn as_configured(existing: &Self::Resource, _configured: &Self::Resource) -> Self::Resource {
+        existing.clone()
     }
 
     /// Returns whether changing `from` to `to` recreates the thing. The default returns `false`.
@@ -81,21 +81,21 @@ pub trait Kind {
         false
     }
 
-    /// Lists the things of this kind in `account` that `stated` may name or that the locket
+    /// Lists the things of this kind in `account` that `configured` may name or that the locket
     /// created, each with whether it carries the locket's owner text, and what the changes need
     /// of the listing.
     ///
     /// # Errors
     ///
-    /// [`Reject`] if `stated` is not a thing the account can contain, or the account rejects the
-    /// read; [`Retry`] if the account cannot respond now.
+    /// [`Reject`] if `configured` is not a thing the account can contain, or the account rejects
+    /// the read; [`Retry`] if the account cannot respond now.
     ///
     /// [`Reject`]: locket::schema::Error::Reject
     /// [`Retry`]: locket::schema::Error::Retry
     async fn list(
         account: &Self::Account,
-        stated: &[Self::Resource],
-    ) -> Result<(Vec<Held<Self::Resource>>, Self::Listed)>;
+        configured: &[Self::Resource],
+    ) -> Result<(Vec<Found<Self::Resource>>, Self::Listed)>;
 
     /// Creates `thing` from `content`.
     ///
@@ -176,60 +176,66 @@ impl Transient for Refused {
 
 /// A thing that exists in an account, and whether the locket owns it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Held<T> {
+pub struct Found<T> {
     /// The thing.
     pub thing: T,
     /// Whether it carries the locket's owner text.
     pub owned: bool,
 }
 
-impl<T> Held<T> {
+impl<T> Found<T> {
     /// Returns `thing`, owned by the locket.
-    pub fn owned(thing: T) -> Held<T> {
-        Held { thing, owned: true }
+    pub fn owned(thing: T) -> Found<T> {
+        Found { thing, owned: true }
     }
 }
 
 /// The configured and existing things a plan compares, each with its resource, and the plan's
 /// changes.
 struct Planned<T> {
-    stated: Vec<(Resource, T)>,
-    held: Vec<(Resource, T)>,
+    configured: Vec<(Resource, T)>,
+    existing: Vec<(Resource, T)>,
     changes: Vec<Change>,
 }
 
-/// Returns the changes that turn an account whose resources owned by the locket are `held` into
-/// one whose resources are `stated`.
+/// Returns the changes that turn an account whose resources owned by the locket are `existing` into
+/// one whose resources are `configured`.
 ///
 /// A resource is identified by its kind and name. An existing resource with the name of a
 /// declared one is updated to it, unless their states are equal, and an existing resource whose
 /// name is not declared is deleted. Each declared resource is first paired with an existing
 /// resource of the same name and state, so among several resources with the same name, only
-/// those that differ change. The changes follow the order of `stated`, then of `held`.
-fn diff(stated: Vec<Resource>, held: Vec<Resource>) -> Vec<Change> {
-    let mut held: Vec<Option<Resource>> = held.into_iter().map(Some).collect();
+/// those that differ change. The changes follow the order of `configured`, then of `existing`.
+fn diff(configured: Vec<Resource>, existing: Vec<Resource>) -> Vec<Change> {
+    let mut existing: Vec<Option<Resource>> = existing.into_iter().map(Some).collect();
     let mut unpaired = Vec::new();
-    for stated in stated {
-        let agreeing = held
-            .iter_mut()
-            .find(|held| held.as_ref().is_some_and(|held| *held == stated));
+    for configured in configured {
+        let agreeing = existing.iter_mut().find(|existing| {
+            existing
+                .as_ref()
+                .is_some_and(|existing| *existing == configured)
+        });
         match agreeing {
-            Some(held) => *held = None,
-            None => unpaired.push(stated),
+            Some(existing) => *existing = None,
+            None => unpaired.push(configured),
         }
     }
     let mut changes = Vec::new();
     for to in unpaired {
-        let from = held
+        let from = existing
             .iter_mut()
-            .find(|held| held.as_ref().is_some_and(|held| named(held, &to)))
+            .find(|existing| {
+                existing
+                    .as_ref()
+                    .is_some_and(|existing| named(existing, &to))
+            })
             .and_then(Option::take);
         changes.push(match from {
             Some(from) => Change::Update(Update { from, to }),
             None => Change::Create(to),
         });
     }
-    changes.extend(held.into_iter().flatten().map(Change::Delete));
+    changes.extend(existing.into_iter().flatten().map(Change::Delete));
     changes
 }
 
@@ -250,36 +256,38 @@ fn thing<'t, T>(things: &'t [(Resource, T)], resource: &Resource) -> &'t T {
     thing
 }
 
-/// Returns the plan for `stated` in `account`, with the things it compares, and what the changes
-/// need of the listing.
+/// Returns the plan for `configured` in `account`, with the things it compares, and what the
+/// changes need of the listing.
 async fn planned<K: Kind>(
     account: &K::Account,
-    stated: &[K::Resource],
+    configured: &[K::Resource],
 ) -> Result<(Planned<K::Resource>, K::Listed)> {
-    let (held, listed) = K::list(account, stated).await?;
-    Ok((paired::<K>(stated, held)?, listed))
+    let (existing, listed) = K::list(account, configured).await?;
+    Ok((paired::<K>(configured, existing)?, listed))
 }
 
-/// Returns the plan for `stated` in an account that contains `listed`, with the things it
+/// Returns the plan for `configured` in an account that contains `listed`, with the things it
 /// compares.
 ///
 /// # Errors
 ///
-/// Returns [`Refused::Unowned`] for a configured name that `listed` holds unowned.
+/// Returns [`Refused::Unowned`] for a configured name that `listed` contains unowned.
 fn paired<K: Kind>(
-    stated: &[K::Resource],
-    listed: Vec<Held<K::Resource>>,
+    configured: &[K::Resource],
+    listed: Vec<Found<K::Resource>>,
 ) -> Result<Planned<K::Resource>, Refused> {
-    let stated: Vec<(Resource, K::Resource)> = stated
+    let configured: Vec<(Resource, K::Resource)> = configured
         .iter()
         .map(|thing| (K::resource(thing), thing.clone()))
         .collect();
-    let unowned = listed.iter().filter(|held| !held.owned);
-    let unowned: Vec<Resource> = unowned.map(|held| K::resource(&held.thing)).collect();
-    let taken = stated.iter().find_map(|(resource, _)| {
+    let unowned = listed.iter().filter(|existing| !existing.owned);
+    let unowned: Vec<Resource> = unowned
+        .map(|existing| K::resource(&existing.thing))
+        .collect();
+    let taken = configured.iter().find_map(|(resource, _)| {
         unowned
             .iter()
-            .any(|held| named(held, resource))
+            .any(|existing| named(existing, resource))
             .then_some(resource)
     });
     if let Some(resource) = taken {
@@ -288,31 +296,39 @@ fn paired<K: Kind>(
             name: resource.name.clone(),
         });
     }
-    let held: Vec<(Resource, K::Resource)> = listed
+    let existing: Vec<(Resource, K::Resource)> = listed
         .into_iter()
-        .filter(|held| held.owned)
-        .map(|held| {
-            let shown = K::resource(&held.thing);
-            let of = stated.iter().find(|(resource, _)| named(resource, &shown));
+        .filter(|existing| existing.owned)
+        .map(|existing| {
+            let shown = K::resource(&existing.thing);
+            let of = configured
+                .iter()
+                .find(|(resource, _)| named(resource, &shown));
             let thing = match of {
-                Some((_, stated)) => K::as_stated(&held.thing, stated),
-                None => held.thing,
+                Some((_, configured)) => K::as_configured(&existing.thing, configured),
+                None => existing.thing,
             };
             (K::resource(&thing), thing)
         })
         .collect();
     let changes = diff(
-        stated
+        configured
             .iter()
             .map(|(resource, _)| resource.clone())
             .collect(),
-        held.iter().map(|(resource, _)| resource.clone()).collect(),
+        existing
+            .iter()
+            .map(|(resource, _)| resource.clone())
+            .collect(),
     );
     let mut replaced = Vec::with_capacity(changes.len());
     for change in changes {
         replaced.push(match change {
             Change::Update(update) => {
-                let (from, to) = (thing(&held, &update.from), thing(&stated, &update.to));
+                let (from, to) = (
+                    thing(&existing, &update.from),
+                    thing(&configured, &update.to),
+                );
                 if K::replaces(from, to) {
                     Change::Replace(update)
                 } else {
@@ -323,14 +339,14 @@ fn paired<K: Kind>(
         });
     }
     Ok(Planned {
-        stated,
-        held,
+        configured,
+        existing,
         changes: replaced,
     })
 }
 
-/// Returns the changes that bring the things of kind `K` in `account` to `stated`, computed from
-/// the result of [`Kind::list`].
+/// Returns the changes that bring the things of kind `K` in `account` to `configured`, computed
+/// from the result of [`Kind::list`].
 ///
 /// The changes are the `diff` of the configured things and the things the locket owns. Each
 /// existing thing is first converted to the form of the configured thing of the same name, and
@@ -340,12 +356,15 @@ fn paired<K: Kind>(
 ///
 /// [`Refused::Unowned`] if the account contains a thing that the locket does not own with the
 /// name of a configured thing, and the errors of [`Kind::list`].
-pub async fn plan<K: Kind>(account: &K::Account, stated: &[K::Resource]) -> Result<Vec<Change>> {
-    let (planned, _) = planned::<K>(account, stated).await?;
+pub async fn plan<K: Kind>(
+    account: &K::Account,
+    configured: &[K::Resource],
+) -> Result<Vec<Change>> {
+    let (planned, _) = planned::<K>(account, configured).await?;
     Ok(planned.changes)
 }
 
-/// Plans `stated` in `account` again and applies `consented` if the new plan contains it, and
+/// Plans `configured` in `account` again and applies `consented` if the new plan contains it, and
 /// returns the outcome. A creation or a replacement creates the thing from `content`.
 ///
 /// If the new plan no longer contains the change, the outcome is [`Outcome::Left`] and nothing
@@ -360,14 +379,14 @@ pub async fn plan<K: Kind>(account: &K::Account, stated: &[K::Resource]) -> Resu
 /// [`Retry`]: locket::schema::Error::Retry
 pub async fn apply<K: Kind>(
     account: &K::Account,
-    stated: &[K::Resource],
+    configured: &[K::Resource],
     consented: &Change,
     content: K::Content,
 ) -> Result<Outcome> {
-    applied::<K>(account, stated, consented, Some(content)).await
+    applied::<K>(account, configured, consented, Some(content)).await
 }
 
-/// Plans `stated` in `account` again and applies `consented` if the new plan contains it, and
+/// Plans `configured` in `account` again and applies `consented` if the new plan contains it, and
 /// returns the outcome, as [`apply`] does for a request that carries no content.
 ///
 /// # Errors
@@ -378,22 +397,22 @@ pub async fn apply<K: Kind>(
 /// [`Reject`]: locket::schema::Error::Reject
 pub async fn change<K: Kind>(
     account: &K::Account,
-    stated: &[K::Resource],
+    configured: &[K::Resource],
     consented: &Change,
 ) -> Result<Outcome> {
-    applied::<K>(account, stated, consented, None).await
+    applied::<K>(account, configured, consented, None).await
 }
 
-/// Plans `stated` in `account` again and applies `consented` if the new plan contains it, and
+/// Plans `configured` in `account` again and applies `consented` if the new plan contains it, and
 /// returns the outcome. A creation or a replacement creates the thing from `content`, and is
 /// rejected without it.
 async fn applied<K: Kind>(
     account: &K::Account,
-    stated: &[K::Resource],
+    configured: &[K::Resource],
     consented: &Change,
     content: Option<K::Content>,
 ) -> Result<Outcome> {
-    let (planned, listed) = planned::<K>(account, stated).await?;
+    let (planned, listed) = planned::<K>(account, configured).await?;
     if !planned.changes.contains(consented) {
         let changed = "the account changed since the plan was approved";
         return Ok(Outcome::Left(changed.to_owned()));
@@ -403,20 +422,20 @@ async fn applied<K: Kind>(
         let (kind, name) = (&resource.kind, &resource.name);
         content.ok_or_else(|| Error::Reject(format!("nothing to create {kind} `{name}` from")))
     };
-    let (held, stated) = (&planned.held, &planned.stated);
+    let (existing, configured) = (&planned.existing, &planned.configured);
     match consented {
         Change::Create(resource) => {
-            K::create(account, &listed, thing(stated, resource), content()?).await?;
+            K::create(account, &listed, thing(configured, resource), content()?).await?;
         }
         Change::Update(Update { from, to }) => {
-            let (from, to) = (thing(held, from), thing(stated, to));
+            let (from, to) = (thing(existing, from), thing(configured, to));
             K::update(account, &listed, from, to).await?;
         }
         Change::Replace(Update { from, to }) => {
-            let (from, to) = (thing(held, from), thing(stated, to));
+            let (from, to) = (thing(existing, from), thing(configured, to));
             K::replace(account, &listed, from, to, content()?).await?;
         }
-        Change::Delete(resource) => K::delete(account, &listed, thing(held, resource)).await?,
+        Change::Delete(resource) => K::delete(account, &listed, thing(existing, resource)).await?,
     }
     Ok(Outcome::Applied)
 }
@@ -520,16 +539,16 @@ mod tests {
     use serde::{Deserialize, Serialize};
 
     use super::{
-        Held, InvalidSettings, Kind, Refused, apply, change, diff, is_owner, owner, paired, plan,
+        Found, InvalidSettings, Kind, Refused, apply, change, diff, is_owner, owner, paired, plan,
         written,
     };
 
-    /// Returns the changes that bring an account containing `listed` to `stated`.
+    /// Returns the changes that bring an account containing `listed` to `configured`.
     fn changes<K: Kind>(
-        stated: &[K::Resource],
-        listed: Vec<Held<K::Resource>>,
+        configured: &[K::Resource],
+        listed: Vec<Found<K::Resource>>,
     ) -> Result<Vec<Change>, Refused> {
-        Ok(paired::<K>(stated, listed)?.changes)
+        Ok(paired::<K>(configured, listed)?.changes)
     }
 
     /// Returns the resource of kind `kind` named `name` with the state `state`.
@@ -543,11 +562,11 @@ mod tests {
 
     #[test]
     fn diff_creates_updates_and_deletes_by_kind_and_name() {
-        let stated = vec![
+        let configured = vec![
             resource("setting", "ipv6", "on"),
             resource("setting", "ssl", "strict"),
         ];
-        let held = vec![
+        let existing = vec![
             resource("setting", "ssl", "full"),
             resource("record", "ipv6", "on"),
         ];
@@ -559,27 +578,27 @@ mod tests {
             }),
             Change::Delete(resource("record", "ipv6", "on")),
         ];
-        assert_eq!(diff(stated, held), changes);
+        assert_eq!(diff(configured, existing), changes);
     }
 
     #[test]
     fn diff_changes_only_the_differing_of_one_name() {
         let record = |address: &str| resource("record", "example.org A", address);
-        let stated = ["192.0.2.1", "192.0.2.2", "192.0.2.3"].map(record).to_vec();
-        let held = ["192.0.2.9", "192.0.2.2", "192.0.2.1"].map(record).to_vec();
+        let configured = ["192.0.2.1", "192.0.2.2", "192.0.2.3"].map(record).to_vec();
+        let existing = ["192.0.2.9", "192.0.2.2", "192.0.2.1"].map(record).to_vec();
         let update = Update {
             from: record("192.0.2.9"),
             to: record("192.0.2.3"),
         };
-        assert_eq!(diff(stated, held), [Change::Update(update)]);
+        assert_eq!(diff(configured, existing), [Change::Update(update)]);
     }
 
     /// An in-memory account: the things it contains, with whether the locket owns each, and the
     /// content each created thing was created from.
     #[derive(Default)]
     struct Memory {
-        held: RefCell<Vec<Held<Resource>>>,
-        made_from: RefCell<Vec<&'static str>>,
+        existing: RefCell<Vec<Found<Resource>>>,
+        created_from: RefCell<Vec<&'static str>>,
     }
 
     /// Things stored as their resources, each created from a text. Any change to a `machine`
@@ -601,8 +620,8 @@ mod tests {
             from.kind == "machine"
         }
 
-        async fn list(account: &Memory, _: &[Resource]) -> Result<(Vec<Held<Resource>>, ())> {
-            Ok((account.held.borrow().clone(), ()))
+        async fn list(account: &Memory, _: &[Resource]) -> Result<(Vec<Found<Resource>>, ())> {
+            Ok((account.existing.borrow().clone(), ()))
         }
 
         async fn create(
@@ -614,42 +633,45 @@ mod tests {
             if thing.state == "refused" {
                 return Err(Error::Reject("refused".into()));
             }
-            account.held.borrow_mut().push(Held::owned(thing.clone()));
-            account.made_from.borrow_mut().push(content);
+            account
+                .existing
+                .borrow_mut()
+                .push(Found::owned(thing.clone()));
+            account.created_from.borrow_mut().push(content);
             Ok(())
         }
 
         async fn update(account: &Memory, (): &(), from: &Resource, to: &Resource) -> Result<()> {
-            let mut held = account.held.borrow_mut();
-            let found = held
+            let mut existing = account.existing.borrow_mut();
+            let found = existing
                 .iter_mut()
-                .find(|held| held.owned && held.thing == *from);
+                .find(|existing| existing.owned && existing.thing == *from);
             found.expect("a planned thing").thing = to.clone();
             Ok(())
         }
 
         async fn delete(account: &Memory, (): &(), thing: &Resource) -> Result<()> {
-            let mut held = account.held.borrow_mut();
-            let found = held
+            let mut existing = account.existing.borrow_mut();
+            let found = existing
                 .iter()
-                .position(|held| held.owned && held.thing == *thing);
-            held.remove(found.expect("a planned thing"));
+                .position(|existing| existing.owned && existing.thing == *thing);
+            existing.remove(found.expect("a planned thing"));
             Ok(())
         }
     }
 
     #[test]
-    fn a_plan_refuses_a_stated_name_held_unowned() {
+    fn a_plan_refuses_a_configured_name_that_exists_unowned() {
         let setting = |state: &str| Resource {
             kind: "setting".into(),
             name: "ssl".into(),
             state: state.into(),
         };
-        let held = vec![Held {
+        let existing = vec![Found {
             thing: setting("full"),
             owned: false,
         }];
-        let planned = changes::<Things>(&[setting("strict")], held);
+        let planned = changes::<Things>(&[setting("strict")], existing);
         let unowned = Refused::Unowned {
             kind: "setting".into(),
             name: "ssl".into(),
@@ -664,17 +686,17 @@ mod tests {
             name: name.into(),
             state: "on".into(),
         };
-        let unowned = Held {
+        let unowned = Found {
             thing: setting("ipv6"),
             owned: false,
         };
-        let held = vec![unowned, Held::owned(setting("brotli"))];
-        let planned = changes::<Things>(&[], held);
+        let existing = vec![unowned, Found::owned(setting("brotli"))];
+        let planned = changes::<Things>(&[], existing);
         assert_eq!(planned, Ok(vec![Change::Delete(setting("brotli"))]));
     }
 
     #[test]
-    fn an_update_that_remakes_the_thing_is_a_replace() {
+    fn an_update_that_recreates_the_thing_is_a_replace() {
         let thing = |kind: &str, state: &str| Resource {
             kind: kind.into(),
             name: "forge".into(),
@@ -687,7 +709,7 @@ mod tests {
         let planned = |kind: &str| {
             changes::<Things>(
                 &[thing(kind, "zone=b")],
-                vec![Held::owned(thing(kind, "zone=a"))],
+                vec![Found::owned(thing(kind, "zone=a"))],
             )
         };
         assert_eq!(
@@ -701,62 +723,62 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn apply_leaves_a_change_the_new_plan_does_not_hold() {
-        let stated = [Resource {
+    async fn apply_leaves_a_change_the_new_plan_does_not_contain() {
+        let configured = [Resource {
             kind: "setting".into(),
             name: "ssl".into(),
             state: "strict".into(),
         }];
         let account = Memory::default();
-        let planned = plan::<Things>(&account, &stated).await.expect("a plan");
+        let planned = plan::<Things>(&account, &configured).await.expect("a plan");
         account
-            .held
+            .existing
             .borrow_mut()
-            .push(Held::owned(stated[0].clone()));
-        let outcome = apply::<Things>(&account, &stated, &planned[0], "image").await;
+            .push(Found::owned(configured[0].clone()));
+        let outcome = apply::<Things>(&account, &configured, &planned[0], "image").await;
         assert_matches!(outcome, Ok(Outcome::Left(_)));
     }
 
     #[tokio::test]
     async fn a_change_the_account_refuses_is_an_error() {
-        let stated = [Resource {
+        let configured = [Resource {
             kind: "record".into(),
             name: "a".into(),
             state: "refused".into(),
         }];
         let account = Memory::default();
-        let planned = plan::<Things>(&account, &stated).await.expect("a plan");
-        let outcome = apply::<Things>(&account, &stated, &planned[0], "image").await;
+        let planned = plan::<Things>(&account, &configured).await.expect("a plan");
+        let outcome = apply::<Things>(&account, &configured, &planned[0], "image").await;
         assert_eq!(outcome, Err(Error::Reject("refused".into())));
     }
 
     #[tokio::test]
-    async fn a_creation_is_made_from_the_content_its_request_carries() {
-        let stated = [Resource {
+    async fn a_thing_is_created_from_the_content_its_request_carries() {
+        let configured = [Resource {
             kind: "machine".into(),
             name: "forge".into(),
             state: "zone=a".into(),
         }];
         let account = Memory::default();
-        let planned = plan::<Things>(&account, &stated).await.expect("a plan");
-        let outcome = apply::<Things>(&account, &stated, &planned[0], "image").await;
+        let planned = plan::<Things>(&account, &configured).await.expect("a plan");
+        let outcome = apply::<Things>(&account, &configured, &planned[0], "image").await;
         assert_eq!(outcome, Ok(Outcome::Applied));
-        assert_eq!(*account.made_from.borrow(), ["image"]);
+        assert_eq!(*account.created_from.borrow(), ["image"]);
     }
 
     #[tokio::test]
     async fn a_creation_by_a_request_without_content_is_rejected() {
-        let stated = [Resource {
+        let configured = [Resource {
             kind: "machine".into(),
             name: "forge".into(),
             state: "zone=a".into(),
         }];
         let account = Memory::default();
-        let planned = plan::<Things>(&account, &stated).await.expect("a plan");
-        let outcome = change::<Things>(&account, &stated, &planned[0]).await;
+        let planned = plan::<Things>(&account, &configured).await.expect("a plan");
+        let outcome = change::<Things>(&account, &configured, &planned[0]).await;
         let rejected = "nothing to create machine `forge` from".to_owned();
         assert_eq!(outcome, Err(Error::Reject(rejected)));
-        assert_eq!(*account.made_from.borrow(), Vec::<&str>::new());
+        assert_eq!(*account.created_from.borrow(), Vec::<&str>::new());
     }
 
     /// Returns any thing of two kinds, three names and three states.
@@ -774,80 +796,84 @@ mod tests {
     }
 
     /// Returns any account: things, each owned by the locket or not.
-    fn any_account() -> impl Strategy<Value = Vec<Held<Resource>>> {
-        let held = (any_thing(), any::<bool>()).prop_map(|(thing, owned)| Held { thing, owned });
-        vec(held, 0..6)
+    fn any_account() -> impl Strategy<Value = Vec<Found<Resource>>> {
+        let existing =
+            (any_thing(), any::<bool>()).prop_map(|(thing, owned)| Found { thing, owned });
+        vec(existing, 0..6)
     }
 
-    /// Returns the things `held` after `apply` has applied each change of the plan for `stated`,
-    /// and the outcome of each change.
+    /// Returns the things `existing` after `apply` has applied each change of the plan for
+    /// `configured`, and the outcome of each change.
     fn applied(
-        stated: &[Resource],
-        held: Vec<Held<Resource>>,
-    ) -> (Vec<Held<Resource>>, Vec<Outcome>) {
+        configured: &[Resource],
+        existing: Vec<Found<Resource>>,
+    ) -> (Vec<Found<Resource>>, Vec<Outcome>) {
         let runtime = tokio::runtime::Builder::new_current_thread().build();
         let account = Memory {
-            held: RefCell::new(held),
-            made_from: RefCell::default(),
+            existing: RefCell::new(existing),
+            created_from: RefCell::default(),
         };
         let outcomes = runtime.expect("a runtime").block_on(async {
-            let planned = plan::<Things>(&account, stated).await.expect("a plan");
+            let planned = plan::<Things>(&account, configured).await.expect("a plan");
             let mut outcomes = Vec::new();
             for change in &planned {
-                let outcome = apply::<Things>(&account, stated, change, "image").await;
+                let outcome = apply::<Things>(&account, configured, change, "image").await;
                 outcomes.push(outcome.expect("an outcome"));
             }
             outcomes
         });
-        (account.held.into_inner(), outcomes)
+        (account.existing.into_inner(), outcomes)
     }
 
-    /// Returns whether `held` contains a thing the locket does not own with the name of a thing
-    /// of `stated`.
-    fn taken(stated: &[Resource], held: &[Held<Resource>]) -> bool {
-        let mut unowned = held.iter().filter(|held| !held.owned);
-        unowned.any(|held| {
-            stated
+    /// Returns whether `existing` contains a thing the locket does not own with the name of a thing
+    /// of `configured`.
+    fn taken(configured: &[Resource], existing: &[Found<Resource>]) -> bool {
+        let mut unowned = existing.iter().filter(|existing| !existing.owned);
+        unowned.any(|existing| {
+            configured
                 .iter()
-                .any(|stated| super::named(stated, &held.thing))
+                .any(|configured| super::named(configured, &existing.thing))
         })
     }
 
     proptest! {
         #[test]
         fn a_plan_is_refused_exactly_when_a_foreign_thing_has_a_configured_name(
-            stated in vec(any_thing(), 0..6),
-            held in any_account(),
+            configured in vec(any_thing(), 0..6),
+            existing in any_account(),
         ) {
-            let refused = changes::<Things>(&stated, held.clone());
-            prop_assert_eq!(matches!(refused, Err(Refused::Unowned { .. })), taken(&stated, &held));
+            let refused = changes::<Things>(&configured, existing.clone());
+            prop_assert_eq!(
+                matches!(refused, Err(Refused::Unowned { .. })),
+                taken(&configured, &existing)
+            );
         }
 
         #[test]
         fn a_plan_after_its_changes_are_applied_is_empty(
-            stated in vec(any_thing(), 0..6),
-            held in any_account(),
+            configured in vec(any_thing(), 0..6),
+            existing in any_account(),
         ) {
-            prop_assume!(!taken(&stated, &held));
-            let (held, outcomes) = applied(&stated, held);
+            prop_assume!(!taken(&configured, &existing));
+            let (existing, outcomes) = applied(&configured, existing);
             let left = outcomes.iter().filter(|outcome| **outcome != Outcome::Applied);
             prop_assert_eq!(left.count(), 0);
-            prop_assert_eq!(changes::<Things>(&stated, held), Ok(Vec::new()));
+            prop_assert_eq!(changes::<Things>(&configured, existing), Ok(Vec::new()));
         }
 
         #[test]
         fn applying_a_plan_changes_no_foreign_thing(
-            stated in vec(any_thing(), 0..6),
-            held in any_account(),
+            configured in vec(any_thing(), 0..6),
+            existing in any_account(),
         ) {
-            prop_assume!(!taken(&stated, &held));
-            let foreign = |held: &[Held<Resource>]| -> Vec<Resource> {
-                let unowned = held.iter().filter(|held| !held.owned);
-                unowned.map(|held| held.thing.clone()).collect()
+            prop_assume!(!taken(&configured, &existing));
+            let foreign = |existing: &[Found<Resource>]| -> Vec<Resource> {
+                let unowned = existing.iter().filter(|existing| !existing.owned);
+                unowned.map(|existing| existing.thing.clone()).collect()
             };
-            let before = foreign(&held);
-            let (held, _) = applied(&stated, held);
-            prop_assert_eq!(foreign(&held), before);
+            let before = foreign(&existing);
+            let (existing, _) = applied(&configured, existing);
+            prop_assert_eq!(foreign(&existing), before);
         }
     }
 
