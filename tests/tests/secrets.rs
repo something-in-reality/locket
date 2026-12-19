@@ -163,15 +163,9 @@ fn a_buckets_token_file_is_kept_fresh() {
             relay: Some(Hostname::from_static("relay.example.org")),
             ..locket()
         };
-        let backups = Bucket {
-            vendor: Name::from_static("google-cloud"),
-            account: PROJECT.to_owned(),
-            directory: "/run/secrets/buckets/backups".to_owned(),
-            path: "buckets/backups".to_owned(),
-        };
         let sim = Sim::builder(relayed)
-            .evaluate(&CLOUD, move |evaluation| {
-                evaluation.buckets.insert("backups".to_owned(), backups);
+            .evaluate(&CLOUD, |evaluation| {
+                evaluation.buckets.insert("backups".to_owned(), backups());
             })
             .start()
             .await;
@@ -206,27 +200,35 @@ fn a_buckets_token_file_is_kept_fresh() {
     });
 }
 
+/// The bucket `backups` in the Google Cloud project.
+fn backups() -> Bucket {
+    Bucket {
+        vendor: Name::from_static("google-cloud"),
+        account: PROJECT.to_owned(),
+        directory: "/run/secrets/buckets/backups".to_owned(),
+        path: "buckets/backups".to_owned(),
+    }
+}
+
+/// Starts the locket with a relay, whose hosts `cloud` and `guest` both write [`backups`].
+async fn two_writers() -> Sim {
+    let relayed = Locket {
+        relay: Some(Hostname::from_static("relay.example.org")),
+        ..locket()
+    };
+    let mut builder = Sim::builder(relayed);
+    for host in [CLOUD, GUEST] {
+        builder = builder.evaluate(&host, |evaluation| {
+            evaluation.buckets.insert("backups".to_owned(), backups());
+        });
+    }
+    builder.start().await
+}
+
 #[test]
 fn a_writers_key_mints_no_token_for_another_writer() {
     each_seed(async || {
-        let relayed = Locket {
-            relay: Some(Hostname::from_static("relay.example.org")),
-            ..locket()
-        };
-        let backups = Bucket {
-            vendor: Name::from_static("google-cloud"),
-            account: PROJECT.to_owned(),
-            directory: "/run/secrets/buckets/backups".to_owned(),
-            path: "buckets/backups".to_owned(),
-        };
-        let both = [CLOUD, GUEST].map(|host| (host, backups.clone()));
-        let mut builder = Sim::builder(relayed);
-        for (host, bucket) in both {
-            builder = builder.evaluate(&host, move |evaluation| {
-                evaluation.buckets.insert("backups".to_owned(), bucket);
-            });
-        }
-        let sim = builder.start().await;
+        let sim = two_writers().await;
         // Each writer's provider, by the writer's subject: its audience and issuer.
         let providers = || -> BTreeMap<String, (String, String)> {
             let google = sim.google();
@@ -268,6 +270,40 @@ fn a_writers_key_mints_no_token_for_another_writer() {
             let forged = token(ours, theirs, audience);
             assert_eq!(google.admits(audience, &forged), None, "{audience}");
         }
+    });
+}
+
+// Google keeps a deleted provider for 30 days and creates no other of its id meanwhile.
+#[test]
+fn a_writer_removed_and_added_again_has_its_deleted_provider_undeleted() {
+    each_seed(async || {
+        let sim = two_writers().await;
+        // The state of each provider of the pool, by its id.
+        let states = || -> BTreeMap<String, String> {
+            let google = sim.google();
+            let providers = google.providers.iter();
+            let states = providers.map(|((_, id), provider)| {
+                let state = provider["state"].as_str().unwrap_or_default().to_owned();
+                (id.clone(), state)
+            });
+            states.collect()
+        };
+        let first = sim
+            .until(async || Some(states()).filter(|states| states.len() == 2))
+            .await;
+        assert!(first.values().all(|state| state == "ACTIVE"), "{first:?}");
+        sim.nix().evaluate(&GUEST, |evaluation| {
+            evaluation.buckets.remove("backups");
+        });
+        sim.deploy().await;
+        let removed = states();
+        let deleted = removed.values().filter(|state| *state == "DELETED").count();
+        assert_eq!(deleted, 1, "{removed:?}");
+        sim.nix().evaluate(&GUEST, |evaluation| {
+            evaluation.buckets.insert("backups".to_owned(), backups());
+        });
+        sim.deploy().await;
+        assert_eq!(states(), first);
     });
 }
 

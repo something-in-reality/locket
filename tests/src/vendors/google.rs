@@ -3,7 +3,9 @@
 //! The OAuth 2.0 token endpoint exchanges a JWT signed by the service account's key (RFC 7523)
 //! for an access token of the service account. A pool's provider accepts each token signed by its
 //! keys for its audience, and the Security Token Service exchanges such a token for an access
-//! token of the principal of its subject. The XML API reads and writes the objects of a bucket
+//! token of the principal of its subject. A deleted provider is kept, as Google keeps it for 30
+//! days: it admits no token, is listed only when asked, takes no update, blocks the creation of
+//! another provider of its id, and is undeleted. The XML API reads and writes the objects of a bucket
 //! whose policy grants that principal `roles/storage.objectAdmin`.
 
 use std::collections::BTreeMap;
@@ -25,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    Google, NUMBER, PROJECT, SERVICE_ACCOUNT_KEY, TOKEN_URI, absent, answer, body, empty,
+    Google, NUMBER, PROJECT, SERVICE_ACCOUNT_KEY, TOKEN_URI, absent, answer, body, empty, invalid,
     service_account,
 };
 
@@ -91,6 +93,11 @@ fn done(response: &Value) -> http::Response<Bytes> {
         StatusCode::OK,
         &json!({ "name": format!("{name}/operations/done"), "done": true, "response": response }),
     )
+}
+
+/// Returns whether `provider`, a pool's provider, is not deleted.
+fn active(provider: &Value) -> bool {
+    provider["state"] != "DELETED"
 }
 
 /// Returns Google's response for a resource `what` that already exists.
@@ -287,8 +294,9 @@ impl Google {
                 if !self.pools.contains_key(*pool) {
                     return absent(&path);
                 }
+                let shown = asked("showDeleted") == "true";
                 let listed: Vec<&Value> = (self.providers.iter())
-                    .filter(|((of, _), _)| of == pool)
+                    .filter(|((of, _), provider)| of == pool && (shown || active(provider)))
                     .map(|(_, provider)| provider)
                     .collect();
                 answer(
@@ -337,6 +345,9 @@ impl Google {
                 let Some(stored) = self.providers.get_mut(&key) else {
                     return absent(&path);
                 };
+                if !active(stored) {
+                    return invalid(&format!("{provider} is deleted"));
+                }
                 let updated = &mut stored.clone();
                 for field in asked("updateMask").split(',') {
                     let pointer = format!("/{}", field.replace('.', "/"));
@@ -358,11 +369,29 @@ impl Google {
                 *stored = updated.clone();
                 done(stored)
             }
+            (Method::POST, [pool, "providers", undeleted]) => {
+                let Some(provider) = undeleted.strip_suffix(":undelete") else {
+                    return absent(&path);
+                };
+                let key = ((*pool).to_owned(), provider.to_owned());
+                match self.providers.get_mut(&key) {
+                    Some(stored) if !active(stored) => {
+                        stored["state"] = json!("ACTIVE");
+                        done(stored)
+                    }
+                    Some(_) => invalid(&format!("{provider} is not deleted")),
+                    None => absent(&path),
+                }
+            }
             (Method::DELETE, [pool, "providers", provider]) => {
                 let key = ((*pool).to_owned(), (*provider).to_owned());
-                self.providers
-                    .remove(&key)
-                    .map_or_else(|| absent(&path), |removed| done(&removed))
+                match self.providers.get_mut(&key) {
+                    Some(stored) if active(stored) => {
+                        stored["state"] = json!("DELETED");
+                        done(stored)
+                    }
+                    _ => absent(&path),
+                }
             }
             (Method::DELETE, [pool]) => {
                 let Some(removed) = self.pools.remove(*pool) else {
@@ -391,10 +420,7 @@ impl Google {
         else {
             return refused("the audience names no provider");
         };
-        if !self
-            .providers
-            .contains_key(&(pool.to_owned(), provider.to_owned()))
-        {
+        if !(self.providers.get(&(pool.to_owned(), provider.to_owned()))).is_some_and(active) {
             return refused("the audience's provider does not exist");
         }
         let Some(subject) = self.admits(audience, field("subject_token")) else {
@@ -425,7 +451,8 @@ impl Google {
         let (pool, provider) = audience.strip_prefix(&prefix)?.split_once("/providers/")?;
         let existing = self
             .providers
-            .get(&(pool.to_owned(), provider.to_owned()))?;
+            .get(&(pool.to_owned(), provider.to_owned()))
+            .filter(|provider| active(provider))?;
         admitted(existing, audience, token)
     }
 

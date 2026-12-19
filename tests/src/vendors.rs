@@ -323,7 +323,8 @@ pub struct Google {
     pub(crate) parts: BTreeMap<String, BTreeMap<u32, Vec<u8>>>,
     /// Each workload identity pool, by its id.
     pub pools: BTreeMap<String, Value>,
-    /// Each provider of a pool, by the pool's id and the provider's id.
+    /// Each provider of a pool, by the pool's id and the provider's id. A deleted provider stays,
+    /// with the state `DELETED`, as Google keeps it for 30 days.
     pub providers: BTreeMap<(String, String), Value>,
     /// Each access token issued by the OAuth 2.0 token endpoint or the Security Token Service,
     /// with the principal it was issued to.
@@ -381,7 +382,7 @@ fn last(link: &str) -> &str {
 }
 
 /// Returns Compute Engine's response for an invalid request, with `message`.
-fn invalid(message: &str) -> http::Response<Bytes> {
+pub(crate) fn invalid(message: &str) -> http::Response<Bytes> {
     answer(
         StatusCode::BAD_REQUEST,
         &json!({ "error": { "code": 400, "message": message } }),

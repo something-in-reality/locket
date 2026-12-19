@@ -9,7 +9,8 @@
 //! cannot be exchanged for another writer's access. A bucket's writer has
 //! `roles/storage.objectAdmin` on the bucket as the principal of its subject in the pool. The
 //! pool is declared while the project contains a bucket of the locket, and its providers change
-//! as the writers change.
+//! as the writers change. Google keeps a deleted provider for 30 days, in which it creates no
+//! other provider of the same id, so a writer's provider added again in that time is undeleted.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -217,8 +218,21 @@ fn listed_provider(listed: &Value) -> Option<(String, Provider)> {
     Some((id.to_owned(), provider))
 }
 
-/// Creates `provider` as `id` in the pool of `project`.
-async fn create_provider(project: &Project, id: &str, provider: &Provider) -> Result<()> {
+/// Adds `provider` as `id` to the pool of `project`. A provider of `deleted`, which Google keeps
+/// for 30 days after its deletion and creates no other provider of the same id meanwhile, is
+/// undeleted and then given `provider`'s configuration; any other is created.
+async fn add_provider(
+    project: &Project,
+    deleted: &Deleted,
+    id: &str,
+    provider: &Provider,
+) -> Result<()> {
+    if deleted.contains(id) {
+        let url = format!("{}:undelete", provider_url(project, id));
+        let operation = project.client().call(Method::POST, &url, None).await?;
+        done(project, operation).await?;
+        return patch_provider(project, id, provider).await;
+    }
     let url = format!(
         "{}/providers?workloadIdentityPoolProviderId={id}",
         pool_url(project)
@@ -227,6 +241,20 @@ async fn create_provider(project: &Project, id: &str, provider: &Provider) -> Re
     let operation = project
         .client()
         .call(Method::POST, &url, Some(&body))
+        .await?;
+    done(project, operation).await
+}
+
+/// Gives the provider `id` of the pool of `project` the configuration of `provider`.
+async fn patch_provider(project: &Project, id: &str, provider: &Provider) -> Result<()> {
+    let url = format!(
+        "{}?updateMask=oidc.issuerUri,oidc.jwksJson,attributeCondition",
+        provider_url(project, id)
+    );
+    let body = provider_body(provider);
+    let operation = project
+        .client()
+        .call(Method::PATCH, &url, Some(&body))
         .await?;
     done(project, operation).await
 }
@@ -258,6 +286,10 @@ async fn done(project: &Project, mut operation: Longrunning) -> Result<()> {
         .map_or(Ok(()), |status| Err(Error::Operation(status.message)))
 }
 
+/// The ids of the pool's deleted providers, which Google keeps for 30 days and restores only by
+/// undeleting them ([`add_provider`]).
+pub(crate) type Deleted = BTreeSet<String>;
+
 /// The locket's workload identity pool in the project, with its provider.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Pools;
@@ -266,7 +298,7 @@ impl Kind for Pools {
     type Account = Project;
     type Resource = Pool;
     type Content = ();
-    type Listed = ();
+    type Listed = Deleted;
 
     fn resource(pool: &Pool) -> Resource {
         let providers: Vec<String> = (pool.providers.iter())
@@ -287,29 +319,37 @@ impl Kind for Pools {
         }
     }
 
-    async fn list(project: &Project, _: &[Pool]) -> schema::Result<(Vec<Found<Pool>>, ())> {
+    async fn list(project: &Project, _: &[Pool]) -> schema::Result<(Vec<Found<Pool>>, Deleted)> {
         let found: Option<Value> = project.client().find(&pool_url(project)).await?;
         let Some(found) = found.filter(|found| found["state"] != "DELETED") else {
-            return Ok((Vec::new(), ()));
+            return Ok((Vec::new(), Deleted::new()));
         };
         let owned = found["description"].as_str() == Some(project.locket().owner().as_str());
-        let url = format!("{}/providers", pool_url(project));
+        let url = format!("{}/providers?showDeleted=true", pool_url(project));
         let listed: Value = project.client().call(Method::GET, &url, None).await?;
-        let providers = (listed["workloadIdentityPoolProviders"]
+        let listed = (listed["workloadIdentityPoolProviders"]
             .as_array()
             .into_iter())
-        .flatten()
-        .filter(|provider| provider["state"] != "DELETED")
-        .filter_map(listed_provider)
-        .collect();
+        .flatten();
+        let (deleted, providers): (Vec<&Value>, Vec<&Value>) =
+            listed.partition(|provider| provider["state"] == "DELETED");
+        let deleted = (deleted.into_iter())
+            .filter_map(listed_provider)
+            .map(|(id, _)| id)
+            .collect();
         let pool = Pool {
             id: id(project.locket()),
-            providers,
+            providers: providers.into_iter().filter_map(listed_provider).collect(),
         };
-        Ok((vec![Found { thing: pool, owned }], ()))
+        Ok((vec![Found { thing: pool, owned }], deleted))
     }
 
-    async fn create(project: &Project, (): &(), pool: &Pool, (): ()) -> schema::Result<()> {
+    async fn create(
+        project: &Project,
+        deleted: &Deleted,
+        pool: &Pool,
+        (): (),
+    ) -> schema::Result<()> {
         let url = format!(
             "{IAM}projects/{}/locations/global/workloadIdentityPools?workloadIdentityPoolId={}",
             project.client().project(),
@@ -322,12 +362,17 @@ impl Kind for Pools {
             .await?;
         done(project, operation).await?;
         for (id, provider) in &pool.providers {
-            create_provider(project, id, provider).await?;
+            add_provider(project, deleted, id, provider).await?;
         }
         Ok(())
     }
 
-    async fn update(project: &Project, (): &(), from: &Pool, to: &Pool) -> schema::Result<()> {
+    async fn update(
+        project: &Project,
+        deleted: &Deleted,
+        from: &Pool,
+        to: &Pool,
+    ) -> schema::Result<()> {
         let existing: BTreeSet<&String> = from.providers.keys().collect();
         for id in existing
             .iter()
@@ -337,18 +382,9 @@ impl Kind for Pools {
         }
         for (id, provider) in &to.providers {
             match from.providers.get(id) {
-                None => create_provider(project, id, provider).await?,
+                None => add_provider(project, deleted, id, provider).await?,
                 Some(existing) if existing != provider => {
-                    let url = format!(
-                        "{}?updateMask=oidc.issuerUri,oidc.jwksJson,attributeCondition",
-                        provider_url(project, id)
-                    );
-                    let body = provider_body(provider);
-                    let operation = project
-                        .client()
-                        .call(Method::PATCH, &url, Some(&body))
-                        .await?;
-                    done(project, operation).await?;
+                    patch_provider(project, id, provider).await?;
                 }
                 Some(_) => {}
             }
@@ -356,7 +392,7 @@ impl Kind for Pools {
         Ok(())
     }
 
-    async fn delete(project: &Project, (): &(), _: &Pool) -> schema::Result<()> {
+    async fn delete(project: &Project, _: &Deleted, _: &Pool) -> schema::Result<()> {
         Ok(project.client().remove(&pool_url(project)).await?)
     }
 }
