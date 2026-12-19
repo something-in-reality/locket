@@ -28,7 +28,7 @@ pub trait Sockets: Any + Send + Sync {
 
 /// The host's sockets: wasmtime-wasi's, over the system's resolver and TCP.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct SystemSockets;
+pub(crate) struct SystemSockets;
 
 impl Sockets for SystemSockets {
     fn add_to_linker(&self, linker: &mut Linker<State>) -> wasmtime::Result<()> {

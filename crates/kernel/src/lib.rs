@@ -44,9 +44,9 @@
 //! at a time. An import not listed in its world is rejected. The kernel implements `wasi:cli`,
 //! `wasi:clocks`, `wasi:random`, `wasi:filesystem` and `wasi:config` within the component's
 //! grants. `wasi:sockets` is a grant, which only `edge` has: an instance with it is linked to the
-//! kernel's [`Sockets`], wasmtime-wasi's on a host ([`SystemSockets`]), and every other instance
-//! is refused every socket. `locket:kernel/identity` is the kernel's, as is `locket:kernel/proc`,
-//! which only an instance granted `unsafe` links. An interface routed to a registered native
+//! kernel's [`Sockets`], wasmtime-wasi's on a host, and every other instance is refused every
+//! socket. `locket:kernel/identity` is the kernel's, as is `locket:kernel/proc`, which only an
+//! instance granted `unsafe` links. An interface routed to a registered native
 //! component is linked by it ([`Native::add_to_linker`]). Any other interface is linked to the
 //! target of its route ([`Declaration::route`]), using only the component's types; a component
 //! that imports an interface it exports reaches its own instance on the host that each request's
@@ -142,13 +142,14 @@ pub use bindings::types;
 pub use native::{Handle, Native};
 pub use net::Message;
 pub use proc::{Proc, Process, SystemProc};
-pub use sockets::{Sockets, SocketsView, SystemSockets};
+pub use sockets::{Sockets, SocketsView};
 pub use state::State;
 pub use web::{HttpRequest, HttpResponse};
 
 use clock::{Clock, SystemWall};
 use inner::{Identity, Inner};
 use native::Natives;
+use sockets::SystemSockets;
 
 /// An error that prevents a kernel from starting.
 #[derive(Debug, thiserror::Error)]
