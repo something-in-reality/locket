@@ -175,7 +175,7 @@ mod tests {
 
     use identity::{Credential, EndpointId, Names};
     use parking_lot::Mutex;
-    use schema::declaration::{Component, Envelope, Grants, Source, World};
+    use schema::declaration::{Component, Envelope, Grants, Instance, Source, World};
     use schema::kernel::State as Shown;
     use schema::test::{CLOUD, GUEST, LOCKET, declaration, root};
 
@@ -245,18 +245,20 @@ mod tests {
     /// exports, so that it reaches its own instance on another host.
     fn native(hosts: &[Name]) -> Component {
         Component {
-            source: Source::Native,
-            world: World {
-                imports: vec![ECHO.to_owned()],
-                exports: vec![ECHO.to_owned()],
+            instance: Instance {
+                source: Source::Native,
+                world: World {
+                    imports: vec![ECHO.to_owned()],
+                    exports: vec![ECHO.to_owned()],
+                },
+                settings: BTreeMap::new(),
+                grants: Grants::default(),
+                memory: None,
             },
             hosts: hosts.to_vec(),
             operator: true,
             hostnames: Vec::new(),
-            settings: BTreeMap::new(),
             sealed: BTreeMap::new(),
-            grants: Grants::default(),
-            memory: None,
         }
     }
 
@@ -270,13 +272,17 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn an_import_routed_to_a_native_component_is_linked_by_it() {
+        let exporter = native(&[]);
         let caller = Component {
-            source: Source::Release,
-            world: World {
-                imports: vec![ECHO.to_owned()],
-                exports: Vec::new(),
+            instance: Instance {
+                source: Source::Release,
+                world: World {
+                    imports: vec![ECHO.to_owned()],
+                    exports: Vec::new(),
+                },
+                ..exporter.instance.clone()
             },
-            ..native(&[])
+            ..exporter
         };
         let components =
             BTreeMap::from([(Name::from_static("caller"), caller), (echo(), native(&[]))]);

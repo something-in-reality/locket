@@ -11,7 +11,7 @@ use std::task::{Context, Poll};
 
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
-use schema::declaration::Component;
+use schema::declaration::Instance;
 use schema::{Name, interface};
 use tokio::io::AsyncWrite;
 use wasmtime::component::{Linker, ResourceTable};
@@ -74,7 +74,7 @@ impl fmt::Debug for State {
 
 impl State {
     /// Returns the state of the `generation`th instance of the component `name` of
-    /// `assignment`, declared as `component`, on `inner`'s host, connected to each native
+    /// `assignment`, created from `instance`, on `inner`'s host, connected to each native
     /// component its imports are routed to.
     ///
     /// # Errors
@@ -84,10 +84,10 @@ impl State {
         inner: &Arc<Inner>,
         assignment: &Assignment,
         name: &Name,
-        component: &Component,
+        instance: &Instance,
         generation: u64,
     ) -> Result<State, Error> {
-        let grants = &component.grants;
+        let grants = &instance.grants;
         let mut wasi = WasiCtx::builder();
         wasi.inherit_stdout();
         wasi.stderr(Diagnostics {
@@ -140,13 +140,13 @@ impl State {
                 inner: Arc::downgrade(inner),
                 component: name.clone(),
             },
-            config: crate::setting::variables(&inner.identity, component, state.as_deref()),
+            config: crate::setting::variables(&inner.identity, instance, state.as_deref()),
             extensions,
             identity: Signer::of(inner, name),
             proc: inner.proc.clone(),
             sockets: Arc::clone(&inner.sockets),
             memory: Memory {
-                limit: (component.memory).map_or(usize::MAX, |memory| {
+                limit: (instance.memory).map_or(usize::MAX, |memory| {
                     usize::try_from(memory).unwrap_or(usize::MAX)
                 }),
                 used: 0,
@@ -230,24 +230,25 @@ pub(crate) fn linker(
     for native in natives(inner, assignment, name).into_values() {
         native.add_to_linker(&mut linker)?;
     }
-    let stated = assignment
+    let declared = assignment
         .components
         .get(name)
+        .map(|component| &component.instance)
         .ok_or_else(|| format_err!("no component `{name}`"))?;
-    if stated.grants.r#unsafe {
+    if declared.grants.r#unsafe {
         proc::add_to_linker(&mut linker)?;
     }
-    sockets::add_to_linker(&mut linker, &*inner.sockets, stated.grants.sockets)?;
+    sockets::add_to_linker(&mut linker, &*inner.sockets, declared.grants.sockets)?;
     for (import, item) in component.component_type().imports(engine) {
         if link::types_only(&item.ty, engine) {
             linker.instance(import)?;
             continue;
         }
-        let listed = stated.world.imports.iter().any(|listed| listed == import);
+        let listed = declared.world.imports.iter().any(|listed| listed == import);
         if !(names::ungranted(import) || listed) {
             bail!("`{import}` is not in its world");
         }
-        if names::same(import, interface::kernel::PROC) && !stated.grants.r#unsafe {
+        if names::same(import, interface::kernel::PROC) && !declared.grants.r#unsafe {
             return Err(proc::Ungranted.into());
         }
         if names::served(import) {
@@ -269,7 +270,7 @@ pub(crate) fn linker(
 fn natives(inner: &Inner, assignment: &Assignment, name: &Name) -> Natives {
     let imports = (assignment.components.get(name))
         .into_iter()
-        .flat_map(|component| &component.world.imports);
+        .flat_map(|component| &component.instance.world.imports);
     let targets = imports.filter_map(|import| assignment.route(name, import));
     let registered = targets.filter_map(|route| {
         let native = inner.natives.get(&route.target)?;

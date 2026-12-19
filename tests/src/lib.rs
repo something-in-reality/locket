@@ -1029,6 +1029,19 @@ impl Sim {
         nix::lock(&self.command.files, input, source);
     }
 
+    /// Replaces the WebAssembly of the release's component `component` with bytes that are not a
+    /// component. Each instance already running keeps running, and a kernel that loads the
+    /// component afterwards fails to compile it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the file cannot be replaced.
+    pub fn break_release(&self, component: &str) {
+        let file = (self.hosts.release.join(component)).join(schema::declaration::WASM);
+        let replaced = std::fs::remove_file(&file).and_then(|()| std::fs::write(&file, b"broken"));
+        replaced.unwrap_or_else(|error| panic!("failed to replace `{}`: {error}", file.display()));
+    }
+
     /// Types `line` at the command's terminal, for the next run that asks a question. A run that
     /// asks a question when no line has been typed has no terminal.
     pub fn type_line(&self, line: &str) {

@@ -267,7 +267,8 @@ exactly what the newest signed declaration specifies.
 - A component's source is native, the release (installed with the package), or a store path its
   host fetches. A component whose file has not arrived yet is waiting, not failed.
 - Each component runs as one long-lived instance per host with bounded memory. An instance is
-  replaced only once its replacement is running. An instance that traps is restarted with
+  replaced when what it is created from changes: its source, world, settings, grants or memory.
+  It is replaced only once its replacement is running. An instance that traps is restarted with
   backoff, and its in-flight requests are answered `retry`. An instance that does not yield is
   preempted every ten milliseconds.
 - The set of running instances is a diff: the instances the declaration lists against the
@@ -389,9 +390,10 @@ which reaches the internet from the nearest edge, and answers the relay's access
 
 **Secrets.** A host's sealed files are one item, sealed to the component that activates the host:
 `nixos` on NixOS and `nix-darwin` on a Mac, the component whose grant writes `locket.switch`.
-When it starts, it opens the item through `locket:kernel/identity`, writes each file to a memory
-filesystem, and removes every other file there; beside its switches, it keeps each bucket's token
-file current. The kernel replaces it when a declaration changes its items.
+Before each switch, it opens the item through `locket:kernel/identity`, writes each file to a
+memory filesystem, and removes every other file there; beside its switches, it keeps each bucket's
+token file current. It places them again for each declaration it follows; a change of items
+replaces no instance.
 
 **Guests.** A guest of a Mac, `hosts.<guest>.machine.hypervisor = { host, memory, disk }`, is
 no provider's machine but the Mac's configuration: lib.nix states it as the Mac's

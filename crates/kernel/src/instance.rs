@@ -32,7 +32,7 @@ use futures::stream::FuturesUnordered;
 use futures::{FutureExt as _, StreamExt as _};
 use parking_lot::Mutex;
 use schema::database::Hash;
-use schema::declaration::{Component, Source, WASM};
+use schema::declaration::{self, Source, WASM};
 use schema::{Error, Name, Result, kernel};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_util::task::AbortOnDropHandle;
@@ -79,27 +79,28 @@ pub(crate) enum Change {
     Stop(Name),
 }
 
-/// Returns the changes that make a kernel running `running` run `stated`, the WebAssembly
-/// components the declaration assigns to it. Each running component is compared by the
-/// declaration of its serving instance and of the instance loading alongside it.
+/// Returns the changes that make a kernel running `running` run `declared`, the WebAssembly
+/// components the declaration assigns to it, each by what its instances are created from. Each
+/// running component is compared by what its serving instance and the instance loading
+/// alongside it were created from, so a change to anything else replaces no instance.
 ///
 /// Stops come first, then the other changes in name order.
 pub(crate) fn changes(
-    stated: &BTreeMap<&Name, &Component>,
-    running: &BTreeMap<&Name, (&Component, Option<&Component>)>,
+    declared: &BTreeMap<&Name, &declaration::Instance>,
+    running: &BTreeMap<&Name, (&declaration::Instance, Option<&declaration::Instance>)>,
 ) -> Vec<Change> {
     let stops = running
         .keys()
-        .filter(|name| !stated.contains_key(*name))
+        .filter(|name| !declared.contains_key(*name))
         .map(|name| Change::Stop((*name).clone()));
-    let rest = stated.iter().filter_map(|(name, component)| {
+    let rest = declared.iter().filter_map(|(name, instance)| {
         let name = (*name).clone();
         match running.get(&name) {
             None => Some(Change::Start(name)),
-            Some((serving, loading)) if serving == component => {
+            Some((serving, loading)) if serving == instance => {
                 loading.map(|_| Change::Cancel(name))
             }
-            Some((_, Some(loading))) if loading == component => None,
+            Some((_, Some(loading))) if loading == instance => None,
             Some(_) => Some(Change::Replace(name)),
         }
     });
@@ -265,22 +266,23 @@ impl Jobs {
     }
 }
 
-/// A component assigned to this kernel, as declared, and its task, which is aborted once the
-/// slot is dropped.
+/// A component assigned to this kernel, with what its instances are created from, and its task,
+/// which is aborted once the slot is dropped.
 pub(crate) struct Slot {
-    pub(crate) component: Component,
+    instance: declaration::Instance,
     jobs: Jobs,
     shown: Shown,
     _task: AbortOnDropHandle<()>,
 }
 
 impl Slot {
-    /// Starts the task of the component `name` of `assignment`, declared as `component`.
+    /// Starts the task of the component `name` of `assignment`, whose instances are created
+    /// from `instance`.
     pub(crate) fn start(
         inner: &Arc<Inner>,
         assignment: Arc<Assignment>,
         name: &Name,
-        component: Component,
+        instance: declaration::Instance,
     ) -> Slot {
         let (jobs, received) = mpsc::unbounded_channel();
         let shown = Shown {
@@ -291,12 +293,12 @@ impl Slot {
             inner: Arc::downgrade(inner),
             assignment,
             name: name.clone(),
-            component: component.clone(),
+            instance: instance.clone(),
             shown: shown.clone(),
             jobs: received,
         };
         Slot {
-            component,
+            instance,
             jobs: Jobs {
                 name: name.clone(),
                 jobs,
@@ -342,10 +344,11 @@ impl Placed {
         }
     }
 
-    /// Returns the serving slot's declaration, and the next slot's declaration if one is loading.
-    pub(crate) fn statements(&self) -> (&Component, Option<&Component>) {
-        let next = self.next.as_ref().map(|next| &next.component);
-        (&self.serving.component, next)
+    /// Returns what the serving slot's instances are created from, and what the next slot's are
+    /// if one is loading.
+    pub(crate) fn instances(&self) -> (&declaration::Instance, Option<&declaration::Instance>) {
+        let next = self.next.as_ref().map(|next| &next.instance);
+        (&self.serving.instance, next)
     }
 
     /// Sets `slot` as the next slot, replacing any existing next slot.
@@ -422,7 +425,7 @@ struct Task {
     /// The assignment the component is linked by.
     assignment: Arc<Assignment>,
     name: Name,
-    component: Component,
+    instance: declaration::Instance,
     shown: Shown,
     jobs: mpsc::UnboundedReceiver<Job>,
 }
@@ -499,7 +502,7 @@ impl Task {
         let inner = self.inner.clone();
         let (name, assignment) = (self.name.clone(), self.assignment.clone());
         let file = match inner.upgrade() {
-            Some(held) => file(&held, &name, &self.component.source),
+            Some(inner) => file(&inner, &name, &self.instance.source),
             None => Err(Ended::Stopped),
         };
         async move {
@@ -528,7 +531,7 @@ impl Task {
             &inner,
             &self.assignment,
             &self.name,
-            &self.component,
+            &self.instance,
             generation,
         )?;
         drop(inner);
@@ -713,27 +716,33 @@ async fn send(
 
 #[cfg(test)]
 mod tests {
-    use schema::test::{SITE, declaration};
+    use schema::Hostname;
+    use schema::declaration::{Component, Instance, Item};
+    use schema::test::{CLOUD, GUEST, LAPTOP, SITE, declaration};
 
     use super::*;
 
-    /// Returns `site` as declared in the canonical declaration, and a second declaration of it
-    /// with twice its memory.
-    fn site() -> (Component, Component) {
+    /// Returns `site` as declared in the canonical declaration.
+    fn site() -> Component {
         let mut components = declaration().components;
-        let site = components
+        components
             .remove(&SITE)
-            .expect("the canonical locket states `site`");
-        let restated = Component {
-            memory: site.memory.map(|memory| 2 * memory),
-            ..site.clone()
-        };
-        (site, restated)
+            .expect("the canonical locket declares `site`")
+    }
+
+    /// Returns what `site`'s instances are created from, and the same with one more setting.
+    fn instances() -> (Instance, Instance) {
+        let site = site().instance;
+        let mut configured = site.clone();
+        configured
+            .settings
+            .insert("greeting".to_owned(), "hello".to_owned());
+        (site, configured)
     }
 
     #[test]
     fn a_component_newly_placed_starts() {
-        let (site, _) = site();
+        let (site, _) = instances();
         assert_eq!(
             changes(&BTreeMap::from([(&SITE, &site)]), &BTreeMap::new()),
             vec![Change::Start(SITE)]
@@ -741,8 +750,8 @@ mod tests {
     }
 
     #[test]
-    fn a_component_running_as_stated_is_left() {
-        let (site, _) = site();
+    fn a_component_running_as_declared_is_left() {
+        let (site, _) = instances();
         assert_eq!(
             changes(
                 &BTreeMap::from([(&SITE, &site)]),
@@ -753,11 +762,30 @@ mod tests {
     }
 
     #[test]
-    fn a_component_whose_statement_changes_is_replaced_beside_its_serving_instance() {
-        let (site, restated) = site();
+    fn a_component_whose_hosts_hostnames_or_items_change_keeps_its_instance() {
+        let running = site();
+        let item = Item(BTreeMap::from([(CLOUD, b"sealed".to_vec())]));
+        let declared = Component {
+            hosts: vec![CLOUD, GUEST, LAPTOP],
+            hostnames: vec![Hostname::from_static("www.example.org")],
+            sealed: BTreeMap::from([("key".to_owned(), item)]),
+            ..running.clone()
+        };
         assert_eq!(
             changes(
-                &BTreeMap::from([(&SITE, &restated)]),
+                &BTreeMap::from([(&SITE, &declared.instance)]),
+                &BTreeMap::from([(&SITE, (&running.instance, None))])
+            ),
+            Vec::<Change>::new()
+        );
+    }
+
+    #[test]
+    fn a_component_whose_settings_change_is_replaced_beside_its_serving_instance() {
+        let (site, configured) = instances();
+        assert_eq!(
+            changes(
+                &BTreeMap::from([(&SITE, &configured)]),
                 &BTreeMap::from([(&SITE, (&site, None))])
             ),
             vec![Change::Replace(SITE)]
@@ -765,24 +793,24 @@ mod tests {
     }
 
     #[test]
-    fn a_statement_already_loading_is_not_started_again() {
-        let (site, restated) = site();
+    fn an_instance_already_loading_is_not_started_again() {
+        let (site, configured) = instances();
         assert_eq!(
             changes(
-                &BTreeMap::from([(&SITE, &restated)]),
-                &BTreeMap::from([(&SITE, (&site, Some(&restated)))])
+                &BTreeMap::from([(&SITE, &configured)]),
+                &BTreeMap::from([(&SITE, (&site, Some(&configured)))])
             ),
             Vec::<Change>::new()
         );
     }
 
     #[test]
-    fn a_statement_restored_cancels_the_one_loading() {
-        let (site, restated) = site();
+    fn an_instance_declared_again_cancels_the_one_loading() {
+        let (site, configured) = instances();
         assert_eq!(
             changes(
                 &BTreeMap::from([(&SITE, &site)]),
-                &BTreeMap::from([(&SITE, (&site, Some(&restated)))])
+                &BTreeMap::from([(&SITE, (&site, Some(&configured)))])
             ),
             vec![Change::Cancel(SITE)]
         );
@@ -790,7 +818,7 @@ mod tests {
 
     #[test]
     fn a_component_no_longer_placed_stops() {
-        let (site, _) = site();
+        let (site, _) = instances();
         assert_eq!(
             changes(&BTreeMap::new(), &BTreeMap::from([(&SITE, (&site, None))])),
             vec![Change::Stop(SITE)]

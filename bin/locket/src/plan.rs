@@ -39,6 +39,7 @@ pub(crate) fn accounts(
     let exports = |vendor: &Name| {
         (command.get(vendor)).is_some_and(|component| {
             component
+                .instance
                 .world
                 .exports
                 .iter()
@@ -551,6 +552,7 @@ fn builds(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line>
             Some((format!("system for {host}"), stated.system.clone()?))
         });
         let apps = (declaration.components.iter()).filter_map(|(name, component)| match &component
+            .instance
             .source
         {
             Source::Store(built) => Some((format!("app {name}"), built.clone())),
@@ -628,10 +630,10 @@ fn changes(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line
 fn unsafe_granted(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line> {
     let held = |name: &Name| {
         let component = running.and_then(|running| running.components.get(name));
-        component.is_some_and(|component| component.grants.r#unsafe)
+        component.is_some_and(|component| component.instance.grants.r#unsafe)
     };
     (declaration.components.iter())
-        .filter(|(name, component)| component.grants.r#unsafe && !held(name))
+        .filter(|(name, component)| component.instance.grants.r#unsafe && !held(name))
         .map(|(name, _)| {
             Line::warning(format!(
                 "`{name}` is granted `unsafe`: it can do anything its hosts can"
@@ -702,13 +704,16 @@ fn parts(declaration: &Declaration) -> BTreeMap<(Kind, String), Part> {
         }
     }
     for (name, component) in &declaration.components {
+        let mut named = fields(component);
+        named.remove("instance");
+        named.extend(fields(&component.instance));
         let part = Part {
             text: placement(component),
-            fields: fields(component),
+            fields: named,
         };
         parts.insert((Kind::Component, name.to_string()), part);
-        if component.source != Source::Native {
-            let grants = Part::text(reached(&component.grants));
+        if component.instance.source != Source::Native {
+            let grants = Part::text(reached(&component.instance.grants));
             parts.insert((Kind::Grants, name.to_string()), grants);
         }
     }
@@ -843,7 +848,7 @@ mod tests {
         let running = schema::test::declaration();
         let mut declaration = running.clone();
         let site = declaration.components.get_mut(&SITE).expect("site");
-        site.grants.r#unsafe = true;
+        site.instance.grants.r#unsafe = true;
         let warned = Line::warning("`site` is granted `unsafe`: it can do anything its hosts can");
         assert_eq!(unsafe_granted(Some(&running), &declaration), [warned]);
         assert_eq!(unsafe_granted(Some(&declaration), &declaration), Vec::new());

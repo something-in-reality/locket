@@ -2,21 +2,21 @@
 //! NixOS host, `nix-darwin` on a Mac.
 //!
 //! The command seals to that component, as the item [`ITEM`], the host's sealed files
-//! ([`Secrets`]), which [`place`] opens through `locket:kernel/identity` when the component
-//! starts. It writes each file below [`DIRECTORY`], which the grant `unsafe` reaches below `/`, at
-//! its path: a module's secret at `<name>`, a user's at `<user>/<name>`, a bucket's access at
-//! `buckets/<bucket>/<file>`, and a guest's credential at `<guest>.cred`. It writes a file only if
-//! its content differs, and removes every other file there but the token files ([`plan`]), so a
-//! start that changes no file changes nothing. Each file is written whole to a hidden file beside
-//! it, then renamed over it. The kernel replaces the component's instance when a declaration
-//! changes its items, so the directory holds the files of the newest declaration.
+//! ([`Secrets`]). The component places them again for each declaration it follows, before it
+//! switches the host to that declaration's system; a change of items replaces no instance.
+//! [`place`] opens the item through `locket:kernel/identity`, which reads it from the kernel's
+//! newest declaration, and writes each file below [`DIRECTORY`], which the grant `unsafe` reaches
+//! below `/`, at its path: a module's secret at `<name>`, a user's at `<user>/<name>`, a bucket's
+//! access at `buckets/<bucket>/<file>`, and a guest's credential at `<guest>.cred`. It writes a
+//! file only if its content differs, and removes every other file there but the token files
+//! ([`plan`]), so a declaration that changes no file changes nothing. Each file is written whole
+//! to a hidden file beside it, then renamed over it.
 //!
-//! [`refresh`] keeps each token file fresh: a bucket's services exchange the token with the
-//! bucket's vendor (workload identity federation). It writes a token that
-//! `locket:kernel/identity` issues for the file's audience, then again every [`REFRESH`]; a write
-//! that fails transiently is retried with backoff ([`retry`]). [`placed`] runs a component's work
-//! beside it.
-
+//! Each token file holds a token that `locket:kernel/identity` issues for the file's audience,
+//! which a bucket's services exchange with the bucket's vendor (workload identity federation).
+//! [`place`] writes each token file, and [`refresh`] writes them again every [`REFRESH`], opening
+//! the item again each time; a write that fails transiently is retried with backoff ([`retry`]).
+//! [`refreshing`] runs a component's work beside [`refresh`].
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::future::Future;
@@ -85,41 +85,41 @@ fn file(path: &str) -> Result<()> {
     }
 }
 
-/// Returns the output of `work`, which runs once the host's sealed files are placed ([`place`]),
-/// with each of their token files kept fresh beside it ([`refresh`]). A failure to place the
-/// files is written to standard error, and `work` runs regardless.
-pub async fn placed<T>(work: impl Future<Output = T>) -> T {
-    let placing = retry(
-        "placing the host's sealed files",
-        Error::is_transient,
-        place,
-    );
-    let tokens = placing.await.unwrap_or_else(|error| {
-        eprintln!(
-            "failed to place the host's sealed files: {}",
-            Report::new(&error)
-        );
-        BTreeMap::new()
-    });
-    match select(pin!(work), pin!(refresh(&tokens))).await {
+/// Returns the output of `work`, which runs beside [`refresh`].
+pub async fn refreshing<T>(work: impl Future<Output = T>) -> T {
+    match select(pin!(work), pin!(refresh())).await {
         Either::Left((done, _)) => done,
         Either::Right((never, _)) => match never {},
     }
 }
 
+/// Places the host's sealed files ([`place`]), retrying a transient failure with backoff. A
+/// permanent failure is written to standard error, and the caller goes on, so that a version
+/// that cannot place the files still switches to a system that can.
+pub async fn placed() {
+    let placing = retry(
+        "placing the host's sealed files",
+        Error::is_transient,
+        place,
+    );
+    if let Err(error) = placing.await {
+        eprintln!(
+            "failed to place the host's sealed files: {}",
+            Report::new(&error)
+        );
+    }
+}
+
 /// Opens the host's sealed files, the item [`ITEM`], writes them to [`DIRECTORY`] as [`plan`]
-/// plans, and returns their token files, each by its path with its audience. A host with no such
-/// item has no sealed files.
+/// plans, and writes a token to each of their token files. A host with no such item has no sealed
+/// files.
 ///
 /// # Errors
 ///
 /// Returns the kernel's error, [`Error::Locket`] for an item that is not [`Secrets`] or a file
 /// that is not written or removed, and the errors of [`plan`].
-pub async fn place() -> Result<BTreeMap<String, String>> {
-    let secrets: Secrets = match identity::open(ITEM.to_owned()).await? {
-        Some(opened) => locket::schema::decode(&opened)?,
-        None => Secrets::default(),
-    };
+pub async fn place() -> Result<()> {
+    let secrets = opened().await?;
     let directory = locket::filesystem::directory(DIRECTORY).await?;
     let plan = plan(&secrets, &files(&directory).await?)?;
     for (path, contents) in &plan.writes {
@@ -129,31 +129,42 @@ pub async fn place() -> Result<BTreeMap<String, String>> {
         let removed = directory.unlink_file_at(path.clone()).await;
         removed.map_err(|code| failed(&format!("remove `{path}`"), code))?;
     }
-    Ok(secrets.tokens)
+    tokened(&directory, &secrets.tokens).await
 }
 
-/// Writes a fresh token to each file of `tokens`, by its path with its audience, now and every
-/// [`REFRESH`]. A write that fails transiently is retried with backoff.
-pub async fn refresh(tokens: &BTreeMap<String, String>) -> Infallible {
+/// Writes a fresh token to each token file of the host's sealed files every [`REFRESH`], opening
+/// the item again each time. A write that fails transiently is retried with backoff.
+pub async fn refresh() -> Infallible {
     loop {
-        if !tokens.is_empty() {
-            let written = retry("writing the tokens", Error::is_transient, || {
-                tokened(tokens)
-            });
-            if let Err(error) = written.await {
-                eprintln!("failed to write the tokens: {}", Report::new(&error));
-            }
-        }
         locket::sleep(REFRESH).await;
+        let written = retry("writing the tokens", Error::is_transient, rewrite);
+        if let Err(error) = written.await {
+            eprintln!("failed to write the tokens: {}", Report::new(&error));
+        }
     }
 }
 
-/// Writes a token for its audience to each file of `tokens`.
-async fn tokened(tokens: &BTreeMap<String, String>) -> Result<()> {
+/// Writes a token to each token file of the host's sealed files.
+async fn rewrite() -> Result<()> {
+    let secrets = opened().await?;
     let directory = locket::filesystem::directory(DIRECTORY).await?;
+    tokened(&directory, &secrets.tokens).await
+}
+
+/// Returns the host's sealed files, opened from the item [`ITEM`]: none if the host has no such
+/// item.
+async fn opened() -> Result<Secrets> {
+    match identity::open(ITEM.to_owned()).await? {
+        Some(opened) => Ok(locket::schema::decode(&opened)?),
+        None => Ok(Secrets::default()),
+    }
+}
+
+/// Writes a token for its audience to each file of `tokens` in `directory`, by its path.
+async fn tokened(directory: &Descriptor, tokens: &BTreeMap<String, String>) -> Result<()> {
     for (path, audience) in tokens {
         let token = identity::token(audience.clone()).await?;
-        write(&directory, path, token.as_bytes()).await?;
+        write(directory, path, token.as_bytes()).await?;
     }
     Ok(())
 }

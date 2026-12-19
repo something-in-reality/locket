@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use identity::{Purpose, Root, Seed};
 
 use crate::declaration::{
-    Builder, Built, Component, Declaration, Grants, Host, Platform, Source, World,
+    Builder, Built, Component, Declaration, Grants, Host, Instance, Platform, Source, World,
 };
 use crate::interface::http::HANDLER as HTTP_HANDLER;
 use crate::kernel::{State, Status};
@@ -122,31 +122,35 @@ pub fn declaration() -> Declaration {
     let every: Vec<Name> = hosts.keys().cloned().collect();
     let mut components = BTreeMap::new();
     let site = Component {
-        source: Source::Store(built("site", Platform::Aarch64Linux)),
-        world: World {
-            imports: vec!["wasi:http/types@0.3.2".to_owned()],
-            exports: vec![HTTP_HANDLER.to_owned()],
+        instance: Instance {
+            source: Source::Store(built("site", Platform::Aarch64Linux)),
+            world: World {
+                imports: vec!["wasi:http/types@0.3.2".to_owned()],
+                exports: vec![HTTP_HANDLER.to_owned()],
+            },
+            settings: BTreeMap::new(),
+            grants: Grants::default(),
+            memory: Some(MEMORY),
         },
         hosts: vec![CLOUD],
         operator: false,
         hostnames: vec![HOSTNAME],
-        settings: BTreeMap::new(),
         sealed: BTreeMap::new(),
-        grants: Grants::default(),
-        memory: Some(MEMORY),
     };
     components.insert(SITE, site);
     for (name, world, grants) in native::components() {
         let native = Component {
-            source: Source::Native,
-            world,
+            instance: Instance {
+                source: Source::Native,
+                world,
+                settings: BTreeMap::new(),
+                grants,
+                memory: None,
+            },
             hosts: every.clone(),
             operator: true,
             hostnames: Vec::new(),
-            settings: BTreeMap::new(),
             sealed: BTreeMap::new(),
-            grants,
-            memory: None,
         };
         components.insert(name, native);
     }

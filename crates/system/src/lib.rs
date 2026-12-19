@@ -11,8 +11,8 @@
 //!   `--log-format internal-json` for build progress and failures.
 //! - [`host`]: switching a host to the declaration, as one round that combines each
 //!   platform's own observation with a pure `next` function and steps.
-//! - [`secrets`]: the host's sealed files, which `nixos` and `nix-darwin` place when they start,
-//!   and whose token files they keep fresh.
+//! - [`secrets`]: the host's sealed files, which `nixos` and `nix-darwin` place for each
+//!   declaration they follow, and whose token files they keep fresh.
 //! - [`reconcile`]: a controller's `wasi:cli/run`, which runs a round of work toward each
 //!   declaration once it becomes the newest. A declaration whose format this version does not
 //!   read is known only by its envelope, which names each host's system: [`holds`] and

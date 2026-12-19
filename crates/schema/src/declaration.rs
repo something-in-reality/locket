@@ -396,13 +396,30 @@ pub struct Machine {
     pub settings: String,
 }
 
-/// A component: what a kernel runs, on which hosts, and what it may access.
+/// What each instance of a component is created from. A kernel replaces a running instance only
+/// when this changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct Component {
+pub struct Instance {
     /// The code that the component runs.
     pub source: Source,
     /// The interfaces that the component imports and exports.
     pub world: World,
+    /// The component's settings, plain values that it reads through `wasi:config`.
+    pub settings: BTreeMap<String, String>,
+    /// What the component's imports may access.
+    pub grants: Grants,
+    /// The maximum memory of an instance, in bytes, or `None` for a native component, which uses
+    /// the kernel's memory.
+    pub memory: Option<u64>,
+}
+
+/// A component: what each of its instances is created from, where it runs, and what is
+/// addressed to it. The kernel and the component read where it runs and what is addressed to it
+/// from the newest declaration when they need it, so a change to them replaces no instance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Component {
+    /// What each instance of the component is created from.
+    pub instance: Instance,
     /// The hosts that the component runs on, one instance on each.
     pub hosts: Vec<Name>,
     /// Whether the component also runs at the operator's site, in the kernel of the command:
@@ -411,16 +428,9 @@ pub struct Component {
     /// The hostnames that the component serves: `edge` sends each request for one to its
     /// `wasi:http/handler`.
     pub hostnames: Vec<Hostname>,
-    /// The component's settings, plain values that it reads through `wasi:config`.
-    pub settings: BTreeMap<String, String>,
     /// The items sealed to the component, by name, which it opens through
     /// `locket:kernel/identity`.
     pub sealed: BTreeMap<String, Item>,
-    /// What the component's imports may access.
-    pub grants: Grants,
-    /// The maximum memory of an instance, in bytes, or `None` for a native component, which uses
-    /// the kernel's memory.
-    pub memory: Option<u64>,
 }
 
 impl Component {
@@ -439,7 +449,7 @@ impl Component {
 
     /// Returns the store path and derivation of the component's WebAssembly, if it is an app.
     pub fn built(&self) -> Option<&Built> {
-        match &self.source {
+        match &self.instance.source {
             Source::Store(built) => Some(built),
             Source::Native | Source::Release => None,
         }
@@ -767,7 +777,7 @@ impl Declaration {
             && self
                 .components
                 .get(placement.component.as_str())
-                .is_some_and(|component| component.grants.uses(topic, how))
+                .is_some_and(|component| component.instance.grants.uses(topic, how))
     }
 
     /// Returns whether `principal` may access `topic` with mode `how`: the operator may access
@@ -794,7 +804,7 @@ impl Declaration {
 fn exporters<'a>(components: &'a BTreeMap<Name, Component>, interface: &str) -> Vec<&'a str> {
     components
         .iter()
-        .filter(|(_, component)| lists(&component.world.exports, interface))
+        .filter(|(_, component)| lists(&component.instance.world.exports, interface))
         .map(|(name, _)| name.as_str())
         .collect()
 }
@@ -806,7 +816,7 @@ fn routes<'a>(
     component: &str,
     interface: &str,
 ) -> Vec<&'a str> {
-    let imports = |component: &Component| lists(&component.world.imports, interface);
+    let imports = |component: &Component| lists(&component.instance.world.imports, interface);
     if components.get(component).is_some_and(imports) {
         exporters(components, interface)
     } else {
@@ -883,15 +893,19 @@ mod tests {
     /// Returns the canonical declaration with [`PROXY`].
     fn declaration() -> Declaration {
         let mut declaration = crate::test::declaration();
+        let site = declaration.components[&SITE].clone();
         let proxy = Component {
-            source: Source::Release,
-            world: World {
-                imports: vec![HTTP_HANDLER.to_owned()],
-                exports: Vec::new(),
+            instance: Instance {
+                source: Source::Release,
+                world: World {
+                    imports: vec![HTTP_HANDLER.to_owned()],
+                    exports: Vec::new(),
+                },
+                ..site.instance.clone()
             },
             hosts: vec![CLOUD, GUEST],
             hostnames: Vec::new(),
-            ..declaration.components[&SITE].clone()
+            ..site
         };
         declaration.components.insert(PROXY, proxy);
         declaration
@@ -1041,7 +1055,9 @@ mod tests {
     fn a_component_is_admitted_only_along_its_routes() {
         let declaration = declaration();
         let components = &declaration.components;
-        let worlds = components.values().map(|component| &component.world);
+        let worlds = components
+            .values()
+            .map(|component| &component.instance.world);
         let interfaces: BTreeSet<&String> = worlds
             .flat_map(|world| world.imports.iter().chain(&world.exports))
             .collect();
@@ -1057,8 +1073,8 @@ mod tests {
                 for (target, exporter) in components {
                     for &interface in &interfaces {
                         let routed = sender.runs_at(site)
-                            && sender.world.imports.contains(interface)
-                            && exporter.world.exports.contains(interface);
+                            && sender.instance.world.imports.contains(interface)
+                            && exporter.instance.world.exports.contains(interface);
                         let admitted = declaration.admits(&principal, target, interface);
                         assert_eq!(admitted, routed, "{principal} to {target} by {interface}");
                     }
@@ -1071,7 +1087,7 @@ mod tests {
     fn the_operator_is_admitted_everywhere() {
         let declaration = declaration();
         for (target, component) in &declaration.components {
-            let world = &component.world;
+            let world = &component.instance.world;
             for interface in world.imports.iter().chain(&world.exports) {
                 assert!(declaration.admits(&Principal::Operator, target, interface));
             }
@@ -1378,7 +1394,7 @@ mod tests {
     #[test]
     fn the_format_belongs_to_the_declarations_shape() {
         let shape = hex(&crate::schema_hash::<Declaration>());
-        expect!["format 1: a0eb489b779aa8c0"].assert_eq(&format!("format {FORMAT}: {shape}"));
+        expect!["format 1: ced36a112dc6c9fd"].assert_eq(&format!("format {FORMAT}: {shape}"));
     }
 
     #[test]
@@ -1386,11 +1402,12 @@ mod tests {
         expect![[r#"
             Envelope 508384c7573d03f6
             System 041a81326827d4dc
-            Declaration a0eb489b779aa8c0
+            Declaration ced36a112dc6c9fd
             Host 3d9f505c5c9abad6
             Platform 4ca45adfd164c8cd
             Machine b8be30b0b91c6c78
-            Component 1351a3712e6fb7ff
+            Component e3bea7b397cfc708
+            Instance bc5994178a4ab93e
             Source 7b97a36c0cd0e7c5
             World 8f906a1f47187c91
             Item 4c937fd54c0dc375
@@ -1407,6 +1424,7 @@ mod tests {
             Platform,
             Machine,
             Component,
+            Instance,
             Source,
             World,
             Item,

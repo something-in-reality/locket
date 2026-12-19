@@ -8,21 +8,21 @@
 
 use std::path::Path;
 
-use schema::declaration::Component;
+use schema::declaration::Instance;
 use wasmtime_wasi_config::WasiConfigVariables;
 
 use crate::inner::Identity;
 
-/// Returns the settings of the component declared as `component` on the kernel identified by
+/// Returns the settings of an instance created from `instance` on the kernel identified by
 /// `identity`: each of its values, with the locket's name and id and, on a host, the host's name,
 /// its relay, and `state`, the path of the component's directory where it has one.
 pub(crate) fn variables(
     identity: &Identity,
-    component: &Component,
+    instance: &Instance,
     state: Option<&Path>,
 ) -> WasiConfigVariables {
     let mut variables = WasiConfigVariables::new();
-    for (setting, value) in &component.settings {
+    for (setting, value) in &instance.settings {
         variables.insert(setting.as_str(), value.as_str());
     }
     variables.insert(schema::setting::LOCKET, identity.locket_name().as_str());

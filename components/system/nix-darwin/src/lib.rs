@@ -14,8 +14,8 @@
 //! is retried after a backoff, with the switch still `Fetching`; a rejection from the builder ends
 //! the switch.
 //!
-//! When it starts, it places the Mac's sealed files, a guest's credential among them, and it
-//! keeps their token files fresh beside its switches ([`system::secrets`]).
+//! Each round first places the Mac's sealed files, a guest's credential among them, and their
+//! token files are kept fresh beside the rounds ([`system::secrets`]).
 
 mod switch;
 
@@ -45,14 +45,16 @@ struct Component;
 impl run::Guest for Component {
     async fn run() -> std::result::Result<(), ()> {
         let switching = system::reconcile("switching the host", round);
-        let Err(error) = system::secrets::placed(switching).await;
+        let Err(error) = system::secrets::refreshing(switching).await;
         eprintln!("nix-darwin stopped: {}", Report::new(&error));
         Err(())
     }
 }
 
-/// Switches the Mac to the system configured in `declared`, until no step remains.
+/// Places the Mac's sealed files, then switches the Mac to the system configured in `declared`,
+/// until no step remains.
 async fn round(declared: Arc<Declared>) -> Result<()> {
+    system::secrets::placed().await;
     host::switch(Darwin::default(), &declared).await
 }
 

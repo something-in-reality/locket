@@ -14,8 +14,8 @@
 //! `Fetching`, and a rejection from the builder ends the switch. A failed confirmation ends the
 //! round without publishing anything, so the boot it would have confirmed falls back.
 //!
-//! When it starts, it places the host's sealed files, and it keeps their token files fresh beside
-//! its switches ([`system::secrets`]).
+//! Each round first places the host's sealed files, and their token files are kept fresh beside
+//! the rounds ([`system::secrets`]).
 //!
 //! Its setting `CONFIRM_TIMEOUT` is the confirm timeout.
 
@@ -55,14 +55,16 @@ struct Component;
 impl run::Guest for Component {
     async fn run() -> std::result::Result<(), ()> {
         let switching = system::reconcile("switching the host", round);
-        let Err(error) = system::secrets::placed(switching).await;
+        let Err(error) = system::secrets::refreshing(switching).await;
         eprintln!("nixos stopped: {}", Report::new(&error));
         Err(())
     }
 }
 
-/// Switches the host to the system configured in `declared`, until no step remains.
+/// Places the host's sealed files, then switches the host to the system configured in
+/// `declared`, until no step remains.
 async fn round(declared: Arc<Declared>) -> Result<()> {
+    system::secrets::placed().await;
     let period: ConfirmTimeout = setting(CONFIRM_TIMEOUT)?;
     host::switch(Nixos { period }, &declared).await
 }

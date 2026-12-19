@@ -95,15 +95,17 @@ pub fn command(
         }
         let grants = stated.grants(name)?;
         let component = declaration::Component {
-            source: declaration::Source::Release,
-            world: stated.world.clone(),
+            instance: declaration::Instance {
+                source: declaration::Source::Release,
+                world: stated.world.clone(),
+                settings: values,
+                grants,
+                memory: Some(stated.component.memory),
+            },
             hosts: Vec::new(),
             operator: true,
             hostnames: Vec::new(),
-            settings: values,
             sealed: BTreeMap::new(),
-            grants,
-            memory: Some(stated.component.memory),
         };
         command.insert(name.clone(), component);
     }
@@ -279,15 +281,17 @@ impl Manifest<'_> {
         let every: Vec<Name> = locket.hosts.keys().cloned().collect();
         for (name, world, grants) in native::components() {
             let component = declaration::Component {
-                source: declaration::Source::Native,
-                world,
+                instance: declaration::Instance {
+                    source: declaration::Source::Native,
+                    world,
+                    settings: BTreeMap::new(),
+                    grants,
+                    memory: None,
+                },
                 hosts: every.clone(),
                 operator: true,
                 hostnames: Vec::new(),
-                settings: BTreeMap::new(),
                 sealed: BTreeMap::new(),
-                grants,
-                memory: None,
             };
             components.insert(name, component);
         }
@@ -421,7 +425,8 @@ fn cache_key(
     host: &Name,
 ) -> Result<CacheKey, Error> {
     let serving = |component: &declaration::Component| {
-        component.runs_on(host) && component.world.exports.iter().any(|export| export == CACHE)
+        component.runs_on(host)
+            && (component.instance.world.exports.iter()).any(|export| export == CACHE)
     };
     let (name, _) = (components.iter())
         .find(|(_, component)| serving(component))
@@ -672,15 +677,17 @@ fn component(
     }
     let grants = stated.grants(name)?;
     Ok(declaration::Component {
-        source,
-        world: stated.world.clone(),
+        instance: declaration::Instance {
+            source,
+            world: stated.world.clone(),
+            settings: values,
+            grants,
+            memory: Some(stated.component.memory),
+        },
         hosts,
         operator,
         hostnames: Vec::new(),
-        settings: values,
         sealed: BTreeMap::new(),
-        grants,
-        memory: Some(stated.component.memory),
     })
 }
 
@@ -804,15 +811,16 @@ fn routed(declaration: &Declaration) -> Result<(), Error> {
         let routed = |interface: &&String| {
             interface.starts_with("wasi:") || declaration.route(name.as_str(), interface).is_some()
         };
-        if component.source != declaration::Source::Native
-            && let Some(interface) = component.world.imports.iter().find(|i| !routed(i))
+        let instance = &component.instance;
+        if instance.source != declaration::Source::Native
+            && let Some(interface) = instance.world.imports.iter().find(|i| !routed(i))
         {
             return Err(Error::Unrouted {
                 component: name.clone(),
                 interface: interface.clone(),
             });
         }
-        let grants = &component.grants;
+        let grants = &instance.grants;
         if let Some(topic) =
             (grants.topics.keys()).find(|topic| !declaration.topics.contains_key(*topic))
         {
@@ -1118,7 +1126,7 @@ mod tests {
     #[test]
     fn release_components_run_where_their_runs_place_them() {
         let released = (Fixture::new().declaration().components.into_iter())
-            .filter(|(_, component)| component.source == declaration::Source::Release);
+            .filter(|(_, component)| component.instance.source == declaration::Source::Release);
         let placed: BTreeMap<Name, (Vec<Name>, bool)> = released
             .map(|(name, component)| (name, (component.hosts, component.operator)))
             .collect();
@@ -1358,7 +1366,7 @@ mod tests {
         ]);
         let locket = &fixture.files.lockets[&FIXTURE];
         let run = command(locket, &fixture.release, &tokens).expect("the command's");
-        let token = |name: &Name| run[name].settings.get("token").map(String::as_str);
+        let token = |name: &Name| run[name].instance.settings.get("token").map(String::as_str);
         assert_eq!(
             run.keys().collect::<Vec<_>>(),
             [&CLOUDFLARE, &deployer, &EDGE, &GOOGLE_CLOUD]
@@ -1385,9 +1393,10 @@ mod tests {
         assert_eq!(operators, expected);
         for (name, component) in &run {
             let declared = &declaration.components[name];
+            let (declared, run) = (&declared.instance, &component.instance);
             assert_eq!(
                 (&declared.world, &declared.grants),
-                (&component.world, &component.grants)
+                (&run.world, &run.grants)
             );
             assert!(!declared.settings.contains_key("token"), "`{name}`");
         }

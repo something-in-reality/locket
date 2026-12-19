@@ -19,10 +19,11 @@ use schema::native;
 use schema::nix::{Narinfo, Stage, Switch};
 use schema::test::{CLOUD, GUEST, LAPTOP};
 use schema::{Event as _, Hostname, Name, Placement, Principal, Site};
+use serde_json::json;
 use tests::guests::probe::{Fold, WriteStderr};
 use tests::guests::prover::bindings::verify::prover::prover::{Proof, Workload};
 use tests::guests::prover::{Check, Prove};
-use tests::{Exit, Sim, Verb, app, each_seed, host, locket};
+use tests::{Exit, Sim, Verb, app, each_seed, host, locket, machine};
 use tokio::time::timeout;
 
 /// The canonical locket's hosts.
@@ -185,10 +186,10 @@ fn exits(sim: &Sim, how: &str) {
     std::fs::write(directory.join("exit"), how).expect("the exit is written");
 }
 
-/// Returns the number of lines in the file `runs` in the directory of `run` on `guest`, one for
-/// each run of the guest `run`.
-fn runs(sim: &Sim) -> usize {
-    let file = sim.host(&GUEST).directories().state.join(RUN).join("runs");
+/// Returns the number of lines in the file `runs` in the directory of `run` on `host`, one for
+/// each run of the guest `run` there.
+fn runs(sim: &Sim, host: &Name) -> usize {
+    let file = sim.host(host).directories().state.join(RUN).join("runs");
     std::fs::read_to_string(file)
         .unwrap_or_default()
         .lines()
@@ -359,7 +360,7 @@ fn a_trapped_instance_restarts_after_one_two_four_seconds() {
         assert_matches!(restarting.await, State::Restarting(Ended::Trap(_)));
         let mut starts = Vec::new();
         for count in 2..=10 {
-            sim.until(async || (runs(&sim) >= count).then_some(()))
+            sim.until(async || (runs(&sim, &GUEST) >= count).then_some(()))
                 .await;
             starts.push(tokio::time::Instant::now());
         }
@@ -397,7 +398,8 @@ fn a_run_that_returns_an_error_is_restarted() {
         let run = placed("run", GUEST);
         let restarting = state(&sim, &run, |state| matches!(state, State::Restarting(_)));
         assert_matches!(restarting.await, State::Restarting(Ended::Trap(_)));
-        sim.until(async || (runs(&sim) >= 3).then_some(())).await;
+        sim.until(async || (runs(&sim, &GUEST) >= 3).then_some(()))
+            .await;
     });
 }
 
@@ -433,6 +435,31 @@ fn a_component_whose_file_has_not_arrived_is_missing_until_it_arrives() {
         assert_matches!(deployed.exit, Ok(Exit::Converged));
         let status = sim.status(&CLOUD).await.expect("cloud's status");
         assert_eq!(status.components[&on_cloud.component], State::Running);
+    });
+}
+
+/// A guest of `laptop`, which a test adds to the locket.
+const VM: Name = Name::from_static("vm");
+
+#[test]
+fn adding_a_host_replaces_no_instance_on_the_other_hosts() {
+    each_seed(async || {
+        let sim = running().await;
+        sim.configure(|locket| {
+            let mut vm = host(Platform::Aarch64Linux, []);
+            vm.machine = Some(machine(json!({ "hypervisor": {
+                "host": "laptop", "memory": "4GiB", "disk": "20GiB",
+            }})));
+            locket.hosts.insert(VM, vm);
+            let run = locket.apps.get_mut("run").expect("the app `run`");
+            run.hosts.push(VM);
+        });
+        // The Mac's system configures its new guest, which its hypervisor makes when it switches.
+        sim.nix().change(&LAPTOP);
+        sim.deploy().await;
+        sim.until(async || (runs(&sim, &VM) == 1).then_some(()))
+            .await;
+        assert_eq!(runs(&sim, &GUEST), 1);
     });
 }
 

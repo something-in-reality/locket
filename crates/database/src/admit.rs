@@ -142,7 +142,7 @@ mod tests {
     fn granted() -> Declaration {
         let mut declaration = declaration();
         let site = declaration.components.get_mut(&SITE).expect("the app");
-        site.grants.topics = BTreeMap::from([(NOTES, Mode::Read)]);
+        site.instance.grants.topics = BTreeMap::from([(NOTES, Mode::Read)]);
         declaration
     }
 

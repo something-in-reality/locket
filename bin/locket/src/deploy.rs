@@ -835,7 +835,7 @@ async fn copy_to(
     let store = (declaration.components.iter())
         .find(|(_, component)| {
             component.runs_on(builder)
-                && component.world.exports.iter().any(|export| export == COPY)
+                && (component.instance.world.exports.iter()).any(|export| export == COPY)
         })
         .map(|(name, _)| name.clone())
         .with_context(|| format!("no component of `{builder}` exports `{COPY}`"))?;

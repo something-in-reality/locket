@@ -12,12 +12,16 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use identity::Credential;
 use manifest::{Bucket, Locket};
 use schema::declaration::{Item, Platform};
+use schema::kernel::State;
 use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET};
 use schema::{Hostname, Name, Placement, Site, native};
 use serde_json::json;
 use tests::guests::probe::Open;
 use tests::vendors::PROJECT;
 use tests::{Builder, Sim, app, each_seed, host, locket, machine};
+
+/// The component that places a NixOS host's sealed files.
+const NIXOS: Name = Name::from_static("nixos");
 
 /// The directory of a host's sealed files, below its root.
 const RUN_SECRETS: &str = "run/secrets";
@@ -82,12 +86,18 @@ fn nixos_places_each_sealed_file_and_nothing_else() {
     });
 }
 
+// The release's `nixos` no longer compiles, so the deploy converges only if no host replaces it.
 #[test]
-fn a_changed_secret_is_placed_on_the_next_declaration() {
+fn a_hosts_changed_sealed_file_is_placed_without_replacing_nixos_on_any_host() {
     each_seed(async || {
         let sim = secrets().start().await;
+        sim.break_release(NIXOS.as_str());
         sim.write(RESEND_KEY, "re_2").await;
         sim.deploy().await;
+        for host in [CLOUD, GUEST] {
+            let status = sim.status(&host).await.expect("the host's status");
+            assert_eq!(status.components[&NIXOS], State::Running, "{host}");
+        }
         let placed = placed(&sim, &CLOUD, |files| {
             files.get(Path::new("resend-key")) == Some(&b"re_2".to_vec())
         })

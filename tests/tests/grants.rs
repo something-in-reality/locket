@@ -101,7 +101,12 @@ async fn unstated_grants(sim: &Sim, placement: &Placement, edit: impl FnOnce(&mu
     let handed = sim.unstated(|declaration| {
         declaration.serial += 1;
         let component = declaration.components.get_mut(&placement.component);
-        edit(&mut component.expect("the component is declared").grants);
+        edit(
+            &mut component
+                .expect("the component is declared")
+                .instance
+                .grants,
+        );
     });
     let kernel = Placement {
         component: Name::from_static(native::KERNEL),

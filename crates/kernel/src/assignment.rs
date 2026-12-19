@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use schema::declaration::{self, Component, Declaration, Source};
+use schema::declaration::{self, Component, Declaration, Instance, Source};
 use schema::{Name, native};
 
 /// The components a kernel runs, and the target of each of their imports.
@@ -68,15 +68,17 @@ impl Assignment {
     pub(crate) fn new(mut components: BTreeMap<Name, Component>) -> Assignment {
         for (name, world, grants) in native::components() {
             components.entry(name).or_insert(Component {
-                source: Source::Native,
-                world,
+                instance: Instance {
+                    source: Source::Native,
+                    world,
+                    settings: BTreeMap::new(),
+                    grants,
+                    memory: None,
+                },
                 hosts: Vec::new(),
                 operator: true,
                 hostnames: Vec::new(),
-                settings: BTreeMap::new(),
                 sealed: BTreeMap::new(),
-                grants,
-                memory: None,
             });
         }
         let reachable = components.clone();
@@ -92,13 +94,13 @@ impl Assignment {
     ) -> Assignment {
         let mut routes = BTreeMap::new();
         for (name, component) in &components {
-            for interface in &component.world.imports {
+            for interface in &component.instance.world.imports {
                 let Some(target) = declaration::route(reachable, name, interface) else {
                     continue;
                 };
                 let route = Route {
                     target: target.parse().expect("a component's key is a name"),
-                    native: reachable[target].source == Source::Native,
+                    native: reachable[target].instance.source == Source::Native,
                     at: at(target),
                 };
                 routes.insert((name.clone(), interface.clone()), route);
@@ -128,15 +130,17 @@ mod tests {
     /// Returns a WebAssembly component from the release with `world`, on `hosts`.
     fn component(world: World, hosts: &[Name]) -> Component {
         Component {
-            source: Source::Release,
-            world,
+            instance: Instance {
+                source: Source::Release,
+                world,
+                settings: BTreeMap::new(),
+                grants: Default::default(),
+                memory: Some(1 << 20),
+            },
             hosts: hosts.to_vec(),
             operator: false,
             hostnames: Vec::new(),
-            settings: BTreeMap::new(),
             sealed: BTreeMap::new(),
-            grants: Default::default(),
-            memory: Some(1 << 20),
         }
     }
 

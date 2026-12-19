@@ -87,7 +87,7 @@ async fn unstated_world(sim: &Sim, probe: &Placement, edit: impl FnOnce(&mut Wor
     let handed = sim.unstated(|declaration: &mut Declaration| {
         declaration.serial += 1;
         let component = declaration.components.get_mut(&probe.component);
-        edit(&mut component.expect("the probe is declared").world);
+        edit(&mut component.expect("the probe is declared").instance.world);
     });
     let kernel = Placement {
         component: Name::from_static(native::KERNEL),

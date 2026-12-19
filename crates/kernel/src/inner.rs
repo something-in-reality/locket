@@ -445,7 +445,7 @@ impl Inner {
             .iter()
             .flat_map(|assignment| &assignment.components)
             .map(|(name, component)| {
-                let state = match (&component.source, slots.get(name)) {
+                let state = match (&component.instance.source, slots.get(name)) {
                     (Source::Native, _) => self.native_state(name),
                     (_, Some(placed)) => placed.state(),
                     (_, None) => State::Loading,
@@ -476,8 +476,8 @@ impl Inner {
         }
     }
 
-    /// Runs the components of `assignment`: applies each of the [`changes`] between its
-    /// WebAssembly components and those the kernel runs.
+    /// Runs the components of `assignment`: applies each of the [`changes`] between what the
+    /// instances of its WebAssembly components are created from and what the kernel's are.
     ///
     /// [`changes`]: instance::changes
     fn run(&self, assignment: Option<Arc<Assignment>>) {
@@ -487,21 +487,22 @@ impl Inner {
         let (Some(me), Some(assignment)) = (self.me.upgrade(), assignment) else {
             return;
         };
-        let stated: BTreeMap<_, _> = assignment
+        let declared: BTreeMap<_, _> = assignment
             .components
             .iter()
-            .filter(|(_, component)| component.source != Source::Native)
+            .map(|(name, component)| (name, &component.instance))
+            .filter(|(_, instance)| instance.source != Source::Native)
             .collect();
         let start = |name: &Name| {
-            let component = stated.get(name).expect("a component started is stated");
-            Slot::start(&me, assignment.clone(), name, (*component).clone())
+            let instance = declared.get(name).expect("a component started is declared");
+            Slot::start(&me, assignment.clone(), name, (*instance).clone())
         };
         let mut slots = self.slots.lock();
         let running = slots
             .iter()
-            .map(|(name, placed)| (name, placed.statements()))
+            .map(|(name, placed)| (name, placed.instances()))
             .collect();
-        for change in instance::changes(&stated, &running) {
+        for change in instance::changes(&declared, &running) {
             match change {
                 Change::Start(name) => {
                     let slot = start(&name);
@@ -713,7 +714,7 @@ impl Inner {
         }
         let component = assignment.components.get(target);
         let component = component.ok_or_else(|| Refused::Absent(target.clone()))?;
-        let state = match component.source {
+        let state = match component.instance.source {
             Source::Native => self.native_state(target),
             Source::Release | Source::Store(_) => State::Loading,
         };
@@ -743,6 +744,7 @@ impl Inner {
             (self.assignment()).ok_or(wasmtime_wasi_http::Error::DestinationUnavailable)?;
         let exports = |component: &schema::declaration::Component| {
             component
+                .instance
                 .world
                 .exports
                 .iter()
