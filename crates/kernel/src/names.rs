@@ -2,13 +2,6 @@
 
 use schema::interface;
 
-/// Returns whether `name` is the WASI interface `interface` at any version. For example,
-/// `wasi:http/handler@0.3.0` is `wasi:http/handler`.
-pub(crate) fn is(name: &str, interface: &str) -> bool {
-    name.strip_prefix(interface)
-        .is_some_and(|version| version.starts_with('@'))
-}
-
 /// The interfaces, each at any version, that the kernel serves itself rather than a route, besides
 /// every WASI interface: `locket:kernel/identity`, `locket:kernel/proc`, to an importer granted
 /// `unsafe`, and `locket:kernel/apps`.

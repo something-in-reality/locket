@@ -215,28 +215,14 @@ fn empty() -> WasiBody {
         .boxed_unsync()
 }
 
-/// Returns the `wasi:http` error of `locket:kernel/apps` for a request the kernel could not
-/// deliver: `destination-unavailable` where it may be sent again later, and
-/// `destination-not-found` otherwise.
-fn unreached(error: &schema::Error) -> ErrorCode {
-    tracing::debug!("a request to an app failed: {error}");
+/// Returns the `wasi:http` error of a request the kernel could not deliver:
+/// `destination-unavailable` where it may be sent again later, and `destination-not-found`
+/// otherwise.
+pub(crate) fn unreachable(error: &schema::Error) -> ErrorCode {
+    tracing::debug!("a request was not delivered: {error}");
     match error {
         schema::Error::Retry(_) => ErrorCode::DestinationUnavailable,
         schema::Error::Reject(_) => ErrorCode::DestinationNotFound,
-    }
-}
-
-/// Returns the `wasi:http` error for a request the kernel could not deliver.
-pub(crate) fn unreachable(error: schema::Error) -> Error {
-    match error {
-        schema::Error::Retry(reason) => {
-            tracing::debug!("routing failed: {reason}");
-            Error::DestinationUnavailable
-        }
-        schema::Error::Reject(reason) => {
-            tracing::debug!("routing rejected: {reason}");
-            Error::DestinationNotFound
-        }
     }
 }
 
@@ -290,7 +276,7 @@ impl WasiHttpHooks for Client {
 
 /// Defines `locket:kernel/apps` in `linker`. Its `handle` takes the request out of the caller's
 /// table, sends it to the app it names ([`Inner::app`]), and puts the app's response in the table;
-/// a request the kernel cannot deliver is answered with the error of [`unreached`].
+/// a request the kernel cannot deliver is answered with the error of [`unreachable`].
 ///
 /// # Errors
 ///
@@ -330,7 +316,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> 
                             Ok(state.table.push(response)?)
                         },
                     )?),
-                    Err(error) => Err(unreached(&error)),
+                    Err(error) => Err(unreachable(&error)),
                 };
                 Ok((response,))
             })

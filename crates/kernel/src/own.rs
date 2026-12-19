@@ -7,7 +7,7 @@
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use backon::{BackoffBuilder as _, ExponentialBuilder};
+use backon::BackoffBuilder as _;
 use bytes::Bytes;
 use futures::StreamExt as _;
 use futures::stream::BoxStream;
@@ -22,6 +22,7 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::MissedTickBehavior;
 
 use crate::inner::{Inner, Kept};
+use crate::instance::WAITS;
 use crate::link::Target;
 use crate::refused::Refused;
 use crate::wire::Head;
@@ -29,13 +30,6 @@ use crate::{Message, message};
 
 /// The interval at which a host's kernel publishes its status while nothing changes.
 const STATUS: Duration = Duration::from_secs(60);
-
-/// The waits after consecutive failures: starting at one second, doubling up to one minute, with
-/// no limit on the number of retries.
-const WAITS: ExponentialBuilder = ExponentialBuilder::new()
-    .with_min_delay(Duration::from_secs(1))
-    .with_max_delay(Duration::from_secs(60))
-    .without_max_times();
 
 /// Handles `message`, the values of `request` to `kernel`. For [`Declare`], stores the
 /// declaration it contains and responds with the kernel's status. For [`Declared`], responds with

@@ -767,7 +767,7 @@ impl Inner {
         let route = assignment.route(sender, HTTP_CLIENT);
         let route = route.ok_or(HttpError::DestinationNotFound)?;
         let jobs = (self.jobs(&route.target))
-            .map_err(|refused| web::unreachable(refused.into()))?;
+            .map_err(|refused| HttpError::from(web::unreachable(&refused.into())))?;
         jobs.client(request).await
     }
 

@@ -33,6 +33,8 @@ use futures::{FutureExt as _, StreamExt as _};
 use parking_lot::Mutex;
 use schema::database::Hash;
 use schema::declaration::{self, Source, WASM};
+use schema::interface::cli::RUN;
+use schema::interface::http::{CLIENT, HANDLER};
 use schema::kernel::{self, Ended};
 use schema::{Error, Name, Result};
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -60,7 +62,7 @@ const LONGEST: Duration = Duration::from_secs(60);
 
 /// The waits after consecutive failures: starting at one second, doubling up to [`LONGEST`],
 /// with no limit on the number of retries.
-const WAITS: ExponentialBuilder = ExponentialBuilder::new()
+pub(crate) const WAITS: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_secs(1))
     .with_max_delay(LONGEST)
     .without_max_times();
@@ -207,7 +209,8 @@ impl Jobs {
         let sent = self.call(move |accessor, exports| {
             Box::pin(async move { Ok(send(accessor, exports.client.clone(), request).await) })
         });
-        sent.await.map_err(web::unreachable)?
+        sent.await
+            .map_err(|error| HttpError::from(web::unreachable(&error)))?
     }
 }
 
@@ -536,10 +539,10 @@ fn exports(
         let ComponentItem::ComponentInstance(exported) = export.ty else {
             continue;
         };
-        if names::is(interface, "wasi:http/handler") {
+        if names::same(interface, HANDLER) {
             http = Some(Arc::new(Proxy::P3(Service::new(&mut *store, &instance)?)));
         }
-        if names::is(interface, "wasi:http/client") {
+        if names::same(interface, CLIENT) {
             client = Some(Arc::new(web::Exported::new(&mut *store, &instance)?));
         }
         let index = component
@@ -576,9 +579,10 @@ async fn serve(
     jobs: &mut mpsc::UnboundedReceiver<Job>,
 ) -> wasmtime::Result<()> {
     let mut calls: FuturesUnordered<Call<'_>> = FuturesUnordered::new();
-    let run = exports.funcs.iter().find(|((interface, function), _)| {
-        names::is(interface, "wasi:cli/run") && function == "run"
-    });
+    let run = exports
+        .funcs
+        .iter()
+        .find(|((interface, function), _)| names::same(interface, RUN) && function == "run");
     let run = run.map(|(_, &run)| run);
     let mut ran = pin!(
         async move {
