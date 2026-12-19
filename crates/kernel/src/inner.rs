@@ -134,7 +134,8 @@ impl Identity {
         self.host().unwrap_or_else(|| self.locket_name()).clone()
     }
 
-    /// Returns the kernel's host, or `None` for the operator's kernel.
+    /// Returns the kernel's host, whose assignment the kernel derives from each declaration it
+    /// applies, or `None` for the operator's kernel, which is given its assignment.
     pub(crate) fn host(&self) -> Option<&Name> {
         match self {
             Identity::Host(credential) => Some(&credential.names().host),
@@ -171,8 +172,6 @@ fn operators(component: &Name) -> Principal {
 pub(crate) struct Inner {
     me: Weak<Inner>,
     pub(crate) identity: Identity,
-    /// The name in the kernel's status.
-    pub(crate) host: Name,
     /// The endpoint the kernel uses to reach the other kernels and to accept connections.
     pub(crate) endpoint: net::Endpoint,
     /// The directory of the release's components, if there is one.
@@ -192,9 +191,6 @@ pub(crate) struct Inner {
     applied: watch::Sender<Option<Arc<Declaration>>>,
     /// What the kernel runs, and where each import of those components is delivered.
     assignment: Mutex<Option<Arc<Assignment>>>,
-    /// The host whose assignment the kernel derives from each declaration it applies, or `None`
-    /// for a kernel given its assignment.
-    derives: Option<Name>,
     /// The declarations the kernel stores: the one it applies, and a newer one whose format it
     /// cannot read. The newest one's serial is compared with any declaration received later.
     kept: watch::Sender<Kept>,
@@ -205,13 +201,12 @@ pub(crate) struct Inner {
     pub(crate) sockets: Arc<dyn Sockets>,
     /// Notified at each change to what the kernel runs.
     pub(crate) changed: Arc<Notify>,
-    /// Receives each line the components write to standard error, and the reason each of their
-    /// instances ends, while it buffers fewer than [`DIAGNOSTICS`].
-    diagnostics: mpsc::Sender<Diagnostic>,
+    /// On a host's kernel, receives each line the components write to standard error, and the
+    /// reason each of their instances ends, while it buffers fewer than [`DIAGNOSTICS`]. `None`
+    /// on the operator's kernel, which writes them to this process's standard error.
+    diagnostics: Option<mpsc::Sender<Diagnostic>>,
     /// For each component, the number of lines lost since its last accepted line.
     lost: Mutex<BTreeMap<Name, u64>>,
-    /// Whether each diagnostic is also written to this process's standard error.
-    echoed: bool,
     /// Whether the kernel has stopped, after which it runs and delivers nothing.
     stopped: AtomicBool,
 }
@@ -219,7 +214,7 @@ pub(crate) struct Inner {
 impl fmt::Debug for Inner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Inner")
-            .field("host", &self.host)
+            .field("name", &self.identity.name())
             .field("directories", &self.directories)
             .finish_non_exhaustive()
     }
@@ -227,15 +222,15 @@ impl fmt::Debug for Inner {
 
 impl Inner {
     /// Starts the kernel configured by `builder`: starts its native components, applies its stored
-    /// declaration, and runs the components that declaration assigns to it. Returns the kernel and
-    /// the receiver of its diagnostics.
+    /// declaration, and runs the components that declaration assigns to it. Returns the kernel
+    /// and, on a host, the receiver of its diagnostics.
     ///
     /// # Errors
     ///
     /// Returns an error if the kernel's state directory cannot be created.
     pub(crate) async fn start(
         builder: Builder,
-    ) -> std::result::Result<(Arc<Inner>, mpsc::Receiver<Diagnostic>), crate::Error> {
+    ) -> std::result::Result<(Arc<Inner>, Option<mpsc::Receiver<Diagnostic>>), crate::Error> {
         let Builder {
             identity,
             operator,
@@ -251,15 +246,13 @@ impl Inner {
         let state = &directories.state;
         std::fs::create_dir_all(state.join(native::KERNEL.as_str()))
             .map_err(crate::Error::State)?;
-        let host = identity.host().cloned();
         let assignment = operator
             .map(|components| Assignment::new(components, |name| natives.contains_key(name)));
-        let (diagnostics, published) = mpsc::channel(DIAGNOSTICS);
+        let (diagnostics, published) = (identity.host())
+            .map(|_| mpsc::channel(DIAGNOSTICS))
+            .unzip();
         let inner = Arc::new_cyclic(|me: &Weak<Inner>| Inner {
             me: me.clone(),
-            host: identity.name(),
-            echoed: host.is_none(),
-            derives: host.clone().filter(|_| assignment.is_none()),
             assignment: Mutex::new(assignment.map(Arc::new)),
             identity,
             endpoint,
@@ -297,22 +290,21 @@ impl Inner {
     }
 
     /// Records `line`, which the component `component` wrote to standard error or which describes
-    /// why its instance ended, as a diagnostic that includes the number of the component's lines
-    /// lost before it. If the kernel already buffers [`DIAGNOSTICS`], the line is lost and
-    /// counted.
+    /// why its instance ended. On a host's kernel, it is a diagnostic that includes the number of
+    /// the component's lines lost before it; if the kernel already buffers [`DIAGNOSTICS`], the
+    /// line is lost and counted. The operator's kernel writes it to this process's standard error.
     pub(crate) fn diagnostic(&self, component: &Name, line: &str) {
-        if self.echoed {
-            eprintln!("{}/{component}: {line}", self.host);
-        }
+        let Some(diagnostics) = &self.diagnostics else {
+            eprintln!("{}/{component}: {line}", self.identity.name());
+            return;
+        };
         let mut lost = self.lost.lock();
         let diagnostic = Diagnostic {
             component: component.clone(),
             line: line.to_owned(),
             lost: lost.remove(component).unwrap_or(0),
         };
-        if let Err(mpsc::error::TrySendError::Full(diagnostic)) =
-            self.diagnostics.try_send(diagnostic)
-        {
+        if let Err(mpsc::error::TrySendError::Full(diagnostic)) = diagnostics.try_send(diagnostic) {
             lost.insert(component.clone(), diagnostic.lost + 1);
         }
     }
@@ -421,7 +413,7 @@ impl Inner {
         });
         self.store();
         // The slots match the declaration before any request is admitted by it.
-        if let Some(host) = &self.derives {
+        if let Some(host) = self.identity.host() {
             let assignment = Arc::new(Assignment::of(&declaration, host));
             *self.assignment.lock() = Some(assignment.clone());
             self.run(Some(assignment));
@@ -456,7 +448,7 @@ impl Inner {
             })
             .collect();
         Status {
-            host: self.host.clone(),
+            host: self.identity.name(),
             version: identity::VERSION.to_owned(),
             serial: declaration.map(|declaration| declaration.serial),
             components,

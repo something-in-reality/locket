@@ -420,7 +420,8 @@ impl Builder {
             tokio::spawn(wire::accept(weak.clone(), inner.endpoint.clone())),
             tokio::spawn(own::read(weak.clone(), routed.clone(), inner.watch_kept())),
         ];
-        if inner.identity.host().is_some() {
+        // A host's kernel publishes its status and its components' diagnostics.
+        if let Some(diagnostics) = diagnostics {
             tasks.push(tokio::spawn(own::publish_status(
                 weak,
                 inner.changed.clone(),

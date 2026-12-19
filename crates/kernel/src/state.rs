@@ -99,7 +99,7 @@ impl State {
         // other task. On any other runtime, it runs on tokio's blocking threads, which is
         // wasmtime-wasi's default.
         wasi.allow_blocking_current_thread(crate::ordered());
-        let seed = random(&inner.seed, &inner.host, name, generation);
+        let seed = random(&inner.seed, &inner.identity.name(), name, generation);
         wasi.secure_random(StdRng::from_seed(seed));
         wasi.insecure_random(StdRng::from_seed(blake3::hash(&seed).into()));
         wasi.insecure_random_seed(u128::from_le_bytes(
