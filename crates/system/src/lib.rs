@@ -201,7 +201,7 @@ mod tests {
             serial: 2,
             ..declaration.clone()
         };
-        let (mut envelope, _) = Envelope::seal(&newer, &root(0).child(&LOCKET));
+        let mut envelope = Envelope::seal(&newer, &root(0).child(&LOCKET)).envelope;
         envelope.format = FORMAT + 1;
         let guest = envelope
             .systems
@@ -222,7 +222,7 @@ mod tests {
         let declared = unread("system-guest-2");
         assert_eq!(holds(&declared, GUEST.as_str()), [path("system-guest-2")]);
         let read = Declared {
-            envelope: Envelope::seal(&declaration(), &root(0).child(&LOCKET)).0,
+            envelope: Envelope::seal(&declaration(), &root(0).child(&LOCKET)).envelope,
             declaration: Arc::new(declaration()),
         };
         let expected: Vec<_> = (declaration().holds(GUEST.as_str()))

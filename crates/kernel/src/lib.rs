@@ -25,17 +25,17 @@
 //! `/`.
 //!
 //! A kernel has two inputs: what it runs, and its membership. Its membership is the newest signed
-//! declaration it applies, whether passed to it directly or published on the topic of [`Envelope`],
-//! which it stores on disk, so a kernel can start without the database. A declaration's envelope is
-//! the same in every version; a kernel stores a newer declaration whose format it cannot read
-//! beside the one it applies, and reports itself failed until a newer system replaces it; it
-//! decides who the kernel admits and which hosts are the database's members. A host's kernel
-//! ([`Kernel::host`]) also derives what it runs from that declaration: the components it assigns to
-//! the host, each acting as itself there. It publishes its status and its components' diagnostics.
-//! The operator's kernel ([`Kernel::operator`]) runs the components the command runs, each native
-//! component registered with it, and its own component, `kernel`, which is the operator; every
-//! other acts as itself at the operator's site. It writes its components' standard error to this
-//! process's standard error.
+//! declaration it applies, whether passed to it directly or published on the topic of
+//! [`Envelope`](schema::declaration::Envelope), which it stores on disk, so a kernel can start
+//! without the database. A declaration's envelope is the same in every version; a kernel stores a
+//! newer declaration whose format it cannot read beside the one it applies, and reports itself
+//! failed until a newer system replaces it; it decides who the kernel admits and which hosts are
+//! the database's members. A host's kernel ([`Kernel::host`]) also derives what it runs from that
+//! declaration: the components it assigns to the host, each acting as itself there. It publishes
+//! its status and its components' diagnostics. The operator's kernel ([`Kernel::operator`]) runs
+//! the components the command runs, each native component registered with it, and its own
+//! component, `kernel`, which is the operator; every other acts as itself at the operator's site.
+//! It writes its components' standard error to this process's standard error.
 //!
 //! # Linking a component
 //!
@@ -111,7 +111,7 @@ use std::sync::Arc;
 
 use identity::{Credential, Host, Locket, RelayUrl, Seed};
 use schema::Request;
-use schema::declaration::{Component, Declaration, Envelope};
+use schema::declaration::{Component, Declaration, Signed};
 use schema::{Name, Result};
 use tokio_util::task::AbortOnDropHandle;
 use wasmtime_wasi::HostWallClock;
@@ -230,18 +230,18 @@ impl Kernel {
         Builder::new(identity, Some(components), endpoint, directories)
     }
 
-    /// Stores the declaration whose envelope is `envelope` and whose body is `body` if the
-    /// envelope is signed with the locket's key, names `body`, and its serial is greater than the
-    /// newest serial the kernel has stored, and applies it if the kernel reads its format.
+    /// Stores the declaration `signed` if its envelope is signed with the locket's key, names its
+    /// body, and its serial is greater than the newest serial the kernel has stored, and applies
+    /// it if the kernel reads its format.
     /// Passing the newest stored declaration again has no effect.
     ///
     /// # Errors
     ///
-    /// Returns [`schema::Error::Reject`] if the signature is not from the locket's key, `body` is
-    /// not the declaration the envelope names, or the serial is not greater than the stored
+    /// Returns [`schema::Error::Reject`] if the signature is not from the locket's key, the body
+    /// is not the declaration the envelope names, or the serial is not greater than the stored
     /// serial.
-    pub fn declare(&self, envelope: Envelope, body: Vec<u8>) -> Result<()> {
-        self.inner.declare(envelope, body)
+    pub fn declare(&self, signed: Signed) -> Result<()> {
+        self.inner.declare(signed)
     }
 
     /// Returns the declaration the kernel applies, or `None` before it has one.

@@ -69,7 +69,7 @@ use parking_lot::{Mutex, MutexGuard};
 use rustls::pki_types::{CertificateDer, ServerName};
 use schema::certificate::Certificate;
 use schema::database::{Database as _, Offset, Put, Record, Start, Subscription, Topic};
-use schema::declaration::{Declaration, Envelope, Platform};
+use schema::declaration::{Declaration, Envelope, Platform, Signed};
 use schema::kernel::{Declare, Diagnostic, State, Status};
 use schema::nix::{Attempt, Build, Switch};
 use schema::{Event, Name, Placement, Principal, Site, TopicName};
@@ -1192,9 +1192,9 @@ impl Sim {
                 .join(self.locket.as_str())
                 .join(native::KERNEL.as_str());
             let bytes = std::fs::read(file.join("declaration")).ok()?;
-            let kept = schema::decode::<Vec<(Envelope, Vec<u8>)>>(&bytes).ok()?;
+            let kept = schema::decode::<Vec<Signed>>(&bytes).ok()?;
             let mut opened = kept.iter().rev();
-            opened.find_map(|(envelope, body)| envelope.open(body, &id).ok())
+            opened.find_map(|signed| signed.open(&id).ok())
         });
         let kernels = self
             .hosts
@@ -1221,14 +1221,12 @@ impl Sim {
     pub fn edited(&self, edit: impl FnOnce(&mut Declaration)) -> Declare {
         let mut declaration = self.declaration();
         edit(&mut declaration);
-        self.sign(&declaration)
+        self.sign(&declaration).into()
     }
 
-    /// Returns `declaration` signed by the locket's key, as the request that hands it to a
-    /// kernel.
-    fn sign(&self, declaration: &Declaration) -> Declare {
-        let (envelope, body) = Envelope::seal(declaration, &self.root.child(&self.locket));
-        Declare { envelope, body }
+    /// Returns `declaration` signed by the locket's key.
+    fn sign(&self, declaration: &Declaration) -> Signed {
+        Envelope::seal(declaration, &self.root.child(&self.locket))
     }
 
     /// Edits the locket's file, as nix evaluates it, as a person edits `locket.nix`.
@@ -1459,8 +1457,7 @@ impl Sim {
         if let Some(newest) = self.running() {
             let kept = self.operator.declaration().map(|kept| kept.serial);
             if kept.is_none_or(|kept| kept < newest.serial) {
-                let Declare { envelope, body } = self.sign(&newest);
-                drop(self.operator.declare(envelope, body));
+                drop(self.operator.declare(self.sign(&newest)));
             }
         }
     }
@@ -1723,9 +1720,8 @@ impl Sim {
             .start()
             .await
             .expect("the stranger's kernel starts");
-        let Declare { envelope, body } = self.sign(&self.declaration());
         kernel
-            .declare(envelope, body)
+            .declare(self.sign(&self.declaration()))
             .expect("the stranger holds the declaration");
         let sender = native::KERNEL;
         let principal = Principal::Component(Placement {

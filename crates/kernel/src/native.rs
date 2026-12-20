@@ -333,7 +333,7 @@ mod tests {
     async fn a_request_from_another_host_to_a_native_component_reaches_its_handle() {
         let mut declared = declaration();
         declared.components.insert(echo(), native(&[CLOUD, GUEST]));
-        let (envelope, body) = Envelope::seal(&declared, &root(0).child(&LOCKET));
+        let signed = Envelope::seal(&declared, &root(0).child(&LOCKET));
         let network = net::Network::new(0);
         let directory = tempfile::tempdir().expect("a directory");
         let mut kernels = Vec::new();
@@ -347,7 +347,7 @@ mod tests {
                 .await
                 .expect("the kernel starts");
             kernel
-                .declare(envelope.clone(), body.clone())
+                .declare(signed.clone())
                 .expect("the declaration applies");
             echoes.insert(host, native);
             kernels.push(kernel);

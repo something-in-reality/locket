@@ -305,9 +305,8 @@ mod tests {
             .start()
             .await
             .expect("the kernel starts");
-        let (envelope, body) = Envelope::seal(&declaration(), &root(0).child(&LOCKET));
         kernel
-            .declare(envelope, body)
+            .declare(Envelope::seal(&declaration(), &root(0).child(&LOCKET)))
             .expect("the declaration applies");
         let client = database.client(Principal::Operator);
         let author = Principal::Component(schema::Placement {

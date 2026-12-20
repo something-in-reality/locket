@@ -15,7 +15,7 @@ use schema::database::{
     Append, Conflict, Database as _, Followed, Hash, Item, Offset, Put, Read, Record, Start,
     Subscribe, Table, Topic,
 };
-use schema::declaration::Envelope;
+use schema::declaration::{Envelope, Signed};
 use schema::kernel::{Declare, Declared, Diagnostic, Status, host};
 use schema::{Error, Name, Request, Result, TopicName, native};
 use tokio::sync::{Notify, mpsc, watch};
@@ -50,8 +50,7 @@ pub(crate) async fn handle(inner: &Inner, request: &Head, message: Message) -> R
     }
     match request.function.as_str() {
         Declare::FUNCTION => {
-            let Declare { envelope, body } = message::decode::<Declare>(message)?.value;
-            inner.declare(envelope, body)?;
+            inner.declare(message::decode::<Declare>(message)?.value.into())?;
             message::encode(Message::from(host::Status::from(&inner.status())))
         }
         Declared::FUNCTION => {
@@ -63,7 +62,8 @@ pub(crate) async fn handle(inner: &Inner, request: &Head, message: Message) -> R
                 let waited = stored.wait_for(newer).await;
                 waited.map_err(|_| Refused::Stopped)?;
             }
-            message::encode(Message::from(inner.stored()))
+            let stored = inner.stored().into_iter().map(<(Envelope, Vec<u8>)>::from);
+            message::encode(Message::from(stored.collect::<Vec<_>>()))
         }
         _ => Err(unhandled().into()),
     }
@@ -229,7 +229,7 @@ async fn apply(inner: &Weak<Inner>, database: &Routed, event: Record) {
         }
     };
     if let Some(inner) = inner.upgrade()
-        && let Err(error) = inner.declare(envelope, body)
+        && let Err(error) = inner.declare(Signed { envelope, body })
     {
         tracing::debug!("failed to apply the published declaration: {error}");
     }
@@ -392,9 +392,8 @@ mod tests {
             .start()
             .await
             .expect("the kernel starts");
-        let (envelope, body) = Envelope::seal(&declaration(), &root(0).child(&LOCKET));
         kernel
-            .declare(envelope, body)
+            .declare(Envelope::seal(&declaration(), &root(0).child(&LOCKET)))
             .expect("the declaration applies");
         let routed = database(&kernel.inner);
         let line = Diagnostic {

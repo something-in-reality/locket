@@ -440,7 +440,7 @@ mod tests {
     /// Returns `declaration` as the host's kernel stores it, sealed by the canonical locket.
     fn declared(declaration: Declaration) -> Declared {
         Declared {
-            envelope: Envelope::seal(&declaration, &root(0).child(&LOCKET)).0,
+            envelope: Envelope::seal(&declaration, &root(0).child(&LOCKET)).envelope,
             declaration: Arc::new(declaration),
         }
     }

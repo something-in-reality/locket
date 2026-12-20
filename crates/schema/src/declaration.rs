@@ -93,15 +93,68 @@ pub enum Unopened {
     Mismatch,
 }
 
+/// A declaration as the locket's key signs it: its envelope, and its body. A kernel stores each
+/// as the postcard encoding of the two, and [`Declare`](crate::kernel::Declare) hands one to a
+/// kernel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Signed {
+    /// The envelope, which the locket's key signs.
+    pub envelope: Envelope,
+    /// The body, the declaration's encoding in the envelope's format.
+    pub body: Vec<u8>,
+}
+
+impl Signed {
+    /// Returns the declaration, if the locket whose id is `locket` signed it and this version
+    /// reads its format ([`Envelope::open`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason [`Envelope::open`] gives.
+    pub fn open(&self, locket: &Id<Locket>) -> Result<Declaration, Unopened> {
+        self.envelope.open(&self.body, locket)
+    }
+}
+
+impl From<(Envelope, Vec<u8>)> for Signed {
+    fn from((envelope, body): (Envelope, Vec<u8>)) -> Signed {
+        Signed { envelope, body }
+    }
+}
+
+impl From<Signed> for (Envelope, Vec<u8>) {
+    fn from(signed: Signed) -> (Envelope, Vec<u8>) {
+        (signed.envelope, signed.body)
+    }
+}
+
+impl From<Signed> for crate::kernel::Declare {
+    fn from(signed: Signed) -> crate::kernel::Declare {
+        crate::kernel::Declare {
+            envelope: signed.envelope,
+            body: signed.body,
+        }
+    }
+}
+
+impl From<crate::kernel::Declare> for Signed {
+    fn from(declare: crate::kernel::Declare) -> Signed {
+        Signed {
+            envelope: declare.envelope,
+            body: declare.body,
+        }
+    }
+}
+
 impl Envelope {
-    /// Returns the envelope of `declaration`, signed by the locket seed `locket`, and its body:
-    /// the declaration's encoding.
+    /// Returns `declaration` signed by the locket seed `locket`: its envelope, and its body, the
+    /// declaration's encoding.
     #[must_use]
-    pub fn seal(declaration: &Declaration, locket: &Seed<Locket>) -> (Envelope, Vec<u8>) {
+    pub fn seal(declaration: &Declaration, locket: &Seed<Locket>) -> Signed {
         let body = crate::encode(declaration);
         let systems = declaration.systems();
         let envelope = Envelope::sign(declaration.serial, systems, FORMAT, &body, locket);
-        (envelope, body)
+        Signed { envelope, body }
     }
 
     /// Returns the envelope of the declaration of `serial` that names `systems`, whose body
@@ -1043,7 +1096,7 @@ mod tests {
 
     #[test]
     fn a_declaration_opens_only_under_the_lockets_id() {
-        let (envelope, body) = Envelope::seal(&declaration(), &canonical());
+        let Signed { envelope, body } = Envelope::seal(&declaration(), &canonical());
         let opened = envelope.open(&body, &canonical().id());
         assert_eq!(opened.expect("the locket signed it"), declaration());
         let other = crate::test::root(1).child(&LOCKET).id();
@@ -1055,7 +1108,7 @@ mod tests {
 
     #[test]
     fn an_envelope_names_each_hosts_system_and_its_body() {
-        let (envelope, body) = Envelope::seal(&declaration(), &canonical());
+        let Signed { envelope, body } = Envelope::seal(&declaration(), &canonical());
         let built = declaration().hosts[&GUEST]
             .system
             .clone()
@@ -1088,7 +1141,7 @@ mod tests {
 
     #[test]
     fn a_body_the_envelope_does_not_name_does_not_open() {
-        let (envelope, _) = Envelope::seal(&declaration(), &canonical());
+        let Signed { envelope, .. } = Envelope::seal(&declaration(), &canonical());
         let other = Declaration {
             serial: 2,
             ..declaration()
@@ -1478,7 +1531,8 @@ mod tests {
     #[test]
     fn only_the_operator_publishes_a_declaration() {
         let declaration = crate::test::declaration();
-        let (envelope, _) = Envelope::seal(&declaration, &crate::test::root(0).child(&LOCKET));
+        let Signed { envelope, .. } =
+            Envelope::seal(&declaration, &crate::test::root(0).child(&LOCKET));
         let published = put(&Envelope::TOPIC, None, Some(crate::encode(&envelope)));
         assert!(declaration.writes(&Principal::Operator, &published));
         for host in [CLOUD, GUEST, LAPTOP] {
@@ -1572,7 +1626,7 @@ mod tests {
             prop_assume!(seed != other && serial != elsewhere);
             let (seed, other) = (locket(seed), locket(other));
             let declaration = empty(serial);
-            let (envelope, body) = Envelope::seal(&declaration, &seed);
+            let Signed { envelope, body } = Envelope::seal(&declaration, &seed);
             let id = seed.id();
             prop_assert_eq!(envelope.open(&body, &id).expect("it opens"), declaration);
             let moved = Envelope {

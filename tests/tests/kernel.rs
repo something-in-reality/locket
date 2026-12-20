@@ -87,8 +87,7 @@ fn forged(sim: &Sim, edit: impl FnOnce(&mut Declaration)) -> Declare {
     let mut declaration = sim.declaration();
     edit(&mut declaration);
     let other = schema::test::root(!sim.seed()).child(&schema::test::LOCKET);
-    let (envelope, body) = Envelope::seal(&declaration, &other);
-    Declare { envelope, body }
+    Envelope::seal(&declaration, &other).into()
 }
 
 /// Returns each diagnostic in the database, with the host whose kernel published it.

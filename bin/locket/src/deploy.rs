@@ -46,7 +46,7 @@ use crate::files::Directory;
 use crate::line::{Line, elapsed};
 use crate::nix::Nix;
 use crate::operator::{self, ASK, HANDED, REACH, reached, retried, send};
-use crate::operator::{Local, Running, Signed};
+use crate::operator::{Local, Running};
 use crate::plan::{self, Late, Plan, Planned, Providers};
 use crate::watch::{self, QUIET, Tables};
 use crate::{Address, Exit, Machine, Operator, Refusal, Within, key};
@@ -623,7 +623,7 @@ impl Deploy<'_> {
     fn sign(&mut self) {
         let published = (self.running.as_ref()).and_then(|running| running.published.clone());
         let declaration = &self.plan.declaration;
-        let signed = Signed::sign(declaration, &self.operator.seed());
+        let signed = Envelope::seal(declaration, &self.operator.seed());
         self.running = Some(Running {
             signed,
             declaration: declaration.clone(),
@@ -641,7 +641,7 @@ impl Deploy<'_> {
     fn declare(&self) -> Result<()> {
         let signed = &self.current().signed;
         (self.local.kernel)
-            .declare(signed.envelope.clone(), signed.body.clone())
+            .declare(signed.clone())
             .map_err(|error| anyhow!(error).context("kernel rejected the declaration"))?;
         Ok(())
     }
@@ -892,11 +892,11 @@ mod tests {
     use std::collections::BTreeMap;
 
     use schema::Name;
-    use schema::declaration::Declaration;
+    use schema::declaration::{Declaration, Envelope};
     use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET};
 
     use super::{Observed, behind, read, signs};
-    use crate::operator::{Running, Signed};
+    use crate::operator::Running;
     use crate::plan::Plan;
 
     /// The plan of the canonical declaration at `serial`, replacing `running`, with no account
@@ -923,7 +923,7 @@ mod tests {
     /// host has it stored, and the database did not respond.
     fn observed() -> Observed {
         let declaration = schema::test::declaration();
-        let signed = Signed::sign(&declaration, &schema::test::root(0).child(&LOCKET));
+        let signed = Envelope::seal(&declaration, &schema::test::root(0).child(&LOCKET));
         let serials = declaration.hosts.keys().map(|host| (host.clone(), Some(1)));
         Observed {
             serials: serials.collect(),

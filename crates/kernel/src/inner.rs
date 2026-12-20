@@ -17,7 +17,7 @@ use std::sync::{Arc, Weak};
 
 use identity::{Credential, EndpointId, Host, Id, Locket, RelayUrl, Seed};
 use parking_lot::Mutex;
-use schema::declaration::{Declaration, Envelope, Source, Unopened};
+use schema::declaration::{Declaration, Envelope, Signed, Source, Unopened};
 use schema::interface::http::{CLIENT as HTTP_CLIENT, HANDLER as HTTP_HANDLER};
 use schema::kernel::{Diagnostic, Ended, State, Status};
 use schema::native;
@@ -276,8 +276,8 @@ impl Inner {
             native.start(Handle::new(&inner, name));
         }
         inner.endpoint.admit(wire::Members(Arc::downgrade(&inner)));
-        for (envelope, body) in inner.read_stored() {
-            if let Err(error) = inner.declare(envelope, body) {
+        for signed in inner.read_stored() {
+            if let Err(error) = inner.declare(signed) {
                 tracing::warn!("failed to apply the stored declaration: {error}");
             }
         }
@@ -311,10 +311,9 @@ impl Inner {
         *self.lost.lock().entry(component.clone()).or_default() += lines;
     }
 
-    /// Returns the declarations stored in the kernel's state directory, each its envelope and
-    /// body, or none if it stores none. A file that cannot be read or decoded is warned of, and
-    /// none are returned.
-    fn read_stored(&self) -> Vec<(Envelope, Vec<u8>)> {
+    /// Returns the declarations stored in the kernel's state directory, or none if it stores
+    /// none. A file that cannot be read or decoded is warned of, and none are returned.
+    fn read_stored(&self) -> Vec<Signed> {
         let bytes = match std::fs::read(self.stored_file()) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
@@ -376,7 +375,7 @@ impl Inner {
 
     /// Returns the declarations the kernel stores, each its envelope and body: the one it
     /// applies, then a newer one whose format it cannot read, if any.
-    pub(crate) fn stored(&self) -> Vec<(Envelope, Vec<u8>)> {
+    pub(crate) fn stored(&self) -> Vec<Signed> {
         self.stored.borrow().list()
     }
 
@@ -400,26 +399,26 @@ impl Inner {
     ///
     /// Returns [`Error::Reject`] if `envelope` is not signed with the locket's key or `body` is not
     /// the declaration it names, or its serial is not greater than the newest stored serial.
-    pub(crate) fn declare(&self, envelope: Envelope, body: Vec<u8>) -> Result<()> {
-        let opened = match envelope.open(&body, &self.identity.locket()) {
+    pub(crate) fn declare(&self, signed: Signed) -> Result<()> {
+        let opened = match signed.open(&self.identity.locket()) {
             Ok(declaration) => Some(declaration),
             Err(Unopened::Format(_)) => None,
             Err(error) => return Err(Refused::Invalid(error).into()),
         };
         let _declaring = self.declaring.lock();
         let newest = self.stored.borrow().newest().cloned();
-        if newest.as_ref() == Some(&envelope) {
+        if newest.as_ref() == Some(&signed.envelope) {
             return Ok(());
         }
         if let Some(newest) = newest
-            && envelope.serial <= newest.serial
+            && signed.envelope.serial <= newest.serial
         {
-            let (serial, stored) = (envelope.serial, newest.serial);
+            let (serial, stored) = (signed.envelope.serial, newest.serial);
             return Err(Refused::Older { serial, stored }.into());
         }
         let Some(declaration) = opened else {
             self.stored
-                .send_modify(|stored| stored.unread = Some((envelope, body)));
+                .send_modify(|stored| stored.unread = Some(signed));
             self.store();
             self.changed.notify_one();
             return Ok(());
@@ -427,7 +426,7 @@ impl Inner {
         let declaration = Arc::new(declaration);
         self.stored.send_modify(|stored| {
             *stored = Stored {
-                applied: Some((envelope, body, declaration.clone())),
+                applied: Some((signed, declaration.clone())),
                 unread: None,
             };
         });
@@ -483,7 +482,7 @@ impl Inner {
         match self.natives.get(name) {
             Some(native) => native.state().borrow().clone(),
             None if *name == native::KERNEL => match &self.stored.borrow().unread {
-                Some((envelope, _)) => State::Failed(Unopened::Format(envelope.format).to_string()),
+                Some(unread) => State::Failed(Unopened::Format(unread.envelope.format).to_string()),
                 None => State::Running,
             },
             None => State::Restarting(Ended::Native),
@@ -868,25 +867,23 @@ fn save(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
 /// The declarations a kernel stores.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Stored {
-    /// The declaration it applies: its envelope, its body, and the declaration.
-    applied: Option<(Envelope, Vec<u8>, Arc<Declaration>)>,
-    /// A declaration newer than the applied one, whose format the kernel cannot read: its
-    /// envelope and its body.
-    unread: Option<(Envelope, Vec<u8>)>,
+    /// The declaration it applies, as signed and as read.
+    applied: Option<(Signed, Arc<Declaration>)>,
+    /// A declaration newer than the applied one, whose format the kernel cannot read.
+    unread: Option<Signed>,
 }
 
 impl Stored {
     /// Returns the envelope of the newest declaration.
     pub(crate) fn newest(&self) -> Option<&Envelope> {
-        let unread = self.unread.as_ref().map(|(envelope, _)| envelope);
-        unread.or(self.applied.as_ref().map(|(envelope, ..)| envelope))
+        let applied = self.applied.as_ref().map(|(signed, _)| signed);
+        Some(&self.unread.as_ref().or(applied)?.envelope)
     }
 
-    /// Returns each declaration, its envelope and body: the applied one, then the unread one.
-    fn list(&self) -> Vec<(Envelope, Vec<u8>)> {
-        let applied =
-            (self.applied.iter()).map(|(envelope, body, _)| (envelope.clone(), body.clone()));
-        applied.chain(self.unread.iter().cloned()).collect()
+    /// Returns each declaration: the applied one, then the unread one.
+    fn list(&self) -> Vec<Signed> {
+        let applied = self.applied.iter().map(|(signed, _)| signed);
+        applied.chain(&self.unread).cloned().collect()
     }
 }
 

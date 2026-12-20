@@ -28,7 +28,7 @@ use kernel::{Directories, Kernel, Message};
 use manifest::HostFile;
 use object_store::memory::InMemory;
 use schema::database::{Database as _, Expected, Offset, Topic};
-use schema::declaration::{Component, Declaration, Envelope, Unopened};
+use schema::declaration::{Component, Declaration, Envelope, Signed};
 use schema::kernel::{Declare, Declared};
 use schema::{Name, Principal, Transient as _};
 use schema::{Request, native};
@@ -184,39 +184,6 @@ impl From<HostFile> for Address {
             relay: file.relay,
             hosts: vec![file.host],
         }
-    }
-}
-
-/// A declaration as signed: its envelope, and its body.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Signed {
-    /// The envelope, which the locket's key signs.
-    pub(crate) envelope: Envelope,
-    /// The body, the declaration's encoding.
-    pub(crate) body: Vec<u8>,
-}
-
-impl Signed {
-    /// Returns `declaration` signed by the locket seed `locket`.
-    pub(crate) fn sign(declaration: &Declaration, locket: &Seed<Locket>) -> Signed {
-        let (envelope, body) = Envelope::seal(declaration, locket);
-        Signed { envelope, body }
-    }
-
-    /// Returns the declaration, if the locket whose id is `locket` signed it and this version
-    /// reads its format.
-    ///
-    /// # Errors
-    ///
-    /// Returns the reason [`Envelope::open`] gives.
-    pub(crate) fn open(&self, locket: &Id<Locket>) -> std::result::Result<Declaration, Unopened> {
-        self.envelope.open(&self.body, locket)
-    }
-}
-
-impl From<(Envelope, Vec<u8>)> for Signed {
-    fn from((envelope, body): (Envelope, Vec<u8>)) -> Signed {
-        Signed { envelope, body }
     }
 }
 
@@ -563,8 +530,7 @@ pub(crate) fn exporter<'d>(
 ///
 /// Returns an error if the kernel rejects the declaration.
 fn route(kernel: &Kernel, running: &Running) -> Result<()> {
-    let Signed { envelope, body } = running.signed.clone();
-    (kernel.declare(envelope, body))
+    (kernel.declare(running.signed.clone()))
         .map_err(|error| anyhow!(error).context("kernel rejected the declaration"))
 }
 
@@ -579,10 +545,7 @@ pub(crate) async fn hand(
     within: impl Fn(&Name) -> Duration,
 ) -> BTreeMap<Name, Vec<IpAddr>> {
     let component = native::KERNEL;
-    let request = Declare {
-        envelope: signed.envelope.clone(),
-        body: signed.body.clone(),
-    };
+    let request = Declare::from(signed.clone());
     let handed = hosts.iter().map(|host| {
         let within = within(host);
         let message = || Message::from(request.clone());
@@ -670,11 +633,11 @@ mod tests {
     use identity::{Locket, Seed};
     use schema::Name;
     use schema::database::{Expected, Offset};
-    use schema::declaration::Declaration;
+    use schema::declaration::{Declaration, Envelope, Signed};
     use schema::interface;
     use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET, SITE, declaration, root};
 
-    use super::{Published, Running, Signed, after, exporter, running};
+    use super::{Published, Running, after, exporter, running};
     use crate::Refusal;
 
     #[tokio::test(start_paused = true)]
@@ -715,7 +678,7 @@ mod tests {
             serial,
             ..declaration()
         };
-        let signed = Signed::sign(&declaration, locket);
+        let signed = Envelope::seal(&declaration, locket);
         (declaration, signed)
     }
 
@@ -814,7 +777,7 @@ mod tests {
             hosts: BTreeMap::new(),
             ..running.declaration.clone()
         };
-        let other = published(&Signed::sign(&other, &locket));
+        let other = published(&Envelope::seal(&other, &locket));
         assert_matches!(after(&id, &running, &other), Err(Refusal::Superseded));
     }
 
