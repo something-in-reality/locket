@@ -153,7 +153,7 @@ fn request_of(message: Message<Vec<u8>>) -> schema::Result<HttpRequest> {
 }
 
 /// Returns the error of a head of more fields than a header map holds.
-fn too_many<E>(_: E) -> schema::Error {
+fn too_many(_: http::header::MaxSizeReached) -> schema::Error {
     schema::Error::Reject("too many header fields".to_owned())
 }
 
@@ -333,10 +333,8 @@ pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> 
 
 #[cfg(test)]
 mod tests {
-    use http::Uri;
     use http::uri::Authority;
-
-    use http::{HeaderMap, HeaderName, HeaderValue};
+    use http::{HeaderMap, HeaderName, HeaderValue, Uri};
     use schema::wire::HttpRequestHead;
 
     use super::{grants, header_map, request_of};
@@ -349,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn a_request_whose_head_fills_a_header_map_before_its_host_is_refused() {
+    fn a_head_of_more_fields_than_a_header_map_holds_is_refused() {
         let mut full = HeaderMap::new();
         let held = fields(usize::from(u16::MAX))
             .into_iter()
@@ -357,21 +355,18 @@ mod tests {
                 let name = HeaderName::try_from(name.as_str()).expect("a name");
                 let value = HeaderValue::from_bytes(value).expect("a value");
                 full.try_append(name, value).is_ok()
-            });
+            })
+            .count();
+        let over = header_map(fields(held + 1));
+        assert!(matches!(over, Err(schema::Error::Reject(_))));
+        // The kernel sets `Host` from an absolute-form request's authority: one field more.
         let head = HttpRequestHead {
             method: "GET".to_owned(),
             uri: "http://example.org/".to_owned(),
-            headers: fields(held.count()),
+            headers: fields(held),
         };
         let request = request_of(crate::Message::from(schema::encode(&head)));
         assert!(matches!(request, Err(schema::Error::Reject(_))));
-    }
-
-    #[test]
-    fn a_head_of_more_fields_than_a_header_map_holds_is_refused() {
-        let field = |field: u32| (format!("x-{field}"), b"v".to_vec());
-        let fields = (0..40_000).map(field).collect();
-        assert!(matches!(header_map(fields), Err(schema::Error::Reject(_))));
     }
 
     #[test]
