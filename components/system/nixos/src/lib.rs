@@ -23,10 +23,7 @@ mod command;
 mod layout;
 mod switch;
 
-use std::sync::Arc;
-
 use bindings::exports::wasi::cli::run;
-use locket::Declared;
 use locket::schema::nix::{Stage, StorePath, SwitchError};
 use locket::schema::{Report, Transient as _};
 use locket::{Process, setting};
@@ -54,19 +51,14 @@ struct Component;
 
 impl run::Guest for Component {
     async fn run() -> std::result::Result<(), ()> {
-        let switching = system::reconcile("switching the host", round);
-        let Err(error) = system::secrets::refreshing(switching).await;
-        eprintln!("nixos stopped: {}", Report::new(&error));
+        let platform = || {
+            Ok(Nixos {
+                period: setting(CONFIRM_TIMEOUT)?,
+            })
+        };
+        host::run("nixos", platform).await;
         Err(())
     }
-}
-
-/// Places the host's sealed files, then switches the host to the system configured in
-/// `declared`, until no step remains.
-async fn round(declared: Arc<Declared>) -> Result<()> {
-    system::secrets::placed().await;
-    let period: ConfirmTimeout = setting(CONFIRM_TIMEOUT)?;
-    host::switch(Nixos { period }, &declared).await
 }
 
 /// The NixOS platform used by a round to switch a host, with the rollback's [`ConfirmTimeout`].

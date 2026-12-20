@@ -19,13 +19,9 @@
 
 mod switch;
 
-use std::sync::Arc;
-
 use bindings::exports::wasi::cli::run;
-use locket::Declared;
 use locket::Process;
 use locket::proc::Command;
-use locket::schema::Report;
 use locket::schema::nix::{Stage, StorePath};
 use system::Result;
 use system::host::{self, Acted, Links, Platform, Step, Unit, taken};
@@ -44,18 +40,9 @@ struct Component;
 
 impl run::Guest for Component {
     async fn run() -> std::result::Result<(), ()> {
-        let switching = system::reconcile("switching the host", round);
-        let Err(error) = system::secrets::refreshing(switching).await;
-        eprintln!("nix-darwin stopped: {}", Report::new(&error));
+        host::run("nix-darwin", || Ok(Darwin)).await;
         Err(())
     }
-}
-
-/// Places the Mac's sealed files, then switches the Mac to the system configured in `declared`,
-/// until no step remains.
-async fn round(declared: Arc<Declared>) -> Result<()> {
-    system::secrets::placed().await;
-    host::switch(Darwin, &declared).await
 }
 
 /// The nix-darwin platform used by a round to switch a Mac.

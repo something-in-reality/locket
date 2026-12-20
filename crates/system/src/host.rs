@@ -20,13 +20,14 @@
 //! system, the platform-specific steps, and how they are performed.
 
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use locket::Declared;
 use locket::proc::Command;
 use locket::schema::nix::narinfo::CacheKey;
 use locket::schema::nix::{Stage, StorePath, Switch};
-use locket::schema::{Name, Transient as _};
+use locket::schema::{Name, Report, Transient as _};
 use locket::{Followed, Process, Topic, setting, sleep};
 
 use crate::store;
@@ -132,6 +133,24 @@ pub fn taken(ended: Result<()>) -> Result<Acted> {
         Err(error) if error.is_transient() => Err(error),
         Err(error) => Ok(Acted::Publish(Stage::Done(Err(error.into())))),
     }
+}
+
+/// Runs the component `name`, which switches its host, for as long as it runs: each round places
+/// the host's sealed files ([`secrets::placed`](crate::secrets::placed)), then switches the host
+/// on the platform `platform` returns toward the newest declaration ([`switch`]), as
+/// [`reconcile`](crate::reconcile) calls it; beside the rounds, each bucket's token file is kept
+/// current ([`secrets::refreshing`](crate::secrets::refreshing)).
+///
+/// Returns once the component stops, after writing why to standard error as `<name> stopped`.
+pub async fn run<P: Platform>(name: &str, platform: impl Fn() -> Result<P>) {
+    let platform = &platform;
+    let round = move |declared: Arc<Declared>| async move {
+        crate::secrets::placed().await;
+        switch(platform()?, &declared).await
+    };
+    let switching = crate::reconcile("switching the host", round);
+    let Err(error) = crate::secrets::refreshing(switching).await;
+    eprintln!("{name} stopped: {}", Report::new(&error));
 }
 
 /// Switches the host on `platform` toward the configuration `declared` specifies for it, until
