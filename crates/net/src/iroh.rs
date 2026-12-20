@@ -53,7 +53,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 
 use crate::endpoint::{Admission, Builder, Inbox, Incoming, Members};
-use crate::frame::{frame, too_long, unframing};
+use crate::frame::{count, frame, pieces, too_long, unframing};
 use crate::{Error, FRAME, Message, Result, codec};
 
 /// The ALPN of messages between endpoints.
@@ -627,13 +627,6 @@ impl Heads {
     }
 }
 
-/// Returns the number of `streams`.
-fn count(streams: &[BoxStream<'static, schema::Result<Bytes>>]) -> Result<u32> {
-    u32::try_from(streams.len()).map_err(|_| Error::Limit {
-        limit: u32::MAX as usize,
-    })
-}
-
 /// Opens a stream on `connection`, named by the message's stream `id` and `index`, and writes
 /// `pipe` to it ([`write_stream`]). Finishes the stream once it is written, and otherwise leaves
 /// it to be reset as it is dropped.
@@ -671,9 +664,8 @@ async fn write_stream<W: AsyncWrite + Unpin>(
     frames.send(Bytes::from(schema::encode(&name))).await?;
     let ended: End = loop {
         match pipe.next().await {
-            Some(Ok(mut chunk)) => {
-                while !chunk.is_empty() {
-                    let frame = chunk.split_to(chunk.len().min(FRAME));
+            Some(Ok(chunk)) => {
+                for frame in pieces(chunk) {
                     frames.send(frame).await?;
                 }
             }

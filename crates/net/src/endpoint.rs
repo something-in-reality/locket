@@ -275,3 +275,127 @@ impl Builder {
         Ok(Endpoint(Kind::Iroh(Arc::new(iroh))))
     }
 }
+
+#[cfg(test)]
+#[cfg(feature = "test-utils")]
+mod tests {
+    use std::assert_matches;
+    use std::time::Duration;
+
+    use bytes::Bytes;
+    use futures::StreamExt as _;
+    use identity::SecretKey;
+    use tokio::time::timeout;
+
+    use super::*;
+    use crate::{Error, FRAME, Network};
+
+    /// The longest a test waits on one step, in real time: a step on loopback takes milliseconds.
+    const STEP: Duration = Duration::from_secs(10);
+
+    /// Returns two endpoints of each network, in memory and on iroh over loopback, of which the
+    /// second admits the first.
+    async fn pairs() -> [(Endpoint, Endpoint); 2] {
+        let key = |byte| SecretKey::from_bytes(&[byte; 32]);
+        let network = Network::new(0);
+        let memory = [1, 2].map(|byte| network.endpoint(key(byte).public(), BTreeSet::new()));
+        let loopback = Loopback::default();
+        let mut iroh = Vec::new();
+        for byte in [1, 2] {
+            let bound = timeout(
+                STEP,
+                Endpoint::builder(key(byte)).loopback(&loopback).bind(),
+            );
+            let bound = bound.await.expect("the endpoint binds in time");
+            iroh.push(bound.expect("the endpoint binds"));
+        }
+        let [a, b] = memory;
+        let [c, d]: [Endpoint; 2] = iroh.try_into().expect("two endpoints are bound");
+        let pairs = [(a, b), (c, d)];
+        for (a, b) in &pairs {
+            let member = a.id();
+            b.admit(move |peer| peer == member);
+        }
+        pairs
+    }
+
+    /// Answers the first message `b` receives with the message that `answer` returns for it.
+    fn answering(b: &Endpoint, answer: impl FnOnce(Message) -> Option<Message> + Send + 'static) {
+        let b = b.clone();
+        tokio::spawn(async move {
+            let incoming = b.accept().await.expect("a message arrives");
+            if let Some(answered) = answer(incoming.message) {
+                drop(incoming.answer.send(answered));
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn a_caller_that_stops_waiting_cancels_the_handler() {
+        for (a, b) in pairs().await {
+            let calling = tokio::spawn({
+                let (a, b) = (a.clone(), b.id());
+                async move { a.call(b, Message::from(vec![1])).await }
+            });
+            let incoming = timeout(STEP, b.accept()).await;
+            let mut incoming = incoming
+                .expect("the message arrives in time")
+                .expect("the message arrives");
+            calling.abort();
+            let cancelled = timeout(STEP, incoming.answer.closed()).await;
+            cancelled.expect("the handler is cancelled in time");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_message_whose_head_is_longer_than_a_frame_is_refused() {
+        for (a, b) in pairs().await {
+            let refused = timeout(STEP, a.call(b.id(), Message::from(vec![0; FRAME]))).await;
+            let refused = refused.expect("the message is refused in time");
+            assert_matches!(refused, Err(Error::Limit { limit: FRAME }));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_response_longer_than_a_frame_or_none_ends_the_call_cut() {
+        for (a, b) in pairs().await {
+            answering(&b, |_| Some(Message::from(vec![0; FRAME])));
+            let long = timeout(STEP, a.call(b.id(), Message::from(vec![1]))).await;
+            let long = long.expect("the call ends in time");
+            assert_matches!(long, Err(Error::Cut(_)));
+            answering(&b, |_| None);
+            let none = timeout(STEP, a.call(b.id(), Message::from(vec![2]))).await;
+            let none = none.expect("the call ends in time");
+            assert_matches!(none, Err(Error::Cut(_)));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_streams_chunks_arrive_as_frames_none_empty() {
+        for (a, b) in pairs().await {
+            let (read, chunks) = oneshot::channel();
+            answering(&b, move |mut message| {
+                let stream = message.streams.remove(0);
+                tokio::spawn(async move {
+                    let lengths: Vec<_> =
+                        stream.map(|chunk| chunk.map(|c| c.len())).collect().await;
+                    drop(read.send(lengths));
+                });
+                Some(Message::from(Vec::new()))
+            });
+            let chunks_sent = [Bytes::new(), Bytes::from(vec![7; FRAME + 1]), Bytes::new()];
+            let stream = futures::stream::iter(chunks_sent.map(Ok)).boxed();
+            let message = Message {
+                value: Vec::new(),
+                streams: vec![stream],
+            };
+            let called = timeout(STEP, a.call(b.id(), message)).await;
+            assert_matches!(called, Ok(Ok(_)), "the call is answered in time");
+            let lengths = timeout(STEP, chunks).await;
+            let lengths = lengths
+                .expect("the stream is read in time")
+                .expect("the stream is read");
+            assert_eq!(lengths, [Ok(FRAME), Ok(1)]);
+        }
+    }
+}

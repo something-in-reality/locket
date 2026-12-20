@@ -94,6 +94,26 @@ pub(crate) fn frame(value: &(impl Serialize + ?Sized)) -> Result<Bytes, Error> {
     Ok(frame.freeze())
 }
 
+/// Returns the number of `streams`, as the head of a message that carries them declares it.
+///
+/// # Errors
+///
+/// [`Error::Limit`] if there are more than `u32::MAX` streams.
+pub(crate) fn count(streams: &[BoxStream<'static, schema::Result<Bytes>>]) -> Result<u32, Error> {
+    u32::try_from(streams.len()).map_err(|_| Error::Limit {
+        limit: u32::MAX as usize,
+    })
+}
+
+/// Returns the frames that `chunk` of a stream crosses as: none if it is empty, and otherwise its
+/// bytes in order, each frame [`FRAME`] bytes long but the last.
+pub(crate) fn pieces(mut chunk: Bytes) -> impl Iterator<Item = Bytes> {
+    std::iter::from_fn(move || {
+        let length = chunk.len().min(FRAME);
+        (length > 0).then(|| chunk.split_to(length))
+    })
+}
+
 /// Returns whether `error`, which reading a frame failed with, is a frame longer than [`FRAME`].
 pub(crate) fn too_long(error: &io::Error) -> bool {
     error

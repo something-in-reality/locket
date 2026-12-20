@@ -18,7 +18,10 @@ use rand::{RngExt as _, SeedableRng as _};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
+use schema::wire::MessageHead;
+
 use crate::endpoint::{Admission, Inbox, Incoming, Members};
+use crate::frame::{count, frame, pieces};
 use crate::{Endpoint, Error, Message, Result};
 
 /// Endpoints connected in memory, within one process.
@@ -34,11 +37,18 @@ use crate::{Endpoint, Error, Message, Result};
 ///   response gets [`Error::Unreachable`], while the receiving endpoint continues to produce its
 ///   response. The response is not delivered. A stream of a message or response ends with
 ///   [`Error::Cut`], converted to a [`schema::Error`].
+/// - As on iroh, a caller that stops waiting for the response drops the receiver of
+///   [`Incoming::answer`]. A message or response whose head is longer than a frame ([`FRAME`]) is
+///   refused as iroh refuses it: the caller's message with [`Error::Limit`], and a response, or
+///   none, with [`Error::Cut`]. A stream's chunks arrive as iroh's do, as frames: an empty chunk
+///   is dropped, and a longer one split.
 /// - It counts the bytes of the streams that messages carry ([`Network::carried`]).
 /// - The randomness of the drops and delays is derived from the network's seed.
 ///
-/// It does not model bandwidth, reordering within a stream, or connection setup. Clones refer to
-/// the same network.
+/// It does not model bandwidth, reordering within a stream, connections, or their bound per
+/// member. Clones refer to the same network.
+///
+/// [`FRAME`]: crate::FRAME
 #[derive(Clone)]
 pub struct Network(Arc<Shared>);
 
@@ -87,6 +97,30 @@ fn pair(a: EndpointId, b: EndpointId) -> (EndpointId, EndpointId) {
 /// Returns the error for a peer that the network cannot reach.
 fn unreachable(peer: EndpointId) -> Error {
     Error::Unreachable { peer }
+}
+
+/// Returns the error for a call whose response the receiving endpoint did not send, as iroh
+/// resets the call's stream.
+fn reset() -> Error {
+    Error::cut(io::Error::new(io::ErrorKind::ConnectionReset, "reset"))
+}
+
+/// Returns `message` if its head fits a frame, as iroh frames it.
+///
+/// # Errors
+///
+/// The errors of [`count`] and [`frame`]: [`Error::Limit`] if the message carries more than
+/// `u32::MAX` streams or its head is longer than a frame.
+fn fits(message: Message) -> Result<Message> {
+    let head = MessageHead {
+        value: message.value,
+        streams: count(&message.streams)?,
+    };
+    frame(&head)?;
+    Ok(Message {
+        value: head.value,
+        streams: message.streams,
+    })
 }
 
 /// Returns the error for a stream ended by a partition.
@@ -229,20 +263,29 @@ impl Network {
         }
     }
 
-    /// Returns the output of `answer`, if `from` and `to` are not partitioned before it completes
-    /// or when it is delivered. `answer` keeps running while the partition is in place.
-    async fn answer<T: Send + 'static>(
+    /// Returns the response that `answered` receives, if `from` and `to` are not partitioned
+    /// before it arrives or when it is delivered. Once a partition ends the wait, `answered` is
+    /// kept until the response is sent, so the receiving endpoint keeps producing it. Dropping the
+    /// returned future drops `answered`, as a caller that stops waiting on iroh does.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unreachable`] if `from` and `to` are partitioned first, and the error of
+    /// [`reset`] if the response is dropped instead of sent.
+    async fn answer(
         &self,
         from: EndpointId,
         to: EndpointId,
         cut: CancellationToken,
-        answer: impl Future<Output = T> + Send + 'static,
-    ) -> Result<T> {
-        let answer = tokio::spawn(answer);
+        mut answered: oneshot::Receiver<Message>,
+    ) -> Result<Message> {
         let answered = tokio::select! {
             biased;
-            answered = answer => answered.map_err(|_| unreachable(to))?,
-            () = cut.cancelled() => return Err(unreachable(to)),
+            answered = &mut answered => answered.map_err(|_| reset())?,
+            () = cut.cancelled() => {
+                tokio::spawn(answered);
+                return Err(unreachable(to));
+            }
         };
         if self.partitioned(from, to) {
             return Err(unreachable(to));
@@ -251,12 +294,16 @@ impl Network {
     }
 
     /// Returns `message` with each of its streams changed to end with [`Error::Cut`] once `cut`
-    /// is cancelled, and counts the bytes they carry on side `side`: 0 for a message, 1 for a
-    /// response.
+    /// is cancelled and to yield its chunks as the frames they cross iroh as ([`pieces`]), and
+    /// counts the bytes they carry on side `side`: 0 for a message, 1 for a response.
     fn carry(&self, message: Message, cut: &CancellationToken, side: usize) -> Message {
         let streams = message.streams.into_iter().map(|pipe| {
             let (shared, cut) = (self.0.clone(), cut.clone());
-            let counted = pipe.inspect(move |chunk| {
+            let framed = pipe.flat_map(|chunk| match chunk {
+                Ok(chunk) => futures::stream::iter(pieces(chunk).map(Ok)).left_stream(),
+                Err(error) => futures::stream::iter([Err(error)]).right_stream(),
+            });
+            let counted = framed.inspect(move |chunk| {
                 if let Ok(chunk) = chunk {
                     shared.carried[side].send_modify(|carried| *carried += chunk.len() as u64);
                 }
@@ -340,7 +387,7 @@ impl Port {
     pub(crate) async fn call(&self, peer: EndpointId, message: Message) -> Result<Message> {
         let (network, from) = (&self.network, self.id);
         let (arrived, cut) = network.reach(from, peer).await?;
-        let message = network.carry(message, &cut, 0);
+        let message = network.carry(fits(message)?, &cut, 0);
         let (answer, answered) = oneshot::channel();
         let incoming = Incoming {
             peer: from,
@@ -352,7 +399,7 @@ impl Port {
             .await
             .map_err(|_| unreachable(peer))?;
         let answer = network.answer(from, peer, cut.clone(), answered).await?;
-        let answer = answer.map_err(|_| unreachable(peer))?;
+        let answer = fits(answer).map_err(|_| reset())?;
         Ok(network.carry(answer, &cut, 1))
     }
 }
