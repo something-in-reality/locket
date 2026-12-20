@@ -233,11 +233,16 @@ fn creates(configured: &Machine, listed: &Listed, locket: &Locket) -> bool {
     existing.is_none_or(|existing| replaced(&existing, configured))
 }
 
-/// Returns `import`, preceded by the deletion of the existing image `existing` if it is not ready.
-/// Returns no step if the image exists and is ready.
-fn imported(existing: Option<&Image>, import: Step) -> Vec<Step> {
+/// Returns `import`, the import of a boot image for `architecture`, preceded by the deletion of
+/// the existing image `existing` unless it is ready and for that architecture. Returns no step if
+/// it is, as where an earlier creation imported it and then failed.
+fn imported(existing: Option<&Image>, architecture: &str, import: Step) -> Vec<Step> {
+    let reused = |image: &Image| {
+        image.status.as_deref() == Some(READY)
+            && image.architecture.as_deref() == Some(architecture)
+    };
     match existing {
-        Some(image) if image.status.as_deref() == Some(READY) => Vec::new(),
+        Some(image) if reused(image) => Vec::new(),
         Some(image) => vec![Step::DeleteImage(image.name.clone()), import],
         None => vec![import],
     }
@@ -259,8 +264,8 @@ fn imported(existing: Option<&Image>, import: Step) -> Vec<Step> {
 ///
 /// # Errors
 ///
-/// Returns the errors of [`check`] if the project has a resource with one of the machine's names
-/// that the locket did not create, and [`Error::Shrink`] if its disk would shrink.
+/// Returns the errors of [`check`]: if the project has a resource with one of the machine's names
+/// that the locket did not create, or the machine cannot change in place as configured.
 pub(crate) fn steps(
     host: &str,
     configured: Option<&Machine>,
@@ -361,12 +366,14 @@ pub(crate) fn steps(
                 locket, host, &staging, region,
             )));
         }
+        let architecture = architecture(configured.platform)?;
         steps.extend(imported(
             existing_boot,
+            architecture,
             Step::ImportBoot {
                 name: boot.clone(),
                 bucket: staging.clone(),
-                architecture: architecture(configured.platform)?,
+                architecture,
             },
         ));
         steps.push(Step::Insert {
@@ -390,15 +397,6 @@ pub(crate) fn steps(
             steps.push(Step::Start {
                 zone: zone.clone(),
                 name: name.clone(),
-            });
-        }
-        if let (Some(existing), Some(configured)) = (from.disk, to.disk)
-            && configured < existing
-        {
-            return Err(Error::Shrink {
-                host: host.to_owned(),
-                from: existing,
-                to: configured,
             });
         }
         if let Some(gib) = to.disk_gib().filter(|_| from.disk != to.disk) {
@@ -828,13 +826,15 @@ pub(crate) fn as_configured(existing: &Machine, configured: &Machine) -> Machine
     existing
 }
 
-/// Checks that `locket` can create `configured` in a project whose resources are `listed`.
+/// Checks that `locket` can create `configured` in a project whose resources are `listed`, and
+/// change in place each of its machines that exists and is not replaced ([`in_place`]). A plan
+/// checks it, so it refuses before anything changes.
 ///
 /// # Errors
 ///
 /// Returns [`Refused::Unowned`] if the project has a network with the locket's name, or an instance,
 /// firewall rule, address or snapshot schedule with a declared machine's name, that the locket
-/// did not create.
+/// did not create, and the errors of [`in_place`].
 pub(crate) fn check(configured: &[Machine], listed: &Listed, locket: &Locket) -> Result<()> {
     let network = &locket.name;
     if (listed.networks.iter())
@@ -868,6 +868,45 @@ pub(crate) fn check(configured: &[Machine], listed: &Listed, locket: &Locket) ->
         if let Some(kind) = taken {
             return Err(unowned(kind, &name).into());
         }
+    }
+    let existing = machines(listed, locket);
+    for to in configured {
+        let from = existing.iter().find(|existing| existing.host == to.host);
+        if let Some(from) = from.filter(|from| !replaced(from, to)) {
+            in_place(from, to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Checks that the machine `from`, as the project has it, can change in place to `to`, as
+/// configured: its disk does not shrink, and its new machine type takes the type of boot disk it
+/// has ([`disk_type`]), which Compute Engine requires to set it.
+///
+/// # Errors
+///
+/// Returns [`Error::Shrink`] if the disk would shrink, and [`Error::Retype`] if the machine type
+/// takes another type of boot disk.
+fn in_place(from: &Machine, to: &Machine) -> Result<()> {
+    let (had, has) = (&from.settings, &to.settings);
+    if let (Some(existing), Some(configured)) = (had.disk, has.disk)
+        && configured < existing
+    {
+        return Err(Error::Shrink {
+            host: to.host.clone(),
+            from: existing,
+            to: configured,
+        });
+    }
+    let (disk, taken) = (disk_type(&had.machine_type), disk_type(&has.machine_type));
+    if disk != taken {
+        return Err(Error::Retype {
+            host: to.host.clone(),
+            from: had.machine_type.clone(),
+            to: has.machine_type.clone(),
+            disk,
+            taken,
+        });
     }
     Ok(())
 }
@@ -998,10 +1037,12 @@ mod tests {
         zone.parse().expect("a zone")
     }
 
-    /// Returns the image `name`, labelled by the locket, with the status `status`.
+    /// Returns the image `name` for ARM64, labelled by the locket, with the status `status`.
     fn labelled(name: &str, status: &str) -> Image {
         let labels = json!({ LOCKET: locket().label() });
-        wire(json!({ "name": name, "labels": labels, "status": status }))
+        let image =
+            json!({ "name": name, "labels": labels, "status": status, "architecture": "ARM64" });
+        wire(image)
     }
 
     /// Returns the resources a project contains once `machine` is created in it: the locket's
@@ -1236,11 +1277,28 @@ mod tests {
     }
 
     #[test]
-    fn a_disk_does_not_shrink() {
+    fn a_disk_that_would_shrink_is_refused_before_anything_changes() {
         let listed = created(&disk("50GiB"));
-        let shrunk = steps(FORGE, Some(&disk("20GiB")), &listed, &locket());
+        let shrunk = check(&[disk("20GiB")], &listed, &locket());
         let (from, to) = (ByteSize::gib(50), ByteSize::gib(20));
         assert_matches!(shrunk, Err(Error::Shrink { from: f, to: t, .. }) if (f, t) == (from, to));
+    }
+
+    // A C4A machine's boot disk is Hyperdisk, which a T2A machine cannot attach.
+    #[test]
+    fn a_machine_type_that_takes_another_boot_disk_is_refused_before_anything_changes() {
+        let listed = created(&forge(PLAIN));
+        let retyped = forge(&PLAIN.replace("c4a-standard-1", "t2a-standard-1"));
+        assert_matches!(
+            check(&[retyped], &listed, &locket()),
+            Err(Error::Retype {
+                disk: "hyperdisk-balanced",
+                taken: "pd-balanced",
+                ..
+            })
+        );
+        let larger = forge(&PLAIN.replace("c4a-standard-1", "c4a-standard-2"));
+        assert_matches!(check(&[larger], &listed, &locket()), Ok(()));
     }
 
     #[test]
@@ -1371,6 +1429,23 @@ mod tests {
         listed.images[0].status = Some("PENDING".to_owned());
         let imported = vec![Step::DeleteImage(BOOT.to_owned()), import_boot()];
         assert_eq!(steps(&listed), instance_created(PLAIN, imported, &deleted));
+    }
+
+    // A creation that failed after its import leaves the boot image ready, for the platform the
+    // host had then.
+    #[test]
+    fn a_boot_image_for_another_architecture_is_imported_again() {
+        let machine = forge(PLAIN);
+        let mut listed = created(&machine);
+        listed.instances.clear();
+        listed.disks.clear();
+        let mut image = labelled(BOOT, READY);
+        image.architecture = Some("X86_64".to_owned());
+        listed.images.push(image);
+        let steps = steps(FORGE, Some(&machine), &listed, &locket());
+        let imported = vec![Step::DeleteImage(BOOT.to_owned()), import_boot()];
+        let expected = instance_created(PLAIN, imported, &[BOOT]);
+        assert_eq!(steps.expect("the machine's steps"), expected);
     }
 
     #[test]

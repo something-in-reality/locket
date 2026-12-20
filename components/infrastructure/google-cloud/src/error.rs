@@ -131,6 +131,24 @@ pub(crate) enum Error {
         /// The configured size.
         to: ByteSize,
     },
+    /// A machine's configured machine type takes another type of boot disk than the one the
+    /// machine has, so Compute Engine cannot set it on the machine.
+    #[error(
+        "cannot change the machine type of machine `{host}` from `{from}` to `{to}`: its boot disk \
+         is `{disk}`, and `{to}` takes `{taken}`"
+    )]
+    Retype {
+        /// The machine's host.
+        host: String,
+        /// The machine's machine type.
+        from: String,
+        /// The configured machine type.
+        to: String,
+        /// The type of the machine's boot disk.
+        disk: &'static str,
+        /// The type of boot disk the configured machine type takes.
+        taken: &'static str,
+    },
     /// The project contains a resource with a configured name that the locket does not own.
     #[error(transparent)]
     Refused(#[from] Refused),
@@ -193,6 +211,7 @@ impl Transient for Error {
             | Error::Keep(_)
             | Error::Platform(_)
             | Error::Shrink { .. }
+            | Error::Retype { .. }
             | Error::Refused(_)
             | Error::NoBuckets { .. }
             | Error::Relocate { .. }
