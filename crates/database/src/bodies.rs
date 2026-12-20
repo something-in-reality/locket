@@ -83,7 +83,7 @@ impl Bodies {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Invalid`] for a bucket `object_store` cannot reach.
+    /// Returns [`Error::Bucket`] for a bucket `object_store` cannot reach.
     pub(crate) fn place(&self, declaration: &Declaration, kernel: &Handle) -> Result<Place> {
         let Some(bucket) = &declaration.bucket else {
             return Ok(Place {
