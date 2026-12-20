@@ -170,13 +170,11 @@ pub async fn dump(path: &StorePath) -> Result<(StreamReader<u8>, Child)> {
 /// cannot respond now or a NAR ends with `retry`; [`Error::Invalid`] for a narinfo that does not
 /// parse or names another path; [`Error::Unsigned`] for a narinfo that is not content-addressed
 /// and has no signature by one of `keys`; and [`Error::Fetch`] if the host's store fails
-/// otherwise, `nix copy` included. Every error except the rejection, [`Error::Uncached`],
+/// otherwise: a program of nix, `nix copy` included, fails or does not start, or a file of the
+/// cache cannot be written. Every error except the rejection, [`Error::Uncached`],
 /// [`Error::Invalid`] and [`Error::Unsigned`] is transient.
 pub async fn fetch(serial: u64, paths: &[StorePath], keys: &[CacheKey]) -> Result<()> {
-    let local = |error: Error| match error {
-        error @ Error::Locket(_) => error,
-        error => Error::Fetch(Box::new(error)),
-    };
+    let local = |error: Error| Error::Fetch(Box::new(error));
     let lacking = missing(paths).await.map_err(local)?;
     if lacking.is_empty() {
         return Ok(());
