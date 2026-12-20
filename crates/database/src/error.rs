@@ -187,8 +187,37 @@ impl From<io::Error> for Error {
 }
 
 impl From<fjall::Error> for Error {
+    /// Returns [`Error::Corrupt`] where fjall finds its files damaged, and
+    /// [`Error::Store`] otherwise.
     fn from(error: fjall::Error) -> Error {
-        Error::Store(Failed::Events(error))
+        match damaged(&error) {
+            true => Error::Corrupt(Unreadable::Damaged(error)),
+            false => Error::Store(Failed::Events(error)),
+        }
+    }
+}
+
+/// Returns whether fjall failed with `error` because its files hold bytes it does not read: a
+/// journal or table whose checksum, tag, header or format does not match, data that does not
+/// decompress or decode, files it cannot recover, a file that ends early or holds invalid data,
+/// or a file its others name that does not exist.
+fn damaged(error: &fjall::Error) -> bool {
+    let invalid = |error: &io::Error| {
+        matches!(
+            error.kind(),
+            io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof | io::ErrorKind::NotFound
+        )
+    };
+    match error {
+        fjall::Error::Io(error) | fjall::Error::Storage(LsmError::Io(error)) => invalid(error),
+        fjall::Error::Storage(_)
+        | fjall::Error::JournalRecovery(_)
+        | fjall::Error::InvalidVersion(_)
+        | fjall::Error::Decompress(_)
+        | fjall::Error::InvalidTrailer
+        | fjall::Error::InvalidTag(_)
+        | fjall::Error::Unrecoverable => true,
+        _ => false,
     }
 }
 
@@ -286,6 +315,25 @@ pub enum Unreadable {
     /// The log names an event at this offset that the store does not hold.
     #[error("logged event at offset {0} missing")]
     Missing(Offset),
+    /// fjall finds the store's files damaged.
+    #[error("store's files are damaged")]
+    Damaged(#[source] fjall::Error),
+    /// fjall panicked opening the store's files, as it does on some damaged files.
+    #[error("store's files are damaged: fjall panicked: {0}")]
+    Panicked(String),
+    /// The store holds events to an offset before the last one a write stored: its files lost
+    /// the events after it.
+    #[error("store holds events to offset {held}, but stored events to offset {written}")]
+    Lost {
+        /// The offset of the store's last event.
+        held: Offset,
+        /// The offset of the last event a write stored.
+        written: Offset,
+    },
+    /// The file that holds the offset of the last event a write stored holds anything but an
+    /// offset.
+    #[error("the store's last offset does not decode")]
+    Written,
 }
 
 /// The database's result.

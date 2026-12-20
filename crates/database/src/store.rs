@@ -16,8 +16,15 @@
 //!
 //! The primary writes its events; a follower stores the events it receives at their offsets.
 //! Each write is one batch, and writes are committed one at a time.
+//!
+//! Beside fjall's files, the file [`WRITTEN`] holds the offset of the last event a committed write
+//! stored, as eight big-endian bytes, written once the write is on disk. fjall opens a journal
+//! that a damaged byte cuts short as the part before it, so a store that opens with its last
+//! event before that offset has lost events, and is refused.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::fs::FileExt as _;
+use std::panic::AssertUnwindSafe;
 use std::path::Path;
 
 use fjall::{Keyspace, KeyspaceCreateOptions, PersistMode, Readable as _};
@@ -45,6 +52,10 @@ const PAGE_BYTES: usize = 4 << 20;
 /// The names of the values of `meta`.
 const FORMAT_KEY: &str = "format";
 const POSITION: &str = "position";
+
+/// The file in the store's directory that holds the offset of the last event a committed write
+/// stored.
+const WRITTEN: &str = "written";
 
 /// What an append answers: the offset of its first event, or the conflict of the first put whose
 /// condition does not hold.
@@ -126,6 +137,8 @@ pub(crate) struct Store {
     writing: Mutex<()>,
     /// The offset of the last event, published after each write.
     stored: watch::Sender<Offset>,
+    /// [`WRITTEN`], rewritten after each write.
+    written: std::fs::File,
 }
 
 impl std::fmt::Debug for Store {
@@ -141,10 +154,30 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Corrupt`] for a store of another format or none, and the store's failure
-    /// to open.
+    /// Returns [`Error::Corrupt`] for a store of another format or none, for damaged files, also
+    /// where fjall panics on them, and for a store whose last event is before the last one a
+    /// write stored, and the store's failure to open.
     pub(crate) fn open(directory: &Path) -> Result<Store> {
+        let opened = std::panic::catch_unwind(AssertUnwindSafe(|| Store::opened(directory)));
+        opened.unwrap_or_else(|panic| {
+            let said = (panic.downcast_ref::<String>().map(String::as_str))
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap_or("no message");
+            Err(Error::Corrupt(Unreadable::Panicked(said.to_owned())))
+        })
+    }
+
+    /// Opens the store in `directory` as [`Store::open`] does, which catches fjall's panics.
+    fn opened(directory: &Path) -> Result<Store> {
         let database = crate::blocking(|| fjall::Database::builder(directory).open())?;
+        let written = crate::blocking(|| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(directory.join(WRITTEN))
+        })?;
         let keyspace = |name: &str| database.keyspace(name, KeyspaceCreateOptions::default);
         let store = Store {
             meta: keyspace("meta")?,
@@ -157,6 +190,7 @@ impl Store {
             database,
             writing: Mutex::new(()),
             stored: watch::Sender::new(Offset::ZERO),
+            written,
         };
         match store.get::<u32>(&store.meta, FORMAT_KEY)? {
             Some(FORMAT) => {}
@@ -168,8 +202,31 @@ impl Store {
             None => return Err(Error::Corrupt(Unreadable::Unformatted)),
         }
         let offset = store.position()?.map_or(Offset::ZERO, |at| at.offset);
+        let written = store.written()?;
+        if offset < written {
+            let lost = Unreadable::Lost {
+                held: offset,
+                written,
+            };
+            return Err(Error::Corrupt(lost));
+        }
         store.stored.send_replace(offset);
         Ok(store)
+    }
+
+    /// Returns the offset that [`WRITTEN`] holds: [`Offset::ZERO`] while it is empty.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Corrupt`] if it holds anything but eight bytes, and the file's failure.
+    fn written(&self) -> Result<Offset> {
+        let mut bytes = Vec::new();
+        crate::blocking(|| std::io::Read::read_to_end(&mut &self.written, &mut bytes))?;
+        match <[u8; 8]>::try_from(bytes.as_slice()) {
+            Ok(offset) => Ok(Offset::from(u64::from_be_bytes(offset))),
+            Err(_) if bytes.is_empty() => Ok(Offset::ZERO),
+            Err(_) => Err(Error::Corrupt(Unreadable::Written)),
+        }
     }
 
     /// Returns a receiver of the offset of the last event: [`Offset::ZERO`] while the store holds
@@ -209,6 +266,9 @@ impl Store {
         change.write(&mut batch);
         batch.commit()?;
         crate::blocking(|| self.database.persist(PersistMode::SyncData))?;
+        if let Err(error) = crate::blocking(|| self.written.write_all_at(&be(offset), 0)) {
+            tracing::warn!("failed to write the store's last offset: {error}");
+        }
         self.stored.send_replace(offset);
         Ok(answer)
     }
@@ -945,16 +1005,21 @@ mod tests {
 
         /// Returns every event of the store, in order.
         fn log(&self) -> Vec<Record> {
-            let view = self.store.view();
-            let upto = view.offset().expect("an offset");
-            let (mut records, mut reached) = view.log(Offset::ZERO, upto).expect("a page");
-            while reached < upto {
-                let (page, next) = view.log(reached, upto).expect("a page");
-                records.extend(page);
-                reached = next;
-            }
-            records
+            logged(&self.store).expect("the log")
         }
+    }
+
+    /// Returns every event of `store`, in order.
+    fn logged(store: &Store) -> Result<Vec<Record>> {
+        let view = store.view();
+        let upto = view.offset()?;
+        let (mut records, mut reached) = view.log(Offset::ZERO, upto)?;
+        while reached < upto {
+            let (page, next) = view.log(reached, upto)?;
+            records.extend(page);
+            reached = next;
+        }
+        Ok(records)
     }
 
     /// An event of [`NOTES`] as its key, value and body.
@@ -1143,6 +1208,75 @@ mod tests {
         let view = opened.store.view();
         let (page, reached) = view.log(Offset::ZERO, Offset::from(600)).expect("a page");
         assert_eq!((page.len(), reached), (400, Offset::from(400)));
+    }
+
+    /// Returns each file under `directory`, in order.
+    fn files(directory: &Path) -> Vec<std::path::PathBuf> {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(directory).expect("a directory") {
+            let path = entry.expect("an entry").path();
+            match path.is_dir() {
+                true => files.extend(self::files(&path)),
+                false => files.push(path),
+            }
+        }
+        files.sort();
+        files
+    }
+
+    /// Copies each file under `from` to the same path under `to`, which holds nothing else.
+    fn copy(from: &Path, to: &Path) {
+        if to.exists() {
+            std::fs::remove_dir_all(to).expect("removed");
+        }
+        for file in files(from) {
+            let copied = to.join(file.strip_prefix(from).expect("under `from`"));
+            std::fs::create_dir_all(copied.parent().expect("a directory")).expect("created");
+            std::fs::copy(&file, &copied).expect("copied");
+        }
+    }
+
+    /// Flips bytes through the files that hold the events, fjall's journals and [`WRITTEN`], at
+    /// up to 128 places in each. fjall's keyspace manifests are left whole: lsm-tree panics on
+    /// some damaged bytes of them, which [`Store::open`] refuses as corrupt, and on others
+    /// allocates as much as their damaged lengths say, which aborts the process.
+    #[test]
+    fn a_store_whose_events_have_a_flipped_byte_is_refused_as_corrupt_or_reads_as_written() {
+        let opened = Opened::new();
+        for time in 0..8_u8 {
+            let batch = [note("a", Some(time)), note(&time.to_string(), Some(1))];
+            opened.append(u64::from(time), &batch).expect("appended");
+        }
+        let written = opened.log();
+        let Opened { store, directory } = opened;
+        drop(store);
+        let pristine = tempfile::tempdir().expect("a directory");
+        copy(directory.path(), pristine.path());
+        let events = |file: &Path| {
+            let named = file.file_name().and_then(|name| name.to_str());
+            file.extension().is_some_and(|extension| extension == "jnl") || named == Some(WRITTEN)
+        };
+        for file in files(pristine.path())
+            .into_iter()
+            .filter(|file| events(file))
+        {
+            let bytes = std::fs::read(&file).expect("read");
+            let damaged = directory
+                .path()
+                .join(file.strip_prefix(pristine.path()).expect("under it"));
+            for at in (0..bytes.len()).step_by((bytes.len() / 128).max(1)) {
+                copy(pristine.path(), directory.path());
+                let mut flipped = bytes.clone();
+                flipped[at] ^= 0xff;
+                std::fs::write(&damaged, flipped).expect("written");
+                let read = Store::open(directory.path()).and_then(|store| logged(&store));
+                let at = format!("{} at {at}", damaged.display());
+                match read {
+                    Ok(records) => assert_eq!(records, written, "{at}"),
+                    Err(error) => assert_matches!(error, Error::Corrupt(_), "{at}"),
+                }
+            }
+        }
     }
 
     #[test]

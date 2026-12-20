@@ -158,8 +158,8 @@ impl Member {
     /// # Errors
     ///
     /// Returns [`Error::Unavailable`] while the store's directory cannot be created or opened,
-    /// [`Error::Corrupt`] for a store of another format, [`Error::Store`] for a damaged one, and
-    /// the errors of [`Member::begin`].
+    /// [`Error::Corrupt`] for a store of another format or a damaged one, and the errors of
+    /// [`Member::begin`].
     async fn start(
         shared: &Arc<Shared>,
         role: Role,

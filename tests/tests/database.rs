@@ -1159,6 +1159,48 @@ fn a_body_is_verified_against_its_hash_as_it_is_read() {
 }
 
 #[test]
+fn a_member_refuses_its_store_or_a_body_damaged_while_it_was_stopped() {
+    each_seed(async || {
+        use object_store::ObjectStoreExt as _;
+        let (sim, probe) = probed(replicated(), CLOUD, Mode::Write).await;
+        let appended = sim.operator().call(&probe, attach("a", OLD)).await;
+        assert_matches!(appended, Ok(Ok(_)));
+        sim.until(async || keeps(&sim, &GUEST, OLD).await.then_some(()))
+            .await;
+        let (guest, cloud) = (sim.host(&GUEST), sim.host(&CLOUD));
+        guest.stop().await;
+        cloud.stop().await;
+        let store = guest.directories().state.join(native::DATABASE.as_str());
+        for entry in std::fs::read_dir(store.join("store")).expect("the store") {
+            let path = entry.expect("an entry").path();
+            if path.extension().is_some_and(|extension| extension == "jnl") {
+                let mut journal = std::fs::read(&path).expect("a journal");
+                journal[0] ^= 0xff;
+                std::fs::write(&path, journal).expect("the journal is written");
+            }
+        }
+        let path = object_store::path::Path::from(format!("bodies/{}", Hash::of(OLD)));
+        let kept = cloud.bodies().get(&path).await.expect("the body");
+        let mut body = kept.bytes().await.expect("its bytes").to_vec();
+        body[0] ^= 0xff;
+        let written = cloud.bodies().put(&path, body.into()).await;
+        written.expect("the body is written");
+        guest.start().await;
+        cloud.start().await;
+        assert_matches!(sim.operator().call(&probe, read(OLD)).await, Ok(Err(_)));
+        let refused = async || {
+            let status = sim.status(&GUEST).await?;
+            match status.components.get(&native::DATABASE)? {
+                State::Restarting(Ended::State(report)) => Some(report.clone()),
+                _ => None,
+            }
+        };
+        let report = sim.until(refused).await;
+        assert!(report.contains("unreadable"), "{report}");
+    });
+}
+
+#[test]
 fn an_unfinished_body_appends_nothing() {
     each_seed(async || {
         let (sim, probe) = probed(locket(), CLOUD, Mode::Write).await;
