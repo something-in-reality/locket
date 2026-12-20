@@ -155,19 +155,16 @@ fn a_system_changing_linux_reboots_and_confirms() {
 }
 
 #[test]
-fn a_counted_boot_is_confirmed_by_its_file() {
+fn the_first_boot_of_a_system_switched_to_in_place_is_confirmed() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let guest = sim.host(&GUEST).machine();
         let new = sim.nix().change(&GUEST);
-        sim.nix().kernel(&new.path, NEW_LINUX);
         sim.deploy().await;
-        let switch = sim.ended::<Switch>(&GUEST, sim.declaration().serial).await;
-        assert_eq!(switch.stage, Done(Ok(())));
-        assert!(guest.state().confirmed);
+        assert_eq!(guest.state().profile, new.path);
         guest.boot().await;
-        assert!(!guest.state().confirmed);
-        assert_eq!(guest.state().current, new.path);
+        sim.until(async || guest.state().confirmed.then_some(()))
+            .await;
     });
 }
 

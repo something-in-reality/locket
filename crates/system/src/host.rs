@@ -140,8 +140,10 @@ pub fn taken(ended: Result<()>) -> Result<Acted> {
 /// Each iteration reads the host's links, the target of its switch and the stage reached;
 /// observes the host through `platform` if the target has a system; and takes the step returned
 /// by a pure function of what it read and observed. Each switch it publishes is conditional on
-/// the host's newest switch in the fold. A round that finds the switch ended without fetching
-/// fetches what the host holds, which adds what a switch through an unread envelope left out.
+/// the host's newest switch in the fold. A switch that has ended is still observed, so the
+/// platform confirms a counted boot of the system it switched to. A round that finds the switch
+/// ended without fetching fetches what the host holds, which adds what a switch through an unread
+/// envelope left out.
 ///
 /// # Errors
 ///
@@ -153,12 +155,7 @@ pub async fn switch<P: Platform>(mut platform: P, declared: &Declared) -> Result
     let mut fetched = None;
     loop {
         let links = Links::read().await?;
-        let Some((target, reached)) = target(declared, &host, switches.last(), &links) else {
-            if fetched.is_none() {
-                fetch(declared, &host).await?;
-            }
-            return Ok(());
-        };
+        let (target, reached) = target(declared, &host, switches.last(), &links);
         let has_fetched = fetched == Some(target.serial);
         let observed = match &target.system {
             Some(system) => {
@@ -171,7 +168,12 @@ pub async fn switch<P: Platform>(mut platform: P, declared: &Declared) -> Result
             .as_ref()
             .map(|(system, observed)| (*system, observed));
         let acted = match next::<P>(reached.as_ref(), has_fetched, toward) {
-            Step::Wait => return Ok(()),
+            Step::Wait => {
+                if fetched.is_none() {
+                    fetch(declared, &host).await?;
+                }
+                return Ok(());
+            }
             Step::Poll => {
                 sleep(POLL).await;
                 continue;
@@ -222,23 +224,23 @@ struct Target {
 /// (`None` if none has begun). The newest envelope names the serial and the system.
 ///
 /// The target is an older switch that is past its fetch and has not ended. Otherwise it is the
-/// declaration, where [`due`] returns that a switch at its serial is due. The outcome of a switch
-/// that ended `Ok` is present while the host runs or boots its system, so a switch begins again
-/// where the host does neither, as when a recreated machine runs its image. Returns `None` if
-/// there is no target.
+/// declaration, where [`due`] returns that a switch at its serial is due, or the last switch's
+/// ended stage where it returns that it is done. The outcome of a switch that ended `Ok` is
+/// present while the host runs or boots its system, so a switch begins again where the host does
+/// neither, as when a recreated machine runs its image.
 fn target(
     declared: &Declared,
     host: &str,
     last: Option<&Switch>,
     links: &Links,
-) -> Option<(Target, Option<Stage>)> {
+) -> (Target, Option<Stage>) {
     let serial = declared.envelope.serial;
     if let Some(last) = last.filter(|last| last.serial < serial && changing(last)) {
         let target = Target {
             serial: last.serial,
             system: last.system.clone(),
         };
-        return Some((target, Some(last.stage.clone())));
+        return (target, Some(last.stage.clone()));
     }
     let system = declared.envelope.systems.get(host);
     let target = Target {
@@ -252,11 +254,11 @@ fn target(
             || target.system.as_ref().is_none_or(runs)
     });
     let stage = match due(serial, last.map(Switch::attempt), present) {
-        Due::Done => return None,
+        Due::Done => last,
         Due::Begin => None,
         Due::Resume => last.filter(|last| last.serial == serial),
     };
-    Some((target, stage.map(|last| last.stage.clone())))
+    (target, stage.map(|last| last.stage.clone()))
 }
 
 /// Returns whether `switch` has changed the system the host runs or boots and has not ended.
@@ -518,7 +520,7 @@ mod tests {
             system: Some(path("system-older")),
         };
         let target = target(&declared(declaration), GUEST.as_str(), Some(&older), &links);
-        assert_eq!(target, Some((finished, Some(Stage::Switching))));
+        assert_eq!(target, (finished, Some(Stage::Switching)));
     }
 
     #[test]
@@ -540,6 +542,30 @@ mod tests {
         };
         let again = Target { serial: 1, system };
         let target = target(&declared(declaration), GUEST.as_str(), Some(&ended), &links);
-        assert_eq!(target, Some((again, None)));
+        assert_eq!(target, (again, None));
+    }
+
+    #[test]
+    fn a_switch_ended_while_the_host_runs_its_system_stays_the_target_at_its_end() {
+        let declaration = declaration();
+        let system = declaration.hosts[&GUEST]
+            .system
+            .clone()
+            .map(|built| built.path);
+        let done = Stage::Done(Ok(()));
+        let ended = Switch {
+            host: GUEST,
+            serial: 1,
+            system: system.clone(),
+            stage: done.clone(),
+        };
+        let runs = system.clone().expect("a system");
+        let links = Links {
+            current: runs.clone(),
+            profile: runs,
+        };
+        let at = Target { serial: 1, system };
+        let target = target(&declared(declaration), GUEST.as_str(), Some(&ended), &links);
+        assert_eq!(target, (at, Some(done)));
     }
 }
