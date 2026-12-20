@@ -46,9 +46,6 @@ const BOOT_ID: &str = "proc/sys/kernel/random/boot_id";
 /// RFC 2544.
 const INSTALLED: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 0);
 
-/// The most a host's wall clock is skewed, in milliseconds: five minutes.
-const SKEW: i64 = 5 * 60 * 1000;
-
 /// The hosts of a simulation, and the services each one connects to.
 pub(crate) struct Hosts {
     /// The simulation's directory. Each host's directory is `hosts/<host>` under it.
@@ -107,7 +104,7 @@ pub(crate) struct Parts {
 impl Hosts {
     /// Returns how far the wall clock of `host` is ahead of the simulation's, in milliseconds,
     /// or behind it where negative: zero unless clocks are skewed, and otherwise drawn from the
-    /// seed and the host's name, within [`SKEW`].
+    /// seed and the host's name, within [`SKEW`](crate::SKEW).
     pub(crate) fn skew(&self, host: &Name) -> i64 {
         if !self.skewed {
             return 0;
@@ -115,7 +112,8 @@ impl Hosts {
         let named = (host.as_str().bytes()).fold(self.seed, |seed, byte| {
             seed.rotate_left(8) ^ u64::from(byte)
         });
-        StdRng::seed_from_u64(named ^ 0x0073_6b65_7765_6400).random_range(-SKEW..=SKEW)
+        let most = i64::try_from(crate::SKEW.as_millis()).expect("minutes of milliseconds");
+        StdRng::seed_from_u64(named ^ 0x0073_6b65_7765_6400).random_range(-most..=most)
     }
 
     /// Creates the hosts described by `parts`, none of them running.

@@ -27,7 +27,8 @@ use schema::{Event as _, Hostname, Name, OPERATOR, Placement, Report, Retention,
 use tests::guests::probe::bindings::test::probe::probe as guest;
 use tests::guests::probe::{Append, Read};
 use tests::{
-    EPOCH, Exit, Ledger, PLAIN, Reached, Sim, Verb, app, each_seed, host, kernel, locket, placed,
+    EPOCH, Exit, Ledger, PLAIN, Reached, SKEW, Sim, Verb, app, each_seed, host, kernel, locket,
+    placed,
 };
 use tokio_util::task::AbortOnDropHandle;
 
@@ -342,15 +343,19 @@ fn a_promoted_follower_loses_only_the_events_after_its_offset() {
         let faults = sim.faults(&[OPERATOR, GUEST, CLOUD]);
         tokio::time::sleep(Duration::from_secs(30)).await;
         faults.end().await;
-        // The follower keeps what it has followed so far, wherever the faults left it.
+        // The follower keeps what it has followed so far, wherever the faults left it. Each event
+        // is timed on its primary's clock, which may be `SKEW` from the simulation's either way:
+        // every event stored before the cut is timed at or before it, and every event the new
+        // primary stores after the wait below is timed after it.
         sim.partition(&GUEST, &CLOUD);
-        let cut = sim.now().as_millis();
+        let cut = (sim.now() + SKEW).as_millis();
         let acknowledged = ledgers.map(Ledger::stop);
         let old = log(&sim).await;
         for acknowledged in &acknowledged {
             assert_eq!(acknowledged.found(&old), acknowledged.counts);
         }
         sim.host(&CLOUD).lose().await;
+        tokio::time::sleep(2 * SKEW + Duration::from_secs(1)).await;
         sim.heal(&GUEST, &CLOUD);
         sim.configure(|locket| *locket = promoted());
         sim.deploy().await;

@@ -105,6 +105,10 @@ pub const WAIT: Duration = Duration::from_secs(30 * 60);
 /// reads before it checks only what it does not read.
 const READ: Duration = Duration::from_secs(5 * 60);
 
+/// The most a host's wall clock is ahead of the simulation's, or behind it, in a skewed
+/// simulation ([`Builder::skewed`]): five minutes.
+pub const SKEW: Duration = Duration::from_secs(5 * 60);
+
 /// The environment variable that, while set, skews every simulation's clocks
 /// ([`Builder::skewed`]).
 const SKEWED: &str = "LOCKET_SKEW";
