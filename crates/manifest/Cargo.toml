@@ -40,3 +40,4 @@ wit-parser.workspace = true
 # The property that every evaluated locket declares or is refused.
 proptest.workspace = true
 schema = { workspace = true, features = ["test-utils"] }
+tempfile.workspace = true

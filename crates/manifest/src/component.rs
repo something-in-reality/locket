@@ -12,7 +12,7 @@ use schema::{Name, ParseError, Retention, TopicName, interface};
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IntoDeserializer as _};
 use serde_with::{DeserializeFromStr, DisplayFromStr, serde_as};
-use wit_parser::{Resolve, SourceMap, WorldId};
+use wit_parser::{Package, PackageName, Resolve, SourceMap, UnresolvedPackageGroup, WorldId};
 
 use crate::locket::size;
 use crate::{Error, Refusal, Role, parse};
@@ -193,24 +193,21 @@ pub struct Definition {
 impl Definition {
     /// Reads the definition in the component's source `directory`: the single world of its
     /// `world.wit`, resolved against locket's WIT root and the packages of its own in its
-    /// `deps/`, and its `component.toml`, or [`Component::without_file`] where it has none.
+    /// `deps/`, and its `component.toml`, or [`Component::without_file`] where it has none. A
+    /// package of `deps/` with the name and version of a package of the root is the root's.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unread`] if the WIT does not resolve to exactly one world or
-    /// `component.toml` cannot be read, and the errors of parsing `component.toml`.
+    /// Returns [`Error::Unread`] if the WIT does not resolve to exactly one world, a package of
+    /// `deps/` differs from the root's of its name and version, or `component.toml` cannot be
+    /// read, and the errors of parsing `component.toml`.
     pub fn read(directory: &Path) -> Result<Definition, Error> {
         let unread =
             |path: &Path, source: Box<dyn std::error::Error + Send + Sync>| Error::Unread {
                 path: path.to_owned(),
                 source,
             };
-        let mut resolve = root();
-        let world = resolve
-            .push_dir(directory)
-            .and_then(|(package, _)| resolve.select_world(&[package], None))
-            .map_err(|error| unread(directory, error.into()))?;
-        let world = interfaces(&resolve, world);
+        let world = resolve(directory).map_err(|error| unread(directory, error))?;
         let path = directory.join(Component::FILE);
         let component = match std::fs::read_to_string(&path) {
             Ok(text) => text.parse()?,
@@ -245,17 +242,140 @@ impl Definition {
 
 include!(concat!(env!("OUT_DIR"), "/wit.rs"));
 
-/// Returns locket's WIT root, resolved.
-fn root() -> Resolve {
+/// A failure to read a component's WIT.
+type Unresolved = Box<dyn std::error::Error + Send + Sync>;
+
+/// How a package of a component's `deps/` with the name and version of a package of locket's
+/// WIT root differs from the root's.
+#[derive(Debug, thiserror::Error)]
+enum Differs {
+    /// Its interfaces, their types and functions, or its worlds are not of the same names as
+    /// the root's.
+    #[error("package `{0}` in `deps/` differs from locket's")]
+    Named(PackageName),
+    /// A function differs from the root's of its name.
+    #[error("a package in `deps/` differs from locket's")]
+    Contents(#[source] Unresolved),
+}
+
+/// Returns the single world of the component's source `directory`. Its package resolves against
+/// the packages of its `deps/`, in the order of their dependencies, and the packages of locket's
+/// WIT root that `deps/` does not have. A package of `deps/` with the name and version of a
+/// root package is the root's, and must have its contents.
+///
+/// # Errors
+///
+/// Returns an error if the WIT does not parse or does not resolve to exactly one world, or a
+/// package of `deps/` differs from the root package of its name and version ([`Differs`]).
+fn resolve(directory: &Path) -> Result<World, Unresolved> {
+    let main = UnresolvedPackageGroup::parse_dir(directory)?;
+    let deps = deps(&directory.join("deps"))?;
+    let named: BTreeSet<&PackageName> = deps.iter().map(|group| &group.main.name).collect();
+    let roots = root_groups().filter(|group| !named.contains(&group.main.name));
+    let roots: Vec<UnresolvedPackageGroup> = roots.collect();
     let mut resolve = Resolve::default();
-    for package in ROOT {
+    let package = resolve.push_groups(main, deps.into_iter().chain(roots).collect())?;
+    let world = resolve.select_world(&[package], None)?;
+    agrees(&resolve)?;
+    Ok(interfaces(&resolve, world))
+}
+
+/// Returns the packages of the `deps/` directory `deps`, or none if it does not exist: each
+/// directory of `.wit` files and each `.wit` file, in the order of their names.
+///
+/// # Errors
+///
+/// Returns an error if `deps` cannot be read, a package does not parse, or a package is in
+/// WebAssembly's binary or text format, which is not read.
+fn deps(deps: &Path) -> Result<Vec<UnresolvedPackageGroup>, Unresolved> {
+    let mut entries = match std::fs::read_dir(deps) {
+        Ok(entries) => entries.collect::<io::Result<Vec<_>>>()?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    let mut groups = Vec::new();
+    for entry in entries {
+        let path = entry.path();
+        if path.is_dir() {
+            groups.push(UnresolvedPackageGroup::parse_dir(&path)?);
+            continue;
+        }
+        match path.extension().and_then(|extension| extension.to_str()) {
+            Some("wit") => {
+                let mut map = SourceMap::default();
+                map.push_file(&path)?;
+                groups.push(map.parse().map_err(|(map, error)| error.render(&map))?);
+            }
+            Some("wasm" | "wat") => {
+                return Err(format!("`{}` is not a WIT package in text", path.display()).into());
+            }
+            _ => {}
+        }
+    }
+    Ok(groups)
+}
+
+/// Checks that each package of `resolve` with the name and version of a package of locket's WIT
+/// root defines the same names ([`names`]), and that its functions are the root's
+/// ([`Resolve::merge`]).
+///
+/// # Errors
+///
+/// Returns [`Differs::Named`] for the first package whose names differ, and
+/// [`Differs::Contents`] where a function differs.
+fn agrees(resolve: &Resolve) -> Result<(), Differs> {
+    let mut root = root();
+    for (_, package) in &resolve.packages {
+        let Some(&id) = root.package_names.get(&package.name) else {
+            continue;
+        };
+        if names(resolve, package) != names(&root, &root.packages[id]) {
+            return Err(Differs::Named(package.name.clone()));
+        }
+    }
+    match root.merge(resolve.clone()) {
+        Ok(_) => Ok(()),
+        Err(error) => Err(Differs::Contents(error.into())),
+    }
+}
+
+/// The names a package of a [`Resolve`] defines: each interface's, with the names of its types
+/// and functions, and each world's.
+type Names<'a> = (
+    BTreeMap<&'a str, (BTreeSet<&'a str>, BTreeSet<&'a str>)>,
+    BTreeSet<&'a str>,
+);
+
+/// Returns the names `package` of `resolve` defines.
+fn names<'a>(resolve: &'a Resolve, package: &'a Package) -> Names<'a> {
+    let interfaces = package.interfaces.iter().map(|(name, id)| {
+        let interface = &resolve.interfaces[*id];
+        let types = interface.types.keys().map(String::as_str).collect();
+        let functions = interface.functions.keys().map(String::as_str).collect();
+        (name.as_str(), (types, functions))
+    });
+    let worlds = package.worlds.keys().map(String::as_str).collect();
+    (interfaces.collect(), worlds)
+}
+
+/// Returns the packages of locket's WIT root, parsed, each after the packages it uses.
+fn root_groups() -> impl Iterator<Item = UnresolvedPackageGroup> {
+    ROOT.iter().map(|package| {
         let mut map = SourceMap::default();
         for (name, text) in *package {
             map.push_str(name, *text);
         }
-        let group = (map.parse())
+        (map.parse())
             .map_err(|(_, error)| error)
-            .expect("the WIT root parses, as it did when it was embedded");
+            .expect("the WIT root parses, as it did when it was embedded")
+    })
+}
+
+/// Returns locket's WIT root, resolved.
+fn root() -> Resolve {
+    let mut resolve = Resolve::default();
+    for group in root_groups() {
         resolve
             .push_group(group)
             .expect("the WIT root resolves, as it did when it was embedded");
@@ -469,6 +589,59 @@ mod tests {
         );
         definition.component.grants.r#unsafe = true;
         assert_matches!(definition.grants(&name), Ok(grants) if grants.r#unsafe);
+    }
+
+    /// Returns a component's source directory whose world exports `wasi:http/handler`, with a
+    /// copy in its `deps/` of each of the root's WASI packages that the world uses, and the text
+    /// of `wasi:clocks` edited by `edit`.
+    fn source(edit: impl FnOnce(&str) -> String) -> tempfile::TempDir {
+        let directory = tempfile::tempdir().expect("a directory");
+        let world = "package app:test;\n\nworld test {\n    export wasi:http/handler@0.3.2;\n}\n";
+        std::fs::write(directory.path().join("world.wit"), world).expect("the world is written");
+        std::fs::create_dir(directory.path().join("deps")).expect("`deps/` is created");
+        let text = |name: &str| {
+            let mut files = super::ROOT.iter().flat_map(|package| package.iter());
+            let (_, text) = files
+                .find(|(file, _)| *file == name)
+                .expect("a file of the root");
+            *text
+        };
+        let write = |name: &str, text: &str| {
+            std::fs::write(directory.path().join(name), text).expect("the package is written");
+        };
+        for name in ["cli", "filesystem", "http", "random", "sockets"]
+            .map(|package| format!("deps/{package}.wit"))
+        {
+            write(&name, text(&name));
+        }
+        write("deps/clocks.wit", &edit(text("deps/clocks.wit")));
+        directory
+    }
+
+    #[test]
+    fn a_package_of_deps_with_the_name_of_a_root_package_is_the_roots() {
+        let source = source(str::to_owned);
+        let definition = Definition::read(source.path()).expect("the world resolves");
+        assert_eq!(definition.world.exports, ["wasi:http/handler@0.3.2"]);
+    }
+
+    #[test]
+    fn a_package_of_deps_that_differs_from_the_root_package_of_its_name_is_unread() {
+        let edits: [(&str, &str); 2] = [
+            ("now: func() -> mark;", "now: func() -> u32;"),
+            (
+                "interface monotonic-clock {",
+                "interface added {}\n\ninterface monotonic-clock {",
+            ),
+        ];
+        for (from, to) in edits {
+            let source = source(|text| {
+                assert!(text.contains(from), "{from}");
+                text.replacen(from, to, 1)
+            });
+            let read = Definition::read(source.path());
+            assert_matches!(read, Err(Error::Unread { .. }), "{to}");
+        }
     }
 
     #[test]
