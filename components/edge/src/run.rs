@@ -113,7 +113,7 @@ async fn serve(host: Name, wake: UnboundedSender<()>) -> Result<Infallible> {
         });
         let tokens = tokens(&declaration, &host).await;
         state::serve(Served {
-            host: Some(host.clone()),
+            host: host.clone(),
             declaration: declaration.clone(),
             table,
             tokens,

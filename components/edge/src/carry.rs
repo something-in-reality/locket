@@ -85,7 +85,7 @@ fn same_family(one: SocketAddr, other: SocketAddr) -> (SocketAddr, SocketAddr) {
 /// target, and `retry` if the target does not answer.
 pub(crate) async fn open(host: &Name, target: Target, header: Option<Vec<u8>>) -> Result<Opened> {
     let served = state::served().ok_or(Refusal::Undeclared)?;
-    if served.host.as_ref() == Some(host) {
+    if served.host == *host {
         return Ok(open_here(&served, target, header.as_deref()).await?);
     }
     let (writer, reader) = wit_stream::new::<u8>();
@@ -167,7 +167,7 @@ pub(crate) async fn accept(
     sent: StreamReader<u8>,
 ) -> std::result::Result<StreamReader<u8>, Refusal> {
     let served = state::served().ok_or(Refusal::Undeclared)?;
-    if served.host.as_ref().is_none_or(|here| here != host) {
+    if served.host.as_str() != host {
         return Err(Refusal::Elsewhere(host.to_owned()));
     }
     let opened = open_here(&served, target, header.as_deref()).await?;

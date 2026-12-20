@@ -17,8 +17,8 @@ use rustls::sign::CertifiedKey;
 /// The declaration the component serves, with this host's name.
 #[derive(Debug)]
 pub(crate) struct Served {
-    /// This host, or `None` in the operator's kernel.
-    pub(crate) host: Option<Name>,
+    /// This host. The operator's kernel serves no declaration.
+    pub(crate) host: Name,
     /// The newest declaration.
     pub(crate) declaration: Arc<Declaration>,
     /// Its table. A declaration whose table conflicts is served as an empty table: the command
@@ -31,31 +31,25 @@ pub(crate) struct Served {
 impl Served {
     /// Returns whether this host is an edge of the declaration.
     pub(crate) fn edge(&self) -> bool {
-        (self.host.as_ref()).is_some_and(|host| self.declaration.edges.contains(host))
+        self.declaration.edges.contains(&self.host)
     }
 
     /// Returns whether this host is the orderer.
     pub(crate) fn orders(&self) -> bool {
         let orderer = locket::schema::edge::orderer(&self.declaration);
-        self.host.is_some() && orderer == self.host.as_ref()
+        orderer == Some(&self.host)
     }
 
     /// Returns whether this host's modules serve `name`.
     pub(crate) fn serves(&self, name: &Hostname) -> bool {
-        let host = self
-            .host
-            .as_ref()
-            .and_then(|host| self.declaration.hosts.get(host));
+        let host = self.declaration.hosts.get(&self.host);
         host.is_some_and(|host| host.serve.contains_key(name))
     }
 
     /// Returns whether `port` is the port of a forward of this host: a port of its loopback
     /// address that a hostname its modules serve is forwarded to.
     pub(crate) fn forwards_to(&self, port: u16) -> bool {
-        let host = self
-            .host
-            .as_ref()
-            .and_then(|host| self.declaration.hosts.get(host));
+        let host = self.declaration.hosts.get(&self.host);
         let forwards = host.into_iter().flat_map(|host| host.serve.values());
         forwards
             .flat_map(BTreeMap::values)

@@ -84,7 +84,7 @@ pub(crate) fn admit(
     unit: &Name,
     destination: &Destination,
 ) -> std::result::Result<(), Refusal> {
-    let host = (served.host.as_ref()).and_then(|host| served.declaration.hosts.get(host));
+    let host = served.declaration.hosts.get(&served.host);
     let listed = host.and_then(|host| host.egress.get(unit));
     if listed.is_some_and(|listed| listed.contains(destination)) {
         return Ok(());
