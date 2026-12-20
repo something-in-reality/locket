@@ -3,10 +3,13 @@
 
 use std::cell::RefCell;
 use std::fmt;
+use std::time::Duration;
 
+use backon::{ExponentialBuilder, Retryable as _};
 use bytes::Bytes;
 use http::{HeaderValue, Method, StatusCode, Uri, header};
 use infrastructure::http::Answer;
+use locket::schema::Transient as _;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -22,6 +25,13 @@ pub(crate) const STORAGE: &str = "https://storage.googleapis.com/storage/v1/";
 
 /// Cloud Storage's upload API.
 const UPLOAD: &str = "https://storage.googleapis.com/upload/storage/v1/";
+
+/// The waits before a poll of an operation is sent again after a transient failure: one second,
+/// doubled up to eight, five times. The operation runs on meanwhile.
+const POLLS: ExponentialBuilder = ExponentialBuilder::new()
+    .with_min_delay(Duration::from_secs(1))
+    .with_max_delay(Duration::from_secs(8))
+    .with_max_times(5);
 
 /// A client of the project's APIs, authenticated as the service account.
 pub(crate) struct Client {
@@ -152,19 +162,25 @@ impl Client {
         self.done(answer.success(wire::reason)?.json()?).await
     }
 
-    /// Waits for `operation` to finish, using Compute Engine's `wait` method.
+    /// Waits for `operation` to finish, using Compute Engine's `wait` method. A poll that fails
+    /// transiently is sent again after each of [`POLLS`].
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Operation`] with the errors reported by the finished operation.
+    /// Returns [`Error::Operation`] with the errors reported by the finished operation, and the
+    /// error of a poll that fails for good or after [`POLLS`].
     async fn done(&self, mut operation: Operation) -> Result<()> {
         while operation.status != Operation::DONE {
             let path = operation
                 .self_link
                 .split_once("/compute/v1/")
                 .map_or("", |(_, path)| path);
-            operation = self
-                .call(Method::POST, &format!("{COMPUTE}{path}/wait"), None)
+            let wait = format!("{COMPUTE}{path}/wait");
+            let poll = || self.call(Method::POST, &wait, None);
+            operation = poll
+                .retry(POLLS)
+                .sleep(locket::sleep)
+                .when(Error::is_transient)
                 .await?;
         }
         operation
