@@ -413,11 +413,11 @@ impl Nix {
         built
     }
 
-    /// Runs `nix` with `words` on `machine`. The modelled invocations, each after nix's global
-    /// options, are `eval --json` on the locket's flake, `build --no-link` on a derivation's
-    /// outputs or on an image, and `copy --from` a binary cache in a directory. Any other
-    /// invocation exits unsuccessfully.
-    pub(crate) async fn nix(&self, machine: &Name, words: &[&str]) -> Output {
+    /// Runs `nix` with `words` on `machine`, for a kernel whose files are under `root`. The
+    /// modelled invocations, each after nix's global options, are `eval --json` on the locket's
+    /// flake, `build --no-link` on a derivation's outputs or on an image, and `copy --from` a
+    /// binary cache in a directory. Any other invocation exits unsuccessfully.
+    pub(crate) async fn nix(&self, machine: &Name, root: &Path, words: &[&str]) -> Output {
         let mut words = words;
         while let [
             "--extra-experimental-features" | "--log-format",
@@ -433,7 +433,7 @@ impl Nix {
                 self.realise(machine, installable, true).await
             }
             ["build", "--no-link", installable] => self.realise(machine, installable, false).await,
-            ["copy", "--from", url, rest @ ..] => self.copy(machine, url, rest),
+            ["copy", "--from", url, rest @ ..] => self.copy(machine, root, url, rest),
             _ => Output::failed("error: an invocation of nix not modelled", 1),
         }
     }
@@ -681,11 +681,11 @@ impl Nix {
     }
 
     /// Adds `words`' paths to the store of `machine` from the binary cache at `url`, a directory
-    /// of the machine, as `nix copy --from` does: with each path they refer to that the store
-    /// lacks. `words` is `--option trusted-public-keys <keys>`, then the paths. Refuses the copy,
+    /// under `root`, the files of the kernel that runs it, as `nix copy --from` does: with each
+    /// path they refer to that the store lacks. `words` is `--option trusted-public-keys <keys>`, then the paths. Refuses the copy,
     /// adding nothing, at a path whose narinfo or NAR the cache lacks, whose NAR does not match
     /// its narinfo, or which no trusted key signed.
-    fn copy(&self, machine: &Name, url: &str, words: &[&str]) -> Output {
+    fn copy(&self, machine: &Name, root: &Path, url: &str, words: &[&str]) -> Output {
         let (trusted, copied) = match words {
             ["--option", "trusted-public-keys", keys, copied @ ..] => {
                 let keys = keys.split_whitespace().map(str::parse::<CacheKey>);
@@ -701,13 +701,7 @@ impl Nix {
             let socket = "/nix/var/nix/daemon-socket/socket";
             return Output::failed(&format!("error: cannot connect to socket at '{socket}'"), 1);
         }
-        let root = state
-            .roots
-            .get(machine)
-            .and_then(|roots| roots.first())
-            .cloned();
-        let cache = url.strip_prefix("file://").zip(root);
-        let Some((directory, root)) = cache else {
+        let Some(directory) = url.strip_prefix("file://") else {
             return Output::failed(&format!("error: no binary cache at '{url}'"), 1);
         };
         let cache = root.join(directory.trim_start_matches('/'));

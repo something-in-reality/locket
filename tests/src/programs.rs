@@ -106,7 +106,7 @@ impl Proc for Programs {
 async fn run(hosts: &Hosts, machine: &Name, root: &Path, command: &Command) -> Output {
     let words: Vec<&str> = command.arguments.iter().map(String::as_str).collect();
     match command.program.as_str() {
-        "nix" => hosts.nix.nix(machine, &words).await,
+        "nix" => hosts.nix.nix(machine, root, &words).await,
         "nix-store" => hosts.nix.nix_store(machine, &words),
         "chmod" => chmod(&words),
         program => {
