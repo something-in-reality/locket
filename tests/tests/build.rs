@@ -11,6 +11,7 @@ use aws_lc_rs::digest::{SHA256, digest};
 use bytes::Bytes;
 use futures::stream;
 use kernel::Message;
+use manifest::Role;
 use schema::declaration::Built;
 use schema::nix::BuildStage::{Building, Done};
 use schema::nix::narinfo::{CacheKey, Hash, NarInfo};
@@ -166,6 +167,30 @@ fn a_host_fetches_an_app_from_the_builder_of_the_apps_platform() {
         assert_eq!(
             (&builder.host, sim.nix().holds(&LAPTOP, &site.path)),
             (&GUEST, true)
+        );
+    });
+}
+
+#[test]
+fn a_second_builder_of_a_platform_fetches_its_system_from_the_first() {
+    each_seed(async || {
+        let sim = Sim::new(locket()).await;
+        sim.configure(|locket| {
+            let cloud = locket.hosts.get_mut(&CLOUD).expect("the host `cloud`");
+            cloud.roles.insert(Role::Builder);
+        });
+        sim.deploy().await;
+        let system = switch(&sim, &GUEST).await.system.expect("a system");
+        let declaration = sim.declaration();
+        let built = declaration.hosts[&GUEST].system.as_ref().expect("a system");
+        let builds = sim.nix().builds();
+        let builder = builds
+            .iter()
+            .find(|(_, derivation)| *derivation == built.derivation.path)
+            .map(|(machine, _)| machine);
+        assert_eq!(
+            (builder, sim.nix().holds(&GUEST, &system)),
+            (Some(&CLOUD), true)
         );
     });
 }
