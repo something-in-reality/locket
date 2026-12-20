@@ -12,10 +12,11 @@
 //! stream's index; then its chunks, none empty and each split into frames of at most [`FRAME`]
 //! bytes; then an empty frame and how the stream ended. A stream is kept, its name read and the
 //! rest unread, until its message's head is read, and is then passed to the message's pipe or
-//! stopped. When a connection is cut, every stream on it ends with [`Error::Cut`] converted to a
-//! [`schema::Error`], and every message on it that is waiting for a response fails with
-//! [`Error::Cut`]. Arrivals are delivered to the endpoint's [`Inbox`]. If a message there is not
-//! answered, its stream is reset.
+//! stopped. A message whose head is never read, such as the response to a call dropped before
+//! the response's head arrives, is forgotten, and its streams are stopped. When a connection is
+//! cut, every stream on it ends with [`Error::Cut`] converted to a [`schema::Error`], and every
+//! message on it that is waiting for a response fails with [`Error::Cut`]. Arrivals are delivered
+//! to the endpoint's [`Inbox`]. If a message there is not answered, its stream is reset.
 //!
 //! A member can keep at most [`CONNECTIONS`] connections open to the endpoint. Opening one more
 //! closes the member's oldest connection with [`EVICTED`] ([`Accepted`]). The resources a member
@@ -201,34 +202,22 @@ impl Peer {
         let opened = connection.open_bi().await;
         let (mut send, mut recv) = opened.map_err(|source| closed(connection, peer, source))?;
         let id = send.id();
-        self.streams.open(id);
-        let sent = async {
-            let written = send.write_all(&head).await;
-            written.map_err(|source| closed(connection, peer, source))?;
-            send.finish()
-                .map_err(|source| closed(connection, peer, source))
-        };
-        if let Err(error) = sent.await {
-            self.streams.read(id, 0);
-            return Err(error);
-        }
+        let unread = self.streams.open(id);
+        let written = send.write_all(&head).await;
+        written.map_err(|source| closed(connection, peer, source))?;
+        send.finish()
+            .map_err(|source| closed(connection, peer, source))?;
         for (index, pipe) in (0..).zip(message.streams) {
             tokio::spawn(send_stream(connection.clone(), id, index, pipe));
         }
         let answer = self.heads.read(&mut recv).await;
-        let (answer, _window) = match answer {
-            Ok(answer) => answer,
-            Err(error) => {
-                self.streams.read(id, 0);
-                return Err(match error {
-                    Read::Cut(source) => closed(connection, peer, source),
-                    Read::Frame(error) => error,
-                });
-            }
-        };
+        let (answer, _window) = answer.map_err(|error| match error {
+            Read::Cut(source) => closed(connection, peer, source),
+            Read::Frame(error) => error,
+        })?;
         Ok(Message {
             value: answer.value,
-            streams: self.streams.read(id, answer.streams),
+            streams: unread.read(answer.streams),
         })
     }
 }
@@ -504,11 +493,11 @@ impl ProtocolHandler for Messages {
                 refuse(&connection);
                 break;
             }
-            streams.open(recv.id());
+            let unread = streams.open(recv.id());
             let answering = answer(
                 self.arrived.clone(),
                 connection.clone(),
-                streams.clone(),
+                unread,
                 heads.clone(),
                 send,
                 recv,
@@ -519,27 +508,26 @@ impl ProtocolHandler for Messages {
     }
 }
 
-/// Sends the message read from `recv` to `arrived`, and writes the response it receives to
-/// `send`, opening the response's streams on `connection`. The message's head is read through
-/// `heads`, and keeps its bytes of their window until the message is answered. If the head is
-/// not a valid frame, no response is sent. If the message is not answered, `send` is reset. If
-/// the caller stops waiting, the message is dropped without a response.
+/// Sends the message read from `recv`, `unread`, to `arrived`, and writes the response it
+/// receives to `send`, opening the response's streams on `connection`. The message's head is
+/// read through `heads`, and keeps its bytes of their window until the message is answered. If
+/// the head is not a valid frame, no response is sent. If the message is not answered, `send` is
+/// reset. If the caller stops waiting, the message is dropped without a response.
 async fn answer(
     arrived: mpsc::Sender<Incoming>,
     connection: Connection,
-    streams: Arc<Streams>,
+    unread: Unread,
     heads: Arc<Heads>,
     mut send: SendStream,
     mut recv: RecvStream,
 ) {
     let id = recv.id();
     let Ok((head, _held)) = heads.read(&mut recv).await else {
-        streams.read(id, 0);
         return;
     };
     let message = Message {
         value: head.value,
-        streams: streams.read(id, head.streams),
+        streams: unread.read(head.streams),
     };
     let (answer, answered) = oneshot::channel();
     let incoming = Incoming {
@@ -795,12 +783,17 @@ impl Streams {
         streams
     }
 
-    /// Records that the message on the bidirectional stream `id` is open and its head is unread.
-    fn open(&self, id: StreamId) {
+    /// Records that the message on the bidirectional stream `id` is open and its head is unread,
+    /// and returns the message, whose streams are kept until it is read or dropped.
+    fn open(self: &Arc<Streams>, id: StreamId) -> Unread {
         if let Some(slots) = self.slots.lock().as_mut() {
             let next = &mut slots.next[id.initiator() as usize];
             *next = (*next).max(id.index() + 1);
             slots.unread.insert(u64::from(id));
+        }
+        Unread {
+            streams: Some(self.clone()),
+            id,
         }
     }
 
@@ -855,6 +848,37 @@ impl Streams {
         }
         drop(slots);
         receivers.into_iter().map(pipe).collect()
+    }
+}
+
+/// A message on a connection whose head is unread. Its streams that arrive are kept until its
+/// head is read ([`Unread::read`]). Dropping it unread forgets the message: each stream of it that
+/// is kept is stopped, and so is each that arrives later.
+struct Unread {
+    /// `None` once the head is read.
+    streams: Option<Arc<Streams>>,
+    /// The message's bidirectional stream.
+    id: StreamId,
+}
+
+impl Unread {
+    /// Records that the message's head was read and declares `count` streams, and returns a pipe
+    /// for each ([`Streams::read`]).
+    fn read(mut self, count: u32) -> Vec<BoxStream<'static, schema::Result<Bytes>>> {
+        let streams = self
+            .streams
+            .take()
+            .expect("a message is read once, as it is consumed");
+        streams.read(self.id, count)
+    }
+}
+
+impl Drop for Unread {
+    /// Forgets the message unless its head was read, as a head that declares no streams does.
+    fn drop(&mut self) {
+        if let Some(streams) = self.streams.take() {
+            drop(streams.read(self.id, 0));
+        }
     }
 }
 
@@ -1192,5 +1216,101 @@ mod tests {
         let stopped = timeout(STEP, send.stopped()).await;
         let stopped = stopped.expect("the stream is stopped in time");
         assert_matches!(stopped, Ok(Some(_)));
+    }
+
+    /// Returns an endpoint on `loopback` with the key whose every byte is `byte`, which accepts
+    /// connections on [`ALPN`] and runs no handler, so that a test writes what a peer sends.
+    async fn raw(loopback: &Loopback, byte: u8) -> iroh::Endpoint {
+        let bound = iroh::Endpoint::builder(presets::Minimal)
+            .secret_key(SecretKey::from_bytes(&[byte; 32]))
+            .alpns(vec![ALPN.to_vec()])
+            .relay_mode(RelayMode::Disabled)
+            .clear_ip_transports()
+            .bind_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            .expect("loopback is a bind address")
+            .address_lookup(loopback.lookup.clone())
+            .bind();
+        let endpoint = timeout(STEP, bound).await;
+        let endpoint = endpoint
+            .expect("the endpoint binds in time")
+            .expect("the endpoint binds");
+        loopback.lookup.add_endpoint_info(endpoint.addr());
+        endpoint
+    }
+
+    /// Opens a stream on `connection` named by the message `id` and `index`, and writes its name.
+    async fn named(connection: &Connection, id: StreamId, index: u32) -> SendStream {
+        let send = timeout(STEP, connection.open_uni()).await;
+        let mut send = send
+            .expect("a stream opens in time")
+            .expect("a stream opens");
+        let name = StreamName {
+            message: u64::from(id),
+            index,
+        };
+        let name = frame(&name).expect("a name is framed");
+        let written = timeout(STEP, send.write_all(&name)).await;
+        written
+            .expect("the name is written in time")
+            .expect("the name is written");
+        send
+    }
+
+    /// Returns the number of streams of the message `id` that `streams` expects or keeps, plus one
+    /// if it keeps the message's head unread.
+    fn kept(streams: &Streams, id: StreamId) -> usize {
+        let id = u64::from(id);
+        let slots = streams.slots.lock();
+        slots.as_ref().map_or(0, |slots| {
+            let streams = slots.streams.range((id, 0)..=(id, u32::MAX)).count();
+            streams + usize::from(slots.unread.contains(&id))
+        })
+    }
+
+    #[tokio::test]
+    async fn a_call_dropped_before_its_answers_head_keeps_none_of_its_answers_streams() {
+        let loopback = Loopback::default();
+        let a = bound(&loopback, 1, |_| false).await;
+        let b = raw(&loopback, 2).await;
+        let accepting = async {
+            let incoming = b.accept().await.expect("the endpoint accepts");
+            incoming.await.expect("the connection is accepted")
+        };
+        let (connection, accepted) = timeout(STEP, async {
+            tokio::join!(connect(&a.endpoint, b.id()), accepting)
+        })
+        .await
+        .expect("the connection opens in time");
+        let peer = Arc::new(Peer::new(connection.expect("the connection opens")));
+        let calling = tokio::spawn({
+            let peer = peer.clone();
+            async move { peer.call(Message::from(vec![1])).await }
+        });
+        let message = timeout(STEP, accepted.accept_bi()).await;
+        let (_answer, mut recv) = message
+            .expect("the message arrives in time")
+            .expect("the message arrives");
+        let id = recv.id();
+        let head = timeout(STEP, recv.read_to_end(FRAME)).await;
+        head.expect("the head arrives in time")
+            .expect("the head arrives");
+        let early = named(&accepted, id, 0).await;
+        let arrived = timeout(STEP, async {
+            while kept(&peer.streams, id) < 2 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        });
+        arrived.await.expect("the early stream is kept in time");
+        calling.abort();
+        assert_matches!(calling.await, Err(error) if error.is_cancelled());
+        assert_eq!(kept(&peer.streams, id), 0);
+        let stopped = timeout(STEP, early.stopped()).await;
+        let stopped = stopped.expect("the early stream is stopped in time");
+        assert_matches!(stopped, Ok(Some(_)));
+        let late = named(&accepted, id, 1).await;
+        let stopped = timeout(STEP, late.stopped()).await;
+        let stopped = stopped.expect("the late stream is stopped in time");
+        assert_matches!(stopped, Ok(Some(_)));
+        assert_eq!(kept(&peer.streams, id), 0);
     }
 }
