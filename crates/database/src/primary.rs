@@ -95,13 +95,13 @@ impl Member {
         if !staged.is_empty() {
             let hashes: Vec<Hash> = staged.iter().map(|staged| staged.body.hash).collect();
             let moving = self.bodies.lock().await;
-            crate::blocking(|| self.store.hold(self.now(), &hashes))?;
+            self.write(|store| store.hold(self.now(), &hashes))?;
             for staged in &staged {
                 Bodies::promote(&place, staged, &moving).await?;
             }
         }
         let topics = &declaration.topics;
-        crate::blocking(|| (self.store).append(self.epoch, &author, self.now(), &puts, topics))
+        self.write(|store| store.append(self.epoch, &author, self.now(), &puts, topics))
     }
 
     /// Subscribes `author` to `topic`, or its key `key`, from `start`.

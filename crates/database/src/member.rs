@@ -129,6 +129,9 @@ pub(crate) struct Member {
     tasks: Mutex<Vec<AbortOnDropHandle<()>>>,
     /// Cancelled when the member stops, which ends the streams it serves.
     pub(crate) stopped: CancellationToken,
+    /// Locked by each write of the store ([`Member::write`]) and by [`Member::shutdown`], so no
+    /// write runs once the member has stopped.
+    writing: Mutex<()>,
 }
 
 impl std::fmt::Debug for Member {
@@ -198,6 +201,7 @@ impl Member {
             store,
             tasks: Mutex::new(Vec::new()),
             stopped: CancellationToken::new(),
+            writing: Mutex::new(()),
         });
         if role == Role::Primary {
             member.begin().await?;
@@ -221,10 +225,30 @@ impl Member {
         Ok(member)
     }
 
-    /// Stops the member: its tasks, and the streams it serves.
+    /// Stops the member: its tasks, the streams it serves, and its writes of the store, once a
+    /// write in progress has finished.
     pub(crate) fn shutdown(&self) {
         self.stopped.cancel();
+        drop(self.writing.lock());
         drop(std::mem::take(&mut *self.tasks.lock()));
+    }
+
+    /// Runs `write` on the member's store, unless the member has stopped.
+    ///
+    /// A member stops before another starts over its store ([`Member::shutdown`]), and each write
+    /// either finishes before then or does not run. So nothing a stopped member began, such as an
+    /// append whose bodies it was staging when a declaration made its host a follower, reaches the
+    /// store under its successor.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unavailable`] once the member has stopped, and the error of `write`.
+    pub(crate) fn write<T>(&self, write: impl FnOnce(&Store) -> Result<T>) -> Result<T> {
+        let _writing = self.writing.lock();
+        if self.stopped.is_cancelled() {
+            return Err(Error::unavailable(Unanswered::Stopped));
+        }
+        crate::blocking(|| write(&self.store))
     }
 
     /// Returns the declaration the member applies.
@@ -291,12 +315,12 @@ fn retain_topics(member: &Member) -> Result<()> {
     let declaration = member.declaration()?;
     let topics = &declaration.topics;
     let now = member.now();
-    crate::blocking(|| match member.role {
+    member.write(|store| match member.role {
         Role::Primary => {
             let author = crate::primary::author(&member.host);
-            member.store.retain(&author, member.epoch, now, topics)
+            store.retain(&author, member.epoch, now, topics)
         }
-        Role::Follower => member.store.expire(now, topics),
+        Role::Follower => store.expire(now, topics),
     })
 }
 

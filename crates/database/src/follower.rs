@@ -143,8 +143,7 @@ async fn followed(
                     }
                 }
                 let topics = &declaration.topics;
-                let hashes =
-                    crate::blocking(|| member.store.receive(records, &epochs, upto, topics))?;
+                let hashes = member.write(|store| store.receive(records, &epochs, upto, topics))?;
                 if hashes.into_iter().any(|hash| named.send(hash).is_err()) {
                     return Ok(());
                 }

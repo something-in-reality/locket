@@ -266,6 +266,7 @@ pub(crate) fn since_epoch(time: SystemTime) -> Duration {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::path::Path;
     use std::time::Duration;
 
     use bytes::Bytes;
@@ -274,29 +275,29 @@ mod tests {
     use kernel::{Directories, Kernel};
     use object_store::memory::InMemory;
     use schema::database::{Database as _, Hash, Put, Start, Topic};
-    use schema::declaration::Envelope;
+    use schema::declaration::{Envelope, Signed};
     use schema::kernel::Diagnostic;
-    use schema::test::{CLOUD, LOCKET, declaration, root};
+    use schema::test::{CLOUD, GUEST, LOCKET, declaration, root};
     use schema::{Event as _, Principal, native};
 
     use super::*;
 
-    #[tokio::test(start_paused = true)]
-    async fn a_lone_primary_begins_appends_and_reads_back() {
-        let directory = tempfile::tempdir().expect("a directory");
+    /// Starts the kernel of `host` in the canonical locket on `network`, with its database, which
+    /// keeps its files under `directory`.
+    async fn started(network: &net::Network, directory: &Path, host: Name) -> (Kernel, Database) {
+        let directory = directory.join(host.as_str());
         let names = Names {
             locket: LOCKET,
-            host: CLOUD,
+            host: host.clone(),
         };
         let credential = Credential::new(&root(0), names, None);
-        let network = net::Network::new(0);
         let endpoint = network.endpoint(EndpointId::from(credential.seed().id()), BTreeSet::new());
         let directories = Directories {
-            root: directory.path().join("root"),
-            state: directory.path().join("state"),
+            root: directory.join("root"),
+            state: directory.join("state"),
         };
         let database = Database::new(
-            Some(CLOUD),
+            Some(host),
             directories.state.join(native::DATABASE.as_str()),
             Arc::new(InMemory::new()),
         );
@@ -305,8 +306,30 @@ mod tests {
             .start()
             .await
             .expect("the kernel starts");
+        (kernel, database)
+    }
+
+    /// Returns `declaration` signed by the canonical locket's key.
+    fn signed(declaration: &Declaration) -> Signed {
+        Envelope::seal(declaration, &root(0).child(&LOCKET))
+    }
+
+    /// Returns the diagnostic `line` of the kernel.
+    fn line(line: &str) -> Diagnostic {
+        Diagnostic {
+            component: native::KERNEL,
+            line: line.to_owned(),
+            lost: 0,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lone_primary_begins_appends_and_reads_back() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let network = net::Network::new(0);
+        let (kernel, database) = started(&network, directory.path(), CLOUD).await;
         kernel
-            .declare(Envelope::seal(&declaration(), &root(0).child(&LOCKET)))
+            .declare(signed(&declaration()))
             .expect("the declaration applies");
         let client = database.client(Principal::Operator);
         let author = Principal::Component(schema::Placement {
@@ -352,5 +375,41 @@ mod tests {
         }
         assert!(offsets.len() >= 2, "{offsets:?}");
         kernel.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_append_still_staging_its_body_when_its_primary_is_demoted_is_not_appended() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let network = net::Network::new(0);
+        let (kernel, database) = started(&network, directory.path(), CLOUD).await;
+        kernel
+            .declare(signed(&declaration()))
+            .expect("the declaration applies");
+        let (chunks, body) = futures::channel::mpsc::unbounded();
+        let first = Ok(Bytes::from_static(b"first"));
+        chunks.unbounded_send(first).expect("the body is read");
+        let put = Put::publish(&line("with a body")).body(body.boxed());
+        let client = database.client(Principal::Operator);
+        let appending = tokio::spawn(async move { client.append(vec![put]).await });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let mut demoted = declaration();
+        demoted.serial += 1;
+        (demoted.database, demoted.replicas) = (GUEST, vec![CLOUD]);
+        kernel
+            .declare(signed(&demoted))
+            .expect("the declaration applies");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let role = database.shared.member().map(|member| member.role);
+        assert_eq!(role, Some(member::Role::Follower));
+        let last = Ok(Bytes::from_static(b"last"));
+        chunks.unbounded_send(last).expect("the body is read");
+        drop(chunks);
+        let appended = appending.await.expect("the append ends");
+        assert!(
+            appended
+                .as_ref()
+                .is_err_and(|error| matches!(error, Error::Unavailable(_))),
+            "{appended:?}"
+        );
     }
 }
