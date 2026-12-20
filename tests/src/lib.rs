@@ -81,7 +81,10 @@ use tokio_util::task::AbortOnDropHandle;
 pub use cli::{Exit, KeyAction, Refusal, Verb};
 pub use expect_test::expect;
 pub use faults::{Acknowledged, Fault, Faults, Ledger, Reached};
-pub use fixture::{HOSTS, PLAIN, RUNS, VM, deploy, guested, installed, kernel, placed};
+pub use fixture::{
+    HOSTS, PLAIN, PROBE, RUNS, VM, deploy, granted, guested, hand, installed, kernel, placed,
+    probed, switch, with_apps,
+};
 pub use history::History;
 pub use hosts::Host;
 pub use internet::{CLIENT, Dns, SERVICES};
@@ -359,6 +362,14 @@ impl Builder {
             component: Some(component.to_owned()),
         });
         self
+    }
+
+    /// Places the app `probe` on `host`, of the flake [`PROBE`], whose `component.toml` is
+    /// `component`.
+    pub fn probe(mut self, host: &Name, component: &str) -> Builder {
+        let probe = Name::from_static("probe");
+        self.locket.apps.insert(probe, app([host.clone()], []));
+        self.app(PROBE, "probe", component)
     }
 
     /// Locks the input `input` to the flake `source` in `flake.lock`, after the inputs of each

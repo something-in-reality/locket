@@ -14,7 +14,7 @@ use manifest::{Bucket, Evaluation, Locket, Sealed};
 use schema::declaration::Item;
 use schema::kernel::State;
 use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET};
-use schema::{Hostname, Name, Placement, Site, native};
+use schema::{Hostname, Name};
 use tests::guests::probe::Open;
 use tests::vendors::PROJECT;
 use tests::{Builder, Exit, KeyAction, PLAIN, Sim, VM, Verb, app, each_seed, guested, locket};
@@ -431,11 +431,12 @@ fn an_item_sealed_by_a_declaration_alone_opens_only_for_its_component_on_its_hos
         let serial = handed.envelope.serial;
         let operator = sim.operator();
         for host in [CLOUD, GUEST] {
-            let kernel = Placement {
-                component: native::KERNEL,
-                site: Site::Host(host.clone()),
-            };
-            assert_matches!(operator.call(&kernel, handed.clone()).await, Ok(_));
+            assert_matches!(
+                operator
+                    .call(&tests::kernel(host.clone()), handed.clone())
+                    .await,
+                Ok(_)
+            );
             let declared = || {
                 sim.host(&host)
                     .declaration()
@@ -444,13 +445,9 @@ fn an_item_sealed_by_a_declaration_alone_opens_only_for_its_component_on_its_hos
             sim.until(async || (declared() == Some(serial)).then_some(()))
                 .await;
         }
-        let at = |component: &Name, host: &Name| Placement {
-            component: component.clone(),
-            site: Site::Host(host.clone()),
-        };
-        let opened = operator.call(&at(&PROBE, &CLOUD), open()).await;
+        let opened = operator.call(&tests::placed("probe", CLOUD), open()).await;
         assert_eq!(opened, Ok(Some(b"opened".to_vec())));
-        for elsewhere in [at(&PROBE, &GUEST), at(&OTHER, &CLOUD)] {
+        for elsewhere in [tests::placed("probe", GUEST), tests::placed("other", CLOUD)] {
             let opened = operator.call(&elsewhere, open()).await;
             assert_eq!(opened, Ok(None), "{elsewhere:?}");
         }

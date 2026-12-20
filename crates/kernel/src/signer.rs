@@ -141,15 +141,15 @@ impl<T> served::HostWithStore<T> for Served {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
     use std::time::Duration;
 
-    use identity::{EndpointId, RelayUrl};
+    use identity::RelayUrl;
     use schema::test::{LOCKET, root};
     use schema::{OPERATOR, Placement, Principal, Site, native};
 
     use super::*;
-    use crate::{Directories, Kernel};
+    use crate::Kernel;
 
     /// The wall clock of the kernels of these tests: a fixed time, in seconds since the epoch.
     struct Fixed;
@@ -173,26 +173,12 @@ mod tests {
     /// Starts the operator's kernel of the canonical locket, with the relay `relay`, in
     /// `directory`, and returns it.
     async fn operators(relay: &RelayUrl, directory: &tempfile::TempDir) -> Kernel {
-        let locket = root(0).child(&LOCKET);
-        let network = net::Network::new(0);
-        let endpoint = network.endpoint(EndpointId::from(locket.id()), BTreeSet::new());
-        let directories = Directories {
-            root: directory.path().join("root"),
-            state: directory.path().join("state"),
-        };
         let relay = Some(relay.clone());
-        Kernel::operator(
-            LOCKET,
-            locket,
-            relay,
-            BTreeMap::new(),
-            endpoint,
-            directories,
-        )
-        .clock(Fixed)
-        .start()
-        .await
-        .expect("the kernel starts")
+        crate::fixture::operator(directory.path(), relay, BTreeMap::new())
+            .clock(Fixed)
+            .start()
+            .await
+            .expect("the kernel starts")
     }
 
     /// Returns the locket's relay in these tests.

@@ -1,12 +1,17 @@
 //! The values the tests build their lockets and requests from, beside the canonical locket
 //! ([`crate::locket`]).
 
-use cli::Verb;
+use std::assert_matches;
+
+use cli::{Exit, Refusal, Verb};
 use manifest::Locket;
-use schema::declaration::Platform;
+use schema::declaration::{Declaration, Platform};
+use schema::nix::Switch;
 use schema::test::{CLOUD, GUEST, LAPTOP};
 use schema::{Name, Placement, Site, native};
 use serde_json::json;
+
+use crate::Sim;
 
 /// The canonical locket's hosts.
 pub const HOSTS: [Name; 3] = [LAPTOP, GUEST, CLOUD];
@@ -22,6 +27,9 @@ memory = "64 MiB"
 state = true
 "#;
 
+/// The flake of the guest `probe`, which tries each import governed by a grant.
+pub const PROBE: &str = "github:test/probe";
+
 /// The guest of `laptop` in [`guested`].
 pub const VM: Name = Name::from_static("vm");
 
@@ -36,6 +44,60 @@ pub fn placed(component: &str, host: Name) -> Placement {
         component: component.parse().expect("a component's name"),
         site: Site::Host(host),
     }
+}
+
+/// Returns the `component.toml` of an app that configures its memory as [`PLAIN`] does, with
+/// `grants` as the lines of its `[grants]` table.
+#[must_use]
+pub fn granted(grants: &str) -> String {
+    format!("{PLAIN}\n[grants]\n{grants}\n")
+}
+
+/// Returns `locket` with each app of `apps`, given as its name and its hosts.
+///
+/// # Panics
+///
+/// Panics if an app's name is not a name.
+#[must_use]
+pub fn with_apps(mut locket: Locket, apps: &[(&str, &[Name])]) -> Locket {
+    for (name, hosts) in apps {
+        let name = name.parse().expect("an app's name");
+        locket
+            .apps
+            .insert(name, crate::app(hosts.iter().cloned(), []));
+    }
+    locket
+}
+
+/// Starts `locket` with the app `probe` on `host`, of [`PROBE`], whose `component.toml` is
+/// `component`. Returns the simulation and the probe.
+pub async fn probed(locket: Locket, host: Name, component: &str) -> (Sim, Placement) {
+    let sim = Sim::builder(locket).probe(&host, component).start().await;
+    (sim, placed("probe", host))
+}
+
+/// Hands `host` the running declaration at the next serial, edited by `edit`, such as into one
+/// the files cannot state.
+///
+/// # Panics
+///
+/// Panics if `host`'s kernel does not accept it.
+pub async fn hand(sim: &Sim, host: &Name, edit: impl FnOnce(&mut Declaration)) {
+    let handed = sim.edited(|declaration| {
+        declaration.serial += 1;
+        edit(declaration);
+    });
+    let handed = sim.operator().call(&kernel(host.clone()), handed).await;
+    assert_matches!(handed, Ok(_));
+}
+
+/// Changes a module of `host` and deploys. Returns how the deploy ended and, once it has ended,
+/// `host`'s switch to the signed declaration.
+pub async fn switch(sim: &Sim, host: &Name) -> (Result<Exit, Refusal>, Switch) {
+    sim.nix().change(host);
+    let deployed = sim.run(deploy()).await;
+    let switch = sim.ended::<Switch>(host, sim.declaration().serial).await;
+    (deployed.exit, switch)
 }
 
 /// Returns the kernel of `host`.

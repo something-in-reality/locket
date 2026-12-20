@@ -378,30 +378,17 @@ pub(crate) async fn publish_diagnostics(
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
-    use std::collections::BTreeSet;
 
-    use identity::{Credential, EndpointId, Names};
     use schema::Event as _;
     use schema::test::{CLOUD, LOCKET, declaration, root};
 
     use super::*;
-    use crate::{Directories, Kernel};
 
     #[tokio::test(start_paused = true)]
     async fn a_kernel_without_a_database_answers_retry_to_its_importers() {
         let directory = tempfile::tempdir().expect("a directory");
-        let names = Names {
-            locket: LOCKET,
-            host: CLOUD,
-        };
-        let credential = Credential::new(&root(0), names, None);
         let network = net::Network::new(0);
-        let endpoint = network.endpoint(EndpointId::from(credential.seed().id()), BTreeSet::new());
-        let directories = Directories {
-            root: directory.path().join("root"),
-            state: directory.path().join("state"),
-        };
-        let kernel = Kernel::host(credential, endpoint, directories)
+        let kernel = crate::fixture::host(&network, directory.path(), CLOUD)
             .start()
             .await
             .expect("the kernel starts");

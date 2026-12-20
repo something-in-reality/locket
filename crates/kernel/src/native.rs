@@ -169,9 +169,8 @@ fn stopped() -> Error {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
 
-    use identity::{Credential, EndpointId, Names};
     use parking_lot::Mutex;
     use schema::declaration::{Component, Envelope, Grants, Instance, Source, World};
     use schema::kernel::State as Shown;
@@ -179,7 +178,6 @@ mod tests {
 
     use super::*;
     use crate::assignment::Assignment;
-    use crate::{Directories, Kernel};
 
     /// The interface [`Echo`] serves.
     const ECHO: &str = "test:echo/echo@1.0.0";
@@ -260,14 +258,6 @@ mod tests {
         }
     }
 
-    /// Returns the directories of a kernel under `directory`.
-    fn directories(directory: &tempfile::TempDir) -> Directories {
-        Directories {
-            root: directory.path().join("root"),
-            state: directory.path().join("state"),
-        }
-    }
-
     #[tokio::test(start_paused = true)]
     async fn an_import_routed_to_a_native_component_is_linked_by_it() {
         let exporter = native(&[]);
@@ -284,22 +274,12 @@ mod tests {
         };
         let components =
             BTreeMap::from([(Name::from_static("caller"), caller), (echo(), native(&[]))]);
-        let locket = root(0).child(&LOCKET);
-        let network = net::Network::new(0);
-        let endpoint = network.endpoint(EndpointId::from(locket.id()), BTreeSet::new());
         let directory = tempfile::tempdir().expect("a directory");
-        let kernel = Kernel::operator(
-            LOCKET,
-            locket,
-            None,
-            components.clone(),
-            endpoint,
-            directories(&directory),
-        )
-        .native(echo(), Echo::default())
-        .start()
-        .await
-        .expect("the kernel starts");
+        let kernel = crate::fixture::operator(directory.path(), None, components.clone())
+            .native(echo(), Echo::default())
+            .start()
+            .await
+            .expect("the kernel starts");
         let assignment = Assignment::new(components, |name| *name == echo());
         let component = wasmtime::component::Component::new(crate::engine::engine(), CALLER)
             .expect("the component compiles");
@@ -323,24 +303,14 @@ mod tests {
         let mut fetcher = native(&[]);
         fetcher.instance.world.imports.push(CLIENT.to_owned());
         fetcher.instance.grants.http = vec![Authority::from_static("example.org")];
-        let locket = root(0).child(&LOCKET);
-        let network = net::Network::new(0);
-        let endpoint = network.endpoint(EndpointId::from(locket.id()), BTreeSet::new());
         let directory = tempfile::tempdir().expect("a directory");
         let components = BTreeMap::from([(echo(), fetcher)]);
         let native = Echo::default();
-        let _kernel = Kernel::operator(
-            LOCKET,
-            locket,
-            None,
-            components,
-            endpoint,
-            directories(&directory),
-        )
-        .native(echo(), native.clone())
-        .start()
-        .await
-        .expect("the kernel starts");
+        let _kernel = crate::fixture::operator(directory.path(), None, components)
+            .native(echo(), native.clone())
+            .start()
+            .await
+            .expect("the kernel starts");
         let handle = native.kernel.lock().clone().expect("started");
         let fetched = async |uri: &str| {
             let body = Empty::new().map_err(|never| match never {}).boxed_unsync();
@@ -369,19 +339,9 @@ mod tests {
         let mut kernels = Vec::new();
         let mut echoes = BTreeMap::new();
         for host in [CLOUD, GUEST] {
-            let names = Names {
-                locket: LOCKET,
-                host: host.clone(),
-            };
-            let credential = Credential::new(&root(0), names, None);
-            let id = EndpointId::from(credential.seed().id());
-            let endpoint = network.endpoint(id, BTreeSet::new());
-            let directories = Directories {
-                root: directory.path().join(host.as_str()).join("root"),
-                state: directory.path().join(host.as_str()).join("state"),
-            };
             let native = Echo::default();
-            let kernel = Kernel::host(credential, endpoint, directories)
+            let directory = directory.path().join(host.as_str());
+            let kernel = crate::fixture::host(&network, &directory, host.clone())
                 .native(echo(), native.clone())
                 .start()
                 .await

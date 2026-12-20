@@ -898,25 +898,17 @@ fn undeclared() -> Error {
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
-    use std::collections::BTreeSet;
 
-    use schema::test::{LOCKET, SITE, root};
+    use schema::test::SITE;
 
     use super::*;
-    use crate::{Directories, Kernel};
+    use crate::Kernel;
 
     /// Starts the operator's kernel of the canonical locket in `directory`, with the native
     /// components declared and none registered.
     async fn operator(directory: &tempfile::TempDir) -> Kernel {
-        let locket = root(0).child(&LOCKET);
-        let network = net::Network::new(0);
-        let endpoint = network.endpoint(EndpointId::from(locket.id()), BTreeSet::new());
-        let directories = Directories {
-            root: directory.path().join("root"),
-            state: directory.path().join("state"),
-        };
         let components = native::components(&[]);
-        Kernel::operator(LOCKET, locket, None, components, endpoint, directories)
+        crate::fixture::operator(directory.path(), None, components)
             .start()
             .await
             .expect("the kernel starts")

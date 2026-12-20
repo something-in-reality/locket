@@ -28,7 +28,7 @@ use tests::guests::probe::bindings::test::probe::probe as guest;
 use tests::guests::probe::{Append, Read};
 use tests::{
     EPOCH, Exit, Ledger, PLAIN, Reached, SKEW, Sim, Verb, app, each_seed, host, kernel, locket,
-    placed,
+    placed, with_apps,
 };
 use tokio_util::task::AbortOnDropHandle;
 
@@ -54,16 +54,6 @@ const APPENDS: u64 = 8;
 /// keeps one event, so some events expire before the fold resumes.
 const BETWEEN: Duration = Duration::from_secs(30);
 
-/// Returns the canonical locket with each of `apps`, given as its name and its hosts.
-fn with_apps(apps: &[(&str, &[Name])]) -> Locket {
-    let mut locket = locket();
-    for (name, hosts) in apps {
-        let name = name.parse().expect("an app's name");
-        locket.apps.insert(name, app(hosts.iter().cloned(), []));
-    }
-    locket
-}
-
 /// Returns a `component.toml` granted `topics`, each with its mode, and declaring `produced`,
 /// the TOML of its `topics` table, if not empty.
 fn granted(topics: &[(&TopicName, Mode)], produced: &str) -> String {
@@ -78,7 +68,7 @@ fn granted(topics: &[(&TopicName, Mode)], produced: &str) -> String {
         })
         .collect();
     let topics = topics.join(", ");
-    format!("memory = \"64 MiB\"\n\n[grants]\ntopics = {{ {topics} }}\n{produced}")
+    tests::granted(&format!("topics = {{ {topics} }}\n{produced}"))
 }
 
 /// Returns a diagnostic line from the kernel.
@@ -559,7 +549,7 @@ fn a_topic_is_read_and_written_only_as_granted() {
     each_seed(async || {
         let cloud: &[Name] = &[CLOUD];
         let apps = [("reader", cloud), ("writer", cloud), ("neither", cloud)];
-        let sim = Sim::builder(with_apps(&apps))
+        let sim = Sim::builder(with_apps(locket(), &apps))
             .app(
                 "github:test/reader",
                 "probe",
@@ -687,7 +677,7 @@ fn offsets_are_one_sequence_across_topics() {
 fn each_event_is_stamped_with_its_author_and_the_databases_time() {
     each_seed(async || {
         let writes = granted(&[(&NOTES, Mode::Write)], PRODUCES);
-        let sim = Sim::builder(with_apps(&[("writer", &[CLOUD])]))
+        let sim = Sim::builder(with_apps(locket(), &[("writer", &[CLOUD])]))
             .app("github:test/writer", "web", &writes)
             .start()
             .await;
@@ -768,7 +758,7 @@ fn a_subscription_yields_a_backlog_of_many_pages_in_order_then_a_bookmark() {
 fn a_backlog_read_while_its_key_is_rewritten_folds_to_the_value_at_the_first_bookmark() {
     each_seed(async || {
         let compacted = format!("\n[topics.\"{NOTES}\"]\ncompact = true\n");
-        let sim = Sim::builder(with_apps(&[("reader", &[CLOUD])]))
+        let sim = Sim::builder(with_apps(locket(), &[("reader", &[CLOUD])]))
             .app(
                 "github:test/reader",
                 "probe",
@@ -816,7 +806,7 @@ fn a_fold_resumed_after_any_offset_equals_the_fold_from_the_start() {
                 &[(&NOTES, Mode::Read)],
                 &format!("\n[topics.\"{NOTES}\"]\n{keep}\n"),
             );
-            let sim = Sim::builder(with_apps(&[("reader", &[GUEST])]))
+            let sim = Sim::builder(with_apps(locket(), &[("reader", &[GUEST])]))
                 .app("github:test/reader", "probe", &reads)
                 .start()
                 .await;
@@ -859,7 +849,7 @@ fn a_fold_resumed_after_any_offset_equals_the_fold_from_the_start() {
 fn a_subscription_ends_rejected_once_its_grant_is_withdrawn() {
     each_seed(async || {
         let reads = granted(&[(&NOTES, Mode::Read)], PRODUCES);
-        let sim = Sim::builder(with_apps(&[("reader", &[CLOUD])]))
+        let sim = Sim::builder(with_apps(locket(), &[("reader", &[CLOUD])]))
             .app("github:test/reader", "probe", &reads)
             .app("github:test/unread", "probe", PLAIN)
             .start()
@@ -901,7 +891,7 @@ fn an_append_is_folded_once_the_table_reaches_its_offset() {
 fn a_period_topic_drops_events_older_than_its_period_and_removes_their_keys() {
     each_seed(async || {
         let produces = format!("{PLAIN}\n[topics.\"{NOTES}\"]\nretention = \"300s\"\n");
-        let sim = Sim::builder(with_apps(&[("notes", &[CLOUD])]))
+        let sim = Sim::builder(with_apps(locket(), &[("notes", &[CLOUD])]))
             .app("github:test/notes", "probe", &produces)
             .start()
             .await;
@@ -1146,20 +1136,15 @@ const NEW: &[u8] = b"changed";
 
 /// Starts `locket` with the app `probe` on `host`, granted [`NOTES`] as `mode`, which it declares,
 /// and the app `stranger` beside it, granted nothing. Returns the simulation and the probe.
-async fn probed(mut locket: Locket, host: Name, mode: Mode) -> (Sim, Placement) {
-    for name in ["probe", "stranger"] {
-        let name = Name::from_static(name);
-        locket.apps.insert(name, app([host.clone()], []));
-    }
-    let sim = Sim::builder(locket)
-        .app(
-            "github:test/probe",
-            "probe",
-            &granted(&[(&NOTES, mode)], PRODUCES),
-        )
-        .app("github:test/stranger", "probe", PLAIN)
-        .start()
-        .await;
+async fn probed(locket: Locket, host: Name, mode: Mode) -> (Sim, Placement) {
+    let sim = Sim::builder(with_apps(
+        locket,
+        &[("stranger", std::slice::from_ref(&host))],
+    ))
+    .probe(&host, &granted(&[(&NOTES, mode)], PRODUCES))
+    .app("github:test/stranger", "probe", PLAIN)
+    .start()
+    .await;
     (sim, placed("probe", host))
 }
 

@@ -12,17 +12,16 @@ use http::Method;
 use identity::{Claims, Purpose, Seed};
 use manifest::Locket;
 use p256::pkcs8::DecodePrivateKey as _;
-use schema::declaration::Grants;
+use schema::declaration::{Declaration, Grants};
 use schema::kernel::{Ended, State};
-use schema::native;
 use schema::test::GUEST;
-use schema::{Hostname, Name, Placement, Principal, Site};
+use schema::{Hostname, Name, Placement, Principal};
 use tests::guests::probe::bindings::wasi::filesystem::types::ErrorCode as FilesystemError;
 use tests::guests::probe::bindings::wasi::http::types::ErrorCode as HttpError;
 use tests::guests::probe::bindings::wasi::sockets::ip_name_lookup::ErrorCode as LookupError;
 use tests::guests::probe::bindings::wasi::sockets::types::ErrorCode as SocketError;
 use tests::guests::probe::{Bind, Connect, Directories, Fetch, ReadFile, Resolve, Token, Write};
-use tests::{Sim, app, each_seed, locket};
+use tests::{Sim, each_seed, granted, hand, locket, placed, probed};
 
 /// The component that runs sshd, which is granted `unsafe`.
 const SHELL: Name = Name::from_static("shell");
@@ -42,65 +41,19 @@ const AUDIENCE: &str = "https://sts.example.org";
 /// The hostname of the relay a locket configures to issue its tokens.
 const RELAY: Hostname = Hostname::from_static("relay.example.org");
 
-/// The flake of the guest `probe`.
-const PROBE: &str = "github:test/probe";
-
-/// Returns `locket` with the app `probe` on `hosts`.
-fn probing(mut locket: Locket, hosts: impl IntoIterator<Item = Name>) -> Locket {
-    locket
-        .apps
-        .insert(Name::from_static("probe"), app(hosts, []));
-    locket
-}
-
-/// Returns the probe's `component.toml`, with `grants` as the lines of its `[grants]` table.
-fn granted(grants: &str) -> String {
-    format!("memory = \"64 MiB\"\n\n[grants]\n{grants}\n")
-}
-
-/// Returns the probe on `host`.
-fn probe(host: Name) -> Placement {
-    Placement {
-        component: Name::from_static("probe"),
-        site: Site::Host(host),
-    }
-}
-
 /// Starts the canonical locket with the app `probe` on `guest`, with `grants` as the lines of
 /// its `[grants]` table.
 async fn started(grants: &str) -> (Sim, Placement) {
-    placed(locket(), grants).await
+    probed(locket(), GUEST, &granted(grants)).await
 }
 
-/// Starts `locket` with the app `probe` on `guest`, with `grants` as the lines of its `[grants]`
-/// table.
-async fn placed(locket: Locket, grants: &str) -> (Sim, Placement) {
-    let sim = Sim::builder(probing(locket, [GUEST]))
-        .app(PROBE, "probe", &granted(grants))
-        .start()
-        .await;
-    (sim, probe(GUEST))
-}
-
-/// Hands the host of `placement` the running declaration at the next serial, with the grants of
-/// its component edited by `edit` into grants that the files cannot state.
-async fn hand_grants(sim: &Sim, placement: &Placement, edit: impl FnOnce(&mut Grants)) {
-    let handed = sim.edited(|declaration| {
-        declaration.serial += 1;
-        let component = declaration.components.get_mut(&placement.component);
-        edit(
-            &mut component
-                .expect("the component is declared")
-                .instance
-                .grants,
-        );
-    });
-    let kernel = Placement {
-        component: native::KERNEL,
-        site: placement.site.clone(),
-    };
-    let handed = sim.operator().call(&kernel, handed).await;
-    assert_matches!(handed, Ok(_));
+/// Returns the grants of `component` in `declaration`.
+fn grants<'a>(declaration: &'a mut Declaration, component: &Name) -> &'a mut Grants {
+    let component = declaration.components.get_mut(component);
+    &mut component
+        .expect("the component is declared")
+        .instance
+        .grants
 }
 
 /// Returns the probe's `write` of `written` as the file `path`.
@@ -140,7 +93,11 @@ fn an_app_granted_unsafe_by_a_declaration_alone_reads_any_host_path() {
         let etc = guest.directories().root.join("etc");
         std::fs::create_dir_all(&etc).expect("the host's directory is created");
         std::fs::write(etc.join("hostname"), "guest").expect("the host's file is written");
-        hand_grants(&sim, &probe, |grants| grants.r#unsafe = true).await;
+        let component = &probe.component;
+        hand(&sim, &GUEST, |declaration| {
+            grants(declaration, component).r#unsafe = true
+        })
+        .await;
         let operator = sim.operator();
         let root = async || {
             let given = operator.call(&probe, Directories).await.ok()?;
@@ -160,11 +117,11 @@ fn an_app_granted_unsafe_by_a_declaration_alone_reads_any_host_path() {
 fn a_component_stripped_of_unsafe_by_a_declaration_alone_cannot_link_proc() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let shell = Placement {
-            component: SHELL,
-            site: Site::Host(GUEST),
-        };
-        hand_grants(&sim, &shell, |grants| grants.r#unsafe = false).await;
+        let shell = placed(SHELL.as_str(), GUEST);
+        hand(&sim, &GUEST, |declaration| {
+            grants(declaration, &SHELL).r#unsafe = false
+        })
+        .await;
         let failed = sim.state(&shell, |state| matches!(state, State::Replacing(Some(_))));
         let unlinked = Ended::Link("`locket:kernel/proc` requires the grant `unsafe`".to_owned());
         assert_eq!(failed.await, State::Replacing(Some(unlinked)));
@@ -311,7 +268,7 @@ fn a_token_carries_the_callers_principal_for_any_audience() {
             relay: Some(RELAY),
             ..locket()
         };
-        let (sim, probe) = placed(relayed, "").await;
+        let (sim, probe) = probed(relayed, GUEST, &granted("")).await;
         let operator = sim.operator();
         let key = seed(&sim, &probe).p256_key();
         for audience in [AUDIENCE, "https://other.example.org"] {
@@ -358,10 +315,7 @@ fn seed(sim: &Sim, placement: &Placement) -> Seed<identity::Component> {
 fn the_shells_host_key_is_the_one_the_client_expects() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let shell = Placement {
-            component: SHELL,
-            site: Site::Host(GUEST),
-        };
+        let shell = placed(SHELL.as_str(), GUEST);
         let guest = sim.host(&GUEST);
         let written = sim
             .until(async || guest.state(SHELL.as_str()).remove(Path::new(HOST_KEY)))

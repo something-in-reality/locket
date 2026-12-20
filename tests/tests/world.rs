@@ -8,14 +8,12 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use manifest::Locket;
+use schema::Name;
 use schema::declaration::{Declaration, World};
 use schema::kernel::{Ended, State};
-use schema::native;
 use schema::test::GUEST;
-use schema::{Placement, Site};
 use tests::guests::probe::{Allocate, Arguments, Now, Random, Settings};
-use tests::{PLAIN, RUNS, Sim, app, each_seed, locket, placed};
+use tests::{PLAIN, RUNS, Sim, each_seed, hand, locket, probed, with_apps};
 
 /// The component's directory, below a host's state directory, where the guest `run` appends a
 /// line on each run, as defined in `tests/guests/run`.
@@ -34,45 +32,20 @@ const PREOPENS: &str = "wasi:filesystem/preopens@0.3.2";
 /// Another interface of `wasi:filesystem` the probe imports.
 const DESCRIPTORS: &str = "wasi:filesystem/types@0.3.2";
 
-/// Returns the canonical locket with the app `name` on `guest`.
-fn with_app(name: &str) -> Locket {
-    let mut locket = locket();
-    let name = name.parse().expect("an app's name");
-    locket.apps.insert(name, app([GUEST], []));
-    locket
-}
-
-/// Starts the canonical locket with the app `probe` on `guest`, whose `component.toml` is
-/// `component`. Returns the simulation and the probe.
-async fn probed(component: &str) -> (Sim, Placement) {
-    let sim = Sim::builder(with_app("probe"))
-        .app("github:test/probe", "probe", component)
-        .start()
-        .await;
-    (sim, placed("probe", GUEST))
-}
-
-/// Sends `guest` the running declaration at the next serial, with the probe's world edited by
-/// `edit` into a world that its `world.wit` does not declare.
-async fn hand_world(sim: &Sim, probe: &Placement, edit: impl FnOnce(&mut World)) {
-    let handed = sim.edited(|declaration: &mut Declaration| {
-        declaration.serial += 1;
-        let component = declaration.components.get_mut(&probe.component);
-        edit(&mut component.expect("the probe is declared").instance.world);
-    });
-    let kernel = Placement {
-        component: native::KERNEL,
-        site: Site::Host(GUEST),
-    };
-    let handed = sim.operator().call(&kernel, handed).await;
-    assert_matches!(handed, Ok(_));
+/// Returns the world of the app `probe` in `declaration`.
+fn world(declaration: &mut Declaration) -> &mut World {
+    let probe = declaration.components.get_mut(&Name::from_static("probe"));
+    &mut probe.expect("the probe is declared").instance.world
 }
 
 #[test]
 fn an_import_the_world_does_not_list_fails_the_link() {
     each_seed(async || {
-        let (sim, probe) = probed(PLAIN).await;
-        hand_world(&sim, &probe, |world| world.imports.clear()).await;
+        let (sim, probe) = probed(locket(), GUEST, PLAIN).await;
+        hand(&sim, &GUEST, |declaration| {
+            world(declaration).imports.clear()
+        })
+        .await;
         let failed = sim.state(&probe, |state| *state != State::Running).await;
         assert_matches!(failed, State::Replacing(Some(Ended::Link(_))));
     });
@@ -81,8 +54,9 @@ fn an_import_the_world_does_not_list_fails_the_link() {
 #[test]
 fn a_world_that_lists_one_interface_of_a_package_admits_no_other() {
     each_seed(async || {
-        let (sim, probe) = probed(PLAIN).await;
-        hand_world(&sim, &probe, |world| {
+        let (sim, probe) = probed(locket(), GUEST, PLAIN).await;
+        hand(&sim, &GUEST, |declaration| {
+            let world = world(declaration);
             assert!(world.imports.contains(&PREOPENS.to_owned()));
             world.imports.retain(|import| import != DESCRIPTORS);
         })
@@ -98,7 +72,7 @@ fn a_world_that_lists_one_interface_of_a_package_admits_no_other() {
 #[test]
 fn clocks_random_and_cli_need_no_grant() {
     each_seed(async || {
-        let (sim, probe) = probed(PLAIN).await;
+        let (sim, probe) = probed(locket(), GUEST, PLAIN).await;
         let operator = sim.operator();
         let before = sim.now();
         let now = operator.call(&probe, Now).await.expect("the time");
@@ -113,7 +87,12 @@ fn clocks_random_and_cli_need_no_grant() {
 #[test]
 fn a_component_reads_its_settings_and_the_kernels() {
     each_seed(async || {
-        let (sim, probe) = probed(&format!("{PLAIN}\n[settings]\ncolour = \"blue\"\n")).await;
+        let (sim, probe) = probed(
+            locket(),
+            GUEST,
+            &format!("{PLAIN}\n[settings]\ncolour = \"blue\"\n"),
+        )
+        .await;
         let root = schema::test::root(sim.seed());
         let id = root.child(&schema::test::LOCKET).id().to_string();
         let kernels = [
@@ -132,7 +111,12 @@ fn a_component_reads_its_settings_and_the_kernels() {
 #[test]
 fn an_instance_is_bounded_by_its_memory() {
     each_seed(async || {
-        let (sim, probe) = probed(&format!("memory = \"{} MiB\"\n", MEMORY >> 20)).await;
+        let (sim, probe) = probed(
+            locket(),
+            GUEST,
+            &format!("memory = \"{} MiB\"\n", MEMORY >> 20),
+        )
+        .await;
         let operator = sim.operator();
         assert_eq!(
             operator.call(&probe, Allocate { size: ALLOCATED }).await,
@@ -149,7 +133,7 @@ fn an_instance_is_bounded_by_its_memory() {
 /// with `github:test/run-again` also declared. Each flake is the guest `run` granted its
 /// directory.
 async fn running() -> Sim {
-    Sim::builder(with_app("run"))
+    Sim::builder(with_apps(locket(), &[("run", &[GUEST])]))
         .app("github:test/run", "run", RUNS)
         .app("github:test/run-again", "run", RUNS)
         .start()

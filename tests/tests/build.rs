@@ -18,7 +18,7 @@ use schema::nix::narinfo::{CacheKey, Hash, NarInfo};
 use schema::nix::{Add, Build, BuildError, Exited, Narinfo, Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE, path, root};
 use schema::{Event as _, Name, Placement, Site};
-use tests::{Exit, Sim, deploy, each_seed, locket};
+use tests::{Exit, Sim, deploy, each_seed, locket, switch};
 
 /// The component that builds, as the release names it.
 const NIX: Name = Name::from_static("nix");
@@ -37,17 +37,6 @@ fn nix(host: Name) -> Placement {
     }
 }
 
-/// Changes a module of `host`, deploys, and returns `host`'s switch to the signed declaration.
-///
-/// # Panics
-///
-/// Panics if the deploy does not converge.
-async fn switch(sim: &Sim, host: &Name) -> Switch {
-    sim.nix().change(host);
-    sim.deploy().await;
-    sim.ended::<Switch>(host, sim.declaration().serial).await
-}
-
 /// Returns each build in the database, in order.
 async fn builds(sim: &Sim) -> Vec<Build> {
     let records = sim.records(&Build::TOPIC).await.into_iter();
@@ -59,8 +48,8 @@ async fn builds(sim: &Sim) -> Vec<Build> {
 fn a_derivation_is_built_once_by_the_first_builder_of_its_platform() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        switch(&sim, &CLOUD).await;
-        switch(&sim, &LAPTOP).await;
+        assert_matches!(switch(&sim, &CLOUD).await, (Ok(Exit::Converged), _));
+        assert_matches!(switch(&sim, &LAPTOP).await, (Ok(Exit::Converged), _));
         let declaration = sim.declaration();
         let system = |host: &Name| declaration.hosts[host].system.clone().expect("a system");
         let expected = [
@@ -143,7 +132,9 @@ fn a_builder_that_lost_an_output_builds_it_again() {
 fn a_host_fetches_what_it_lacks_from_its_builder() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let system = switch(&sim, &CLOUD).await.system.expect("a system");
+        let (deployed, switch) = switch(&sim, &CLOUD).await;
+        assert_matches!(deployed, Ok(Exit::Converged));
+        let system = switch.system.expect("a system");
         let builds = sim.nix().builds();
         let built_here = builds.iter().any(|(machine, _)| *machine == CLOUD);
         let fetched = sim.nix().holds(&CLOUD, &system);
@@ -180,7 +171,9 @@ fn a_second_builder_of_a_platform_fetches_its_system_from_the_first() {
             cloud.roles.insert(Role::Builder);
         });
         sim.deploy().await;
-        let system = switch(&sim, &GUEST).await.system.expect("a system");
+        let (deployed, switch) = switch(&sim, &GUEST).await;
+        assert_matches!(deployed, Ok(Exit::Converged));
+        let system = switch.system.expect("a system");
         let declaration = sim.declaration();
         let built = declaration.hosts[&GUEST].system.as_ref().expect("a system");
         let builds = sim.nix().builds();
@@ -199,7 +192,7 @@ fn a_second_builder_of_a_platform_fetches_its_system_from_the_first() {
 fn a_builder_roots_what_it_makes_and_unroots_the_rest() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        switch(&sim, &CLOUD).await;
+        assert_matches!(switch(&sim, &CLOUD).await, (Ok(Exit::Converged), _));
         tokio::time::sleep(Duration::from_secs(1)).await;
         let declaration = sim.declaration();
         let link = |built: &Built| {

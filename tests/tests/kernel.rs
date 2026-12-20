@@ -22,8 +22,8 @@ use tests::guests::probe::{Fold, WriteStderr};
 use tests::guests::prover::bindings::verify::prover::prover::{Proof, Workload};
 use tests::guests::prover::{Check, Prove};
 use tests::{
-    Exit, HOSTS, PLAIN, RUNS, Sim, VM, app, deploy, each_seed, guested, host, kernel, locket,
-    placed,
+    Exit, HOSTS, PLAIN, RUNS, Sim, VM, app, deploy, each_seed, granted, guested, host, kernel,
+    locket, placed, probed, with_apps,
 };
 use tokio::time::timeout;
 
@@ -33,19 +33,9 @@ const PROVER: &str = "github:test/prover";
 /// The longest a test on iroh waits on one step, in real time, starting the locket included.
 const STEP: Duration = Duration::from_secs(60);
 
-/// Returns the canonical locket with each app of `apps`, given by name, on `hosts`.
-fn with(apps: &[&str], hosts: &[Name]) -> Locket {
-    let mut locket = locket();
-    for name in apps {
-        let name = name.parse().expect("an app's name");
-        locket.apps.insert(name, app(hosts.iter().cloned(), []));
-    }
-    locket
-}
-
 /// Returns the canonical locket with the app `prover`, of [`PROVER`], on `guest`.
 fn proving() -> Locket {
-    with(&["prover"], &[GUEST])
+    with_apps(locket(), &[("prover", &[GUEST])])
 }
 
 /// The component's directory, below a host's state directory, where the guest `run` appends a
@@ -124,7 +114,8 @@ async fn started(apps: &[(&str, &str)]) -> (Sim, Placement) {
 
 /// Starts the canonical locket with the app `run` on `guest`, granted its directory.
 async fn running() -> Sim {
-    let sim = Sim::builder(with(&["run"], &[GUEST])).app("github:test/run", "run", RUNS);
+    let sim =
+        Sim::builder(with_apps(locket(), &[("run", &[GUEST])])).app("github:test/run", "run", RUNS);
     sim.start().await
 }
 
@@ -340,7 +331,9 @@ fn a_component_whose_file_has_not_arrived_is_missing_until_it_arrives() {
             .built()
             .cloned();
         let path = built.expect("the prover is built").path;
-        sim.configure(|locket| *locket = with(&["prover"], &[GUEST, CLOUD]));
+        sim.configure(|configured| {
+            *configured = with_apps(locket(), &[("prover", &[GUEST, CLOUD])])
+        });
         sim.partition(&CLOUD, &GUEST);
         let on_cloud = placed("prover", CLOUD);
         let missing = async {
@@ -614,11 +607,7 @@ fn a_line_on_standard_error_is_a_diagnostic() {
 fn lines_written_faster_than_the_database_takes_them_are_dropped_and_counted_in_the_next_diagnostic()
  {
     each_seed(async || {
-        let sim = Sim::builder(with(&["probe"], &[GUEST]))
-            .app("github:test/probe", "probe", PLAIN)
-            .start()
-            .await;
-        let probe = placed("probe", GUEST);
+        let (sim, probe) = probed(locket(), GUEST, PLAIN).await;
         let operator = sim.operator();
         let written = 1024;
         let flood = WriteStderr {
@@ -763,12 +752,8 @@ fn a_message_and_its_streams_cross_iroh_whole() {
 fn a_component_folds_a_topic_as_the_kernel_does() {
     each_seed(async || {
         let topic = Certificate::TOPIC;
-        let reads = format!("{PLAIN}\n[grants]\ntopics = {{ \"{topic}\" = \"read\" }}\n");
-        let sim = Sim::builder(with(&["probe"], &[CLOUD]))
-            .app("github:test/probe", "probe", &reads)
-            .start()
-            .await;
-        let probe = placed("probe", CLOUD);
+        let reads = granted(&format!("topics = {{ \"{topic}\" = \"read\" }}"));
+        let (sim, probe) = probed(locket(), CLOUD, &reads).await;
         let certificates = sim.operator().topic::<Certificate>();
         let certificate = |name: &str, chain: &str| Certificate {
             name: name.parse().expect("a hostname"),
