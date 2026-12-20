@@ -1,5 +1,6 @@
 //! A model of the primary's store: the events it keeps as appends and retention make them,
-//! against which proptest-state-machine checks [`Store`] over sequences of both.
+//! against which proptest-state-machine checks [`Store`] over sequences of both, with the store
+//! closed and opened again between them.
 
 use std::collections::BTreeMap;
 
@@ -53,6 +54,8 @@ enum Transition {
     Append { elapsed: u64, puts: Vec<Put<Body>> },
     /// Applies the topics' retention once `elapsed` milliseconds pass.
     Retain { elapsed: u64 },
+    /// Closes the store and opens it again from its directory, as a restart does.
+    Reopen,
 }
 
 impl Model {
@@ -181,7 +184,7 @@ impl ReferenceStateMachine for Model {
         let append = (0..40_000_u64, proptest::collection::vec(put, 1..4));
         let append = append.prop_map(|(elapsed, puts)| Transition::Append { elapsed, puts });
         let retain = (0..90_000_u64).prop_map(|elapsed| Transition::Retain { elapsed });
-        prop_oneof![3 => append, 1 => retain].boxed()
+        prop_oneof![3 => append, 1 => retain, 1 => Just(Transition::Reopen)].boxed()
     }
 
     fn apply(mut state: Model, transition: &Transition) -> Model {
@@ -195,6 +198,7 @@ impl ReferenceStateMachine for Model {
                 state.answer = None;
                 state.retain();
             }
+            Transition::Reopen => state.answer = None,
         }
         state
     }
@@ -203,7 +207,7 @@ impl ReferenceStateMachine for Model {
 /// A store in a directory of its own.
 struct Tested {
     store: Store,
-    _directory: tempfile::TempDir,
+    directory: tempfile::TempDir,
 }
 
 /// The store, tested against [`Model`].
@@ -216,10 +220,7 @@ impl StateMachineTest for Modelled {
     fn init_test(_: &Model) -> Tested {
         let directory = tempfile::tempdir().expect("a directory");
         let store = Store::open(directory.path()).expect("the store opens");
-        Tested {
-            store,
-            _directory: directory,
-        }
+        Tested { store, directory }
     }
 
     fn apply(tested: Tested, model: &Model, transition: Transition) -> Tested {
@@ -232,6 +233,12 @@ impl StateMachineTest for Modelled {
             Transition::Retain { .. } => {
                 let retained = tested.store.retain(&operator, model.time, &topics());
                 retained.expect("retained");
+            }
+            Transition::Reopen => {
+                let Tested { store, directory } = tested;
+                drop(store);
+                let store = Store::open(directory.path()).expect("the store opens again");
+                return Tested { store, directory };
             }
         }
         tested
@@ -270,5 +277,5 @@ prop_state_machine! {
     #![proptest_config(ProptestConfig::with_cases(32))]
 
     #[test]
-    fn the_store_keeps_the_events_its_model_keeps(sequential 1..20 => Modelled);
+    fn the_store_keeps_the_events_its_model_keeps_across_reopening(sequential 1..20 => Modelled);
 }
