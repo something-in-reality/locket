@@ -19,7 +19,7 @@ use schema::{Hostname, Name, OPERATOR, Placement, Site, TopicName};
 use tests::acme::First;
 use tests::guests::prover::Check;
 use tests::guests::prover::bindings::verify::prover::prover::Proof;
-use tests::vendors::PROJECT;
+use tests::vendors::{Failing, PROJECT};
 use tests::{
     EPOCH, Exit, Fault, Op, PLAIN, Reached, Sim, Workload, app, deploy, each_seed, installed,
     locket,
@@ -268,12 +268,17 @@ fn a_locket_converges_once_healed_whatever_changes_were_deployed_under_faults() 
         let sim = Workload::builder().start().await;
         let mut workload = Workload::new(&sim);
         let faults = sim.faults(&[OPERATOR, LAPTOP, GUEST, CLOUD]);
+        let failing = Failing::drawn(sim.seed());
+        sim.cloudflare().fail(failing);
+        sim.google().fail(failing);
         for _ in 0..CHANGES {
             workload.change(&sim).await;
             let deployed = sim.interrupt(deploy(), PATIENCE).await;
             workload.deployed(&sim, deployed);
         }
         faults.end().await;
+        sim.cloudflare().fail(Failing::default());
+        sim.google().fail(Failing::default());
         workload.heal(&sim);
         sim.deploy().await;
         for (host, declared) in sim.declaration().hosts {
