@@ -768,7 +768,7 @@ fn a_component_folds_a_topic_as_the_kernel_does() {
             set.expect("appended");
         }
         let replaced = certificate("a.example.org", "two");
-        certificates.set(&replaced).await.expect("appended");
+        let at = certificates.set(&replaced).await.expect("appended");
         let removed: Hostname = "b.example.org".parse().expect("a hostname");
         let newest = certificates.delete(&removed).await.expect("appended");
         let mut table = Table::<Certificate>::default();
@@ -783,11 +783,20 @@ fn a_component_folds_a_topic_as_the_kernel_does() {
                 value.unwrap_or_default(),
             ))
         });
+        let rows: Vec<(String, u64, Vec<u8>)> = rows.collect();
+        let row = |name: &str| rows.iter().find(|(key, _, _)| key == name);
+        let newest_a = (
+            "a.example.org".to_owned(),
+            u64::from(at),
+            schema::encode(&replaced),
+        );
+        assert_eq!(row("a.example.org"), Some(&newest_a));
+        assert!(row("b.example.org").is_none_or(|(_, _, value)| value.is_empty()));
         let fold = Fold {
             offset: newest.into(),
         };
         let folded = sim.operator().call(&probe, fold).await;
-        assert_eq!(folded, Ok(rows.collect()));
+        assert_eq!(folded, Ok(rows));
     });
 }
 
