@@ -6,13 +6,15 @@ use std::assert_matches;
 use std::cell::RefCell;
 use std::time::Duration;
 
+use rand::rngs::StdRng;
+use rand::{RngExt as _, SeedableRng as _};
 use schema::database::Record;
 use schema::kernel::Status;
 use schema::test::{CLOUD, GUEST, LAPTOP};
-use schema::{Name, Placement, Site, TopicName};
+use schema::{Name, OPERATOR, Placement, Site, TopicName};
 use tests::guests::prover::Check;
 use tests::guests::prover::bindings::verify::prover::prover::Proof;
-use tests::{Exit, Fault, Op, PLAIN, Sim, app, deploy, each_seed, locket};
+use tests::{Exit, Fault, Op, PLAIN, Reached, Sim, app, deploy, each_seed, locket};
 
 #[test]
 fn a_deploy_converges_every_host_on_the_declaration() {
@@ -107,26 +109,48 @@ fn a_host_created_again_converges_at_the_next_deploy() {
 /// The minimum time that a run of [`a_run_replays_identically_from_its_seed`] runs under faults.
 const FAULTED: Duration = Duration::from_secs(60);
 
+/// The longest a run of [`a_run_replays_identically_from_its_seed`] runs under faults before it
+/// deploys, so that its deploy begins at any point of the schedule.
+const BEFORE: Duration = Duration::from_secs(30);
+
 /// The recorded outcome of a run of [`a_run_replays_identically_from_its_seed`].
 #[derive(Debug, PartialEq)]
 struct Recorded {
     seed: u64,
     faults: Vec<Fault>,
-    /// How its deploy ended.
-    exit: Exit,
+    /// How its deploy ended: its exit, or its refusal, which a deploy cut off from the database
+    /// ends with.
+    exit: Result<Exit, String>,
     /// Every record of every topic in the declaration, by topic.
     topics: Vec<(TopicName, Vec<Record>)>,
 }
 
-/// Runs the canonical locket through a deploy of a changed system under faults drawn from the
-/// seed for at least [`FAULTED`], then heals it. Returns the recorded outcome.
+/// Runs the canonical locket under faults drawn from the seed for at least [`FAULTED`], with a
+/// deploy of a changed system that begins at a time drawn from the seed, then heals it and deploys
+/// again, which converges with each machine running its declared system. Returns the recorded
+/// outcome.
 async fn recorded() -> Recorded {
     let sim = Sim::new(locket()).await;
-    let faults = sim.faults(&[GUEST, CLOUD]);
+    let faults = sim.faults(&[OPERATOR, GUEST, CLOUD]);
     sim.nix().change(&GUEST);
+    let before = StdRng::seed_from_u64(sim.seed()).random_range(Duration::ZERO..BEFORE);
+    let deployed = async {
+        tokio::time::sleep(before).await;
+        sim.run(deploy()).await
+    };
     let faulted = tokio::time::sleep(FAULTED);
-    let (deployed, ()) = tokio::join!(sim.run(deploy()), faulted);
+    let (deployed, ()) = tokio::join!(deployed, faulted);
     let faults = faults.end().await;
+    sim.deploy().await;
+    for (host, declared) in sim.declaration().hosts {
+        let system = declared.system.map(|system| system.path);
+        let current = sim.host(&host).machine().state().current;
+        assert!(
+            system.is_none_or(|system| system == current),
+            "`{host}` runs {current}"
+        );
+    }
+    sim.count(&[Reached::ConfirmationCutOff]);
     sim.settled().await;
     let mut topics = Vec::new();
     for topic in sim.declaration().topics.into_keys() {
@@ -136,7 +160,7 @@ async fn recorded() -> Recorded {
     Recorded {
         seed: sim.seed(),
         faults,
-        exit: deployed.exit.expect("the deploy is not refused"),
+        exit: deployed.exit.map_err(|refusal| format!("{refusal:?}")),
         topics,
     }
 }

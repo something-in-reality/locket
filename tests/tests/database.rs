@@ -23,10 +23,12 @@ use schema::kernel::{Diagnostic, Ended, State, Status};
 use schema::native::{self, KERNEL};
 use schema::nix::{Build, BuildError, BuildStage, Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, HOSTNAME, LAPTOP};
-use schema::{Event as _, Hostname, Name, Placement, Report, Site, TopicName};
+use schema::{Event as _, Hostname, Name, OPERATOR, Placement, Report, Retention, Site, TopicName};
 use tests::guests::probe::bindings::test::probe::probe as guest;
 use tests::guests::probe::{Append, Read};
-use tests::{EPOCH, Exit, Ledger, PLAIN, Sim, Verb, app, each_seed, host, kernel, locket, placed};
+use tests::{
+    EPOCH, Exit, Ledger, PLAIN, Reached, Sim, Verb, app, each_seed, host, kernel, locket, placed,
+};
 use tokio_util::task::AbortOnDropHandle;
 
 /// A topic used by the tests. The operator is granted every topic, and an app that is granted
@@ -113,11 +115,14 @@ async fn notes(sim: &Sim) -> Vec<(Option<String>, Option<Vec<u8>>)> {
 fn every_acknowledged_append_is_stored_once_in_order() {
     each_seed(async || {
         let sim = Sim::new(replicated()).await;
-        let ledger = sim.ledger();
-        let faults = sim.faults(&[GUEST, CLOUD]);
+        let ledgers = [OPERATOR, GUEST].map(|site| sim.ledger(&site));
+        let faults = sim.faults(&[OPERATOR, GUEST, CLOUD]);
         tokio::time::sleep(Duration::from_secs(60)).await;
         faults.end().await;
-        sim.assert_ledger(ledger).await;
+        for ledger in ledgers {
+            sim.assert_ledger(ledger).await;
+        }
+        sim.count(&[Reached::PrimaryStoppedMidAppend, Reached::AppendFailed]);
     });
 }
 
@@ -125,19 +130,22 @@ fn every_acknowledged_append_is_stored_once_in_order() {
 fn a_follower_catches_up_after_a_partition() {
     each_seed(async || {
         let sim = Sim::new(replicated()).await;
-        let ledger = sim.ledger();
+        let ledger = sim.ledger(&OPERATOR);
         sim.partition(&CLOUD, &GUEST);
         tokio::time::sleep(Duration::from_secs(30)).await;
         sim.heal(&CLOUD, &GUEST);
         tokio::time::sleep(Duration::from_secs(10)).await;
         let acknowledged = ledger.stop();
-        assert!(!acknowledged.is_empty(), "the primary acknowledged appends");
+        assert!(
+            !acknowledged.counts.is_empty(),
+            "the primary acknowledged appends"
+        );
         tokio::time::sleep(BEGUN).await;
         sim.host(&CLOUD).lose().await;
         sim.configure(|locket| *locket = promoted());
         sim.deploy().await;
         let stored = sim.records(&Diagnostic::TOPIC).await;
-        assert_eq!(Ledger::found(&stored, &acknowledged), acknowledged);
+        assert_eq!(acknowledged.found(&stored), acknowledged.counts);
     });
 }
 
@@ -230,7 +238,7 @@ fn an_empty_primary_does_not_begin_while_a_follower_holds_events() {
 fn a_subscription_resumes_after_the_primary_is_lost_without_repeating() {
     each_seed(async || {
         let sim = Sim::new(replicated()).await;
-        let ledger = sim.ledger();
+        let ledger = sim.ledger(&OPERATOR);
         let log = sim.operator().database();
         let mut items = (log.subscribe(&Diagnostic::TOPIC, None, Start::All))
             .await
@@ -254,11 +262,12 @@ fn a_subscription_resumes_after_the_primary_is_lost_without_repeating() {
         }
         let acknowledged = ledger.stop();
         assert!(
-            !acknowledged.is_empty(),
+            !acknowledged.counts.is_empty(),
             "the database acknowledged appends"
         );
-        let counts = |read: &[Record]| Ledger::found(read, &acknowledged);
-        sim.until(async || (counts(&read.lock()).len() == acknowledged.len()).then_some(()))
+        let counts = |read: &[Record]| acknowledged.found(read);
+        let all = acknowledged.counts.len();
+        sim.until(async || (counts(&read.lock()).len() == all).then_some(()))
             .await;
         let read = read.lock().clone();
         let offsets: Vec<Offset> = read.iter().map(|record| record.offset).collect();
@@ -266,7 +275,7 @@ fn a_subscription_resumes_after_the_primary_is_lost_without_repeating() {
             offsets.windows(2).all(|two| two[0] < two[1]),
             "no item is repeated"
         );
-        assert_eq!(counts(&read), acknowledged);
+        assert_eq!(counts(&read), acknowledged.counts);
     });
 }
 
@@ -305,28 +314,66 @@ fn a_subscription_ends_as_soon_as_its_host_applies_a_declaration_naming_another_
 }
 
 #[test]
-fn every_host_reads_one_order() {
+fn a_promoted_follower_loses_only_the_events_after_its_offset() {
     each_seed(async || {
         let sim = Sim::new(replicated()).await;
-        let ledger = sim.ledger();
-        let faults = sim.faults(&[GUEST, CLOUD]);
+        let ledgers = [OPERATOR, GUEST].map(|site| sim.ledger(&site));
+        let faults = sim.faults(&[OPERATOR, GUEST, CLOUD]);
         tokio::time::sleep(Duration::from_secs(30)).await;
         faults.end().await;
-        drop(ledger);
-        tokio::time::sleep(Duration::from_secs(10)).await;
-        let mut orders = Vec::new();
-        for host in [GUEST, CLOUD] {
-            let log = sim.component(&kernel(host)).database();
-            let items = log.subscribe(&Diagnostic::TOPIC, None, Start::All).await;
-            let mut items = items.expect("admitted");
-            let mut order = Vec::new();
-            while let Some(Item::Event(record)) = items.next().await.transpose().expect("read") {
-                order.push((record.offset, record.key));
-            }
-            orders.push(order);
+        // The follower keeps what it has followed so far, wherever the faults left it.
+        sim.partition(&GUEST, &CLOUD);
+        let cut = sim.now().as_millis();
+        let acknowledged = ledgers.map(Ledger::stop);
+        let old = log(&sim).await;
+        for acknowledged in &acknowledged {
+            assert_eq!(acknowledged.found(&old), acknowledged.counts);
         }
-        assert_eq!(orders[1], orders[0]);
+        sim.host(&CLOUD).lose().await;
+        sim.heal(&GUEST, &CLOUD);
+        sim.configure(|locket| *locket = promoted());
+        sim.deploy().await;
+        let new = log(&sim).await.into_iter();
+        let (kept, appended): (Vec<Record>, Vec<Record>) =
+            new.partition(|record| u128::from(record.time) <= cut);
+        let offset = kept.last().map(|record| record.offset);
+        let stored = old.iter().filter(|record| u128::from(record.time) <= cut);
+        if stored.count() > kept.len() {
+            sim.reach(Reached::FollowerBehind);
+        }
+        let before = old
+            .into_iter()
+            .filter(|record| Some(record.offset) <= offset);
+        assert_eq!(
+            kept,
+            before.collect::<Vec<_>>(),
+            "the old primary's log to the offset"
+        );
+        let mut after = appended.iter().map(|record| record.offset);
+        assert!(
+            after.all(|appended| Some(appended) > offset),
+            "only later events follow"
+        );
+        let reached = [
+            Reached::PrimaryStoppedMidAppend,
+            Reached::AppendFailed,
+            Reached::FollowerBehind,
+        ];
+        sim.count(&reached);
     });
+}
+
+/// Returns each event the database keeps of each topic whose retention is not compaction, in the
+/// database's order.
+async fn log(sim: &Sim) -> Vec<Record> {
+    let mut log = Vec::new();
+    for (topic, retention) in sim.declaration().topics {
+        if retention != Retention::Compact {
+            log.extend(sim.records(&topic).await);
+        }
+    }
+    log.sort_by_key(|record| record.offset);
+    log
 }
 
 #[test]

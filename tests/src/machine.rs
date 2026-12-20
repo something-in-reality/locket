@@ -214,6 +214,12 @@ impl Machine {
         }
     }
 
+    /// Returns whether the rollback timer is armed, as it is while a switch in place awaits its
+    /// confirmation.
+    pub(crate) fn armed(&self) -> bool {
+        self.inner.lock().timer.is_some()
+    }
+
     /// Returns each operation that changed the machine, in order. Operations that only read
     /// state are not included.
     #[must_use]

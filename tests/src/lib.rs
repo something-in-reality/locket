@@ -29,6 +29,7 @@
 pub mod acme;
 mod bodies;
 mod clock;
+mod faults;
 mod fixture;
 pub mod guests;
 mod hosts;
@@ -58,8 +59,6 @@ use kernel::{Directories, Kernel, Message};
 use manifest::{Evaluation, Locket, SecretFile};
 use object_store::memory::InMemory;
 use parking_lot::{Mutex, MutexGuard};
-use rand::rngs::StdRng;
-use rand::{RngExt as _, SeedableRng as _};
 use rustls::pki_types::{CertificateDer, ServerName};
 use schema::database::{Database as _, Offset, Put, Record, Start, Subscription, Topic};
 use schema::declaration::{Declaration, Envelope, Platform};
@@ -73,6 +72,7 @@ use tokio_util::task::AbortOnDropHandle;
 
 pub use cli::{Exit, KeyAction, Refusal, Verb};
 pub use expect_test::expect;
+pub use faults::{Acknowledged, Fault, Faults, Ledger, Reached};
 pub use fixture::{HOSTS, PLAIN, RUNS, VM, deploy, guested, installed, kernel, placed};
 pub use hosts::Host;
 pub use internet::{CLIENT, Dns, SERVICES};
@@ -81,6 +81,7 @@ pub use nix::Nix;
 
 use crate::acme::{Directory, First, Trusted};
 use crate::clock::Paused;
+use crate::faults::Counts;
 use crate::hosts::{Hosts, Parts};
 use crate::internet::{CLIENTS, Internet, Net, Vendors};
 use crate::programs::Programs;
@@ -100,9 +101,6 @@ pub const EPOCH: Duration = Duration::from_secs(1_767_225_600);
 /// The canonical app's flake, which `flake.lock` locks as the input `site`. It builds the kernel
 /// guest `web`.
 const SITE: &str = "github:example/site";
-
-/// The component named by a ledger's lines.
-const LEDGER: &str = "ledger";
 
 /// The key file, in the root of the machine the command runs on.
 const KEY: &str = "key";
@@ -458,6 +456,7 @@ impl Builder {
             operator,
             database,
             vendors,
+            counts: Arc::default(),
             _internet: serving,
             directory,
         };
@@ -804,6 +803,8 @@ pub struct Sim {
     /// The database the operator's kernel runs, through which the simulation reads.
     database: Database,
     vendors: Arc<Vendors>,
+    /// The appends in flight of the simulation's ledgers, and the rare states its faults reached.
+    counts: Arc<Counts>,
     /// The internet's services, served until the simulation ends.
     _internet: AbortOnDropHandle<()>,
     directory: tempfile::TempDir,
@@ -1085,12 +1086,17 @@ impl Sim {
         shown
     }
 
-    /// Returns the endpoint id of `host` on the network.
-    fn id(&self, host: &Name) -> EndpointId {
-        EndpointId::from(self.root.child(&self.locket).child(host).id())
+    /// Returns the endpoint id of `site` on the network: a host's, or for [`schema::OPERATOR`] the
+    /// operator's, which the operator's kernel and each run of the command share.
+    fn id(&self, site: &Name) -> EndpointId {
+        let locket = self.root.child(&self.locket);
+        match *site == schema::OPERATOR {
+            true => EndpointId::from(locket.id()),
+            false => EndpointId::from(locket.child(site).id()),
+        }
     }
 
-    /// Partitions `a` from `b`.
+    /// Partitions `a` from `b`, each a host or the operator's site, [`schema::OPERATOR`].
     pub fn partition(&self, a: &Name, b: &Name) {
         self.hosts.network.partition(self.id(a), self.id(b));
     }
@@ -1100,26 +1106,14 @@ impl Sim {
         self.hosts.network.heal(self.id(a), self.id(b));
     }
 
-    /// Runs a schedule of faults over `hosts`, drawn from the seed, until [`Faults::end`].
+    /// Runs a schedule of faults over `sites`, drawn from the seed, until [`Faults::end`]. A site
+    /// is a host, or the operator's, [`schema::OPERATOR`], which the schedule partitions but never
+    /// stops.
     #[must_use]
-    pub fn faults(&self, hosts: &[Name]) -> Faults {
-        let applied: Arc<Mutex<Vec<Fault>>> = Arc::default();
-        let ids: BTreeMap<Name, EndpointId> = hosts
-            .iter()
-            .map(|host| (host.clone(), self.id(host)))
-            .collect();
-        let schedule = schedule(
-            Arc::clone(&self.hosts),
-            ids.clone(),
-            self.seed,
-            Arc::clone(&applied),
-        );
-        Faults {
-            hosts: Arc::clone(&self.hosts),
-            ids,
-            applied,
-            _schedule: AbortOnDropHandle::new(tokio::spawn(schedule)),
-        }
+    pub fn faults(&self, sites: &[Name]) -> Faults {
+        let ids = sites.iter().map(|site| (site.clone(), self.id(site)));
+        let (hosts, counts) = (Arc::clone(&self.hosts), Arc::clone(&self.counts));
+        Faults::new(hosts, ids.collect(), self.seed, counts)
     }
 
     /// Returns the host `host`, accessed as its machine.
@@ -1339,31 +1333,24 @@ impl Sim {
         .await;
     }
 
-    /// Starts appending a line as the operator every 100 ms, and records each acknowledged append.
+    /// Starts appending a line from `site` every 100 ms, and records each acknowledged append. The
+    /// operator's site, [`schema::OPERATOR`], appends from the operator's kernel. A host appends as
+    /// its kernel, while it runs, so the appends of a host that is not the primary are forwarded
+    /// to the primary.
     #[must_use]
-    pub fn ledger(&self) -> Ledger {
+    pub fn ledger(&self, site: &Name) -> Ledger {
         self.introduce();
-        let acknowledged: Arc<Mutex<Vec<u64>>> = Arc::default();
-        let recorded = Arc::clone(&acknowledged);
-        let database = self.database.client(Principal::Operator);
-        let topic = Topic::<Diagnostic, database::Client>::from(database);
-        let appending = tokio::spawn(async move {
-            for count in 0..u64::MAX {
-                let line = Diagnostic {
-                    component: Name::from_static(LEDGER),
-                    line: count.to_string(),
-                    lost: 0,
-                };
-                if topic.publish(&line).await.is_ok() {
-                    recorded.lock().push(count);
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        });
-        Ledger {
-            acknowledged,
-            _appending: AbortOnDropHandle::new(appending),
+        let counts = Arc::clone(&self.counts);
+        if *site == schema::OPERATOR {
+            let database = self.database.clone();
+            return Ledger::new(Principal::Operator, move || Some(database.clone()), counts);
         }
+        let author = Principal::Component(Placement {
+            component: native::KERNEL,
+            site: Site::Host(site.clone()),
+        });
+        let (hosts, host) = (Arc::clone(&self.hosts), site.clone());
+        Ledger::new(author, move || hosts.database(&host), counts)
     }
 
     /// Asserts that the database stores each line that `ledger` appended and the database
@@ -1376,10 +1363,27 @@ impl Sim {
         let acknowledged = ledger.stop();
         let records = self.records(&Diagnostic::TOPIC).await;
         assert_eq!(
-            Ledger::found(&records, &acknowledged),
-            acknowledged,
+            acknowledged.found(&records),
+            acknowledged.counts,
             "every acknowledged line is stored once, in order"
         );
+    }
+
+    /// Counts, for the soak, how often this run's faults and ledgers reached each of `states`.
+    /// Where `LOCKET_REACHED` names a file, it appends a line to it for each state: the test's
+    /// name, the state, and its count. `nix/soak` fails where a state's count, summed over the
+    /// seeds of a round, is zero.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the file cannot be written.
+    pub fn count(&self, states: &[Reached]) {
+        self.counts.write(states);
+    }
+
+    /// Counts `state`, which the test itself observed, once more, for [`Sim::count`].
+    pub fn reach(&self, state: Reached) {
+        self.counts.reach(state);
     }
 
     /// Returns the newest event for `key` once it records an ended attempt at `serial`, such as a
@@ -1668,145 +1672,5 @@ impl Tcp {
         *response.status_mut() = status;
         *response.headers_mut() = headers;
         response
-    }
-}
-
-/// Appends lines as the operator while a scenario runs, and records each acknowledged append.
-pub struct Ledger {
-    acknowledged: Arc<Mutex<Vec<u64>>>,
-    _appending: AbortOnDropHandle<()>,
-}
-
-impl Ledger {
-    /// Stops appending, and returns the count of each line whose append the database
-    /// acknowledged, in order.
-    #[must_use]
-    pub fn stop(self) -> Vec<u64> {
-        self.acknowledged.lock().clone()
-    }
-
-    /// Returns the count of each line of `acknowledged` that `records`, events of
-    /// `locket.diagnostic`, contain, in their order. It equals `acknowledged` where they contain
-    /// each acknowledged line once, in order.
-    #[must_use]
-    pub fn found(records: &[Record], acknowledged: &[u64]) -> Vec<u64> {
-        let lines = (records.iter().cloned())
-            .filter_map(|record| record.decode::<Diagnostic>().ok()?.value);
-        let counts = lines
-            .filter(|line| line.component.as_str() == LEDGER)
-            .filter_map(|line| line.line.parse().ok());
-        counts
-            .filter(|count| acknowledged.contains(count))
-            .collect()
-    }
-}
-
-impl fmt::Debug for Ledger {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Ledger")
-            .field("acknowledged", &self.acknowledged.lock().len())
-            .finish_non_exhaustive()
-    }
-}
-
-/// A fault applied by a schedule of faults.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Fault {
-    /// Two hosts were partitioned from each other.
-    Partition(Name, Name),
-    /// The partition between two hosts healed.
-    Heal(Name, Name),
-    /// A host stopped.
-    Stop(Name),
-    /// A host started again.
-    Start(Name),
-}
-
-/// A schedule of faults over some of a simulation's hosts, drawn from its seed, that runs until
-/// [`Faults::end`]. Every 200 ms to 2 s it applies one fault: it partitions two hosts, heals a
-/// partition, stops a host if none is stopped, or starts the stopped host.
-pub struct Faults {
-    hosts: Arc<Hosts>,
-    ids: BTreeMap<Name, EndpointId>,
-    applied: Arc<Mutex<Vec<Fault>>>,
-    _schedule: AbortOnDropHandle<()>,
-}
-
-impl fmt::Debug for Faults {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Faults")
-            .field("applied", &*self.applied.lock())
-            .finish_non_exhaustive()
-    }
-}
-
-impl Faults {
-    /// Ends the schedule, heals every partition between its hosts and starts each host it
-    /// stopped. Returns the applied faults, in order.
-    pub async fn end(self) -> Vec<Fault> {
-        let Faults {
-            hosts,
-            ids,
-            applied,
-            _schedule,
-        } = self;
-        drop(_schedule);
-        for a in ids.values() {
-            for b in ids.values() {
-                hosts.network.heal(*a, *b);
-            }
-        }
-        for host in ids.keys() {
-            if hosts.kernel(host).is_none() {
-                hosts.start(host).await;
-            }
-        }
-        applied.lock().clone()
-    }
-}
-
-/// Runs the schedule of faults over the hosts in `ids`, drawn from `seed`, and records each
-/// fault in `applied`.
-async fn schedule(
-    hosts: Arc<Hosts>,
-    ids: BTreeMap<Name, EndpointId>,
-    seed: u64,
-    applied: Arc<Mutex<Vec<Fault>>>,
-) {
-    let mut random = StdRng::seed_from_u64(seed ^ 0x6661_756c_7473);
-    let names: Vec<Name> = ids.keys().cloned().collect();
-    let mut partitioned: Vec<(Name, Name)> = Vec::new();
-    let mut stopped: Option<Name> = None;
-    loop {
-        let wait = random.random_range(200..2_000);
-        tokio::time::sleep(Duration::from_millis(wait)).await;
-        let fault = match random.random_range(0..4) {
-            0 if names.len() > 1 => {
-                let a = random.random_range(0..names.len());
-                let b = (a + random.random_range(1..names.len())) % names.len();
-                let (a, b) = (names[a].clone(), names[b].clone());
-                hosts.network.partition(ids[&a], ids[&b]);
-                partitioned.push((a.clone(), b.clone()));
-                Fault::Partition(a, b)
-            }
-            1 if !partitioned.is_empty() => {
-                let (a, b) = partitioned.remove(random.random_range(0..partitioned.len()));
-                hosts.network.heal(ids[&a], ids[&b]);
-                Fault::Heal(a, b)
-            }
-            2 if stopped.is_none() => {
-                let host = names[random.random_range(0..names.len())].clone();
-                hosts.stop(&host).await;
-                stopped = Some(host.clone());
-                Fault::Stop(host)
-            }
-            3 if stopped.is_some() => {
-                let host = stopped.take().expect("a host is stopped");
-                hosts.start(&host).await;
-                Fault::Start(host)
-            }
-            _ => continue,
-        };
-        applied.lock().push(fault);
     }
 }
