@@ -290,6 +290,11 @@ impl Machine {
         self.inner.lock().failing = true;
     }
 
+    /// Makes each activation from now on succeed, as before [`Machine::fail`].
+    pub fn succeed(&self) {
+        self.inner.lock().failing = false;
+    }
+
     /// Stops the host's kernel, boots the system named by the profile from its counted entry, and
     /// starts the kernel again. If counted boots fail ([`Machine::fail_boots`]), boots the system
     /// that was running instead. The boot empties `/run`, and on NixOS each path the host's

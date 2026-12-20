@@ -20,6 +20,7 @@ use schema::{Name, OPERATOR, Principal};
 use tokio_util::task::AbortOnDropHandle;
 
 use crate::hosts::Hosts;
+use crate::workload::Change;
 
 /// The component named by a ledger's lines.
 const LEDGER: &str = "ledger";
@@ -39,6 +40,35 @@ pub enum Reached {
     ConfirmationCutOff,
     /// A follower was promoted while it lacked events that the old primary had stored.
     FollowerBehind,
+    /// A workload drew a change of this kind.
+    Drawn(Change),
+    /// The files of a workload's change produced no declaration, so its deploy was refused
+    /// before anything changed, and the change was undone.
+    Invalid,
+    /// A deploy of a workload's change was refused for another cause, such as a database that
+    /// does not answer.
+    Refused,
+    /// A deploy of a workload's change failed.
+    Failed,
+    /// A deploy of a workload's change ended unfinished.
+    Unfinished,
+    /// A deploy of a workload's change ran longer than a person waits, and was interrupted.
+    Interrupted,
+}
+
+impl Reached {
+    /// Returns whether the state is only tallied: a soak does not require that its seeds reach
+    /// it, as it does every other state.
+    fn tallied(self) -> bool {
+        matches!(
+            self,
+            Reached::Invalid
+                | Reached::Refused
+                | Reached::Failed
+                | Reached::Unfinished
+                | Reached::Interrupted
+        )
+    }
 }
 
 /// What a simulation's ledgers and schedules of faults share: the appends in flight, and how
@@ -62,7 +92,8 @@ impl Counts {
     }
 
     /// Where [`REACHED`] names a file, appends to it a line for each of `states`: the name of the
-    /// test this thread runs, the state, and how often it was reached.
+    /// test this thread runs, the state, and how often it was reached, followed by `tallied` for
+    /// a state that a soak does not require to be reached ([`Reached::tallied`]).
     ///
     /// # Panics
     ///
@@ -78,7 +109,8 @@ impl Counts {
             .iter()
             .map(|state| {
                 let count = reached.get(state).copied().unwrap_or_default();
-                format!("{test} {state:?} {count}\n")
+                let tallied = if state.tallied() { " tallied" } else { "" };
+                format!("{test} {state:?} {count}{tallied}\n")
             })
             .collect();
         let file = std::fs::OpenOptions::new()
@@ -240,7 +272,10 @@ impl Schedule {
                 }
                 3 if stopped.is_some() => {
                     let host = stopped.take().expect("a host is stopped");
-                    self.hosts.start(&host).await;
+                    // A host lost or rebooted since it stopped has started again by itself.
+                    if self.hosts.kernel(&host).is_none() {
+                        self.hosts.start(&host).await;
+                    }
                     Some(Fault::Start(host))
                 }
                 4 => {

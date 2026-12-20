@@ -21,7 +21,8 @@ use tests::guests::prover::Check;
 use tests::guests::prover::bindings::verify::prover::prover::Proof;
 use tests::vendors::PROJECT;
 use tests::{
-    EPOCH, Exit, Fault, Op, PLAIN, Reached, Sim, app, deploy, each_seed, installed, locket,
+    EPOCH, Exit, Fault, Op, PLAIN, Reached, Sim, Workload, app, deploy, each_seed, installed,
+    locket,
 };
 
 #[test]
@@ -250,5 +251,40 @@ fn hosts_whose_clocks_disagree_by_minutes_deploy_renew_certificates_and_refresh_
         let audience = claims["aud"].as_str().expect("an audience");
         let admitted = sim.google().admits(audience, &second, sim.now());
         assert_eq!(admitted.as_deref(), claims["sub"].as_str());
+    });
+}
+
+/// The changes a run of [`a_locket_converges_once_healed_whatever_changes_were_deployed_under_faults`]
+/// draws.
+const CHANGES: usize = 10;
+
+/// The longest a person waits for a deploy of a change before interrupting it: longer than a
+/// deploy in which no host changes takes to end unfinished.
+const PATIENCE: Duration = Duration::from_secs(30 * 60);
+
+#[test]
+fn a_locket_converges_once_healed_whatever_changes_were_deployed_under_faults() {
+    each_seed(async || {
+        let sim = Workload::builder().start().await;
+        let mut workload = Workload::new(&sim);
+        let faults = sim.faults(&[OPERATOR, LAPTOP, GUEST, CLOUD]);
+        for _ in 0..CHANGES {
+            workload.change(&sim).await;
+            let deployed = sim.interrupt(deploy(), PATIENCE).await;
+            workload.deployed(&sim, deployed);
+        }
+        faults.end().await;
+        workload.heal(&sim);
+        sim.deploy().await;
+        for (host, declared) in sim.declaration().hosts {
+            let system = declared.system.map(|system| system.path);
+            let current = sim.host(&host).machine().state().current;
+            assert!(
+                system.is_none_or(|system| system == current),
+                "`{host}` runs {current}"
+            );
+        }
+        sim.settled().await;
+        sim.count(&Workload::REACHED);
     });
 }

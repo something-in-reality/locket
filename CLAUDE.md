@@ -654,7 +654,9 @@ diagnostics, and the standard library's documentation.
   wall clock by up to five minutes either way; the operator and the vendors keep the simulation's.
 - A test that runs the schedule of faults (`tests::Faults`) partitions sites, the operator's
   among them, stops hosts, and delays and drops messages, then heals everything and checks what
-  its name states. It counts the rare states its faults reached (`tests::Reached`).
+  its name states. It counts the rare states its faults reached (`tests::Reached`). The
+  workload's test (`tests::Workload`) deploys changes drawn from the seed under the schedule, each
+  one a person makes to the files, then heals everything, and the locket must converge.
 - A test changes things the way a person does: by changing that value or a file, then
   deploying. A test signs a declaration that no files produce only when its name explains what
   the files cannot express. A stand-in rejects what the real system would reject: a call it does
@@ -679,9 +681,9 @@ diagnostics, and the standard library's documentation.
   corpus. `--full` then runs `nix flake check`, the full proof and CI's: the package, the
   launcher's lint, the image on Linux, the app template and the nix checks.
 - `nix/soak [<rounds>] [<seconds>]` runs what the gate cannot afford: each round, the tests of
-  `tests` over three random seeds, and the schedule's tests over 1,000 with skewed clocks,
-  failing where they never reached a state they count; it prints the seeds of a run that fails.
-  Then each fuzz target runs beyond its corpus.
+  `tests` over three random seeds, the schedule's tests over 1,000 and the workload's over 100,
+  both with skewed clocks, failing where they never reached a state they count; it prints the
+  seeds of a run that fails. Then each fuzz target runs beyond its corpus.
 - `nix build .#default` builds the package (`locket`, `locketd`, the release).
 - The journal is under `~/notes/transcripts/003-locket/claude/`: the newest numbered file is the
   checkpoint, and briefs and reports are under `agents/`.

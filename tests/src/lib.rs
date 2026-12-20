@@ -16,6 +16,9 @@
 //! [`Sim::stranger`]), acts on a host as its machine ([`Sim::host`]), and reads the database
 //! ([`Sim::records`], [`Sim::table`], [`Sim::ended`]).
 //!
+//! A workload ([`Workload`]) draws from the seed the changes a person makes to the canonical
+//! locket, for a test to deploy one by one under the schedule of faults ([`Faults`]).
+//!
 //! Every key, the faults, the vendors and each component's randomness are derived from the seed;
 //! the clock is tokio's paused clock. A test runs in [`each_seed`], once for each seed in
 //! `LOCKET_SEEDS`, on a runtime whose randomness is drawn from the seed. A wait is [`Sim::until`],
@@ -43,6 +46,7 @@ mod programs;
 mod sockets;
 mod terminal;
 pub mod vendors;
+mod workload;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -84,6 +88,7 @@ pub use internet::{CLIENT, Dns, SERVICES};
 pub use invariants::Invariant;
 pub use machine::{FAILURE, Machine, Op};
 pub use nix::Nix;
+pub use workload::{Change, Workload};
 
 use crate::acme::{Directory, First, Trusted};
 use crate::clock::Paused;
