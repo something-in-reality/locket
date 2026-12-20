@@ -9,14 +9,14 @@
 use std::collections::VecDeque;
 use std::fmt;
 
+use locket::Process;
 use locket::proc::Command;
-use locket::{LINES, Process, tail};
 use serde::Deserialize;
 use wit_bindgen::{FutureReader, JoinHandle, StreamReader, StreamResult};
 
 use crate::{Error, Result};
 use locket::schema::kernel::Exit;
-use locket::schema::nix::Exited;
+use locket::schema::nix::{Exited, LINES, tail};
 
 /// The prefix of each line that contains a nix event.
 const PREFIX: &str = "@nix ";

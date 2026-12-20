@@ -159,6 +159,17 @@ pub enum BuildStage {
     Done(Result<(), BuildError>),
 }
 
+/// The number of lines of a program's standard error that its failure reports ([`tail`]).
+pub const LINES: usize = 25;
+
+/// Returns the last [`LINES`] of `lines` that are not blank, in order, one per line: the
+/// [`output`](Exited::output) of a program that failed.
+pub fn tail<'a>(lines: impl IntoIterator<Item = &'a str>) -> String {
+    let lines = lines.into_iter().filter(|line| !line.trim().is_empty());
+    let lines: Vec<&str> = lines.collect();
+    lines[lines.len().saturating_sub(LINES)..].join("\n")
+}
+
 /// A program that did not exit with status 0, and the last output it wrote to standard error.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema, thiserror::Error)]
 #[error(

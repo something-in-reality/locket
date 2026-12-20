@@ -29,9 +29,6 @@ use tokio::io::AsyncReadExt as _;
 
 use crate::Machine;
 
-/// The maximum number of lines of a program's standard error included in its failure.
-const LINES: usize = 10;
-
 /// The arguments for nix's feature flags, which precede each command's own arguments.
 const FEATURES: [&str; 2] = ["--extra-experimental-features", "nix-command flakes"];
 
@@ -305,22 +302,12 @@ impl Nix<'_> {
             return Err(Error::Exited(Exited {
                 program: shown,
                 status,
-                output: last(&err),
+                output: schema::nix::tail(String::from_utf8_lossy(&err).lines()),
             }));
         }
         read.map_err(failed)?;
         Ok((out, String::from_utf8_lossy(&err).into_owned()))
     }
-}
-
-/// Returns the last [`LINES`] non-blank lines of `written`.
-fn last(written: &[u8]) -> String {
-    let written = String::from_utf8_lossy(written);
-    let lines: Vec<&str> = written
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .collect();
-    lines[lines.len().saturating_sub(LINES)..].join("\n")
 }
 
 /// Returns `command` formatted for display.

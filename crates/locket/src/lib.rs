@@ -51,7 +51,7 @@ pub use schema;
 use schema::declaration::{Declaration, Envelope, System};
 use schema::identity::{Id, Locket};
 use schema::kernel::Exit;
-use schema::nix::Exited;
+use schema::nix::{Exited, tail};
 use schema::{Error, Result};
 
 #[expect(
@@ -313,16 +313,6 @@ impl TryFrom<host::Envelope> for Envelope {
             signature: envelope.signature,
         })
     }
-}
-
-/// The number of lines of a program's output that a failure reports ([`tail`]).
-pub const LINES: usize = 25;
-
-/// Returns the last [`LINES`] of `lines` that are not blank, in order, one per line.
-pub fn tail<'a>(lines: impl IntoIterator<Item = &'a str>) -> String {
-    let lines = lines.into_iter().filter(|line| !line.trim().is_empty());
-    let lines: Vec<&str> = lines.collect();
-    lines[lines.len().saturating_sub(LINES)..].join("\n")
 }
 
 impl proc::Command {
