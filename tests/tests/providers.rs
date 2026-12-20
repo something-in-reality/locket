@@ -2,6 +2,7 @@
 //! computed after it changes nothing, and it changes nothing the locket does not own.
 
 use std::assert_matches;
+use std::collections::BTreeSet;
 
 use http::Method;
 use manifest::{Bucket, Locket};
@@ -147,6 +148,8 @@ struct Vendor {
     writes: fn(&Sim) -> Vec<(Method, String)>,
     /// Returns what the vendor's failures did.
     failed: fn(&Sim) -> Failed,
+    /// Returns each thing the account has, by its kind and name.
+    things: fn(&Sim) -> BTreeSet<String>,
 }
 
 /// Cloudflare's stand-in.
@@ -154,6 +157,15 @@ const CLOUDFLARE: Vendor = Vendor {
     fail: |sim, failing| sim.cloudflare().fail(failing),
     writes: |sim| sim.cloudflare().writes(),
     failed: |sim| sim.cloudflare().failed(),
+    things: |sim| {
+        let cloudflare = sim.cloudflare();
+        let records = cloudflare.records.iter().map(|record| {
+            let (kind, name, content) = (&record["type"], &record["name"], &record["content"]);
+            format!("record {kind} {name} {content}")
+        });
+        let settings = cloudflare.settings.keys().map(|id| format!("setting {id}"));
+        records.chain(settings).collect()
+    },
 };
 
 /// GitHub's stand-in.
@@ -161,13 +173,49 @@ const GITHUB: Vendor = Vendor {
     fail: |sim, failing| sim.github().fail(failing),
     writes: |sim| sim.github().writes(),
     failed: |sim| sim.github().failed(),
+    things: |sim| {
+        let github = sim.github();
+        let named = |kind: &str, names: &mut dyn Iterator<Item = &String>| {
+            names
+                .map(|name| format!("{kind} {name}"))
+                .collect::<Vec<_>>()
+        };
+        let mut things = named("repository", &mut github.repositories.keys());
+        things.extend(named("member", &mut github.members.keys()));
+        things.extend(named("invitation", &mut github.invitations.keys()));
+        things.into_iter().collect()
+    },
 };
 
-/// Google's stand-in.
+/// Google's stand-in. Its things include each upload in progress, and exclude the objects that
+/// hosts write: those of a bucket that exists and is not a staging bucket, labelled with a host.
 const GOOGLE_CLOUD: Vendor = Vendor {
     fail: |sim, failing| sim.google().fail(failing),
     writes: |sim| sim.google().writes(),
     failed: |sim| sim.google().failed(),
+    things: |sim| {
+        let google = sim.google();
+        let compute = google.compute.iter().flat_map(|(collection, resources)| {
+            resources
+                .keys()
+                .map(move |name| format!("{collection} {name}"))
+        });
+        let buckets = google.buckets.keys().map(|name| format!("bucket {name}"));
+        let staging = |bucket: &String| {
+            let labels = google.buckets.get(bucket).map(|bucket| &bucket["labels"]);
+            labels.is_none_or(|labels| labels.get("locket-host").is_some())
+        };
+        let objects = google.objects.keys();
+        let objects = objects.filter(|(bucket, _)| staging(bucket));
+        let objects = objects.map(|(bucket, name)| format!("object {bucket}/{name}"));
+        let uploads = google.uploads.values();
+        let uploads = uploads.map(|(bucket, name, _)| format!("upload {bucket}/{name}"));
+        let pools = google.pools.keys().map(|id| format!("pool {id}"));
+        let providers = google.providers.keys();
+        let providers = providers.map(|(pool, id)| format!("provider {pool}/{id}"));
+        let things = compute.chain(buckets).chain(objects).chain(uploads);
+        things.chain(pools).chain(providers).collect()
+    },
 };
 
 /// Returns the lines of a plan of `sim`'s locket that change something.
@@ -191,18 +239,28 @@ fn within(writes: &[(Method, String)], planned: &[(Method, String)]) -> bool {
 /// Deploys the locket of the simulation that `start` starts undeclared, once where `vendor` does
 /// not fail and once where it fails as drawn from the seed ([`Failing::drawn`]). Asserts that the
 /// deploy through the failures converges, writes to the vendor only what the other deploy wrote,
-/// and leaves nothing to plan, and that the vendor refused a request, paged a listing and, where
-/// `operated`, answered a poll of a running operation.
+/// leaves the account with the same things as the other deploy, so that nothing it staged is
+/// left behind, and leaves nothing to plan, and that the vendor refused a request, paged a
+/// listing and, where `operated`, answered a poll of a running operation.
 async fn converges_through(vendor: &Vendor, operated: bool, start: impl AsyncFn() -> Sim) {
     let calm = start().await;
     calm.deploy().await;
     let written = (vendor.writes)(&calm);
+    let had = (vendor.things)(&calm);
     drop(calm);
     let sim = start().await;
     (vendor.fail)(&sim, Failing::drawn(sim.seed()));
     sim.deploy().await;
     let writes = (vendor.writes)(&sim);
     assert!(within(&writes, &written), "{writes:?} beyond {written:?}");
+    let has = (vendor.things)(&sim);
+    let left: Vec<&String> = has.difference(&had).collect();
+    let missing: Vec<&String> = had.difference(&has).collect();
+    assert_eq!(
+        (left, missing),
+        (Vec::new(), Vec::new()),
+        "left behind, and missing"
+    );
     assert_eq!(planned(&sim).await, Vec::<String>::new());
     let failed = (vendor.failed)(&sim);
     let polled = !operated || failed.running > 0;
