@@ -42,6 +42,16 @@ pub enum Refusal {
         /// The Mac that runs it.
         mac: Name,
     },
+    /// The files make the database's host one that is neither the running declaration's nor
+    /// one of its replicas: its store does not follow the primary's, so as the primary it would
+    /// begin another history.
+    #[error("cannot move the database from `{from}` to `{to}`, which is not its replica")]
+    Unreplicated {
+        /// The running declaration's database host.
+        from: Name,
+        /// The host the files make the database's.
+        to: Name,
+    },
     /// This machine is not a host of any locket, and `-C` was not given.
     #[error("this machine is not a host of any locket")]
     Unfound,
@@ -88,6 +98,9 @@ impl Refusal {
             Refusal::Uncreated { guest, mac } => Some(format!(
                 "create `{guest}` first: on `{mac}`, run `locket key credential {guest} \
                  /run/secrets/{guest}.cred`, then switch `{mac}`"
+            )),
+            Refusal::Unreplicated { to, .. } => Some(format!(
+                "give `{to}` the role `replica` and deploy, then move the role `database` to it"
             )),
             Refusal::Manifest(error) => error.help(),
             _ => None,

@@ -325,6 +325,7 @@ impl Plan {
             &observed.serials,
             &prepared.directory.locket,
         )?;
+        moved(observed.declaration(), &prepared.directory.locket)?;
         let declared = &prepared.declared;
         let machines = providers
             .plan(providers.configured(MACHINE, &declared.machines))
@@ -596,6 +597,33 @@ pub(crate) fn first(
         }
     }
     Ok(())
+}
+
+/// Checks that a deploy keeps the database's one history: the database's host of `locket` is
+/// the `running` declaration's or one of its replicas, whose store follows the primary's. Any
+/// other host holds none of the primary's events, or another history.
+///
+/// # Errors
+///
+/// Returns [`Refusal::Unreplicated`] for a database's host that is neither, if a declaration
+/// runs.
+pub(crate) fn moved(
+    running: Option<&Declaration>,
+    locket: &manifest::Locket,
+) -> Result<(), Refusal> {
+    let Some(running) = running else {
+        return Ok(());
+    };
+    let moved = locket
+        .with(Role::Database)
+        .find(|host| **host != running.database && !running.replicas.contains(host));
+    match moved {
+        Some(host) => Err(Refusal::Unreplicated {
+            from: running.database.clone(),
+            to: host.clone(),
+        }),
+        None => Ok(()),
+    }
 }
 
 /// Returns the Mac whose guest `host` of `locket` is, or `None` for a host that is not a guest.
@@ -941,7 +969,7 @@ mod tests {
     use schema::test::{CLOUD, GUEST, LAPTOP, SITE, cache_key};
     use serde_json::json;
 
-    use super::{Late, addresses, changes, first, outcome, reached, unsafe_granted};
+    use super::{Late, addresses, changes, first, moved, outcome, reached, unsafe_granted};
     use crate::Refusal;
     use crate::deploy::Observed;
     use crate::line::{Line, Mark};
@@ -1094,5 +1122,23 @@ mod tests {
         assert_matches!(first(Some(&running), &BTreeMap::new(), &locket), Ok(()));
         let unguested = manifest::test::locket();
         assert_matches!(first(None, &BTreeMap::new(), &unguested), Ok(()));
+    }
+
+    #[test]
+    fn a_deploy_that_moves_the_database_to_a_host_that_is_not_its_replica_is_refused() {
+        let mut running = schema::test::declaration();
+        let mut locket = manifest::test::locket();
+        let cloud = locket.hosts.get_mut(&CLOUD).expect("the database's host");
+        cloud.roles.remove(&manifest::Role::Database);
+        let guest = locket.hosts.get_mut(&GUEST).expect("a Linux host");
+        guest.roles.insert(manifest::Role::Database);
+        assert_matches!(
+            moved(Some(&running), &locket),
+            Err(Refusal::Unreplicated { from, to }) if from == CLOUD && to == GUEST
+        );
+        assert_matches!(moved(None, &locket), Ok(()));
+        assert_matches!(moved(Some(&running), &manifest::test::locket()), Ok(()));
+        running.replicas.push(GUEST);
+        assert_matches!(moved(Some(&running), &locket), Ok(()));
     }
 }
