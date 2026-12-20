@@ -388,6 +388,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_stream_its_reader_drops_is_dropped_by_its_writer_while_it_has_nothing_to_write() {
+        for (a, b) in pairs().await {
+            let (kept, dropped) = oneshot::channel::<()>();
+            let idle = futures::stream::pending().map(move |chunk: schema::Result<Bytes>| {
+                let _kept = &kept;
+                chunk
+            });
+            answering(&b, |message| {
+                drop(message.streams);
+                Some(Message::from(Vec::new()))
+            });
+            let message = Message {
+                value: Vec::new(),
+                streams: vec![idle.boxed()],
+            };
+            let called = timeout(STEP, a.call(b.id(), message)).await;
+            assert_matches!(called, Ok(Ok(_)), "the call is answered in time");
+            let dropped = timeout(STEP, dropped).await;
+            assert_matches!(dropped, Ok(Err(_)), "the writer drops the stream in time");
+        }
+    }
+
+    #[tokio::test]
     async fn a_streams_chunks_arrive_as_frames_none_empty() {
         for (a, b) in pairs().await {
             let (read, chunks) = oneshot::channel();

@@ -677,8 +677,9 @@ pub(crate) fn framed(head: &MessageHead) -> Result<Bytes> {
 }
 
 /// Opens a stream on `connection`, named by the message's stream `id` and `index`, and writes
-/// `pipe` to it ([`write_stream`]). Finishes the stream once it is written, and otherwise leaves
-/// it to be reset as it is dropped.
+/// `pipe` to it ([`write_stream`]) until the pipe ends, the reader stops the stream, or the
+/// connection closes, whichever is first. Drops the pipe then, so its producer stops even while
+/// it has nothing to write. Finishes the stream once it is written.
 async fn send_stream(
     connection: Connection,
     id: StreamId,
@@ -688,12 +689,17 @@ async fn send_stream(
     let Ok(send) = connection.open_uni().await else {
         return;
     };
+    let stopped = send.stopped();
     let name = StreamName {
         message: u64::from(id),
         index,
     };
     let mut frames = FramedWrite::new(send, codec());
-    if write_stream(&mut frames, name, pipe).await.is_ok() {
+    let written = tokio::select! {
+        written = write_stream(&mut frames, name, pipe) => written.is_ok(),
+        _ = stopped => false,
+    };
+    if written {
         drop(frames.into_inner().finish());
     }
 }
