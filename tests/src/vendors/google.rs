@@ -475,10 +475,14 @@ impl Google {
         }
     }
 
-    /// Responds to a Security Token Service token exchange (RFC 8693). A JWT that a pool's
-    /// provider accepts for the provider's audience is exchanged for an access token of the
-    /// principal of its subject in the pool.
-    pub(super) fn exchange(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
+    /// Responds to a Security Token Service token exchange (RFC 8693) at `now`. A JWT that a
+    /// pool's provider accepts for the provider's audience at `now` is exchanged for an access
+    /// token of the principal of its subject in the pool.
+    pub(super) fn exchange(
+        &mut self,
+        request: &http::Request<Bytes>,
+        now: Duration,
+    ) -> http::Response<Bytes> {
         let form: BTreeMap<String, String> = url::form_urlencoded::parse(request.body())
             .into_owned()
             .collect();
@@ -497,7 +501,7 @@ impl Google {
         if !(self.providers.get(&(pool.to_owned(), provider.to_owned()))).is_some_and(active) {
             return refused("the audience's provider does not exist");
         }
-        let Some(subject) = self.admits(audience, field("subject_token")) else {
+        let Some(subject) = self.admits(audience, field("subject_token"), now) else {
             return refused("the provider does not admit the token");
         };
         let principal = format!(
@@ -517,10 +521,12 @@ impl Google {
         )
     }
 
-    /// Returns the subject of `token` if the provider that `audience` names admits it: the token
-    /// is signed by a key of the provider, names the audience, is issued by the provider's issuer,
-    /// and meets the provider's attribute condition.
-    pub fn admits(&self, audience: &str, token: &str) -> Option<String> {
+    /// Returns the subject of `token` if the provider that `audience` names admits it at `now`,
+    /// measured from the Unix epoch: the token is signed by a key of the provider, names the
+    /// audience, is issued by the provider's issuer, has not expired, and meets the provider's
+    /// attribute condition.
+    #[must_use]
+    pub fn admits(&self, audience: &str, token: &str, now: Duration) -> Option<String> {
         let prefix = format!("//iam.googleapis.com/{}/", pools());
         let (pool, provider) = audience.strip_prefix(&prefix)?.split_once("/providers/")?;
         self.pools.get(pool).filter(|pool| active(pool))?;
@@ -528,7 +534,7 @@ impl Google {
             .providers
             .get(&(pool.to_owned(), provider.to_owned()))
             .filter(|provider| active(provider))?;
-        admitted(existing, audience, token)
+        admitted(existing, audience, token, now)
     }
 
     /// Returns the policy of `bucket`. Until a policy is set, it grants nothing.
@@ -754,11 +760,11 @@ fn signed(assertion: &str) -> Option<Value> {
     read(claims)
 }
 
-/// Returns the subject of `token` if `provider` accepts it for `audience`. The token must be a
-/// JWT whose `kid` names a key in the provider's JWKS, whose ES256 signature that key verifies,
-/// whose issuer is the provider's issuer, whose audience is `audience`, and whose subject meets the
-/// provider's attribute condition ([`conditioned`]).
-fn admitted(provider: &Value, audience: &str, token: &str) -> Option<String> {
+/// Returns the subject of `token` if `provider` accepts it for `audience` at `now`. The token must
+/// be a JWT whose `kid` names a key in the provider's JWKS, whose ES256 signature that key
+/// verifies, whose issuer is the provider's issuer, whose audience is `audience`, which expires
+/// after `now`, and whose subject meets the provider's attribute condition ([`conditioned`]).
+fn admitted(provider: &Value, audience: &str, token: &str, now: Duration) -> Option<String> {
     let mut parts = token.split('.');
     let (header, claims, signature) = (parts.next()?, parts.next()?, parts.next()?);
     let decoded = |part: &str| URL_SAFE_NO_PAD.decode(part).ok();
@@ -778,8 +784,11 @@ fn admitted(provider: &Value, audience: &str, token: &str) -> Option<String> {
         .verify(signed.as_bytes(), &decoded(signature)?);
     let named = claims["aud"] == audience || claims["aud"] == format!("https:{audience}");
     let issued = claims["iss"] == oidc["issuerUri"];
+    let unexpired = claims["exp"]
+        .as_u64()
+        .is_some_and(|expires| now.as_secs() < expires);
     let subject = claims["sub"].as_str()?;
-    (verified.is_ok() && named && issued && conditioned(provider, subject))
+    (verified.is_ok() && named && issued && unexpired && conditioned(provider, subject))
         .then(|| subject.to_owned())
 }
 

@@ -301,16 +301,21 @@ fn a_writers_key_mints_no_token_for_another_writer() {
         let mut writers = providers.iter();
         let (ours, (our_audience, issuer)) = writers.next().expect("two providers");
         let (theirs, (their_audience, _)) = writers.next().expect("two providers");
+        let now = sim.now();
         let token = |signer: &str, subject: &str, audience: &str| {
-            let claims = Claims::new(issuer.clone(), subject.to_owned(), audience.to_owned(), 0);
+            let (subject, audience) = (subject.to_owned(), audience.to_owned());
+            let claims = Claims::new(issuer.clone(), subject, audience, now.as_secs());
             identity::token(&key(signer), &claims)
         };
         let google = sim.google();
         let own = token(theirs, theirs, their_audience);
-        assert_eq!(google.admits(their_audience, &own), Some(theirs.clone()));
+        assert_eq!(
+            google.admits(their_audience, &own, now),
+            Some(theirs.clone())
+        );
         for audience in [their_audience, our_audience] {
             let forged = token(ours, theirs, audience);
-            assert_eq!(google.admits(audience, &forged), None, "{audience}");
+            assert_eq!(google.admits(audience, &forged, now), None, "{audience}");
         }
     });
 }

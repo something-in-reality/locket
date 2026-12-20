@@ -636,7 +636,7 @@ impl Google {
             }
             "cloudresourcemanager.googleapis.com" => absent(path),
             "iam.googleapis.com" => self.iam(request),
-            "sts.googleapis.com" => self.exchange(request),
+            "sts.googleapis.com" => self.exchange(request, now),
             _ => self.storage(request),
         }
     }

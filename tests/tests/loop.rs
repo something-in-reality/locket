@@ -1,20 +1,28 @@
 //! The five ideas, end to end: a deploy converges every host on the same declaration, a request
 //! returns the same result wherever its handler runs, and a recreated host converges at the next
-//! deploy.
+//! deploy, whatever each host's clock reads.
 
 use std::assert_matches;
 use std::cell::RefCell;
+use std::path::Path;
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use manifest::{Bucket, Locket};
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use schema::database::Record;
 use schema::kernel::Status;
-use schema::test::{CLOUD, GUEST, LAPTOP};
-use schema::{Name, OPERATOR, Placement, Site, TopicName};
+use schema::test::{CLOUD, GUEST, HOSTNAME, LAPTOP};
+use schema::{Hostname, Name, OPERATOR, Placement, Site, TopicName};
+use tests::acme::First;
 use tests::guests::prover::Check;
 use tests::guests::prover::bindings::verify::prover::prover::Proof;
-use tests::{Exit, Fault, Op, PLAIN, Reached, Sim, app, deploy, each_seed, locket};
+use tests::vendors::PROJECT;
+use tests::{
+    EPOCH, Exit, Fault, Op, PLAIN, Reached, Sim, app, deploy, each_seed, installed, locket,
+};
 
 #[test]
 fn a_deploy_converges_every_host_on_the_declaration() {
@@ -194,4 +202,53 @@ fn a_run_replays_identically_from_its_seed() {
         assert_eq!(first, second, "the run of seed {seed}");
     }
     assert_eq!(first.len(), second.len());
+}
+
+#[test]
+fn hosts_whose_clocks_disagree_by_minutes_deploy_renew_certificates_and_refresh_tokens() {
+    each_seed(async || {
+        let relayed = Locket {
+            relay: Some(Hostname::from_static("relay.example.org")),
+            ..installed()
+        };
+        let backups = Bucket {
+            vendor: Name::from_static("google-cloud"),
+            account: PROJECT.to_owned(),
+            directory: "/run/secrets/buckets/backups".to_owned(),
+            path: "buckets/backups".to_owned(),
+        };
+        let sim = Sim::builder(relayed)
+            .acme(First::Ending)
+            .evaluate(&CLOUD, |evaluation| {
+                evaluation.buckets.insert("backups".to_owned(), backups);
+            })
+            .skewed()
+            .start()
+            .await;
+        let ending = EPOCH + Duration::from_secs(24 * 60 * 60);
+        let renewed = async || {
+            let tls = sim.tcp(443).await.tls(HOSTNAME.as_str()).await.ok()?;
+            let (_, leaf) = x509_parser::parse_x509_certificate(tls.presented()?).ok()?;
+            let expires = leaf.validity().not_after.timestamp();
+            (u64::try_from(expires).ok()? > ending.as_secs()).then_some(())
+        };
+        sim.until(renewed).await;
+        let cloud = sim.host(&CLOUD);
+        let token = || {
+            let mut files = cloud.files("run/secrets");
+            files.remove(Path::new("buckets/backups/token"))
+        };
+        let first = sim.until(async || token()).await;
+        tokio::time::sleep(Duration::from_secs(30 * 60)).await;
+        let second = sim
+            .until(async || token().filter(|token| *token != first))
+            .await;
+        let second = String::from_utf8(second).expect("a token");
+        let claims = second.split('.').nth(1).expect("a token's claims");
+        let claims = URL_SAFE_NO_PAD.decode(claims).expect("base64url");
+        let claims: serde_json::Value = serde_json::from_slice(&claims).expect("JSON");
+        let audience = claims["aud"].as_str().expect("an audience");
+        let admitted = sim.google().admits(audience, &second, sim.now());
+        assert_eq!(admitted.as_deref(), claims["sub"].as_str());
+    });
 }

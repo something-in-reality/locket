@@ -105,6 +105,10 @@ pub const WAIT: Duration = Duration::from_secs(30 * 60);
 /// reads before it checks only what it does not read.
 const READ: Duration = Duration::from_secs(5 * 60);
 
+/// The environment variable that, while set, skews every simulation's clocks
+/// ([`Builder::skewed`]).
+const SKEWED: &str = "LOCKET_SKEW";
+
 /// The time a simulation's clocks begin at: 2026-01-01T00:00:00Z.
 pub const EPOCH: Duration = Duration::from_secs(1_767_225_600);
 
@@ -295,6 +299,7 @@ pub struct Builder {
     acme: First,
     undeclared: bool,
     iroh: bool,
+    skewed: bool,
 }
 
 impl fmt::Debug for Builder {
@@ -304,6 +309,7 @@ impl fmt::Debug for Builder {
             .field("acme", &self.acme)
             .field("undeclared", &self.undeclared)
             .field("iroh", &self.iroh)
+            .field("skewed", &self.skewed)
             .finish_non_exhaustive()
     }
 }
@@ -374,6 +380,16 @@ impl Builder {
     /// uses it runs in real time ([`in_real_time`]).
     pub fn iroh(self) -> Builder {
         Builder { iroh: true, ..self }
+    }
+
+    /// Skews each host's wall clock from the simulation's by an offset drawn from the seed and
+    /// the host's name, within five minutes either way. The operator's and the vendors' clocks
+    /// are the simulation's. Every simulation is skewed while `LOCKET_SKEW` is set.
+    pub fn skewed(self) -> Builder {
+        Builder {
+            skewed: true,
+            ..self
+        }
     }
 
     /// Starts each host a person installs, each machine running its image's system, and, unless
@@ -458,6 +474,7 @@ impl Builder {
             release: release.clone(),
             seed,
             clock: Paused::new(EPOCH),
+            skewed: self.skewed || std::env::var_os(SKEWED).is_some(),
             nix: nix.clone(),
             vendors: Arc::clone(&vendors),
             net: Arc::clone(&net),
@@ -1005,6 +1022,7 @@ impl Sim {
             acme: First::Lasting,
             undeclared: false,
             iroh: false,
+            skewed: false,
         }
     }
 
@@ -1042,6 +1060,8 @@ impl Sim {
     /// Checks each [`Invariant`] that the test does not break on purpose ([`Sim::breaks`]). The
     /// rules read from the database are checked only if the operator reads its topics within
     /// [`READ`], as it does unless the test left the primary stopped or cut off.
+    /// [`Invariant::ActivatedOnce`] attributes each activation by the time of the primary's switch
+    /// events, so it is not checked where the hosts' clocks are skewed.
     ///
     /// # Panics
     ///
@@ -1059,7 +1079,17 @@ impl Sim {
             Some((diagnostics, switches, certificates)) => {
                 breaches.extend(invariants::panicked(&diagnostics, &release_components()));
                 let activations = self.hosts.activations();
-                breaches.extend(invariants::activated_twice(&switches, &activations));
+                match self.hosts.skewed {
+                    true => eprintln!(
+                        "note: the hosts' clocks are skewed, so `{:?}`, which compares the \
+                         primary's times with the simulation's, is not checked",
+                        Invariant::ActivatedOnce
+                    ),
+                    false => {
+                        let twice = invariants::activated_twice(&switches, &activations);
+                        breaches.extend(twice);
+                    }
+                }
                 breaches.extend(invariants::authors(&certificates));
             }
             None => eprintln!(
