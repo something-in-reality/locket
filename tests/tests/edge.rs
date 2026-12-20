@@ -21,8 +21,9 @@ use proxy_header::{ParseConfig, ProxyHeader};
 use schema::certificate::Certificate;
 use schema::declaration::{Forward, Tls};
 use schema::edge::Destination;
+use schema::kernel::Diagnostic;
 use schema::test::{CLOUD, GUEST, HOSTNAME, SITE};
-use schema::{Hostname, Name};
+use schema::{Event as _, Hostname, Name};
 use tests::acme::{self, First};
 use tests::{Sim, Tcp, each_seed, installed};
 
@@ -407,6 +408,34 @@ fn a_unit_reaches_a_listed_destination_through_the_proxy_from_an_edge() {
         assert_eq!(proxy.read(2).await, b"\r\n");
         let tls = proxy.tls("api.github.com").await;
         assert!(tls.expect("the vendor answers TLS").presented().is_some());
+    });
+}
+
+// The instance of `edge` that a new one replaces holds the proxy's port until it stops, as
+// another program of the host does here.
+#[test]
+fn the_proxy_listens_once_another_program_frees_its_port() {
+    each_seed(async || {
+        let sim = egress(&["api.github.com:443"]).await;
+        let guest = sim.host(&GUEST);
+        guest.stop().await;
+        let held = sim.hold(&GUEST, PROXY).await;
+        guest.start().await;
+        let refused = format!("failed to listen on port {PROXY}");
+        sim.until(async || {
+            let lines = sim.records(&Diagnostic::TOPIC).await.into_iter();
+            let mut lines = lines.filter_map(|record| record.decode::<Diagnostic>().ok()?.value);
+            lines
+                .any(|line| line.line.starts_with(&refused))
+                .then_some(())
+        })
+        .await;
+        drop(held);
+        let token = token(&sim).await;
+        let authorized = authorization(UNIT.as_str(), &token);
+        let head = format!("CONNECT api.github.com:443 HTTP/1.1\r\n{authorized}\r\n");
+        let (status, _) = connect(&sim, &head).await;
+        assert_eq!(status, "HTTP/1.1 200 Connection Established\r\n");
     });
 }
 

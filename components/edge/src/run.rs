@@ -2,12 +2,14 @@
 //! they arrive, and, on the orderer, the orders.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::future::pending;
+use std::pin::pin;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use backon::{BackoffBuilder as _, ConstantBuilder, ExponentialBackoff, ExponentialBuilder};
 use futures::StreamExt as _;
-use futures::channel::mpsc::{self, UnboundedReceiver};
+use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use futures::future::{Either, select};
 use instant_acme::Account;
 use locket::schema::certificate::Certificate;
@@ -44,42 +46,64 @@ const ORDERS: ExponentialBuilder = ExponentialBuilder::new()
 /// services, the public ports where it is an edge, the certificates, and the orders where it is
 /// the orderer. In the operator's kernel it only sends requests, through its exports.
 ///
-/// Returns the error that ended it.
+/// Returns the error that ended it: the serving's or the orders', each of which follows the
+/// certificates, so that the kernel restarts the component and both follow them again.
 pub(crate) async fn run() -> Error {
     let host = match locket::optional_setting::<Name>(setting::HOST) {
         Ok(Some(host)) => host,
         Ok(None) => return pending().await,
         Err(error) => return error,
     };
-    loopback(proxy::PROXY, proxy::listen);
-    loopback(relay::RELAY_ACCESS, relay::listen);
-    match serve(host).await {
+    wit_bindgen::spawn_local(loopback());
+    let (wake, woken) = mpsc::unbounded();
+    let ended = match select(pin!(serve(host, wake)), pin!(order(woken))).await {
+        Either::Left((ended, _)) | Either::Right((ended, _)) => ended,
+    };
+    match ended {
         Ok(never) => match never {},
         Err(error) => error,
     }
 }
 
-/// Listens on the loopback port of `setting` with `listen`, or reports why it does not.
-fn loopback(
-    setting: &str,
-    listen: fn(u16) -> std::result::Result<(), wasip3::sockets::types::ErrorCode>,
-) {
-    match locket::setting::<u16>(setting) {
-        Ok(port) => {
-            if let Err(code) = listen(port) {
-                eprintln!("failed to listen on port {port} (`{setting}`): {code}");
+/// Listens on a port, and serves each connection to it.
+type Listen = fn(u16) -> std::result::Result<(), wasip3::sockets::types::ErrorCode>;
+
+/// The services of every host's loopback address: the setting of each one's port, and how it
+/// listens.
+const LOOPBACK: [(&str, Listen); 2] = [
+    (proxy::PROXY, proxy::listen),
+    (relay::RELAY_ACCESS, relay::listen),
+];
+
+/// Listens on the port of each service of [`LOOPBACK`], before any declaration, and again after
+/// each of [`LISTENS`] while a port is held, as by the instance this one replaces.
+async fn loopback() {
+    let ports: Vec<(u16, Listen)> = (LOOPBACK.iter())
+        .filter_map(|&(setting, listen)| match locket::setting::<u16>(setting) {
+            Ok(port) => Some((port, listen)),
+            Err(error) => {
+                eprintln!("no loopback port: {error}");
+                None
             }
-        }
-        Err(error) => eprintln!("no loopback port: {error}"),
+        })
+        .collect();
+    let mut listening = BTreeSet::new();
+    let mut listens = LISTENS.build();
+    while !listen(&ports, &mut listening) {
+        let wait = listens.next().expect("the waits between listens never end");
+        locket::sleep(wait).await;
     }
 }
 
-/// Serves each declaration and certificate as it arrives, as `host`.
-async fn serve(host: Name) -> Result<std::convert::Infallible> {
+/// Serves each declaration and certificate as it arrives, as `host`, and sends to `wake` as it
+/// serves each declaration.
+///
+/// # Errors
+///
+/// Returns the error of the declarations or the certificates that ends it.
+async fn serve(host: Name, wake: UnboundedSender<()>) -> Result<Infallible> {
     let mut declarations = locket::declarations()?;
     let mut certificates = Topic::<Certificate>::new().follow().await?;
-    let (wake, woken) = mpsc::unbounded();
-    wit_bindgen::spawn_local(order(woken));
     let mut listening = BTreeSet::new();
     let mut declaration = declarations.next().await?.declaration.clone();
     loop {
@@ -96,7 +120,8 @@ async fn serve(host: Name) -> Result<std::convert::Infallible> {
         });
         let served = state::served().expect("a declaration is served");
         drop(wake.unbounded_send(()));
-        let mut unbound = served.edge() && !listen(&served, &mut listening);
+        let ports = public(&served);
+        let mut unbound = !listen(&ports, &mut listening);
         let mut listens = LISTENS.build();
         declaration = loop {
             certificates::apply(&served, certificates.table()).await;
@@ -115,7 +140,7 @@ async fn serve(host: Name) -> Result<std::convert::Infallible> {
                 Either::Left((newer, _)) => break newer?.declaration.clone(),
                 Either::Right((Either::Left((changed, _)), _)) => changed?,
                 Either::Right((Either::Right(((), _)), _)) => {
-                    unbound = !listen(&served, &mut listening);
+                    unbound = !listen(&ports, &mut listening);
                 }
             }
         };
@@ -144,17 +169,27 @@ async fn tokens(declaration: &Declaration, host: &Name) -> Tokens {
     tokens
 }
 
-/// Listens on port 80 and each port of `served`'s table that `listening` does not hold yet, and
-/// returns whether it listens on all of them. A port, once listened on, is kept: the table decides
-/// what each connection reaches.
-fn listen(served: &Served, listening: &mut BTreeSet<u16>) -> bool {
+/// Returns each public port the host listens on while `served` is served, with how it listens:
+/// on an edge, port 80 and each port of the table; elsewhere, none.
+fn public(served: &Served) -> Vec<(u16, Listen)> {
     let ports = [HTTP].into_iter().chain(served.table.ports.keys().copied());
+    let ports = ports.filter(|_| served.edge());
+    ports
+        .map(|port| (port, crate::inbound::listen as Listen))
+        .collect()
+}
+
+/// Listens on each of `ports` that `listening` does not hold yet, and returns whether it listens
+/// on all of them. A port that another program holds, such as the instance this one replaces, is
+/// tried again after a wait ([`LISTENS`]). A public port, once listened on, is kept: the table
+/// decides what each connection reaches.
+fn listen(ports: &[(u16, Listen)], listening: &mut BTreeSet<u16>) -> bool {
     let mut all = true;
-    for port in ports {
+    for &(port, listen) in ports {
         if listening.contains(&port) {
             continue;
         }
-        match crate::inbound::listen(port) {
+        match listen(port) {
             Ok(()) => {
                 listening.insert(port);
             }
@@ -170,17 +205,14 @@ fn listen(served: &Served, listening: &mut BTreeSet<u16>) -> bool {
 /// Orders, on the orderer, each certificate that is due, and publishes its chain; follows the
 /// certificates for as long as the component runs, and looks again whenever `woken` yields, as it
 /// does for each declaration served.
-async fn order(mut woken: UnboundedReceiver<()>) {
-    let certificates = match Topic::<Certificate>::new().follow().await {
-        Ok(certificates) => certificates,
-        Err(error) => {
-            eprintln!("ordering no certificate: {}", Report::new(&error));
-            return;
-        }
-    };
+///
+/// # Errors
+///
+/// Returns the error of the certificates that ends it.
+async fn order(mut woken: UnboundedReceiver<()>) -> Result<Infallible> {
     let mut orders = Orders {
         account: None,
-        certificates,
+        certificates: Topic::<Certificate>::new().follow().await?,
         failed: BTreeMap::new(),
     };
     loop {
@@ -192,8 +224,7 @@ async fn order(mut woken: UnboundedReceiver<()>) {
         let later = select(Box::pin(locket::sleep(wait)), woken.next());
         let changed = Box::pin(orders.certificates.changed());
         if let Either::Left((Err(error), _)) = select(changed, later).await {
-            eprintln!("ordering no certificate: {}", Report::new(&error));
-            return;
+            return Err(error);
         }
     }
 }

@@ -1767,6 +1767,21 @@ impl Sim {
         Tcp::new(connection.expect("it is accepted"), self.trusted())
     }
 
+    /// Holds port `port` of `host`'s loopback address once it is free, as another program of the
+    /// host does, until the returned [`Held`] is dropped.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the port is not free within [`WAIT`].
+    pub async fn hold(&self, host: &Name, port: u16) -> Held {
+        let net = &self.hosts.internet.net;
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let listener = self.until(async || net.listen(host.as_str(), address).ok());
+        Held {
+            _listener: listener.await,
+        }
+    }
+
     /// Returns nix, which every host and the command run.
     #[must_use]
     pub fn nix(&self) -> &Nix {
@@ -1819,6 +1834,17 @@ fn shown(exit: anyhow::Result<Exit>, out: &[u8]) -> Shown {
         Err(error) => panic!("the command failed: {error:#}\n{text}"),
     });
     Shown { exit, text }
+}
+
+/// A port of a host's loopback address that a test holds ([`Sim::hold`]), until it is dropped.
+pub struct Held {
+    _listener: internet::Listener,
+}
+
+impl fmt::Debug for Held {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Held").finish_non_exhaustive()
+    }
 }
 
 /// A connection on the simulation's network, either from a client to the edge ([`Sim::connect`])
