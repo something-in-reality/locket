@@ -137,6 +137,16 @@ pub enum Verb {
     },
 }
 
+impl Verb {
+    /// Returns whether an interrupt ends the command, with [`Exit::Interrupted`]. A shell on a
+    /// host does not end: its session sends each interrupt to the remote command, and the command
+    /// exits with that command's status.
+    #[must_use]
+    pub fn interruptible(&self) -> bool {
+        !matches!(self, Verb::Ssh { .. })
+    }
+}
+
 /// What `locket new` starts besides a locket.
 #[derive(Debug, Subcommand)]
 pub enum NewApp {
@@ -365,7 +375,9 @@ mod tests {
 
     use schema::test::{CLOUD, LOCKET};
 
-    use super::{Exit, HostRef, InvalidTarget, Target};
+    use clap::Parser as _;
+
+    use super::{Arguments, Exit, HostRef, InvalidTarget, Target};
 
     #[test]
     fn exit_codes_are_0_1_2_75_130() {
@@ -377,6 +389,22 @@ mod tests {
             Exit::Interrupted,
         ];
         assert_eq!(exits.map(u8::from), [0, 1, 2, 75, 130]);
+    }
+
+    #[test]
+    fn an_interrupt_ends_every_command_but_a_shell_whose_remote_command_receives_it() {
+        let interruptible = |line: &str| {
+            let words = std::iter::once("locket").chain(line.split(' '));
+            let arguments = Arguments::try_parse_from(words).expect("a command line");
+            arguments.verb.interruptible()
+        };
+        let lines = [
+            "ssh cloud -- sleep 60",
+            "deploy --yes",
+            "status --watch",
+            "logs cloud --follow",
+        ];
+        assert_eq!(lines.map(interruptible), [false, true, true, true]);
     }
 
     #[test]
