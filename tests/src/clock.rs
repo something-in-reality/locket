@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use wasmtime_wasi::{HostMonotonicClock, HostWallClock};
+use wasmtime_wasi::HostWallClock;
 
 /// A clock driven by tokio's time, which a test pauses. The wall clock reads
 /// [`EPOCH`](crate::EPOCH) when the simulation starts. Every kernel of a simulation reads the same
@@ -24,7 +24,7 @@ impl Paused {
     }
 
     /// Returns this clock with its wall clock `offset` milliseconds ahead, or behind if `offset`
-    /// is negative. Its monotonic clock is unchanged.
+    /// is negative.
     pub(crate) fn skewed(self, offset: i64) -> Paused {
         let by = Duration::from_millis(offset.unsigned_abs());
         let epoch = match offset < 0 {
@@ -42,15 +42,5 @@ impl HostWallClock for Paused {
 
     fn now(&self) -> Duration {
         self.epoch + self.start.elapsed()
-    }
-}
-
-impl HostMonotonicClock for Paused {
-    fn resolution(&self) -> u64 {
-        1
-    }
-
-    fn now(&self) -> u64 {
-        u64::try_from(self.start.elapsed().as_nanos()).unwrap_or(u64::MAX)
     }
 }

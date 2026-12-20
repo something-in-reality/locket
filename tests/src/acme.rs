@@ -263,12 +263,10 @@ pub(crate) struct Order {
     authorization: &'static str,
     challenge: &'static str,
     chain: Option<String>,
-    /// The certificate request of the order's finalization, while the finalization is paused.
-    pending: Option<Vec<u8>>,
 }
 
 /// The stand-in's state: the accounts' keys as JWKs, the orders, the issued chains, the number of
-/// nonces issued and the ones not yet used, and whether finalizations are paused.
+/// nonces issued and the ones not yet used.
 #[derive(Debug, Default)]
 pub(crate) struct Inner {
     nonces: u64,
@@ -276,7 +274,6 @@ pub(crate) struct Inner {
     accounts: Vec<Value>,
     orders: Vec<Order>,
     issued: Vec<String>,
-    holding: bool,
 }
 
 impl Inner {
@@ -638,7 +635,6 @@ impl Directory {
                 authorization: "pending",
                 challenge: "pending",
                 chain: None,
-                pending: None,
             });
             let body = order_json(&inner.orders[index], index).to_string();
             return (
@@ -687,12 +683,7 @@ impl Directory {
                     let detail = "the CSR does not ask for the order's name alone";
                     return problem(StatusCode::BAD_REQUEST, "badCSR", detail);
                 }
-                if inner.holding {
-                    inner.orders[index].status = "processing";
-                    inner.orders[index].pending = Some(csr);
-                } else {
-                    self.finalize(inner, index, csr);
-                }
+                self.finalize(inner, index, csr);
                 json(order_json(&inner.orders[index], index))
             }
             "certificate" => {
@@ -700,23 +691,6 @@ impl Directory {
                 (StatusCode::OK, None, chain.unwrap_or_default())
             }
             _ => (StatusCode::NOT_FOUND, None, String::new()),
-        }
-    }
-
-    /// Pauses the finalization of each order from now on until [`Directory::release`] is called.
-    /// A paused order stays `processing`, and no certificate is issued for it.
-    pub fn hold(&self) {
-        self.inner.lock().holding = true;
-    }
-
-    /// Finalizes each paused order, and stops pausing later finalizations.
-    pub fn release(&self) {
-        let mut inner = self.inner.lock();
-        inner.holding = false;
-        for index in 0..inner.orders.len() {
-            if let Some(csr) = inner.orders[index].pending.take() {
-                self.finalize(&mut inner, index, csr);
-            }
         }
     }
 
