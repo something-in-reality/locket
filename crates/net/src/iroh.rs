@@ -584,7 +584,8 @@ async fn answer(
 }
 
 /// Returns the code with which a handler resets the stream of a message whose response it could
-/// not send for `error`: the limit the response exceeds ([`UNANSWERED`]).
+/// not send for `error`: the limit the response exceeds if `error` is [`Error::Limit`], and
+/// [`UNANSWERED`] otherwise.
 fn limited(error: &Error) -> VarInt {
     let limit = match error {
         Error::Limit { limit } => u64::try_from(*limit).ok(),
@@ -595,8 +596,8 @@ fn limited(error: &Error) -> VarInt {
         .unwrap_or(UNANSWERED)
 }
 
-/// Returns the limit that a response exceeded, if `error`, with which the read of its head
-/// failed, is the reset of a handler that could not send it ([`UNANSWERED`]).
+/// Returns the limit that a response exceeded, if `error`, with which the read of the response's
+/// head failed, is a handler's reset with a code other than [`UNANSWERED`] ([`limited`]).
 fn exceeded(error: &io::Error) -> Option<usize> {
     match error.get_ref()?.downcast_ref::<ReadError>()? {
         ReadError::Reset(code) if *code != UNANSWERED => usize::try_from(code.into_inner()).ok(),

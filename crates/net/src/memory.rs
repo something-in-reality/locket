@@ -42,9 +42,9 @@ use crate::{Endpoint, Error, Message, Result};
 ///   [`Incoming::answer`]. A message whose head is longer than a frame ([`FRAME`]), or declares
 ///   more streams than a connection's window holds, is refused with [`Error::Limit`], as is a
 ///   call whose response is such a message; a call whose response is dropped unanswered ends with
-///   [`Error::Cut`]. A stream's
-///   chunks arrive as iroh's do, as frames: an empty chunk is dropped, and one longer than a frame
-///   is split.
+///   [`Error::Cut`]. A stream's chunks arrive as iroh's do, as frames: an empty chunk is
+///   dropped, and one longer than a frame is split. A stream ends at its first error, as iroh's
+///   writer ends it, and an endpoint that closed reaches no peer.
 /// - It counts the bytes of the streams that messages carry ([`Network::carried`]).
 /// - The randomness of the drops and delays is derived from the network's seed.
 ///
@@ -305,12 +305,7 @@ impl Network {
     fn carry(&self, message: Message, cut: &CancellationToken, side: usize) -> Message {
         let streams = message.streams.into_iter().map(|pipe| {
             let (shared, cut) = (self.0.clone(), cut.clone());
-            let ended = pipe.scan(false, |failed, chunk| {
-                let first = !*failed;
-                *failed |= chunk.is_err();
-                std::future::ready(first.then_some(chunk))
-            });
-            let framed = ended.flat_map(|chunk| match chunk {
+            let framed = pipe.flat_map(|chunk| match chunk {
                 Ok(chunk) => futures::stream::iter(pieces(chunk).map(Ok)).left_stream(),
                 Err(error) => futures::stream::iter([Err(error)]).right_stream(),
             });
@@ -327,7 +322,10 @@ impl Network {
                     }
                     tokio::select! {
                         biased;
-                        chunk = pipe.next() => chunk.map(|chunk| (chunk, Some((pipe, cut)))),
+                        chunk = pipe.next() => chunk.map(|chunk| {
+                            let rest = chunk.is_ok().then_some((pipe, cut));
+                            (chunk, rest)
+                        }),
                         () = cut.cancelled() => Some((Err(partitioned()), None)),
                     }
                 }),
