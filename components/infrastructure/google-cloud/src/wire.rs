@@ -18,6 +18,8 @@ pub(crate) struct Key {
 #[derive(Deserialize)]
 pub(crate) struct Token {
     pub(crate) access_token: String,
+    /// The number of seconds the token is valid for once it is issued.
+    pub(crate) expires_in: u64,
 }
 
 /// An error response from Google's APIs or from the OAuth 2.0 token endpoint.

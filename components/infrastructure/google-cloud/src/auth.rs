@@ -10,7 +10,7 @@ use rustls_pki_types::pem::PemObject as _;
 use serde_json::json;
 
 use crate::error::{Error, Result};
-use crate::wire::Key;
+use crate::wire::{Key, Token};
 
 /// The scope of the token: every API of the project the service account may use.
 const SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
@@ -20,6 +20,35 @@ const LIFETIME: u64 = 3600;
 
 /// The grant type of a JWT assertion (RFC 7523 section 2.1).
 pub(crate) const GRANT: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
+
+/// How long before it expires an access token is replaced, in seconds: longer than a request
+/// takes to reach Google.
+const MARGIN: u64 = 300;
+
+/// An access token, and when it expires.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Access {
+    token: String,
+    /// When the token expires, in seconds since the Unix epoch.
+    expires: u64,
+}
+
+impl Access {
+    /// Returns the access token `token`, obtained at `now`, in seconds since the Unix epoch.
+    pub(crate) fn new(token: Token, now: u64) -> Access {
+        Access {
+            token: token.access_token,
+            expires: now.saturating_add(token.expires_in),
+        }
+    }
+
+    /// Returns the token if it may still be used at `now`, in seconds since the Unix epoch: until
+    /// [`MARGIN`] seconds before it expires.
+    pub(crate) fn at(&self, now: u64) -> Option<&str> {
+        let fresh = now.saturating_add(MARGIN) < self.expires;
+        fresh.then_some(self.token.as_str())
+    }
+}
 
 /// Parses the service account's key from `json`, in the format Google writes it.
 ///
@@ -84,6 +113,20 @@ mod tests {
             private_key: private_key.to_owned(),
             token_uri: "https://oauth2.googleapis.com/token".to_owned(),
         }
+    }
+
+    #[test]
+    fn an_access_token_is_used_until_its_margin_before_it_expires() {
+        let token = Token {
+            access_token: "token".to_owned(),
+            expires_in: 3599,
+        };
+        let access = Access::new(token, 1000);
+        let expires = 1000 + 3599;
+        assert_eq!(access.at(1000), Some("token"));
+        assert_eq!(access.at(expires - MARGIN - 1), Some("token"));
+        assert_eq!(access.at(expires - MARGIN), None);
+        assert_eq!(access.at(expires), None);
     }
 
     #[test]

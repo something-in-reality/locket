@@ -37,7 +37,7 @@ const POLLS: ExponentialBuilder = ExponentialBuilder::new()
 pub(crate) struct Client {
     project: String,
     key: Key,
-    token: RefCell<Option<String>>,
+    token: RefCell<Option<auth::Access>>,
 }
 
 impl fmt::Debug for Client {
@@ -68,13 +68,18 @@ impl Client {
         format!("{COMPUTE}projects/{}/{path}", self.project)
     }
 
-    /// Returns the service account's access token. The token is obtained on the first call and
-    /// reused afterwards.
+    /// Returns the service account's access token. The token is obtained on the first call, and
+    /// reused until shortly before it expires ([`auth::Access::at`]), when another replaces it.
     async fn token(&self) -> Result<String> {
-        if let Some(token) = self.token.borrow().clone() {
+        let now = u64::try_from(wasip3::clocks::system_clock::now().seconds).unwrap_or(0);
+        let cached = self
+            .token
+            .borrow()
+            .as_ref()
+            .and_then(|access| access.at(now).map(str::to_owned));
+        if let Some(token) = cached {
             return Ok(token);
         }
-        let now = u64::try_from(wasip3::clocks::system_clock::now().seconds).unwrap_or(0);
         let assertion = auth::assertion(&self.key, now)?;
         let form = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("grant_type", auth::GRANT)
@@ -93,8 +98,9 @@ impl Client {
             .await?
             .success(wire::reason)?
             .json()?;
-        *self.token.borrow_mut() = Some(token.access_token.clone());
-        Ok(token.access_token)
+        let access = token.access_token.clone();
+        *self.token.borrow_mut() = Some(auth::Access::new(token, now));
+        Ok(access)
     }
 
     /// Returns a client of Google's APIs that authenticates with the service account's access
