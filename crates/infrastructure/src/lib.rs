@@ -8,7 +8,9 @@
 //! the `diff` of the configured things and the things the locket owns, each as a [`Resource`]
 //! that a plan displays. Planning is refused ([`Refused::Unowned`]) if the account contains a
 //! thing with a configured name that the locket does not own. [`apply`] plans again and applies
-//! the one consented change if the new plan still contains it. A change that creates a thing
+//! the one consented change if the new plan still contains it, and completes it where an earlier
+//! attempt applied it, or part of it, before its answer was lost ([`apply`]). A change that
+//! creates a thing
 //! creates it from the [`Kind::Content`] carried by the request; [`change`] applies a change for
 //! a request that carries none, and rejects one that creates a thing. Each change also receives
 //! what that plan's listing read besides the things ([`Kind::Listed`]), so it acts on the
@@ -363,8 +365,12 @@ pub async fn plan<K: Kind>(
 /// Plans `configured` in `account` again and applies `consented` if the new plan contains it, and
 /// returns the outcome. A creation or a replacement creates the thing from `content`.
 ///
-/// If the new plan no longer contains the change, the outcome is [`Outcome::Left`] and nothing
-/// is changed. `content` is dropped unread if the change creates nothing.
+/// An earlier attempt may have applied the change, or part of it, before its answer was lost. If
+/// the new plan changes nothing of the thing that `consented` changes, the outcome is
+/// [`Outcome::Applied`] and nothing is changed. If the new plan creates or updates the thing to the
+/// state `consented` leads to, that change is applied instead. If the new plan changes the thing
+/// otherwise, the outcome is [`Outcome::Left`] and nothing is changed. `content` is dropped unread
+/// if the change creates nothing.
 ///
 /// # Errors
 ///
@@ -399,9 +405,48 @@ pub async fn change<K: Kind>(
     applied::<K>(account, configured, consented, None).await
 }
 
-/// Plans `configured` in `account` again and applies `consented` if the new plan contains it, and
-/// returns the outcome. A creation or a replacement creates the thing from `content`, and is
-/// rejected without it.
+/// What an apply does with the consented change, by the new plan.
+#[derive(Debug, PartialEq, Eq)]
+enum Resumed<'c> {
+    /// Applies this change: the consented one, or the one that completes it.
+    Apply(&'c Change),
+    /// Changes nothing: the account already holds what was consented.
+    Held,
+    /// Changes nothing: the account changed otherwise since the plan was approved.
+    Left,
+}
+
+/// Returns what an apply of `consented` does where the new plan's changes are `changes`.
+///
+/// It applies `consented` where the new plan contains it. Where the new plan changes nothing of
+/// the consented thing, the account already holds what was consented, as after an earlier
+/// attempt whose answer was lost. Where the new plan creates or updates the consented thing to
+/// the state `consented` leads to, that change completes what an earlier attempt left part-done,
+/// and is applied instead. Any other change of the thing means the account changed since the plan
+/// was approved.
+fn resumed<'c>(changes: &'c [Change], consented: &'c Change) -> Resumed<'c> {
+    if changes.contains(consented) {
+        return Resumed::Apply(consented);
+    }
+    let thing = consented.resource();
+    let deletes = matches!(consented, Change::Delete(_));
+    let mut changing = changes
+        .iter()
+        .filter(|change| named(change.resource(), thing));
+    match changing.next() {
+        None => Resumed::Held,
+        Some(change @ (Change::Create(to) | Change::Update(Update { to, .. })))
+            if !deletes && to == thing =>
+        {
+            Resumed::Apply(change)
+        }
+        Some(_) => Resumed::Left,
+    }
+}
+
+/// Plans `configured` in `account` again and applies `consented`, or the change that completes it,
+/// as [`resumed`] decides, and returns the outcome. A creation or a replacement creates the thing
+/// from `content`, and is rejected without it.
 async fn applied<K: Kind>(
     account: &K::Account,
     configured: &[K::Resource],
@@ -409,10 +454,14 @@ async fn applied<K: Kind>(
     content: Option<K::Content>,
 ) -> Result<Outcome> {
     let (planned, listed) = planned::<K>(account, configured).await?;
-    if !planned.changes.contains(consented) {
-        let changed = "the account changed since the plan was approved";
-        return Ok(Outcome::Left(changed.to_owned()));
-    }
+    let consented = match resumed(&planned.changes, consented) {
+        Resumed::Apply(change) => change,
+        Resumed::Held => return Ok(Outcome::Applied),
+        Resumed::Left => {
+            let changed = "the account changed since the plan was approved";
+            return Ok(Outcome::Left(changed.to_owned()));
+        }
+    };
     let content = || {
         let resource = consented.resource();
         let (kind, name) = (&resource.kind, &resource.name);
@@ -719,7 +768,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn apply_leaves_a_change_the_new_plan_does_not_contain() {
+    async fn apply_leaves_a_deletion_of_a_thing_that_changed_since_the_plan() {
+        let setting = |state: &str| Resource {
+            kind: "setting".into(),
+            name: "ssl".into(),
+            state: state.into(),
+        };
+        let account = Memory::default();
+        account
+            .existing
+            .borrow_mut()
+            .push(Found::owned(setting("full")));
+        let planned = plan::<Things>(&account, &[]).await.expect("a plan");
+        account.existing.borrow_mut()[0].thing = setting("strict");
+        let outcome = apply::<Things>(&account, &[], &planned[0], "image").await;
+        assert_matches!(outcome, Ok(Outcome::Left(_)));
+    }
+
+    #[tokio::test]
+    async fn apply_completes_a_creation_an_earlier_attempt_left_part_done() {
+        let setting = |state: &str| Resource {
+            kind: "setting".into(),
+            name: "ssl".into(),
+            state: state.into(),
+        };
+        let configured = [setting("strict")];
+        let account = Memory::default();
+        let planned = plan::<Things>(&account, &configured).await.expect("a plan");
+        account
+            .existing
+            .borrow_mut()
+            .push(Found::owned(setting("default")));
+        let outcome = apply::<Things>(&account, &configured, &planned[0], "image").await;
+        assert_eq!(outcome, Ok(Outcome::Applied));
+        let existing = account.existing.borrow().clone();
+        assert_eq!(existing, [Found::owned(setting("strict"))]);
+    }
+
+    #[tokio::test]
+    async fn apply_finds_applied_a_change_the_account_already_holds() {
         let configured = [Resource {
             kind: "setting".into(),
             name: "ssl".into(),
@@ -732,7 +819,8 @@ mod tests {
             .borrow_mut()
             .push(Found::owned(configured[0].clone()));
         let outcome = apply::<Things>(&account, &configured, &planned[0], "image").await;
-        assert_matches!(outcome, Ok(Outcome::Left(_)));
+        assert_eq!(outcome, Ok(Outcome::Applied));
+        assert_eq!(account.created_from.borrow().len(), 0);
     }
 
     #[tokio::test]
