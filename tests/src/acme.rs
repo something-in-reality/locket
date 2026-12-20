@@ -47,6 +47,7 @@ use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, ServerConfig, S
 use serde_json::{Value, json};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
+use x509_parser::extensions::GeneralName;
 
 use crate::internet::{INTERNET, Net};
 
@@ -58,6 +59,9 @@ pub const ACME: &str = "acme.example.org";
 
 /// The object identifier of the `acmeIdentifier` extension (RFC 8737).
 pub(crate) const ACME_IDENTIFIER: &str = "1.3.6.1.5.5.7.1.31";
+
+/// The ALPN protocol of the TLS-ALPN-01 challenge (RFC 8737).
+const ACME_TLS: &[u8] = b"acme-tls/1";
 
 /// Returns the first certificate of the PEM `chain`.
 ///
@@ -794,18 +798,31 @@ fn challenge_json(order: &Order, index: usize) -> Value {
 }
 
 /// Returns the digest in the `acmeIdentifier` of the certificate that `address` presents for
-/// `name` when offered `acme-tls/1`.
+/// `name` when offered `acme-tls/1`, as RFC 8737 validates a response: the server negotiates
+/// `acme-tls/1`, and its certificate names `name` alone and marks its `acmeIdentifier`
+/// critical.
 async fn answered(net: &Net, address: SocketAddr, name: &str) -> io::Result<Vec<u8>> {
-    let tls = tls(net, address, name, b"acme-tls/1", Arc::new(Any(provider()))).await?;
+    let tls = tls(net, address, name, ACME_TLS, Arc::new(Any(provider()))).await?;
+    if tls.get_ref().1.alpn_protocol() != Some(ACME_TLS) {
+        return Err(io::Error::other("acme-tls/1 is not negotiated"));
+    }
     let presented = presented(&tls);
     let (_, certificate) = x509_parser::parse_x509_certificate(&presented)
         .map_err(|error| io::Error::other(error.to_string()))?;
+    let names = certificate.subject_alternative_name().ok().flatten();
+    let names = names.map(|names| names.value.general_names.clone());
+    if names != Some(vec![GeneralName::DNSName(name)]) {
+        return Err(io::Error::other(format!("the certificate names {names:?}")));
+    }
     let extensions = certificate.extensions().iter();
     let mut identifier =
         extensions.filter(|extension| extension.oid.to_id_string() == ACME_IDENTIFIER);
     let extension = identifier
         .next()
         .ok_or_else(|| io::Error::other("no acmeIdentifier"))?;
+    if !extension.critical {
+        return Err(io::Error::other("acmeIdentifier is not critical"));
+    }
     let digest = extension.value.strip_prefix(&[0x04, 0x20]);
     digest
         .map(<[u8]>::to_vec)
