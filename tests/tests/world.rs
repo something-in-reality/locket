@@ -74,10 +74,11 @@ fn clocks_random_and_cli_need_no_grant() {
     each_seed(async || {
         let (sim, probe) = probed(locket(), GUEST, PLAIN).await;
         let operator = sim.operator();
-        let before = sim.now();
+        let guest = sim.host(&GUEST);
+        let before = guest.now();
         let now = operator.call(&probe, Now).await.expect("the time");
         let now = Duration::new(now.seconds.cast_unsigned(), now.nanoseconds);
-        assert!((before..=sim.now()).contains(&now));
+        assert!((before..=guest.now()).contains(&now));
         let random = operator.call(&probe, Random { length: 16 }).await;
         assert_matches!(random, Ok(bytes) if bytes.len() == 16);
         assert_eq!(operator.call(&probe, Arguments).await, Ok(Vec::new()));

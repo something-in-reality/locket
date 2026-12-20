@@ -588,6 +588,14 @@ impl Host {
         kept.map(|declaration| (*declaration).clone())
     }
 
+    /// Returns the time of the host's wall clock, which its kernel, its components and, on the
+    /// primary, the database read: the simulation's, skewed in a skewed simulation.
+    #[must_use]
+    pub fn now(&self) -> Duration {
+        let clock = self.hosts.clock.skewed(self.hosts.skew(&self.name));
+        wasmtime_wasi::HostWallClock::now(&clock)
+    }
+
     /// Returns the IP addresses of the host's machine, which are also the addresses of its
     /// kernel's endpoint.
     #[must_use]

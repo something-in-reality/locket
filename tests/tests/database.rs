@@ -27,8 +27,8 @@ use schema::{Event as _, Hostname, Name, OPERATOR, Placement, Report, Retention,
 use tests::guests::probe::bindings::test::probe::probe as guest;
 use tests::guests::probe::{Append, Read};
 use tests::{
-    EPOCH, Exit, Ledger, PLAIN, Reached, SKEW, Sim, Verb, app, each_seed, host, kernel, locket,
-    placed, with_apps,
+    Exit, Ledger, PLAIN, Reached, SKEW, Sim, Verb, app, each_seed, host, kernel, locket, placed,
+    with_apps,
 };
 use tokio_util::task::AbortOnDropHandle;
 
@@ -683,8 +683,11 @@ fn each_event_is_stamped_with_its_author_and_the_databases_time() {
             .await;
         let writer = placed("writer", CLOUD);
         let log = sim.component(&writer).database();
+        let primary = sim.host(&CLOUD);
+        let before = primary.now().as_millis();
         let appended = log.append(vec![note("a", Some(vec![1]))]).await;
         appended.expect("appended").expect("no conflict");
+        let after = primary.now().as_millis();
         tokio::time::sleep(Duration::from_secs(60)).await;
         let appended = log
             .append(vec![note("a", Some(vec![1]))])
@@ -696,7 +699,7 @@ fn each_event_is_stamped_with_its_author_and_the_databases_time() {
         let author = schema::Principal::Component(writer);
         assert_eq!(authors, [author.clone(), author]);
         let (first, second) = (records[0].time, records[1].time);
-        assert!(u128::from(first) >= EPOCH.as_millis(), "{first}");
+        assert!((before..=after).contains(&u128::from(first)), "{first}");
         assert!(
             (60_000..61_000).contains(&(second - first)),
             "{first} then {second}"
