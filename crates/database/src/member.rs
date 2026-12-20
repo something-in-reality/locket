@@ -54,7 +54,8 @@ impl Role {
 }
 
 /// Starts and stops the member of the instance `shared` as the declarations it applies make its
-/// host the primary, a follower, or neither. Returns once the instance is dropped.
+/// host the primary, a follower, or neither, and replaces a follower once a declaration names
+/// another primary. Returns once the instance is dropped.
 pub(crate) async fn supervise(shared: Weak<Shared>) {
     let Some(mut declarations) = shared.upgrade().map(|shared| shared.declarations()) else {
         return;
@@ -68,18 +69,19 @@ pub(crate) async fn supervise(shared: Weak<Shared>) {
         };
         let wanted = declaration.as_deref().and_then(|declaration| {
             let role = Role::of(declaration, instance.host.as_ref())?;
-            Some((role, Epoch(declaration.serial)))
+            Some((role, declaration.database.clone(), Epoch(declaration.serial)))
         });
         let mut retry = None;
         let running = instance.member();
-        if running.as_ref().map(|member| member.role) != wanted.map(|(role, _)| role) {
+        let running_as = running.as_ref().map(|member| (member.role, &member.primary));
+        if running_as != wanted.as_ref().map(|(role, primary, _)| (*role, primary)) {
             if let Some(member) = running {
                 instance.member.send_replace(None);
                 member.shutdown();
                 instance.state.send_replace(State::Running);
             }
-            if let Some((role, epoch)) = wanted {
-                match Member::start(&instance, role, epoch, &mut store).await {
+            if let Some((role, primary, epoch)) = wanted {
+                match Member::start(&instance, role, primary, epoch, &mut store).await {
                     Ok(member) => {
                         instance.member.send_replace(Some(member));
                         waits = WAITS.build();
@@ -118,6 +120,8 @@ pub(crate) async fn supervise(shared: Weak<Shared>) {
 /// An instance's member of the database: the primary or a follower.
 pub(crate) struct Member {
     pub(crate) role: Role,
+    /// The primary: the member's own host, or the host a follower follows.
+    pub(crate) primary: Name,
     /// The serial of the declaration that started the member: as the primary, the epoch it
     /// appends under.
     pub(crate) epoch: Epoch,
@@ -158,9 +162,10 @@ fn unopened(error: Error) -> Error {
 }
 
 impl Member {
-    /// Starts the member of the instance `shared` as `role`, by the declaration whose serial is
-    /// `epoch`, over `store`, which it opens if it is `None`. A primary whose store holds no event
-    /// starts only once every follower answers that it holds none either.
+    /// Starts the member of the instance `shared` as `role`, of the primary `primary`, by the
+    /// declaration whose serial is `epoch`, over `store`, which it opens if it is `None`. A
+    /// primary whose store holds no event starts only once every follower answers that it holds
+    /// none either.
     ///
     /// # Errors
     ///
@@ -170,6 +175,7 @@ impl Member {
     async fn start(
         shared: &Arc<Shared>,
         role: Role,
+        primary: Name,
         epoch: Epoch,
         store: &mut Option<Arc<Store>>,
     ) -> Result<Arc<Member>> {
@@ -194,6 +200,7 @@ impl Member {
         };
         let member = Arc::new(Member {
             role,
+            primary,
             epoch,
             bodies: Arc::clone(bodies),
             host,
@@ -238,8 +245,8 @@ impl Member {
     ///
     /// A member stops before another starts over its store ([`Member::shutdown`]), and each write
     /// either finishes before then or does not run. So nothing a stopped member began, such as an
-    /// append whose bodies it was staging when a declaration made its host a follower, reaches the
-    /// store under its successor.
+    /// append whose bodies it was staging when a declaration made its host a follower, or a page
+    /// of a primary that a declaration no longer names, reaches the store under its successor.
     ///
     /// # Errors
     ///
