@@ -4,27 +4,65 @@
 #
 #   nix/soak [<rounds>] [<seconds>]
 #
-# Each of <rounds> rounds (10 if not given) runs the tests of `tests` with three random seeds in
-# LOCKET_SEEDS. A round that fails prints its seeds and ends the soak; each failing test has
-# printed the seed it failed with, which `LOCKET_SEEDS=<seed> nix/cg nextest run -p tests` runs
-# alone. Then each fuzz target runs for <seconds> (60 if not given), keeping the inputs it finds
-# in target/fuzz/<target>/ and writing an input that fails it to fuzz/artifacts/<target>/. The
-# output of the last round is in target/soak.log. Exits 1 where a round or a target failed.
+# Each of <rounds> rounds (10 if not given) spends its seeds where they matter. It runs every test
+# of `tests` but the schedule's with three random seeds in LOCKET_SEEDS, then the tests that run the
+# schedule of faults (`schedule` below) with 1,000 random seeds, in runs of 25 seeds, each well
+# under nextest's limit. Each schedule test counts the rare states its faults reached
+# (`tests::Reached`) in target/soak/reached; a round in which a state's count, summed over its
+# seeds, is zero fails, since the schedule no longer reaches it. A run that fails prints its seeds
+# and ends the soak; each failing test has printed the seed it failed with, which
+# `LOCKET_SEEDS=<seed> nix/cg nextest run -p tests` runs alone. The output of the last run is in
+# target/soak.log. Then each fuzz target runs for <seconds> (60 if not given; 0 runs none), keeping
+# the inputs it finds in target/fuzz/<target>/ and writing an input that fails it to
+# fuzz/artifacts/<target>/. Exits 1 where a round or a target failed.
 set -euo pipefail
 top=$(git rev-parse --show-toplevel)
 cd "$top"
 rounds=${1:-10}
 seconds=${2:-60}
-mkdir -p target
+
+# The tests that run the schedule of faults, `tests::Faults`.
+schedule='test(=database::every_acknowledged_append_is_stored_once_in_order)
+  | test(=database::a_promoted_follower_loses_only_the_events_after_its_offset)
+  | test(=r#loop::a_run_replays_identically_from_its_seed)'
+seeds=1000
+chunk=25
+reached="$top/target/soak/reached"
+mkdir -p target/soak
+
+# Prints <count> random seeds, comma-separated.
+random() {
+  od --address-radix=n --read-bytes=$((8 * $1)) --format=u8 /dev/urandom | xargs | tr ' ' ,
+}
+
+# Runs the tests of `tests` that the filter $1 selects with the seeds $2, or ends the soak.
+run() {
+  if ! LOCKET_SEEDS=$2 LOCKET_REACHED=$reached nix/cg nextest run -p tests --locked \
+    --no-fail-fast -E "$1" >target/soak.log 2>&1; then
+    echo "round $round failed with LOCKET_SEEDS=$2: target/soak.log"
+    exit 1
+  fi
+}
 
 for round in $(seq "$rounds"); do
-  seeds=$(od --address-radix=n --read-bytes=24 --format=u8 /dev/urandom | xargs | tr ' ' ,)
-  echo "round $round of $rounds: LOCKET_SEEDS=$seeds"
-  if ! LOCKET_SEEDS=$seeds nix/cg nextest run -p tests --locked --no-fail-fast >target/soak.log 2>&1; then
-    echo "round $round failed with LOCKET_SEEDS=$seeds: target/soak.log"
+  three=$(random 3)
+  echo "round $round of $rounds: every other test with LOCKET_SEEDS=$three"
+  run "not ($schedule)" "$three"
+  echo "round $round of $rounds: the schedule's tests with $seeds seeds"
+  : >"$reached"
+  for _ in $(seq $((seeds / chunk))); do
+    run "$schedule" "$(random "$chunk")"
+  done
+  counted=$(awk '{ sum[$1 " " $2] += $3 } END { for (key in sum) print key, sum[key] }' "$reached" | sort)
+  echo "$counted" | sed 's/^/  reached /'
+  if [ -z "$counted" ] || echo "$counted" | awk '$3 == 0 { found = 1 } END { exit !found }'; then
+    echo "round $round failed: a schedule test never reached a state it counts: $reached"
     exit 1
   fi
 done
+if [ "$seconds" -eq 0 ]; then
+  exit 0
+fi
 targets=$(nix/cg fuzz list)
 for target in $targets; do
   mkdir -p "target/fuzz/$target"
