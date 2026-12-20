@@ -10,14 +10,14 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use identity::{Claims, Credential};
-use manifest::{Bucket, Locket, Sealed};
+use manifest::{Bucket, Evaluation, Locket, Sealed};
 use schema::declaration::Item;
 use schema::kernel::State;
 use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET};
 use schema::{Hostname, Name, Placement, Site, native};
 use tests::guests::probe::Open;
 use tests::vendors::PROJECT;
-use tests::{Builder, PLAIN, Sim, VM, app, each_seed, guested, locket};
+use tests::{Builder, Exit, KeyAction, PLAIN, Sim, VM, Verb, app, each_seed, guested, locket};
 
 /// The component that places a NixOS host's sealed files.
 const NIXOS: Name = Name::from_static("nixos");
@@ -153,6 +153,48 @@ fn a_host_places_only_the_files_sealed_to_it() {
         let on_guest = placed(&sim, &GUEST, |files| !files.is_empty()).await;
         let expected = BTreeMap::from([(PathBuf::from("alice/token"), b"alice_1".to_vec())]);
         assert_eq!(on_guest, expected);
+    });
+}
+
+// `cloud` is named alone, so the command finds its locket in the files; `guest` is named with its
+// locket, which the command takes as given.
+#[test]
+fn a_derived_secret_is_placed_on_its_host_as_locket_key_secret_prints_it() {
+    each_seed(async || {
+        let derived = |evaluation: &mut Evaluation| {
+            let password = Sealed {
+                owner: None,
+                path: "rustic-password".to_owned(),
+            };
+            let name = "rustic-password".parse().expect("a name");
+            evaluation.derived.insert(name, password);
+        };
+        let sim = Sim::builder(locket())
+            .evaluate(&CLOUD, derived)
+            .evaluate(&GUEST, derived)
+            .start()
+            .await;
+        let mut secrets = Vec::new();
+        for (host, named) in [
+            (CLOUD, "cloud".to_owned()),
+            (GUEST, format!("{LOCKET}/guest")),
+        ] {
+            let password = Path::new("rustic-password");
+            let mut placed = placed(&sim, &host, |files| files.contains_key(password)).await;
+            let secret = Verb::Key {
+                action: KeyAction::Secret {
+                    host: named.parse().expect("a host"),
+                    name: "rustic-password".parse().expect("a name"),
+                },
+            };
+            let shown = sim.run(secret).await;
+            assert_matches!(shown.exit, Ok(Exit::Converged));
+            let printed = shown.text.strip_suffix('\n').expect("a line");
+            let placed = placed.remove(password).expect("the derived secret");
+            assert_eq!(placed, printed.as_bytes(), "{host}");
+            secrets.push(placed);
+        }
+        assert_ne!(secrets[0], secrets[1]);
     });
 }
 

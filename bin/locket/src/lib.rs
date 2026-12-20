@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use manifest::SecretFile;
+use manifest::{SecretFile, SecretName};
 use schema::Name;
 
 mod deploy;
@@ -167,6 +167,13 @@ pub enum KeyAction {
         /// File to write
         path: PathBuf,
     },
+    /// Print a secret that the key derives for a host, of `locket.derivedSecrets`
+    Secret {
+        /// Host: `[LOCKET/]HOST` [default locket: the only one of the files]
+        host: HostRef,
+        /// Name of the secret
+        name: SecretName,
+    },
 }
 
 /// Runs the command given by `arguments` on `machine`, writing its output to the machine's
@@ -228,6 +235,9 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
         Verb::Key {
             action: KeyAction::Credential { host, path },
         } => key::credential(machine, &within, &host, &path).await,
+        Verb::Key {
+            action: KeyAction::Secret { host, name },
+        } => key::secret(machine, &within, &host, &name, out).await,
         Verb::Update { input } => update::update(machine, &within, &input).await,
     }
 }

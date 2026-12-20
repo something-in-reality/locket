@@ -131,21 +131,25 @@ A locket is a directory that is also a standard flake.
 - `nix build .#options` renders the reference of `locket.nix`, including what each *role* is,
   of `services.locket`, and of the `locket.<attr>` options through which a module tells locket
   everything: its hostnames, what it serves (`serve`), what its units reach (`egress`), its sealed
-  files and its buckets. `lib.outputs` sets the others, such as `locket.users`, from the
+  files and derived secrets, and its buckets. `lib.outputs` sets the others, such as `locket.users`, from the
   locket's file.
-- A secret is a file encrypted under the key by `locket seal PATH` and stored next to its owner
-  (`modules/<module>/<part>/secrets/`, `users/<user>/secrets/`, `accounts/<vendor>/`); a
-  `.secret` file anywhere else is refused. There is no other kind of secret. Each deploy encrypts
-  it again for each host that reads it.
+- A secret is sealed or derived. A sealed secret is a file encrypted under the key by
+  `locket seal PATH` and stored next to its owner (`modules/<module>/<part>/secrets/`,
+  `users/<user>/secrets/`, `accounts/<vendor>/`); a `.secret` file anywhere else is refused. A
+  derived secret is one that no person chooses, such as a backup's password: a module names it in
+  `locket.derivedSecrets`, and the command derives it from the key, the host's name and its own
+  (`Seed::secret`), so `locket key secret HOST NAME` prints it from the key alone. A host reads a
+  name of one kind only. There is no other kind of secret. Each deploy encrypts each secret again
+  for each host that reads it.
 - State that must survive a reboot is declared with impermanence's own option,
   `environment.persistence."/persist"`, in the module that owns the state. Locket does not
   classify or back up state; a module backs up to its bucket with its own tool.
 - A hostname is served by exactly one thing: an app, or the ports of one module. Each setting is
   configured in the file of the thing it belongs to.
 - The flake output `locket` contains each locket's file as nix evaluates it; for each host, its
-  system, platform, hostnames, what its modules serve, its egress, secrets, buckets, its guests'
-  credentials and firewall, each file of the secrets directory with its path there, which the
-  command uses as given; and each app's input. The command reads this output, and builds the
+  system, platform, hostnames, what its modules serve, its egress, secrets, derived secrets,
+  buckets, its guests' credentials and firewall, each file of the secrets directory with its path
+  there, which the command uses as given; and each app's input. The command reads this output, and builds the
   image of a machine it creates.
   The other outputs are nix's standard `nixosConfigurations` and `darwinConfigurations`, and each
   Linux platform's image as `packages.<platform>.image`, which nix's own tools can build without
@@ -432,9 +436,9 @@ edge that runs NixOS, by name, which nix chooses and the files read from what th
 Every edge forwards the relay's name, but its DNS records point at that host alone, which alone
 answers QUIC address discovery.
 
-**Secrets.** A host's sealed files are one item, sealed to the component that activates the host:
-`nixos` on NixOS and `nix-darwin` on a Mac, the component whose grant writes `locket.switch`. Before
-each switch, it opens the item through `locket:kernel/identity`, writes each file below
+**Secrets.** A host's sealed files and derived secrets are one item, sealed to the component that
+activates the host: `nixos` on NixOS and `nix-darwin` on a Mac, the component whose grant writes
+`locket.switch`. Before each switch, it opens the item through `locket:kernel/identity`, writes each file below
 `/run/secrets` (a memory filesystem on NixOS, and a directory a Mac clears at boot), and removes
 every other file there; beside its switches, it keeps each bucket's token file current. It places
 them again for each declaration it follows; a change of items replaces no instance.

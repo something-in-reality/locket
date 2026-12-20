@@ -71,7 +71,7 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio_rustls::TlsConnector;
 use tokio_util::task::AbortOnDropHandle;
 
-pub use cli::{Exit, Refusal, Verb};
+pub use cli::{Exit, KeyAction, Refusal, Verb};
 pub use expect_test::expect;
 pub use fixture::{HOSTS, PLAIN, RUNS, VM, deploy, guested, installed, kernel, placed};
 pub use hosts::Host;

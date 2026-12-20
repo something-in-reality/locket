@@ -5,14 +5,16 @@
 //! terminal without echo, so they never reach a log, pipe or file. An existing key is never
 //! replaced. `locket new` creates the key if none exists ([`ensure`]). `locket key credential`
 //! writes a host's credential, derived from the key, for an existing machine that no provider
-//! creates and stamps.
+//! creates and stamps. `locket key secret` prints a host's derived secret, which needs the key and
+//! the names of the locket, the host and the secret alone, so it is read again on any machine,
+//! such as to restore a host's backup elsewhere.
 
 use std::io::{self, Write};
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 use identity::{Credential, Id, Names, Root, Seed};
-use manifest::Class;
+use manifest::{Class, SecretName};
 use zeroize::Zeroizing;
 
 use crate::line::Line;
@@ -110,6 +112,33 @@ pub(crate) async fn credential(
         ),
     };
     writeln!(machine.terminal.err(), "{line}\n{}", Line::note(installed))?;
+    Ok(Exit::Converged)
+}
+
+/// Writes the secret `name` that the key of `machine` derives for `host` to `out`, followed by a
+/// newline: the file that `nixos` or `nix-darwin` places for the host's `locket.derivedSecrets`
+/// of that name. The locket is the one `host` names, otherwise the only locket of the files found
+/// by `within`; the files are read only to find it.
+///
+/// # Errors
+///
+/// Returns an error if the key cannot be read, or if `host` names no locket and the files cannot
+/// be read or declare several lockets.
+pub(crate) async fn secret(
+    machine: &Machine,
+    within: &Within,
+    host: &HostRef,
+    name: &SecretName,
+    out: &mut (dyn Write + Send),
+) -> Result<Exit> {
+    let locket = match &host.locket {
+        Some(locket) => locket.clone(),
+        None => within.opened(machine, None).await?.locket.name,
+    };
+    let root = read(machine)?;
+    let secret = root.child(&locket).child(&host.host).secret(name.as_str());
+    writeln!(out, "{}", *secret)?;
+    out.flush()?;
     Ok(Exit::Converged)
 }
 
