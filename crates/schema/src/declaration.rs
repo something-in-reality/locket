@@ -748,6 +748,15 @@ impl Declaration {
         routes(&self.components, component, interface)
     }
 
+    /// Returns the one component of `host` that exports `interface` ([`exporter`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Unexported`] if none or several do.
+    pub fn exporter(&self, host: &Name, interface: &str) -> Result<&Name, Unexported> {
+        exporter(&self.components, host, interface)
+    }
+
     /// Returns the single component that serves `interface` to `component`, whose world imports
     /// it ([`route`]).
     pub fn route(&self, component: &str, interface: &str) -> Option<&str> {
@@ -976,6 +985,61 @@ fn writes<B>(declaration: &Declaration, principal: &Principal, put: &Put<B>) -> 
         },
     };
     (own.writes)(declaration, host, put.key.as_deref(), put.value.as_deref())
+}
+
+/// Why a host has not exactly one component that exports an interface ([`exporter`]).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Unexported {
+    /// No component of the host exports the interface.
+    #[error("no component of `{host}` exports `{interface}`")]
+    Absent {
+        /// The host.
+        host: Name,
+        /// The interface, with its version.
+        interface: String,
+    },
+    /// Several components of the host export the interface, so a request for it cannot tell
+    /// which one is meant, and is sent to none.
+    #[error("several components of `{host}` export `{interface}`: {}", .exporters.join(", "))]
+    Several {
+        /// The host.
+        host: Name,
+        /// The interface, with its version.
+        interface: String,
+        /// The components that export it, by name.
+        exporters: Vec<Name>,
+    },
+}
+
+/// Returns the one component of `components` that runs on `host` and exports `interface`.
+///
+/// # Errors
+///
+/// Returns [`Unexported::Absent`] if no component of `host` exports `interface`, and
+/// [`Unexported::Several`] if several do.
+pub fn exporter<'a>(
+    components: &'a BTreeMap<Name, Component>,
+    host: &Name,
+    interface: &str,
+) -> Result<&'a Name, Unexported> {
+    let exports = |component: &Component| {
+        component.runs_on(host) && component.instance.world.exports(interface)
+    };
+    let exporters: Vec<&Name> = (components.iter())
+        .filter_map(|(name, component)| exports(component).then_some(name))
+        .collect();
+    match exporters[..] {
+        [exporter] => Ok(exporter),
+        [] => Err(Unexported::Absent {
+            host: host.clone(),
+            interface: interface.to_owned(),
+        }),
+        _ => Err(Unexported::Several {
+            host: host.clone(),
+            interface: interface.to_owned(),
+            exporters: exporters.into_iter().cloned().collect(),
+        }),
+    }
 }
 
 /// Returns the components of `components` whose world exports `interface`.
@@ -1230,6 +1294,30 @@ mod tests {
             .components
             .insert(Name::from_static("another"), exporter);
         assert_eq!(declaration.route(&KERNEL, database), None);
+    }
+
+    #[test]
+    fn a_hosts_exporter_of_an_interface_is_its_one_component_that_exports_it() {
+        let shell = interface::shell::SHELL;
+        let mut declaration = declaration();
+        let site = declaration
+            .components
+            .get_mut(&SITE)
+            .expect("the app `site`");
+        site.instance.world.exports.push(shell.to_owned());
+        assert_matches!(declaration.exporter(&CLOUD, shell), Ok(name) if *name == SITE);
+        assert_matches!(
+            declaration.exporter(&LAPTOP, shell),
+            Err(Unexported::Absent { host, .. }) if host == LAPTOP
+        );
+        let blog = Name::from_static("blog");
+        let other = declaration.components[&SITE].clone();
+        declaration.components.insert(blog.clone(), other);
+        assert_matches!(
+            declaration.exporter(&CLOUD, shell),
+            Err(Unexported::Several { host, exporters, .. })
+                if host == CLOUD && exporters == [blog, SITE]
+        );
     }
 
     #[test]

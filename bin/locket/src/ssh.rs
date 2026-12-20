@@ -19,7 +19,7 @@ use schema::{Request as _, native};
 use tokio_util::io::{ReaderStream, StreamReader};
 
 use crate::operator::{self, Operator, Within};
-use crate::{Exit, Machine, Target, key};
+use crate::{Exit, Machine, Refusal, Target, key};
 
 /// The number of bytes the session's input buffers before its writer waits.
 const BUFFER: usize = 64 * 1024;
@@ -34,7 +34,7 @@ const BUFFER: usize = 64 * 1024;
 ///
 /// Returns an error if the host does not respond, has no declaration or one that this version
 /// cannot read, such as one of a newer format, which the error names, or if not exactly one
-/// component of its declaration exports [`Open`]'s interface ([`operator::exporter`]); and if
+/// component of its declaration exports [`Open`]'s interface ([`Refusal::Unexported`]); and if
 /// reading the key, starting the kernel, the request or the session fails.
 pub(crate) async fn ssh(
     machine: &Machine,
@@ -57,7 +57,9 @@ pub(crate) async fn ssh(
         .with_context(|| format!("`{host}` has no declaration"))?;
     let declaration = (stored.open(&operator.seed().id()))
         .with_context(|| format!("failed to read the declaration of `{host}`"))?;
-    let shell = operator::exporter(&declaration, host, Open::INTERFACE)?;
+    let shell = declaration
+        .exporter(host, Open::INTERFACE)
+        .map_err(Refusal::from)?;
     let keys = ::ssh::ClientKeys::new(&operator.seed(), host, shell);
     let (input, writer) = tokio::io::simplex(BUFFER);
     let input: BoxStream<'static, schema::Result<Bytes>> =

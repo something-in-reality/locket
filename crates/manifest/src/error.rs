@@ -62,9 +62,16 @@ pub enum Error {
     /// The locket has apps but no builder.
     #[error("apps are configured but no host has the role `builder`")]
     NoBuilder,
-    /// No component placed on a builder serves its builds: none exports `locket:nix/cache`.
-    #[error("no component on the builder `{0}` serves its builds")]
-    Uncached(Name),
+    /// A builder has not exactly one component that serves its builds, which exports
+    /// `locket:nix/cache`.
+    #[error("failed to find the one component that serves the builds of `{host}`")]
+    Uncached {
+        /// The builder.
+        host: Name,
+        /// Whether none or several export `locket:nix/cache`.
+        #[source]
+        source: Box<schema::declaration::Unexported>,
+    },
     /// An app has the name of a component of locket's release, or of a native component.
     #[error("app name `{0}` is reserved for a component of locket")]
     Reserved(Name),

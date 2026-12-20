@@ -355,25 +355,25 @@ pub(crate) fn served<'a>(
     apps.chain(modules(evaluations)).collect()
 }
 
-/// Returns the key of the cache of the builder `host`: the public half of the key that the
+/// Returns the key of the cache of the builder `host`: the public half of the key that the one
 /// component of `components` exporting `locket:nix/cache` on `host` derives for
 /// [`Purpose::NixCache`], named `<locket>-<host>`.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Uncached`] if no component on `host` exports `locket:nix/cache`.
+/// Returns [`Error::Uncached`] unless exactly one component on `host` exports
+/// `locket:nix/cache` ([`declaration::exporter`]).
 fn cache_key(
     seed: &Seed<identity::Locket>,
     locket: &Locket,
     components: &BTreeMap<Name, declaration::Component>,
     host: &Name,
 ) -> Result<CacheKey, Error> {
-    let serving = |component: &declaration::Component| {
-        component.runs_on(host) && component.instance.world.exports(CACHE)
-    };
-    let (name, _) = (components.iter())
-        .find(|(_, component)| serving(component))
-        .ok_or_else(|| Error::Uncached(host.clone()))?;
+    let name =
+        declaration::exporter(components, host, CACHE).map_err(|source| Error::Uncached {
+            host: host.clone(),
+            source: Box::new(source),
+        })?;
     let secret = seed.child(host).component(name).derive(Purpose::NixCache);
     Ok(CacheKey::of(format!("{}-{host}", locket.name), &secret))
 }

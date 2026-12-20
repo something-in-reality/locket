@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 
 use schema::Name;
+use schema::declaration::Unexported;
 
 use crate::line::Line;
 
@@ -66,25 +67,16 @@ pub enum Refusal {
     /// Another deploy of the locket is running on this machine.
     #[error("another deploy of `{0}` is running on this machine")]
     Locked(Name),
-    /// No component of the host exports the interface of the command's request.
-    #[error("no component of `{host}` exports `{interface}`")]
-    Unexported {
-        /// The host.
-        host: Name,
-        /// The interface, with its version.
-        interface: String,
-    },
-    /// Several components of the host export the interface of the command's request, so the
-    /// command cannot tell which of them the operator means, and sends the request to none.
-    #[error("several components of `{host}` export `{interface}`: {}", .exporters.join(", "))]
-    Exporters {
-        /// The host.
-        host: Name,
-        /// The interface, with its version.
-        interface: String,
-        /// The components that export it, by name.
-        exporters: Vec<Name>,
-    },
+    /// The host has not exactly one component that exports the interface of the command's
+    /// request, so the command sends it to none.
+    #[error(transparent)]
+    Unexported(Box<Unexported>),
+}
+
+impl From<Unexported> for Refusal {
+    fn from(unexported: Unexported) -> Refusal {
+        Refusal::Unexported(Box::new(unexported))
+    }
 }
 
 impl Refusal {
