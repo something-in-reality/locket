@@ -42,8 +42,9 @@ pub(crate) fn start(
 /// now, and reports the follower's state on `shared`: loading until a page is stored, then
 /// running, and restarting while the primary refuses it. A refusal for good, as of a follower
 /// that holds events the primary lacks or another history, holds until another declaration is
-/// applied. Sends each body the events name on `named`. Returns once the member is dropped, as
-/// it is once a declaration names another primary ([`crate::member::supervise`]).
+/// applied. Sends each body the events name on `named`. Returns once the member is dropped, and
+/// ends when it stops, as a follower does once a declaration names another primary
+/// ([`supervise`](crate::member::supervise)).
 async fn follow(member: Weak<Member>, shared: Weak<Shared>, named: mpsc::UnboundedSender<Hash>) {
     let report = |state: State| {
         if let Some(shared) = shared.upgrade() {
@@ -117,7 +118,12 @@ async fn followed(
         let after = crate::blocking(|| view.offset())?;
         let epoch = crate::blocking(|| view.epoch(after))?;
         let primary = member.primary.clone();
-        (member.kernel.clone(), primary, declaration, Follow { after, epoch })
+        (
+            member.kernel.clone(),
+            primary,
+            declaration,
+            Follow { after, epoch },
+        )
     };
     let serial = Some(declaration.serial);
     let message = peer::message(&follow, Vec::new());
