@@ -507,6 +507,7 @@ fn the_proxy_reaches_nothing_a_unit_is_not_listed_to_reach() {
 fn a_listed_local_address_is_unreached_through_the_proxy() {
     each_seed(async || {
         let sim = egress(&["127.0.0.1:22"]).await;
+        let _listening = [sim.hold(&GUEST, 22).await, sim.hold(&CLOUD, 22).await];
         let authorized = authorization(UNIT.as_str(), &token(&sim).await);
         let head = format!("CONNECT 127.0.0.1:22 HTTP/1.1\r\n{authorized}\r\n");
         let (status, _) = connect(&sim, &head).await;
