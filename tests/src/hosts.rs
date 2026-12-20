@@ -213,8 +213,7 @@ impl Hosts {
     /// Records the serial that each running kernel applies.
     pub(crate) fn observe(&self) {
         for (host, kernel) in self.running() {
-            let serial = kernel.declaration().map(|declaration| declaration.serial);
-            self.serials.seen(&host, serial);
+            self.serials.seen(&host, kernel.declaration().as_deref());
         }
     }
 
@@ -341,8 +340,7 @@ impl Hosts {
             .start()
             .await
             .unwrap_or_else(|error| panic!("`{host}` does not start: {error}"));
-        let serial = kernel.declaration().map(|declaration| declaration.serial);
-        self.serials.seen(host, serial);
+        self.serials.seen(host, kernel.declaration().as_deref());
         self.running.lock().insert(host.clone(), (kernel, database));
     }
 
@@ -352,8 +350,7 @@ impl Hosts {
         let kernel = self.running.lock().remove(host);
         match kernel {
             Some((kernel, _)) => {
-                let serial = kernel.declaration().map(|declaration| declaration.serial);
-                self.serials.seen(host, serial);
+                self.serials.seen(host, kernel.declaration().as_deref());
                 kernel.stop().await;
                 true
             }

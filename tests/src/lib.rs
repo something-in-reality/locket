@@ -1080,7 +1080,9 @@ impl Sim {
     /// rules read from the database are checked only if the operator reads its topics within
     /// [`READ`], as it does unless the test left the primary stopped or cut off.
     /// [`Invariant::ActivatedOnce`] attributes each activation by the time of the primary's switch
-    /// events, so it is not checked where the hosts' clocks are skewed.
+    /// events, read on the primary's clock, so it is checked where each primary of a declaration
+    /// seen applied has the same skew: always unless the hosts' clocks are skewed, and otherwise
+    /// where one host was the primary.
     ///
     /// # Panics
     ///
@@ -1098,16 +1100,19 @@ impl Sim {
             Some((diagnostics, switches, certificates)) => {
                 breaches.extend(invariants::panicked(&diagnostics, &release_components()));
                 let activations = self.hosts.activations();
-                match self.hosts.skewed {
-                    true => eprintln!(
-                        "note: the hosts' clocks are skewed, so `{:?}`, which compares the \
-                         primary's times with the simulation's, is not checked",
-                        Invariant::ActivatedOnce
-                    ),
-                    false => {
-                        let twice = invariants::activated_twice(&switches, &activations);
+                let primaries = self.hosts.serials.primaries().into_iter();
+                let skews: BTreeSet<i64> = primaries.map(|host| self.hosts.skew(&host)).collect();
+                match Vec::from_iter(skews).as_slice() {
+                    skews @ ([] | [_]) => {
+                        let skew = skews.first().copied().unwrap_or_default();
+                        let twice = invariants::activated_twice(&switches, &activations, skew);
                         breaches.extend(twice);
                     }
+                    _ => eprintln!(
+                        "note: the primaries' clocks are skewed apart, so `{:?}`, which compares \
+                         the primary's times with the simulation's, is not checked",
+                        Invariant::ActivatedOnce
+                    ),
                 }
                 breaches.extend(invariants::authors(&certificates));
             }
@@ -1182,7 +1187,9 @@ impl Sim {
     }
 
     /// Returns the running declaration, as [`Sim::declaration`] does; `None` if none is stored.
+    /// Records the declaration each running kernel applies ([`Hosts::observe`]).
     fn running(&self) -> Option<Declaration> {
+        self.hosts.observe();
         let id = self.root.child(&self.locket).id();
         let runs = std::fs::read_dir(self.command.root.join(STATE)).into_iter();
         let kept = runs.flatten().flatten().filter_map(|run| {

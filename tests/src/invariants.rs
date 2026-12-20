@@ -14,6 +14,7 @@ use std::time::Duration;
 use database::Log;
 use parking_lot::Mutex;
 use schema::database::{Offset, Record};
+use schema::declaration::Declaration;
 use schema::kernel::{Diagnostic, State};
 use schema::nix::{StorePath, Switch};
 use schema::{Name, Principal, Site};
@@ -24,7 +25,8 @@ pub enum Invariant {
     /// No release component panicked: no host's diagnostics contain a release component's panic.
     Unpanicked,
     /// A host activates the system of a serial at most once. An activation belongs to the serial
-    /// of the host's newest switch event when it happens.
+    /// of the host's newest switch event when it happens, by the primary's time, so it is checked
+    /// where every primary's wall clock reads the same.
     ActivatedOnce,
     /// Each hostname's certificate has one author.
     OneAuthor,
@@ -123,20 +125,23 @@ impl fmt::Display for Breach {
     }
 }
 
-/// The highest serial each host's kernel has been seen to apply, and each time one applied a
-/// lower serial than that.
+/// The highest serial each host's kernel has been seen to apply, each time one applied a lower
+/// serial than that, and each host that a declaration seen applied makes the primary.
 #[derive(Debug, Default)]
 pub(crate) struct Serials {
     highest: Mutex<BTreeMap<Name, u64>>,
     backwards: Mutex<Vec<Breach>>,
+    primaries: Mutex<BTreeSet<Name>>,
 }
 
 impl Serials {
-    /// Records that the kernel of `host` applies `serial`, if it applies one.
-    pub(crate) fn seen(&self, host: &Name, serial: Option<u64>) {
-        let Some(serial) = serial else {
+    /// Records that the kernel of `host` applies `declaration`, if it applies one.
+    pub(crate) fn seen(&self, host: &Name, declaration: Option<&Declaration>) {
+        let Some(declaration) = declaration else {
             return;
         };
+        let serial = declaration.serial;
+        self.primaries.lock().insert(declaration.database.clone());
         let mut highest = self.highest.lock();
         let before = highest.entry(host.clone()).or_insert(serial);
         if serial < *before {
@@ -157,6 +162,12 @@ impl Serials {
     /// Returns each time a host applied a lower serial than one it applied before.
     pub(crate) fn backwards(&self) -> Vec<Breach> {
         self.backwards.lock().clone()
+    }
+
+    /// Returns each host that a declaration seen applied makes the primary, and so stamps the
+    /// times of the events it appends.
+    pub(crate) fn primaries(&self) -> BTreeSet<Name> {
+        self.primaries.lock().clone()
     }
 }
 
@@ -233,21 +244,27 @@ pub(crate) fn panicked(diagnostics: &[Record], release: &[String]) -> Vec<Breach
 }
 
 /// Returns a breach for each host and serial whose system the host activated more than once.
-/// `switches` are the records of the switch topic, in order, and `activations` each host's
-/// activations with the wall clock's time of each. An activation belongs to the serial of the
-/// host's newest switch event at its time, and counts only if it activates that serial's system:
-/// a restore of the previous system is not the serial's activation.
+/// `switches` are the records of the switch topic, in order, timed by a primary whose wall clock
+/// is `skew` milliseconds ahead of the simulation's, or behind it where negative; and
+/// `activations` each host's activations with the simulation's time of each. An activation
+/// belongs to the serial of the host's newest switch event at its time, and counts only if it
+/// activates that serial's system: a restore of the previous system is not the serial's
+/// activation.
 pub(crate) fn activated_twice(
     switches: &[Record],
     activations: &BTreeMap<Name, Vec<(Duration, StorePath)>>,
+    skew: i64,
 ) -> Vec<Breach> {
-    let switches: Vec<(u64, Switch)> = (switches.iter().cloned())
-        .filter_map(|record| Some((record.time, record.decode::<Switch>().ok()?.value?)))
+    let switches: Vec<(i128, Switch)> = (switches.iter().cloned())
+        .filter_map(|record| {
+            let time = i128::from(record.time) - i128::from(skew);
+            Some((time, record.decode::<Switch>().ok()?.value?))
+        })
         .collect();
     let mut counts: BTreeMap<(Name, u64, StorePath), usize> = BTreeMap::new();
     for (host, activations) in activations {
         for (time, system) in activations {
-            let millis = u64::try_from(time.as_millis()).unwrap_or(u64::MAX);
+            let millis = i128::try_from(time.as_millis()).unwrap_or(i128::MAX);
             let newest =
                 (switches.iter().rev()).find(|(at, switch)| switch.host == *host && *at <= millis);
             let Some((_, switch)) = newest else {
@@ -284,4 +301,54 @@ pub(crate) fn authors(certificates: &[Record]) -> Vec<Breach> {
     let shared = authors.into_iter().filter(|(_, authors)| authors.len() > 1);
     let breaches = shared.map(|(hostname, authors)| Breach::Authors { hostname, authors });
     breaches.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+
+    use schema::Event as _;
+    use schema::nix::Stage;
+    use schema::test::{GUEST, path};
+
+    use super::*;
+
+    /// Returns the record at `offset`, timed at `time` milliseconds, of `guest`'s switch to
+    /// `system-new` at `serial`.
+    fn switching(offset: u64, time: u64, serial: u64) -> Record {
+        let switch = Switch {
+            host: GUEST,
+            serial,
+            system: Some(path("system-new")),
+            stage: Stage::Switching,
+        };
+        Record {
+            topic: Switch::TOPIC,
+            offset: Offset::from(offset),
+            key: Some(GUEST.to_string()),
+            value: Some(schema::encode(&switch)),
+            body: None,
+            author: Principal::Operator,
+            time,
+        }
+    }
+
+    #[test]
+    fn an_activation_belongs_to_the_newest_switch_by_the_primarys_clock() {
+        // The primary's clock is a minute behind: serial 1 switches at 100 s of the simulation's
+        // time and serial 2 at 130 s, and the host activates a second after each.
+        let behind = -60_000;
+        let switches = [switching(1, 40_000, 1), switching(2, 70_000, 2)];
+        let at = |seconds| (Duration::from_secs(seconds), path("system-new"));
+        let activations = BTreeMap::from([(GUEST, vec![at(101), at(131)])]);
+        assert_eq!(activated_twice(&switches, &activations, behind), []);
+        assert_matches!(
+            activated_twice(&switches, &activations, 0).as_slice(),
+            [Breach::Activated {
+                serial: 2,
+                times: 2,
+                ..
+            }]
+        );
+    }
 }
