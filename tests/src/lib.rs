@@ -1200,6 +1200,13 @@ impl Sim {
         self.command.run(STATE, files, verb, Vec::new()).await
     }
 
+    /// Runs the command `verb` as [`Sim::run`] does, and interrupts it once `after` passes, as
+    /// Ctrl-C does: the run is dropped at whatever point it has reached, with its kernel. Returns
+    /// how it ended if it ended before then.
+    pub async fn interrupt(&self, verb: Verb, after: Duration) -> Option<Shown> {
+        tokio::time::timeout(after, self.run(verb)).await.ok()
+    }
+
     /// Deploys the locket's files as `locket deploy --yes` does, and returns what it printed.
     ///
     /// # Panics

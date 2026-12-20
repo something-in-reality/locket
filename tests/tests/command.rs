@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use http::Method;
 use manifest::{Bucket, Locket, Role};
+use rand::rngs::StdRng;
+use rand::{RngExt as _, SeedableRng as _};
 use schema::database::Record;
 use schema::declaration::{Envelope, Item};
 use schema::kernel::Status;
@@ -503,5 +505,44 @@ fn an_installed_edge_is_addressed_where_it_answers_the_declaration() {
         let record = json!({ "id": "r1", "zone_id": "z1", "type": "A", "name": "example.org",
             "content": address.to_string(), "ttl": 1, "comment": infrastructure::owner(&locket.id()) });
         assert_eq!(sim.cloudflare().records, [record]);
+    });
+}
+
+/// Returns each request that created a vendor resource in `sim`: each `POST` to a vendor's API,
+/// in order of its method and path.
+fn created(sim: &Sim) -> Vec<(Method, String)> {
+    let writes = [
+        sim.cloudflare().writes(),
+        sim.github().writes(),
+        sim.google().writes(),
+    ];
+    let posts = writes.into_iter().flatten();
+    let mut created: Vec<_> = posts
+        .filter(|(method, _)| *method == Method::POST)
+        .collect();
+    created.sort();
+    created
+}
+
+#[test]
+fn a_deploy_interrupted_at_any_moment_converges_once_run_again() {
+    each_seed(async || {
+        let whole = Sim::builder(locket()).undeclared().start().await;
+        let began = tokio::time::Instant::now();
+        whole.deploy().await;
+        let (lasted, once) = (began.elapsed(), created(&whole));
+        drop(whole);
+        let sim = Sim::builder(locket()).undeclared().start().await;
+        let mut random = StdRng::seed_from_u64(sim.seed());
+        let moment = lasted * random.random_range(0..=1_000) / 1_000;
+        drop(sim.interrupt(deploy(), moment).await);
+        sim.deploy().await;
+        sim.settled().await;
+        let envelopes = sim.records(&Envelope::TOPIC).await.into_iter();
+        let serials: Vec<u64> = envelopes
+            .filter_map(|record| Some(record.decode::<Envelope>().ok()?.value?.serial))
+            .collect();
+        assert!(serials.is_sorted_by(|a, b| a < b), "{serials:?}");
+        assert_eq!(created(&sim), once, "interrupted after {moment:?}");
     });
 }
