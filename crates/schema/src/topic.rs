@@ -165,10 +165,11 @@ impl FromStr for Retention {
         }
         let period = text.parse::<Span>().map_err(|_| refused())?;
         let period = period.to_duration(SpanRelativeTo::days_are_24_hours());
-        let seconds = period.map_err(|_| refused())?.as_secs();
-        u64::try_from(seconds)
+        let period = period.map_err(|_| refused())?;
+        let whole = period.subsec_nanos() == 0;
+        u64::try_from(period.as_secs())
             .ok()
-            .filter(|&seconds| seconds > 0)
+            .filter(|&seconds| seconds > 0 && whole)
             .map(Retention::Period)
             .ok_or_else(refused)
     }
@@ -215,7 +216,7 @@ mod tests {
     }
 
     #[test]
-    fn a_retention_is_forever_compact_or_a_positive_period() {
+    fn a_retention_is_forever_or_a_positive_whole_number_of_seconds() {
         assert_matches!("forever".parse::<Retention>(), Ok(Retention::Forever));
         assert_matches!(
             "30 days".parse::<Retention>(),
@@ -225,7 +226,7 @@ mod tests {
             "720h".parse::<Retention>(),
             Ok(Retention::Period(2_592_000))
         );
-        for refused in ["0s", "-1 day", "a month or so"] {
+        for refused in ["0s", "-1 day", "1500ms", "1.5s", "a month or so"] {
             assert_matches!(refused.parse::<Retention>(), Err(ParseError { .. }));
         }
     }
