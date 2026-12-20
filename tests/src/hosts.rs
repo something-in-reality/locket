@@ -186,6 +186,28 @@ impl Hosts {
         running.get(host).map(|(kernel, _)| kernel.clone())
     }
 
+    /// Returns the log of each running host of `hosts` whose database is a member, read in
+    /// their order.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a member's store fails to read.
+    pub(crate) fn logs<'h>(
+        &self,
+        hosts: impl IntoIterator<Item = &'h Name>,
+    ) -> BTreeMap<Name, database::Log> {
+        let mut logs = BTreeMap::new();
+        for host in hosts {
+            let Some(database) = self.database(host) else {
+                continue;
+            };
+            let log = database.log();
+            let log = log.unwrap_or_else(|error| panic!("the store of `{host}` fails: {error}"));
+            logs.extend(log.map(|log| (host.clone(), log)));
+        }
+        logs
+    }
+
     /// Returns the database that the kernel of `host` runs, or `None` if it is not running.
     pub(crate) fn database(&self, host: &Name) -> Option<Database> {
         let running = self.running.lock();

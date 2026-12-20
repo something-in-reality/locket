@@ -3,16 +3,18 @@
 //! [`Sim::breaks`](crate::Sim::breaks).
 //!
 //! The rules are read from what the simulation recorded: the database's diagnostics, switches and
-//! certificates, as the operator reads them; the activations of each machine; and the serial each
-//! running kernel applies, which the simulation samples as it waits ([`Serials`]).
+//! certificates, as the operator reads them; the activations of each machine; the serial each
+//! running kernel applies, which the simulation samples as it waits ([`Serials`]); and the log
+//! each running member of the database stores.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Duration;
 
+use database::Log;
 use parking_lot::Mutex;
-use schema::database::Record;
-use schema::kernel::Diagnostic;
+use schema::database::{Offset, Record};
+use schema::kernel::{Diagnostic, State};
 use schema::nix::{StorePath, Switch};
 use schema::{Name, Principal, Site};
 
@@ -29,6 +31,11 @@ pub enum Invariant {
     /// No host's serial goes backwards: no running kernel applies a declaration older than one it
     /// applied before, unless its disk was lost.
     SerialsRise,
+    /// Each follower that follows holds a prefix of its primary's log: no offset after the
+    /// primary's last, the primary's epochs to its last offset, and the primary's event at each
+    /// offset where both keep one. A follower follows once it stores a page of the primary's
+    /// events, and is running until it loses the primary or is refused.
+    Prefix,
 }
 
 /// A breach of an [`Invariant`], as found once a test's body returned.
@@ -58,6 +65,12 @@ pub(crate) enum Breach {
         before: u64,
         serial: u64,
     },
+    /// The log of `follower`, which follows, differs from the log of `primary` at `offset`.
+    Forked {
+        follower: Name,
+        primary: Name,
+        offset: Offset,
+    },
 }
 
 impl Breach {
@@ -68,6 +81,7 @@ impl Breach {
             Breach::Activated { .. } => Invariant::ActivatedOnce,
             Breach::Authors { .. } => Invariant::OneAuthor,
             Breach::Backwards { .. } => Invariant::SerialsRise,
+            Breach::Forked { .. } => Invariant::Prefix,
         }
     }
 }
@@ -97,6 +111,14 @@ impl fmt::Display for Breach {
                 before,
                 serial,
             } => write!(f, "`{host}` applied serial {serial} after serial {before}"),
+            Breach::Forked {
+                follower,
+                primary,
+                offset,
+            } => write!(
+                f,
+                "the log of `{follower}` differs from the log of `{primary}` at offset {offset}"
+            ),
         }
     }
 }
@@ -136,6 +158,54 @@ impl Serials {
     pub(crate) fn backwards(&self) -> Vec<Breach> {
         self.backwards.lock().clone()
     }
+}
+
+/// Returns a breach for each log of `followers`, the members that the declaration makes
+/// followers of `primary`, whose log `primary` stores, that is not a prefix of the primary's
+/// while the follower follows: while it is running. The followers' logs are read before the
+/// primary's, which only grows.
+pub(crate) fn forks(followers: &BTreeMap<Name, Log>, primary: (&Name, &Log)) -> Vec<Breach> {
+    let (name, own) = primary;
+    let following =
+        (followers.iter()).filter(|(_, log)| log.follower && log.state == State::Running);
+    let forked = following.filter_map(|(follower, log)| {
+        let offset = fork(log, own)?;
+        Some(Breach::Forked {
+            follower: follower.clone(),
+            primary: name.clone(),
+            offset,
+        })
+    });
+    forked.collect()
+}
+
+/// Returns the first offset at which `log` is not a prefix of `primary`, by offset and epoch:
+/// its last offset if that is after the primary's, the first offset of an epoch the two do not
+/// share, or the offset of an event the two keep and that differs.
+fn fork(log: &Log, primary: &Log) -> Option<Offset> {
+    if log.offset > primary.offset {
+        return Some(log.offset);
+    }
+    let shared = (primary.epochs.iter()).filter(|(first, _)| *first <= log.offset);
+    let unlike = log
+        .epochs
+        .iter()
+        .zip(shared.clone())
+        .find(|(own, other)| own != other);
+    if let Some(((first, _), (other, _))) = unlike {
+        return Some((*first).min(*other));
+    }
+    if log.epochs.len() != shared.count() {
+        return Some(log.offset);
+    }
+    let kept: BTreeMap<Offset, &Record> = (primary.events.iter())
+        .map(|record| (record.offset, record))
+        .collect();
+    let differs = (log.events.iter()).find(|record| {
+        kept.get(&record.offset)
+            .is_some_and(|other| other != record)
+    });
+    differs.map(|record| record.offset)
 }
 
 /// Returns a breach for each line of `diagnostics` in which a component of `release` panicked.

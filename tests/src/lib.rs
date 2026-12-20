@@ -1106,6 +1106,9 @@ impl Sim {
                 Invariant::SerialsRise
             ),
         }
+        if let Some(declaration) = self.running() {
+            breaches.extend(self.forks(&declaration));
+        }
         let broken = self.broken.lock().clone();
         let breaches: Vec<String> = (breaches.iter())
             .filter(|breach| !broken.contains_key(&breach.invariant()))
@@ -1116,6 +1119,32 @@ impl Sim {
             "the simulation breaks its invariants:\n{}\n{self:?}",
             breaches.join("\n")
         );
+    }
+
+    /// Returns a breach of [`Invariant::Prefix`] for each follower of `declaration` that follows
+    /// its primary and whose log is not a prefix of the primary's. It reads the followers' logs
+    /// before the primary's, and checks nothing while the primary runs no primary's member.
+    fn forks(&self, declaration: &Declaration) -> Vec<invariants::Breach> {
+        let primary = &declaration.database;
+        let following = (declaration.replicas.iter()).filter(|host| {
+            let applied = self
+                .hosts
+                .kernel(host)
+                .and_then(|kernel| kernel.declaration());
+            applied.is_some_and(|applied| applied.database == *primary)
+        });
+        let followers = self.hosts.logs(following);
+        let logs = self.hosts.logs([primary]);
+        match logs.get(primary).filter(|log| !log.follower) {
+            Some(log) => invariants::forks(&followers, (primary, log)),
+            None => {
+                eprintln!(
+                    "note: `{primary}` runs no primary, so `{:?}` is not checked",
+                    Invariant::Prefix
+                );
+                Vec::new()
+            }
+        }
     }
 
     /// Returns each record of `topic` as the operator reads them, or `None` if the database

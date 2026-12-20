@@ -92,6 +92,23 @@ pub use error::{Error, Failed, Unreadable};
 
 use member::Member;
 
+/// A member's log as its store holds it, for a simulation to check the database's rules.
+#[cfg(feature = "test-utils")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Log {
+    /// Whether the member is a follower, or the primary.
+    pub follower: bool,
+    /// The instance's state, as its host's status reports it.
+    pub state: State,
+    /// The offset of the last event.
+    pub offset: schema::database::Offset,
+    /// Each epoch at its first offset: the serial of the declaration under which a member began
+    /// as the primary.
+    pub epochs: Vec<(schema::database::Offset, u64)>,
+    /// Each event the store holds, in order.
+    pub events: Vec<schema::database::Record>,
+}
+
 /// The database of one kernel: the primary or a follower where the declaration makes the host one,
 /// and otherwise a client of the primary. Clones share it.
 #[derive(Clone)]
@@ -207,6 +224,36 @@ impl Database {
     /// Returns the database as `author` accesses it.
     pub fn client(&self, author: Principal) -> Client {
         Client::new(Arc::clone(&self.shared), author)
+    }
+
+    /// Returns the log of the instance's member, or `None` while its host is not one.
+    ///
+    /// # Errors
+    ///
+    /// Returns the store's failure.
+    #[cfg(feature = "test-utils")]
+    pub fn log(&self) -> Result<Option<Log>, Error> {
+        use schema::database::Offset;
+        let Some(member) = self.shared.member() else {
+            return Ok(None);
+        };
+        let view = member.store.view();
+        let offset = view.offset()?;
+        let epochs = view.epochs(Offset::ZERO, offset)?;
+        let epochs = epochs.into_iter().map(|(first, epoch)| (first, epoch.0));
+        let (mut events, mut reached) = (Vec::new(), Offset::ZERO);
+        while reached < offset {
+            let (page, next) = view.log(reached, offset)?;
+            events.extend(page);
+            reached = next;
+        }
+        Ok(Some(Log {
+            follower: member.role == member::Role::Follower,
+            state: self.shared.state.borrow().clone(),
+            offset,
+            epochs: epochs.collect(),
+            events,
+        }))
     }
 }
 

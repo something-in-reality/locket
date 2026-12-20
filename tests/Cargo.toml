@@ -27,7 +27,7 @@ manifest = { workspace = true, features = ["test-utils"] }
 kernel.workspace = true
 # The network in memory, and iroh on loopback.
 net = { workspace = true, features = ["test-utils"] }
-database.workspace = true
+database = { workspace = true, features = ["test-utils"] }
 # The command in process.
 cli.workspace = true
 anyhow.workspace = true

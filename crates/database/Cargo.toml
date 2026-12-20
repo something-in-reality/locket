@@ -10,6 +10,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `test-utils`: each member's log as its store holds it, which a simulation checks.
+test-utils = []
+
 [dependencies]
 parking_lot.workspace = true
 # The events and their indexes, on a member's disk.
