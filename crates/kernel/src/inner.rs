@@ -494,13 +494,11 @@ impl Inner {
     }
 
     /// Runs the components of `assignment`: applies each of the [`changes`] between what the
-    /// instances of its WebAssembly components are created from and what the kernel's are.
+    /// instances of its WebAssembly components are created from and what the kernel's are. A
+    /// kernel that has stopped runs nothing.
     ///
     /// [`changes`]: instance::changes
     fn run(&self, assignment: Option<Arc<Assignment>>) {
-        if self.stopped.load(Ordering::SeqCst) {
-            return;
-        }
         let (Some(me), Some(assignment)) = (self.me.upgrade(), assignment) else {
             return;
         };
@@ -515,6 +513,11 @@ impl Inner {
             Slot::start(&me, assignment.clone(), name, (*instance).clone())
         };
         let mut slots = self.slots.lock();
+        // Read under the lock that `stop` takes once it has set `stopped`, so no slot starts after
+        // `stop` has emptied them.
+        if self.is_stopped() {
+            return;
+        }
         let running = slots
             .iter()
             .map(|(name, placed)| (name, placed.instances()))
