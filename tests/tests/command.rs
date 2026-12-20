@@ -12,10 +12,11 @@ use rand::{RngExt as _, SeedableRng as _};
 use schema::database::Record;
 use schema::declaration::{Envelope, Item};
 use schema::kernel::Status;
-use schema::nix::Switch;
+use schema::nix::{StorePath, Switch};
 use schema::test::{CLOUD, GUEST, HOSTNAME, LAPTOP};
 use schema::{Event as _, Hostname, Name};
 use serde_json::{Value, json};
+use tests::vendors::{OWNER, PROJECT};
 use tests::{
     Exit, HOSTS, Op, Refusal, Sim, VM, Verb, app, deploy, each_seed, expect, guested, installed,
     kernel, locket,
@@ -41,30 +42,102 @@ fn twice() -> Locket {
     locket
 }
 
-/// The state outside the locket that a deploy changes: each vendor's writes, each declaration in
-/// the database, and the operations on each host's machine.
-type Outside = ([Vec<(Method, String)>; 3], Vec<Record>, [Vec<Op>; 3]);
+/// The state outside the locket that a deploy changes: what each vendor's account contains, each
+/// declaration in the database, the serial each host keeps, each path copied to each builder,
+/// and the operations on each host's machine.
+type Outside = (
+    [Value; 3],
+    Vec<Record>,
+    [Option<u64>; 3],
+    [Vec<StorePath>; 3],
+    [Vec<Op>; 3],
+);
 
 /// Returns what is outside the locket of `sim`.
 async fn outside(sim: &Sim) -> Outside {
-    let writes = [
-        sim.cloudflare().writes(),
-        sim.github().writes(),
-        sim.google().writes(),
+    let accounts = [
+        sim.cloudflare().contents(),
+        sim.github().contents(),
+        sim.google().contents(),
     ];
+    let kept = HOSTS.map(|host| sim.host(&host).serial());
+    let copied = HOSTS.map(|host| sim.nix().copied(&host));
     let ops = HOSTS.map(|host| sim.host(&host).machine().ops());
-    (writes, sim.records(&Envelope::TOPIC).await, ops)
+    let declarations = sim.records(&Envelope::TOPIC).await;
+    (accounts, declarations, kept, copied, ops)
+}
+
+/// The GitHub owner's repository that [`unconsented`] describes again.
+const REPOSITORY: &str = "site";
+
+/// Returns the GitHub owner's settings, with [`REPOSITORY`] described as `description`.
+fn owner(description: &str) -> Value {
+    json!({ "repositories": { REPOSITORY: { "description": description } } })
+}
+
+/// Starts [`relayed`] with the GitHub owner [`OWNER`] and its repository [`REPOSITORY`], then
+/// changes what a deploy acts on everywhere outside the locket: the system of `guest`, which nix
+/// builds and its machine switches to; a bucket of `cloud` in the project [`PROJECT`]; the
+/// repository's description; and a record of the zone that the locket owns and no longer
+/// configures.
+async fn unconsented() -> Sim {
+    let mut locket = relayed();
+    let accounts = locket.accounts.entry(Name::from_static("github"));
+    accounts
+        .or_default()
+        .insert(OWNER.to_owned(), owner("the site"));
+    let sim = Sim::new(locket).await;
+    sim.nix().change(&GUEST);
+    let backups = Bucket {
+        vendor: Name::from_static("google-cloud"),
+        account: PROJECT.to_owned(),
+        directory: "/run/secrets/buckets/backups".to_owned(),
+        path: "buckets/backups".to_owned(),
+    };
+    sim.nix().evaluate(&CLOUD, |evaluation| {
+        evaluation.buckets.insert("backups".to_owned(), backups);
+    });
+    sim.configure(|locket| {
+        let github = Name::from_static("github");
+        let owners = locket.accounts.get_mut(&github).expect("the GitHub owner");
+        owners.insert(OWNER.to_owned(), owner("the site, described again"));
+    });
+    let locket = schema::test::root(sim.seed()).child(&schema::test::LOCKET);
+    let owned = infrastructure::owner(&locket.id());
+    sim.cloudflare()
+        .add("A", "old.example.org", "203.0.113.1", Some(&owned));
+    sim
+}
+
+/// Asserts that a deploy of `sim`, a simulation of [`unconsented`], changes each part of
+/// [`Outside`] from `before`, so that a test that finds them unchanged has declined something.
+async fn changes_each_part(sim: &Sim, before: &Outside) {
+    sim.deploy().await;
+    let after = outside(sim).await;
+    let vendors = ["cloudflare", "github", "google-cloud"].into_iter();
+    let accounts = vendors.zip(before.0.iter().zip(&after.0));
+    for (vendor, (before, after)) in accounts {
+        assert_ne!(before, after, "a deploy changes {vendor}'s account");
+    }
+    assert_ne!(before.1, after.1, "a deploy publishes its declaration");
+    assert_ne!(
+        before.2, after.2,
+        "a deploy hands each host its declaration"
+    );
+    assert_ne!(before.3, after.3, "a deploy copies to the builders");
+    assert_ne!(before.4, after.4, "a deploy switches `guest`");
 }
 
 #[test]
 fn nothing_outside_the_locket_changes_before_consent() {
     each_seed(async || {
-        let sim = Sim::new(locket()).await;
+        let sim = unconsented().await;
         let started = outside(&sim).await;
-        sim.nix().change(&GUEST);
         let diff = sim.run(Verb::Diff { locket: None }).await;
         assert_matches!(diff.exit, Ok(Exit::Converged));
+        tokio::time::sleep(Duration::from_secs(60)).await;
         assert_eq!(outside(&sim).await, started);
+        changes_each_part(&sim, &started).await;
     });
 }
 
@@ -111,9 +184,8 @@ fn a_deploy_without_a_terminal_needs_yes() {
 #[test]
 fn a_deploy_the_person_declines_changes_nothing() {
     each_seed(async || {
-        let sim = Sim::new(locket()).await;
+        let sim = unconsented().await;
         let started = outside(&sim).await;
-        sim.nix().change(&GUEST);
         sim.type_line("n");
         let shown = sim
             .run(Verb::Deploy {
@@ -122,7 +194,9 @@ fn a_deploy_the_person_declines_changes_nothing() {
             })
             .await;
         assert_matches!(shown.exit, Err(Refusal::Cancelled));
+        tokio::time::sleep(Duration::from_secs(60)).await;
         assert_eq!(outside(&sim).await, started);
+        changes_each_part(&sim, &started).await;
     });
 }
 

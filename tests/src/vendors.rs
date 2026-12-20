@@ -365,6 +365,18 @@ impl Cloudflare {
         }
     }
 
+    /// Returns what the account contains, which only a write changes: its zones, their records,
+    /// and the zone's settings and bot management.
+    #[must_use]
+    pub fn contents(&self) -> Value {
+        json!({
+            "zones": self.zones,
+            "records": self.records,
+            "settings": self.settings,
+            "bot_management": self.bot_management,
+        })
+    }
+
     /// Returns each request that is not a read.
     pub fn writes(&self) -> Vec<(Method, String)> {
         self.requests
@@ -526,6 +538,48 @@ impl Google {
             self.failures.polled();
         }
         operation(link, running)
+    }
+
+    /// Returns what the project contains, which only a write changes: Compute Engine's
+    /// resources; the buckets, their IAM policies, their objects, each named by its bucket and
+    /// name with the SHA-256 of its bytes, and the uploads and parts in progress; and the
+    /// workload identity pools and their providers.
+    #[must_use]
+    pub fn contents(&self) -> Value {
+        let hex = |bytes: &[u8]| -> String {
+            let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes);
+            digest
+                .as_ref()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect()
+        };
+        let objects: BTreeMap<String, String> = (self.objects.iter())
+            .map(|((bucket, name), bytes)| (format!("{bucket}/{name}"), hex(bytes)))
+            .collect();
+        let uploads: BTreeMap<&String, String> = (self.uploads.iter())
+            .map(|(id, (bucket, name, bytes))| (id, format!("{bucket}/{name} {}", hex(bytes))))
+            .collect();
+        let parts = self.parts.iter().map(|(id, parts)| {
+            let parts = parts
+                .iter()
+                .map(|(part, bytes)| (part.to_string(), hex(bytes)));
+            (id, parts.collect::<BTreeMap<String, String>>())
+        });
+        let parts: BTreeMap<&String, BTreeMap<String, String>> = parts.collect();
+        let providers: BTreeMap<String, &Value> = (self.providers.iter())
+            .map(|((pool, provider), value)| (format!("{pool}/{provider}"), value))
+            .collect();
+        json!({
+            "compute": self.compute,
+            "buckets": self.buckets,
+            "iam": self.iam,
+            "objects": objects,
+            "uploads": uploads,
+            "parts": parts,
+            "pools": self.pools,
+            "providers": providers,
+        })
     }
 
     /// Returns each request to Compute Engine's API that is not a read.
@@ -1195,6 +1249,18 @@ impl Github {
             }
             _ => missing(),
         }
+    }
+
+    /// Returns what the account contains, which only a write changes: the organization's
+    /// settings, its members, its invitations and its repositories.
+    #[must_use]
+    pub fn contents(&self) -> Value {
+        json!({
+            "organization": self.organization,
+            "members": self.members,
+            "invitations": self.invitations,
+            "repositories": self.repositories,
+        })
     }
 
     /// Returns each request that is not a read.
