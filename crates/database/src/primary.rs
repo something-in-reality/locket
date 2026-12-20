@@ -5,7 +5,7 @@
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use schema::database::{Hash, Item, Offset, Put, Record, Start};
+use schema::database::{Hash, Item, Offset, Put, Start};
 use schema::{Name, Placement, Principal, Site, TopicName, native};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -15,8 +15,8 @@ use crate::bodies::{Bodies, Staged};
 use crate::client::{Contents, Items};
 use crate::error::{Error, Result, Unanswered};
 use crate::member::Member;
-use crate::peer::{self, Peers as _, function};
-use crate::store::{Appended, View};
+use crate::peer::{self, Follow, Followed, Peers as _, function};
+use crate::store::{Appended, Epoch, View};
 
 /// The longest the primary waits for a follower to answer which offset it holds.
 const ANSWER: Duration = Duration::from_secs(5);
@@ -100,7 +100,8 @@ impl Member {
                 Bodies::promote(&place, staged, &moving).await?;
             }
         }
-        crate::blocking(|| (self.store).append(&author, self.now(), &puts, &declaration.topics))
+        let topics = &declaration.topics;
+        crate::blocking(|| (self.store).append(self.epoch, &author, self.now(), &puts, topics))
     }
 
     /// Subscribes `author` to `topic`, or its key `key`, from `start`.
@@ -158,13 +159,14 @@ impl Member {
         Bodies::read(&self.place()?, hash).await
     }
 
-    /// Returns the events after `after`, for a follower whose event at `after` is `at`: each page
-    /// of the events the store holds, then each batch appended, each followed by a bookmark at
-    /// the offset it reaches. Each range is read through one view of the store, so compaction
-    /// while it is read removes none of its events. A store that holds fewer events yields only
-    /// its first bookmark, and one that holds another event at `after` yields
-    /// [`Error::Diverged`] ([`diverged`]).
-    pub(crate) fn follow(self: &Arc<Self>, after: Offset, at: Option<Record>) -> Items {
+    /// Returns the events after the offset `follow` names, for `follower`: each page of the
+    /// events the store holds, then each batch appended, each followed by a bookmark at the
+    /// offset it reaches with the epochs that begin in it. Each range is read through one view of
+    /// the store, so compaction while it is read removes none of its events. It yields
+    /// [`Error::Behind`] or [`Error::Diverged`] first where the follower does not hold a prefix
+    /// of the store's history ([`judge`]), and otherwise a bookmark at once if it holds every
+    /// event.
+    pub(crate) fn follow(self: &Arc<Self>, follower: Name, follow: Follow) -> Items<Followed> {
         let (sender, receiver) = Items::channel();
         let (member, stored, stopped) = (
             Arc::downgrade(self),
@@ -172,7 +174,8 @@ impl Member {
             self.stopped.clone(),
         );
         let task = tokio::spawn(async move {
-            if let Err(error) = followed(&member, after, at, stored, &stopped, &sender).await {
+            let followed = followed(&member, &follower, follow, stored, &stopped, &sender);
+            if let Err(error) = followed.await {
                 drop(sender.send(Err(error)).await);
             }
         });
@@ -180,40 +183,48 @@ impl Member {
     }
 }
 
-/// Sends a follower the events after `after` on `sender`, as [`Member::follow`] describes, until
-/// it drops them or the member stops.
+/// Sends `follower` the events after the offset `follow` names on `sender`, as
+/// [`Member::follow`] describes, until it drops them or the member stops.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Unavailable`] once the member stops, and the store's failure.
+/// Returns the errors of [`judge`], [`Error::Unavailable`] once the member stops, and the
+/// store's failure.
 async fn followed(
     member: &Weak<Member>,
-    after: Offset,
-    at: Option<Record>,
+    follower: &Name,
+    follow: Follow,
     mut stored: watch::Receiver<Offset>,
     stopped: &CancellationToken,
-    sender: &mpsc::Sender<Result<Item>>,
+    sender: &mpsc::Sender<Result<Followed>>,
 ) -> Result<()> {
-    let mut last = after;
+    let mut last = follow.after;
     stored.mark_unchanged();
     let mut view = viewed(member)?;
-    let own = crate::blocking(|| view.at(after))?;
-    if diverged(at.as_ref(), own.as_ref()) {
-        return Err(Error::Diverged { offset: after });
-    }
     let mut upto = crate::blocking(|| view.offset())?;
-    if upto <= last && sender.send(Ok(Item::Bookmark(upto))).await.is_err() {
+    let own = crate::blocking(|| view.epoch(follow.after))?;
+    judge(follower, &follow, upto, own)?;
+    let caught = Followed::Bookmark {
+        upto,
+        epochs: Vec::new(),
+    };
+    if upto == last && sender.send(Ok(caught)).await.is_err() {
         return Ok(());
     }
     loop {
         while last < upto {
             let (records, reached) = crate::blocking(|| view.log(last, upto))?;
+            let epochs = crate::blocking(|| view.epochs(last, reached))?;
             for record in records {
-                if sender.send(Ok(Item::Event(record))).await.is_err() {
+                if sender.send(Ok(Followed::Event(record))).await.is_err() {
                     return Ok(());
                 }
             }
-            if sender.send(Ok(Item::Bookmark(reached))).await.is_err() {
+            let bookmark = Followed::Bookmark {
+                upto: reached,
+                epochs,
+            };
+            if sender.send(Ok(bookmark)).await.is_err() {
                 return Ok(());
             }
             last = reached;
@@ -241,11 +252,30 @@ fn viewed(member: &Weak<Member>) -> Result<View> {
     Ok(member.store.view())
 }
 
-/// Returns whether a follower whose event at the offset it follows from is `at` holds another
-/// history than the primary, whose event there is `own`: both hold an event there, and the two
-/// differ. Where either has none, as after retention removed it, nothing is compared.
-fn diverged(at: Option<&Record>, own: Option<&Record>) -> bool {
-    matches!((at, own), (Some(at), Some(own)) if at != own)
+/// Judges whether `follower`, which `follow` names its last offset and that offset's epoch,
+/// holds a prefix of the primary's history, where the primary's last offset is `upto` and `own`
+/// is the primary's epoch at the follower's offset. The same offset under the same epoch is the
+/// same history up to it, since one primary appends under each epoch, so no event needs to be
+/// compared, and compaction removes nothing this reads.
+///
+/// # Errors
+///
+/// Returns [`Error::Behind`] where the follower's last offset is after `upto`, and
+/// [`Error::Diverged`] where its epoch there is not `own`.
+fn judge(follower: &Name, follow: &Follow, upto: Offset, own: Option<Epoch>) -> Result<()> {
+    if follow.after > upto {
+        return Err(Error::Behind {
+            follower: follower.clone(),
+            offset: follow.after,
+            primary: upto,
+        });
+    }
+    if follow.epoch != own {
+        return Err(Error::Diverged {
+            offset: follow.after,
+        });
+    }
+    Ok(())
 }
 
 /// A subscription the primary serves.
@@ -372,21 +402,34 @@ impl Subscription {
 mod tests {
     use super::*;
 
+    use std::assert_matches;
+
+    use schema::test::GUEST;
+
     #[test]
-    fn a_follower_diverges_where_both_hold_an_event_at_its_offset_and_the_two_differ() {
-        let event = |value: &[u8]| Record {
-            topic: TopicName::from_static("test.notes.v1"),
-            offset: Offset::from(7),
-            key: None,
-            value: Some(value.to_vec()),
-            body: None,
-            author: Principal::Operator,
-            time: 1,
+    fn a_follower_follows_only_from_an_offset_of_the_primarys_epoch_there() {
+        let follow = |after: u64, epoch: Option<u64>| Follow {
+            after: Offset::from(after),
+            epoch: epoch.map(Epoch),
         };
-        let (own, other) = (event(b"own"), event(b"other"));
-        assert!(diverged(Some(&other), Some(&own)));
-        assert!(!diverged(Some(&own), Some(&own)));
-        assert!(!diverged(None, Some(&own)));
-        assert!(!diverged(Some(&own), None));
+        let judged = |follow: Follow, upto: u64, own: Option<u64>| {
+            judge(&GUEST, &follow, Offset::from(upto), own.map(Epoch))
+        };
+        assert_matches!(judged(follow(0, None), 9, None), Ok(()));
+        assert_matches!(judged(follow(7, Some(2)), 9, Some(2)), Ok(()));
+        assert_matches!(judged(follow(9, Some(2)), 9, Some(2)), Ok(()));
+        assert_matches!(
+            judged(follow(7, Some(2)), 9, Some(3)),
+            Err(Error::Diverged { offset }) if offset == Offset::from(7)
+        );
+        assert_matches!(
+            judged(follow(7, Some(2)), 9, None),
+            Err(Error::Diverged { .. })
+        );
+        assert_matches!(
+            judged(follow(10, Some(2)), 9, Some(2)),
+            Err(Error::Behind { follower, offset, primary })
+                if follower == GUEST && offset == Offset::from(10) && primary == Offset::from(9)
+        );
     }
 }

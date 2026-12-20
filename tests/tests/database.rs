@@ -216,6 +216,57 @@ fn a_demoted_primary_does_not_follow_a_history_unlike_its_own() {
 }
 
 #[test]
+fn a_demoted_primary_whose_last_event_the_new_primary_compacted_does_not_follow() {
+    each_seed(async || {
+        let sim = Sim::new(replicated()).await;
+        tokio::time::sleep(BEGUN).await;
+        let cloud = sim.host(&CLOUD);
+        sim.partition(&CLOUD, &GUEST);
+        let alone = sim.component(&kernel(CLOUD)).topic::<Diagnostic>();
+        let mut offset = Offset::ZERO;
+        for count in 0..32 {
+            let appended = alone.publish(&line(&format!("cloud alone {count}"))).await;
+            offset = appended.expect("acknowledged");
+        }
+        cloud.stop().await;
+        sim.heal(&CLOUD, &GUEST);
+        sim.configure(|locket| *locket = promoted());
+        let deploy = || Verb::Deploy {
+            locket: None,
+            yes: true,
+        };
+        drop(sim.run(deploy()).await);
+        // Each status of `guest` compacts the one before, so the new primary keeps no event at
+        // the offsets of cloud's last events.
+        let statuses = sim.component(&kernel(GUEST)).topic::<Status>();
+        for count in 0..128 {
+            let status = Status {
+                host: GUEST,
+                version: format!("{count}"),
+                serial: None,
+                components: BTreeMap::new(),
+                addresses: std::collections::BTreeSet::new(),
+            };
+            statuses.set(&status).await.expect("acknowledged");
+        }
+        cloud.start().await;
+        drop(sim.run(deploy()).await);
+        let database = placed(native::DATABASE.as_str(), CLOUD);
+        let refused = sim.state(&database, |state| {
+            matches!(state, State::Restarting(Ended::State(_)))
+        });
+        let refused = refused.await;
+        let diverged = |offset| {
+            let diverged = database::Error::Diverged { offset };
+            State::Restarting(Ended::State(Report::new(&diverged).to_string()))
+        };
+        let after = std::iter::successors(Some(offset), |offset| Some(offset.next()));
+        let mut expected = after.take(64).map(diverged);
+        assert!(expected.any(|diverged| diverged == refused), "{refused:?}");
+    });
+}
+
+#[test]
 fn a_write_on_a_followers_host_is_appended_by_the_primary() {
     each_seed(async || {
         let sim = Sim::new(replicated()).await;

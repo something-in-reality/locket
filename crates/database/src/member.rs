@@ -20,7 +20,7 @@ use tokio_util::task::AbortOnDropHandle;
 use crate::bodies::{Bodies, Place};
 use crate::client::WAITS;
 use crate::error::{Error, Result, Unanswered};
-use crate::store::Store;
+use crate::store::{Epoch, Store};
 use crate::{Shared, since_epoch};
 
 /// How often a member applies the topics' retention.
@@ -66,19 +66,20 @@ pub(crate) async fn supervise(shared: Weak<Shared>) {
         let Some(instance) = shared.upgrade() else {
             return;
         };
-        let wanted = declaration
-            .as_deref()
-            .and_then(|declaration| Role::of(declaration, instance.host.as_ref()));
+        let wanted = declaration.as_deref().and_then(|declaration| {
+            let role = Role::of(declaration, instance.host.as_ref())?;
+            Some((role, Epoch(declaration.serial)))
+        });
         let mut retry = None;
         let running = instance.member();
-        if running.as_ref().map(|member| member.role) != wanted {
+        if running.as_ref().map(|member| member.role) != wanted.map(|(role, _)| role) {
             if let Some(member) = running {
                 instance.member.send_replace(None);
                 member.shutdown();
                 instance.state.send_replace(State::Running);
             }
-            if let Some(role) = wanted {
-                match Member::start(&instance, role, &mut store).await {
+            if let Some((role, epoch)) = wanted {
+                match Member::start(&instance, role, epoch, &mut store).await {
                     Ok(member) => {
                         instance.member.send_replace(Some(member));
                         waits = WAITS.build();
@@ -117,6 +118,9 @@ pub(crate) async fn supervise(shared: Weak<Shared>) {
 /// An instance's member of the database: the primary or a follower.
 pub(crate) struct Member {
     pub(crate) role: Role,
+    /// The serial of the declaration that started the member: as the primary, the epoch it
+    /// appends under.
+    pub(crate) epoch: Epoch,
     pub(crate) host: Name,
     pub(crate) kernel: Handle,
     pub(crate) declarations: watch::Receiver<Option<Arc<Declaration>>>,
@@ -151,9 +155,9 @@ fn unopened(error: Error) -> Error {
 }
 
 impl Member {
-    /// Starts the member of the instance `shared` as `role`, over `store`, which it opens if it
-    /// is `None`. A primary whose store holds no event starts only once every follower answers
-    /// that it holds none either.
+    /// Starts the member of the instance `shared` as `role`, by the declaration whose serial is
+    /// `epoch`, over `store`, which it opens if it is `None`. A primary whose store holds no event
+    /// starts only once every follower answers that it holds none either.
     ///
     /// # Errors
     ///
@@ -163,6 +167,7 @@ impl Member {
     async fn start(
         shared: &Arc<Shared>,
         role: Role,
+        epoch: Epoch,
         store: &mut Option<Arc<Store>>,
     ) -> Result<Arc<Member>> {
         let host = shared
@@ -185,6 +190,7 @@ impl Member {
         };
         let member = Arc::new(Member {
             role,
+            epoch,
             bodies: Bodies::new(host.clone(), Arc::clone(&shared.disk)),
             host,
             kernel,
@@ -286,9 +292,10 @@ fn retain_topics(member: &Member) -> Result<()> {
     let topics = &declaration.topics;
     let now = member.now();
     crate::blocking(|| match member.role {
-        Role::Primary => member
-            .store
-            .retain(&crate::primary::author(&member.host), now, topics),
+        Role::Primary => {
+            let author = crate::primary::author(&member.host);
+            member.store.retain(&author, member.epoch, now, topics)
+        }
         Role::Follower => member.store.expire(now, topics),
     })
 }

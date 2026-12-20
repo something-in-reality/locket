@@ -366,9 +366,14 @@ events up to an offset, so that a follower declared the primary loses only the e
   disk. A follower follows the primary from the offset of its last event, stores each event at its
   offset, and fetches each body it lacks by its hash. Every other host's `database`, a follower's
   included, forwards each operation to the primary. An empty primary begins once every follower
-  answers and none stores an event; a follower whose events the primary lacks, or whose event at its
-  offset differs from the primary's, does not follow it. Recovery is declaring a follower the
-  primary.
+  answers and none stores an event.
+- Each event is appended under an *epoch*: the serial of the declaration under which its primary
+  began. A declaration names one primary, so the same offset under the same epoch is the same
+  history up to it. Each store keeps the first offset of each epoch, which retention never
+  deletes. A follower whose last offset is after the primary's, or whose epoch at that offset
+  differs from the primary's, does not follow it until another declaration is applied. Recovery is
+  declaring a follower the primary, and a declaration that makes the primary a host that is
+  neither the running primary nor one of its replicas is refused before anything changes.
 - An event's value is the postcard encoding of one type from `schema`. A topic is named
   `<namespace>.<name>.v<major>`, and a changed shape requires a new major version. A test pins the structural hash of
   each type, along with those of the database's records and of the messages between kernels.

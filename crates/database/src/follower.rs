@@ -7,7 +7,8 @@ use std::sync::{Arc, Weak};
 
 use backon::BackoffBuilder as _;
 use futures::StreamExt as _;
-use schema::database::{Hash, Item};
+use schema::Transient as _;
+use schema::database::Hash;
 use schema::kernel::{Ended, State};
 use tokio::sync::mpsc;
 
@@ -15,7 +16,7 @@ use crate::Shared;
 use crate::client::WAITS;
 use crate::error::{Error, Result, Unanswered};
 use crate::member::Member;
-use crate::peer::{self, Delivery, Peers as _, function};
+use crate::peer::{self, Delivery, Follow, Followed, Peers as _, function};
 
 /// Starts the tasks of the follower `member` of the instance `shared`: following the primary,
 /// and fetching bodies.
@@ -37,10 +38,11 @@ pub(crate) fn start(
     ]
 }
 
-/// Follows the primary, again after each of [`WAITS`] while it does not answer or refuses, and
-/// reports the follower's state on `shared`: loading until a page is stored, then running, and
-/// restarting while the primary refuses it. Sends each body
-/// the events name on `named`. Returns once the member is dropped.
+/// Follows the primary, again after each of [`WAITS`] while it does not answer or refuses for
+/// now, and reports the follower's state on `shared`: loading until a page is stored, then
+/// running, and restarting while the primary refuses it. A refusal for good, as of a follower
+/// that holds events the primary lacks or another history, holds until another declaration is
+/// applied. Sends each body the events name on `named`. Returns once the member is dropped.
 async fn follow(member: Weak<Member>, shared: Weak<Shared>, named: mpsc::UnboundedSender<Hash>) {
     let report = |state: State| {
         if let Some(shared) = shared.upgrade() {
@@ -51,8 +53,12 @@ async fn follow(member: Weak<Member>, shared: Weak<Shared>, named: mpsc::Unbound
             });
         }
     };
+    let Some(mut declarations) = member.upgrade().map(|member| member.declarations.clone()) else {
+        return;
+    };
     let mut waits = WAITS.build();
     loop {
+        declarations.mark_unchanged();
         let stored = || {
             waits = WAITS.build();
             report(State::Running);
@@ -62,15 +68,22 @@ async fn follow(member: Weak<Member>, shared: Weak<Shared>, named: mpsc::Unbound
             return;
         }
         match ended {
-            Err(error) if !error.is_unavailable() => {
+            Err(error) if error.is_unavailable() => {
+                tracing::debug!("the database's primary is lost: {error}");
+                report(State::Loading);
+            }
+            Err(error) => {
                 tracing::warn!("failed to follow the database's primary: {error}");
                 report(State::Restarting(Ended::State(
                     schema::Report::new(&error).to_string(),
                 )));
-            }
-            Err(error) => {
-                tracing::debug!("the database's primary is lost: {error}");
-                report(State::Loading);
+                if !error.is_transient() {
+                    if declarations.changed().await.is_err() {
+                        return;
+                    }
+                    waits = WAITS.build();
+                    continue;
+                }
             }
             Ok(()) => return,
         }
@@ -84,47 +97,39 @@ async fn follow(member: Weak<Member>, shared: Weak<Shared>, named: mpsc::Unbound
 ///
 /// # Errors
 ///
-/// Returns [`Error::Behind`] if the primary holds fewer events than the follower,
-/// [`Error::Diverged`] if it holds another event at the follower's offset, the primary's other
-/// refusals, and [`Error::Unavailable`] once the stream ends or a body cannot be fetched now.
+/// Returns [`Error::Behind`] if the primary's last offset is before the follower's,
+/// [`Error::Diverged`] if its epoch at the follower's last offset is another, the primary's
+/// other refusals, as the follower's declaration returns them ([`peer::Refusal::error`]), and
+/// [`Error::Unavailable`] once the stream ends or a body cannot be fetched now.
 async fn followed(
     member: &Weak<Member>,
     named: &mpsc::UnboundedSender<Hash>,
     mut stored: impl FnMut(),
 ) -> Result<()> {
-    let (kernel, host, declaration, after) = {
+    let (kernel, declaration, follow) = {
         let Some(member) = member.upgrade() else {
             return Ok(());
         };
         let declaration = member.declaration()?;
-        let (host, after) = (member.host.clone(), member.store.offset());
         let view = member.store.view();
-        let at = crate::blocking(|| view.at(after))?;
-        (member.kernel.clone(), host, declaration, (after, at))
+        let after = crate::blocking(|| view.offset())?;
+        let epoch = crate::blocking(|| view.epoch(after))?;
+        (member.kernel.clone(), declaration, Follow { after, epoch })
     };
-    let (after, at) = after;
-    let follow = peer::Follow { after, at };
+    let serial = Some(declaration.serial);
     let message = peer::message(&follow, Vec::new());
     let primary = &declaration.database;
     let response = kernel.request(primary, function::FOLLOW, message).await;
-    let ((), mut streams) = peer::answer::<()>(response, None)?;
+    let ((), mut streams) = peer::answer::<()>(response, serial)?;
     let stream = streams
         .pop()
         .ok_or_else(|| Error::unavailable(Unanswered::Streamless))?;
-    let mut deliveries = net::unframed::<Delivery>(stream);
-    let (mut page, mut first) = (Vec::new(), true);
+    let mut deliveries = net::unframed::<Delivery<Followed>>(stream);
+    let mut page = Vec::new();
     while let Some(delivery) = deliveries.next().await {
         match delivery.map_err(Error::unavailable)? {
-            Delivery::Item(Item::Event(record)) => page.push(record),
-            Delivery::Item(Item::Bookmark(upto)) => {
-                if first && upto < after {
-                    return Err(Error::Behind {
-                        follower: host,
-                        offset: after,
-                        primary: upto,
-                    });
-                }
-                first = false;
+            Delivery::Item(Followed::Event(record)) => page.push(record),
+            Delivery::Item(Followed::Bookmark { upto, epochs }) => {
                 let Some(member) = member.upgrade() else {
                     return Ok(());
                 };
@@ -138,13 +143,14 @@ async fn followed(
                     }
                 }
                 let topics = &declaration.topics;
-                let hashes = crate::blocking(|| member.store.receive(records, upto, topics))?;
+                let hashes =
+                    crate::blocking(|| member.store.receive(records, &epochs, upto, topics))?;
                 if hashes.into_iter().any(|hash| named.send(hash).is_err()) {
                     return Ok(());
                 }
                 stored();
             }
-            Delivery::End(refusal) => return Err(refusal.error(None)),
+            Delivery::End(refusal) => return Err(refusal.error(serial)),
         }
     }
     Err(Error::unavailable(Unanswered::Ended))

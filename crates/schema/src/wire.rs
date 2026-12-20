@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Error, Name};
 
 /// The ALPN of messages between kernels.
-pub const ALPN: &[u8] = b"locket/kernel/5";
+pub const ALPN: &[u8] = b"locket/kernel/6";
 
 /// The head of a message, or of its answer: its value, and the number of streams it carries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]

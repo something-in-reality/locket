@@ -55,10 +55,12 @@ pub(crate) async fn handle(
     match function {
         function::FOLLOW => {
             declared(Role::Follower)?;
+            let follower =
+                (speaker.host()).expect("a site the declaration makes a follower is a host");
             let member = primary()?;
             let (follow, _) = peer::value::<peer::Follow>(message)?;
             Ok(delivered(
-                Ok(member.follow(follow.after, follow.at)),
+                Ok(member.follow(follower.clone(), follow)),
                 serial,
             ))
         }
@@ -238,8 +240,8 @@ fn appending(
     peer::message(&Answer::Ok(()), vec![net::framed(frames)])
 }
 
-/// Returns the response of a subscription's items, or why there are none.
-fn delivered(items: Result<Items>, serial: u64) -> Message {
+/// Returns the response of a subscription's items, or a follower's, or why there are none.
+fn delivered<T: Serialize + Send + 'static>(items: Result<Items<T>>, serial: u64) -> Message {
     let items = match items {
         Ok(items) => items,
         Err(error) => return answered::<()>(Err(error), serial),

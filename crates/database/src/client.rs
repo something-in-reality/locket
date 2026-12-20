@@ -61,40 +61,38 @@ impl fmt::Debug for Client {
     }
 }
 
-/// The items of a subscription, read ahead by a task that ends when they are dropped.
-pub struct Items {
-    items: mpsc::Receiver<Result<Item>>,
+/// The items of a subscription, read ahead by a task that ends when they are dropped; or of a
+/// follower's stream of the primary's log.
+pub struct Items<T = Item> {
+    items: mpsc::Receiver<Result<T>>,
     _task: AbortOnDropHandle<()>,
 }
 
-impl fmt::Debug for Items {
+impl<T> fmt::Debug for Items<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Items").finish_non_exhaustive()
     }
 }
 
-impl Items {
+impl<T> Items<T> {
     /// Returns the items `task` sends on the channel whose receiver is `items`.
-    pub(crate) fn new(
-        items: mpsc::Receiver<Result<Item>>,
-        task: tokio::task::JoinHandle<()>,
-    ) -> Items {
+    pub(crate) fn new(items: mpsc::Receiver<Result<T>>, task: tokio::task::JoinHandle<()>) -> Self {
         Items {
             items,
             _task: AbortOnDropHandle::new(task),
         }
     }
 
-    /// Returns a channel for a subscription's items.
-    pub(crate) fn channel() -> (mpsc::Sender<Result<Item>>, mpsc::Receiver<Result<Item>>) {
+    /// Returns a channel for the items.
+    pub(crate) fn channel() -> (mpsc::Sender<Result<T>>, mpsc::Receiver<Result<T>>) {
         mpsc::channel(BUFFERED)
     }
 }
 
-impl Stream for Items {
-    type Item = Result<Item>;
+impl<T> Stream for Items<T> {
+    type Item = Result<T>;
 
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Item>>> {
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<T>>> {
         self.items.poll_recv(cx)
     }
 }

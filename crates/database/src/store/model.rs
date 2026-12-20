@@ -9,7 +9,7 @@ use proptest_state_machine::{ReferenceStateMachine, StateMachineTest, prop_state
 use schema::database::{Body, Conflict, Expected, Offset, Put};
 use schema::{Principal, Retention, TopicName};
 
-use super::{Appended, Store};
+use super::{Appended, Epoch, Store};
 
 /// A compacted topic of the model.
 const COMPACTED: TopicName = TopicName::from_static("test.compacted.v1");
@@ -227,11 +227,15 @@ impl StateMachineTest for Modelled {
         let operator = Principal::Operator;
         match transition {
             Transition::Append { puts, .. } => {
-                let answer = tested.store.append(&operator, model.time, &puts, &topics());
+                let answer = tested
+                    .store
+                    .append(Epoch(1), &operator, model.time, &puts, &topics());
                 assert_eq!(Some(answer.expect("appended")), model.answer);
             }
             Transition::Retain { .. } => {
-                let retained = tested.store.retain(&operator, model.time, &topics());
+                let retained = tested
+                    .store
+                    .retain(&operator, Epoch(1), model.time, &topics());
                 retained.expect("retained");
             }
             Transition::Reopen => {

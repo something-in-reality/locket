@@ -10,9 +10,13 @@
 //! | `references` | hash, offset | the topic of the event at the offset, which names the body |
 //! | `bodies` | hash | nothing: the store keeps the body |
 //! | `released` | hash | when the last event naming it was deleted, or it was kept |
+//! | `epochs` | offset | the [`Epoch`] that begins at the offset |
 //!
 //! Each value is the postcard of its type, and each offset in a key is its eight big-endian bytes,
 //! so that keys sort by offset.
+//!
+//! `epochs` is the store's history: the first offset written under each epoch. Nothing deletes
+//! it, so the epoch of every offset up to the last is known after retention deletes its event.
 //!
 //! The primary writes its events; a follower stores the events it receives at their offsets.
 //! Each write is one batch, and writes are committed one at a time.
@@ -38,7 +42,7 @@ use tokio::sync::watch;
 use crate::error::{Error, Result, Unanswered, Unreadable};
 
 /// The format of the store this version reads and writes. A store of another format is refused.
-pub(crate) const FORMAT: u32 = 2;
+pub(crate) const FORMAT: u32 = 3;
 
 /// How long a body that no retained event names is kept: a day, in milliseconds.
 pub(crate) const GRACE: u64 = 24 * 60 * 60 * 1000;
@@ -105,6 +109,19 @@ pub(crate) struct Position {
     time: u64,
 }
 
+/// An *epoch*: the serial of the declaration under which a member began as the primary. Each
+/// event is appended under the epoch of the primary that appends it, and two primaries never
+/// share an epoch, since a declaration names one primary. So two stores that hold the same offset
+/// under the same epoch hold the same events up to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub(crate) struct Epoch(pub(crate) u64);
+
+impl std::fmt::Display for Epoch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// A key of a topic: the topic, and the key, or `None` for its events without one.
 type Slot = (TopicName, Option<String>);
 
@@ -117,8 +134,8 @@ pub(crate) type Logged = (TopicName, bool);
 /// What expiry does with a key whose newest event, one with a value, expires.
 #[derive(Debug, Clone, Copy)]
 enum Expiry<'a> {
-    /// Appends a removal of the key by this author: the primary.
-    Remove(&'a Principal),
+    /// Appends a removal of the key by this author, under this epoch: the primary.
+    Remove(&'a Principal, Epoch),
     /// Unbinds the key, whose removal the primary appends: a follower.
     Unbind,
 }
@@ -133,6 +150,7 @@ pub(crate) struct Store {
     references: Keyspace,
     bodies: Keyspace,
     released: Keyspace,
+    epochs: Keyspace,
     /// Locked while a write is computed and committed, so that writes are committed one at a time.
     writing: Mutex<()>,
     /// The offset of the last event, published after each write.
@@ -187,6 +205,7 @@ impl Store {
             references: keyspace("references")?,
             bodies: keyspace("bodies")?,
             released: keyspace("released")?,
+            epochs: keyspace("epochs")?,
             database,
             writing: Mutex::new(()),
             stored: watch::Sender::new(Offset::ZERO),
@@ -273,22 +292,24 @@ impl Store {
         Ok(answer)
     }
 
-    /// Appends `batch` by `author` at `time`, at the offsets after the last, if every put's
-    /// condition holds and the store keeps every body it names. In a topic `topics` compacts, each event
-    /// deletes the older event of its key.
+    /// Appends `batch` by `author` under `epoch` at `time`, at the offsets after the last, if
+    /// every put's condition holds and the store keeps every body it names. In a topic `topics`
+    /// compacts, each event deletes the older event of its key.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Unavailable`] if a body was released before its event was appended, so
-    /// the append may be sent again, and the store's failure.
+    /// the append may be sent again, or if the store's last epoch is after `epoch`; and the
+    /// store's failure.
     pub(crate) fn append(
         &self,
+        epoch: Epoch,
         author: &Principal,
         time: u64,
         batch: &[Put<Body>],
         topics: &BTreeMap<TopicName, Retention>,
     ) -> Result<Appended> {
-        self.write(|change| change.append(author, time, batch, topics))
+        self.write(|change| change.append(epoch, author, time, batch, topics))
     }
 
     /// Holds each body of `hashes` for a day from `time`, unless an event names it.
@@ -301,20 +322,23 @@ impl Store {
     }
 
     /// Deletes the events of each topic of `topics` that its period outlives at `time`, appends
-    /// by `author` a removal of each key whose newest value that deletes, and forgets the bodies
-    /// released a day before: the primary's retention.
+    /// by `author` under `epoch` a removal of each key whose newest value that deletes, and
+    /// forgets the bodies released a day before: the primary's retention.
     ///
     /// # Errors
     ///
-    /// Returns the store's failure.
+    /// Returns [`Error::Unavailable`] if it appends a removal and the store's last epoch is after
+    /// `epoch`, and the store's failure.
     pub(crate) fn retain(
         &self,
         author: &Principal,
+        epoch: Epoch,
         time: u64,
         topics: &BTreeMap<TopicName, Retention>,
     ) -> Result<()> {
         let released = self.released(time)?;
-        self.write(|change| change.retain(time, topics, Expiry::Remove(author), &released))
+        let expiry = Expiry::Remove(author, epoch);
+        self.write(|change| change.retain(time, topics, expiry, &released))
     }
 
     /// Deletes the events of each topic of `topics` that its period outlives at `time`, unbinding
@@ -347,20 +371,36 @@ impl Store {
     }
 
     /// Stores `records`, which the primary holds after the last event and at or before `upto`,
-    /// each at its offset; the last ends its batch. In a topic `topics` compacts, each event
-    /// deletes the older event of its key, as the primary's did. Returns each body they name.
+    /// each at its offset, and `epochs`, each epoch of the primary that begins after the last
+    /// event and at or before `upto`, at its first offset; the last record ends its batch. In a
+    /// topic `topics` compacts, each event deletes the older event of its key, as the primary's
+    /// did. Returns each body they name.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unavailable`] if the records are not in order after the last event and
-    /// at or before `upto`, and the store's failure.
+    /// Returns [`Error::Unavailable`] if the records or the epochs are not in order after the last
+    /// event and at or before `upto`, or an epoch is not after the last, and the store's failure.
     pub(crate) fn receive(
         &self,
         records: Vec<Record>,
+        epochs: &[(Offset, Epoch)],
         upto: Offset,
         topics: &BTreeMap<TopicName, Retention>,
     ) -> Result<Vec<Hash>> {
-        self.write(|change| change.receive(records, upto, topics))
+        self.write(|change| change.receive(records, epochs, upto, topics))
+    }
+
+    /// Returns the epoch of the last event, or `None` while the store holds none.
+    ///
+    /// # Errors
+    ///
+    /// Returns the store's failure.
+    fn epoch(&self) -> Result<Option<Epoch>> {
+        let Some(guard) = self.epochs.iter().next_back() else {
+            return Ok(None);
+        };
+        let (_, epoch) = guard.into_inner()?;
+        Ok(Some(decode(&epoch)?))
     }
 
     /// Returns the offset of the newest event of `key` of `topic`, or of its events without a key
@@ -422,6 +462,7 @@ impl Store {
             log: self.log.clone(),
             events: self.events.clone(),
             newest: self.newest.clone(),
+            epochs: self.epochs.clone(),
         }
     }
 }
@@ -433,6 +474,7 @@ pub(crate) struct View {
     log: Keyspace,
     events: Keyspace,
     newest: Keyspace,
+    epochs: Keyspace,
 }
 
 impl View {
@@ -481,19 +523,38 @@ impl View {
         Ok((records, upto, found))
     }
 
-    /// Returns the event at `offset`, of any topic, or `None` where the store holds none there.
+    /// Returns the epoch of `offset`: the last that begins at or before it, or `None` for
+    /// [`Offset::ZERO`], before every event.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Corrupt`] for a logged event that is missing, and the store's failure.
-    pub(crate) fn at(&self, offset: Offset) -> Result<Option<Record>> {
-        let Some(value) = self.snapshot.get(&self.log, be(offset))? else {
+    /// Returns the store's failure.
+    pub(crate) fn epoch(&self, offset: Offset) -> Result<Option<Epoch>> {
+        if offset == Offset::ZERO {
+            return Ok(None);
+        }
+        let mut before = self.snapshot.range(&self.epochs, ..=be(offset));
+        let Some(guard) = before.next_back() else {
             return Ok(None);
         };
-        let (topic, _): Logged = decode(&value)?;
-        let stored = self.snapshot.get(&self.events, event_key(&topic, offset))?;
-        let stored = stored.ok_or(Error::Corrupt(Unreadable::Missing(offset)))?;
-        Ok(Some(decode::<Stored>(&stored)?.record(&topic, offset)))
+        let (_, epoch) = guard.into_inner()?;
+        Ok(Some(decode(&epoch)?))
+    }
+
+    /// Returns each epoch that begins after `after` and at or before `upto`, at its first offset,
+    /// in order.
+    ///
+    /// # Errors
+    ///
+    /// Returns the store's failure.
+    pub(crate) fn epochs(&self, after: Offset, upto: Offset) -> Result<Vec<(Offset, Epoch)>> {
+        let range = be(after.next())..be(upto.next());
+        let mut epochs = Vec::new();
+        for guard in self.snapshot.range(&self.epochs, range) {
+            let (first, epoch) = guard.into_inner()?;
+            epochs.push((offset_of(&first)?, decode(&epoch)?));
+        }
+        Ok(epochs)
     }
 
     /// Returns the events of every topic after `after` and at or before `upto`, in order, and
@@ -571,6 +632,7 @@ struct Change<'a> {
     references: BTreeMap<(Hash, Offset), Option<TopicName>>,
     bodies: BTreeMap<Hash, bool>,
     released: BTreeMap<Hash, Option<u64>>,
+    epochs: BTreeMap<Offset, Epoch>,
 }
 
 impl<'a> Change<'a> {
@@ -584,6 +646,35 @@ impl<'a> Change<'a> {
             references: BTreeMap::new(),
             bodies: BTreeMap::new(),
             released: BTreeMap::new(),
+            epochs: BTreeMap::new(),
+        }
+    }
+
+    /// Returns the epoch of the last event, or `None` while the store holds none.
+    fn epoch(&self) -> Result<Option<Epoch>> {
+        match self.epochs.last_key_value() {
+            Some((_, epoch)) => Ok(Some(*epoch)),
+            None => self.store.epoch(),
+        }
+    }
+
+    /// Records that the events after the last are written under `epoch`: it begins at the next
+    /// offset unless it is the last event's epoch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unavailable`] if the last event's epoch is after `epoch`, as it is on a
+    /// member that a declaration older than the store's last epoch makes the primary.
+    fn begin(&mut self, epoch: Epoch) -> Result<()> {
+        match self.epoch()? {
+            Some(last) if last == epoch => Ok(()),
+            Some(last) if last > epoch => {
+                Err(Error::unavailable(Unanswered::Superseded { epoch, last }))
+            }
+            _ => {
+                self.epochs.insert(self.offset().next(), epoch);
+                Ok(())
+            }
         }
     }
 
@@ -693,9 +784,11 @@ impl<'a> Change<'a> {
         Ok(())
     }
 
-    /// Appends `batch` by `author` at `time` if every condition holds and the store keeps every body.
+    /// Appends `batch` by `author` under `epoch` at `time` if every condition holds and the store
+    /// keeps every body.
     fn append(
         &mut self,
+        epoch: Epoch,
         author: &Principal,
         time: u64,
         batch: &[Put<Body>],
@@ -716,6 +809,7 @@ impl<'a> Change<'a> {
                 return Err(Error::unavailable(Unanswered::Released(body.hash)));
             }
         }
+        self.begin(epoch)?;
         let time = time.max(self.time());
         let first = self.offset().next();
         for (at, put) in batch.iter().enumerate() {
@@ -744,13 +838,34 @@ impl<'a> Change<'a> {
     }
 
     /// Stores `records` at their offsets, each after the last and at or before `upto`, which is
-    /// then the last offset. Returns each body they name.
+    /// then the last offset, and `epochs` at their first offsets, each in that range and after the
+    /// last epoch. Returns each body they name.
     fn receive(
         &mut self,
         records: Vec<Record>,
+        epochs: &[(Offset, Epoch)],
         upto: Offset,
         topics: &BTreeMap<TopicName, Retention>,
     ) -> Result<Vec<Hash>> {
+        for &(first, epoch) in epochs {
+            let last = self
+                .epochs
+                .last_key_value()
+                .map_or(self.offset(), |(at, _)| *at);
+            if first <= last || first > upto {
+                return Err(Error::unavailable(Unanswered::Unordered {
+                    offset: first,
+                    last,
+                    upto,
+                }));
+            }
+            if let Some(last) = self.epoch()?
+                && last >= epoch
+            {
+                return Err(Error::unavailable(Unanswered::Superseded { epoch, last }));
+            }
+            self.epochs.insert(first, epoch);
+        }
         let count = records.len();
         let mut named = Vec::new();
         for (at, record) in records.into_iter().enumerate() {
@@ -808,7 +923,7 @@ impl<'a> Change<'a> {
                         let newest = self.newest(topic, stored.key.as_deref())?;
                         if newest.map(|(newest, _)| newest) == Some(offset) {
                             let slot = (topic.clone(), stored.key.clone());
-                            if stored.value.is_some() && matches!(expiry, Expiry::Remove(_)) {
+                            if stored.value.is_some() && matches!(expiry, Expiry::Remove(..)) {
                                 removed.push(slot);
                             } else {
                                 self.newest.insert(slot, None);
@@ -818,7 +933,10 @@ impl<'a> Change<'a> {
                 }
             }
         }
-        if let Expiry::Remove(author) = expiry {
+        if let Expiry::Remove(author, epoch) = expiry
+            && !removed.is_empty()
+        {
+            self.begin(epoch)?;
             let count = removed.len();
             for (at, (topic, key)) in removed.into_iter().enumerate() {
                 let removal = Stored {
@@ -894,6 +1012,9 @@ impl<'a> Change<'a> {
                 None => batch.remove(&store.released, hash.0),
             }
         }
+        for (first, epoch) in self.epochs {
+            batch.insert(&store.epochs, be(first), schema::encode(&epoch));
+        }
         if let Some(position) = self.position {
             batch.insert(&store.meta, POSITION, schema::encode(&position));
         }
@@ -905,8 +1026,8 @@ fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     schema::decode(bytes).map_err(|error| Error::Corrupt(Unreadable::Value(error)))
 }
 
-/// Returns the eight big-endian bytes of `offset`: the key of `log`, and the end of the keys of
-/// `events` and `references`.
+/// Returns the eight big-endian bytes of `offset`: the key of `log` and `epochs`, and the end of
+/// the keys of `events` and `references`.
 fn be(offset: Offset) -> [u8; 8] {
     u64::from(offset).to_be_bytes()
 }
@@ -980,14 +1101,23 @@ mod tests {
             let author = Principal::Operator;
             let topics = BTreeMap::new();
             self.store
-                .append(&author, time, batch, &topics)
+                .append(Epoch(1), &author, time, batch, &topics)
                 .expect("appended")
         }
 
         /// Applies the retention of `topics` at `time`.
         fn retain(&self, time: u64, topics: &BTreeMap<TopicName, Retention>) {
             let author = Principal::Operator;
-            self.store.retain(&author, time, topics).expect("retained");
+            self.store
+                .retain(&author, Epoch(1), time, topics)
+                .expect("retained");
+        }
+
+        /// Returns each epoch of the store, at its first offset.
+        fn epochs(&self) -> Vec<(Offset, Epoch)> {
+            let view = self.store.view();
+            let upto = view.offset().expect("an offset");
+            view.epochs(Offset::ZERO, upto).expect("the epochs")
         }
 
         /// Returns every event of [`NOTES`] as its key, value and body.
@@ -1115,10 +1245,10 @@ mod tests {
         let topics = BTreeMap::from([(NOTES, Retention::Compact)]);
         let author = Principal::Operator;
         let batch = [note("a", Some(1)), note("b", Some(1))];
-        let appended = opened.store.append(&author, 0, &batch, &topics);
+        let appended = opened.store.append(Epoch(1), &author, 0, &batch, &topics);
         appended.expect("appended").expect("no conflict");
         let batch = [note("a", Some(2)), note("b", None)];
-        let appended = opened.store.append(&author, 0, &batch, &topics);
+        let appended = opened.store.append(Epoch(1), &author, 0, &batch, &topics);
         appended.expect("appended").expect("no conflict");
         let kept = vec![
             (Some("a".to_owned()), Some(vec![2]), None),
@@ -1137,6 +1267,7 @@ mod tests {
         };
         assert_matches!(
             opened.store.append(
+                Epoch(1),
                 &Principal::Operator,
                 0,
                 std::slice::from_ref(&named),
@@ -1174,10 +1305,16 @@ mod tests {
         let topics = BTreeMap::new();
         let named = follower
             .store
-            .receive(primary.log(), primary.store.offset(), &topics)
+            .receive(
+                primary.log(),
+                &primary.epochs(),
+                primary.store.offset(),
+                &topics,
+            )
             .expect("received");
         assert_eq!(named, [body().hash]);
         assert_eq!(follower.log(), primary.log());
+        assert_eq!(follower.epochs(), [(Offset::from(1), Epoch(1))]);
         assert_eq!(follower.store.offset(), Offset::from(3));
         assert!(follower.store.holds(&body().hash).expect("kept"));
         assert_eq!(
@@ -1190,11 +1327,127 @@ mod tests {
         );
         let again = follower
             .store
-            .receive(primary.log(), Offset::from(3), &topics);
+            .receive(primary.log(), &[], Offset::from(3), &topics);
         assert_matches!(
             again,
             Err(Error::Unavailable(_)),
             "an offset received twice"
+        );
+    }
+
+    #[test]
+    fn each_offset_keeps_its_epoch_after_compaction_deletes_its_event() {
+        let opened = Opened::new();
+        let topics = BTreeMap::from([(NOTES, Retention::Compact)]);
+        let author = Principal::Operator;
+        let append = |epoch, value| {
+            let batch = [note("a", Some(value))];
+            opened
+                .store
+                .append(Epoch(epoch), &author, 0, &batch, &topics)
+        };
+        for (epoch, value) in [(2, 1), (2, 2), (5, 3), (5, 4)] {
+            append(epoch, value)
+                .expect("appended")
+                .expect("no conflict");
+        }
+        let view = opened.store.view();
+        let epoch = |offset: u64| view.epoch(Offset::from(offset)).expect("an epoch");
+        assert_eq!(opened.log().len(), 1, "compaction keeps the newest event");
+        let epochs = [
+            None,
+            Some(Epoch(2)),
+            Some(Epoch(2)),
+            Some(Epoch(5)),
+            Some(Epoch(5)),
+        ];
+        assert_eq!((0..=4).map(epoch).collect::<Vec<_>>(), epochs);
+        let began = [(Offset::from(1), Epoch(2)), (Offset::from(3), Epoch(5))];
+        assert_eq!(opened.epochs(), began);
+        assert_matches!(
+            append(4, 5),
+            Err(Error::Unavailable(_)),
+            "an epoch before the last"
+        );
+    }
+
+    #[test]
+    fn a_follower_stores_the_epochs_it_receives_only_in_order_after_its_last() {
+        let follower = Opened::new();
+        let topics = BTreeMap::new();
+        let received = |epochs: &[(u64, u64)], upto: u64| {
+            let epochs: Vec<_> = (epochs.iter())
+                .map(|(first, epoch)| (Offset::from(*first), Epoch(*epoch)))
+                .collect();
+            let upto = Offset::from(upto);
+            follower.store.receive(Vec::new(), &epochs, upto, &topics)
+        };
+        assert_matches!(received(&[(1, 2), (3, 5)], 4), Ok(_));
+        assert_matches!(
+            received(&[(4, 6)], 6),
+            Err(Error::Unavailable(_)),
+            "at or before the last"
+        );
+        assert_matches!(
+            received(&[(7, 6)], 6),
+            Err(Error::Unavailable(_)),
+            "after upto"
+        );
+        assert_matches!(
+            received(&[(5, 5)], 6),
+            Err(Error::Unavailable(_)),
+            "not after the last"
+        );
+        assert_matches!(received(&[(6, 7)], 6), Ok(_));
+        let began =
+            [(1, 2), (3, 5), (6, 7)].map(|(first, epoch)| (Offset::from(first), Epoch(epoch)));
+        assert_eq!(follower.epochs(), began);
+    }
+
+    /// Each format with the BLAKE3 hash of the bytes the store writes for a key and a value of
+    /// each keyspace, from format 3. A changed shape is a new format: `FORMAT` is raised and its
+    /// entry added, and no entry changes.
+    const SHAPES: [(u32, &str); 1] = [(3, "169844aca715a7c5")];
+
+    #[test]
+    fn the_format_belongs_to_the_stores_shape() {
+        let offset = Offset::from(2);
+        let stored = Stored {
+            key: Some("a".to_owned()),
+            value: Some(vec![1]),
+            body: Some(body()),
+            author: Principal::Operator,
+            time: 1,
+        };
+        let logged: Logged = (NOTES, true);
+        let newest: Newest = (offset, true);
+        let written = [
+            schema::encode(&FORMAT),
+            schema::encode(&Position { offset, time: 1 }),
+            be(offset).to_vec(),
+            schema::encode(&logged),
+            event_key(&NOTES, offset),
+            schema::encode(&stored),
+            keyed(&NOTES, Some("a")),
+            schema::encode(&newest),
+            [&body().hash.0[..], &be(offset)].concat(),
+            schema::encode(&NOTES),
+            schema::encode(&()),
+            schema::encode(&1_u64),
+            schema::encode(&Epoch(3)),
+        ];
+        let shape = blake3::hash(&written.concat()).to_hex();
+        let shape = &shape.as_str()[..16];
+        let formats: Vec<u32> = SHAPES.iter().map(|(format, _)| *format).collect();
+        let expected: Vec<u32> = (3..=FORMAT).collect();
+        assert_eq!(
+            formats, expected,
+            "an entry of `SHAPES` for each format to `FORMAT`"
+        );
+        assert_eq!(
+            SHAPES.last().map(|(_, shape)| *shape),
+            Some(shape),
+            "the store's shape is not format {FORMAT}'s: raise `FORMAT` and add its entry"
         );
     }
 

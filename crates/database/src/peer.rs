@@ -7,7 +7,8 @@
 //! `Result` whose error is a [`Refusal`]. A body travels as a stream of the message, in the order
 //! of the puts that carry one. A subscription's items travel as the frames of a stream
 //! ([`net::framed`]), each a [`Delivery`], and a forwarded append's progress and answer as the
-//! frames of another, each an [`Appending`].
+//! frames of another, each an [`Appending`]. A follower's stream of the primary's log is the
+//! frames of a [`Delivery`] of [`Followed`].
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
@@ -22,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::admit::Invalid;
 use crate::error::{Error, Result, Unanswered};
-use crate::store::Appended;
+use crate::store::{Appended, Epoch};
 
 /// The requests of `locket:database/peer` an instance sends through its kernel.
 pub(crate) trait Peers {
@@ -71,19 +72,35 @@ pub(crate) struct Forwarded<R> {
     pub(crate) request: R,
 }
 
-/// A follower's request for the events after `after`, where `at` is its own event at `after`:
-/// the stream ends at the first bookmark if the primary holds fewer, and with
-/// [`Error::Diverged`] if the primary holds another event there.
+/// A follower's request for the events after `after`, its last offset, where `epoch` is the
+/// epoch of `after`, or `None` before every event. The stream ends at once with
+/// [`Error::Behind`] if the primary's last offset is before `after`, and with
+/// [`Error::Diverged`] if the primary's epoch at `after` is another.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Follow {
     pub(crate) after: Offset,
-    pub(crate) at: Option<Record>,
+    pub(crate) epoch: Option<Epoch>,
 }
 
-/// What a subscription's stream carries: each item, then how it ended.
+/// What the primary sends a follower: each event of its log after the follower's offset, and
+/// after each page a bookmark.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Followed {
+    /// An event, at its offset.
+    Event(Record),
+    /// The end of a page: the offset the primary's log reaches, and each epoch that begins after
+    /// the previous bookmark and at or before `upto`, at its first offset.
+    Bookmark {
+        upto: Offset,
+        epochs: Vec<(Offset, Epoch)>,
+    },
+}
+
+/// What a subscription's stream carries, or a follower's of [`Followed`]: each item, then how
+/// it ended.
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) enum Delivery {
-    Item(Item),
+pub(crate) enum Delivery<T = Item> {
+    Item(T),
     End(Refusal),
 }
 
@@ -114,7 +131,13 @@ pub(crate) enum Failure {
     Invalid(Invalid),
     Unnamed(Hash),
     Body(schema::Error),
-    /// The follower's event at this offset differs from the primary's.
+    /// The follower's last offset is after the primary's.
+    Behind {
+        follower: Name,
+        offset: Offset,
+        primary: Offset,
+    },
+    /// The follower's epoch at this offset differs from the primary's.
     Diverged(Offset),
     /// Any other failure: its report, as `retry` where it is transient and `reject` otherwise.
     Other(schema::Error),
@@ -132,6 +155,15 @@ impl Refusal {
             Error::Invalid(invalid) => Failure::Invalid(*invalid),
             Error::Unnamed(hash) => Failure::Unnamed(*hash),
             Error::Body(error) => Failure::Body(error.clone()),
+            Error::Behind {
+                follower,
+                offset,
+                primary,
+            } => Failure::Behind {
+                follower: follower.clone(),
+                offset: *offset,
+                primary: *primary,
+            },
             Error::Diverged { offset } => Failure::Diverged(*offset),
             Error::Rejected(error) => Failure::Other(error.clone()),
             error => {
@@ -155,6 +187,15 @@ impl Refusal {
             Failure::Invalid(invalid) => Error::Invalid(invalid),
             Failure::Unnamed(hash) => Error::Unnamed(hash),
             Failure::Body(error) => Error::Body(error),
+            Failure::Behind {
+                follower,
+                offset,
+                primary,
+            } => Error::Behind {
+                follower,
+                offset,
+                primary,
+            },
             Failure::Diverged(offset) => Error::Diverged { offset },
             Failure::Other(error) => Error::sent(error),
         };
@@ -290,6 +331,11 @@ mod tests {
             Failure::Invalid(Invalid::Key),
             Failure::Unnamed(hash),
             Failure::Body(schema::Error::Retry("stalled".to_owned())),
+            Failure::Behind {
+                follower: Name::from_static("guest"),
+                offset: offset.next(),
+                primary: offset,
+            },
             Failure::Diverged(offset),
             Failure::Other(schema::Error::Reject("denied".to_owned())),
         ];
@@ -298,7 +344,7 @@ mod tests {
                 "follow",
                 bytes(&Follow {
                     after: offset,
-                    at: Some(record.clone()),
+                    epoch: Some(Epoch(3)),
                 }),
             ),
             ("fetch", bytes(&hash)),
@@ -330,14 +376,28 @@ mod tests {
             ),
             ("answer", bytes(&Answer::Ok(()))),
             ("answer offset", bytes(&Answer::Ok(offset))),
-            ("delivery item", bytes(&Delivery::Item(Item::Event(record)))),
+            (
+                "delivery item",
+                bytes(&Delivery::<Item>::Item(Item::Event(record.clone()))),
+            ),
             (
                 "delivery bookmark",
-                bytes(&Delivery::Item(Item::Bookmark(offset))),
+                bytes(&Delivery::<Item>::Item(Item::Bookmark(offset))),
+            ),
+            (
+                "followed event",
+                bytes(&Delivery::Item(Followed::Event(record))),
+            ),
+            (
+                "followed bookmark",
+                bytes(&Delivery::Item(Followed::Bookmark {
+                    upto: offset,
+                    epochs: vec![(offset, Epoch(3))],
+                })),
             ),
             (
                 "delivery end",
-                bytes(&Delivery::End(Refusal {
+                bytes(&Delivery::<Item>::End(Refusal {
                     serial: 3,
                     failure: Failure::Diverged(offset),
                 })),
@@ -361,7 +421,7 @@ mod tests {
             .map(|(what, bytes)| format!("{what} [{bytes}]\n"))
             .collect();
         expect_test::expect![[r#"
-            follow [0201106c6f636b65742e7374617475732e7635020105636c6f756401020102010be9c598ae63835518e7fb422dc3027f452d75f3dbdb94c90d843298b1180ad90400056e69786f730005636c6f756480d0eab6b733]
+            follow [020103]
             fetch [0be9c598ae63835518e7fb422dc3027f452d75f3dbdb94c90d843298b1180ad9]
             offset []
             append [00056e69786f730005636c6f756401106c6f636b65742e7374617475732e76350105636c6f75640102010201010102]
@@ -371,7 +431,9 @@ mod tests {
             answer offset [0002]
             delivery item [0000106c6f636b65742e7374617475732e7635020105636c6f756401020102010be9c598ae63835518e7fb422dc3027f452d75f3dbdb94c90d843298b1180ad90400056e69786f730005636c6f756480d0eab6b733]
             delivery bookmark [000102]
-            delivery end [01030402]
+            followed event [0000106c6f636b65742e7374617475732e7635020105636c6f756401020102010be9c598ae63835518e7fb422dc3027f452d75f3dbdb94c90d843298b1180ad90400056e69786f730005636c6f756480d0eab6b733]
+            followed bookmark [000102010203]
+            delivery end [01030502]
             appending stored [00]
             appending appended [01000002]
             appending conflict [010001010102]
@@ -379,8 +441,9 @@ mod tests {
             refusal [01030102]
             refusal [0103020be9c598ae63835518e7fb422dc3027f452d75f3dbdb94c90d843298b1180ad9]
             refusal [01030300077374616c6c6564]
-            refusal [01030402]
-            refusal [010305010664656e696564]
+            refusal [0103040567756573740302]
+            refusal [01030502]
+            refusal [010306010664656e696564]
         "#]].assert_eq(&pinned);
     }
 }

@@ -9,6 +9,7 @@ use schema::declaration::Mode;
 use schema::{Name, Principal, TopicName, Transient};
 
 use crate::admit::Invalid;
+use crate::store::Epoch;
 
 /// Why the database did not perform an operation.
 #[derive(Debug, thiserror::Error)]
@@ -53,7 +54,7 @@ pub enum Error {
     #[error("the database's store is unreadable")]
     Corrupt(#[source] Unreadable),
     /// A follower holds events the primary lacks: an empty primary does not begin, and the
-    /// follower does not follow, until a declaration makes one of the two another role.
+    /// follower does not follow, until another declaration is applied.
     #[error("follower `{follower}` holds events to offset {offset}, and the primary to {primary}")]
     Behind {
         /// The follower.
@@ -63,9 +64,9 @@ pub enum Error {
         /// The offset of the primary's last event.
         primary: Offset,
     },
-    /// A follower's event at the offset it follows from differs from the primary's event there:
-    /// it holds another history, as a demoted primary does that appended events its follower
-    /// never received. It does not follow until a declaration makes one of the two another role.
+    /// A follower's last offset is of another epoch than the primary's at that offset: it holds
+    /// another history, as a demoted primary does that appended events its follower never
+    /// received. It does not follow until another declaration is applied.
     #[error("the event at offset {offset} differs from the primary's")]
     Diverged {
         /// The offset.
@@ -155,21 +156,25 @@ pub(crate) enum Unanswered {
     /// The instance refused it by a declaration older than the one the asking instance applies.
     #[error("refused by the older declaration {0}")]
     Older(u64),
+    /// The store's last epoch is after the epoch of a write: the member applies a declaration
+    /// older than one under which the store received events.
+    #[error("epoch {epoch} is before the store's last epoch {last}")]
+    Superseded { epoch: Epoch, last: Epoch },
 }
 
 impl Transient for Error {
-    /// An unavailable database, a store that failed for a transient cause ([`Failed`]), a
-    /// follower that holds events the primary lacks, a body cut short by a transient failure and
-    /// a subscription whose primary moved may answer if asked again.
+    /// An unavailable database, a store that failed for a transient cause ([`Failed`]), a body
+    /// cut short by a transient failure and a subscription whose primary moved may answer if
+    /// asked again. A follower that holds events the primary lacks, or another history, does not
+    /// until another declaration is applied.
     fn is_transient(&self) -> bool {
         match self {
-            Error::Unavailable(_)
-            | Error::Behind { .. }
-            | Error::Diverged { .. }
-            | Error::Moved { .. } => true,
+            Error::Unavailable(_) | Error::Moved { .. } => true,
             Error::Store(failed) => failed.is_transient(),
             Error::Body(error) => error.is_transient(),
             Error::Denied { .. }
+            | Error::Behind { .. }
+            | Error::Diverged { .. }
             | Error::Invalid(_)
             | Error::Unnamed(_)
             | Error::Bucket { .. }
