@@ -19,10 +19,9 @@ const PROVER: Name = Name::from_static("prover");
 /// The flake of [`PROVER`], which builds the guest `prover`.
 const PROVER_FLAKE: &str = "github:test/prover";
 
-/// The hosts whose roles and apps a workload changes, and which it loses: the canonical locket's
-/// Linux hosts. The Mac, `laptop`, is the only builder of its platform, and the machine the
-/// command runs on. An app is built on Linux, and a host that builds another platform fetches it
-/// from its own cache, which lacks it, so an app runs only on Linux hosts.
+/// The hosts whose roles a workload changes, and which it loses: the canonical locket's Linux
+/// hosts. The Mac, `laptop`, is the only builder of its platform, and the machine the command
+/// runs on. An app runs on any host.
 const LINUX: [Name; 2] = [CLOUD, GUEST];
 
 /// A kind of change that a workload draws.
@@ -30,14 +29,14 @@ const LINUX: [Name; 2] = [CLOUD, GUEST];
 pub enum Change {
     /// A module of a host changed, so the host's system changed.
     System,
-    /// An app was added on some Linux hosts.
+    /// An app was added on some hosts.
     AppAdded,
-    /// An app moved to other Linux hosts.
+    /// An app moved to other hosts.
     AppMoved,
     /// An app was removed.
     AppRemoved,
-    /// The role `builder` moved to the other Linux host, or a Linux host gained or lost the role
-    /// `edge`: a component of the release was placed on other hosts.
+    /// A Linux host gained or lost the role `builder` or `edge` while another Linux host keeps
+    /// it: a component of the release was placed on other hosts.
     Placed,
     /// A Linux host became a replica.
     Replicated,
@@ -249,7 +248,7 @@ impl Workload {
                     .filter(|app| !locket.apps.contains_key(app))
                     .collect();
                 let name = self.pick(&absent);
-                let on = self.subset(&LINUX);
+                let on = self.subset(&hosts);
                 let hostnames = (name == SITE).then_some(HOSTNAME);
                 locket.apps.insert(name, app(on, hostnames));
             }
@@ -257,9 +256,9 @@ impl Workload {
                 let present: Vec<Name> = locket.apps.keys().cloned().collect();
                 let name = self.pick(&present);
                 let moved = locket.apps.get_mut(&name).expect("a present app");
-                let mut on = self.subset(&LINUX);
+                let mut on = self.subset(&hosts);
                 while on == moved.hosts {
-                    on = self.subset(&LINUX);
+                    on = self.subset(&hosts);
                 }
                 moved.hosts = on;
             }
@@ -271,11 +270,6 @@ impl Workload {
                 let placements = Workload::placements(&locket);
                 let (host, placed) = self.pick(&placements);
                 let held = locket.hosts[&host].roles.contains(&placed);
-                if placed == Role::Builder {
-                    for other in LINUX {
-                        role(&mut locket, &other, Role::Builder, false);
-                    }
-                }
                 role(&mut locket, &host, placed, !held);
             }
             Change::Replicated => {
@@ -335,20 +329,19 @@ impl Workload {
         [SITE, PROVER].into_iter()
     }
 
-    /// Returns each role of a Linux host that can be added or removed: the role `builder`, which
-    /// moves to the Linux host without it, and the role `edge`, added or removed while another
-    /// edge remains.
-    ///
-    /// A second builder of Linux fetches its system from its own cache, which lacks it, so one
-    /// Linux host is the builder.
+    /// Returns each role of a Linux host that can be added or removed: the role `builder` or
+    /// `edge`, added, or removed while another Linux host keeps it.
     fn placements(locket: &Locket) -> Vec<(Name, Role)> {
         let having = |host: &Name, role: Role| locket.hosts[host].roles.contains(&role);
-        let edges = LINUX.iter().filter(|host| having(host, Role::Edge)).count();
-        let moved = (LINUX.into_iter()).filter(|host| !having(host, Role::Builder));
-        let edged = (LINUX.into_iter()).filter(|host| !having(host, Role::Edge) || edges > 1);
-        let builders = moved.map(|host| (host, Role::Builder));
-        builders
-            .chain(edged.map(|host| (host, Role::Edge)))
+        let placeable = |role: Role| {
+            let held = LINUX.iter().filter(|host| having(host, role)).count();
+            let hosts = LINUX.into_iter();
+            hosts
+                .filter(move |host| !having(host, role) || held > 1)
+                .map(move |host| (host, role))
+        };
+        placeable(Role::Builder)
+            .chain(placeable(Role::Edge))
             .collect()
     }
 
