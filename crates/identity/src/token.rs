@@ -2,9 +2,12 @@
 //! its OIDC ID tokens (RFC 7519, ES256), and its ES256 signatures (RFC 7518 §3.4).
 //!
 //! A principal's P-256 key is the P-256 key of its seed
-//! ([`Seed::p256_key`](crate::Seed::p256_key)): the component's seed on its host, or the locket's
-//! seed for the operator. The kernel signs with it on behalf of the component that requests it;
-//! the command computes the public half for any principal from the root key.
+//! ([`Seed::p256_key`](crate::Seed::p256_key)): the seed its site's seed derives for the
+//! component ([`Seed::component`](crate::Seed::component)), where a host's seed is the locket's
+//! child by the host's name and the operator's site's the child `operator`. The operator is the
+//! component `kernel` at the operator's site, so its tokens are signed with the key of that
+//! component's seed. The kernel signs with a principal's key on behalf of the component that
+//! requests it; the command computes the public half for any principal from the root key.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
