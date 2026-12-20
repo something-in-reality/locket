@@ -653,36 +653,6 @@ fn a_backlog_read_while_its_key_is_rewritten_folds_to_the_value_at_the_first_boo
 }
 
 #[test]
-fn a_newest_subscription_never_yields_an_event_its_batch_replaces() {
-    each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        let log = sim.operator().database();
-        let put = |key: &str, value| note(key, Some(vec![value]));
-        let batch = vec![put("a", 1), put("b", 1), put("a", 2)];
-        log.append(batch)
-            .await
-            .expect("appended")
-            .expect("no conflict");
-        let items = log.subscribe(&NOTES, None, Start::Newest).await;
-        let mut items = items.expect("admitted");
-        let mut value = async || match items.next().await.expect("an item").expect("admitted") {
-            Item::Event(record) => Some((record.key, record.value)),
-            Item::Bookmark(_) => None,
-        };
-        let event = |key: &str, value| Some((Some(key.to_owned()), Some(vec![value])));
-        let first = [value().await, value().await, value().await];
-        assert_eq!(first, [event("b", 1), event("a", 2), None]);
-        let batch = vec![put("a", 3), put("c", 1), put("a", 4)];
-        log.append(batch)
-            .await
-            .expect("appended")
-            .expect("no conflict");
-        let batch = [value().await, value().await, value().await];
-        assert_eq!(batch, [event("c", 1), event("a", 4), None]);
-    });
-}
-
-#[test]
 fn a_fold_resumed_after_any_offset_equals_the_fold_from_the_start() {
     each_seed(async || {
         for keep in [

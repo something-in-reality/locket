@@ -75,8 +75,8 @@ interface database {
     variant start {
         /// Every event the topic holds, then every event appended, in order.
         all,
-        /// The newest event of each key that has a value, in order, then each event appended,
-        /// less any that a newer event of its key in the same batch replaces.
+        /// The newest event of each key that has a value, in order, then every event appended,
+        /// in order.
         newest,
         /// Every event the topic holds after the offset, then every event appended, in order.
         after(offset),

@@ -2,7 +2,6 @@
 //! every batch, serves every subscription and read, and serves its events and bodies to its
 //! followers.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -338,8 +337,7 @@ impl Subscription {
     }
 
     /// Sends on `sender` the subscription's events in `view` after `after` and at or before
-    /// `upto`, as each page is read; from a subscription that starts from the newest events, less
-    /// each event its page replaces. Every page is read through the one view, so compaction while
+    /// `upto`, as each page is read. Every page is read through the one view, so compaction while
     /// they are sent removes none of the range's events. Returns whether the topic has any event
     /// in that range, of the subscription's key or another, after which the subscription yields a
     /// bookmark; or `None` once the reader drops the items.
@@ -359,10 +357,6 @@ impl Subscription {
             let (records, reached, any) =
                 crate::blocking(|| view.events(&self.topic, self.key.as_deref(), from, upto))?;
             found |= any;
-            let records = match self.start {
-                Start::All | Start::After(_) => records,
-                Start::Newest => newest(records),
-            };
             for record in records {
                 if sender.send(Ok(Item::Event(record))).await.is_err() {
                     return Ok(None);
@@ -374,41 +368,9 @@ impl Subscription {
     }
 }
 
-/// Returns `records` less each one a later record of its key replaces.
-fn newest(records: Vec<Record>) -> Vec<Record> {
-    let mut last: BTreeMap<Option<&str>, Offset> = BTreeMap::new();
-    for record in &records {
-        last.insert(record.key.as_deref(), record.offset);
-    }
-    let kept: BTreeSet<Offset> = last.into_values().collect();
-    records
-        .into_iter()
-        .filter(|record| kept.contains(&record.offset))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_page_from_the_newest_events_omits_what_it_replaces() {
-        let record = |offset: u64, key: &str| Record {
-            topic: TopicName::from_static("test.notes.v1"),
-            offset: Offset::from(offset),
-            key: Some(key.to_owned()),
-            value: Some(vec![]),
-            body: None,
-            author: Principal::Operator,
-            time: 0,
-        };
-        let page = vec![record(1, "a"), record(2, "c"), record(3, "a")];
-        let kept: Vec<u64> = newest(page)
-            .iter()
-            .map(|record| u64::from(record.offset))
-            .collect();
-        assert_eq!(kept, [2, 3]);
-    }
 
     #[test]
     fn a_follower_diverges_where_both_hold_an_event_at_its_offset_and_the_two_differ() {

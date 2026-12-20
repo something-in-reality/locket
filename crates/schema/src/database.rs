@@ -403,8 +403,8 @@ pub struct Conflict {
 pub enum Start {
     /// Every event in the topic, then every appended event, in order.
     All,
-    /// The newest event of each key that has a value, in order, then each appended event, except
-    /// an event that a newer event of its key in the same batch replaces.
+    /// The newest event of each key that has a value, in order, then every appended event, in
+    /// order.
     Newest,
     /// Every event in the topic after the offset, then every appended event, in order.
     After(Offset),
