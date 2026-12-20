@@ -22,7 +22,12 @@
 //! and the host, and deletes each snapshot after its retention period. A change of zone or platform
 //! replaces the instance. The old instance is deleted before the new one is created, because the
 //! address can be on only one instance at a time, and the address is kept if the region is
-//! unchanged. The machine type, a larger disk, the snapshot schedule and the ports change in place.
+//! unchanged. The machine type, a larger disk, the snapshot schedule and the ports change in place,
+//! where its new machine type takes the type of boot disk it has.
+//!
+//! A machine that is not configured exists while any of its resources does, so a plan deletes
+//! what remains of one whose instance is gone ([`Remains`]), as after a deletion that failed after
+//! it deleted the instance.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -53,6 +58,62 @@ pub(crate) struct Machine {
     /// staging bucket. A configured machine has neither, so a plan changes a machine that has
     /// either, and the change deletes them.
     pub(crate) staged: bool,
+}
+
+/// What the project has of the machine of a host whose instance is gone, as after a deletion
+/// or a creation that failed part of the way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Remains {
+    /// The host.
+    pub(crate) host: String,
+    /// The kind of each of the machine's resources that remains: `address`, `firewall rule`,
+    /// `snapshot schedule`, `staging bucket` or `boot image`.
+    pub(crate) resources: BTreeSet<&'static str>,
+}
+
+/// A host's machine as a plan compares it: a machine configured or with its instance in the
+/// project, or what remains of one that is not configured and whose instance is gone, which a
+/// plan deletes.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Compared {
+    /// A machine configured, or with its instance in the project.
+    Machine(Machine),
+    /// What remains of a machine whose instance is gone.
+    Remains(Remains),
+}
+
+impl Compared {
+    /// Returns the machine's host.
+    pub(crate) fn host(&self) -> &str {
+        match self {
+            Compared::Machine(machine) => &machine.host,
+            Compared::Remains(remains) => &remains.host,
+        }
+    }
+
+    /// Returns the machine, or `None` for what remains of one.
+    pub(crate) fn machine(&self) -> Option<&Machine> {
+        match self {
+            Compared::Machine(machine) => Some(machine),
+            Compared::Remains(_) => None,
+        }
+    }
+
+    /// Returns the machine as a plan shows it ([`resource`]), or what remains of one: the kind
+    /// `machine`, its host, and a state that lists the resources that remain.
+    pub(crate) fn resource(&self) -> Resource {
+        match self {
+            Compared::Machine(machine) => resource(machine),
+            Compared::Remains(remains) => {
+                let resources: Vec<&str> = remains.resources.iter().copied().collect();
+                Resource {
+                    kind: KIND.to_owned(),
+                    name: remains.host.clone(),
+                    state: format!("remains: {}", resources.join(", ")),
+                }
+            }
+        }
+    }
 }
 
 /// The label on the resources the locket creates. Its value is the locket's id in z-base-32.
@@ -731,15 +792,21 @@ pub(crate) fn machine(instance: &Instance, locket: &Locket, listed: &Listed) -> 
 /// Returns whether the project in `listed` has the boot image or the staging bucket of `host`
 /// that `locket` created.
 fn staged(host: &str, listed: &Listed, locket: &Locket) -> bool {
-    let (boot, staging) = (
-        boot(&locket.name, host),
-        staging(&listed.project, &locket.name, host),
-    );
+    let boot = boot(&locket.name, host);
     let image =
         (listed.images.iter()).any(|image| image.name == boot && locket.labels(&image.labels));
-    image
-        || (listed.buckets.iter())
-            .any(|bucket| bucket.name == staging && locket.labels(&bucket.labels))
+    image || (listed.buckets.iter()).any(|bucket| staging_of(bucket, listed, locket) == Some(host))
+}
+
+/// Returns the host whose staging bucket `bucket` is, if it is one that `locket` created in the
+/// project of `listed`: labelled with the locket and the host, and named for them ([`staging`]).
+/// A bucket of a host's services has no host label ([`bucket::configured`]).
+///
+/// [`bucket::configured`]: crate::bucket::configured
+fn staging_of<'b>(bucket: &'b Bucket, listed: &Listed, locket: &Locket) -> Option<&'b str> {
+    let host = bucket.labels.get(HOST)?;
+    let named = bucket.name == staging(&listed.project, &locket.name, host);
+    (named && locket.labels(&bucket.labels)).then_some(host.as_str())
 }
 
 /// Returns each machine in `listed` that `locket` created, as it exists in the project.
@@ -747,6 +814,56 @@ pub(crate) fn machines(listed: &Listed, locket: &Locket) -> Vec<Machine> {
     let instances = listed.instances.iter();
     instances
         .filter_map(|instance| machine(instance, locket, listed))
+        .collect()
+}
+
+/// Returns what remains in `listed` of each machine of `locket` whose instance is gone: its
+/// address, firewall rule and snapshot schedule, each of the locket's and named as its instance
+/// is ([`instance`]); its staging bucket ([`staging_of`]); and its boot image ([`boot`]).
+pub(crate) fn remains(listed: &Listed, locket: &Locket) -> Vec<Remains> {
+    let prefix = format!("{}-", locket.name);
+    let named = |name: &str, description: Option<&str>| {
+        let host = name.strip_prefix(&prefix)?;
+        locket.marks(description).then(|| host.to_owned())
+    };
+    let addresses = (listed.addresses.iter()).filter_map(|address| {
+        let host = named(&address.name, address.description.as_deref())?;
+        Some((host, "address"))
+    });
+    let rules = (listed.firewalls.iter()).filter_map(|rule| {
+        let host = named(&rule.name, rule.description.as_deref())?;
+        Some((host, "firewall rule"))
+    });
+    let policies = (listed.policies.iter()).filter_map(|policy| {
+        let host = named(&policy.name, policy.description.as_deref())?;
+        Some((host, "snapshot schedule"))
+    });
+    let buckets = (listed.buckets.iter()).filter_map(|bucket| {
+        let host = staging_of(bucket, listed, locket)?;
+        Some((host.to_owned(), "staging bucket"))
+    });
+    let images = (listed.images.iter()).filter_map(|image| {
+        let host = image.name.strip_prefix(&prefix)?.strip_suffix("-boot")?;
+        locket
+            .labels(&image.labels)
+            .then(|| (host.to_owned(), "boot image"))
+    });
+    let running: BTreeSet<&String> = (listed.instances.iter())
+        .filter(|instance| locket.labels(&instance.labels))
+        .filter_map(|instance| instance.labels.get(HOST))
+        .collect();
+    let found = addresses
+        .chain(rules)
+        .chain(policies)
+        .chain(buckets)
+        .chain(images);
+    let mut remains: BTreeMap<String, BTreeSet<&'static str>> = BTreeMap::new();
+    for (host, resource) in found.filter(|(host, _)| !running.contains(host)) {
+        remains.entry(host).or_default().insert(resource);
+    }
+    let remains = remains.into_iter();
+    remains
+        .map(|(host, resources)| Remains { host, resources })
         .collect()
 }
 
@@ -1347,6 +1464,63 @@ mod tests {
             steps.expect("the machine's steps"),
             [moved_out, created_in].concat()
         );
+    }
+
+    // A deletion that fails after it deletes the instance leaves the rest, as a creation that fails
+    // before it creates the instance leaves what it made: a plan deletes what remains of a machine
+    // that is not configured.
+    #[test]
+    fn what_remains_of_a_machine_whose_instance_is_gone_is_deleted() {
+        let mut listed = created(&forge(DAILY));
+        assert_eq!(remains(&listed, &locket()), []);
+        listed.instances.clear();
+        listed.disks.clear();
+        let mut staging = staging_bucket(&locket(), FORGE, STAGING, "us-central1");
+        staging["storageClass"] = json!("STANDARD");
+        listed.buckets.push(wire(staging));
+        listed.images.push(labelled(BOOT, READY));
+        let resources = [
+            "address",
+            "boot image",
+            "firewall rule",
+            "snapshot schedule",
+            "staging bucket",
+        ];
+        let expected = Remains {
+            host: FORGE.to_owned(),
+            resources: resources.into(),
+        };
+        assert_eq!(remains(&listed, &locket()), [expected]);
+        let deleted = [
+            Step::DeleteSchedule(POLICY.to_owned()),
+            Step::DeleteRule(NAME.to_owned()),
+            Step::Release {
+                region: "us-central1".to_owned(),
+                name: NAME.to_owned(),
+            },
+            Step::DeleteImage(BOOT.to_owned()),
+            Step::Unstage {
+                bucket: STAGING.to_owned(),
+            },
+            Step::DeleteNetwork("test".to_owned()),
+        ];
+        let steps = steps(FORGE, None, &listed, &locket());
+        assert_eq!(steps.expect("the steps"), deleted);
+    }
+
+    #[test]
+    fn a_bucket_of_a_hosts_services_is_no_staging_bucket() {
+        let mut listed = created(&forge(PLAIN));
+        let mut bucket = staging_bucket(&locket(), FORGE, STAGING, "us-central1");
+        bucket["labels"] = json!({ LOCKET: locket().label() });
+        bucket["storageClass"] = json!("STANDARD");
+        listed.buckets.push(wire(bucket));
+        let machines = machines(&listed, &locket());
+        assert!(machines.iter().all(|machine| !machine.staged));
+        listed.instances.clear();
+        let remains = remains(&listed, &locket());
+        let staged = |remains: &Remains| remains.resources.contains("staging bucket");
+        assert!(!remains.iter().any(staged));
     }
 
     #[test]

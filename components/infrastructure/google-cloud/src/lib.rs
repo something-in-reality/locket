@@ -42,7 +42,7 @@ use locket::types;
 use crate::account::Settings;
 use crate::bucket::Stored;
 use crate::error::Error;
-use crate::machine::Locket;
+use crate::machine::{Compared, Locket};
 use crate::project::{Instances, Project};
 
 mod account;
@@ -165,13 +165,17 @@ fn project(account: &Account) -> Result<Project> {
     Ok(Project::new(account.name.clone(), key, locket()?))
 }
 
-/// Returns `machines` with their settings parsed ([`machine::configured`]).
+/// Returns `machines` with their settings parsed ([`machine::configured`]), as a plan compares
+/// them.
 ///
 /// # Errors
 ///
 /// Returns the error of the first machine that [`machine::configured`] refuses.
-fn configured(machines: &[Machine]) -> std::result::Result<Vec<machine::Machine>, Error> {
-    machines.iter().map(machine::configured).collect()
+fn configured(machines: &[Machine]) -> std::result::Result<Vec<Compared>, Error> {
+    let configured = machines.iter().map(machine::configured);
+    configured
+        .map(|machine| Ok(Compared::Machine(machine?)))
+        .collect()
 }
 
 /// Returns the project `account`, and the Cloud Storage bucket in that project for each of

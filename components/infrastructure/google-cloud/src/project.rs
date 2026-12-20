@@ -4,6 +4,8 @@
 //! resources, [`machine::steps`] computes the steps that create or change the machine, and
 //! [`Project::take`] performs each step.
 
+use std::collections::BTreeSet;
+
 use http::Method;
 use infrastructure::{Found, Kind};
 use locket::schema;
@@ -19,7 +21,7 @@ use crate::client::{Client, STORAGE, Upload};
 use crate::disk::Stamp;
 use crate::error::{Error, Result};
 use crate::image::Image;
-use crate::machine::{LOCKET, Locket, Machine, Step};
+use crate::machine::{Compared, LOCKET, Locket, Machine, Step};
 use crate::wire::Key;
 use crate::{bucket, machine, wire};
 
@@ -365,44 +367,74 @@ impl Project {
 }
 
 /// The project's machines. Each is a Compute Engine instance with its network, address, firewall
-/// rule and snapshot schedule.
+/// rule and snapshot schedule. A machine that is not configured exists while any of these
+/// remains, so a deletion that failed part of the way is planned again ([`machine::remains`]).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Instances;
 
+/// Returns `compared`, a thing a plan creates or changes to, as the machine it configures.
+///
+/// # Panics
+///
+/// Panics if `compared` is what remains of a machine, which no plan configures.
+fn configured(compared: &Compared) -> &Machine {
+    let configured = compared.machine();
+    configured.expect("a plan creates or changes a machine only to its configuration")
+}
+
 impl Kind for Instances {
     type Account = Project;
-    type Resource = Machine;
+    type Resource = Compared;
     type Content = Provision;
     type Listed = machine::Listed;
 
-    fn resource(machine: &Machine) -> Resource {
-        machine::resource(machine)
+    fn resource(compared: &Compared) -> Resource {
+        compared.resource()
     }
 
-    fn as_configured(existing: &Machine, configured: &Machine) -> Machine {
-        machine::as_configured(existing, configured)
+    fn as_configured(existing: &Compared, configured: &Compared) -> Compared {
+        match (existing, configured) {
+            (Compared::Machine(existing), Compared::Machine(configured)) => {
+                Compared::Machine(machine::as_configured(existing, configured))
+            }
+            _ => existing.clone(),
+        }
     }
 
-    fn replaces(from: &Machine, to: &Machine) -> bool {
-        machine::replaced(from, to)
+    fn replaces(from: &Compared, to: &Compared) -> bool {
+        match (from, to) {
+            (Compared::Machine(from), Compared::Machine(to)) => machine::replaced(from, to),
+            _ => false,
+        }
     }
 
+    /// Lists the locket's machines with an instance, and what remains of each machine that
+    /// `configured` does not configure and whose instance is gone.
     async fn list(
         project: &Project,
-        configured: &[Machine],
-    ) -> schema::Result<(Vec<Found<Machine>>, machine::Listed)> {
+        configured: &[Compared],
+    ) -> schema::Result<(Vec<Found<Compared>>, machine::Listed)> {
         let listed = project.listed().await?;
-        machine::check(configured, &listed, &project.locket)?;
-        let existing = machine::machines(&listed, &project.locket);
-        Ok((existing.into_iter().map(Found::owned).collect(), listed))
+        let machines: Vec<Machine> = (configured.iter())
+            .filter_map(Compared::machine)
+            .cloned()
+            .collect();
+        machine::check(&machines, &listed, &project.locket)?;
+        let hosts: BTreeSet<&str> = configured.iter().map(Compared::host).collect();
+        let existing = machine::machines(&listed, &project.locket).into_iter();
+        let remains = machine::remains(&listed, &project.locket).into_iter();
+        let remains = remains.filter(|remains| !hosts.contains(remains.host.as_str()));
+        let existing = (existing.map(Compared::Machine)).chain(remains.map(Compared::Remains));
+        Ok((existing.map(Found::owned).collect(), listed))
     }
 
     async fn create(
         project: &Project,
         listed: &machine::Listed,
-        machine: &Machine,
+        machine: &Compared,
         provision: Provision,
     ) -> schema::Result<()> {
+        let machine = configured(machine);
         let converged = project.converge(listed, &machine.host, Some(machine), Some(provision));
         Ok(converged.await?)
     }
@@ -410,19 +442,21 @@ impl Kind for Instances {
     async fn update(
         project: &Project,
         listed: &machine::Listed,
-        _: &Machine,
-        to: &Machine,
+        _: &Compared,
+        to: &Compared,
     ) -> schema::Result<()> {
+        let to = configured(to);
         Ok(project.converge(listed, &to.host, Some(to), None).await?)
     }
 
     async fn replace(
         project: &Project,
         listed: &machine::Listed,
-        _: &Machine,
-        to: &Machine,
+        _: &Compared,
+        to: &Compared,
         provision: Provision,
     ) -> schema::Result<()> {
+        let to = configured(to);
         let converged = project.converge(listed, &to.host, Some(to), Some(provision));
         Ok(converged.await?)
     }
@@ -430,9 +464,9 @@ impl Kind for Instances {
     async fn delete(
         project: &Project,
         listed: &machine::Listed,
-        machine: &Machine,
+        machine: &Compared,
     ) -> schema::Result<()> {
-        Ok(project.converge(listed, &machine.host, None, None).await?)
+        Ok(project.converge(listed, machine.host(), None, None).await?)
     }
 }
 

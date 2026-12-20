@@ -118,6 +118,32 @@ fn a_plan_after_a_deploy_is_empty_and_nothing_foreign_changes() {
     });
 }
 
+// A deletion that fails after it deletes a machine's instance leaves the machine's other
+// resources: here the address of a host `old` that the files no longer configure.
+#[test]
+fn what_remains_of_a_machine_whose_instance_is_gone_is_deleted_by_the_next_deploy() {
+    each_seed(async || {
+        let sim = accounts(configured("australia-southeast1-b"))
+            .undeclared()
+            .start()
+            .await;
+        sim.deploy().await;
+        let address = sim.google().resource("addresses", "test-cloud").cloned();
+        let mut address = address.expect("the address of cloud's machine");
+        address["name"] = json!("test-old");
+        (sim.google().compute.entry("addresses".to_owned()))
+            .or_default()
+            .insert("test-old".to_owned(), address);
+        let diff = sim.run(Verb::Diff { locket: None }).await;
+        let deleted = "- google-cloud acme: machine old remains: address";
+        let planned = diff.text.lines().any(|line| line == deleted);
+        assert!(planned, "{}", diff.text);
+        sim.deploy().await;
+        assert_eq!(sim.google().resource("addresses", "test-old"), None);
+        assert!(sim.google().resource("addresses", "test-cloud").is_some());
+    });
+}
+
 #[test]
 fn a_project_with_no_bucket_is_asked_nothing_of_resource_manager() {
     each_seed(async || {
