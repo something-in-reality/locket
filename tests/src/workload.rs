@@ -79,9 +79,6 @@ struct Stores {
     /// The hosts whose store may hold events the primary lacks, which therefore do not follow it
     /// until they are lost.
     diverged: BTreeSet<Name>,
-    /// Whether the database lost acknowledged events: a follower was promoted, or the primary
-    /// was lost with no follower.
-    cut: bool,
 }
 
 /// Draws from the seed the changes a person makes to the canonical locket, one at a time:
@@ -144,13 +141,6 @@ impl Workload {
             failing: BTreeSet::new(),
             before: None,
         }
-    }
-
-    /// Returns whether the database lost acknowledged events, as a promoted follower or a primary
-    /// lost with no follower loses them by design.
-    #[must_use]
-    pub fn cut(&self) -> bool {
-        self.stores.cut
     }
 
     /// Repairs what the previous change broke ([`Workload::heal`]), then draws a change, applies
@@ -319,7 +309,6 @@ impl Workload {
         role(locket, &replica, Role::Replica, false);
         role(locket, &replica, Role::Database, true);
         self.stores.diverged.insert(primary);
-        self.stores.cut = true;
     }
 
     /// Records that `host` lost its disk: its store is empty. A lost primary's replica is declared
@@ -327,7 +316,6 @@ impl Workload {
     /// store holds events it lacks.
     fn lose(&mut self, locket: &mut Locket, host: &Name) {
         if *host == primary(locket) {
-            self.stores.cut = true;
             match replica(locket) {
                 Some(_) => self.promote(locket),
                 None => {
