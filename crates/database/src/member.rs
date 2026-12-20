@@ -69,12 +69,13 @@ pub(crate) async fn supervise(shared: Weak<Shared>) {
         };
         let wanted = declaration.as_deref().and_then(|declaration| {
             let role = Role::of(declaration, instance.host.as_ref())?;
-            Some((role, declaration.database.clone(), Epoch(declaration.serial)))
+            let primary = declaration.database.clone();
+            Some((role, primary, Epoch(declaration.serial)))
         });
         let mut retry = None;
         let running = instance.member();
-        let running_as = running.as_ref().map(|member| (member.role, &member.primary));
-        if running_as != wanted.as_ref().map(|(role, primary, _)| (*role, primary)) {
+        let current = (running.as_ref()).map(|member| (member.role, &member.primary));
+        if current != wanted.as_ref().map(|(role, primary, _)| (*role, primary)) {
             if let Some(member) = running {
                 instance.member.send_replace(None);
                 member.shutdown();
