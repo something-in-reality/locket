@@ -302,11 +302,10 @@ exactly what the newest signed declaration specifies.
   serial of the sender's declaration, the sender, target, interface, function and values, encoded
   with postcard; each `stream` among the values is a separate QUIC stream. The instances of
   `database` reach each other this way too, with the requests of `locket:database/peer`: forwarding
-  and replication. A component that imports one of locket's interfaces that it also exports
-  reaches its own instance on the host that its request's first value names, and no other
-  component is admitted to that interface. A WASI interface has no such rule, so the kernel is
-  admitted to an app of WASI's `middleware` world, which imports and exports `wasi:http/handler`;
-  the kernel links no component's import of `wasi:http/handler`, so such an app does not start.
+  and replication. A component that imports an interface that it also exports reaches its own
+  instance on the host that its request's first value names, and no other component is admitted
+  to that interface. The kernel links no component's import of `wasi:http/handler`, so the files
+  refuse an app that imports it, as WASI's `middleware` world does.
 - An endpoint is a member if the declaration lists its key or its key is the locket's key. A
   host with no declaration has the locket's key as its only member. Connections are accepted only
   from members, and each member may hold a bounded number of connections. A component's request,

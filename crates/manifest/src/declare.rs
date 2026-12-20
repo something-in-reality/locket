@@ -769,10 +769,11 @@ fn seal(component: &mut declaration::Component, item: String, host: Name, sealed
 const OPEN: [&str; 2] = [interface::database::DATABASE, interface::kernel::IDENTITY];
 
 /// Returns what the files refuse the app that `definition` defines: the grants `unsafe` and
-/// `sockets`, which no app has; an import of one of locket's interfaces but [`OPEN`]'s, which
-/// release components export to each other and to the operator; an export of any of locket's
-/// interfaces, whose requests are the release's and the operator's; and a grant to write one of
-/// locket's topics, which only locket's components and the operator write.
+/// `sockets`, which no app has; an import of `wasi:http/handler`, which the kernel links for no
+/// component; an import of one of locket's interfaces but [`OPEN`]'s, which release components
+/// export to each other and to the operator; an export of any of locket's interfaces, whose
+/// requests are the release's and the operator's; and a grant to write one of locket's topics,
+/// which only locket's components and the operator write.
 fn refusal(definition: &Definition) -> Option<Refusal> {
     let grants = &definition.component.grants;
     if grants.r#unsafe {
@@ -781,13 +782,21 @@ fn refusal(definition: &Definition) -> Option<Refusal> {
     if grants.sockets {
         return Some(Refusal::Sockets);
     }
+    let imports = &definition.world.imports;
+    let handler = interface::unversioned(interface::http::HANDLER);
+    if imports
+        .iter()
+        .any(|import| interface::unversioned(import) == handler)
+    {
+        return Some(Refusal::Handler);
+    }
     let internal = |import: &&String| {
         import.starts_with("locket:")
             && !OPEN
                 .iter()
                 .any(|open| interface::unversioned(open) == interface::unversioned(import))
     };
-    if let Some(import) = definition.world.imports.iter().find(internal) {
+    if let Some(import) = imports.iter().find(internal) {
         return Some(Refusal::Import(import.clone()));
     }
     let lockets = |export: &&String| export.starts_with("locket:");
@@ -1177,6 +1186,21 @@ mod tests {
             fixture.declare(),
             Err(Error::Refused { component, grant: Refusal::Sockets }) if component == SITE
         );
+    }
+
+    #[test]
+    fn an_app_that_imports_wasi_http_handler_is_refused() {
+        let mut fixture = Fixture::new();
+        let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
+        let handler = interface::http::HANDLER.to_owned();
+        flake.definition.world.imports.push(handler);
+        let refused = fixture.declare().expect_err("refused");
+        assert_matches!(
+            &refused,
+            Error::Refused { component, grant: Refusal::Handler } if *component == SITE
+        );
+        let help = "send requests through `wasi:http/client`";
+        assert_eq!(refused.help().as_deref(), Some(help));
     }
 
     #[test]

@@ -778,11 +778,9 @@ impl Declaration {
     ///
     /// The operator, the command, may send any request. A component may send it if the
     /// declaration assigns the component to its site, its world imports `interface`, and
-    /// `target` exports it, that is, if a route binds its import to `target`. An interface of
-    /// locket's that `target` also imports at any version, such as `locket:database/peer`, is one
-    /// between the instances of `target`: only `target` itself may send it. A WASI interface is
-    /// not, so the kernel is admitted to an app of WASI's `middleware` world, which imports and
-    /// exports `wasi:http/handler`.
+    /// `target` exports it, that is, if a route binds its import to `target`. An interface that
+    /// `target` also imports at any version, such as `locket:database/peer`, is one between the
+    /// instances of `target`: only `target` itself may send it.
     pub fn admits(&self, principal: &Principal, target: &str, interface: &str) -> bool {
         match principal {
             Principal::Operator => true,
@@ -790,9 +788,7 @@ impl Declaration {
                 let unversioned = crate::interface::unversioned(interface);
                 let peers = |target: &Component| {
                     let mut imports = target.instance.world.imports.iter();
-                    unversioned.starts_with("locket:")
-                        && imports
-                            .any(|import| crate::interface::unversioned(import) == unversioned)
+                    imports.any(|import| crate::interface::unversioned(import) == unversioned)
                 };
                 self.places(placement)
                     && self
@@ -1275,18 +1271,6 @@ mod tests {
         assert_eq!(declaration.route(&SITE, earlier), Some(DATABASE.as_str()));
         assert!(!declaration.admits(&on_cloud(SITE), &DATABASE, earlier));
         assert!(declaration.admits(&on_cloud(DATABASE), &DATABASE, later));
-    }
-
-    #[test]
-    fn a_wasi_interface_its_target_also_imports_is_admitted_along_any_route() {
-        let mut declaration = declaration();
-        let site = declaration.components.get_mut(&SITE).expect("the app");
-        site.instance.world.imports.push(HTTP_HANDLER.to_owned());
-        let kernel = Principal::Component(Placement {
-            component: KERNEL,
-            site: Site::Host(CLOUD),
-        });
-        assert!(declaration.admits(&kernel, &SITE, HTTP_HANDLER));
     }
 
     #[test]

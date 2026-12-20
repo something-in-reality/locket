@@ -106,9 +106,10 @@ pub enum Error {
     #[error("topic `{0}` is defined more than once")]
     DefinedTwice(TopicName),
     /// A component's grants or imports are refused: an app is granted `unsafe` or `sockets`,
-    /// imports one of locket's interfaces other than `locket:database/database` and
-    /// `locket:kernel/identity`, or is granted to write one of locket's topics; or a component's
-    /// world imports `locket:kernel/proc` without the grant `unsafe`.
+    /// imports `wasi:http/handler` or one of locket's interfaces other than
+    /// `locket:database/database` and `locket:kernel/identity`, or is granted to write one of
+    /// locket's topics; or a component's world imports `locket:kernel/proc` without the grant
+    /// `unsafe`.
     #[error("{}", refused(.component, .grant))]
     Refused {
         /// The component.
@@ -272,6 +273,10 @@ impl Error {
             Error::Unzoned(_) => {
                 Some("configure the zone's account in `accounts.<vendor>`".to_owned())
             }
+            Error::Refused {
+                grant: Refusal::Handler,
+                ..
+            } => Some("send requests through `wasi:http/client`".to_owned()),
             _ => None,
         }
     }
@@ -313,6 +318,9 @@ pub enum Refusal {
     Sockets,
     /// An import of `locket:kernel/proc` by a component without the grant `unsafe`.
     Proc,
+    /// An app's import of `wasi:http/handler`, as WASI's `middleware` world has, which the kernel
+    /// links for no component.
+    Handler,
     /// An app's import of one of locket's interfaces other than `locket:database/database` and
     /// `locket:kernel/identity`.
     Import(String),
@@ -332,6 +340,9 @@ fn refused(component: &Name, grant: &Refusal) -> String {
         }
         Refusal::Proc => {
             format!("`{component}` imports `locket:kernel/proc`, which requires the grant `unsafe`")
+        }
+        Refusal::Handler => {
+            format!("app `{component}` imports `wasi:http/handler`, which no component may import")
         }
         Refusal::Import(interface) => {
             format!("app `{component}` imports `{interface}`, which no app may import")
