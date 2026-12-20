@@ -90,6 +90,7 @@ pub use admit::Invalid;
 pub use client::{Client, Contents, Items};
 pub use error::{Error, Failed, Unreadable};
 
+use bodies::Bodies;
 use member::Member;
 
 /// A member's log as its store holds it, for a simulation to check the database's rules.
@@ -130,8 +131,9 @@ pub(crate) struct Shared {
     pub(crate) host: Option<Name>,
     /// The instance's directory, where a member keeps its store.
     pub(crate) directory: PathBuf,
-    /// Where a member keeps bodies when the locket has no bucket.
-    pub(crate) disk: Arc<dyn ObjectStore>,
+    /// Where the instance's members keep bodies, on the host's disk where the locket has no
+    /// bucket, or `None` on the operator's kernel, which runs no member.
+    pub(crate) bodies: Option<Arc<Bodies>>,
     /// The kernel, once it starts the instance.
     started: OnceLock<Started>,
     /// The member the instance runs, while the declaration makes its host one.
@@ -185,10 +187,11 @@ impl Database {
     /// `None`, which keeps its store under `directory` and, when the locket has no bucket, its
     /// bodies in `disk`. It serves nothing until a kernel starts it.
     pub fn new(host: Option<Name>, directory: PathBuf, disk: Arc<dyn ObjectStore>) -> Database {
+        let bodies = (host.clone()).map(|host| Arc::new(Bodies::new(host, disk)));
         let shared = Arc::new(Shared {
             host,
             directory,
-            disk,
+            bodies,
             started: OnceLock::new(),
             member: watch::Sender::new(None),
             state: watch::Sender::new(State::Running),

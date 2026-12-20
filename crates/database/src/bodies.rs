@@ -32,7 +32,9 @@ const PART: usize = 8 << 20;
 /// The number of parts of a body uploading at which its next chunk waits for one to be stored.
 const PARTS: usize = 2;
 
-/// Where a member keeps bodies.
+/// Where the members of an instance keep bodies. An instance has one, which each member it runs
+/// uses in turn, so the bodies two members stage never share a staging file, and moving one into
+/// place or deleting one is ordered across them.
 pub(crate) struct Bodies {
     host: Name,
     disk: Arc<dyn ObjectStore>,

@@ -125,7 +125,7 @@ pub(crate) struct Member {
     pub(crate) kernel: Handle,
     pub(crate) declarations: watch::Receiver<Option<Arc<Declaration>>>,
     pub(crate) store: Arc<Store>,
-    pub(crate) bodies: Bodies,
+    pub(crate) bodies: Arc<Bodies>,
     tasks: Mutex<Vec<AbortOnDropHandle<()>>>,
     /// Cancelled when the member stops, which ends the streams it serves.
     pub(crate) stopped: CancellationToken,
@@ -177,6 +177,7 @@ impl Member {
             .host
             .clone()
             .expect("only a host's instance is a member");
+        let bodies = (shared.bodies.as_ref()).expect("a host's instance keeps bodies");
         let kernel = shared.kernel()?.clone();
         let store = match store {
             Some(store) => Arc::clone(store),
@@ -194,7 +195,7 @@ impl Member {
         let member = Arc::new(Member {
             role,
             epoch,
-            bodies: Bodies::new(host.clone(), Arc::clone(&shared.disk)),
+            bodies: Arc::clone(bodies),
             host,
             kernel,
             declarations: shared.declarations(),
