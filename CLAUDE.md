@@ -170,9 +170,9 @@ A locket is a directory that is also a standard flake.
   crate `locket`, whatever revision its Cargo.lock names, so the two are of one revision. A
   component written only against WASI 0.3 runs without changes.
 - `locket new` and `locket new app` instantiate locket's flake templates `locket` and `app`
-  (`nix flake init`); `locket update` is `nix flake update`. A locket adds an app as the flake
-  input of the app's name and `apps.<name>`. `flake.lock` pins the app's revision, and only
-  `nix flake update` moves it. Evaluation fails for an app with no input of its name.
+  (`nix flake init`). A locket adds an app as the flake input of the app's name and
+  `apps.<name>`. `flake.lock` pins the app's revision, and only `nix flake update` moves it.
+  Evaluation fails for an app with no input of its name.
 
 ## The declaration
 
@@ -477,7 +477,7 @@ declaration lists for them there; only the command itself, through its kernel's 
 `kernel`, is the operator. Only the command reads the key and decrypts account tokens. Each
 subcommand decrypts only what it uses.
 
-The subcommands are `deploy`, `diff`, `status`, `logs`, `ssh`, `new`, `seal`, `key` and `update`.
+The subcommands are `deploy`, `diff`, `status`, `logs`, `ssh`, `new`, `seal` and `key`.
 The exit code is 0 when converged, 1 on failure, 2 for a usage error, 75 when unfinished and 130
 when interrupted; `ssh` exits with the remote command's status.
 

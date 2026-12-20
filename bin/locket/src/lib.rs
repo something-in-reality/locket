@@ -31,7 +31,6 @@ mod operator;
 mod plan;
 mod release;
 mod ssh;
-mod update;
 mod watch;
 
 pub use crate::error::{Refusal, report};
@@ -119,11 +118,6 @@ pub enum Verb {
         /// The key operation.
         #[command(subcommand)]
         action: KeyAction,
-    },
-    /// Update the flake's locked inputs
-    Update {
-        /// Inputs to update [default: all]
-        input: Vec<String>,
     },
     /// Print the standard error of a host's components
     Logs {
@@ -238,7 +232,6 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
         Verb::Key {
             action: KeyAction::Secret { host, name },
         } => key::secret(machine, &within, &host, &name, out).await,
-        Verb::Update { input } => update::update(machine, &within, &input).await,
     }
 }
 

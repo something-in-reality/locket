@@ -9,8 +9,8 @@
 //!   ([`Nix::dump`]).
 //!
 //! It also realises the base image that the flake specifies for a platform when a machine of that
-//! platform is created ([`Nix::image`]), instantiates locket's flake templates ([`Nix::init`]),
-//! and relocks the flake's inputs ([`Nix::update`]).
+//! platform is created ([`Nix::image`]), and instantiates locket's flake templates
+//! ([`Nix::init`]).
 
 use std::collections::BTreeMap;
 use std::io;
@@ -255,21 +255,6 @@ impl Nix<'_> {
         let mut command = nix(["flake", "init", "--template", template]);
         command.directory = Some(directory.display().to_string());
         self.run(command).await.map(drop)
-    }
-
-    /// Relocks the inputs `inputs` of the flake in `directory`, or every input if `inputs` is
-    /// empty, and returns what nix wrote of each input it moved.
-    ///
-    /// # Errors
-    ///
-    /// Returns nix's error.
-    pub(crate) async fn update(self, directory: &Path, inputs: &[String]) -> Result<String, Error> {
-        let flake = directory.display().to_string();
-        let inputs = inputs.iter().map(String::as_str);
-        let arguments = ["flake", "update"].into_iter().chain(inputs);
-        let command = nix(arguments.chain(["--flake", flake.as_str()]));
-        let (_, report) = self.run(command).await?;
-        Ok(report)
     }
 
     /// Returns the output of `command`, parsed as JSON.

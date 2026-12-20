@@ -1035,7 +1035,7 @@ impl Sim {
     }
 
     /// Locks the input `input` of the locket's flake to the flake `source` in `flake.lock`, as
-    /// `locket update` does when the input moves.
+    /// `nix flake update` does when the input moves.
     pub fn lock(&self, input: &str, source: &str) {
         nix::lock(&self.command.files, input, source);
     }
