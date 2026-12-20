@@ -245,4 +245,142 @@ mod tests {
         let retried = answer::<()>(Err(schema::Error::Retry("busy".to_owned())), Some(3));
         assert!(matches!(retried, Err(Error::Unavailable(_))));
     }
+
+    /// Returns the postcard of `value` in hexadecimal.
+    fn bytes<T: Serialize>(value: &T) -> String {
+        let encoded = schema::encode(value);
+        encoded.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    #[test]
+    fn each_request_and_answer_between_instances_keeps_its_bytes() {
+        use schema::database::{Append, Body, Conflict, Expected, Put, Read, Start, Subscribe};
+        use schema::{Placement, Site};
+
+        let topic = TopicName::from_static("locket.status.v5");
+        let hash = Hash::of(b"body");
+        let author = Principal::Component(Placement {
+            component: Name::from_static("nixos"),
+            site: Site::Host(Name::from_static("cloud")),
+        });
+        let offset = Offset::ZERO.next().next();
+        let record = Record {
+            topic: topic.clone(),
+            offset,
+            key: Some("cloud".to_owned()),
+            value: Some(vec![1, 2]),
+            body: Some(Body { hash, size: 4 }),
+            author: author.clone(),
+            time: 1_767_225_600_000,
+        };
+        let put = Put {
+            topic: topic.clone(),
+            key: Some("cloud".to_owned()),
+            value: Some(vec![1, 2]),
+            body: Some(()),
+            expected: Some(Expected::Newest(offset)),
+        };
+        let refused = |failure| Answer::<()>::Err(Refusal { serial: 3, failure });
+        let failures = [
+            Failure::Denied {
+                author: Principal::Operator,
+                topic: topic.clone(),
+                how: Mode::Write,
+            },
+            Failure::Invalid(Invalid::Key),
+            Failure::Unnamed(hash),
+            Failure::Body(schema::Error::Retry("stalled".to_owned())),
+            Failure::Diverged(offset),
+            Failure::Other(schema::Error::Reject("denied".to_owned())),
+        ];
+        let mut pinned = vec![
+            (
+                "follow",
+                bytes(&Follow {
+                    after: offset,
+                    at: Some(record.clone()),
+                }),
+            ),
+            ("fetch", bytes(&hash)),
+            ("offset", bytes(&())),
+            (
+                "append",
+                bytes(&Forwarded {
+                    author: author.clone(),
+                    request: Append { batch: vec![put] },
+                }),
+            ),
+            (
+                "subscribe",
+                bytes(&Forwarded {
+                    author: Principal::Operator,
+                    request: Subscribe {
+                        topic: topic.to_string(),
+                        key: Some("cloud".to_owned()),
+                        start: Start::After(offset),
+                    },
+                }),
+            ),
+            (
+                "read",
+                bytes(&Forwarded {
+                    author,
+                    request: Read { hash },
+                }),
+            ),
+            ("answer", bytes(&Answer::Ok(()))),
+            ("answer offset", bytes(&Answer::Ok(offset))),
+            ("delivery item", bytes(&Delivery::Item(Item::Event(record)))),
+            (
+                "delivery bookmark",
+                bytes(&Delivery::Item(Item::Bookmark(offset))),
+            ),
+            (
+                "delivery end",
+                bytes(&Delivery::End(Refusal {
+                    serial: 3,
+                    failure: Failure::Diverged(offset),
+                })),
+            ),
+            ("appending stored", bytes(&Appending::Stored)),
+            (
+                "appending appended",
+                bytes(&Appending::Answer(Ok(Ok(offset)))),
+            ),
+            (
+                "appending conflict",
+                bytes(&Appending::Answer(Ok(Err(Conflict {
+                    index: 1,
+                    newest: Some(offset),
+                })))),
+            ),
+        ];
+        pinned.extend(failures.map(|failure| ("refusal", bytes(&refused(failure)))));
+        let pinned: String = pinned
+            .iter()
+            .map(|(what, bytes)| format!("{what} [{bytes}]\n"))
+            .collect();
+        expect_test::expect![[r#"
+            follow [0201106c6f636b65742e7374617475732e7635020105636c6f756401020102010be9c598ae63835518e7fb422dc3027f452d75f3dbdb94c90d843298b1180ad90400056e69786f730005636c6f756480d0eab6b733]
+            fetch [0be9c598ae63835518e7fb422dc3027f452d75f3dbdb94c90d843298b1180ad9]
+            offset []
+            append [00056e69786f730005636c6f756401106c6f636b65742e7374617475732e76350105636c6f75640102010201010102]
+            subscribe [01106c6f636b65742e7374617475732e76350105636c6f75640202]
+            read [00056e69786f730005636c6f75640be9c598ae63835518e7fb422dc3027f452d75f3dbdb94c90d843298b1180ad9]
+            answer [00]
+            answer offset [0002]
+            delivery item [0000106c6f636b65742e7374617475732e7635020105636c6f756401020102010be9c598ae63835518e7fb422dc3027f452d75f3dbdb94c90d843298b1180ad90400056e69786f730005636c6f756480d0eab6b733]
+            delivery bookmark [000102]
+            delivery end [01030402]
+            appending stored [00]
+            appending appended [01000002]
+            appending conflict [010001010102]
+            refusal [01030001106c6f636b65742e7374617475732e763501]
+            refusal [01030102]
+            refusal [0103020be9c598ae63835518e7fb422dc3027f452d75f3dbdb94c90d843298b1180ad9]
+            refusal [01030300077374616c6c6564]
+            refusal [01030402]
+            refusal [010305010664656e696564]
+        "#]].assert_eq(&pinned);
+    }
 }
