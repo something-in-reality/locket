@@ -95,6 +95,7 @@ pub mod types {
 pub use bindings::wasi::config;
 
 pub mod filesystem;
+pub mod sockets;
 mod topic;
 
 pub use topic::{Contents, Database, End, Followed, Items, Subscription, Topic, Writer};

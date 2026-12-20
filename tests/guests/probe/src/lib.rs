@@ -1,8 +1,9 @@
 //! Exports `test:probe/probe`. Each function calls one import of the world and returns the
 //! import's result, with the error in the import's own type.
 
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 
+use ::locket::sockets;
 use ::locket::types::Error;
 use bindings::{exports, locket, wasi, wit_future, wit_stream};
 use exports::test::probe::probe::{Body, Guest};
@@ -14,11 +15,8 @@ use wasi::filesystem::types::{
     Descriptor, DescriptorFlags, ErrorCode as FilesystemError, OpenFlags, PathFlags,
 };
 use wasi::http::types::{ErrorCode as HttpError, Fields, Method, Request, Scheme};
-use wasi::sockets::ip_name_lookup::{self, ErrorCode as LookupError};
-use wasi::sockets::types::{
-    ErrorCode as SocketError, IpAddress, IpAddressFamily, IpSocketAddress, Ipv4SocketAddress,
-    Ipv6SocketAddress, TcpSocket,
-};
+use wasip3::sockets::ip_name_lookup::{self, ErrorCode as LookupError};
+use wasip3::sockets::types::{ErrorCode as SocketError, IpSocketAddress, TcpSocket};
 use wit_bindgen::{StreamReader, StreamResult};
 
 /// The world's bindings and the exports of [`Probe`], in a separate module because the package
@@ -33,7 +31,11 @@ mod bindings {
     wit_bindgen::generate!({
         path: ["../../../crates/locket/wit", "wit"],
         world: "test:probe/guest",
-        with: { "locket:kernel/types@3.0.0": ::locket::types },
+        with: {
+            "locket:kernel/types@3.0.0": ::locket::types,
+            "wasi:sockets/types@0.3.2": ::wasip3::sockets::types,
+            "wasi:sockets/ip-name-lookup@0.3.2": ::wasip3::sockets::ip_name_lookup,
+        },
         generate_all,
     });
 
@@ -51,43 +53,12 @@ fn address(text: &str) -> Result<IpSocketAddress, Error> {
     let address: SocketAddr = text
         .parse()
         .map_err(|_| Error::Reject(format!("`{text}` is no address")))?;
-    Ok(match address {
-        SocketAddr::V4(address) => {
-            let [a, b, c, d] = address.ip().octets();
-            IpSocketAddress::Ipv4(Ipv4SocketAddress {
-                port: address.port(),
-                address: (a, b, c, d),
-            })
-        }
-        SocketAddr::V6(address) => {
-            let [a, b, c, d, e, f, g, h] = address.ip().segments();
-            IpSocketAddress::Ipv6(Ipv6SocketAddress {
-                port: address.port(),
-                flow_info: address.flowinfo(),
-                address: (a, b, c, d, e, f, g, h),
-                scope_id: address.scope_id(),
-            })
-        }
-    })
-}
-
-/// Formats `address`, in the form `wasi:sockets` returns, as text.
-fn text(address: IpAddress) -> String {
-    match address {
-        IpAddress::Ipv4((a, b, c, d)) => Ipv4Addr::new(a, b, c, d).to_string(),
-        IpAddress::Ipv6((a, b, c, d, e, f, g, h)) => {
-            Ipv6Addr::new(a, b, c, d, e, f, g, h).to_string()
-        }
-    }
+    Ok(sockets::socket_address(address))
 }
 
 /// Returns a new TCP socket in the address family of `address`.
 fn socket(address: &IpSocketAddress) -> Result<TcpSocket, SocketError> {
-    let family = match address {
-        IpSocketAddress::Ipv4(_) => IpAddressFamily::Ipv4,
-        IpSocketAddress::Ipv6(_) => IpAddressFamily::Ipv6,
-    };
-    TcpSocket::create(family)
+    TcpSocket::create(sockets::family(address))
 }
 
 /// Returns every byte of `stream`, read to its end.
@@ -230,6 +201,7 @@ impl Guest for Probe {
 
     async fn resolve(name: String) -> Result<Result<Vec<String>, LookupError>, Error> {
         let resolved = ip_name_lookup::resolve_addresses(name).await;
+        let text = |address| sockets::ip_addr(address).to_string();
         Ok(resolved.map(|addresses| addresses.into_iter().map(text).collect()))
     }
 

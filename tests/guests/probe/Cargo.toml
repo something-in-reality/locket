@@ -17,5 +17,7 @@ futures.workspace = true
 # The database as an app reaches it: `Database` and `Contents`, through which `append` and `read`
 # write and read a body, and `Topic`, `Subscription` and `schema`'s `Table`, which `fold` folds with.
 locket.workspace = true
+# `wasi:sockets`, as `locket::sockets` converts its addresses.
+wasip3.workspace = true
 # `wasi:filesystem`'s flags.
 wit-bindgen = { workspace = true, features = ["bitflags"] }

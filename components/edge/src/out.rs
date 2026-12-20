@@ -6,7 +6,7 @@
 //! address, verifies the host's certificate against webpki's roots and the setting [`ROOTS`], and
 //! speaks HTTP/1.1.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -24,7 +24,6 @@ use wasip3::http_compat::{
     RequestOptionsExtension, http_from_wasi_request, http_into_wasi_response,
 };
 use wasip3::sockets::ip_name_lookup::resolve_addresses;
-use wasip3::sockets::types::IpAddress;
 
 use crate::io::within;
 
@@ -144,7 +143,7 @@ pub(crate) async fn connect(host: &str, port: u16) -> Result<Tcp, ErrorCode> {
                 })
             })?
             .into_iter()
-            .map(address)
+            .map(locket::sockets::ip_addr)
             .collect(),
     };
     let address = (addresses.into_iter())
@@ -153,16 +152,6 @@ pub(crate) async fn connect(host: &str, port: u16) -> Result<Tcp, ErrorCode> {
     Tcp::connect(SocketAddr::new(address, port))
         .await
         .map_err(|_| ErrorCode::ConnectionRefused)
-}
-
-/// Converts `address` from the `wasi:sockets` type.
-fn address(address: IpAddress) -> IpAddr {
-    match address {
-        IpAddress::Ipv4((a, b, c, d)) => IpAddr::V4(Ipv4Addr::new(a, b, c, d)),
-        IpAddress::Ipv6((a, b, c, d, e, f, g, h)) => {
-            IpAddr::V6(Ipv6Addr::new(a, b, c, d, e, f, g, h))
-        }
-    }
 }
 
 /// Returns the TLS configuration of a request: webpki's roots and those of the setting

@@ -12,10 +12,9 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 
+use locket::sockets::{family, socket_addr, socket_address};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use wasip3::sockets::types::{
-    ErrorCode, IpAddressFamily, IpSocketAddress, Ipv4SocketAddress, Ipv6SocketAddress, TcpSocket,
-};
+use wasip3::sockets::types::{ErrorCode, TcpSocket};
 use wasip3::wit_stream;
 use wit_bindgen::{FutureReader, StreamReader, StreamResult, StreamWriter};
 
@@ -63,53 +62,6 @@ impl Listener {
                 wit_bindgen::spawn_local(serve(Tcp::new(socket)));
             }
         });
-    }
-}
-
-/// Converts `address` to the `wasi:sockets` type.
-fn socket_address(address: SocketAddr) -> IpSocketAddress {
-    match address {
-        SocketAddr::V4(address) => {
-            let [a, b, c, d] = address.ip().octets();
-            IpSocketAddress::Ipv4(Ipv4SocketAddress {
-                port: address.port(),
-                address: (a, b, c, d),
-            })
-        }
-        SocketAddr::V6(address) => {
-            let [a, b, c, d, e, f, g, h] = address.ip().segments();
-            IpSocketAddress::Ipv6(Ipv6SocketAddress {
-                port: address.port(),
-                flow_info: address.flowinfo(),
-                address: (a, b, c, d, e, f, g, h),
-                scope_id: address.scope_id(),
-            })
-        }
-    }
-}
-
-/// Converts `address` from the `wasi:sockets` type to the std type.
-fn socket_addr(address: IpSocketAddress) -> SocketAddr {
-    match address {
-        IpSocketAddress::Ipv4(address) => {
-            let (a, b, c, d) = address.address;
-            SocketAddr::from(([a, b, c, d], address.port))
-        }
-        IpSocketAddress::Ipv6(address) => {
-            let (a, b, c, d, e, f, g, h) = address.address;
-            let ip = std::net::Ipv6Addr::new(a, b, c, d, e, f, g, h);
-            let v6 =
-                std::net::SocketAddrV6::new(ip, address.port, address.flow_info, address.scope_id);
-            SocketAddr::V6(v6)
-        }
-    }
-}
-
-/// Returns the family of `address`.
-fn family(address: &IpSocketAddress) -> IpAddressFamily {
-    match address {
-        IpSocketAddress::Ipv4(_) => IpAddressFamily::Ipv4,
-        IpSocketAddress::Ipv6(_) => IpAddressFamily::Ipv6,
     }
 }
 
