@@ -9,8 +9,9 @@ use backon::BackoffBuilder as _;
 use futures::StreamExt as _;
 use schema::Transient as _;
 use schema::database::Hash;
+use schema::declaration::Declaration;
 use schema::kernel::{Ended, State};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::Shared;
 use crate::client::WAITS;
@@ -39,10 +40,11 @@ pub(crate) fn start(
 }
 
 /// Follows the primary, again after each of [`WAITS`] while it does not answer or refuses for
-/// now, and reports the follower's state on `shared`: loading until a page is stored, then
-/// running, and restarting while the primary refuses it. A refusal for good, as of a follower
-/// that holds events the primary lacks or another history, holds until another declaration is
-/// applied. Sends each body the events name on `named`. Returns once the member is dropped.
+/// now, and at once when a declaration names another primary; and reports the follower's state
+/// on `shared`: loading until a page is stored, then running, and restarting while the primary
+/// refuses it. A refusal for good, as of a follower that holds events the primary lacks or
+/// another history, holds until another declaration is applied. Sends each body the events name
+/// on `named`. Returns once the member is dropped.
 async fn follow(member: Weak<Member>, shared: Weak<Shared>, named: mpsc::UnboundedSender<Hash>) {
     let report = |state: State| {
         if let Some(shared) = shared.upgrade() {
@@ -63,11 +65,17 @@ async fn follow(member: Weak<Member>, shared: Weak<Shared>, named: mpsc::Unbound
             waits = WAITS.build();
             report(State::Running);
         };
-        let ended = followed(&member, &named, stored).await;
+        let ended = followed(&member, &named, &mut declarations, stored).await;
         if member.upgrade().is_none() {
             return;
         }
         match ended {
+            Err(error @ Error::Moved { .. }) => {
+                tracing::debug!("{error}");
+                report(State::Loading);
+                waits = WAITS.build();
+                continue;
+            }
             Err(error) if error.is_unavailable() => {
                 tracing::debug!("the database's primary is lost: {error}");
                 report(State::Loading);
@@ -93,17 +101,20 @@ async fn follow(member: Weak<Member>, shared: Weak<Shared>, named: mpsc::Unbound
 
 /// Follows the primary from the store's last offset, storing each page of events it sends at
 /// its bookmark, once it keeps each body the page names ([`kept`]), and calling `stored` after
-/// each, until the primary ends the stream.
+/// each, until the primary ends the stream or a declaration received on `declarations` names
+/// another primary. Returns once the member or its instance is dropped.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Behind`] if the primary's last offset is before the follower's,
 /// [`Error::Diverged`] if its epoch at the follower's last offset is another, the primary's
-/// other refusals, as the follower's declaration returns them ([`peer::Refusal::error`]), and
-/// [`Error::Unavailable`] once the stream ends or a body cannot be fetched now.
+/// other refusals, as the follower's declaration returns them ([`peer::Refusal::error`]),
+/// [`Error::Moved`] once a declaration names another primary, and [`Error::Unavailable`] once
+/// the stream ends or a body cannot be fetched now.
 async fn followed(
     member: &Weak<Member>,
     named: &mpsc::UnboundedSender<Hash>,
+    declarations: &mut watch::Receiver<Option<Arc<Declaration>>>,
     mut stored: impl FnMut(),
 ) -> Result<()> {
     let (kernel, declaration, follow) = {
@@ -126,7 +137,26 @@ async fn followed(
         .ok_or_else(|| Error::unavailable(Unanswered::Streamless))?;
     let mut deliveries = net::unframed::<Delivery<Followed>>(stream);
     let mut page = Vec::new();
-    while let Some(delivery) = deliveries.next().await {
+    loop {
+        let delivery = tokio::select! {
+            delivery = deliveries.next() => delivery,
+            changed = declarations.changed() => {
+                if changed.is_err() {
+                    return Ok(());
+                }
+                let declared = declarations.borrow_and_update().clone();
+                match declared {
+                    Some(declared) if declared.database != *primary => {
+                        let (from, to) = (primary.clone(), declared.database.clone());
+                        return Err(Error::Moved { from, to });
+                    }
+                    Some(_) | None => continue,
+                }
+            }
+        };
+        let Some(delivery) = delivery else {
+            break;
+        };
         match delivery.map_err(Error::unavailable)? {
             Delivery::Item(Followed::Event(record)) => page.push(record),
             Delivery::Item(Followed::Bookmark { upto, epochs }) => {

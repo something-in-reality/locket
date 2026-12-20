@@ -72,9 +72,9 @@ pub enum Error {
         /// The offset.
         offset: Offset,
     },
-    /// The declaration names another primary than the one that served a subscription, whose
-    /// events may differ from those it yielded: the subscription ends, and a new one reads the
-    /// new primary's.
+    /// The declaration names another primary than the one that served a subscription or that a
+    /// follower follows, whose events may differ from those it yielded: the subscription ends, and
+    /// a new one reads the new primary's.
     #[error("the database's primary moved from `{from}` to `{to}`")]
     Moved {
         /// The primary that served the subscription.

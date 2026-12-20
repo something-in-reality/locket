@@ -277,7 +277,7 @@ mod tests {
     use schema::database::{Database as _, Hash, Put, Start, Topic};
     use schema::declaration::{Envelope, Signed};
     use schema::kernel::Diagnostic;
-    use schema::test::{CLOUD, GUEST, LOCKET, declaration, root};
+    use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET, declaration, root};
     use schema::{Event as _, Principal, native};
 
     use super::*;
@@ -321,6 +321,12 @@ mod tests {
             line: line.to_owned(),
             lost: 0,
         }
+    }
+
+    /// Returns the offset of the last event that the store of `database`'s member holds.
+    fn held(database: &Database) -> schema::database::Offset {
+        let member = database.shared.member().expect("the host is a member");
+        member.store.offset()
     }
 
     #[tokio::test(start_paused = true)]
@@ -410,6 +416,42 @@ mod tests {
                 .as_ref()
                 .is_err_and(|error| matches!(error, Error::Unavailable(_))),
             "{appended:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_follower_stops_following_a_primary_its_declaration_no_longer_names() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let network = net::Network::new(0);
+        let mut replicated = declaration();
+        replicated.replicas = vec![GUEST];
+        let (cloud, primary) = started(&network, directory.path(), CLOUD).await;
+        let (guest, follower) = started(&network, directory.path(), GUEST).await;
+        for kernel in [&cloud, &guest] {
+            kernel
+                .declare(signed(&replicated))
+                .expect("the declaration applies");
+        }
+        let append = async |text: &str| {
+            let client = primary.client(Principal::Operator);
+            let appended = client.append(vec![Put::publish(&line(text))]).await;
+            appended.expect("appended").expect("no conflict")
+        };
+        let before = append("before the move").await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert!(held(&follower) >= before, "the follower follows `cloud`");
+        let mut moved = replicated.clone();
+        moved.serial += 1;
+        moved.database = LAPTOP;
+        guest
+            .declare(signed(&moved))
+            .expect("the declaration applies");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let after = append("after the move").await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert!(
+            held(&follower) < after,
+            "the follower follows `laptop` alone"
         );
     }
 }
