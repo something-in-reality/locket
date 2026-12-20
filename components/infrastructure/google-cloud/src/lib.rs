@@ -21,7 +21,8 @@
 //! `<locket>-<host>-boot`, with the provision's credential written on its ESP
 //! (`disk::Stamp`).
 //! The image is imported through a staging bucket, `<project>-<locket>-<host>`; the image and the
-//! bucket are deleted once the instance is created, with each other image the locket labelled. Its
+//! bucket are deleted once the instance is created, with each other image the locket labelled; a
+//! plan changes a machine whose image or staging bucket remains, and the change deletes them. Its
 //! ports are admitted from anywhere by its firewall rule, `<locket>-<host>`. A host's bucket is a
 //! Cloud Storage bucket, `<project>-<locket>-<host>-<name>`. What the provider creates is labelled
 //! `locket` with the locket's id in z-base-32, its setting `locket-id`, or names the locket as its

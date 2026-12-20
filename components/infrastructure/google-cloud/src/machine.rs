@@ -6,23 +6,23 @@
 //! (the image's size if none is configured), and the snapshot schedule of its boot disk. Its
 //! instance is `<locket>-<host>`, labelled with the locket's id, the host and the platform. Its
 //! boot disk is created from the image `<locket>-<host>-boot`, which is imported from the image
-//! sent with the creating request and deleted once the instance is created. The instance is on
-//! the locket's network, `<locket>`, in auto mode with an MTU of 1500, whose description is the
-//! locket's owner text; the network is created before the locket's first machine and deleted
-//! after its last. The machine's ports are admitted from any address by the firewall rule
-//! `<locket>-<host>` on the locket's network, which targets the instance's tag of the same name
-//! and whose description is the locket's owner text. Its external address is the static,
+//! sent with the creating request and deleted once the instance is created. A plan shows a machine
+//! whose boot image or staging bucket remains as `staged`, and changes it to delete them. The
+//! instance is on the locket's network, `<locket>`, in auto mode with an MTU of 1500, whose
+//! description is the locket's owner text; the network is created before the locket's first machine
+//! and deleted after its last. The machine's ports are admitted from any address by the firewall
+//! rule `<locket>-<host>` on the locket's network, which targets the instance's tag of the same
+//! name and whose description is the locket's owner text. Its external address is the static,
 //! premium-tier address `<locket>-<host>` in the region of its zone, whose description is the
 //! locket's owner text. The address is reserved before the instance is created and released after
 //! it is deleted, so a re-created machine keeps its address. Its snapshot schedule is the resource
 //! policy `<locket>-<host>` in the region of its zone, whose description is the locket's owner
-//! text. The policy is created after the instance, attached to its boot disk, and deleted after
-//! the instance. It takes snapshots starting at midnight UTC, labels each snapshot with the
-//! locket's id and the host, and deletes each snapshot after its retention period. A change of
-//! zone or platform replaces the instance. The old instance is deleted before the new one is
-//! created, because the address can be on only one instance at a time, and the address is kept
-//! if the region is unchanged. The machine type, a larger disk, the snapshot schedule and the
-//! ports change in place.
+//! text. The policy is created after the instance, attached to its boot disk, and deleted after the
+//! instance. It takes snapshots starting at midnight UTC, labels each snapshot with the locket's id
+//! and the host, and deletes each snapshot after its retention period. A change of zone or platform
+//! replaces the instance. The old instance is deleted before the new one is created, because the
+//! address can be on only one instance at a time, and the address is kept if the region is
+//! unchanged. The machine type, a larger disk, the snapshot schedule and the ports change in place.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -49,6 +49,10 @@ pub(crate) struct Machine {
     pub(crate) settings: Settings,
     /// The ports the machine admits from any address.
     pub(crate) ports: Ports,
+    /// Whether the project still has what the machine's creation staged: its boot image or its
+    /// staging bucket. A configured machine has neither, so a plan changes a machine that has
+    /// either, and the change deletes them.
+    pub(crate) staged: bool,
 }
 
 /// The label on the resources the locket creates. Its value is the locket's id in z-base-32.
@@ -535,6 +539,7 @@ pub(crate) fn configured(machine: &machines::Machine) -> Result<Machine> {
         platform: machine.platform,
         settings: infrastructure::settings(&what, &machine.settings)?,
         ports: machine.ports.clone(),
+        staged: false,
     })
 }
 
@@ -715,12 +720,28 @@ pub(crate) fn machine(instance: &Instance, locket: &Locket, listed: &Listed) -> 
     let firewall = listed.firewalls.iter().find(|firewall| {
         firewall.name == instance.name && locket.marks(firewall.description.as_deref())
     });
+    let staged = staged(&host, listed, locket);
     Some(Machine {
         host,
         platform,
         settings,
         ports: admitted(firewall),
+        staged,
     })
+}
+
+/// Returns whether the project in `listed` has the boot image or the staging bucket of `host`
+/// that `locket` created.
+fn staged(host: &str, listed: &Listed, locket: &Locket) -> bool {
+    let (boot, staging) = (
+        boot(&locket.name, host),
+        staging(&listed.project, &locket.name, host),
+    );
+    let image =
+        (listed.images.iter()).any(|image| image.name == boot && locket.labels(&image.labels));
+    image
+        || (listed.buckets.iter())
+            .any(|bucket| bucket.name == staging && locket.labels(&bucket.labels))
 }
 
 /// Returns each machine in `listed` that `locket` created, as it exists in the project.
@@ -775,7 +796,8 @@ pub(crate) fn replaced(from: &Machine, to: &Machine) -> bool {
 }
 
 /// Returns `machine` as a plan shows it: the kind `machine`, its host, and a state consisting of
-/// its platform, its settings in their canonical form, and its sorted ports.
+/// its platform, its settings in their canonical form, its sorted ports, and `staged` if the
+/// project still has what its creation staged.
 pub(crate) fn resource(machine: &Machine) -> Resource {
     let table = infrastructure::written(&machine.settings);
     let mut state = format!("{} {table}", machine.platform);
@@ -785,6 +807,9 @@ pub(crate) fn resource(machine: &Machine) -> Resource {
             let ports: Vec<String> = ports.iter().map(u16::to_string).collect();
             state.push_str(&format!(" {protocol} {}", ports.join(",")));
         }
+    }
+    if machine.staged {
+        state.push_str(" staged");
     }
     Resource {
         kind: KIND.to_owned(),
@@ -1135,6 +1160,32 @@ mod tests {
         let steps = steps(FORGE, Some(&machine), &listed, &locket);
         let expected = [finished.to_vec(), scheduled_daily("us-central1-a")];
         assert_eq!(steps.expect("the machine's steps"), expected.concat());
+    }
+
+    #[test]
+    fn a_machine_whose_staging_remains_is_changed_to_delete_it() {
+        let (locket, machine) = (locket(), forge(PLAIN));
+        let mut imaged = created(&machine);
+        imaged.images.push(labelled(BOOT, READY));
+        let mut bucketed = created(&machine);
+        let mut staging = staging_bucket(&locket, FORGE, STAGING, "us-central1");
+        staging["storageClass"] = json!("STANDARD");
+        bucketed.buckets.push(wire(staging));
+        let unstage = Step::Unstage {
+            bucket: STAGING.to_owned(),
+        };
+        let cases = [
+            (imaged, Step::DeleteImage(BOOT.to_owned())),
+            (bucketed, unstage),
+        ];
+        for (listed, step) in cases {
+            let existing = machines(&listed, &locket);
+            let existing = as_configured(&existing[0], &machine);
+            let (planned, configured) = (resource(&existing), resource(&machine));
+            assert_eq!(planned.state, format!("{} staged", configured.state));
+            let steps = steps(FORGE, Some(&machine), &listed, &locket);
+            assert_eq!(steps.expect("the machine's steps"), vec![step]);
+        }
     }
 
     #[test]
