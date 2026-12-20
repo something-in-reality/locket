@@ -16,7 +16,7 @@ use schema::declaration::{Declaration, Envelope, Platform};
 use schema::kernel::{Declare, Declared, Diagnostic, Ended, State, Status};
 use schema::native::{self, KERNEL};
 use schema::nix::{Narinfo, Stage, Switch};
-use schema::test::{CLOUD, GUEST, LAPTOP};
+use schema::test::{CLOUD, GUEST, LAPTOP, SITE};
 use schema::{Event as _, Hostname, Name, Placement, Principal, Site};
 use tests::guests::probe::{Fold, WriteStderr};
 use tests::guests::prover::bindings::verify::prover::prover::{Proof, Workload};
@@ -422,9 +422,14 @@ fn a_declaration_not_above_the_stored_serial_is_refused() {
         let sim = Sim::new(locket()).await;
         let kept = sim.host(&GUEST).declaration();
         let older = sim.edited(|declaration| declaration.serial -= 1);
-        let refused = sim.operator().call(&kernel(GUEST), older).await;
-        assert_matches!(refused, Err(schema::Error::Reject(_)));
-        assert_eq!(sim.host(&GUEST).declaration(), kept);
+        let other = sim.edited(|declaration| {
+            declaration.components.remove(&SITE);
+        });
+        for declaration in [older, other] {
+            let refused = sim.operator().call(&kernel(GUEST), declaration).await;
+            assert_matches!(refused, Err(schema::Error::Reject(_)));
+            assert_eq!(sim.host(&GUEST).declaration(), kept);
+        }
     });
 }
 
