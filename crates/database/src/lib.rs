@@ -265,7 +265,7 @@ pub(crate) fn since_epoch(time: SystemTime) -> Duration {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::path::Path;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering::SeqCst;
@@ -512,6 +512,31 @@ mod tests {
         assert!(
             matches!(subscribed, Ok(Ok(Ok(())))),
             "the subscription is served by `guest`: {subscribed:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_batch_without_a_body_is_appended_whether_or_not_the_bucket_is_reached() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let network = net::Network::new(0);
+        let (kernel, database) = started(&network, directory.path(), CLOUD, memory()).await;
+        let mut unreached = declaration();
+        unreached.bucket = Some(schema::declaration::Bucket {
+            url: "gs://bodies".to_owned(),
+            audiences: BTreeMap::new(),
+        });
+        kernel
+            .declare(signed(&unreached))
+            .expect("the declaration applies");
+        let client = database.client(Principal::Operator);
+        let put = || Put::publish(&line("a line"));
+        let appended = client.append(vec![put()]).await;
+        assert!(matches!(appended, Ok(Ok(_))), "{appended:?}");
+        let body = futures::stream::iter([Ok(Bytes::from_static(b"body"))]).boxed();
+        let appended = client.append(vec![put().body(body)]).await;
+        assert!(
+            matches!(appended, Err(Error::Bucket { .. })),
+            "{appended:?}"
         );
     }
 

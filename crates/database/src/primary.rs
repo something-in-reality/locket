@@ -62,7 +62,8 @@ impl Member {
     }
 
     /// Appends `batch` by `author`: stores its bodies, notifying `stored` as their parts are
-    /// stored ([`Bodies::stage`]), holds them, and appends its events.
+    /// stored ([`Bodies::stage`]), holds them, and appends its events. Only a batch with a body
+    /// reaches the place the declaration keeps bodies in.
     ///
     /// # Errors
     ///
@@ -74,8 +75,9 @@ impl Member {
         stored: &watch::Sender<()>,
     ) -> Result<Appended> {
         let declaration = self.declaration()?;
-        let place = self.bodies.place(&declaration, &self.kernel)?;
         admit::append(&declaration, &author, &batch)?;
+        let bodied = batch.iter().any(|put| put.body.is_some());
+        let place = (bodied.then(|| self.bodies.place(&declaration, &self.kernel))).transpose()?;
         let mut staged: Vec<Staged> = Vec::new();
         let mut puts = Vec::with_capacity(batch.len());
         for put in batch {
@@ -83,7 +85,8 @@ impl Member {
             let put = put.map_body(|body| contents = Some(body));
             let body = match contents {
                 Some(contents) => {
-                    let written = self.bodies.stage(&place, contents, stored).await?;
+                    let place = place.as_ref().expect("a batch with a body has its place");
+                    let written = self.bodies.stage(place, contents, stored).await?;
                     let body = written.body;
                     staged.push(written);
                     Some(body)
@@ -92,12 +95,12 @@ impl Member {
             };
             puts.push(put.map_body(|()| body.expect("a put with a body was staged")));
         }
-        if !staged.is_empty() {
+        if let Some(place) = &place {
             let hashes: Vec<Hash> = staged.iter().map(|staged| staged.body.hash).collect();
             let moving = self.bodies.lock().await;
             self.write(|store| store.hold(self.now(), &hashes))?;
             for staged in &staged {
-                Bodies::promote(&place, staged, &moving).await?;
+                Bodies::promote(place, staged, &moving).await?;
             }
         }
         let topics = &declaration.topics;
