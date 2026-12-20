@@ -186,8 +186,9 @@ async fn followed(
 }
 
 /// Fetches from the primary each body `named` that the store holds and the member's disk lacks,
-/// again after each of [`WAITS`] while the primary does not answer. Returns once the member is
-/// dropped.
+/// again after each of [`WAITS`] while fetching it fails for a transient cause: the primary does
+/// not answer, the body's bytes are cut short, or the disk fails for now. Returns once the member
+/// is dropped.
 async fn fetch(member: Weak<Member>, mut named: mpsc::UnboundedReceiver<Hash>) {
     while let Some(hash) = named.recv().await {
         let mut waits = WAITS.build();
@@ -196,7 +197,7 @@ async fn fetch(member: Weak<Member>, mut named: mpsc::UnboundedReceiver<Hash>) {
                 return;
             };
             match fetched(&running, hash).await {
-                Err(error) if error.is_unavailable() => {
+                Err(error) if error.is_transient() => {
                     tracing::debug!("failed to fetch body {hash}: {error}");
                 }
                 Err(error) => {

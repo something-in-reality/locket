@@ -267,13 +267,20 @@ pub(crate) fn since_epoch(time: SystemTime) -> Duration {
 mod tests {
     use std::collections::BTreeSet;
     use std::path::Path;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering::SeqCst;
     use std::time::Duration;
 
     use bytes::Bytes;
     use futures::StreamExt as _;
+    use futures::stream::BoxStream;
     use identity::{Credential, EndpointId, Names};
     use kernel::{Directories, Kernel};
     use object_store::memory::InMemory;
+    use object_store::{
+        CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta,
+        ObjectStoreExt as _, PutMultipartOptions, PutOptions, PutPayload, PutResult,
+    };
     use schema::database::{Database as _, Hash, Put, Start, Topic};
     use schema::declaration::{Envelope, Signed};
     use schema::kernel::Diagnostic;
@@ -283,8 +290,13 @@ mod tests {
     use super::*;
 
     /// Starts the kernel of `host` in the canonical locket on `network`, with its database, which
-    /// keeps its files under `directory`.
-    async fn started(network: &net::Network, directory: &Path, host: Name) -> (Kernel, Database) {
+    /// keeps its files under `directory` and its bodies on `disk`.
+    async fn started(
+        network: &net::Network,
+        directory: &Path,
+        host: Name,
+        disk: Arc<dyn ObjectStore>,
+    ) -> (Kernel, Database) {
         let directory = directory.join(host.as_str());
         let names = Names {
             locket: LOCKET,
@@ -299,7 +311,7 @@ mod tests {
         let database = Database::new(
             Some(host),
             directories.state.join(native::DATABASE.as_str()),
-            Arc::new(InMemory::new()),
+            disk,
         );
         let kernel = Kernel::host(credential, endpoint, directories)
             .native(native::DATABASE, database.clone())
@@ -307,6 +319,11 @@ mod tests {
             .await
             .expect("the kernel starts");
         (kernel, database)
+    }
+
+    /// Returns a disk in memory.
+    fn memory() -> Arc<dyn ObjectStore> {
+        Arc::new(InMemory::new())
     }
 
     /// Returns `declaration` signed by the canonical locket's key.
@@ -333,7 +350,7 @@ mod tests {
     async fn a_lone_primary_begins_appends_and_reads_back() {
         let directory = tempfile::tempdir().expect("a directory");
         let network = net::Network::new(0);
-        let (kernel, database) = started(&network, directory.path(), CLOUD).await;
+        let (kernel, database) = started(&network, directory.path(), CLOUD, memory()).await;
         kernel
             .declare(signed(&declaration()))
             .expect("the declaration applies");
@@ -387,7 +404,7 @@ mod tests {
     async fn an_append_still_staging_its_body_when_its_primary_is_demoted_is_not_appended() {
         let directory = tempfile::tempdir().expect("a directory");
         let network = net::Network::new(0);
-        let (kernel, database) = started(&network, directory.path(), CLOUD).await;
+        let (kernel, database) = started(&network, directory.path(), CLOUD, memory()).await;
         kernel
             .declare(signed(&declaration()))
             .expect("the declaration applies");
@@ -425,8 +442,8 @@ mod tests {
         let network = net::Network::new(0);
         let mut replicated = declaration();
         replicated.replicas = vec![GUEST];
-        let (cloud, primary) = started(&network, directory.path(), CLOUD).await;
-        let (guest, follower) = started(&network, directory.path(), GUEST).await;
+        let (cloud, primary) = started(&network, directory.path(), CLOUD, memory()).await;
+        let (guest, follower) = started(&network, directory.path(), GUEST, memory()).await;
         for kernel in [&cloud, &guest] {
             kernel
                 .declare(signed(&replicated))
@@ -453,5 +470,114 @@ mod tests {
             held(&follower) < after,
             "the follower follows `laptop` alone"
         );
+    }
+
+    /// A disk that refuses its first `full` writes for now, as a full disk does, and then writes
+    /// as a disk in memory.
+    #[derive(Debug, Default)]
+    struct Filling {
+        disk: InMemory,
+        full: AtomicUsize,
+    }
+
+    impl fmt::Display for Filling {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "Filling({})", self.disk)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ObjectStore for Filling {
+        async fn put_opts(
+            &self,
+            location: &object_store::path::Path,
+            payload: PutPayload,
+            options: PutOptions,
+        ) -> object_store::Result<PutResult> {
+            let full = |full: usize| full.checked_sub(1);
+            if self.full.try_update(SeqCst, SeqCst, full).is_ok() {
+                let source = "no space left on the disk".into();
+                return Err(object_store::Error::Generic {
+                    store: "Filling",
+                    source,
+                });
+            }
+            self.disk.put_opts(location, payload, options).await
+        }
+
+        async fn put_multipart_opts(
+            &self,
+            location: &object_store::path::Path,
+            options: PutMultipartOptions,
+        ) -> object_store::Result<Box<dyn MultipartUpload>> {
+            self.disk.put_multipart_opts(location, options).await
+        }
+
+        async fn get_opts(
+            &self,
+            location: &object_store::path::Path,
+            options: GetOptions,
+        ) -> object_store::Result<GetResult> {
+            self.disk.get_opts(location, options).await
+        }
+
+        fn delete_stream(
+            &self,
+            locations: BoxStream<'static, object_store::Result<object_store::path::Path>>,
+        ) -> BoxStream<'static, object_store::Result<object_store::path::Path>> {
+            self.disk.delete_stream(locations)
+        }
+
+        fn list(
+            &self,
+            prefix: Option<&object_store::path::Path>,
+        ) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
+            self.disk.list(prefix)
+        }
+
+        async fn list_with_delimiter(
+            &self,
+            prefix: Option<&object_store::path::Path>,
+        ) -> object_store::Result<ListResult> {
+            self.disk.list_with_delimiter(prefix).await
+        }
+
+        async fn copy_opts(
+            &self,
+            from: &object_store::path::Path,
+            to: &object_store::path::Path,
+            options: CopyOptions,
+        ) -> object_store::Result<()> {
+            self.disk.copy_opts(from, to, options).await
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_follower_fetches_a_body_again_while_keeping_it_fails_for_a_transient_cause() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let network = net::Network::new(0);
+        let mut replicated = declaration();
+        replicated.replicas = vec![GUEST];
+        let filling = Arc::new(Filling {
+            disk: InMemory::new(),
+            full: AtomicUsize::new(2),
+        });
+        let (cloud, primary) = started(&network, directory.path(), CLOUD, memory()).await;
+        let (guest, _follower) = started(&network, directory.path(), GUEST, filling.clone()).await;
+        for kernel in [&cloud, &guest] {
+            kernel
+                .declare(signed(&replicated))
+                .expect("the declaration applies");
+        }
+        let body = futures::stream::iter([Ok(Bytes::from_static(b"body"))]).boxed();
+        let put = Put::publish(&line("with a body")).body(body);
+        let client = primary.client(Principal::Operator);
+        let appended = client.append(vec![put]).await.expect("appended");
+        appended.expect("no conflict");
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(filling.full.load(SeqCst), 0, "the disk refused two writes");
+        let kept = object_store::path::Path::from(format!("bodies/{}", Hash::of(b"body")));
+        let kept = filling.disk.head(&kept).await;
+        assert!(kept.is_ok(), "the follower keeps the body: {kept:?}");
     }
 }
