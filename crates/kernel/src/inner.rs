@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use identity::{Credential, EndpointId, Host, Id, Locket, RelayUrl, Seed};
@@ -181,6 +181,9 @@ pub(crate) struct Inner {
     /// The kernel's seed, from which every random value of the kernel and its components is
     /// derived.
     pub(crate) seed: [u8; 32],
+    /// The number of instances the kernel has created, which sets each instance's randomness
+    /// apart from every other's.
+    pub(crate) instances: AtomicU64,
     pub(crate) directories: Directories,
     /// The native components, by name.
     pub(crate) natives: Natives,
@@ -259,6 +262,7 @@ impl Inner {
             release,
             clock,
             seed,
+            instances: AtomicU64::new(0),
             directories,
             natives,
             proc,

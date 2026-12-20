@@ -392,7 +392,6 @@ impl Task {
     /// for the failure.
     async fn supervise(mut self) {
         let mut waits = WAITS.build();
-        let mut generation = 0;
         loop {
             let loaded = match self.load().await {
                 Ok(loaded) => loaded,
@@ -404,9 +403,8 @@ impl Task {
                 }
             };
             loop {
-                generation += 1;
                 let started = tokio::time::Instant::now();
-                let ended = match self.run(&loaded, generation).await {
+                let ended = match self.run(&loaded).await {
                     Ok(()) => return,
                     Err(ended) => ended,
                 };
@@ -483,17 +481,11 @@ impl Task {
         }
     }
 
-    /// Runs the `generation`th instance until it traps, or until the slot is dropped.
-    async fn run(&mut self, loaded: &Loaded, generation: u64) -> std::result::Result<(), Ended> {
+    /// Runs an instance until it traps, or until the slot is dropped.
+    async fn run(&mut self, loaded: &Loaded) -> std::result::Result<(), Ended> {
         let inner = self.inner.upgrade().ok_or(Ended::Stopped)?;
-        let state = State::new(
-            &inner,
-            &self.assignment,
-            &self.name,
-            &self.instance,
-            generation,
-        )
-        .map_err(|error| Ended::State(report(error)))?;
+        let state = State::new(&inner, &self.assignment, &self.name, &self.instance)
+            .map_err(|error| Ended::State(report(error)))?;
         drop(inner);
         let mut store = engine::store(state);
         store.limiter(|state| &mut state.memory);

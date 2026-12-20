@@ -73,9 +73,9 @@ impl fmt::Debug for State {
 }
 
 impl State {
-    /// Returns the state of the `generation`th instance of the component `name` of
-    /// `assignment`, created from `instance`, on `inner`'s host, connected to each native
-    /// component its imports are routed to.
+    /// Returns the state of a new instance of the component `name` of `assignment`, created from
+    /// `instance`, on `inner`'s host, connected to each native component its imports are routed
+    /// to, with randomness of its own ([`randomness`]).
     ///
     /// # Errors
     ///
@@ -85,7 +85,6 @@ impl State {
         assignment: &Assignment,
         name: &Name,
         instance: &Instance,
-        generation: u64,
     ) -> Result<State, Error> {
         let grants = &instance.grants;
         let mut wasi = WasiCtx::builder();
@@ -99,7 +98,7 @@ impl State {
         // other task. On any other runtime, it runs on tokio's blocking threads, which is
         // wasmtime-wasi's default.
         wasi.allow_blocking_current_thread(crate::ordered());
-        let seed = random(&inner.seed, &inner.identity.name(), name, generation);
+        let seed = randomness(inner, name);
         wasi.secure_random(StdRng::from_seed(seed));
         wasi.insecure_random(StdRng::from_seed(blake3::hash(&seed).into()));
         wasi.insecure_random_seed(u128::from_le_bytes(
@@ -278,15 +277,20 @@ fn natives(inner: &Inner, assignment: &Assignment, name: &Name) -> Natives {
     registered.collect::<BTreeMap<_, _>>()
 }
 
-/// Returns the randomness seed of the `generation`th instance of `name` on `host`, derived from
-/// the kernel's `seed`.
-fn random(seed: &[u8; 32], host: &str, name: &str, generation: u64) -> [u8; 32] {
+/// Returns the randomness seed of a new instance of the component `name` on the kernel `inner`,
+/// derived from the kernel's seed, the kernel's name, the component's name and the number of
+/// instances the kernel created before it. No two instances of a kernel draw the same randomness:
+/// neither a replacement and the instance it replaces nor two that follow a trap.
+fn randomness(inner: &Inner, name: &str) -> [u8; 32] {
+    let instance = inner
+        .instances
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut hasher = blake3::Hasher::new_derive_key("locket 2026-12-11 component randomness");
-    hasher.update(seed);
-    hasher.update(host.as_bytes());
+    hasher.update(&inner.seed);
+    hasher.update(inner.identity.name().as_bytes());
     hasher.update(&[0]);
     hasher.update(name.as_bytes());
-    hasher.update(&generation.to_le_bytes());
+    hasher.update(&instance.to_le_bytes());
     hasher.finalize().into()
 }
 
@@ -414,9 +418,25 @@ impl AsyncWrite for Lines {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use schema::test::SITE;
     use wasmtime::ResourceLimiter as _;
 
-    use super::{ELEMENT, Memory};
+    use super::{ELEMENT, Memory, randomness};
+
+    #[tokio::test(start_paused = true)]
+    async fn no_two_instances_of_a_component_on_a_kernel_draw_the_same_randomness() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let kernel = crate::fixture::operator(directory.path(), None, BTreeMap::new())
+            .seed(7)
+            .start()
+            .await
+            .expect("the kernel starts");
+        let first = randomness(&kernel.inner, &SITE);
+        let replacement = randomness(&kernel.inner, &SITE);
+        assert_ne!(first, replacement);
+    }
 
     #[test]
     fn tables_and_memories_share_the_declared_memory() {
