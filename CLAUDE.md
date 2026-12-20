@@ -679,15 +679,15 @@ diagnostics, and the standard library's documentation.
   `crates/kernel` or `components/system/nix`. Nothing else runs cargo while code is being written.
 - Commit each change, and run the gate once per batch of related commits; a branch runs the gate
   on its head before it is reported, and keeps working while it runs. Branches that are ready
-  merge as one batch, which runs `--all` once; a batch that fails is bisected by branch.
-  `--full` proves `main` before a release.
+  merge without a gate of their own. A checkpoint (a push, a release, the re-bootstrap) runs
+  `--full` once; a checkpoint that fails is bisected by the branches merged since the last one.
 - `nix run .#gate` proves a batch, one gate at a time per machine: `fmt`, `tree`, `wasm`, `clippy`,
   `test`, `doc`, with the tests of `tests` for one seed. A step other than `fmt` whose inputs (the files it reads,
   the dev shell, the seeds) are those of its last pass in the worktree prints `cached`.
   `--from <step>` resumes, `--only <step>` runs one; logs are in `target/gate/`.
-- `nix run .#gate -- --all` runs every test for every seed, and `fuzz`, each fuzz target over its
-  corpus. `--full` then runs `nix flake check`, the full proof and CI's: the package, the
-  launcher's lint, the image on Linux, the app template and the nix checks.
+- `nix run .#gate -- --full` runs every test for every seed; `fuzz`, each fuzz target over its
+  corpus; and `nix flake check`, the full proof and CI's: the package, the launcher's lint, the
+  image on Linux, the app template and the nix checks.
 - `nix/soak [<rounds>] [<seconds>]` runs what the gate cannot afford: each round, the tests of
   `tests` over three random seeds, the schedule's tests over 1,000 and the workload's over 100,
   both with skewed clocks, failing where they never reached a state they count; it prints the
