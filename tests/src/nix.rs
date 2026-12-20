@@ -14,7 +14,8 @@
 //! - `nix copy --from file://<directory>` adds paths from a binary cache in a directory of the
 //!   machine, with the paths they refer to that the store lacks, and refuses a path whose narinfo
 //!   or NAR the cache lacks, whose NAR does not match its narinfo, or that no trusted key signed
-//!   ([`Nix::copied`]);
+//!   ([`Nix::copied`]), and records each path the cache holds, which its machine wrote there
+//!   ([`Nix::written`]);
 //! - `--add-root` links each root under the machine's roots;
 //! - nothing is substituted.
 //!
@@ -101,6 +102,9 @@ struct State {
     references: BTreeMap<StorePath, Vec<StorePath>>,
     /// Each path `nix copy` added, with the machine it added it to, in order.
     copied: Vec<(Name, StorePath)>,
+    /// Each path whose narinfo was in the binary cache that a machine's `nix copy` read, with
+    /// the machine, in order.
+    written: Vec<(Name, StorePath)>,
     /// The machines whose `nix copy` fails, as it does while the daemon does not answer.
     unanswered: BTreeSet<Name>,
 }
@@ -238,6 +242,16 @@ impl Nix {
         let copied = self.0.lock().copied.clone().into_iter();
         let copied = copied.filter(|(copier, _)| copier == machine);
         copied.map(|(_, path)| path).collect()
+    }
+
+    /// Returns each path that `machine` wrote to a binary cache in a directory before it added
+    /// from the cache with `nix copy`, whether or not the copy added it: each path whose narinfo
+    /// the cache held, in order.
+    #[must_use]
+    pub fn written(&self, machine: &Name) -> Vec<StorePath> {
+        let written = self.0.lock().written.clone().into_iter();
+        let written = written.filter(|(writer, _)| writer == machine);
+        written.map(|(_, path)| path).collect()
     }
 
     /// Returns each path in the store of `machine`.
@@ -693,14 +707,18 @@ impl Nix {
             _ => return Output::failed("error: an invocation of nix not modelled", 1),
         };
         let mut state = self.0.lock();
-        if state.unanswered.contains(machine) {
-            let socket = "/nix/var/nix/daemon-socket/socket";
-            return Output::failed(&format!("error: cannot connect to socket at '{socket}'"), 1);
-        }
         let Some(directory) = url.strip_prefix("file://") else {
             return Output::failed(&format!("error: no binary cache at '{url}'"), 1);
         };
         let cache = root.join(directory.trim_start_matches('/'));
+        let written = narinfos(&cache).into_iter();
+        state
+            .written
+            .extend(written.map(|path| (machine.clone(), path)));
+        if state.unanswered.contains(machine) {
+            let socket = "/nix/var/nix/daemon-socket/socket";
+            return Output::failed(&format!("error: cannot connect to socket at '{socket}'"), 1);
+        }
         let mut pending: Vec<StorePath> = (copied.iter())
             .map(|path| path.parse().expect("nix copy is given store paths"))
             .collect();
@@ -769,6 +787,20 @@ fn cached(cache: &Path, path: &StorePath, trusted: &[CacheKey]) -> Result<NarInf
         ));
     }
     Ok(narinfo)
+}
+
+/// Returns the path of each narinfo in the binary cache in the directory `cache`, in order.
+fn narinfos(cache: &Path) -> Vec<StorePath> {
+    let entries = std::fs::read_dir(cache).into_iter().flatten().flatten();
+    let files = entries.map(|entry| entry.path()).filter(|file| {
+        file.extension()
+            .is_some_and(|extension| extension == "narinfo")
+    });
+    let texts = files.filter_map(|file| std::fs::read_to_string(file).ok());
+    let narinfos = texts.filter_map(|text| text.parse::<NarInfo>().ok());
+    let mut paths: Vec<StorePath> = narinfos.map(|narinfo| narinfo.path).collect();
+    paths.sort();
+    paths
 }
 
 /// Returns nix's error for the flake `reference`, which it cannot find.

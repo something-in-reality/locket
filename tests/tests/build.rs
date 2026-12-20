@@ -272,10 +272,10 @@ fn a_host_writes_only_the_nars_it_lacks() {
         assert!(sim.nix().holds(&CLOUD, &site.path));
         let new = sim.nix().change(&CLOUD);
         sim.nix().refer(&new.path, std::slice::from_ref(&site.path));
-        let before = sim.nix().copied(&CLOUD).len();
+        let before = sim.nix().written(&CLOUD).len();
         sim.deploy().await;
-        let copied = sim.nix().copied(&CLOUD);
-        assert_eq!(copied[before..], [new.path]);
+        let written = sim.nix().written(&CLOUD);
+        assert_eq!(written[before..], [new.path]);
     });
 }
 
