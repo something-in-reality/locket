@@ -674,8 +674,10 @@ diagnostics, and the standard library's documentation.
 - `nix/check run` type-checks the tree whenever a source changes. `nix/check <paths>` waits for its
   round of the sources as they are, then prints its diagnostics for the given paths, such as
   `crates/kernel` or `components/system/nix`. Nothing else runs cargo while code is being written.
-- Commit each change, and run the gate once per batch of related commits. A branch runs
-  `--all` before it is reported, and `main` runs `--full` once per merged wave.
+- Commit each change, and run the gate once per batch of related commits; a branch runs the gate
+  on its head before it is reported, and keeps working while it runs. Branches that are ready
+  merge as one batch, which runs `--all` once; a batch that fails is bisected by branch.
+  `--full` proves `main` before a release.
 - `nix run .#gate` proves a batch, one gate at a time per machine: `fmt`, `tree`, `wasm`, `clippy`,
   `test`, `doc`, with the tests of `tests` for one seed. A step other than `fmt` whose inputs (the files it reads,
   the dev shell, the seeds) are those of its last pass in the worktree prints `cached`.
