@@ -2504,6 +2504,7 @@ dependencies = [
 name = "infrastructure"
 version = "1.0.0"
 dependencies = [
+ "backon",
  "bytes",
  "http",
  "http-body-util",

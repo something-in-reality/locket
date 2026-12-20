@@ -457,8 +457,11 @@ Mac alone, is in no plan and no store path, and the hypervisor knows nothing of 
 `account`) has the same shape: `plan` returns the changes, computed by one diff of the configured
 resources against the existing ones; `apply` plans again and makes one change that a person
 approved, or leaves it if the account changed since the plan, and a change the account refuses is
-an error. A change that creates a machine is applied by `machine`'s `create`, which receives its
-*provision*: the platform's image, as a stream, and the host's credential, which no plan carries.
+an error. A request the vendor refused before acting on it, for its rate or as unavailable, is
+sent again after the vendor's `Retry-After` or a backoff, for up to a minute; no other request is
+sent again, since the vendor may have acted on it. A change that creates a machine is applied by
+`machine`'s `create`, which receives its *provision*: the platform's image, as a stream, and the
+host's credential, which no plan carries.
 A provider is granted only what it needs to reach its vendor: an API host and its token. A
 `machine`, `dns` or `bucket` provider records itself as the *owner* of each resource it creates
 and changes nothing it does not own; an `account` provider changes what the account's settings

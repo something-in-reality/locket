@@ -48,7 +48,7 @@ impl Client {
     ) -> Result<Answer> {
         let url = url(path, query);
         let request = infrastructure::http::request(method, url.as_str(), &self.token, body)?;
-        Ok(infrastructure::http::send(request).await?)
+        Ok(infrastructure::http::send(request, wire::reason).await?)
     }
 
     /// Sends `method` to the API's `path` with `query` and `body`, and returns the decoded

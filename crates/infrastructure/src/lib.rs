@@ -23,7 +23,8 @@
 //! vendor's type, and [`written`] serializes that type back to JSON.
 //!
 //! A provider sends requests to a vendor's API through [`http`], with a bearer token and JSON
-//! bodies; each failure is an [`http::Error`], transient or not.
+//! bodies; a request the vendor refused without acting on it is sent again after the vendor's
+//! `Retry-After` or a backoff, and each failure is an [`http::Error`], transient or not.
 //! [`account`] keeps an account in the state its settings configure: each thing they configure
 //! has a JSON state, compared in the form the settings use.
 

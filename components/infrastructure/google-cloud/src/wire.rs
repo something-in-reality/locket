@@ -49,30 +49,31 @@ struct ErrorReason {
     reason: Option<String>,
 }
 
-/// The canonical statuses of errors that Google says to retry later.
-const TRANSIENT_STATUSES: [&str; 2] = ["RESOURCE_EXHAUSTED", "UNAVAILABLE"];
+/// The canonical statuses of the errors with which Google refuses a request and says to retry
+/// it later.
+const REFUSED_STATUSES: [&str; 2] = ["RESOURCE_EXHAUSTED", "UNAVAILABLE"];
 
-/// The reasons of errors that Google says to retry later. These are its rate limits, which it
-/// may report with status 403.
-const TRANSIENT_REASONS: [&str; 2] = ["rateLimitExceeded", "userRateLimitExceeded"];
+/// The reasons of the errors with which Google refuses a request and says to retry it later.
+/// These are its rate limits, which it may report with status 403.
+const REFUSED_REASONS: [&str; 2] = ["rateLimitExceeded", "userRateLimitExceeded"];
 
-/// Returns the reason in the body of the error response `answer`. The reason is transient if
-/// Google's status or reason is one that it says to retry later.
+/// Returns the reason in the body of the error response `answer`. The reason is a refusal if
+/// Google's status or reason is one with which it says to retry the request later.
 pub(crate) fn reason(answer: &Answer) -> Option<Reason> {
     Some(match serde_json::from_slice(&answer.body).ok()? {
         Refusal::Api { error } => {
             let status = error
                 .status
                 .as_deref()
-                .is_some_and(|status| TRANSIENT_STATUSES.contains(&status));
+                .is_some_and(|status| REFUSED_STATUSES.contains(&status));
             let mut reasons = error
                 .errors
                 .iter()
                 .filter_map(|reason| reason.reason.as_deref());
-            let transient = status || reasons.any(|reason| TRANSIENT_REASONS.contains(&reason));
+            let refused = status || reasons.any(|reason| REFUSED_REASONS.contains(&reason));
             Reason {
                 message: error.message,
-                transient,
+                refused,
             }
         }
         Refusal::OAuth {
@@ -83,7 +84,7 @@ pub(crate) fn reason(answer: &Answer) -> Option<Reason> {
                 Some(description) => format!("{error}: {description}"),
                 None => error,
             },
-            transient: false,
+            refused: false,
         },
     })
 }

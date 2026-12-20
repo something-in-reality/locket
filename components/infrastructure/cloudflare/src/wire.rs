@@ -41,7 +41,7 @@ pub(crate) fn reason(answer: &Answer) -> Option<Reason> {
         .collect();
     (!errors.is_empty()).then(|| Reason {
         message: errors.join("; "),
-        transient: false,
+        refused: false,
     })
 }
 

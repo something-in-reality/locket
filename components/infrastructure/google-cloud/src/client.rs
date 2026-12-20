@@ -89,7 +89,7 @@ impl Client {
                 uri: self.key.token_uri.clone(),
                 source: source.into(),
             })?;
-        let token: Token = infrastructure::http::send(request)
+        let token: Token = infrastructure::http::send(request, wire::reason)
             .await?
             .success(wire::reason)?
             .json()?;
@@ -101,7 +101,7 @@ impl Client {
     async fn send(&self, method: Method, url: &str, body: Option<&Value>) -> Result<Answer> {
         let body = body.map_or_else(Bytes::new, infrastructure::http::json);
         let request = infrastructure::http::request(method, url, &self.token().await?, body)?;
-        Ok(infrastructure::http::send(request).await?)
+        Ok(infrastructure::http::send(request, wire::reason).await?)
     }
 
     /// Sends `method` to `url` with `body` as JSON, and returns the parsed response.
@@ -337,7 +337,7 @@ impl Client {
         request
             .headers_mut()
             .insert("x-upload-content-type", media_type);
-        let answer = infrastructure::http::send(request)
+        let answer = infrastructure::http::send(request, wire::reason)
             .await?
             .success(wire::reason)?;
         let location = answer.headers.get(header::LOCATION).ok_or(None);
@@ -385,7 +385,7 @@ impl Upload {
             .header(header::CONTENT_RANGE, range)
             .body(Bytes::from(bytes))
             .expect("an upload's session is a URI and its range is ASCII");
-        let answer = infrastructure::http::send(request).await?;
+        let answer = infrastructure::http::send(request, wire::reason).await?;
         let accepted = |answer: &Answer| {
             let range = answer
                 .headers

@@ -1,11 +1,17 @@
 //! A vendor's REST API, called through `wasi:http/client` with a bearer token and JSON.
 //!
 //! [`send`] sends a request with [`USER_AGENT`] and returns its response with the whole body.
-//! [`Answer::success`] returns a response whose status is a success, and [`Error::Status`] with
-//! the host's reason otherwise. Each failure is an [`Error`], whose cause is its source; it is
-//! transient ([`Transient`]) if the host may later answer the same request: no response, a rate
-//! limit (429), a server error (5xx), or a reason the host marks as transient.
+//! A request that the host refused without acting on it ([`Error::Refused`]) is sent again, after
+//! the host's `Retry-After` or else after each of [`RESENDS`], while the waits total at most
+//! [`RESENT`]; no other request is sent again, since the host may have acted on it.
+//! [`Answer::success`] returns a response whose status is a success, and [`Error::Refused`] or
+//! [`Error::Status`] with the host's reason otherwise. Each failure is an [`Error`], whose cause
+//! is its source; it is transient ([`Transient`]) if the host may later answer the same request:
+//! no response, a refusal, or a server error (5xx).
 
+use std::time::Duration;
+
+use backon::{ExponentialBuilder, Retryable as _, Sleeper};
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header};
 use http_body_util::{BodyExt as _, Full};
@@ -17,6 +23,17 @@ use wasip3::http_compat::{http_from_wasi_response, http_into_wasi_request};
 
 /// The `User-Agent` of every request, which some hosts require.
 pub const USER_AGENT: &str = concat!("locket/", env!("CARGO_PKG_VERSION"));
+
+/// The waits before a refused request is sent again where the host does not say how long to
+/// wait: one second, doubled up to sixteen, up to eight times.
+pub const RESENDS: ExponentialBuilder = ExponentialBuilder::new()
+    .with_min_delay(Duration::from_secs(1))
+    .with_max_delay(Duration::from_secs(16))
+    .with_max_times(8);
+
+/// The most that the waits before a refused request is sent again total. A refusal whose wait
+/// would take them beyond it is returned.
+pub const RESENT: Duration = Duration::from_secs(60);
 
 /// A request to a vendor's API that failed, or a response that is an error.
 #[derive(Debug, thiserror::Error)]
@@ -45,7 +62,21 @@ pub enum Error {
         #[source]
         source: ErrorCode,
     },
-    /// The host answered with a status that is not a success.
+    /// The host refused the request without acting on it: it limited the rate (429, or a
+    /// reason the host marks as a refusal) or was unavailable (503).
+    #[error("{host} refused the request with {}: {}", .status.as_u16(), .reason.message)]
+    Refused {
+        /// The host.
+        host: String,
+        /// The status.
+        status: StatusCode,
+        /// The host's reason.
+        reason: Reason,
+        /// How long the host asked to wait before the request is sent again (`Retry-After` in
+        /// seconds), if it asked.
+        after: Option<Duration>,
+    },
+    /// The host answered with a status that is not a success, and did not refuse the request.
     #[error("{host} answered {}: {}", .status.as_u16(), .reason.message)]
     Status {
         /// The host.
@@ -68,15 +99,11 @@ pub enum Error {
 
 impl Transient for Error {
     /// Returns whether the host may later answer the same request: it did not respond, it
-    /// limited the rate (429), it failed (5xx), or its reason is transient.
+    /// refused the request, or it failed (5xx).
     fn is_transient(&self) -> bool {
         match self {
-            Error::Unanswered { .. } => true,
-            Error::Status { status, reason, .. } => {
-                reason.transient
-                    || *status == StatusCode::TOO_MANY_REQUESTS
-                    || status.is_server_error()
-            }
+            Error::Unanswered { .. } | Error::Refused { .. } => true,
+            Error::Status { status, .. } => status.is_server_error(),
             Error::Invalid { .. } | Error::Denied { .. } | Error::Decode { .. } => false,
         }
     }
@@ -131,24 +158,72 @@ pub struct Answer {
     pub body: Bytes,
 }
 
-/// The content of a host's error response: the reason, and whether the error is transient.
+/// The content of a host's error response: the reason, and whether the host refused the request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reason {
     /// The host's message.
     pub message: String,
-    /// Whether the host says to send the request again later.
-    pub transient: bool,
+    /// Whether the host refused the request without acting on it and says to send it again
+    /// later, as for its rate limit.
+    pub refused: bool,
 }
 
 /// Sends `request` with [`USER_AGENT`], and returns the response with its whole body and the
-/// request's host.
+/// request's host. While the host refuses the request, as `reason` reads its response
+/// ([`Answer::success`]), the request is sent again after a wait: the host's `Retry-After`, or
+/// else the next of [`RESENDS`]. No other request is sent again.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Denied`] if the component has no grant for the request's host,
+/// Returns [`Error::Refused`] once the waits would total more than [`RESENT`] or [`RESENDS`]
+/// ends, [`Error::Denied`] if the component has no grant for the request's host,
 /// [`Error::Invalid`] if `wasi:http` cannot carry the request, and [`Error::Unanswered`] if the
 /// host does not respond.
-pub async fn send(mut request: Request<Bytes>) -> Result<Answer, Error> {
+pub async fn send(
+    request: Request<Bytes>,
+    reason: impl Fn(&Answer) -> Option<Reason>,
+) -> Result<Answer, Error> {
+    resent(request, reason, sent, locket::sleep).await
+}
+
+/// Sends `request` through `send`, and again after each wait that `sleep` sleeps while the host
+/// refuses it ([`send`]).
+async fn resent<F>(
+    request: Request<Bytes>,
+    reason: impl Fn(&Answer) -> Option<Reason>,
+    send: impl Fn(Request<Bytes>) -> F,
+    sleep: impl Sleeper,
+) -> Result<Answer, Error>
+where
+    F: Future<Output = Result<Answer, Error>>,
+{
+    let attempt = || async {
+        let answer = send(request.clone()).await?;
+        match answer.failure(&reason) {
+            Some(refused @ Error::Refused { .. }) => Err(refused),
+            _ => Ok(answer),
+        }
+    };
+    let mut waited = Duration::ZERO;
+    let wait = move |refused: &Error, next: Option<Duration>| {
+        let after = match refused {
+            Error::Refused { after, .. } => *after,
+            _ => None,
+        };
+        let wait = after.unwrap_or(next?);
+        waited += wait;
+        (waited <= RESENT).then_some(wait)
+    };
+    attempt
+        .retry(RESENDS)
+        .sleep(sleep)
+        .when(|error| matches!(error, Error::Refused { .. }))
+        .adjust(wait)
+        .await
+}
+
+/// Sends `request` once with [`USER_AGENT`] ([`send`]).
+async fn sent(mut request: Request<Bytes>) -> Result<Answer, Error> {
     let host = request.uri().host().unwrap_or_default().to_owned();
     request
         .headers_mut()
@@ -188,24 +263,49 @@ impl Answer {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Status`] with the reason that `reason` reads from the response, or the
-    /// start of the body if it reads none.
+    /// Returns [`Error::Refused`] if the host refused the request: its status is 429 or 503, or
+    /// the reason that `reason` reads from the response is a refusal. Returns [`Error::Status`]
+    /// otherwise. The error has the reason that `reason` reads, or the start of the body if it
+    /// reads none.
     pub fn success(self, reason: impl FnOnce(&Answer) -> Option<Reason>) -> Result<Answer, Error> {
-        if self.status.is_success() {
-            return Ok(self);
+        match self.failure(reason) {
+            Some(failure) => Err(failure),
+            None => Ok(self),
         }
-        let reason = reason(&self).unwrap_or_else(|| Reason {
+    }
+
+    /// Returns the error that the response is ([`Answer::success`]), or `None` if its status is
+    /// a success.
+    fn failure(&self, reason: impl FnOnce(&Answer) -> Option<Reason>) -> Option<Error> {
+        if self.status.is_success() {
+            return None;
+        }
+        let reason = reason(self).unwrap_or_else(|| Reason {
             message: String::from_utf8_lossy(&self.body)
                 .trim()
                 .chars()
                 .take(200)
                 .collect(),
-            transient: false,
+            refused: false,
         });
-        Err(Error::Status {
-            host: self.host,
-            status: self.status,
-            reason,
+        let (host, status) = (self.host.clone(), self.status);
+        let limited = [
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ];
+        Some(if reason.refused || limited.contains(&status) {
+            Error::Refused {
+                host,
+                status,
+                reason,
+                after: after(&self.headers),
+            }
+        } else {
+            Error::Status {
+                host,
+                status,
+                reason,
+            }
         })
     }
 
@@ -222,9 +322,18 @@ impl Answer {
     }
 }
 
+/// Returns the wait that `headers` ask for before a request is sent again: their `Retry-After`,
+/// if it is a number of seconds.
+fn after(headers: &HeaderMap) -> Option<Duration> {
+    let after = headers.get(header::RETRY_AFTER)?.to_str().ok()?;
+    after.trim().parse().ok().map(Duration::from_secs)
+}
+
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
 
     use super::*;
 
@@ -238,10 +347,43 @@ mod tests {
         }
     }
 
+    /// Returns the response with `status` that asks for a wait of `seconds` before the request
+    /// is sent again.
+    fn limited(status: StatusCode, seconds: u64) -> Answer {
+        let mut answer = answered(status);
+        (answer.headers).insert(header::RETRY_AFTER, HeaderValue::from(seconds));
+        answer
+    }
+
     /// Returns the error of a response with `status` and the reason `reason`.
     fn refused(status: StatusCode, reason: Option<Reason>) -> Error {
         let refused = answered(status).success(|_| reason);
         refused.expect_err("a status that is not a success")
+    }
+
+    /// Sends a `method` request through [`resent`] to a host that answers with each of `answers`
+    /// in turn, and returns the result, the number of times the request was sent, and each wait
+    /// before it was sent again.
+    async fn resend(
+        method: Method,
+        answers: Vec<Result<Answer, Error>>,
+    ) -> (Result<Answer, Error>, usize, Vec<Duration>) {
+        let request = request(method, "https://api.example.org/things", "t", Bytes::new());
+        let request = request.expect("a valid request");
+        let (answers, sends) = (RefCell::new(answers.into_iter()), Cell::new(0));
+        let send = |_| {
+            sends.set(sends.get() + 1);
+            let answer = answers.borrow_mut().next();
+            std::future::ready(answer.expect("an answer to each request"))
+        };
+        let waits = Rc::new(RefCell::new(Vec::new()));
+        let waited = Rc::clone(&waits);
+        let sleep = move |wait| {
+            waited.borrow_mut().push(wait);
+            std::future::ready(())
+        };
+        let resent = resent(request, |_| None, send, sleep).await;
+        (resent, sends.get(), waits.take())
     }
 
     #[test]
@@ -252,6 +394,18 @@ mod tests {
     }
 
     #[test]
+    fn a_rate_limit_or_unavailability_is_a_refusal() {
+        let statuses = [
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ];
+        for status in statuses {
+            assert_matches!(refused(status, None), Error::Refused { .. });
+        }
+        assert_matches!(refused(StatusCode::BAD_GATEWAY, None), Error::Status { .. });
+    }
+
+    #[test]
     fn a_client_error_is_not_transient() {
         let refused = refused(StatusCode::FORBIDDEN, None);
         assert_matches!(&refused, Error::Status { status, .. } if *status == StatusCode::FORBIDDEN);
@@ -259,12 +413,14 @@ mod tests {
     }
 
     #[test]
-    fn a_client_error_the_host_marks_transient_is_transient() {
+    fn a_client_error_the_host_marks_as_a_refusal_is_a_transient_refusal() {
         let reason = Reason {
             message: "slow down".to_owned(),
-            transient: true,
+            refused: true,
         };
-        assert!(refused(StatusCode::FORBIDDEN, Some(reason)).is_transient());
+        let refused = refused(StatusCode::FORBIDDEN, Some(reason));
+        assert_matches!(&refused, Error::Refused { .. });
+        assert!(refused.is_transient());
     }
 
     #[test]
@@ -277,5 +433,59 @@ mod tests {
     fn a_body_of_another_type_does_not_decode() {
         let decoded = answered(StatusCode::OK).json::<Vec<u8>>();
         assert_matches!(decoded, Err(Error::Decode { .. }));
+    }
+
+    #[tokio::test]
+    async fn a_refused_request_is_sent_again_after_the_wait_the_host_asks_for() {
+        let answers = vec![
+            Ok(limited(StatusCode::TOO_MANY_REQUESTS, 7)),
+            Ok(answered(StatusCode::SERVICE_UNAVAILABLE)),
+            Ok(answered(StatusCode::CREATED)),
+        ];
+        let (resent, sends, waits) = resend(Method::POST, answers).await;
+        assert_matches!(resent, Ok(answer) if answer.status == StatusCode::CREATED);
+        assert_eq!(sends, 3);
+        assert_eq!(waits, [Duration::from_secs(7), Duration::from_secs(2)]);
+    }
+
+    #[tokio::test]
+    async fn a_post_the_host_may_have_acted_on_is_not_sent_again() {
+        let unanswered = Error::Unanswered {
+            host: "api.example.org".to_owned(),
+            source: ErrorCode::ConnectionTerminated,
+        };
+        let failed = resend(
+            Method::POST,
+            vec![Err(unanswered), Ok(answered(StatusCode::OK))],
+        );
+        let (failed, sends, waits) = failed.await;
+        assert_matches!(failed, Err(Error::Unanswered { .. }));
+        assert_eq!((sends, waits), (1, Vec::new()));
+        let answers = vec![
+            Ok(answered(StatusCode::BAD_GATEWAY)),
+            Ok(answered(StatusCode::OK)),
+        ];
+        let (answered, sends, waits) = resend(Method::POST, answers).await;
+        assert_matches!(answered, Ok(answer) if answer.status == StatusCode::BAD_GATEWAY);
+        assert_eq!((sends, waits), (1, Vec::new()));
+    }
+
+    #[tokio::test]
+    async fn a_refusal_that_outlasts_the_bound_is_returned() {
+        let answers = vec![
+            Ok(limited(StatusCode::TOO_MANY_REQUESTS, 61)),
+            Ok(answered(StatusCode::OK)),
+        ];
+        let (resent, sends, waits) = resend(Method::GET, answers).await;
+        assert_eq!((sends, waits), (1, Vec::new()));
+        let refused = resent.expect_err("a refusal");
+        let after = Some(Duration::from_secs(61));
+        assert_matches!(&refused, Error::Refused { after: waited, .. } if *waited == after);
+        assert!(refused.is_transient());
+        let refusals = (0..9).map(|_| Ok(answered(StatusCode::SERVICE_UNAVAILABLE)));
+        let (resent, sends, waits) = resend(Method::GET, refusals.collect()).await;
+        assert_matches!(resent, Err(Error::Refused { .. }));
+        assert_eq!(sends, 7);
+        assert_eq!(waits.iter().sum::<Duration>(), Duration::from_secs(47));
     }
 }

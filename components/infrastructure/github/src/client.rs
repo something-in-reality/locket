@@ -65,7 +65,7 @@ impl Client {
             "x-github-api-version",
             header::HeaderValue::from_static(VERSION),
         );
-        Ok(infrastructure::http::send(request).await?)
+        Ok(infrastructure::http::send(request, wire::reason).await?)
     }
 
     /// Returns the URL of `route` of the API.

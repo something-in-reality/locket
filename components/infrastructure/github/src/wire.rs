@@ -59,19 +59,19 @@ fn limited(answer: &Answer) -> bool {
     refused && (headers.contains_key(header::RETRY_AFTER) || exhausted)
 }
 
-/// Returns the reason of the error response `answer`: the message in its body, transient if it
+/// Returns the reason of the error response `answer`: the message in its body, a refusal if it
 /// is a rate limit. A rate limit has a reason even if its body has no message.
 pub(crate) fn reason(answer: &Answer) -> Option<Reason> {
     let message = message(&answer.body);
     if !limited(answer) {
         return message.map(|message| Reason {
             message,
-            transient: false,
+            refused: false,
         });
     }
     Some(Reason {
         message: message.unwrap_or_else(|| "rate limit exceeded".to_owned()),
-        transient: true,
+        refused: true,
     })
 }
 

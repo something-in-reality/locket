@@ -17,6 +17,8 @@ bytes.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 wasip3 = { workspace = true, features = ["http-compat"] }
+# A request the vendor refused is sent again.
+backon.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 thiserror.workspace = true
