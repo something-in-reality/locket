@@ -4,16 +4,20 @@
 //! A request that the host refused without acting on it ([`Error::Refused`]) is sent again, after
 //! the host's `Retry-After` or else after each of [`RESENDS`], while the waits total at most
 //! [`RESENT`]; no other request is sent again, since the host may have acted on it.
+//! [`Client`] sends a vendor's requests with its token and headers, and reads its errors with
+//! the vendor's reason: it decodes a response, finds an object that may be absent, and removes
+//! one.
 //! [`Answer::success`] returns a response whose status is a success, and [`Error::Refused`] or
 //! [`Error::Status`] with the host's reason otherwise. Each failure is an [`Error`], whose cause
 //! is its source; it is transient ([`Transient`]) if the host may later answer the same request:
 //! no response, a refusal, or a server error (5xx).
 
+use std::fmt;
 use std::time::Duration;
 
 use backon::{ExponentialBuilder, Retryable as _, Sleeper};
 use bytes::Bytes;
-use http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header};
+use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, header};
 use http_body_util::{BodyExt as _, Full};
 use locket::schema::Transient;
 use serde::Serialize;
@@ -319,6 +323,107 @@ impl Answer {
             host: self.host.clone(),
             source,
         })
+    }
+}
+
+/// A client of a vendor's JSON API. It sends each request with the bearer token and the headers
+/// it was created with, and reads each error response with the vendor's `reason`
+/// ([`Answer::success`]).
+#[derive(Clone)]
+pub struct Client {
+    token: String,
+    headers: HeaderMap,
+    reason: fn(&Answer) -> Option<Reason>,
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Client")
+            .field("headers", &self.headers)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Client {
+    /// Creates a client that sends the bearer token `token` and reads an error response with
+    /// `reason`.
+    #[must_use]
+    pub fn new(token: String, reason: fn(&Answer) -> Option<Reason>) -> Client {
+        Client {
+            token,
+            headers: HeaderMap::new(),
+            reason,
+        }
+    }
+
+    /// Returns the client, which also sends the header `name` with `value` in each request.
+    #[must_use]
+    pub fn header(mut self, name: HeaderName, value: HeaderValue) -> Client {
+        self.headers.insert(name, value);
+        self
+    }
+
+    /// Sends `method` to `url` with `body` as JSON ([`send`]), and returns the response whatever
+    /// its status.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`request`] and [`send`].
+    pub async fn send(&self, method: Method, url: &str, body: Bytes) -> Result<Answer, Error> {
+        let mut request = request(method, url, &self.token, body)?;
+        request.headers_mut().extend(self.headers.clone());
+        send(request, self.reason).await
+    }
+
+    /// Sends `method` to `url` with `body` as JSON, and returns the response decoded as `T`. An
+    /// empty body decodes as JSON's `null`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Client::send`] and of [`Answer::success`], and [`Error::Decode`]
+    /// if the body is not JSON of type `T`.
+    pub async fn call<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        url: &str,
+        body: Bytes,
+    ) -> Result<T, Error> {
+        let answer = self.send(method, url, body).await?.success(self.reason)?;
+        if answer.body.is_empty() {
+            return serde_json::from_value(serde_json::Value::Null).map_err(|source| {
+                Error::Decode {
+                    host: answer.host,
+                    source,
+                }
+            });
+        }
+        answer.json()
+    }
+
+    /// Returns the object at `url` decoded as `T`, or `None` if it does not exist (404).
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Client::call`].
+    pub async fn find<T: DeserializeOwned>(&self, url: &str) -> Result<Option<T>, Error> {
+        let answer = self.send(Method::GET, url, Bytes::new()).await?;
+        if answer.status == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        Ok(Some(answer.success(self.reason)?.json()?))
+    }
+
+    /// Deletes the object at `url`. Succeeds if it does not exist (404).
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Client::send`] and of [`Answer::success`].
+    pub async fn remove(&self, url: &str) -> Result<(), Error> {
+        let answer = self.send(Method::DELETE, url, Bytes::new()).await?;
+        if answer.status != StatusCode::NOT_FOUND {
+            answer.success(self.reason)?;
+        }
+        Ok(())
     }
 }
 

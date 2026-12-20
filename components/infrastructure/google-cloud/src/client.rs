@@ -97,11 +97,11 @@ impl Client {
         Ok(token.access_token)
     }
 
-    /// Sends `method` to `url` with `body` as JSON, and returns the response, whatever its status.
-    async fn send(&self, method: Method, url: &str, body: Option<&Value>) -> Result<Answer> {
-        let body = body.map_or_else(Bytes::new, infrastructure::http::json);
-        let request = infrastructure::http::request(method, url, &self.token().await?, body)?;
-        Ok(infrastructure::http::send(request, wire::reason).await?)
+    /// Returns a client of Google's APIs that authenticates with the service account's access
+    /// token ([`Client::token`]).
+    async fn api(&self) -> Result<infrastructure::http::Client> {
+        let token = self.token().await?;
+        Ok(infrastructure::http::Client::new(token, wire::reason))
     }
 
     /// Sends `method` to `url` with `body` as JSON, and returns the parsed response.
@@ -116,26 +116,18 @@ impl Client {
         url: &str,
         body: Option<&Value>,
     ) -> Result<T> {
-        let answer = self.send(method, url, body).await?;
-        Ok(answer.success(wire::reason)?.json()?)
+        let body = body.map_or_else(Bytes::new, infrastructure::http::json);
+        Ok(self.api().await?.call(method, url, body).await?)
     }
 
     /// Returns the object at `url`, or `None` if it does not exist.
     pub(crate) async fn find<T: DeserializeOwned>(&self, url: &str) -> Result<Option<T>> {
-        let answer = self.send(Method::GET, url, None).await?;
-        if answer.status == StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        Ok(Some(answer.success(wire::reason)?.json()?))
+        Ok(self.api().await?.find(url).await?)
     }
 
     /// Deletes `url`. Succeeds if it does not exist.
     pub(crate) async fn remove(&self, url: &str) -> Result<()> {
-        let answer = self.send(Method::DELETE, url, None).await?;
-        if answer.status != StatusCode::NOT_FOUND {
-            answer.success(wire::reason)?;
-        }
-        Ok(())
+        Ok(self.api().await?.remove(url).await?)
     }
 
     /// Sends `method` to `url` with `body`, and waits for the resulting operation to finish.
@@ -155,7 +147,9 @@ impl Client {
     /// Deletes the Compute Engine object at `url` and waits for the operation to finish. Succeeds
     /// if the object does not exist.
     pub(crate) async fn delete(&self, url: &str) -> Result<()> {
-        let answer = self.send(Method::DELETE, url, None).await?;
+        let answer = (self.api().await?)
+            .send(Method::DELETE, url, Bytes::new())
+            .await?;
         if answer.status == StatusCode::NOT_FOUND {
             return Ok(());
         }

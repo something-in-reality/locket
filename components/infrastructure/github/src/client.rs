@@ -1,10 +1,8 @@
 //! GitHub's REST API, called with the provider's token.
 
-use std::fmt;
-
 use bytes::Bytes;
+use http::header::{HeaderName, HeaderValue};
 use http::{Method, StatusCode, header};
-use infrastructure::http::Answer;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -14,6 +12,9 @@ use crate::wire;
 /// GitHub's REST API.
 const API: &str = "https://api.github.com/";
 
+/// The header that names the version of GitHub's REST API.
+const VERSION_HEADER: HeaderName = HeaderName::from_static("x-github-api-version");
+
 /// The version of GitHub's REST API that every request specifies.
 const VERSION: &str = "2022-11-28";
 
@@ -21,14 +22,9 @@ const VERSION: &str = "2022-11-28";
 const PER_PAGE: &str = "100";
 
 /// A client for GitHub's API, authenticated with a token.
+#[derive(Debug)]
 pub(crate) struct Client {
-    token: String,
-}
-
-impl fmt::Debug for Client {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Client").finish_non_exhaustive()
-    }
+    api: infrastructure::http::Client,
 }
 
 /// Returns the URL of the next page named by the `Link` header `link`, or `None` if it names
@@ -48,24 +44,11 @@ fn next(link: &str) -> Option<String> {
 impl Client {
     /// Creates a client that authenticates with the token `token`.
     pub(crate) fn new(token: String) -> Client {
-        Client { token }
-    }
-
-    /// Sends `method` to `url` with `body` as JSON, and returns the response regardless of its
-    /// status.
-    async fn send(&self, method: Method, url: &str, body: Option<&Value>) -> Result<Answer> {
-        let body = body.map_or_else(Bytes::new, infrastructure::http::json);
-        let mut request = infrastructure::http::request(method, url, &self.token, body)?;
-        let headers = request.headers_mut();
-        headers.insert(
-            header::ACCEPT,
-            header::HeaderValue::from_static("application/vnd.github+json"),
-        );
-        headers.insert(
-            "x-github-api-version",
-            header::HeaderValue::from_static(VERSION),
-        );
-        Ok(infrastructure::http::send(request, wire::reason).await?)
+        let accept = HeaderValue::from_static("application/vnd.github+json");
+        let api = infrastructure::http::Client::new(token, wire::reason)
+            .header(header::ACCEPT, accept)
+            .header(VERSION_HEADER, HeaderValue::from_static(VERSION));
+        Client { api }
     }
 
     /// Returns the URL of `route` of the API.
@@ -85,22 +68,18 @@ impl Client {
         route: &str,
         body: Option<&Value>,
     ) -> Result<T> {
-        let answer = self.send(method, &Client::url(route), body).await?;
-        let answer = answer.success(wire::reason)?;
-        if answer.body.is_empty() {
-            return serde_json::from_value(Value::Null)
-                .map_err(|_| Error::Empty { host: answer.host });
-        }
-        Ok(answer.json()?)
+        let body = body.map_or_else(Bytes::new, infrastructure::http::json);
+        Ok(self.api.call(method, &Client::url(route), body).await?)
     }
 
     /// Returns the object at `route`, or `None` if it does not exist on GitHub.
     pub(crate) async fn find<T: DeserializeOwned>(&self, route: &str) -> Result<Option<T>> {
-        let answer = self.send(Method::GET, &Client::url(route), None).await?;
-        if answer.status == StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        Ok(Some(answer.success(wire::reason)?.json()?))
+        Ok(self.api.find(&Client::url(route)).await?)
+    }
+
+    /// Deletes the object at `route`. Succeeds if it does not exist.
+    pub(crate) async fn remove(&self, route: &str) -> Result<()> {
+        Ok(self.api.remove(&Client::url(route)).await?)
     }
 
     /// Returns every object of the list at `route`, page by page, following each page's `Link`
@@ -114,7 +93,7 @@ impl Client {
         let mut page = Some(url.to_string());
         let mut items = Vec::new();
         while let Some(url) = page {
-            let answer = self.send(Method::GET, &url, None).await?;
+            let answer = self.api.send(Method::GET, &url, Bytes::new()).await?;
             let answer = answer.success(wire::reason)?;
             items.extend(answer.json::<Vec<T>>()?);
             let link = answer.headers.get(header::LINK);
@@ -126,9 +105,10 @@ impl Client {
     /// Changes the visibility of the repository at `route` to `visibility`. If the repository
     /// already has that visibility, the change counts as applied.
     pub(crate) async fn visibility(&self, route: &str, visibility: &Value) -> Result<()> {
-        let body = serde_json::json!({ "visibility": visibility });
+        let body = infrastructure::http::json(&serde_json::json!({ "visibility": visibility }));
         let answer = self
-            .send(Method::PATCH, &Client::url(route), Some(&body))
+            .api
+            .send(Method::PATCH, &Client::url(route), body)
             .await?;
         if answer.status == StatusCode::UNPROCESSABLE_ENTITY && wire::unchanged(&answer.body) {
             return Ok(());

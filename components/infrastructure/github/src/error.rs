@@ -17,12 +17,6 @@ pub(crate) enum Error {
         #[source]
         source: url::ParseError,
     },
-    /// GitHub answered with no body where a value was expected.
-    #[error("empty response body from {host}")]
-    Empty {
-        /// The host that answered.
-        host: String,
-    },
     /// An owner's settings do not parse.
     #[error(transparent)]
     Settings(#[from] infrastructure::InvalidSettings),
@@ -69,7 +63,6 @@ impl Transient for Error {
             Error::Settings(_)
             | Error::State(_)
             | Error::Route { .. }
-            | Error::Empty { .. }
             | Error::NoOwner(_)
             | Error::Foreign { .. }
             | Error::User(_)

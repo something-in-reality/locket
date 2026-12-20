@@ -251,7 +251,7 @@ impl Kind for Things {
                 return Err(lasting.into());
             }
         };
-        let _: Value = owner.client.call(Method::DELETE, &route, None).await?;
+        owner.client.remove(&route).await?;
         Ok(())
     }
 }

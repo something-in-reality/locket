@@ -1,10 +1,7 @@
 //! Cloudflare's API, called with the provider's token.
 
-use std::fmt;
-
 use bytes::Bytes;
-use http::{Method, StatusCode};
-use infrastructure::http::Answer;
+use http::Method;
 use locket::schema::Result;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::Value;
@@ -21,34 +18,17 @@ const API: &str = "https://api.cloudflare.com/client/v4/";
 const PER_PAGE: &str = "50";
 
 /// A client for Cloudflare's API, authenticated with the account's token.
+#[derive(Debug)]
 pub(crate) struct Client {
-    token: String,
-}
-
-impl fmt::Debug for Client {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Client").finish_non_exhaustive()
-    }
+    api: infrastructure::http::Client,
 }
 
 impl Client {
     /// Creates a client that authenticates with the API token `token`.
     pub(crate) fn new(token: String) -> Client {
-        Client { token }
-    }
-
-    /// Sends `method` to the API's `path` with `query` and `body`, and returns the response
-    /// regardless of its status.
-    async fn send(
-        &self,
-        method: Method,
-        path: &[&str],
-        query: &[(&str, &str)],
-        body: Bytes,
-    ) -> Result<Answer> {
-        let url = url(path, query);
-        let request = infrastructure::http::request(method, url.as_str(), &self.token, body)?;
-        Ok(infrastructure::http::send(request, wire::reason).await?)
+        Client {
+            api: infrastructure::http::Client::new(token, wire::reason),
+        }
     }
 
     /// Sends `method` to the API's `path` with `query` and `body`, and returns the decoded
@@ -60,8 +40,8 @@ impl Client {
         query: &[(&str, &str)],
         body: Bytes,
     ) -> Result<Envelope<T>> {
-        let answer = self.send(method, path, query, body).await?;
-        Ok(answer.success(wire::reason)?.json()?)
+        let url = url(path, query);
+        Ok(self.api.call(method, url.as_str(), body).await?)
     }
 
     /// Returns every object of the list at the API's `path`, page by page.
@@ -107,13 +87,9 @@ impl Client {
 
     /// Returns the setting `id` of the zone `zone`, or `None` if the zone has no such setting.
     pub(crate) async fn setting(&self, zone: &str, id: &str) -> Result<Option<Setting>> {
-        let path = ["zones", zone, "settings", id];
-        let answer = self.send(Method::GET, &path, &[], Bytes::new()).await?;
-        if answer.status == StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        let answer: Envelope<Setting> = answer.success(wire::reason)?.json()?;
-        Ok(Some(answer.result))
+        let url = url(&["zones", zone, "settings", id], &[]);
+        let found: Option<Envelope<Setting>> = self.api.find(url.as_str()).await?;
+        Ok(found.map(|found| found.result))
     }
 
     /// Sets the setting `id` of the zone `zone` to `value`.
@@ -167,11 +143,10 @@ impl Client {
         Ok(())
     }
 
-    /// Deletes the record `id` of the zone `zone`.
+    /// Deletes the record `id` of the zone `zone`. Succeeds if it does not exist.
     pub(crate) async fn delete_record(&self, zone: &str, id: &str) -> Result<()> {
-        let path = ["zones", zone, "dns_records", id];
-        let _: Envelope<IgnoredAny> = self.call(Method::DELETE, &path, &[], Bytes::new()).await?;
-        Ok(())
+        let url = url(&["zones", zone, "dns_records", id], &[]);
+        Ok(self.api.remove(url.as_str()).await?)
     }
 }
 
