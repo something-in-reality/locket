@@ -285,7 +285,8 @@ fn switching(target: &StorePath, observed: &Observed, running: bool) -> Step<Act
 }
 
 /// Returns the step of a switch to `target` after the database has acknowledged that the host is
-/// running it.
+/// running it. A host that no longer runs it, as after a boot into it that fell back before it
+/// was confirmed, has its profile set back to the system it runs before the switch fails.
 fn confirming(target: &StorePath, observed: &Observed, running: bool) -> Step<Act> {
     if let Unit::Failed(why) = &observed.revert {
         return done(Err(SwitchError::Revert {
@@ -300,6 +301,9 @@ fn confirming(target: &StorePath, observed: &Observed, running: bool) -> Step<Ac
             previous: observed.profile.clone(),
         }),
         (false, true) => done(Ok(())),
+        (false, false) if observed.profile != observed.current => Step::Act(Act::Restore {
+            current: observed.current.clone(),
+        }),
         (false, false) => done(Err(SwitchError::Unconfirmed)),
     }
 }
@@ -456,6 +460,20 @@ mod tests {
         };
         let published = Step::Publish(Done(Err(runs)));
         assert_eq!(next(&new(), Some(&rebooting), &observed()), published);
+    }
+
+    #[test]
+    fn a_boot_that_falls_back_after_confirming_restores_the_profile_and_fails() {
+        let fallen = Observed {
+            profile: new(),
+            ..observed()
+        };
+        let restore = Step::Act(Act::Restore {
+            current: path("system-old"),
+        });
+        assert_eq!(next(&new(), Some(&Confirming), &fallen), restore);
+        let published = Step::Publish(Done(Err(SwitchError::Unconfirmed)));
+        assert_eq!(next(&new(), Some(&Confirming), &observed()), published);
     }
 
     #[test]
