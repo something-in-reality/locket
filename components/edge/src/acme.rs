@@ -1,7 +1,7 @@
 //! ACME (RFC 8555) on the orderer: ordering a hostname's certificate for its derived key with the
 //! TLS-ALPN-01 challenge (RFC 8737), and answering that challenge.
 //!
-//! The orderer's account key is the item [`ACCOUNT_KEY`], derived from the locket's key by the
+//! The orderer's account key is the item [`ACCOUNT_KEY`](locket::schema::edge::ACCOUNT_KEY), derived from the locket's key by the
 //! command and sealed to the orderer alone; the directory is the setting [`DIRECTORY`]. Its
 //! requests go out through the edge's own [`out::fetch`](crate::out::fetch). While an order is in
 //! progress, the challenge's response is a certificate signed by the hostname's own key, so no key
@@ -32,9 +32,6 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 use crate::certificates::Key;
 use crate::hello::ACME_TLS;
 use crate::state;
-
-/// The item that holds the orderer's ACME account key, as PKCS #8 in PEM.
-pub(crate) const ACCOUNT_KEY: &str = "account-key";
 
 /// The setting that holds the URL of the ACME directory.
 pub(crate) const DIRECTORY: &str = "directory";

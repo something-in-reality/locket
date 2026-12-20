@@ -165,6 +165,17 @@ impl Table {
     }
 }
 
+/// The item that holds the orderer's ACME account key, as PKCS #8 in PEM, sealed to the
+/// [`orderer`]'s edge.
+pub const ACCOUNT_KEY: &str = "account-key";
+
+/// Returns the item that holds the key of the certificate of `name`, `key:<name>`, sealed to the
+/// edge of each of its [`holders`].
+#[must_use]
+pub fn certificate_key(name: &Hostname) -> String {
+    format!("key:{name}")
+}
+
 /// Returns the orderer: the first edge of `declaration`, which orders every certificate and
 /// answers every ACME challenge. `None` for a locket with no edge.
 pub fn orderer(declaration: &Declaration) -> Option<&Name> {

@@ -13,7 +13,7 @@ use instant_acme::Account;
 use locket::schema::certificate::Certificate;
 use locket::schema::database::Offset;
 use locket::schema::declaration::Declaration;
-use locket::schema::edge::{HTTP, Table};
+use locket::schema::edge::{self, HTTP, Table};
 use locket::schema::{Error, Event, Hostname, Name, Report, Result, setting};
 use locket::{Followed, Topic};
 
@@ -280,9 +280,9 @@ impl Orders {
         if self.account.is_none() {
             let directory = locket::setting::<String>(acme::DIRECTORY)
                 .map_err(|error| Unordered::Setting(acme::DIRECTORY, error))?;
-            let opened = locket::identity::open(acme::ACCOUNT_KEY.to_owned()).await;
-            let opened = opened.map_err(|error| Unordered::Item(acme::ACCOUNT_KEY, error))?;
-            let pem = opened.ok_or(Unordered::Unsealed(acme::ACCOUNT_KEY))?;
+            let opened = locket::identity::open(edge::ACCOUNT_KEY.to_owned()).await;
+            let opened = opened.map_err(|error| Unordered::Item(edge::ACCOUNT_KEY, error))?;
+            let pem = opened.ok_or(Unordered::Unsealed(edge::ACCOUNT_KEY))?;
             self.account = Some(acme::account(&directory, &pem).await?);
         }
         let account = self.account.as_ref().expect("the account is open");

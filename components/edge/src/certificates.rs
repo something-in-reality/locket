@@ -13,6 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use locket::schema::certificate::Certificate;
 use locket::schema::database::Table;
+use locket::schema::edge;
 use locket::schema::{Error, Hostname, Report, Result};
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -23,11 +24,6 @@ use crate::state::{self, Served};
 /// The directory of the component's state in which it writes the certificates of its host's
 /// modules, one directory per hostname.
 pub(crate) const DIRECTORY: &str = "certificates";
-
-/// Returns the item that holds the key of `name`'s certificate: `key:<name>`.
-pub(crate) fn item(name: &Hostname) -> String {
-    format!("key:{name}")
-}
 
 /// The key of a certificate, as PKCS #8 in PEM.
 pub(crate) struct Key {
@@ -83,7 +79,7 @@ impl Key {
     /// Returns [`Unkeyed::Unopened`] with the kernel's error, and [`Unkeyed::Invalid`] for an item
     /// that is not UTF-8 or no key ([`Key::from_pem`]).
     pub(crate) async fn of(name: &Hostname) -> std::result::Result<Option<Key>, Unkeyed> {
-        let item = item(name);
+        let item = edge::certificate_key(name);
         let opened = locket::identity::open(item.clone()).await;
         let Some(opened) = opened.map_err(|error| Unkeyed::Unopened(item, error))? else {
             return Ok(None);

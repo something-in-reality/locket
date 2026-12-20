@@ -902,17 +902,9 @@ fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Resu
     Ok(())
 }
 
-/// The item that holds the ACME account's key, on the orderer.
-pub(crate) const ACCOUNT_KEY: &str = "account-key";
-
-/// Returns the item that holds the key of the certificate of `name`.
-pub(crate) fn certificate_key(name: &Hostname) -> String {
-    format!("key:{name}")
-}
-
 /// Seals the key of the certificate of each hostname of `table` to each of its
-/// [`holders`](edge::holders), as the item [`certificate_key`], and the ACME account's key to the
-/// [`orderer`](edge::orderer), as the item [`ACCOUNT_KEY`]. Each is sealed to the host's
+/// [`holders`](edge::holders), as the item [`edge::certificate_key`], and the ACME account's key
+/// to the [`orderer`](edge::orderer), as the item [`edge::ACCOUNT_KEY`]. Each is sealed to the host's
 /// [`placer`] of `locket.certificate` among `release` as `placements` places it, and a host with
 /// no such component is sealed no key. Each key is derived from the locket's key by its name,
 /// `certificate <hostname>` or `acme`, and is encoded as PKCS #8 in PEM.
@@ -930,12 +922,12 @@ fn certify(
     for name in table.names() {
         let key = pem(locket.named_p256_key(&format!("certificate {name}")));
         for host in edge::holders(declaration, name) {
-            keys.push((certificate_key(name), host.clone(), key.clone()));
+            keys.push((edge::certificate_key(name), host.clone(), key.clone()));
         }
     }
     if let Some(orderer) = edge::orderer(declaration) {
         let key = pem(locket.named_p256_key("acme"));
-        keys.push((ACCOUNT_KEY.to_owned(), orderer.clone(), key));
+        keys.push((edge::ACCOUNT_KEY.to_owned(), orderer.clone(), key));
     }
     for (item, host, key) in keys {
         let Some(name) = placer(release, placements, &Certificate::TOPIC, &host) else {
@@ -1024,9 +1016,9 @@ mod tests {
     use proptest::prelude::*;
     use proptest::sample::select;
 
-    use super::{ACCOUNT_KEY, certificate_key};
     use crate::fixture::*;
     use crate::*;
+    use schema::edge::{ACCOUNT_KEY, certificate_key};
 
     #[test]
     fn each_host_is_declared_with_its_key_platform_and_system_and_each_role_names_its_hosts() {
