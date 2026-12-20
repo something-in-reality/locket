@@ -37,8 +37,8 @@ use std::sync::Arc;
 use bindings::exports::locket::nix::cache::{self as served, Contents};
 use bindings::exports::locket::nix::copy;
 use bindings::exports::locket::nix::peer as peered;
-use bindings::locket::nix::peer;
 use bindings::exports::wasi::cli::run;
+use bindings::locket::nix::peer;
 use locket::Declared;
 use locket::declared;
 use locket::identity::{self, Purpose};
@@ -52,16 +52,12 @@ use locket::{Topic, setting};
 use system::cache::Cache;
 use system::log::{nix, output};
 use system::{Result, store};
-use wit_bindgen::StreamResult;
 use zeroize::Zeroizing;
 
 use crate::build::{Act, BUILT, Refusal};
 
 /// The name of the [`Cache`] that the operator's objects are written to.
 const ADDED: &str = "add";
-
-/// The most bytes of a NAR that a relayed NAR reads at once.
-const CHUNK: usize = 64 * 1024;
 
 /// The component: it exports `wasi:cli/run`, `locket:nix/cache`, `locket:nix/copy` and
 /// `locket:nix/peer`.
@@ -186,7 +182,7 @@ impl served::Guest for Nix {
         let mut refusal = Error::from(Refusal::Absent { path: path.clone() });
         for builder in build::others(&declared.declaration, &host) {
             match peer::nar(builder.to_string(), path.to_string()).await {
-                Ok(contents) => return Ok(relayed(contents)),
+                Ok(contents) => return Ok(contents),
                 Err(error) => refusal = error,
             }
         }
@@ -227,10 +223,7 @@ async fn narinfo(
     serial: u64,
     path: &StorePath,
 ) -> std::result::Result<Option<String>, Error> {
-    if !store::missing(std::slice::from_ref(path))
-        .await?
-        .is_empty()
-    {
+    if !store::missing(std::slice::from_ref(path)).await?.is_empty() {
         refused(declared, host, serial, path).await?;
         return Ok(None);
     }
@@ -321,27 +314,6 @@ async fn refused(
     let current = declared.envelope.serial;
     let act = build::next(current, built, last.as_ref());
     Ok(build::answer(current, serial, &act, path)?)
-}
-
-/// Returns `contents`, another builder's NAR, as this component's own: each chunk of its stream,
-/// then its end, copied as they arrive.
-fn relayed((mut nar, end): Contents) -> Contents {
-    let (mut writer, reader) = bindings::wit_stream::new::<u8>();
-    let (ended, returned) = bindings::wit_future::new::<std::result::Result<(), Error>>(cut);
-    wit_bindgen::spawn_local(async move {
-        loop {
-            let (result, chunk) = nar.read(Vec::with_capacity(CHUNK)).await;
-            if !writer.write_all(chunk).await.is_empty() {
-                return;
-            }
-            if matches!(result, StreamResult::Dropped | StreamResult::Cancelled) {
-                break;
-            }
-        }
-        drop(writer);
-        drop(ended.write(end.await).await);
-    });
-    (reader, returned)
 }
 
 /// Returns the result of a NAR whose program ended without writing its result.

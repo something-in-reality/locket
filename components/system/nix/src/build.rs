@@ -6,8 +6,8 @@
 use std::collections::BTreeSet;
 
 use locket::schema::declaration::{Built, Declaration};
-use locket::schema::{Name, Transient};
 use locket::schema::nix::{Build, BuildError, BuildStage, Derivation, StorePath};
+use locket::schema::{Name, Transient};
 use system::{Due, due};
 
 /// The prefix of the links in [`ROOTS`](system::store::ROOTS) that root a builder's outputs.
