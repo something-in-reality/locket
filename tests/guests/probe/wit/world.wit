@@ -52,14 +52,8 @@ interface probe {
     /// `wasi:config/store`'s `get-all`.
     settings: async func() -> result<result<list<tuple<string, string>>, config-error>, error>;
 
-    /// `locket:kernel/identity`'s `key` named `name`.
-    key: async func(name: string) -> result<string, error>;
-
     /// `locket:kernel/identity`'s `token` for `audience`.
     token: async func(audience: string) -> result<string, error>;
-
-    /// `locket:kernel/identity`'s `sign` of `data` by the key named `name`.
-    sign: async func(name: string, data: list<u8>) -> result<list<u8>, error>;
 
     /// `locket:kernel/identity`'s `open` of the item `name`.
     open: async func(name: string) -> result<option<list<u8>>, error>;

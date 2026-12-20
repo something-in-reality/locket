@@ -125,8 +125,7 @@ pub fn jwk(key: &SigningKey) -> String {
 }
 
 /// Returns the ES256 signature of `data` by `key`: `r` and `s`, 64 bytes in total.
-#[must_use]
-pub fn sign(key: &SigningKey, data: &[u8]) -> [u8; 64] {
+fn sign(key: &SigningKey, data: &[u8]) -> [u8; 64] {
     let signature: Signature = key.sign(data);
     signature.to_bytes().into()
 }

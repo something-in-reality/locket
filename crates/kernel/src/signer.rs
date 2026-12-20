@@ -1,10 +1,9 @@
-//! `locket:kernel/identity`: each component's tokens, signed with the P-256 key of its principal, and
-//! its named keys and signatures ([`Signer`]). Each key is derived from the component's seed, a
-//! child of the seed of its kernel's site: its host, or the operator's site. Each named key is a
-//! P-256 key derived from the seed and the name under a separate context, so no name yields the
-//! tokens' key. A key for a purpose ([`identity::Purpose`]) is derived from the same seed under
-//! the purpose's context, and is the one key a component receives. An item the declaration seals
-//! to the component at the kernel's site is opened with the site's seed ([`Signer::open`]).
+//! `locket:kernel/identity`: each component's tokens, signed with the P-256 key of its principal
+//! ([`Signer`]). Each key is derived from the component's seed, a child of the seed of its
+//! kernel's site: its host, or the operator's site. A key for a purpose ([`identity::Purpose`]) is
+//! derived from the same seed under the purpose's context, and is the one key a component
+//! receives. An item the declaration seals to the component at the kernel's site is opened with
+//! the site's seed ([`Signer::open`]).
 
 use std::sync::{Arc, Weak};
 
@@ -21,7 +20,8 @@ use crate::refused::Refused;
 use crate::state::State;
 
 /// The keys and claims a component signs with: its seed, from which the P-256 key for its tokens
-/// and its named keys are derived; the tokens' issuer; and its principal as the tokens' subject.
+/// and its keys for a purpose are derived; the tokens' issuer; and its principal as the tokens'
+/// subject.
 /// A token may name any audience; the service that accepts it decides what its subject reaches.
 /// It also opens the items sealed to the component at its kernel's site.
 pub(crate) struct Signer {
@@ -117,20 +117,8 @@ impl served::Host for &Signer {}
 type Answer<T> = wasmtime::Result<schema::Result<T>>;
 
 impl<T> served::HostWithStore<T> for Served {
-    async fn key(accessor: &Accessor<T, Self>, name: String) -> Answer<String> {
-        let seed = accessor.with(|mut access| Arc::clone(&access.get().seed));
-        Ok(Ok(identity::jwk(&seed.named_p256_key(&name))))
-    }
-
     async fn token(accessor: &Accessor<T, Self>, audience: String) -> Answer<String> {
         Ok(accessor.with(|mut access| access.get().token(&audience)))
-    }
-
-    async fn sign(accessor: &Accessor<T, Self>, name: String, data: Vec<u8>) -> Answer<Vec<u8>> {
-        let seed = accessor.with(|mut access| Arc::clone(&access.get().seed));
-        Ok(Ok(
-            identity::sign(&seed.named_p256_key(&name), &data).to_vec()
-        ))
     }
 
     async fn derive(accessor: &Accessor<T, Self>, purpose: served::Purpose) -> Answer<Vec<u8>> {
@@ -247,8 +235,6 @@ mod tests {
         let locket = root(0).child(&LOCKET);
         let seed = locket.child(&OPERATOR).component(&PROVIDER);
         assert_eq!(signer.seed.id(), seed.id());
-        let named = |seed: &Seed<Component>| identity::jwk(&seed.named_p256_key("signing"));
-        assert_eq!(named(&signer.seed), named(&seed));
         let derived = signer.seed.derive(Purpose::NixCache);
         assert_eq!(*derived, *seed.derive(Purpose::NixCache));
     }

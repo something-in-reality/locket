@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
-use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::Method;
@@ -16,15 +15,13 @@ use p256::pkcs8::DecodePrivateKey as _;
 use schema::declaration::Grants;
 use schema::kernel::{Ended, State};
 use schema::native;
-use schema::test::{CLOUD, GUEST};
+use schema::test::GUEST;
 use schema::{Hostname, Name, Placement, Principal, Site};
 use tests::guests::probe::bindings::wasi::filesystem::types::ErrorCode as FilesystemError;
 use tests::guests::probe::bindings::wasi::http::types::ErrorCode as HttpError;
 use tests::guests::probe::bindings::wasi::sockets::ip_name_lookup::ErrorCode as LookupError;
 use tests::guests::probe::bindings::wasi::sockets::types::ErrorCode as SocketError;
-use tests::guests::probe::{
-    Bind, Connect, Directories, Fetch, Key, ReadFile, Resolve, Sign, Token, Write,
-};
+use tests::guests::probe::{Bind, Connect, Directories, Fetch, ReadFile, Resolve, Token, Write};
 use tests::{Sim, app, each_seed, locket};
 
 /// The component that runs sshd, which is granted `unsafe`.
@@ -355,106 +352,6 @@ fn seed(sim: &Sim, placement: &Placement) -> Seed<identity::Component> {
     locket
         .child(placement.site.name())
         .component(&placement.component)
-}
-
-/// Returns whether the JWK `key` verifies `signature` (the ES256 `r` and `s`) over `data`.
-fn verifies(key: &str, data: &[u8], signature: &[u8]) -> bool {
-    let jwk: serde_json::Value = serde_json::from_str(key).expect("a JWK");
-    let coordinate = |name: &str| {
-        let text = jwk[name].as_str().expect("a coordinate");
-        URL_SAFE_NO_PAD.decode(text).expect("base64url")
-    };
-    let point = [vec![4], coordinate("x"), coordinate("y")].concat();
-    UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, point)
-        .verify(data, signature)
-        .is_ok()
-}
-
-/// Returns the probe's `sign` call that signs `data` with the key named `name`.
-fn sign(name: &str, data: &[u8]) -> Sign {
-    Sign {
-        name: name.to_owned(),
-        data: data.to_vec(),
-    }
-}
-
-/// Returns the probe's `key` call for the key named `name`.
-fn key(name: &str) -> Key {
-    Key {
-        name: name.to_owned(),
-    }
-}
-
-#[test]
-fn the_kernel_signs_by_name_with_the_callers_derived_key() {
-    each_seed(async || {
-        let (sim, probe) = started("").await;
-        let named = seed(&sim, &probe).named_p256_key("example.org");
-        let operator = sim.operator();
-        let key = operator.call(&probe, key("example.org")).await;
-        assert_eq!(key, Ok(identity::jwk(&named)));
-        let signed = operator.call(&probe, sign("example.org", b"signed")).await;
-        assert_eq!(signed, Ok(identity::sign(&named, b"signed").to_vec()));
-    });
-}
-
-#[test]
-fn a_key_is_the_public_half_of_what_sign_signs_with_by_its_name() {
-    each_seed(async || {
-        let (sim, probe) = started("").await;
-        let operator = sim.operator();
-        let public = operator.call(&probe, key("account")).await.expect("a key");
-        let signed = operator.call(&probe, sign("account", b"signed")).await;
-        assert!(verifies(&public, b"signed", &signed.expect("a signature")));
-    });
-}
-
-#[test]
-fn two_names_give_two_keys() {
-    each_seed(async || {
-        let (sim, probe) = started("").await;
-        let operator = sim.operator();
-        let one = operator.call(&probe, key("example.org")).await;
-        let other = operator.call(&probe, key("mail.example.org")).await;
-        assert_ne!(one.expect("a key"), other.expect("a key"));
-    });
-}
-
-#[test]
-fn one_name_on_two_hosts_gives_two_keys() {
-    each_seed(async || {
-        let sim = Sim::builder(probing(locket(), [GUEST, CLOUD]))
-            .app(PROBE, "probe", &granted(""))
-            .start()
-            .await;
-        let operator = sim.operator();
-        let guests = operator.call(&probe(GUEST), key("example.org")).await;
-        let clouds = operator.call(&probe(CLOUD), key("example.org")).await;
-        assert_ne!(guests.expect("a key"), clouds.expect("a key"));
-    });
-}
-
-#[test]
-fn a_signature_under_any_name_is_not_a_token_the_issuers_key_set_verifies() {
-    each_seed(async || {
-        let (sim, probe) = started("").await;
-        let tokens = identity::jwk(&seed(&sim, &probe).p256_key());
-        let claims = Claims::new(
-            format!("https://{RELAY}"),
-            Principal::Component(probe.clone()).to_string(),
-            AUDIENCE.to_owned(),
-            0,
-        );
-        let signed = identity::token(&seed(&sim, &probe).p256_key(), &claims);
-        let (input, _) = signed.rsplit_once('.').expect("a signed token");
-        let subject = Principal::Component(probe.clone()).to_string();
-        let operator = sim.operator();
-        for name in ["", "token", AUDIENCE, subject.as_str()] {
-            let forged = operator.call(&probe, sign(name, input.as_bytes())).await;
-            let forged = forged.expect("a signature");
-            assert!(!verifies(&tokens, input.as_bytes(), &forged), "{name:?}");
-        }
-    });
 }
 
 #[test]

@@ -281,8 +281,7 @@ exactly what the newest signed declaration specifies.
   `derive_key`, signs with RustCrypto's `p256` and encrypts with `aes-siv`. The host has one clock, and `wasi:clocks`, the database's timestamps and token times
   all read it.
 - `locket:kernel/identity` answers `token(audience)` with a token signed by the key derived for the
-  caller, issued by the locket's relay. It answers `key(name)` and `sign(name, data)` with a key
-  derived for the caller and the name; no name yields the token key. A component has a private key
+  caller, issued by the locket's relay. A component has a private key
   only where a format it writes needs one: `derive(purpose)` returns the key derived for the caller
   and a typed purpose, a nix cache's signing key, a unit's token at the edge's proxy, or the host
   key of the host's sshd. It answers `open(name)` with the item the declaration seals to the caller

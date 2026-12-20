@@ -244,16 +244,8 @@ impl Guest for Probe {
         Ok(config::get_all())
     }
 
-    async fn key(name: String) -> Result<String, Error> {
-        identity::key(name).await
-    }
-
     async fn token(audience: String) -> Result<String, Error> {
         identity::token(audience).await
-    }
-
-    async fn sign(name: String, data: Vec<u8>) -> Result<Vec<u8>, Error> {
-        identity::sign(name, data).await
     }
 
     async fn open(name: String) -> Result<Option<Vec<u8>>, Error> {

@@ -77,7 +77,7 @@ pub use level::{Component, Host, Level, Locket, Parent, Root};
 pub use name::Name;
 pub use sealed::Sealed;
 pub use seed::{Purpose, Seed};
-pub use token::{Claims, issuer, jwk, sign, token};
+pub use token::{Claims, issuer, jwk, token};
 
 /// The release version, which is the workspace version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
