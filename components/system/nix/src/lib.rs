@@ -91,7 +91,9 @@ async fn round(declared: Arc<Declared>) -> Result<()> {
 
 /// Builds `built`, which is missing from the store, for the declaration of `serial` as
 /// [`build::next`] decides from its newest build, and publishes the result. Each build is
-/// published conditional on the newest one read or published.
+/// published conditional on the newest one read or published. Where another build was published
+/// since the read, as by the round of an older declaration that was dropped while it published,
+/// the newest build is read again and decides again.
 ///
 /// # Errors
 ///
@@ -100,32 +102,31 @@ async fn round(declared: Arc<Declared>) -> Result<()> {
 async fn build(serial: u64, built: &Built) -> Result<()> {
     let builds = Topic::<Build>::new();
     let derivation = &built.derivation.path;
-    let read = builds.get(derivation).await?;
-    let expected = Expected::of(read.as_ref().map(|event| event.offset));
-    let last = read.as_ref().and_then(|event| event.value.as_ref());
     let publish = |stage| Build {
         derivation: derivation.clone(),
         serial,
         stage,
     };
-    let act = build::next(serial, Some(built), last);
-    if matches!(act, Act::Begin | Act::Resume)
-        && !store::missing(std::slice::from_ref(derivation))
-            .await?
-            .is_empty()
-    {
-        return Err(system::Error::Uncopied(derivation.clone()));
-    }
-    let expected = match act {
-        Act::Unbuilt | Act::Failed(_) => return Ok(()),
-        Act::Resume => expected,
-        Act::Begin => {
-            match builds
-                .update(&publish(BuildStage::Building), expected)
+    let expected = loop {
+        let read = builds.get(derivation).await?;
+        let expected = Expected::of(read.as_ref().map(|event| event.offset));
+        let last = read.as_ref().and_then(|event| event.value.as_ref());
+        let act = build::next(serial, Some(built), last);
+        if matches!(act, Act::Begin | Act::Resume)
+            && !store::missing(std::slice::from_ref(derivation))
                 .await?
-            {
-                Ok(offset) => Expected::Newest(offset),
-                Err(_) => return Ok(()),
+                .is_empty()
+        {
+            return Err(system::Error::Uncopied(derivation.clone()));
+        }
+        match act {
+            Act::Unbuilt | Act::Failed(_) => return Ok(()),
+            Act::Resume => break expected,
+            Act::Begin => {
+                let building = publish(BuildStage::Building);
+                if let Ok(offset) = builds.update(&building, expected).await? {
+                    break Expected::Newest(offset);
+                }
             }
         }
     };
