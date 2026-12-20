@@ -87,12 +87,13 @@ pub(crate) fn message_of(request: HttpRequest) -> Message<Vec<u8>> {
 ///
 /// # Errors
 ///
-/// Returns [`schema::Error::Reject`] if `message` does not contain a response.
+/// Returns [`schema::Error::Reject`] if `message` does not contain a response, or its head more
+/// fields than a header map holds.
 pub(crate) fn response_of(message: Message<Vec<u8>>) -> schema::Result<HttpResponse> {
     let status: HttpResponseHead = schema::decode(&message.value)?;
     let mut response = http::Response::new(body(message.streams));
     *response.status_mut() = StatusCode::from_u16(status.status).unwrap_or(StatusCode::BAD_GATEWAY);
-    *response.headers_mut() = header_map(status.headers);
+    *response.headers_mut() = header_map(status.headers)?;
     Ok(response)
 }
 
@@ -101,7 +102,8 @@ pub(crate) fn response_of(message: Message<Vec<u8>>) -> schema::Result<HttpRespo
 ///
 /// # Errors
 ///
-/// Returns [`schema::Error::Reject`] if `message` does not contain a request.
+/// Returns [`schema::Error::Reject`] if `message` does not contain a request, or its head more
+/// fields than a header map holds.
 pub(crate) async fn serve(
     jobs: &Jobs,
     message: Message<Vec<u8>>,
@@ -116,7 +118,7 @@ pub(crate) async fn serve(
         .uri
         .parse()
         .map_err(|_| schema::Error::Reject(format!("invalid uri `{}`", head.uri)))?;
-    *request.headers_mut() = header_map(head.headers);
+    *request.headers_mut() = header_map(head.headers)?;
     // Sets `Host` to the authority of an absolute-form request that lacks it, as HTTP/1.1
     // requires (RFC 9112 §3.2).
     let authority = request
@@ -167,14 +169,21 @@ fn fields(headers: &HeaderMap) -> Vec<(String, Vec<u8>)> {
 }
 
 /// Returns the headers in `fields`, skipping any field that is not a valid header.
-fn header_map(fields: Vec<(String, Vec<u8>)>) -> HeaderMap {
-    let header = |(name, value): (String, Vec<u8>)| {
-        Some((
-            HeaderName::try_from(name).ok()?,
-            HeaderValue::try_from(value).ok()?,
-        ))
-    };
-    fields.into_iter().filter_map(header).collect()
+///
+/// # Errors
+///
+/// Returns [`schema::Error::Reject`] if the fields are more than a header map holds.
+fn header_map(fields: Vec<(String, Vec<u8>)>) -> schema::Result<HeaderMap> {
+    let mut headers = HeaderMap::new();
+    for (name, value) in fields {
+        let (Ok(name), Ok(value)) = (HeaderName::try_from(name), HeaderValue::try_from(value))
+        else {
+            continue;
+        };
+        let refused = |_| schema::Error::Reject("too many header fields".to_owned());
+        headers.try_append(name, value).map_err(refused)?;
+    }
+    Ok(headers)
 }
 
 /// Returns a response of `status` with no body.
@@ -312,7 +321,14 @@ mod tests {
     use http::Uri;
     use http::uri::Authority;
 
-    use super::grants;
+    use super::{grants, header_map};
+
+    #[test]
+    fn a_head_of_more_fields_than_a_header_map_holds_is_refused() {
+        let field = |field: u32| (format!("x-{field}"), b"v".to_vec());
+        let fields = (0..40_000).map(field).collect();
+        assert!(matches!(header_map(fields), Err(schema::Error::Reject(_))));
+    }
 
     #[test]
     fn an_http_grant_reaches_its_authority_over_https_alone() {
