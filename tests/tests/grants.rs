@@ -75,12 +75,12 @@ fn a_filesystem_import_sees_only_the_components_own_directory() {
             operator.call(&probe, write("/state/file")).await,
             Ok(Ok(()))
         );
-        let refused = operator.call(&probe, write("/etc/file")).await;
-        assert_eq!(refused, Ok(Err(FilesystemError::NoEntry)));
+        let escaped = operator.call(&probe, write("/state/../etc/file")).await;
+        assert_eq!(escaped, Ok(Err(FilesystemError::NotPermitted)));
         let written = BTreeMap::from([(PathBuf::from("file"), b"written".to_vec())]);
         let guest = sim.host(&GUEST);
         assert_eq!(guest.state(probe.component.as_str()), written);
-        assert_eq!(guest.files("etc"), BTreeMap::new());
+        assert_eq!(guest.state("etc"), BTreeMap::new());
     });
 }
 
