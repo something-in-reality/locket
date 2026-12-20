@@ -21,11 +21,11 @@ use schema::{Error, Name, Request, Result, TopicName, native};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::MissedTickBehavior;
 
+use crate::Message;
 use crate::inner::{Inner, Routed, Stored};
 use crate::instance::WAITS;
 use crate::refused::Refused;
 use crate::wire::Head;
-use crate::{Message, message};
 
 /// The interval at which a host's kernel publishes its status while nothing changes.
 const STATUS: Duration = Duration::from_secs(60);
@@ -50,11 +50,13 @@ pub(crate) async fn handle(inner: &Inner, request: &Head, message: Message) -> R
     }
     match request.function.as_str() {
         Declare::FUNCTION => {
-            inner.declare(message::decode::<Declare>(message)?.value.into())?;
-            message::encode(Message::from(host::Status::from(&inner.status())))
+            inner.declare(schema::decode::<Declare>(&message.value)?.into())?;
+            Ok(Message::from(schema::encode(&host::Status::from(
+                &inner.status(),
+            ))))
         }
         Declared::FUNCTION => {
-            let Declared { after } = message::decode::<Declared>(message)?.value;
+            let Declared { after } = schema::decode(&message.value)?;
             if let Some(after) = after {
                 let newer =
                     |stored: &Stored| stored.newest().is_some_and(|newest| newest.serial > after);
@@ -63,7 +65,7 @@ pub(crate) async fn handle(inner: &Inner, request: &Head, message: Message) -> R
                 waited.map_err(|_| Refused::Stopped)?;
             }
             let stored = inner.stored().into_iter().map(<(Envelope, Vec<u8>)>::from);
-            message::encode(Message::from(stored.collect::<Vec<_>>()))
+            Ok(Message::from(schema::encode(&stored.collect::<Vec<_>>())))
         }
         _ => Err(unhandled().into()),
     }
@@ -79,8 +81,9 @@ pub(crate) fn database(inner: &Inner) -> Routed {
 impl Routed {
     /// Sends `request` through the route and returns the response.
     async fn request<R: Request>(&self, request: Message<R>) -> Result<Message<R::Response>> {
-        let response = self.call(R::FUNCTION, message::encode(request)?).await?;
-        message::decode(response)
+        let request = request.map(|value| schema::encode(&value));
+        let response = self.call(R::FUNCTION, request).await?;
+        Ok(response.try_map(|value| schema::decode(&value))?)
     }
 }
 

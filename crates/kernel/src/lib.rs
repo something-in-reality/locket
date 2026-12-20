@@ -128,7 +128,6 @@ pub mod fuzz;
 mod inner;
 mod instance;
 mod link;
-mod message;
 mod names;
 mod native;
 mod own;
@@ -272,9 +271,9 @@ impl Kernel {
         request: impl Into<Message<R>>,
     ) -> Result<Message<R::Response>> {
         let head = (self.inner).head(sender.clone(), target.clone(), R::INTERFACE, R::FUNCTION);
-        let request = message::encode(request.into())?;
+        let request = request.into().map(|value| schema::encode(&value));
         let response = self.inner.send(head, host, request).await?;
-        message::decode(response)
+        Ok(response.try_map(|value| schema::decode(&value))?)
     }
 
     /// Stops the kernel, as if its machine were powered off. Each running instance ends, and its

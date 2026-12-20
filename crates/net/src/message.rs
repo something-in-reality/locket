@@ -21,6 +21,29 @@ pub struct Message<T = Vec<u8>> {
     pub streams: Vec<BoxStream<'static, schema::Result<Bytes>>>,
 }
 
+impl<T> Message<T> {
+    /// Returns the message with `f` of its value as its value, and the same streams.
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Message<U> {
+        Message {
+            value: f(self.value),
+            streams: self.streams,
+        }
+    }
+
+    /// Returns the message with `f` of its value as its value, and the same streams, or the error
+    /// `f` returns.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `f`.
+    pub fn try_map<U, E>(self, f: impl FnOnce(T) -> Result<U, E>) -> Result<Message<U>, E> {
+        Ok(Message {
+            value: f(self.value)?,
+            streams: self.streams,
+        })
+    }
+}
+
 impl<T> From<T> for Message<T> {
     /// Returns a message containing `value` and no streams.
     fn from(value: T) -> Message<T> {
