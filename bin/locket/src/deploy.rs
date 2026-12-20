@@ -309,7 +309,7 @@ impl Deploy<'_> {
     /// Applies the plan, given the `observed` state and the person's `consent`, in one line: asks
     /// the person; creates the planned machines and applies the buckets', the records' and the
     /// accounts' changes; signs the declaration and, where the database answered, reserves its
-    /// serial by publishing it; sends it to each host that is behind; plans each late zone once,
+    /// serial by publishing it with the running declaration's primary; sends it to each host that is behind; plans each late zone once,
     /// with the addresses now known, and applies what it was consented; copies to each builder;
     /// publishes a declaration not yet published; sends the declaration again to each guest that
     /// did not accept it, which its Mac creates when it switches to the declaration; and follows
@@ -340,11 +340,14 @@ impl Deploy<'_> {
             let serial = self.plan.declaration.serial;
             let line = Line::status("Signing", format!("declaration (serial {serial})"));
             writeln!(out, "{line}")?;
-            self.sign()?;
+            self.sign();
         }
         let reserved = signs && self.current().published.is_some();
         if reserved {
             self.publish(out).await?;
+        }
+        if signs {
+            self.declare()?;
         }
         let declaration = self.current().declaration.clone();
         let reported = observed.addresses();
@@ -615,25 +618,31 @@ impl Deploy<'_> {
             .expect("a declaration runs, or is signed before a step that brings the hosts to it")
     }
 
-    /// Signs the plan's declaration with the locket's key and declares it to the operator's
-    /// kernel, unpublished. It succeeds the running declaration and becomes the declaration the
-    /// hosts are moved to.
-    ///
-    /// # Errors
-    ///
-    /// Returns the kernel's error if it rejects the declaration.
-    fn sign(&mut self) -> Result<()> {
+    /// Signs the plan's declaration with the locket's key, unpublished. It succeeds the running
+    /// declaration and becomes the declaration the hosts are moved to.
+    fn sign(&mut self) {
         let published = (self.running.as_ref()).and_then(|running| running.published.clone());
         let declaration = &self.plan.declaration;
         let signed = Signed::sign(declaration, &self.operator.seed());
-        (self.local.kernel)
-            .declare(signed.envelope.clone(), signed.body.clone())
-            .map_err(|error| anyhow!(error).context("kernel rejected the declaration"))?;
         self.running = Some(Running {
             signed,
             declaration: declaration.clone(),
             published,
         });
+    }
+
+    /// Declares the declaration the hosts are moved to to the operator's kernel, which then
+    /// reaches the database's primary and each host that it names. A serial is reserved before,
+    /// with the primary of the running declaration, which is the one that stores it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the kernel's error if it rejects the declaration.
+    fn declare(&self) -> Result<()> {
+        let signed = &self.current().signed;
+        (self.local.kernel)
+            .declare(signed.envelope.clone(), signed.body.clone())
+            .map_err(|error| anyhow!(error).context("kernel rejected the declaration"))?;
         Ok(())
     }
 

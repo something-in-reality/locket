@@ -288,6 +288,26 @@ fn a_deploy_reserves_its_serial_before_it_hands_any_host_its_declaration() {
 }
 
 #[test]
+fn a_deploy_that_declares_another_primary_reserves_its_serial_with_the_running_one() {
+    each_seed(async || {
+        let mut replicated = locket();
+        let guest = replicated.hosts.get_mut(&GUEST).expect("guest");
+        guest.roles.insert(Role::Replica);
+        let sim = Sim::new(replicated).await;
+        sim.configure(|locket| {
+            let guest = &mut locket.hosts.get_mut(&GUEST).expect("guest").roles;
+            guest.remove(&Role::Replica);
+            guest.insert(Role::Database);
+            let cloud = &mut locket.hosts.get_mut(&CLOUD).expect("cloud").roles;
+            cloud.remove(&Role::Database);
+        });
+        let promoted = sim.run(deploy()).await;
+        assert_matches!(promoted.exit, Ok(Exit::Converged), "{}", promoted.text);
+        assert_eq!(sim.declaration().database, GUEST);
+    });
+}
+
+#[test]
 fn the_command_learns_from_the_hosts_a_declaration_handed_to_them_alone() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
