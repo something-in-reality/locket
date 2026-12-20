@@ -42,7 +42,8 @@ pub enum Reached {
     FollowerBehind,
     /// A workload drew a change of this kind.
     Drawn(Change),
-    /// The files of a workload's change produced no declaration, so its deploy was refused
+    /// The files of a workload's change produced no declaration, or one that moves the database
+    /// to a host that is not a replica of the running declaration, so its deploy was refused
     /// before anything changed, and the change was undone.
     Invalid,
     /// A deploy of a workload's change was refused for another cause, such as a database that

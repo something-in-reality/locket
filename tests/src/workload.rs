@@ -85,6 +85,9 @@ struct Stores {
     diverged: BTreeSet<Name>,
     /// The hosts of [`Stores::diverged`] that the last change made a replica.
     rejoined: BTreeSet<Name>,
+    /// The replicas of the running declaration as the change is drawn: a promotion declares one
+    /// of them the primary, since the command refuses any other host.
+    running: Vec<Name>,
 }
 
 /// Draws from the seed the changes a person makes to the canonical locket, one at a time:
@@ -155,6 +158,7 @@ impl Workload {
     pub async fn change(&mut self, sim: &Sim) -> Change {
         self.heal(sim);
         let locket = sim.nix().locket();
+        self.stores.running = sim.declaration().replicas;
         self.before = Some((locket.clone(), self.stores.clone()));
         let possible: Vec<Change> = (Change::ALL.into_iter())
             .filter(|change| self.possible(&locket, *change))
@@ -191,7 +195,7 @@ impl Workload {
             Some(Ok(Exit::Converged)) => return,
             Some(Ok(Exit::Unfinished)) => Reached::Unfinished,
             Some(Ok(_)) => Reached::Failed,
-            Some(Err(Refusal::Manifest(_))) => {
+            Some(Err(Refusal::Manifest(_) | Refusal::Unreplicated { .. })) => {
                 if let Some((locket, stores)) = self.before.take() {
                     sim.configure(|configured| *configured = locket);
                     self.stores = stores;
@@ -227,7 +231,8 @@ impl Workload {
             Change::Placed => !Workload::placements(locket).is_empty(),
             Change::Replicated => self.followers(locket, false).next().is_some(),
             Change::Rejoined => self.followers(locket, true).next().is_some(),
-            Change::Unreplicated | Change::Promoted => replica(locket).is_some(),
+            Change::Unreplicated => replica(locket).is_some(),
+            Change::Promoted => self.promotable(locket).is_some(),
         }
     }
 
@@ -312,10 +317,17 @@ impl Workload {
         sim.configure(|configured| *configured = locket);
     }
 
+    /// Returns the replica of `locket` if the running declaration makes it one too.
+    fn promotable(&self, locket: &Locket) -> Option<Name> {
+        replica(locket).filter(|replica| self.stores.running.contains(replica))
+    }
+
     /// Declares the replica of `locket` the primary, and the primary a host with neither role,
     /// whose store may now hold events the new primary lacks.
     fn promote(&mut self, locket: &mut Locket) {
-        let replica = replica(locket).expect("a replica");
+        let replica = self
+            .promotable(locket)
+            .expect("a replica of the running declaration");
         let primary = primary(locket);
         role(locket, &primary, Role::Database, false);
         role(locket, &replica, Role::Replica, false);
@@ -323,12 +335,12 @@ impl Workload {
         self.stores.diverged.insert(primary);
     }
 
-    /// Records that `host` lost its disk: its store is empty. A lost primary's replica is declared
-    /// the primary in `locket`; a primary with no replica begins again empty, so every other
-    /// store holds events it lacks.
+    /// Records that `host` lost its disk: its store is empty. A lost primary's replica, if the
+    /// running declaration makes it one too, is declared the primary in `locket`; a primary with
+    /// no such replica begins again empty, so every other store holds events it lacks.
     fn lose(&mut self, locket: &mut Locket, host: &Name) {
         if *host == primary(locket) {
-            match replica(locket) {
+            match self.promotable(locket) {
                 Some(_) => self.promote(locket),
                 None => {
                     let others = self.stores.stored.iter().filter(|other| *other != host);
