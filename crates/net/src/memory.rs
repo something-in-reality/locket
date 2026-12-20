@@ -298,12 +298,18 @@ impl Network {
     }
 
     /// Returns `message` with each of its streams changed to end with [`Error::Cut`] once `cut`
-    /// is cancelled and to yield its chunks as the frames they cross iroh as ([`pieces`]), and
-    /// counts the bytes they carry on side `side`: 0 for a message, 1 for a response.
+    /// is cancelled, to yield its chunks as the frames they cross iroh as ([`pieces`]), and to end
+    /// at its first error, as iroh's writer ends it there; and counts the bytes they carry on side
+    /// `side`: 0 for a message, 1 for a response.
     fn carry(&self, message: Message, cut: &CancellationToken, side: usize) -> Message {
         let streams = message.streams.into_iter().map(|pipe| {
             let (shared, cut) = (self.0.clone(), cut.clone());
-            let framed = pipe.flat_map(|chunk| match chunk {
+            let ended = pipe.scan(false, |failed, chunk| {
+                let first = !*failed;
+                *failed |= chunk.is_err();
+                std::future::ready(first.then_some(chunk))
+            });
+            let framed = ended.flat_map(|chunk| match chunk {
                 Ok(chunk) => futures::stream::iter(pieces(chunk).map(Ok)).left_stream(),
                 Err(error) => futures::stream::iter([Err(error)]).right_stream(),
             });

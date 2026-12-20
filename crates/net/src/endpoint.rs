@@ -388,6 +388,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_stream_ends_at_its_first_error() {
+        for (a, b) in pairs().await {
+            let (read, chunks) = oneshot::channel();
+            answering(&b, move |mut message| {
+                let stream = message.streams.remove(0);
+                tokio::spawn(async move { drop(read.send(stream.collect::<Vec<_>>().await)) });
+                Some(Message::from(Vec::new()))
+            });
+            let ended = schema::Error::Reject("refused".into());
+            let written = [
+                Ok(Bytes::from_static(b"before")),
+                Err(ended.clone()),
+                Ok(Bytes::from_static(b"after")),
+            ];
+            let message = Message {
+                value: Vec::new(),
+                streams: vec![futures::stream::iter(written).boxed()],
+            };
+            let called = timeout(STEP, a.call(b.id(), message)).await;
+            assert_matches!(called, Ok(Ok(_)), "the call is answered in time");
+            let chunks = timeout(STEP, chunks).await;
+            let chunks = chunks
+                .expect("the stream is read in time")
+                .expect("the stream is read");
+            assert_eq!(chunks, [Ok(Bytes::from_static(b"before")), Err(ended)]);
+        }
+    }
+
+    #[tokio::test]
     async fn an_endpoint_that_closed_reaches_no_peer_for_now() {
         for (a, b) in pairs().await {
             a.close().await;
