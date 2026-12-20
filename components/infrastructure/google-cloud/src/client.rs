@@ -190,7 +190,7 @@ impl Client {
 
     /// Returns every object in the list at `url`, reading it page by page. `page` extracts the
     /// items and the next page token from each page.
-    async fn pages<P: DeserializeOwned, T>(
+    pub(crate) async fn pages<P: DeserializeOwned, T>(
         &self,
         url: &str,
         page: impl Fn(P) -> (Vec<T>, Option<String>),

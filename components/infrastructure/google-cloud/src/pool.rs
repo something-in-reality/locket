@@ -31,7 +31,7 @@ use crate::client::STORAGE;
 use crate::error::{Error, Result};
 use crate::machine::Locket;
 use crate::project::Project;
-use crate::wire::Longrunning;
+use crate::wire::{Longrunning, Providers};
 
 /// The kind of the pool, as a plan names it.
 pub(crate) const POOL: &str = "pool";
@@ -219,16 +219,17 @@ fn listed_provider(listed: &Value) -> Option<(String, Provider)> {
     Some((id.to_owned(), provider))
 }
 
-/// Returns the providers of the pool of `project` by id, and the ids of its deleted providers.
+/// Returns the providers of the pool of `project` by id, and the ids of its deleted providers,
+/// reading their list page by page.
 async fn providers(project: &Project) -> Result<(BTreeMap<String, Provider>, BTreeSet<String>)> {
     let url = format!("{}/providers?showDeleted=true", pool_url(project));
-    let listed: Value = project.client().call(Method::GET, &url, None).await?;
-    let listed = (listed["workloadIdentityPoolProviders"]
-        .as_array()
-        .into_iter())
-    .flatten();
-    let (deleted, providers): (Vec<&Value>, Vec<&Value>) =
-        listed.partition(|provider| provider["state"] == "DELETED");
+    let listed = project.client().pages(&url, |page: Providers| {
+        (page.workload_identity_pool_providers, page.next_page_token)
+    });
+    let listed = listed.await?;
+    let (deleted, providers): (Vec<&Value>, Vec<&Value>) = listed
+        .iter()
+        .partition(|provider| provider["state"] == "DELETED");
     let deleted = (deleted.into_iter())
         .filter_map(listed_provider)
         .map(|(id, _)| id)

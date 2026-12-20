@@ -126,6 +126,15 @@ impl Operation {
     }
 }
 
+/// A page of a list of a workload identity pool's providers, each as Google returns it.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Providers {
+    #[serde(default)]
+    pub(crate) workload_identity_pool_providers: Vec<serde_json::Value>,
+    pub(crate) next_page_token: Option<String>,
+}
+
 /// An operation of Workload Identity Federation's API, a `google.longrunning.Operation`.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Longrunning {
