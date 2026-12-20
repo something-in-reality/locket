@@ -14,7 +14,7 @@ world nixos {
     import locket:kernel/host@3.0.0;
     import locket:kernel/identity@3.0.0;
     import locket:kernel/proc@3.0.0;
-    import locket:nix/cache@4.0.0;
+    import locket:nix/cache@4.1.0;
 
     export wasi:cli/run@0.3.2;
 }

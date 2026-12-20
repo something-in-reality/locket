@@ -1,9 +1,12 @@
 //! The decisions of a builder, as pure functions of the declaration and the builds it reads: the
 //! command that realises a derivation, whether a path missing from its store is built ([`next`]),
-//! and how a request for that path is answered ([`answer`]), with each [`Refusal`] typed.
+//! how a request for that path is answered ([`answer`]), with each [`Refusal`] typed, and which
+//! builders are asked for a path it neither holds nor builds ([`others`]).
 
-use locket::schema::Transient;
-use locket::schema::declaration::Built;
+use std::collections::BTreeSet;
+
+use locket::schema::declaration::{Built, Declaration};
+use locket::schema::{Name, Transient};
 use locket::schema::nix::{Build, BuildError, BuildStage, Derivation, StorePath};
 use system::{Due, due};
 
@@ -146,12 +149,22 @@ pub(crate) fn answer(
     }
 }
 
+/// Returns the builders that the builder `host` asks for a path its store lacks and it does not
+/// build: the builder of each platform of `declaration` ([`Declaration::builder`]) other than
+/// `host`, by name.
+pub(crate) fn others<'a>(declaration: &'a Declaration, host: &Name) -> BTreeSet<&'a Name> {
+    let platforms = (declaration.builders.iter()).flat_map(|builder| &builder.platforms);
+    let builders = platforms.filter_map(|platform| declaration.builder(*platform));
+    let others = builders.map(|builder| &builder.host);
+    others.filter(|builder| *builder != host).collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use locket::schema::declaration::{Declaration, Platform};
+    use locket::schema::declaration::{Builder, Platform};
     use locket::schema::kernel::Exit;
     use locket::schema::nix::Exited;
-    use locket::schema::test::{CLOUD, built, declaration, path};
+    use locket::schema::test::{CLOUD, GUEST, LAPTOP, built, declaration, path};
 
     use super::*;
 
@@ -264,5 +277,24 @@ mod tests {
         let derivation = built("site", Platform::Aarch64Linux).derivation;
         let realised = format!("{}^*", derivation.path);
         assert_eq!(arguments(&derivation), ["build", "--no-link", &realised]);
+    }
+
+    #[test]
+    fn a_builder_asks_the_first_builder_of_each_platform_but_itself() {
+        let mut declaration = declaration();
+        let linux = BTreeSet::from([Platform::Aarch64Linux]);
+        let key = declaration.builders[0].key.clone();
+        let first = Builder {
+            host: CLOUD,
+            platforms: linux,
+            key,
+        };
+        declaration.builders.insert(0, first);
+        let asked = [CLOUD, GUEST, LAPTOP].map(|host| {
+            let others = others(&declaration, &host).into_iter();
+            others.cloned().collect::<Vec<_>>()
+        });
+        let expected = [vec![LAPTOP], vec![CLOUD, LAPTOP], vec![CLOUD]];
+        assert_eq!(asked, expected);
     }
 }

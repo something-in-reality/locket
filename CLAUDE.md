@@ -395,7 +395,10 @@ output.
 builder realises what the declaration lists for the platforms it builds, records each build, and
 serves its store as a nix binary cache, `locket:nix/cache`: each path's narinfo, signed by an
 ed25519 key it derives through `locket:kernel/identity` and whose public half the declaration
-names, and its NAR. A host follows the narinfos of what it lacks through their references,
+names, and its NAR. A path its store lacks and it does not build, it asks of the builder of each
+other platform through `locket:nix/peer`, served from that builder's store alone, and answers with
+the first narinfo or NAR one has; so a host's request reaches the builder that builds each path,
+whichever builder its route leads to. A host follows the narinfos of what it lacks through their references,
 writes the NARs it lacks to a binary cache in a directory, and adds them with `nix copy`, which
 checks each signature against the builders' keys. A builder adds what it is sent through
 `locket:nix/copy` with `nix copy` too, requiring on each object that is not content-addressed the

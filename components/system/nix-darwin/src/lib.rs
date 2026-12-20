@@ -148,7 +148,7 @@ mod bindings {
             "locket:kernel/host@3.0.0": ::locket::host,
             "locket:kernel/identity@3.0.0": ::locket::identity,
             "locket:kernel/proc@3.0.0": ::locket::proc,
-            "locket:nix/cache@4.0.0": ::system::store::nix::cache,
+            "locket:nix/cache@4.1.0": ::system::store::nix::cache,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,

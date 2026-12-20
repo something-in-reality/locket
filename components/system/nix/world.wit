@@ -6,6 +6,8 @@ package locket:nix-component;
 /// `locket.build.v3` through `locket:database`. It serves its store as a binary cache through `locket:nix/cache` to the
 /// hosts that fetch from it, each narinfo signed by the key it derives through
 /// `locket:kernel/identity`, and takes what the operator copies to it through `locket:nix/copy`.
+/// What its store lacks and it does not build, it asks of the builder of each other platform
+/// through `locket:nix/peer`, which it serves to them in turn from its own store.
 world nix {
     import wasi:filesystem/preopens@0.3.2;
     import wasi:config/store@0.2.0-rc.1;
@@ -13,8 +15,10 @@ world nix {
     import locket:kernel/host@3.0.0;
     import locket:kernel/proc@3.0.0;
     import locket:kernel/identity@3.0.0;
+    import locket:nix/peer@4.1.0;
 
     export wasi:cli/run@0.3.2;
-    export locket:nix/cache@4.0.0;
-    export locket:nix/copy@4.0.0;
+    export locket:nix/cache@4.1.0;
+    export locket:nix/copy@4.1.0;
+    export locket:nix/peer@4.1.0;
 }

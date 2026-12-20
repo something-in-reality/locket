@@ -18,9 +18,14 @@
 //! key the component derives through `locket:kernel/identity` for `nix-cache`, under the name the
 //! newest declaration ([`locket::declared`]) gives the builder's key; its NAR is
 //! `nix-store --dump`'s. A request for a path missing from the store is answered as
-//! `build::answer` decides under the newest declaration: no narinfo for a path the builder does
-//! not build; `retry` while the path is being built, if no declaration has been received, or if
-//! the requester's declaration is newer; and `reject` once its build has failed. It also exports
+//! `build::answer` decides under the newest declaration: `retry` while the path is being built,
+//! if no declaration has been received, or if the requester's declaration is newer; and `reject`
+//! once its build has failed. A path it neither holds nor builds is asked, through
+//! `locket:nix/peer`, of the builder of each platform this builder is not the builder of
+//! (`build::others`), by the rule that decides who builds; the first narinfo or NAR one answers
+//! is the answer, and there is no narinfo where none holds or builds the path. It serves
+//! `locket:nix/peer` from its own store alone, so a request is asked of another builder at most
+//! once. It also exports
 //! `locket:nix/copy`, through which the command adds to the store: it writes what it is sent to a
 //! [`Cache`] and adds it with `nix copy`, which requires each object's signature by the key the
 //! newest declaration names as its `operator_key`, so only the operator adds to the store.
@@ -31,6 +36,8 @@ use std::sync::Arc;
 
 use bindings::exports::locket::nix::cache::{self as served, Contents};
 use bindings::exports::locket::nix::copy;
+use bindings::exports::locket::nix::peer as peered;
+use bindings::locket::nix::peer;
 use bindings::exports::wasi::cli::run;
 use locket::Declared;
 use locket::declared;
@@ -45,6 +52,7 @@ use locket::{Topic, setting};
 use system::cache::Cache;
 use system::log::{nix, output};
 use system::{Result, store};
+use wit_bindgen::StreamResult;
 use zeroize::Zeroizing;
 
 use crate::build::{Act, BUILT, Refusal};
@@ -52,7 +60,11 @@ use crate::build::{Act, BUILT, Refusal};
 /// The name of the [`Cache`] that the operator's objects are written to.
 const ADDED: &str = "add";
 
-/// The component: it exports `wasi:cli/run`, `locket:nix/cache` and `locket:nix/copy`.
+/// The most bytes of a NAR that a relayed NAR reads at once.
+const CHUNK: usize = 64 * 1024;
+
+/// The component: it exports `wasi:cli/run`, `locket:nix/cache`, `locket:nix/copy` and
+/// `locket:nix/peer`.
 struct Nix;
 
 impl run::Guest for Nix {
@@ -147,31 +159,54 @@ impl served::Guest for Nix {
         let path: StorePath = path.parse()?;
         let host: Name = setting(locket::schema::setting::HOST)?;
         let declared = declared().ok_or(Refusal::Undeclared)?;
-        if !store::missing(std::slice::from_ref(&path))
-            .await?
-            .is_empty()
-        {
-            refused(&declared, &host, serial, &path).await?;
-            return Ok(None);
+        if let Some(narinfo) = narinfo(&declared, &host, serial, &path).await? {
+            return Ok(Some(narinfo));
         }
-        let builders = &declared.declaration.builders;
-        let builder = builders.iter().find(|builder| builder.host == host);
-        let builder = builder.ok_or(Refusal::Unbuilding {
-            current: declared.envelope.serial,
-            serial,
-        })?;
-        let registered = store::registrations(std::slice::from_ref(&path)).await?;
-        let mut narinfo = registered
-            .into_iter()
-            .find(|narinfo| narinfo.path == path)
-            .ok_or(Refusal::Absent { path })?;
-        let secret = Zeroizing::new(identity::derive(Purpose::NixCache).await?);
-        let secret: &[u8; 32] = secret.as_slice().try_into().map_err(|_| Refusal::Keyless)?;
-        narinfo.sign(&builder.key.name, secret);
-        Ok(Some(narinfo.to_string()))
+        let mut refusal = None;
+        for builder in build::others(&declared.declaration, &host) {
+            match peer::narinfo(builder.to_string(), serial, path.to_string()).await {
+                Ok(Some(narinfo)) => return Ok(Some(narinfo)),
+                Ok(None) => {}
+                Err(error) => drop(refusal.get_or_insert(error)),
+            }
+        }
+        refusal.map_or(Ok(None), Err)
     }
 
     async fn nar(path: String) -> std::result::Result<Contents, Error> {
+        let path: StorePath = path.parse()?;
+        if store::missing(std::slice::from_ref(&path))
+            .await?
+            .is_empty()
+        {
+            return nar(&path).await;
+        }
+        let host: Name = setting(locket::schema::setting::HOST)?;
+        let declared = declared().ok_or(Refusal::Undeclared)?;
+        let mut refusal = Error::from(Refusal::Absent { path: path.clone() });
+        for builder in build::others(&declared.declaration, &host) {
+            match peer::nar(builder.to_string(), path.to_string()).await {
+                Ok(contents) => return Ok(relayed(contents)),
+                Err(error) => refusal = error,
+            }
+        }
+        Err(refusal)
+    }
+}
+
+impl peered::Guest for Nix {
+    async fn narinfo(
+        _host: String,
+        serial: u64,
+        path: String,
+    ) -> std::result::Result<Option<String>, Error> {
+        let path: StorePath = path.parse()?;
+        let host: Name = setting(locket::schema::setting::HOST)?;
+        let declared = declared().ok_or(Refusal::Undeclared)?;
+        narinfo(&declared, &host, serial, &path).await
+    }
+
+    async fn nar(_host: String, path: String) -> std::result::Result<Contents, Error> {
         let path: StorePath = path.parse()?;
         if !store::missing(std::slice::from_ref(&path))
             .await?
@@ -179,13 +214,51 @@ impl served::Guest for Nix {
         {
             return Err(Refusal::Absent { path }.into());
         }
-        let (content, child) = store::dump(&path).await?;
-        let (end, ended) = bindings::wit_future::new::<std::result::Result<(), Error>>(cut);
-        wit_bindgen::spawn_local(async move {
-            drop(end.write(child.wait().await.map_err(Error::from)).await);
-        });
-        Ok((content, ended))
+        nar(&path).await
     }
+}
+
+/// Returns the narinfo of `path` in the store of the builder `host`, signed by its key, or the
+/// refusal of a request for it sent under the declaration of `serial` ([`refused`]): nothing
+/// where the store lacks `path` and `host` does not build it.
+async fn narinfo(
+    declared: &Declared,
+    host: &Name,
+    serial: u64,
+    path: &StorePath,
+) -> std::result::Result<Option<String>, Error> {
+    if !store::missing(std::slice::from_ref(path))
+        .await?
+        .is_empty()
+    {
+        refused(declared, host, serial, path).await?;
+        return Ok(None);
+    }
+    let builders = &declared.declaration.builders;
+    let builder = builders.iter().find(|builder| builder.host == *host);
+    let builder = builder.ok_or(Refusal::Unbuilding {
+        current: declared.envelope.serial,
+        serial,
+    })?;
+    let registered = store::registrations(std::slice::from_ref(path)).await?;
+    let mut narinfo = registered
+        .into_iter()
+        .find(|narinfo| narinfo.path == *path)
+        .ok_or_else(|| Refusal::Absent { path: path.clone() })?;
+    let secret = Zeroizing::new(identity::derive(Purpose::NixCache).await?);
+    let secret: &[u8; 32] = secret.as_slice().try_into().map_err(|_| Refusal::Keyless)?;
+    narinfo.sign(&builder.key.name, secret);
+    Ok(Some(narinfo.to_string()))
+}
+
+/// Returns the NAR of `path`, which the store holds, as `nix-store --dump` writes it.
+async fn nar(path: &StorePath) -> std::result::Result<Contents, Error> {
+    let (content, child) = store::dump(path).await?;
+    let (end, ended) = bindings::wit_future::new::<std::result::Result<(), Error>>(cut);
+    wit_bindgen::spawn_local(async move {
+        drop(end.write(child.wait().await.map_err(Error::from)).await);
+    });
+    Ok((content, ended))
 }
 
 impl copy::Guest for Nix {
@@ -250,6 +323,27 @@ async fn refused(
     Ok(build::answer(current, serial, &act, path)?)
 }
 
+/// Returns `contents`, another builder's NAR, as this component's own: each chunk of its stream,
+/// then its end, copied as they arrive.
+fn relayed((mut nar, end): Contents) -> Contents {
+    let (mut writer, reader) = bindings::wit_stream::new::<u8>();
+    let (ended, returned) = bindings::wit_future::new::<std::result::Result<(), Error>>(cut);
+    wit_bindgen::spawn_local(async move {
+        loop {
+            let (result, chunk) = nar.read(Vec::with_capacity(CHUNK)).await;
+            if !writer.write_all(chunk).await.is_empty() {
+                return;
+            }
+            if matches!(result, StreamResult::Dropped | StreamResult::Cancelled) {
+                break;
+            }
+        }
+        drop(writer);
+        drop(ended.write(end.await).await);
+    });
+    (reader, returned)
+}
+
 /// Returns the result of a NAR whose program ended without writing its result.
 fn cut() -> std::result::Result<(), Error> {
     Err(Refusal::Cut.into())
@@ -279,6 +373,7 @@ mod bindings {
             "locket:kernel/host@3.0.0": ::locket::host,
             "locket:kernel/proc@3.0.0": ::locket::proc,
             "locket:kernel/identity@3.0.0": ::locket::identity,
+            "locket:nix/peer@4.1.0": generate,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,

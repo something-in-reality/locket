@@ -575,7 +575,7 @@ mod tests {
 
                 world types {
                     import locket:kernel/host@3.0.0;
-                    import locket:nix/cache@4.0.0;
+                    import locket:nix/cache@4.1.0;
                 }
             "#,
             path: ["../locket/wit"],

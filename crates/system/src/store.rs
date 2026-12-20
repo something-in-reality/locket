@@ -33,13 +33,13 @@ mod bindings {
             package locket:nix-cache;
 
             world nix-cache {
-                import locket:nix/cache@4.0.0;
+                import locket:nix/cache@4.1.0;
             }
         "#,
         path: ["../locket/wit"],
         with: {
             "locket:kernel/types@3.0.0": ::locket::types,
-            "locket:nix/cache@4.0.0": generate,
+            "locket:nix/cache@4.1.0": generate,
         },
     });
 }

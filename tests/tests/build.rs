@@ -151,6 +151,26 @@ fn a_host_fetches_what_it_lacks_from_its_builder() {
 }
 
 #[test]
+fn a_host_fetches_an_app_from_the_builder_of_the_apps_platform() {
+    each_seed(async || {
+        let sim = Sim::new(locket()).await;
+        sim.configure(|locket| {
+            let site = locket.apps.get_mut(&SITE).expect("the app `site`");
+            site.hosts.push(LAPTOP);
+        });
+        sim.deploy().await;
+        let declaration = sim.declaration();
+        let site = declaration.components[&SITE].built().expect("an app");
+        let builder = declaration.builder(site.derivation.platform);
+        let builder = builder.expect("a builder of the app's platform");
+        assert_eq!(
+            (&builder.host, sim.nix().holds(&LAPTOP, &site.path)),
+            (&GUEST, true)
+        );
+    });
+}
+
+#[test]
 fn a_builder_roots_what_it_makes_and_unroots_the_rest() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
