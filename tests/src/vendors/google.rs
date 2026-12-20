@@ -30,8 +30,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    Google, NUMBER, PROJECT, SERVICE_ACCOUNT_KEY, TOKEN_URI, absent, answer, body, empty, invalid,
-    service_account,
+    Google, NUMBER, PROJECT, Refusal, SERVICE_ACCOUNT_KEY, TOKEN_URI, absent, answer, body, empty,
+    invalid, paged, service_account,
 };
 
 /// The grant type of a JWT assertion (RFC 7523 section 2.1).
@@ -54,6 +54,41 @@ pub(super) fn unauthenticated() -> http::Response<Bytes> {
         StatusCode::UNAUTHORIZED,
         &json!({ "error": { "code": 401, "message": message, "status": "UNAUTHENTICATED" } }),
     )
+}
+
+/// Returns Google's response to `request` when it is refused with `refusal`: Cloud Storage's XML
+/// API answers with its own errors, and every other API with Google's JSON error. A rate limit is
+/// `429 Too Many Requests` with the status `RESOURCE_EXHAUSTED`, or Compute Engine's `403
+/// Forbidden` with the reason `rateLimitExceeded`. Neither has a `Retry-After`.
+pub(super) fn declined(request: &http::Request<Bytes>, refusal: Refusal) -> http::Response<Bytes> {
+    let path = request.uri().path();
+    let xml = request.uri().host() == Some("storage.googleapis.com")
+        && !(path.starts_with("/storage/") || path.starts_with("/upload/"));
+    match refusal {
+        Refusal::Limited { .. } if xml => failed(StatusCode::TOO_MANY_REQUESTS, "SlowDown"),
+        Refusal::Unavailable if xml => {
+            failed(StatusCode::SERVICE_UNAVAILABLE, "ServiceUnavailable")
+        }
+        Refusal::Limited {
+            forbidden: true, ..
+        } => {
+            let message = "Rate Limit Exceeded";
+            let reason = json!({ "message": message, "domain": "usageLimits", "reason": "rateLimitExceeded" });
+            let error = json!({ "code": 403, "message": message, "errors": [reason] });
+            answer(StatusCode::FORBIDDEN, &json!({ "error": error }))
+        }
+        Refusal::Limited { .. } => {
+            let message =
+                "Quota exceeded for quota metric 'Queries' and limit 'Queries per minute'";
+            let error = json!({ "code": 429, "message": message, "status": "RESOURCE_EXHAUSTED" });
+            answer(StatusCode::TOO_MANY_REQUESTS, &json!({ "error": error }))
+        }
+        Refusal::Unavailable => {
+            let message = "The service is currently unavailable.";
+            let error = json!({ "code": 503, "message": message, "status": "UNAVAILABLE" });
+            answer(StatusCode::SERVICE_UNAVAILABLE, &json!({ "error": error }))
+        }
+    }
 }
 
 /// Returns the OAuth 2.0 error `error` rejecting a grant, with `description`.
@@ -302,9 +337,10 @@ impl Google {
                     .filter(|((of, _), provider)| of == pool && (shown || active(provider)))
                     .map(|(_, provider)| provider)
                     .collect();
+                let (listed, next) = paged(&self.failures, request, listed);
                 answer(
                     StatusCode::OK,
-                    &json!({ "workloadIdentityPoolProviders": listed }),
+                    &json!({ "workloadIdentityPoolProviders": listed, "nextPageToken": next }),
                 )
             }
             (Method::GET, [pool, "providers", provider]) => {

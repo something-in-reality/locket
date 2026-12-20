@@ -92,7 +92,7 @@ use crate::hosts::{Hosts, Parts};
 use crate::internet::{CLIENTS, Internet, Net, Vendors};
 use crate::programs::Programs;
 use crate::terminal::Terminal;
-use crate::vendors::{Cloudflare, Github, Google};
+use crate::vendors::{Cloudflare, Failures, Github, Google};
 
 /// The canonical locket, and the parts a test builds a locket of.
 pub use manifest::test::{app, guest, host, locket, machine};
@@ -431,9 +431,18 @@ impl Builder {
         let every: Vec<Name> = configured.hosts.keys().cloned().collect();
         let vendors = Arc::new(Vendors {
             dns: Mutex::default(),
-            cloudflare: Mutex::new(Cloudflare::default()),
-            google: Mutex::new(Google::default()),
-            github: Mutex::new(Github::default()),
+            cloudflare: Mutex::new(Cloudflare {
+                failures: Failures::new(seed, "cloudflare"),
+                ..Cloudflare::default()
+            }),
+            google: Mutex::new(Google {
+                failures: Failures::new(seed, "google"),
+                ..Google::default()
+            }),
+            github: Mutex::new(Github {
+                failures: Failures::new(seed, "github"),
+                ..Github::default()
+            }),
             acme: Arc::new(Directory::new(self.acme, seed)),
         });
         let net = Arc::new(Net::default());

@@ -641,7 +641,10 @@ diagnostics, and the standard library's documentation.
   as nix evaluates `locket.nix`, a typed value (the canonical one is `manifest::test::locket`),
   as it gives a host's evaluation, and the `Sim` starts with the command's own deploy. Nix, each
   machine, the internet, each vendor and ACME are typed stand-ins that are always present; a test
-  changes their state and inspects what they did.
+  changes their state and inspects what they did. A vendor's stand-in fails as the vendor does
+  where a test sets it to (`tests::vendors::Failing`): it refuses requests for their rate (429,
+  with `Retry-After` where the vendor sends one) or as unavailable (503), pages its listings, and
+  leaves Compute Engine's operations running for some polls.
 - Time is the kernel's clock over tokio's paused clock, and every key, address, fault and delay
   is derived from one seed. A test sleeps to let time pass and never advances the clock
   directly. Each test runs with several seeds, and a failure reports the seed that reproduces it.

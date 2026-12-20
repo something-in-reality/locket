@@ -3,12 +3,13 @@
 
 use std::assert_matches;
 
+use http::Method;
 use manifest::{Bucket, Locket};
 use schema::provider::{Account, bucket};
-use schema::test::CLOUD;
+use schema::test::{CLOUD, GUEST};
 use schema::{Hostname, Name, Placement, Site};
 use serde_json::{Value, json};
-use tests::vendors::{OWNER, PROJECT, ZONE};
+use tests::vendors::{Failed, Failing, OWNER, PROJECT, ZONE};
 use tests::{Builder, Exit, Sim, Verb, each_seed, locket, machine};
 
 /// The provider of the project [`PROJECT`].
@@ -135,5 +136,140 @@ fn a_project_with_no_bucket_is_asked_nothing_of_resource_manager() {
         let access = operator.request::<bucket::Access>(&google, access);
         assert_eq!(access.await.expect("no access").value, Vec::new());
         assert_eq!(sim.google().numbered, 0);
+    });
+}
+
+/// A vendor's stand-in, as a test of its failures uses it.
+struct Vendor {
+    /// Sets how the vendor fails.
+    fail: fn(&Sim, Failing),
+    /// Returns each request that the vendor applied and that is not a read.
+    writes: fn(&Sim) -> Vec<(Method, String)>,
+    /// Returns what the vendor's failures did.
+    failed: fn(&Sim) -> Failed,
+}
+
+/// Cloudflare's stand-in.
+const CLOUDFLARE: Vendor = Vendor {
+    fail: |sim, failing| sim.cloudflare().fail(failing),
+    writes: |sim| sim.cloudflare().writes(),
+    failed: |sim| sim.cloudflare().failed(),
+};
+
+/// GitHub's stand-in.
+const GITHUB: Vendor = Vendor {
+    fail: |sim, failing| sim.github().fail(failing),
+    writes: |sim| sim.github().writes(),
+    failed: |sim| sim.github().failed(),
+};
+
+/// Google's stand-in.
+const GOOGLE_CLOUD: Vendor = Vendor {
+    fail: |sim, failing| sim.google().fail(failing),
+    writes: |sim| sim.google().writes(),
+    failed: |sim| sim.google().failed(),
+};
+
+/// Returns the lines of a plan of `sim`'s locket that change something.
+async fn planned(sim: &Sim) -> Vec<String> {
+    let diff = sim.run(Verb::Diff { locket: None }).await;
+    assert_matches!(diff.exit, Ok(Exit::Converged), "{diff:?}");
+    let marks = ['+', '-', '~', '±'];
+    let changes = diff.text.lines().filter(|line| line.starts_with(marks));
+    changes.map(str::to_owned).collect()
+}
+
+/// Returns whether each of `writes` is among `planned`, as often as it appears there at most.
+fn within(writes: &[(Method, String)], planned: &[(Method, String)]) -> bool {
+    let mut left = planned.to_vec();
+    writes.iter().all(|write| {
+        let found = left.iter().position(|planned| planned == write);
+        found.map(|at| left.remove(at)).is_some()
+    })
+}
+
+/// Deploys the locket of the simulation that `start` starts undeclared, once where `vendor` does
+/// not fail and once where it fails as drawn from the seed ([`Failing::drawn`]). Asserts that the
+/// deploy through the failures converges, writes to the vendor only what the other deploy wrote,
+/// and leaves nothing to plan, and that the vendor refused a request, paged a listing and, where
+/// `operated`, answered a poll of a running operation.
+async fn converges_through(vendor: &Vendor, operated: bool, start: impl AsyncFn() -> Sim) {
+    let calm = start().await;
+    calm.deploy().await;
+    let written = (vendor.writes)(&calm);
+    drop(calm);
+    let sim = start().await;
+    (vendor.fail)(&sim, Failing::drawn(sim.seed()));
+    sim.deploy().await;
+    let writes = (vendor.writes)(&sim);
+    assert!(within(&writes, &written), "{writes:?} beyond {written:?}");
+    assert_eq!(planned(&sim).await, Vec::<String>::new());
+    let failed = (vendor.failed)(&sim);
+    let polled = !operated || failed.running > 0;
+    assert!(
+        failed.refused > 0 && failed.paged > 0 && polled,
+        "{failed:?}"
+    );
+}
+
+#[test]
+fn a_deploy_through_cloudflares_failures_converges_and_writes_only_its_plan() {
+    each_seed(async || {
+        converges_through(&CLOUDFLARE, false, async || {
+            let sim = accounts(locket()).undeclared().start().await;
+            for (at, name) in ["a", "b", "c"].into_iter().enumerate() {
+                let name = format!("{name}.example.org");
+                let address = format!("192.0.2.{}", at + 1);
+                sim.cloudflare().add("A", &name, &address, None);
+            }
+            sim
+        })
+        .await;
+    });
+}
+
+#[test]
+fn a_deploy_through_githubs_failures_converges_and_writes_only_its_plan() {
+    each_seed(async || {
+        converges_through(&GITHUB, false, async || {
+            let sim = accounts(locket()).undeclared().start().await;
+            for login in ["bob", "carol"] {
+                let member = "member".to_owned();
+                sim.github().members.insert(login.to_owned(), member);
+            }
+            sim.github().add("old", false);
+            sim.github().add("older", true);
+            sim
+        })
+        .await;
+    });
+}
+
+#[test]
+fn a_deploy_through_googles_failures_converges_and_writes_only_its_plan() {
+    each_seed(async || {
+        converges_through(&GOOGLE_CLOUD, true, async || {
+            let bucket = |name: &str| Bucket {
+                vendor: GOOGLE.clone(),
+                account: PROJECT.to_owned(),
+                directory: format!("/run/secrets/buckets/{name}"),
+                path: format!("buckets/{name}"),
+            };
+            let (backup, archive) = (bucket("backup"), bucket("archive"));
+            let sim = accounts(configured("australia-southeast1-b"))
+                .evaluate(&CLOUD, move |evaluation| {
+                    evaluation.buckets.insert("backup".to_owned(), backup);
+                })
+                .evaluate(&GUEST, move |evaluation| {
+                    evaluation.buckets.insert("archive".to_owned(), archive);
+                })
+                .undeclared()
+                .start()
+                .await;
+            let other = json!({ "name": "other", "location": "US", "storageClass": "STANDARD" });
+            sim.google().buckets.insert("other".to_owned(), other);
+            sim
+        })
+        .await;
     });
 }

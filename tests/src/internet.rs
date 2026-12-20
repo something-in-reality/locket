@@ -373,19 +373,20 @@ impl Internet {
     /// none.
     fn answer(&self, request: &http::Request<Bytes>) -> Option<http::Response<Bytes>> {
         let vendors = &self.vendors;
+        let hosts = self.hosts.upgrade()?;
+        let now = hosts.clock.now();
         match Vendor::of(request.uri().host()?)? {
             Vendor::Acme => Some(Arc::clone(&vendors.acme).answer(request, &self.net)),
-            Vendor::Cloudflare => Some(vendors.cloudflare.lock().answer(request)),
-            Vendor::Github => Some(vendors.github.lock().answer(request)),
+            Vendor::Cloudflare => Some(vendors.cloudflare.lock().answer(request, now)),
+            Vendor::Github => Some(vendors.github.lock().answer(request, now)),
             Vendor::Google => {
-                let hosts = self.hosts.upgrade()?;
                 let mut google = vendors.google.lock();
                 let instances = |google: &Google| -> Vec<String> {
                     let instances = google.compute.get("instances").into_iter().flatten();
                     instances.map(|(name, _)| name.clone()).collect()
                 };
                 let before = instances(&google);
-                let answer = google.answer(request, hosts.clock.now());
+                let answer = google.answer(request, now);
                 let prefix = format!("{}-", hosts.locket);
                 let after = instances(&google);
                 let created = after.iter().filter(|instance| !before.contains(instance));

@@ -9,10 +9,14 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::{Method, StatusCode, header};
+use http::{HeaderValue, Method, StatusCode, header};
 use schema::Name;
 use serde_json::{Value, json};
 
+pub use failing::{Failed, Failing};
+pub(crate) use failing::{Failures, Refusal};
+
+mod failing;
 mod google;
 
 /// The zone in the Cloudflare account.
@@ -125,6 +129,26 @@ pub(crate) fn body(request: &http::Request<Bytes>) -> Value {
     serde_json::from_slice(request.body()).unwrap_or_default()
 }
 
+/// Returns `response` with the header `name` set to `value`.
+pub(crate) fn with(
+    mut response: http::Response<Bytes>,
+    name: impl header::IntoHeaderName,
+    value: &str,
+) -> http::Response<Bytes> {
+    let value = HeaderValue::from_str(value).expect("a header's value");
+    response.headers_mut().insert(name, value);
+    response
+}
+
+/// Returns the query parameter `name` of `request` as a number, or `None` if it has none.
+fn numbered(request: &http::Request<Bytes>, name: &str) -> Option<usize> {
+    let query = request.uri().query().unwrap_or_default();
+    let mut pairs = url::form_urlencoded::parse(query.as_bytes());
+    pairs
+        .find(|(key, _)| key == name)
+        .and_then(|(_, value)| value.parse().ok())
+}
+
 /// A Cloudflare account.
 ///
 /// It contains the zones by id, with [`ZONE`] as `z1`; their records, each with its zone's id;
@@ -146,6 +170,7 @@ pub struct Cloudflare {
     pub requests: Vec<(Method, String)>,
     /// The body of each write, in order.
     pub bodies: Vec<Value>,
+    pub(crate) failures: Failures,
 }
 
 impl Default for Cloudflare {
@@ -158,6 +183,7 @@ impl Default for Cloudflare {
             next: 0,
             requests: Vec::new(),
             bodies: Vec::new(),
+            failures: Failures::default(),
         }
     }
 }
@@ -171,8 +197,51 @@ impl Cloudflare {
         self.records.push(record);
     }
 
-    /// Responds to `request` as Cloudflare's API does.
-    pub(crate) fn answer(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
+    /// Fails as `failing` configures from now on.
+    pub fn fail(&mut self, failing: Failing) {
+        self.failures.set(failing);
+    }
+
+    /// Returns what the account's failures did.
+    #[must_use]
+    pub fn failed(&self) -> Failed {
+        self.failures.failed()
+    }
+
+    /// Responds to `request` at `now`, measured from the Unix epoch, as Cloudflare's API does. A
+    /// request that its failures refuse is not read.
+    pub(crate) fn answer(
+        &mut self,
+        request: &http::Request<Bytes>,
+        now: Duration,
+    ) -> http::Response<Bytes> {
+        if let Some(refusal) = self.failures.refusal(now) {
+            let (status, code, message) = match refusal {
+                Refusal::Limited { .. } => (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    971,
+                    "Please wait and consider throttling your request speed",
+                ),
+                Refusal::Unavailable => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    10000,
+                    "Service Unavailable",
+                ),
+            };
+            let errors = json!([{ "code": code, "message": message }]);
+            let refused = answer(
+                status,
+                &json!({ "success": false, "errors": errors, "result": null }),
+            );
+            return match refusal {
+                Refusal::Limited { after, .. } => with(
+                    refused,
+                    header::RETRY_AFTER,
+                    &Refusal::seconds(after).to_string(),
+                ),
+                Refusal::Unavailable => refused,
+            };
+        }
         let path = request
             .uri()
             .path()
@@ -197,8 +266,18 @@ impl Cloudflare {
                 &json!({ "success": true, "errors": [], "result": result }),
             )
         };
+        let number = numbered(request, "page").unwrap_or(1).max(1);
+        let failures = &self.failures;
         let list = |result: Vec<Value>| {
-            let body = json!({ "success": true, "errors": [], "result": result, "result_info": { "total_pages": 1 } });
+            let size = failures.size();
+            let pages = match size {
+                usize::MAX => 1,
+                size => result.len().div_ceil(size).max(1),
+            };
+            let (result, _) = failures.page(result, (number - 1).saturating_mul(size));
+            let info = json!({ "page": number, "total_pages": pages });
+            let body =
+                json!({ "success": true, "errors": [], "result": result, "result_info": info });
             answer(StatusCode::OK, &body)
         };
         let segments: Vec<&str> = path.split('/').collect();
@@ -330,6 +409,10 @@ pub struct Google {
     /// Each access token issued by the OAuth 2.0 token endpoint or the Security Token Service,
     /// with the principal it was issued to.
     pub(crate) tokens: BTreeMap<String, String>,
+    /// Each Compute Engine operation, by its name: its link, and the polls for which it is still
+    /// `RUNNING`.
+    pub(crate) operations: BTreeMap<String, (String, u32)>,
+    pub(crate) failures: Failures,
 }
 
 /// The link of the project in Compute Engine's API.
@@ -368,13 +451,24 @@ fn merge(value: &mut Value, patch: Value) {
     }
 }
 
-/// Returns Compute Engine's response for a completed operation.
-pub(crate) fn done() -> http::Response<Bytes> {
-    let link = format!("{}/global/operations/operation-1", project());
-    answer(
-        StatusCode::OK,
-        &json!({ "kind": "compute#operation", "status": "DONE", "selfLink": link }),
-    )
+/// Returns Compute Engine's operation at `link`, `RUNNING` if `running` is set and `DONE`
+/// otherwise.
+fn operation(link: &str, running: bool) -> http::Response<Bytes> {
+    let status = if running { "RUNNING" } else { "DONE" };
+    let operation = json!({ "kind": "compute#operation", "name": last(link), "status": status, "selfLink": link });
+    answer(StatusCode::OK, &operation)
+}
+
+/// Returns the page of `items` that the page token of `request` begins, with the token of the
+/// next page if another follows, as Google's APIs page a list.
+fn paged<T>(
+    failures: &Failures,
+    request: &http::Request<Bytes>,
+    items: Vec<T>,
+) -> (Vec<T>, Option<String>) {
+    let from = numbered(request, "pageToken").unwrap_or(0);
+    let (page, next) = failures.page(items, from);
+    (page, next.map(|next| next.to_string()))
 }
 
 /// Returns the last segment of `link`.
@@ -399,6 +493,41 @@ pub(crate) fn absent(what: &str) -> http::Response<Bytes> {
 }
 
 impl Google {
+    /// Fails as `failing` configures from now on.
+    pub fn fail(&mut self, failing: Failing) {
+        self.failures.set(failing);
+    }
+
+    /// Returns what the project's failures did.
+    #[must_use]
+    pub fn failed(&self) -> Failed {
+        self.failures.failed()
+    }
+
+    /// Returns Compute Engine's response for an operation started in `scope`, which is
+    /// `RUNNING` for the polls its failures configure, then `DONE`.
+    fn started(&mut self, scope: &str) -> http::Response<Bytes> {
+        let name = format!("operation-{}", self.operations.len() + 1);
+        let link = format!("{}/{scope}/operations/{name}", project());
+        let polls = self.failures.polls();
+        self.operations.insert(name, (link.clone(), polls));
+        operation(&link, polls > 0)
+    }
+
+    /// Responds to a poll of the operation `name`: `RUNNING` while it has polls left, then
+    /// `DONE`.
+    fn poll(&mut self, name: &str) -> http::Response<Bytes> {
+        let Some((link, polls)) = self.operations.get_mut(name) else {
+            return absent(name);
+        };
+        let running = *polls > 0;
+        if running {
+            *polls -= 1;
+            self.failures.polled();
+        }
+        operation(link, running)
+    }
+
     /// Returns each request to Compute Engine's API that is not a read.
     #[must_use]
     pub fn writes(&self) -> Vec<(Method, String)> {
@@ -445,7 +574,8 @@ impl Google {
         address.as_str()?.parse().ok()
     }
 
-    /// Responds to `request` as Google's APIs do at `now`, measured from the Unix epoch.
+    /// Responds to `request` as Google's APIs do at `now`, measured from the Unix epoch. A
+    /// request that its failures refuse is not read.
     ///
     /// The OAuth 2.0 token endpoint, the Security Token Service, Cloud Storage's XML API and a
     /// resumable upload session (whose URI is its credential) each authenticate a request in
@@ -460,6 +590,9 @@ impl Google {
             request.uri().host().unwrap_or_default(),
             request.uri().path(),
         );
+        if let Some(refusal) = self.failures.refusal(now) {
+            return google::declined(request, refusal);
+        }
         let method = request.method().clone();
         let compute = format!("/compute/v1/projects/{PROJECT}/");
         let session = method == Method::PUT
@@ -492,7 +625,7 @@ impl Google {
                     .strip_prefix(compute.as_str())
                     .unwrap_or(path)
                     .to_owned();
-                self.compute(&method, &path, body(request))
+                self.compute(request, &path)
             }
             "cloudresourcemanager.googleapis.com" if path == format!("/v3/projects/{PROJECT}") => {
                 self.numbered += 1;
@@ -508,16 +641,23 @@ impl Google {
         }
     }
 
-    /// Responds to a request to Compute Engine's API for `path`, relative to the project: a list
-    /// of a collection, of its resources in one scope or aggregated by scope; or an insert, a get,
-    /// a patch or a delete of a resource. Any other request, such as an action on a disk or an
-    /// instance, is not modelled, and is answered that its resource does not exist.
-    fn compute(&mut self, method: &Method, path: &str, body: Value) -> http::Response<Bytes> {
-        self.requests.push((method.clone(), path.to_owned()));
+    /// Responds to `request`, to Compute Engine's API for `path`, relative to the project: a
+    /// list of a collection, of its resources in one scope or aggregated by scope; an insert, a
+    /// get, a patch or a delete of a resource; or a poll of an operation, which is not recorded.
+    /// Any other request, such as an action on a disk or an instance, is not modelled, and is
+    /// answered that its resource does not exist.
+    fn compute(&mut self, request: &http::Request<Bytes>, path: &str) -> http::Response<Bytes> {
+        let (method, body) = (request.method(), body(request));
         let segments: Vec<&str> = path.split('/').collect();
+        match (method.clone(), segments.as_slice()) {
+            (Method::GET, [.., "operations", name])
+            | (Method::POST, [.., "operations", name, "wait"]) => return self.poll(name),
+            _ => {}
+        }
+        self.requests.push((method.clone(), path.to_owned()));
         let (scope, rest) = match segments.as_slice() {
             ["aggregated", collection] if method == Method::GET => {
-                return self.aggregated(collection);
+                return self.aggregated(request, collection);
             }
             ["global", rest @ ..] => ("global".to_owned(), rest),
             [kind @ ("zones" | "regions"), name, rest @ ..] => (format!("{kind}/{name}"), rest),
@@ -526,7 +666,11 @@ impl Google {
         match (method.clone(), rest) {
             (Method::GET, [collection]) => {
                 let items: Vec<&Value> = self.resources(collection).collect();
-                answer(StatusCode::OK, &json!({ "items": items }))
+                let (items, next) = paged(&self.failures, request, items);
+                answer(
+                    StatusCode::OK,
+                    &json!({ "items": items, "nextPageToken": next }),
+                )
             }
             (Method::POST, [collection]) => self.insert(&scope, collection, body),
             (Method::GET, [collection, name]) => match self.resource(collection, name) {
@@ -538,22 +682,28 @@ impl Google {
                 match resources.and_then(|resources| resources.get_mut(*name)) {
                     Some(resource) => {
                         merge(resource, body);
-                        done()
+                        self.started(&scope)
                     }
                     None => absent(name),
                 }
             }
-            (Method::DELETE, [collection, name]) => self.delete(collection, name),
+            (Method::DELETE, [collection, name]) => self.delete(&scope, collection, name),
             _ => absent(path),
         }
     }
 
-    /// Returns the aggregated list of `collection`: its resources grouped by scope, a zone or a
-    /// region.
-    fn aggregated(&self, collection: &str) -> http::Response<Bytes> {
+    /// Returns the page of the aggregated list of `collection` that `request` asks for: its
+    /// resources grouped by scope, a zone or a region.
+    fn aggregated(
+        &self,
+        request: &http::Request<Bytes>,
+        collection: &str,
+    ) -> http::Response<Bytes> {
         let project = format!("{}/", project());
         let mut scopes: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
-        for resource in self.resources(collection) {
+        let resources = self.resources(collection).collect();
+        let (resources, next) = paged(&self.failures, request, resources);
+        for resource in resources {
             let link = resource["zone"].as_str().or(resource["region"].as_str());
             let link = link.unwrap_or_default();
             scopes
@@ -564,7 +714,10 @@ impl Google {
         let items: BTreeMap<String, Value> = (scopes.into_iter())
             .map(|(scope, resources)| (scope.to_owned(), json!({ collection: resources })))
             .collect();
-        answer(StatusCode::OK, &json!({ "items": items }))
+        answer(
+            StatusCode::OK,
+            &json!({ "items": items, "nextPageToken": next }),
+        )
     }
 
     /// Inserts `resource` into `collection` in `scope` (`global`, `zones/<zone>` or
@@ -618,7 +771,7 @@ impl Google {
         }
         let resources = self.compute.entry(collection.to_owned()).or_default();
         resources.insert(name, resource);
-        done()
+        self.started(scope)
     }
 
     /// Completes the instance `instance` in `scope`, a zone, before it is inserted: its machine
@@ -660,9 +813,9 @@ impl Google {
         Ok(())
     }
 
-    /// Deletes the resource `name` of `collection`, unless another resource uses it. An
-    /// instance's disks that are deleted with it are deleted too.
-    fn delete(&mut self, collection: &str, name: &str) -> http::Response<Bytes> {
+    /// Deletes the resource `name` of `collection` in `scope`, unless another resource uses it.
+    /// An instance's disks that are deleted with it are deleted too.
+    fn delete(&mut self, scope: &str, collection: &str, name: &str) -> http::Response<Bytes> {
         let Some(resource) = self.resource(collection, name) else {
             return absent(name);
         };
@@ -683,9 +836,9 @@ impl Google {
         let attached = attached.and_then(Value::as_array).into_iter().flatten();
         let deleted = attached.filter(|disk| disk["autoDelete"] == json!(true));
         for disk in deleted.filter_map(|disk| disk["source"].as_str()) {
-            self.delete("disks", last(disk));
+            self.delete(scope, "disks", last(disk));
         }
-        done()
+        self.started(scope)
     }
 
     /// Responds to a request to Cloud Storage's APIs.
@@ -699,9 +852,10 @@ impl Google {
         match (request.method().clone(), segments.as_slice()) {
             (Method::GET, ["storage", "v1", "b"]) => {
                 let items: Vec<&Value> = self.buckets.values().collect();
+                let (items, next) = paged(&self.failures, request, items);
                 answer(
                     StatusCode::OK,
-                    &json!({ "kind": "storage#buckets", "items": items }),
+                    &json!({ "kind": "storage#buckets", "items": items, "nextPageToken": next }),
                 )
             }
             (Method::POST, ["storage", "v1", "b"]) => {
@@ -813,6 +967,7 @@ pub struct Github {
     pub repositories: BTreeMap<String, Value>,
     /// Each request received, as its method and path.
     pub requests: Vec<(Method, String)>,
+    pub(crate) failures: Failures,
 }
 
 impl Default for Github {
@@ -827,6 +982,7 @@ impl Default for Github {
             invitations: BTreeMap::new(),
             repositories: BTreeMap::new(),
             requests: Vec::new(),
+            failures: Failures::default(),
         }
     }
 }
@@ -847,8 +1003,68 @@ impl Github {
         self.repositories.insert(name.to_owned(), repository);
     }
 
-    /// Responds to `request` as GitHub's REST API does.
-    pub(crate) fn answer(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
+    /// Fails as `failing` configures from now on.
+    pub fn fail(&mut self, failing: Failing) {
+        self.failures.set(failing);
+    }
+
+    /// Returns what the account's failures did.
+    #[must_use]
+    pub fn failed(&self) -> Failed {
+        self.failures.failed()
+    }
+
+    /// Returns the page of `items` that `request` asks for, with a `Link` header that names the
+    /// next page if another follows.
+    fn listed(&self, request: &http::Request<Bytes>, items: Vec<Value>) -> http::Response<Bytes> {
+        let size = self.failures.size();
+        let number = numbered(request, "page").unwrap_or(1).max(1);
+        let (items, next) = self.failures.page(items, (number - 1).saturating_mul(size));
+        let listed = answer(StatusCode::OK, &json!(items));
+        if next.is_none() {
+            return listed;
+        }
+        let mut url = url::Url::parse(&request.uri().to_string()).expect("a request's URI");
+        let query: Vec<(String, String)> = (url.query_pairs().into_owned())
+            .filter(|(key, _)| key != "page")
+            .collect();
+        url.query_pairs_mut()
+            .clear()
+            .extend_pairs(query)
+            .append_pair("page", &(number + 1).to_string());
+        with(listed, header::LINK, &format!("<{url}>; rel=\"next\""))
+    }
+
+    /// Responds to `request` at `now`, measured from the Unix epoch, as GitHub's REST API does. A
+    /// request that its failures refuse is not read; a rate limit is GitHub's secondary limit,
+    /// `403 Forbidden` or `429 Too Many Requests` with `Retry-After`.
+    pub(crate) fn answer(
+        &mut self,
+        request: &http::Request<Bytes>,
+        now: Duration,
+    ) -> http::Response<Bytes> {
+        if let Some(refusal) = self.failures.refusal(now) {
+            return match refusal {
+                Refusal::Limited { after, forbidden } => {
+                    let message = "You have exceeded a secondary rate limit. Please wait a few \
+                                   minutes before you try again.";
+                    let status = match forbidden {
+                        true => StatusCode::FORBIDDEN,
+                        false => StatusCode::TOO_MANY_REQUESTS,
+                    };
+                    let limited = answer(status, &json!({ "message": message }));
+                    with(
+                        limited,
+                        header::RETRY_AFTER,
+                        &Refusal::seconds(after).to_string(),
+                    )
+                }
+                Refusal::Unavailable => answer(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    &json!({ "message": "Service Unavailable" }),
+                ),
+            };
+        }
         let path = request.uri().path().trim_start_matches('/').to_owned();
         let method = request.method().clone();
         self.requests.push((method.clone(), path.clone()));
@@ -886,7 +1102,7 @@ impl Github {
                     .filter(|(_, current)| **current == role)
                     .map(|(login, _)| json!({ "login": login, "type": "User" }))
                     .collect();
-                ok(&json!(members))
+                self.listed(request, members)
             }
             (Method::GET, ["orgs", OWNER, "memberships", user]) => {
                 let active = self.members.get(*user).map(|role| (role, "active"));
@@ -924,7 +1140,7 @@ impl Github {
                 }
             }
             (Method::GET, ["orgs", OWNER, "repos"]) => {
-                ok(&json!(self.repositories.values().collect::<Vec<_>>()))
+                self.listed(request, self.repositories.values().cloned().collect())
             }
             (Method::POST, ["orgs", OWNER, "repos"]) => {
                 let name = body(request)["name"]
