@@ -40,8 +40,9 @@ use crate::{Endpoint, Error, Message, Result};
 ///   [`Error::Cut`], converted to a [`schema::Error`].
 /// - As on iroh, a caller that stops waiting for the response drops the receiver of
 ///   [`Incoming::answer`]. A message whose head is longer than a frame ([`FRAME`]), or declares
-///   more streams than a connection's window holds, is refused with [`Error::Limit`]; a call whose
-///   response is such a message, or is dropped unanswered, ends with [`Error::Cut`]. A stream's
+///   more streams than a connection's window holds, is refused with [`Error::Limit`], as is a
+///   call whose response is such a message; a call whose response is dropped unanswered ends with
+///   [`Error::Cut`]. A stream's
 ///   chunks arrive as iroh's do, as frames: an empty chunk is dropped, and one longer than a frame
 ///   is split.
 /// - It counts the bytes of the streams that messages carry ([`Network::carried`]).
@@ -418,7 +419,7 @@ impl Port {
             .await
             .map_err(|_| unreachable(peer))?;
         let answer = network.answer(from, peer, cut.clone(), answered).await?;
-        let answer = fits(answer).map_err(|_| reset())?;
+        let answer = fits(answer)?;
         Ok(network.carry(answer, &cut, 1))
     }
 }

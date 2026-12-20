@@ -374,12 +374,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_response_longer_than_a_frame_or_none_ends_the_call_cut() {
+    async fn a_response_longer_than_a_frame_is_refused_for_good_and_none_ends_the_call_cut() {
         for (a, b) in pairs().await {
             answering(&b, |_| Some(Message::from(vec![0; FRAME])));
             let long = timeout(STEP, a.call(b.id(), Message::from(vec![1]))).await;
             let long = long.expect("the call ends in time");
-            assert_matches!(long, Err(Error::Cut(_)));
+            assert_matches!(long, Err(Error::Limit { limit: FRAME }));
             answering(&b, |_| None);
             let none = timeout(STEP, a.call(b.id(), Message::from(vec![2]))).await;
             let none = none.expect("the call ends in time");

@@ -43,7 +43,7 @@ use identity::{EndpointId, RelayUrl};
 use iroh::address_lookup::{self, AddressLookup, EndpointInfo, Item};
 use iroh::endpoint::{
     AfterHandshakeOutcome, Connection, ConnectionError, EndpointHooks, QuicTransportConfig,
-    RecvStream, SendStream, Side, StreamId, VarInt, presets,
+    ReadError, RecvStream, SendStream, Side, StreamId, VarInt, presets,
 };
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{EndpointAddr, RelayConfig, RelayMap, RelayMode, TransportAddr, Watcher as _};
@@ -56,6 +56,11 @@ use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 use crate::endpoint::{Admission, Builder, Inbox, Incoming, Members};
 use crate::frame::{count, frame, pieces, too_long, unframing};
 use crate::{Error, FRAME, Message, Result, codec};
+
+/// The code with which a handler resets the stream of a message it leaves unanswered. A
+/// handler whose response exceeds a limit resets the stream with that limit as its code instead,
+/// which the caller reports as [`Error::Limit`].
+const UNANSWERED: VarInt = VarInt::from_u32(0);
 
 /// The ALPN of messages between endpoints.
 const ALPN: &[u8] = schema::wire::ALPN;
@@ -218,7 +223,10 @@ impl Peer {
         }
         let answer = self.heads.read(&mut recv).await;
         let (answer, _window, declared) = answer.map_err(|error| match error {
-            Read::Cut(source) => closed(connection, peer, source),
+            Read::Cut(source) => match exceeded(&source) {
+                Some(limit) => Error::Limit { limit },
+                None => closed(connection, peer, source),
+            },
             Read::Frame(error) => error,
         })?;
         Ok(Message {
@@ -542,7 +550,7 @@ async fn answer(
         answer,
     };
     if arrived.send(incoming).await.is_err() {
-        drop(send.reset(VarInt::from_u32(0)));
+        drop(send.reset(UNANSWERED));
         return;
     }
     let stopped = send.stopped();
@@ -551,7 +559,7 @@ async fn answer(
         _ = stopped => return,
     };
     let Some(answered) = answered else {
-        drop(send.reset(VarInt::from_u32(0)));
+        drop(send.reset(UNANSWERED));
         return;
     };
     let framed = count(&answered.streams).and_then(|streams| {
@@ -560,15 +568,39 @@ async fn answer(
             streams,
         })
     });
-    let Ok(framed) = framed else {
-        drop(send.reset(VarInt::from_u32(0)));
-        return;
+    let framed = match framed {
+        Ok(framed) => framed,
+        Err(error) => {
+            drop(send.reset(limited(&error)));
+            return;
+        }
     };
     if send.write_all(&framed).await.is_err() || send.finish().is_err() {
         return;
     }
     for (index, pipe) in (0..).zip(answered.streams) {
         tokio::spawn(send_stream(connection.clone(), id, index, pipe));
+    }
+}
+
+/// Returns the code with which a handler resets the stream of a message whose response it could
+/// not send for `error`: the limit the response exceeds ([`UNANSWERED`]).
+fn limited(error: &Error) -> VarInt {
+    let limit = match error {
+        Error::Limit { limit } => u64::try_from(*limit).ok(),
+        _ => None,
+    };
+    limit
+        .and_then(|limit| VarInt::from_u64(limit).ok())
+        .unwrap_or(UNANSWERED)
+}
+
+/// Returns the limit that a response exceeded, if `error`, with which the read of its head
+/// failed, is the reset of a handler that could not send it ([`UNANSWERED`]).
+fn exceeded(error: &io::Error) -> Option<usize> {
+    match error.get_ref()?.downcast_ref::<ReadError>()? {
+        ReadError::Reset(code) if *code != UNANSWERED => usize::try_from(code.into_inner()).ok(),
+        _ => None,
     }
 }
 
