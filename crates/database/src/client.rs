@@ -1,6 +1,7 @@
 //! [`Client`]: the database as one principal accesses it. On the primary's host it is served by
 //! the primary, once it has started; on any other host each operation is forwarded to the
-//! primary. A subscription is resumed after the last item it yielded when the primary is lost.
+//! primary. A subscription is resumed when the primary is lost: where it began until it yields an
+//! item, and then after the last item it yielded.
 
 use std::fmt;
 use std::pin::Pin;
