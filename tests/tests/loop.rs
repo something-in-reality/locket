@@ -103,9 +103,7 @@ fn a_host_created_again_converges_at_the_next_deploy() {
         let guest = sim.host(&GUEST);
         guest.lose().await;
         sim.deploy().await;
-        let machine = guest.machine();
-        sim.until(async || (machine.state().current == system).then_some(()))
-            .await;
+        assert_eq!(guest.machine().state().current, system);
         sim.settled().await;
         let status = Status {
             addresses: guest.addresses(),
