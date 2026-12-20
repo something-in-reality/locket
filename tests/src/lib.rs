@@ -33,6 +33,7 @@ mod clock;
 mod faults;
 mod fixture;
 pub mod guests;
+mod history;
 mod hosts;
 mod internet;
 mod invariants;
@@ -77,6 +78,7 @@ pub use cli::{Exit, KeyAction, Refusal, Verb};
 pub use expect_test::expect;
 pub use faults::{Acknowledged, Fault, Faults, Ledger, Reached};
 pub use fixture::{HOSTS, PLAIN, RUNS, VM, deploy, guested, installed, kernel, placed};
+pub use history::History;
 pub use hosts::Host;
 pub use internet::{CLIENT, Dns, SERVICES};
 pub use invariants::Invariant;
@@ -85,7 +87,7 @@ pub use nix::Nix;
 
 use crate::acme::{Directory, First, Trusted};
 use crate::clock::Paused;
-use crate::faults::Counts;
+use crate::faults::{Appender, Counts};
 use crate::hosts::{Hosts, Parts};
 use crate::internet::{CLIENTS, Internet, Net, Vendors};
 use crate::programs::Programs;
@@ -1481,17 +1483,28 @@ impl Sim {
     #[must_use]
     pub fn ledger(&self, site: &Name) -> Ledger {
         self.introduce();
-        let counts = Arc::clone(&self.counts);
+        let (author, database) = self.appender(site, &native::KERNEL);
+        Ledger::new(author, database, Arc::clone(&self.counts))
+    }
+
+    /// Returns the author that appends from `site` and the database it appends through, which it
+    /// returns before each append, if any. The operator's site, [`schema::OPERATOR`], appends as
+    /// the operator, through the operator's kernel. A host appends as its component `component`,
+    /// through its kernel while it runs.
+    fn appender(&self, site: &Name, component: &Name) -> Appender {
         if *site == schema::OPERATOR {
             let database = self.database.clone();
-            return Ledger::new(Principal::Operator, move || Some(database.clone()), counts);
+            return (
+                Principal::Operator,
+                Box::new(move || Some(database.clone())),
+            );
         }
         let author = Principal::Component(Placement {
-            component: native::KERNEL,
+            component: component.clone(),
             site: Site::Host(site.clone()),
         });
         let (hosts, host) = (Arc::clone(&self.hosts), site.clone());
-        Ledger::new(author, move || hosts.database(&host), counts)
+        (author, Box::new(move || hosts.database(&host)))
     }
 
     /// Asserts that the database stores each line that `ledger` appended and the database
@@ -1525,6 +1538,38 @@ impl Sim {
     /// Counts `state`, which the test itself observed, once more, for [`Sim::count`].
     pub fn reach(&self, state: Reached) {
         self.counts.reach(state);
+    }
+
+    /// Starts appending conditional puts to the keys of `topic` from each of `sites`, as
+    /// [`Sim::ledger`] appends from a site, and records each append's call and answer
+    /// ([`History`]). A host appends as its component `component`, which writes `topic`.
+    #[must_use]
+    pub fn history(&self, topic: &TopicName, sites: &[Name], component: &Name) -> History {
+        self.introduce();
+        let appenders = sites.iter().map(|site| self.appender(site, component));
+        let counts = Arc::clone(&self.counts);
+        History::start(topic, appenders.collect(), self.seed, counts)
+    }
+
+    /// Stops `history`, then asserts that the events of its topic are one history of its
+    /// appends: each acknowledged append is stored once, at its offset; no refused append is
+    /// stored, and no other append twice; an append acknowledged before another was called is
+    /// stored before it; and each event's condition matches its key's previous event.
+    ///
+    /// # Panics
+    ///
+    /// Panics with each breach of the history.
+    pub async fn assert_history(&self, history: History) {
+        let topic = history.topic().clone();
+        let calls = history.stop();
+        let records = self.records(&topic).await;
+        let breaches = history::breaches(&records, &calls);
+        assert!(
+            breaches.is_empty(),
+            "the database's order breaks the history of {} appends:\n{}",
+            calls.len(),
+            breaches.join("\n")
+        );
     }
 
     /// Returns the newest event for `key` once it records an ended attempt at `serial`, such as a

@@ -56,7 +56,7 @@ impl Counts {
     }
 
     /// Returns the guard of an append in flight, counted until it is dropped.
-    fn append(&self) -> InFlight<'_> {
+    pub(crate) fn append(&self) -> InFlight<'_> {
         self.appending.fetch_add(1, Ordering::Relaxed);
         InFlight(self)
     }
@@ -90,8 +90,8 @@ impl Counts {
     }
 }
 
-/// An append of a ledger in flight, counted in [`Counts`] until it is dropped.
-struct InFlight<'a>(&'a Counts);
+/// An append in flight, counted in [`Counts`] until it is dropped.
+pub(crate) struct InFlight<'a>(&'a Counts);
 
 impl Drop for InFlight<'_> {
     fn drop(&mut self) {
@@ -294,6 +294,10 @@ fn primary(hosts: &Hosts) -> Option<Name> {
     let newest = declarations.max_by_key(|declaration| declaration.serial);
     newest.map(|declaration| declaration.database.clone())
 }
+
+/// The author that appends from a site, and what returns the database it appends through before
+/// each append, if any.
+pub(crate) type Appender = (Principal, Box<dyn Fn() -> Option<Database> + Send>);
 
 /// Appends a numbered line from one site every 100 ms while a scenario runs, and records each
 /// acknowledged append.

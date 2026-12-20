@@ -127,6 +127,27 @@ fn every_acknowledged_append_is_stored_once_in_order() {
 }
 
 #[test]
+fn conditional_appends_from_three_sites_form_one_history_under_faults() {
+    each_seed(async || {
+        let writes = granted(&[(&NOTES, Mode::Write)], PRODUCES);
+        let mut locket = replicated();
+        let writer = app([GUEST, CLOUD], []);
+        locket.apps.insert(Name::from_static("writer"), writer);
+        let sim = Sim::builder(locket)
+            .app("github:test/writer", "web", &writes)
+            .start()
+            .await;
+        let sites = [OPERATOR, GUEST, CLOUD];
+        let history = sim.history(&NOTES, &sites, &Name::from_static("writer"));
+        let faults = sim.faults(&sites);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        faults.end().await;
+        sim.assert_history(history).await;
+        sim.count(&[Reached::PrimaryStoppedMidAppend, Reached::AppendFailed]);
+    });
+}
+
+#[test]
 fn a_follower_catches_up_after_a_partition() {
     each_seed(async || {
         let sim = Sim::new(replicated()).await;
