@@ -38,8 +38,12 @@ pub enum Change {
     /// A Linux host gained or lost the role `builder` or `edge` while another Linux host keeps
     /// it: a component of the release was placed on other hosts.
     Placed,
-    /// A Linux host became a replica.
+    /// A Linux host whose store is a prefix of the primary's became a replica.
     Replicated,
+    /// A Linux host whose store may hold events the primary lacks became a replica. It does not
+    /// follow where it holds another history, and is a replica until the next change, which a
+    /// person makes after removing the role.
+    Rejoined,
     /// The replica stopped being one.
     Unreplicated,
     /// The replica was declared the primary, and the primary became a host with neither role.
@@ -55,13 +59,14 @@ pub enum Change {
 
 impl Change {
     /// Every kind of change.
-    pub const ALL: [Change; 11] = [
+    pub const ALL: [Change; 12] = [
         Change::System,
         Change::AppAdded,
         Change::AppMoved,
         Change::AppRemoved,
         Change::Placed,
         Change::Replicated,
+        Change::Rejoined,
         Change::Unreplicated,
         Change::Promoted,
         Change::BuildFailed,
@@ -78,13 +83,15 @@ struct Stores {
     /// The hosts whose store may hold events the primary lacks, which therefore do not follow it
     /// until they are lost.
     diverged: BTreeSet<Name>,
+    /// The hosts of [`Stores::diverged`] that the last change made a replica.
+    rejoined: BTreeSet<Name>,
 }
 
 /// Draws from the seed the changes a person makes to the canonical locket, one at a time:
 /// [`Change`]. Each change is valid by the files' rules: one primary, a builder for each platform,
-/// an edge, and a replica only on a host whose store is a prefix of the primary's. A change the
-/// files refuse anyway is undone and counted ([`Workload::deployed`]). A failed build or
-/// activation lasts until the next change, which a person makes after repairing it.
+/// an edge, and at most one replica. A change the files refuse anyway is undone and counted
+/// ([`Workload::deployed`]). A failed build or activation, and a replica whose store may hold
+/// another history, lasts until the next change, which a person makes after repairing it.
 ///
 /// It writes a `note:` for each change and each deploy's end, which a failing test shows.
 #[derive(Debug)]
@@ -102,13 +109,14 @@ pub struct Workload {
 impl Workload {
     /// The states a workload's test counts: each kind of change drawn, and each way its deploys
     /// ended other than converged.
-    pub const REACHED: [Reached; 16] = [
+    pub const REACHED: [Reached; 17] = [
         Reached::Drawn(Change::System),
         Reached::Drawn(Change::AppAdded),
         Reached::Drawn(Change::AppMoved),
         Reached::Drawn(Change::AppRemoved),
         Reached::Drawn(Change::Placed),
         Reached::Drawn(Change::Replicated),
+        Reached::Drawn(Change::Rejoined),
         Reached::Drawn(Change::Unreplicated),
         Reached::Drawn(Change::Promoted),
         Reached::Drawn(Change::BuildFailed),
@@ -195,9 +203,13 @@ impl Workload {
         sim.reach(reached);
     }
 
-    /// Repairs what the last change broke, as a person does: activations succeed again, and each
-    /// host whose system fails to build changes to one that builds.
+    /// Repairs what the last change broke, as a person does: activations succeed again, each
+    /// host whose system fails to build changes to one that builds, and a replica whose store
+    /// may hold another history is one no longer.
     pub fn heal(&mut self, sim: &Sim) {
+        for host in std::mem::take(&mut self.stores.rejoined) {
+            sim.configure(|locket| role(locket, &host, Role::Replica, false));
+        }
         for host in std::mem::take(&mut self.failing) {
             sim.host(&host).machine().succeed();
         }
@@ -213,7 +225,8 @@ impl Workload {
             Change::AppAdded => Workload::apps().any(|app| !locket.apps.contains_key(&app)),
             Change::AppMoved | Change::AppRemoved => !locket.apps.is_empty(),
             Change::Placed => !Workload::placements(locket).is_empty(),
-            Change::Replicated => self.followers(locket).next().is_some(),
+            Change::Replicated => self.followers(locket, false).next().is_some(),
+            Change::Rejoined => self.followers(locket, true).next().is_some(),
             Change::Unreplicated | Change::Promoted => replica(locket).is_some(),
         }
     }
@@ -272,10 +285,15 @@ impl Workload {
                 let held = locket.hosts[&host].roles.contains(&placed);
                 role(&mut locket, &host, placed, !held);
             }
-            Change::Replicated => {
-                let followers: Vec<Name> = self.followers(&locket).collect();
+            Change::Replicated | Change::Rejoined => {
+                let diverged = change == Change::Rejoined;
+                let followers: Vec<Name> = self.followers(&locket, diverged).collect();
                 let follower = self.pick(&followers);
+                eprintln!("note: {change:?} on {follower}");
                 role(&mut locket, &follower, Role::Replica, true);
+                if diverged {
+                    self.stores.rejoined.insert(follower.clone());
+                }
                 self.stores.stored.insert(follower);
             }
             Change::Unreplicated => {
@@ -345,14 +363,19 @@ impl Workload {
             .collect()
     }
 
-    /// Returns each Linux host that can become a replica: neither the primary nor a replica, and
-    /// with no event the primary lacks.
-    fn followers<'a>(&'a self, locket: &'a Locket) -> impl Iterator<Item = Name> + 'a {
+    /// Returns each Linux host that can become a replica, neither the primary nor a replica,
+    /// whose store may hold events the primary lacks if `diverged`, and is a prefix of the
+    /// primary's otherwise.
+    fn followers<'a>(
+        &'a self,
+        locket: &'a Locket,
+        diverged: bool,
+    ) -> impl Iterator<Item = Name> + 'a {
         let roles = |host: &Name| &locket.hosts[host].roles;
         LINUX.into_iter().filter(move |host| {
             !roles(host).contains(&Role::Database)
                 && !roles(host).contains(&Role::Replica)
-                && !self.stores.diverged.contains(host)
+                && self.stores.diverged.contains(host) == diverged
                 && replica(locket).is_none()
         })
     }
