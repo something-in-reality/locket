@@ -993,7 +993,7 @@ mod tests {
     use identity::Credential;
     use p256::pkcs8::DecodePrivateKey as _;
     use schema::declaration::{self, Declaration, Envelope, Item, Mode, Platform, World};
-    use schema::edge::Conflict;
+    use schema::edge::{self, ACCOUNT_KEY, Conflict, Table, certificate_key};
     use schema::interface;
     use schema::kernel::Status;
     use schema::provider::bucket::{self, BucketAccess};
@@ -1008,7 +1008,6 @@ mod tests {
 
     use crate::fixture::*;
     use crate::*;
-    use schema::edge::{ACCOUNT_KEY, certificate_key};
 
     #[test]
     fn each_host_is_declared_with_its_key_platform_and_system_and_each_role_names_its_hosts() {
@@ -1037,6 +1036,23 @@ mod tests {
         ];
         assert_eq!(builders, builds);
         assert_eq!((declaration.locket, declaration.serial), (FIXTURE, 0));
+    }
+
+    // Nix computes the ports an edge's firewall admits, and the edge serves the ports of the
+    // declaration's table: the fixture's printed output is nix's, as a flake check pins it.
+    #[test]
+    fn an_edges_firewall_admits_the_ports_of_the_table_http_and_https_and_no_other() {
+        let fixture = Fixture::new();
+        let declaration = fixture.declaration();
+        let table = Table::of(&declaration).expect("the fixture's port table");
+        let mut served: BTreeSet<u16> = table.ports.keys().copied().collect();
+        served.extend([edge::HTTP, edge::HTTPS]);
+        for name in &declaration.edges {
+            let evaluation = fixture.printed.host(&FIXTURE, name);
+            let evaluation = evaluation.expect("an evaluated edge");
+            let admitted: BTreeSet<u16> = evaluation.firewall.tcp.iter().copied().collect();
+            assert_eq!(admitted, served, "{name}");
+        }
     }
 
     #[test]
