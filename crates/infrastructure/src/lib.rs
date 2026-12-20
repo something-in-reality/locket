@@ -42,7 +42,8 @@ const OWNER: &str = "locket ";
 
 /// A kind of thing in a vendor's account, which a provider creates, updates and deletes.
 ///
-/// A thing is identified by the kind and name of its [`Resource`]. An existing thing matches the
+/// A thing is identified by the kind and name of its [`Resource`], and also by its state where
+/// things of the kind share names ([`Kind::SHARED_NAMES`]). An existing thing matches the
 /// configured thing of the same name if their resource states are equal after the existing one
 /// is converted to the configured form ([`Kind::as_configured`]).
 #[expect(
@@ -50,6 +51,12 @@ const OWNER: &str = "locket ";
     reason = "a component's futures stay on its one thread"
 )]
 pub trait Kind {
+    /// Whether several things of this kind share a name and are told apart by their states, as
+    /// the DNS records of one name and type are, one for each value. A thing of such a kind is
+    /// identified by its whole resource. A thing of any other kind is identified by its kind and
+    /// name, and a new state is a change of that thing. The default is `false`.
+    const SHARED_NAMES: bool = false;
+
     /// The account, as a single request accesses it.
     type Account;
 
@@ -417,23 +424,23 @@ enum Resumed<'c> {
     Left,
 }
 
-/// Returns what an apply of `consented` does where the new plan's changes are `changes`.
+/// Returns what an apply of `consented`, a change of things of kind `K`, does where the new
+/// plan's changes are `changes`.
 ///
 /// It applies `consented` where the new plan contains it. Where the new plan changes nothing of
 /// the consented thing, the account already holds what was consented, as after an earlier
 /// attempt whose answer was lost. Where the new plan creates or updates the consented thing to
 /// the state `consented` leads to, that change completes what an earlier attempt left part-done,
 /// and is applied instead. Any other change of the thing means the account changed since the plan
-/// was approved.
-fn resumed<'c>(changes: &'c [Change], consented: &'c Change) -> Resumed<'c> {
+/// was approved. A change of another thing of the same name, where things of `K` share names,
+/// is no change of the consented thing.
+fn resumed<'c, K: Kind>(changes: &'c [Change], consented: &'c Change) -> Resumed<'c> {
     if changes.contains(consented) {
         return Resumed::Apply(consented);
     }
     let thing = consented.resource();
     let deletes = matches!(consented, Change::Delete(_));
-    let mut changing = changes
-        .iter()
-        .filter(|change| named(change.resource(), thing));
+    let mut changing = changes.iter().filter(|change| touches::<K>(change, thing));
     match changing.next() {
         None => Resumed::Held,
         Some(change @ (Change::Create(to) | Change::Update(Update { to, .. })))
@@ -442,6 +449,20 @@ fn resumed<'c>(changes: &'c [Change], consented: &'c Change) -> Resumed<'c> {
             Resumed::Apply(change)
         }
         Some(_) => Resumed::Left,
+    }
+}
+
+/// Returns whether `change` changes the thing of kind `K` whose resource is `thing`: creates or
+/// deletes it, or changes it from or to that resource.
+fn touches<K: Kind>(change: &Change, thing: &Resource) -> bool {
+    let same = |resource: &Resource| {
+        named(resource, thing) && (!K::SHARED_NAMES || resource.state == thing.state)
+    };
+    match change {
+        Change::Create(resource) | Change::Delete(resource) => same(resource),
+        Change::Update(Update { from, to }) | Change::Replace(Update { from, to }) => {
+            same(from) || same(to)
+        }
     }
 }
 
@@ -455,7 +476,7 @@ async fn applied<K: Kind>(
     content: Option<K::Content>,
 ) -> Result<Outcome> {
     let (planned, listed) = planned::<K>(account, configured).await?;
-    let consented = match resumed(&planned.changes, consented) {
+    let consented = match resumed::<K>(&planned.changes, consented) {
         Resumed::Apply(change) => change,
         Resumed::Held => return Ok(Outcome::Applied),
         Resumed::Left => {
@@ -647,12 +668,21 @@ mod tests {
         created_from: RefCell<Vec<&'static str>>,
     }
 
-    /// Things stored as their resources, each created from a text. Any change to a `machine`
-    /// recreates it, and the account rejects creating a thing whose state is `refused`. An update
-    /// changes the first owned thing equal to `from`, and a deletion removes it.
-    struct Things;
+    /// Things stored as their resources, each created from a text, which share names where
+    /// `SHARED` is true ([`Kind::SHARED_NAMES`]). Any change to a `machine` recreates it, and the
+    /// account rejects creating a thing whose state is `refused`. An update changes the first
+    /// owned thing equal to `from`, and a deletion removes it.
+    struct Stored<const SHARED: bool>;
 
-    impl Kind for Things {
+    /// Things that each have a name of their own.
+    type Things = Stored<false>;
+
+    /// Things that share names, told apart by their states, as DNS records are.
+    type Records = Stored<true>;
+
+    impl<const SHARED: bool> Kind for Stored<SHARED> {
+        const SHARED_NAMES: bool = SHARED;
+
         type Account = Memory;
         type Resource = Resource;
         type Content = &'static str;
@@ -825,6 +855,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_record_sent_again_beside_another_of_its_name_is_found_applied() {
+        let record = |address: &str| resource("record", "example.org A", address);
+        let configured = ["192.0.2.1", "192.0.2.2"].map(record);
+        let account = Memory::default();
+        let mut outcomes = Vec::new();
+        for configured in [&configured[..], &[]] {
+            let planned = plan::<Records>(&account, configured).await.expect("a plan");
+            for change in planned.iter().flat_map(|change| [change, change]) {
+                outcomes.push(apply::<Records>(&account, configured, change, "image").await);
+            }
+        }
+        let applied = outcomes
+            .iter()
+            .filter(|outcome| **outcome == Ok(Outcome::Applied));
+        assert_eq!((applied.count(), outcomes.len()), (8, 8));
+        assert_eq!(*account.existing.borrow(), []);
+    }
+
+    #[tokio::test]
     async fn a_change_the_account_refuses_is_an_error() {
         let configured = [Resource {
             kind: "record".into(),
@@ -888,21 +937,29 @@ mod tests {
     }
 
     /// Returns the things `existing` after `apply` has applied each change of the plan for
-    /// `configured`, and the outcome of each change.
-    fn applied(
+    /// `configured` of things of kind `K`, each sent `sent` times, as a change is sent again after
+    /// its answer is lost; and the outcome of each sending.
+    fn applied<K>(
         configured: &[Resource],
         existing: Vec<Found<Resource>>,
-    ) -> (Vec<Found<Resource>>, Vec<Outcome>) {
+        sent: usize,
+    ) -> (Vec<Found<Resource>>, Vec<Outcome>)
+    where
+        K: Kind<Account = Memory, Resource = Resource, Content = &'static str>,
+    {
         let runtime = tokio::runtime::Builder::new_current_thread().build();
         let account = Memory {
             existing: RefCell::new(existing),
             created_from: RefCell::default(),
         };
         let outcomes = runtime.expect("a runtime").block_on(async {
-            let planned = plan::<Things>(&account, configured).await.expect("a plan");
+            let planned = plan::<K>(&account, configured).await.expect("a plan");
             let mut outcomes = Vec::new();
-            for change in &planned {
-                let outcome = apply::<Things>(&account, configured, change, "image").await;
+            for change in planned
+                .iter()
+                .flat_map(|change| std::iter::repeat_n(change, sent))
+            {
+                let outcome = apply::<K>(&account, configured, change, "image").await;
                 outcomes.push(outcome.expect("an outcome"));
             }
             outcomes
@@ -940,10 +997,22 @@ mod tests {
             existing in any_account(),
         ) {
             prop_assume!(!taken(&configured, &existing));
-            let (existing, outcomes) = applied(&configured, existing);
+            let (existing, outcomes) = applied::<Things>(&configured, existing, 1);
             let left = outcomes.iter().filter(|outcome| **outcome != Outcome::Applied);
             prop_assert_eq!(left.count(), 0);
             prop_assert_eq!(changes::<Things>(&configured, existing), Ok(Vec::new()));
+        }
+
+        #[test]
+        fn a_change_sent_again_after_its_answer_was_lost_is_found_applied_among_shared_names(
+            configured in vec(any_thing(), 0..6),
+            existing in any_account(),
+        ) {
+            prop_assume!(!taken(&configured, &existing));
+            let (existing, outcomes) = applied::<Records>(&configured, existing, 2);
+            let left = outcomes.iter().filter(|outcome| **outcome != Outcome::Applied);
+            prop_assert_eq!(left.count(), 0);
+            prop_assert_eq!(changes::<Records>(&configured, existing), Ok(Vec::new()));
         }
 
         #[test]
@@ -957,7 +1026,7 @@ mod tests {
                 unowned.map(|existing| existing.thing.clone()).collect()
             };
             let before = foreign(&existing);
-            let (existing, _) = applied(&configured, existing);
+            let (existing, _) = applied::<Things>(&configured, existing, 1);
             prop_assert_eq!(foreign(&existing), before);
         }
     }

@@ -113,6 +113,10 @@ impl Zone {
 pub(crate) struct Records;
 
 impl Kind for Records {
+    /// The records of one name and type are one for each value: the `A` record of a hostname for
+    /// each edge, or the `TXT` records of a domain.
+    const SHARED_NAMES: bool = true;
+
     type Account = Zone;
     type Resource = Record;
     type Content = ();
