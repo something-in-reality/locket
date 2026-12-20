@@ -1,7 +1,7 @@
-# The fuzz targets, which cargo-fuzz builds and runs: each decoder of bytes that a host reads
-# from a file or a peer, over arbitrary bytes. `nix/gate` runs each target over its corpus in
-# corpus/<target>, and `nix/soak` runs it beyond. The crate is no member of the workspace, so
-# its own workspace keeps the workspace's builds free of libFuzzer.
+# The fuzz targets, which cargo-fuzz builds and runs: each hand-written decoder of bytes that a
+# host reads from a file or a peer, over arbitrary bytes. `nix/gate` runs each target over its
+# corpus in corpus/<target>, and `nix/soak` runs it beyond. The crate is no member of the
+# workspace, so its own workspace keeps the workspace's builds free of libFuzzer.
 [package]
 name = "fuzz"
 version = "0.0.0"
@@ -14,7 +14,6 @@ cargo-fuzz = true
 [dependencies]
 bytes = "1"
 cloudflare = { path = "../components/infrastructure/cloudflare" }
-database = { path = "../crates/database" }
 edge = { path = "../components/edge" }
 futures = { version = "0.3", default-features = false, features = ["executor", "std"] }
 identity = { path = "../crates/identity" }
@@ -28,20 +27,6 @@ tokio = { version = "1", default-features = false }
 [[bin]]
 name = "codec"
 path = "fuzz_targets/codec.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "credential"
-path = "fuzz_targets/credential.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "database"
-path = "fuzz_targets/database.rs"
 test = false
 doc = false
 bench = false
@@ -84,20 +69,6 @@ bench = false
 [[bin]]
 name = "record-data"
 path = "fuzz_targets/record_data.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "sealed"
-path = "fuzz_targets/sealed.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "wire"
-path = "fuzz_targets/wire.rs"
 test = false
 doc = false
 bench = false

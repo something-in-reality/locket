@@ -535,7 +535,8 @@ guest's, `guest-<directory>`.
 `locketd` or the activation as its child, one file that rustc builds alone.
 `nix/tree.toml` lists every dependency a crate may have within the tree, and `nix/gate`'s step
 `tree` checks cargo's dependency graph against it. `fuzz/` is cargo-fuzz's crate, outside the
-workspace: a target for each decoder of bytes that a host reads from a file or a peer.
+workspace: a target for each hand-written decoder of bytes that a host reads from a file or a
+peer. A type that postcard decodes needs none.
 
 | Crate | Contents | May depend on |
 |---|---|---|

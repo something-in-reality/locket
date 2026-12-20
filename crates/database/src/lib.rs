@@ -79,8 +79,6 @@ mod bucket;
 mod client;
 mod error;
 mod follower;
-#[cfg(fuzzing)]
-pub mod fuzz;
 mod member;
 mod native;
 mod peer;
