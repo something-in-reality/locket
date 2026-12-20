@@ -274,38 +274,85 @@ impl FromStr for Destination {
 /// or of no single host, which no request to the internet reaches. `edge` refuses to connect to
 /// a local address, and no DNS record names one.
 ///
-/// An IPv4 address is local if it is loopback (`127.0.0.0/8`), private (RFC 1918), link-local
-/// (`169.254.0.0/16`), shared (`100.64.0.0/10`, RFC 6598), in "this network" (`0.0.0.0/8`),
-/// multicast, or the broadcast address. An IPv6 address is local if it is loopback, unspecified,
-/// unique local (`fc00::/7`), link-local, multicast, or in NAT64's local-use prefix
-/// (`64:ff9b:1::/48`, RFC 8215), and an IPv6 address that embeds an IPv4 address (IPv4-mapped,
-/// IPv4-compatible, or NAT64's well-known prefix `64:ff9b::/96`) is local if that address is.
+/// An address is local if it is in a network of [`LOCAL_V4`] or [`LOCAL_V6`] and not one of the
+/// exceptions in [`GLOBAL_V4`] or [`GLOBAL_V6`]: the networks of IANA's IPv4 and IPv6
+/// special-purpose address registries that are not globally reachable, and multicast. An IPv6
+/// address that embeds an IPv4 address (IPv4-mapped, IPv4-compatible, the loopback and
+/// unspecified addresses, or NAT64's well-known prefix `64:ff9b::/96`) is local if that address
+/// is.
 pub fn local(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(address) => local_v4(address),
         IpAddr::V6(address) => match embedded(address) {
             Some(embedded) => local_v4(embedded),
             None => {
-                let [first, second, third, ..] = address.segments();
-                address.is_unique_local()
-                    || address.is_unicast_link_local()
-                    || address.is_multicast()
-                    || (first, second, third) == (0x64, 0xff9b, 1)
+                let within = |&(network, length): &(Ipv6Addr, u32)| {
+                    let mask = u128::MAX.checked_shl(128 - length).unwrap_or(0);
+                    (address.to_bits() & mask) == network.to_bits()
+                };
+                LOCAL_V6.iter().any(within) && !GLOBAL_V6.iter().any(within)
             }
         },
     }
 }
 
+/// The IPv4 networks that are [`local`], each as its first address and prefix length: those of
+/// IANA's IPv4 special-purpose address registry that are not globally reachable but the
+/// documentation networks (RFC 5737) and benchmarking's (`198.18.0.0/15`, RFC 2544), and
+/// multicast (`224.0.0.0/4`).
+pub const LOCAL_V4: [(Ipv4Addr, u32); 10] = [
+    (Ipv4Addr::new(0, 0, 0, 0), 8),
+    (Ipv4Addr::new(10, 0, 0, 0), 8),
+    (Ipv4Addr::new(100, 64, 0, 0), 10),
+    (Ipv4Addr::new(127, 0, 0, 0), 8),
+    (Ipv4Addr::new(169, 254, 0, 0), 16),
+    (Ipv4Addr::new(172, 16, 0, 0), 12),
+    (Ipv4Addr::new(192, 0, 0, 0), 24),
+    (Ipv4Addr::new(192, 168, 0, 0), 16),
+    (Ipv4Addr::new(224, 0, 0, 0), 4),
+    (Ipv4Addr::new(240, 0, 0, 0), 4),
+];
+
+/// The IPv4 networks within [`LOCAL_V4`] that the registry lists as globally reachable: the
+/// anycast addresses of PCP and of TURN.
+pub const GLOBAL_V4: [(Ipv4Addr, u32); 2] = [
+    (Ipv4Addr::new(192, 0, 0, 9), 32),
+    (Ipv4Addr::new(192, 0, 0, 10), 32),
+];
+
+/// The IPv6 networks that are [`local`], besides those that embed an IPv4 address: those of
+/// IANA's IPv6 special-purpose address registry that are not globally reachable but the
+/// documentation prefixes (`2001:db8::/32`, `3fff::/20`), and multicast (`ff00::/8`).
+pub const LOCAL_V6: [(Ipv6Addr, u32); 8] = [
+    (Ipv6Addr::new(0x64, 0xff9b, 1, 0, 0, 0, 0, 0), 48),
+    (Ipv6Addr::new(0x100, 0, 0, 0, 0, 0, 0, 0), 64),
+    (Ipv6Addr::new(0x100, 0, 0, 1, 0, 0, 0, 0), 64),
+    (Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 23),
+    (Ipv6Addr::new(0x5f00, 0, 0, 0, 0, 0, 0, 0), 16),
+    (Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 7),
+    (Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 10),
+    (Ipv6Addr::new(0xff00, 0, 0, 0, 0, 0, 0, 0), 8),
+];
+
+/// The IPv6 networks within [`LOCAL_V6`] that the registry lists as globally reachable: the
+/// anycast addresses of PCP, TURN and DNS-SD's SRP, AMT, AS112, ORCHIDv2 and drone remote ID.
+pub const GLOBAL_V6: [(Ipv6Addr, u32); 7] = [
+    (Ipv6Addr::new(0x2001, 1, 0, 0, 0, 0, 0, 1), 128),
+    (Ipv6Addr::new(0x2001, 1, 0, 0, 0, 0, 0, 2), 128),
+    (Ipv6Addr::new(0x2001, 1, 0, 0, 0, 0, 0, 3), 128),
+    (Ipv6Addr::new(0x2001, 3, 0, 0, 0, 0, 0, 0), 32),
+    (Ipv6Addr::new(0x2001, 4, 0x112, 0, 0, 0, 0, 0), 48),
+    (Ipv6Addr::new(0x2001, 0x20, 0, 0, 0, 0, 0, 0), 28),
+    (Ipv6Addr::new(0x2001, 0x30, 0, 0, 0, 0, 0, 0), 28),
+];
+
 /// Returns whether the IPv4 address `address` is [`local`].
 fn local_v4(address: Ipv4Addr) -> bool {
-    let [first, second, ..] = address.octets();
-    address.is_loopback()
-        || address.is_private()
-        || address.is_link_local()
-        || (first == 100 && (second & 0xc0) == 64)
-        || first == 0
-        || address.is_multicast()
-        || address.is_broadcast()
+    let within = |&(network, length): &(Ipv4Addr, u32)| {
+        let mask = u32::MAX.checked_shl(32 - length).unwrap_or(0);
+        (address.to_bits() & mask) == network.to_bits()
+    };
+    LOCAL_V4.iter().any(within) && !GLOBAL_V4.iter().any(within)
 }
 
 /// Returns the IPv4 address embedded in `address`, if it is IPv4-mapped, IPv4-compatible
@@ -588,6 +635,24 @@ mod tests {
             ("::127.0.0.1", true),
             ("64:ff9b::7f00:1", true),
             ("64:ff9b:1::8c52:7006", true),
+            ("192.0.0.1", true),
+            ("192.0.0.255", true),
+            ("240.0.0.1", true),
+            ("100::1", true),
+            ("100:0:0:1::1", true),
+            ("2001::1", true),
+            ("2001:1ff::1", true),
+            ("5f00::1", true),
+            ("192.0.0.9", false),
+            ("192.0.0.10", false),
+            ("2001:1::1", false),
+            ("2001:1::2", false),
+            ("2001:1::3", false),
+            ("2001:3::1", false),
+            ("2001:4:112::1", false),
+            ("2001:20::1", false),
+            ("2001:3f::1", false),
+            ("2001:200::1", false),
             ("140.82.112.6", false),
             ("100.63.255.255", false),
             ("100.128.0.1", false),
