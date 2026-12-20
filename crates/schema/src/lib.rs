@@ -499,7 +499,6 @@ mod tests {
             status in any::<kernel::Status>(),
             diagnostic in any::<kernel::Diagnostic>(),
             certificate in any::<certificate::Certificate>(),
-            order in any::<certificate::Order>(),
         ) {
             round_trips(&envelope)?;
             round_trips(&build)?;
@@ -507,7 +506,6 @@ mod tests {
             round_trips(&status)?;
             round_trips(&diagnostic)?;
             round_trips(&certificate)?;
-            round_trips(&order)?;
         }
     }
 

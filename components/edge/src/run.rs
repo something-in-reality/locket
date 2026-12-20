@@ -1,16 +1,16 @@
 //! The component's run: the loopback services of its host, the declarations and certificates as
 //! they arrive, and, on the orderer, the orders.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::pending;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use backon::{BackoffBuilder as _, ConstantBuilder};
+use backon::{BackoffBuilder as _, ConstantBuilder, ExponentialBackoff, ExponentialBuilder};
 use futures::StreamExt as _;
 use futures::channel::mpsc::{self, UnboundedReceiver};
 use futures::future::{Either, select};
 use instant_acme::Account;
-use locket::schema::certificate::{Certificate, Order};
+use locket::schema::certificate::Certificate;
 use locket::schema::database::Offset;
 use locket::schema::declaration::Declaration;
 use locket::schema::edge::{HTTP, Table};
@@ -33,11 +33,12 @@ const SOONEST: Duration = Duration::from_secs(60);
 /// The longest the orderer waits before it looks at its certificates again.
 const LOOK: Duration = Duration::from_secs(60 * 60);
 
-/// The wait after the first failed order of a name.
-const FIRST_FAILURE: Duration = Duration::from_secs(15 * 60);
-
-/// The longest wait after a failed order of a name.
-const LONGEST_FAILURE: Duration = Duration::from_secs(24 * 60 * 60);
+/// The waits after the failed orders of a name, one after each failure in a row: a quarter of an
+/// hour, doubled with each further failure, up to a day.
+const ORDERS: ExponentialBuilder = ExponentialBuilder::new()
+    .with_min_delay(Duration::from_secs(15 * 60))
+    .with_max_delay(Duration::from_secs(24 * 60 * 60))
+    .without_max_times();
 
 /// Runs the component until it may no longer read the declarations: on a host, its loopback
 /// services, the public ports where it is an edge, the certificates, and the orders where it is
@@ -167,15 +168,11 @@ fn listen(served: &Served, listening: &mut BTreeSet<u16>) -> bool {
 }
 
 /// Orders, on the orderer, each certificate that is due, and publishes its chain; follows the
-/// certificates and the failed orders for as long as the component runs, and looks again whenever
-/// `woken` yields, as it does for each declaration served.
+/// certificates for as long as the component runs, and looks again whenever `woken` yields, as it
+/// does for each declaration served.
 async fn order(mut woken: UnboundedReceiver<()>) {
-    let followed = async {
-        let certificates = Topic::<Certificate>::new().follow().await?;
-        Ok::<_, Error>((certificates, Topic::<Order>::new().follow().await?))
-    };
-    let (certificates, failures) = match followed.await {
-        Ok(followed) => followed,
+    let certificates = match Topic::<Certificate>::new().follow().await {
+        Ok(certificates) => certificates,
         Err(error) => {
             eprintln!("ordering no certificate: {}", Report::new(&error));
             return;
@@ -184,7 +181,7 @@ async fn order(mut woken: UnboundedReceiver<()>) {
     let mut orders = Orders {
         account: None,
         certificates,
-        failures,
+        failed: BTreeMap::new(),
     };
     loop {
         let wake = match state::served() {
@@ -193,16 +190,8 @@ async fn order(mut woken: UnboundedReceiver<()>) {
         };
         let wait = wake.duration_since(SystemTime::now()).unwrap_or_default();
         let later = select(Box::pin(locket::sleep(wait)), woken.next());
-        let changed = select(
-            Box::pin(orders.certificates.changed()),
-            Box::pin(orders.failures.changed()),
-        );
-        let changed = async {
-            match changed.await {
-                Either::Left((changed, _)) | Either::Right((changed, _)) => changed,
-            }
-        };
-        if let Either::Left((Err(error), _)) = select(Box::pin(changed), later).await {
+        let changed = Box::pin(orders.certificates.changed());
+        if let Either::Left((Err(error), _)) = select(changed, later).await {
             eprintln!("ordering no certificate: {}", Report::new(&error));
             return;
         }
@@ -210,34 +199,23 @@ async fn order(mut woken: UnboundedReceiver<()>) {
 }
 
 /// Returns when a name's certificate is next ordered: at `renewal`, when its chain is renewed,
-/// but not before the wait after its last failed order, where `failed` is the number of its
-/// orders that failed in a row and when the last was recorded. A fold of the failures recorded
-/// on `locket.order.v1` gives `failed`, so an orderer that restarts keeps waiting.
-fn due(renewal: SystemTime, failed: Option<(u32, SystemTime)>) -> SystemTime {
-    let again = failed.map_or(UNIX_EPOCH, |(failures, at)| at + wait(failures));
-    renewal.max(again)
+/// but not before `again`, the end of the wait after its last failed order, if it has one.
+fn due(renewal: SystemTime, again: Option<SystemTime>) -> SystemTime {
+    renewal.max(again.unwrap_or(UNIX_EPOCH))
 }
 
-/// Returns the wait after the failed order of a name that is its `failures`th in a row: a quarter
-/// of an hour, doubled with each further failure, up to a day. That is at most three failures of
-/// a name in an hour, within Let's Encrypt's limit of five failed validations.
-fn wait(failures: u32) -> Duration {
-    let doublings = failures.saturating_sub(1).min(u32::BITS - 1);
-    FIRST_FAILURE
-        .saturating_mul(1 << doublings)
-        .min(LONGEST_FAILURE)
-}
-
-/// The orderer's account, the certificates, and the failed orders on `locket.order.v1`.
+/// The orderer's account, the certificates, and each name whose last order failed.
 struct Orders {
     account: Option<Account>,
     certificates: Followed<Certificate>,
-    failures: Followed<Order>,
+    /// Each name whose last order failed: the waits of [`ORDERS`] after its further failures,
+    /// and when it is ordered again.
+    failed: BTreeMap<Hostname, (ExponentialBackoff, SystemTime)>,
 }
 
 impl Orders {
     /// Orders each certificate of `served`'s table that is due and not waiting after a failure,
-    /// publishes its chain, and records each failure. Returns when the next one is due.
+    /// and publishes its chain. Returns when the next one is due.
     async fn order(&mut self, served: &Served) -> SystemTime {
         let mut wake = SystemTime::now() + LOOK;
         for name in served.table.names() {
@@ -255,17 +233,15 @@ impl Orders {
             let chain = (self.certificates.table().get(name.as_str()))
                 .and_then(|record| record.value.as_ref())
                 .and_then(|certificate| certificates::Chain::parse(&certificate.chain));
-            let failed = self.failures.table().get(name.as_str()).and_then(|record| {
-                let failures = record.value.as_ref()?.failures;
-                Some((failures, UNIX_EPOCH + Duration::from_millis(record.time)))
-            });
-            let due = due(certificates::renewal(chain.as_ref(), &key), failed);
+            let again = self.failed.get(name).map(|(_, again)| *again);
+            let due = due(certificates::renewal(chain.as_ref(), &key), again);
             if due > SystemTime::now() {
                 wake = wake.min(due);
                 continue;
             }
             match self.issue(name, &key).await {
                 Ok(pem) => {
+                    self.failed.remove(name);
                     let issued = certificates::Chain::parse(&pem);
                     let next = certificates::renewal(issued.as_ref(), &key);
                     wake = wake.min(next.max(SystemTime::now() + SOONEST));
@@ -275,23 +251,20 @@ impl Orders {
                     };
                     let published = Topic::<Certificate>::new().set(&certificate).await;
                     reach(&mut self.certificates, published).await;
-                    if failed.is_some() {
-                        let removed = Topic::<Order>::new().delete(name).await;
-                        reach(&mut self.failures, removed).await;
-                    }
                 }
                 Err(error) => {
-                    let failures = failed.map_or(1, |(failures, _)| failures.saturating_add(1));
-                    let wait = wait(failures);
+                    let mut waits = match self.failed.remove(name) {
+                        Some((waits, _)) => waits,
+                        None => ORDERS.build(),
+                    };
+                    let wait = waits
+                        .next()
+                        .expect("the waits after failed orders never end");
+                    let again = SystemTime::now() + wait;
                     let error = Report::new(&error);
                     eprintln!("failed to order `{name}`: {error}; again in {wait:?}");
-                    wake = wake.min(SystemTime::now() + wait);
-                    let order = Order {
-                        name: name.clone(),
-                        failures,
-                    };
-                    let recorded = Topic::<Order>::new().set(&order).await;
-                    reach(&mut self.failures, recorded).await;
+                    self.failed.insert(name.clone(), (waits, again));
+                    wake = wake.min(again);
                 }
             }
         }
@@ -366,18 +339,18 @@ mod tests {
 
     #[test]
     fn a_name_whose_order_failed_is_due_once_the_wait_after_the_failure_passes() {
-        assert_eq!(due(at(0), Some((1, at(100)))), at(115));
-        assert_eq!(due(at(0), Some((3, at(100)))), at(160));
+        assert_eq!(due(at(0), Some(at(115))), at(115));
     }
 
     #[test]
     fn a_renewal_after_the_wait_of_a_failed_order_is_due_at_the_renewal() {
-        assert_eq!(due(at(200), Some((1, at(100)))), at(200));
+        assert_eq!(due(at(200), Some(at(115))), at(200));
     }
 
     #[test]
     fn a_failed_order_waits_a_quarter_hour_doubling_to_a_day() {
-        let waits = [1, 2, 3, 7, 8, 40].map(wait);
+        let waits: Vec<Duration> = ORDERS.build().take(40).collect();
+        let waits = [1, 2, 3, 7, 8, 40].map(|failures| waits[failures - 1]);
         let minutes = |count: u64| Duration::from_secs(60 * count);
         let day = minutes(24 * 60);
         assert_eq!(

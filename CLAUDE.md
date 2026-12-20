@@ -353,7 +353,7 @@ events up to an offset, so that a follower declared the primary loses only the e
   primary. A caller that needs a deadline sets one.
 - An event's type defines which host may write a key, as a function of the declaration: a host
   writes its own status and switch, a platform's builder writes builds, and the first edge
-  writes certificates and orders. A put's value must be its topic's event type and its key the
+  writes certificates. A put's value must be its topic's event type and its key the
   event's own key; a removal is admitted by its key. The primary refuses any other put, and any
   put without a grant.
 - Each topic has a *retention*: forever, a period, or *compaction* (the newest event per key),
@@ -382,7 +382,6 @@ events up to an offset, so that a follower declared the primary loses only the e
 | `locket.status.v5` | A host | What its kernel runs, and its addresses | Compacted | `kernel` |
 | `locket.diagnostic.v3` | none | A line a component wrote to standard error, and the number of lines dropped before it; the host is the author's | A period | `kernel` |
 | `locket.certificate.v4` | A hostname | Its certificate chain | A certificate's lifetime | `edge` on the first edge |
-| `locket.order.v1` | A hostname | The orders of its certificate that failed in a row | Compacted | `edge` on the first edge |
 
 ## Convergence
 
@@ -422,9 +421,10 @@ through `locket:kernel/apps` to the app's `wasi:http/handler`; it carries every 
 behind a PROXY v2 header (with the SSL TLV where it ended TLS), to the edge of the module's host
 through `locket:edge`, which connects to the port on its loopback address. The first edge is the one
 ACME client: it orders each hostname's certificate over TLS-ALPN-01, any edge carrying the CA's
-connection to it, and publishes the chain. It records each failed order, and orders the name again
-after a wait that doubles with each failure in a row. Each certificate's key is derived from the
-locket's key by the command and sealed to every edge and to the host whose modules serve the name,
+connection to it, and publishes the chain. A name whose order failed is ordered again after a
+wait that doubles with each failure in a row, which the instance keeps in memory. Each
+certificate's key is derived from the locket's key by the command and sealed to every edge and to
+the host whose modules serve the name,
 whose edge writes the key and chain to files and whose `certificate.restartUnits` restart on
 renewal. Out, `edge` exports `wasi:http/client`: it resolves, refuses every local address, and
 sends over TLS. On every host it runs a `CONNECT` and SOCKS5 proxy for host software on the

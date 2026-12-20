@@ -894,7 +894,7 @@ impl Own {
 }
 
 /// Returns each of locket's own topics.
-fn own() -> [Own; 7] {
+fn own() -> [Own; 6] {
     [
         Own::keyless::<Envelope>(Retention::Forever),
         Own::keyed::<nix::Build>(Retention::Period(PERIOD)),
@@ -902,12 +902,11 @@ fn own() -> [Own; 7] {
         Own::keyed::<crate::kernel::Status>(Retention::Compact),
         Own::keyless::<crate::kernel::Diagnostic>(Retention::Period(PERIOD)),
         Own::keyed::<crate::certificate::Certificate>(Retention::Period(LIFETIME)),
-        Own::keyed::<crate::certificate::Order>(Retention::Compact),
     ]
 }
 
 /// Returns each of locket's own topics with its retention.
-pub fn retention() -> [(TopicName, Retention); 7] {
+pub fn retention() -> [(TopicName, Retention); 6] {
     own().map(|own| (own.topic, own.retention))
 }
 
