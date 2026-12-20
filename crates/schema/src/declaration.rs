@@ -1594,11 +1594,25 @@ mod tests {
         }
     }
 
-    // A change to the declaration's shape changes its format: the two are pinned together.
+    /// Each format with the structural hash of the declaration's shape in it, from format 1. A
+    /// changed shape is a new format: `FORMAT` is raised and its entry added, and no entry
+    /// changes.
+    const SHAPES: [(u32, &str); 1] = [(1, "82f171a4dab817df")];
+
     #[test]
     fn the_format_belongs_to_the_declarations_shape() {
+        let formats: Vec<u32> = SHAPES.iter().map(|(format, _)| *format).collect();
+        let expected: Vec<u32> = (1..=FORMAT).collect();
+        assert_eq!(
+            formats, expected,
+            "an entry of `SHAPES` for each format to `FORMAT`"
+        );
         let shape = hex(&crate::schema_hash::<Declaration>());
-        expect!["format 1: 82f171a4dab817df"].assert_eq(&format!("format {FORMAT}: {shape}"));
+        assert_eq!(
+            SHAPES.last().map(|(_, shape)| *shape),
+            Some(shape.as_str()),
+            "the declaration's shape is not format {FORMAT}'s: raise `FORMAT` and add its entry"
+        );
     }
 
     #[test]
