@@ -7,6 +7,7 @@ use std::sync::{Arc, Weak};
 
 use backon::BackoffBuilder as _;
 use futures::StreamExt as _;
+use schema::Name;
 use schema::Transient as _;
 use schema::database::Hash;
 use schema::declaration::Declaration;
@@ -139,20 +140,18 @@ async fn followed(
     let mut page = Vec::new();
     loop {
         let delivery = tokio::select! {
-            delivery = deliveries.next() => delivery,
+            biased;
             changed = declarations.changed() => {
                 if changed.is_err() {
                     return Ok(());
                 }
                 let declared = declarations.borrow_and_update().clone();
-                match declared {
-                    Some(declared) if declared.database != *primary => {
-                        let (from, to) = (primary.clone(), declared.database.clone());
-                        return Err(Error::Moved { from, to });
-                    }
-                    Some(_) | None => continue,
+                if let Some(declared) = declared {
+                    moved(primary, &declared)?;
                 }
+                continue;
             }
+            delivery = deliveries.next() => delivery,
         };
         let Some(delivery) = delivery else {
             break;
@@ -166,14 +165,17 @@ async fn followed(
                 let records = std::mem::take(&mut page);
                 let bodies = records.iter().filter_map(|record| record.body.as_ref());
                 for hash in bodies.map(|body| body.hash) {
-                    match kept(&member, hash).await {
+                    match kept(&member, primary, hash).await {
                         Err(error) if error.is_unavailable() => return Err(error),
                         Err(error) => tracing::warn!("failed to fetch body {hash}: {error}"),
                         Ok(()) => {}
                     }
                 }
                 let topics = &declaration.topics;
-                let hashes = member.write(|store| store.receive(records, &epochs, upto, topics))?;
+                let hashes = member.write(|store| {
+                    moved(primary, &*member.declaration()?)?;
+                    store.receive(records, &epochs, upto, topics)
+                })?;
                 if hashes.into_iter().any(|hash| named.send(hash).is_err()) {
                     return Ok(());
                 }
@@ -183,6 +185,19 @@ async fn followed(
         }
     }
     Err(Error::unavailable(Unanswered::Ended))
+}
+
+/// Returns whether `declaration` names `primary`, the primary a follower follows.
+///
+/// # Errors
+///
+/// Returns [`Error::Moved`] where it names another.
+fn moved(primary: &Name, declaration: &Declaration) -> Result<()> {
+    if declaration.database == *primary {
+        return Ok(());
+    }
+    let (from, to) = (primary.clone(), declaration.database.clone());
+    Err(Error::Moved { from, to })
 }
 
 /// Fetches from the primary each body `named` that the store holds and the member's disk lacks,
@@ -212,8 +227,8 @@ async fn fetch(member: Weak<Member>, mut named: mpsc::UnboundedReceiver<Hash>) {
     }
 }
 
-/// Fetches the body `hash` from the primary and keeps it, as [`kept`] does, unless the store no
-/// longer holds it.
+/// Fetches the body `hash` from the declaration's primary and keeps it, as [`kept`] does, unless
+/// the store no longer holds it.
 ///
 /// # Errors
 ///
@@ -222,26 +237,26 @@ async fn fetched(member: &Member, hash: Hash) -> Result<()> {
     if !crate::blocking(|| member.store.holds(&hash))? {
         return Ok(());
     }
-    kept(member, hash).await
+    let primary = member.declaration()?.database.clone();
+    kept(member, &primary, hash).await
 }
 
-/// Fetches the body `hash` from the primary and keeps it, unless the declaration keeps bodies in
+/// Fetches the body `hash` from `primary` and keeps it, unless the declaration keeps bodies in
 /// the bucket or the member's disk keeps it already.
 ///
 /// # Errors
 ///
 /// Returns the primary's refusal, [`Error::Unavailable`] where it does not answer, and the
 /// errors of [`crate::bodies::Bodies::keep`].
-async fn kept(member: &Member, hash: Hash) -> Result<()> {
+async fn kept(member: &Member, primary: &Name, hash: Hash) -> Result<()> {
     let place = member.place()?;
     if place.shared || crate::bodies::Bodies::contains(&place, &hash).await? {
         return Ok(());
     }
-    let primary = member.declaration()?.database.clone();
     let message = peer::message(&hash, Vec::new());
     let response = member
         .kernel
-        .request(&primary, function::FETCH, message)
+        .request(primary, function::FETCH, message)
         .await;
     let ((), mut streams) = peer::answer::<()>(response, None)?;
     let contents = streams
