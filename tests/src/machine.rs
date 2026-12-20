@@ -5,7 +5,8 @@
 //! `systemd-run`, `systemctl` and `systemd-bless-boot` on NixOS, and `launchctl` on the
 //! activation job on a Mac. systemd's units are modelled under the names the switch uses; the
 //! rollback timer elapses on tokio's clock. A counted boot is blessed once the file that confirms
-//! it exists, and a boot empties `/run/locket`. Each change is recorded as an [`Op`]. An
+//! it exists. A boot empties `/run`, and on NixOS each path the host's profile does not persist.
+//! Each change is recorded as an [`Op`]. An
 //! invocation with operands other than the ones a switch passes exits unsuccessfully, as the real
 //! program rejects arguments it does not recognize.
 
@@ -41,6 +42,27 @@ const ACTIVATION: &str = "locket-switch.service";
 
 /// The file whose existence confirms the current boot, relative to the host's root.
 const CONFIRMED: &str = "run/locket/confirmed";
+
+/// The directory of files that a boot does not keep, relative to the host's root: a memory
+/// filesystem on NixOS, and a directory a Mac clears at boot.
+const RUN: &str = "run";
+
+/// The paths below a NixOS host's root that a boot keeps, as `nixosModules.host` configures them:
+/// the ESP, the disk's `persist` partition, what binds from it (`/nix`, `/etc/machine-id`), and
+/// each path of `environment.persistence."/persist"`. The root is a memory filesystem, so a boot
+/// empties every other path; `/tmp` is persisted but emptied at each boot.
+const PERSISTED: [&str; 10] = [
+    "boot",
+    "persist",
+    "nix",
+    "etc/machine-id",
+    "var/lib/nixos",
+    "var/lib/systemd",
+    "var/log",
+    "var/lib/locket",
+    "var/cache/locket",
+    "var/lib/hjem",
+];
 
 /// The transient unit that installs a system's boot entry.
 const BOOT: &str = "locket-boot";
@@ -144,6 +166,8 @@ struct Inner {
     rebooting: bool,
     /// Whether a counted boot fails and falls back to the previously blessed entry.
     failing_boots: bool,
+    /// Whether the machine runs NixOS, whose root is a memory filesystem.
+    nixos: bool,
     ops: Vec<Op>,
 }
 
@@ -171,8 +195,13 @@ fn boot_id(boots: u32) -> String {
 
 impl Machine {
     /// Creates the machine of `host`, whose files are below `root`, which runs and boots `system`
-    /// from an uncounted boot.
-    pub(crate) fn new(host: Name, system: StorePath, root: PathBuf, hosts: Weak<Hosts>) -> Machine {
+    /// from an uncounted boot, NixOS if `nixos` is true and macOS otherwise.
+    pub(crate) fn new(
+        host: Name,
+        (system, nixos): (StorePath, bool),
+        root: PathBuf,
+        hosts: Weak<Hosts>,
+    ) -> Machine {
         let state = State {
             current: system.clone(),
             profile: system.clone(),
@@ -194,6 +223,7 @@ impl Machine {
             exited: None,
             rebooting: false,
             failing_boots: false,
+            nixos,
             ops: Vec::new(),
         };
         Machine {
@@ -244,12 +274,38 @@ impl Machine {
         self.inner.lock().failing = true;
     }
 
-    /// Boots the system named by the profile from its counted entry, and restarts the host's
-    /// kernel. If counted boots fail ([`Machine::fail_boots`]), boots the system that was running
-    /// instead.
+    /// Stops the host's kernel, boots the system named by the profile from its counted entry, and
+    /// starts the kernel again. If counted boots fail ([`Machine::fail_boots`]), boots the system
+    /// that was running instead. The boot empties `/run`, and on NixOS each path the host's
+    /// profile does not persist.
     pub async fn boot(&self) {
+        let hosts = self.hosts.upgrade();
+        if let Some(hosts) = &hosts {
+            hosts.stop(&self.host).await;
+        }
         reboot(&mut self.inner.lock());
-        self.restart().await;
+        self.empty();
+        if let Some(hosts) = &hosts {
+            hosts.start(&self.host).await;
+        }
+    }
+
+    /// Empties the files a boot does not keep: `/run`, and on NixOS each path below the root
+    /// that [`PERSISTED`] does not name.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a file cannot be removed.
+    pub(crate) fn empty(&self) {
+        let (root, nixos) = {
+            let inner = self.inner.lock();
+            (inner.root.clone(), inner.nixos)
+        };
+        if nixos {
+            emptied(&root, Path::new(""));
+        } else {
+            removed(&root.join(RUN));
+        }
     }
 
     /// Makes each counted boot from now on fail. systemd-boot falls back to the previously
@@ -257,13 +313,6 @@ impl Machine {
     /// unchanged.
     pub fn fail_boots(&self) {
         self.inner.lock().failing_boots = true;
-    }
-
-    /// Stops and starts the host's kernel with the current boot id.
-    async fn restart(&self) {
-        if let Some(hosts) = self.hosts.upgrade() {
-            hosts.reboot(&self.host).await;
-        }
     }
 
     /// Boots the system named by the profile from its counted entry if the machine was told to
@@ -491,6 +540,44 @@ fn booted(inner: &mut Inner, counted: bool) {
     }
     inner.state.boots += 1;
     inner.state.boot_id = boot_id(inner.state.boots);
+}
+
+/// Removes each path below `root.join(below)` that [`PERSISTED`] does not name, keeping each
+/// directory that contains a path it names.
+///
+/// # Panics
+///
+/// Panics if a file cannot be removed.
+fn emptied(root: &Path, below: &Path) {
+    let Ok(entries) = std::fs::read_dir(root.join(below)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = below.join(entry.file_name());
+        let kept = PERSISTED.iter().map(Path::new);
+        if kept.clone().any(|kept| path.starts_with(kept)) {
+            continue;
+        }
+        if kept.into_iter().any(|kept| kept.starts_with(&path)) {
+            emptied(root, &path);
+        } else {
+            removed(&root.join(path));
+        }
+    }
+}
+
+/// Removes the file or directory `path`, if it exists.
+///
+/// # Panics
+///
+/// Panics if it exists and cannot be removed.
+fn removed(path: &Path) {
+    let removal = match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(_) => return,
+    };
+    removal.unwrap_or_else(|error| panic!("`{}` is not removed: {error}", path.display()));
 }
 
 /// Returns the output of `systemctl show` for the rollback units and the activation unit.

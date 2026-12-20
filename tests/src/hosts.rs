@@ -13,7 +13,7 @@ use net::{Loopback, Network};
 use object_store::memory::InMemory;
 use parking_lot::Mutex;
 use schema::database::Hash;
-use schema::declaration::Declaration;
+use schema::declaration::{Declaration, Platform};
 use schema::{Name, native};
 
 use crate::bodies::Bodies;
@@ -135,7 +135,9 @@ impl Hosts {
         let mut machines = self.machines.lock();
         let machine = machines.entry(host.clone()).or_insert_with(|| {
             let (system, root) = (self.nix.image(host), self.directories(host).root);
-            Machine::new(host.clone(), system, root, self.me.clone())
+            let platform = self.nix.locket().hosts.get(host).map(|host| host.platform);
+            let nixos = platform != Some(Platform::Aarch64Darwin);
+            Machine::new(host.clone(), (system, nixos), root, self.me.clone())
         });
         machine.clone()
     }
@@ -296,11 +298,16 @@ impl Hosts {
         self.start(host).await;
     }
 
-    /// Reboots `host` in a separate task, as a machine reboots after it has responded.
+    /// Reboots `host` in a separate task, as a machine reboots after it has responded: stops its
+    /// kernel, empties what the boot does not keep ([`Machine::empty`]), and starts the kernel.
     pub(crate) fn rebooted(&self, host: &Name) {
         if let Some(hosts) = self.me.upgrade() {
             let host = host.clone();
-            tokio::spawn(async move { hosts.reboot(&host).await });
+            tokio::spawn(async move {
+                hosts.stop(&host).await;
+                hosts.machine(&host).empty();
+                hosts.start(&host).await;
+            });
         }
     }
 
