@@ -61,12 +61,14 @@
 //! A component runs as one long-lived instance, which handles its requests concurrently, with its
 //! memory limited by the declaration. A guest that computes without awaiting yields its worker to
 //! the runtime at each of wasmtime's epochs, so no instance occupies a worker indefinitely. An
-//! export of `wasi:cli/run` is called once the instance starts. A trap ends the instance: its
-//! requests in flight fail with [`Error::Retry`](schema::Error::Retry), and a new instance starts
-//! after a wait that doubles with each consecutive trap, up to one minute. When what a component's
-//! instances are created from changes (its source, world, settings, grants or memory), the
-//! component is replaced once its replacement is running: the new instance loads alongside the old
-//! one, which handles every request until then. A failed load is retried with the same backoff as a
+//! export of `wasi:cli/run` is called once the instance starts. A trap ends the instance, as does
+//! a panic of the kernel's own code while it runs: its requests in flight fail with
+//! [`Error::Retry`](schema::Error::Retry), and a new instance starts after a wait that doubles with
+//! each consecutive trap, up to one minute. Each instance draws randomness of its own. When what a
+//! component's instances are created from changes (its source, world, settings, grants or memory),
+//! the component is replaced once its replacement is running: the new instance loads alongside the
+//! old one, which handles every request until then but one for an interface that only the new
+//! world exports, which is refused for now. A failed load is retried with the same backoff as a
 //! trap.
 //!
 //! # Examples

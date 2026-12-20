@@ -7,14 +7,15 @@
 //! links it, and runs an instance in a single `run_concurrent` loop that runs each job it
 //! receives concurrently with the others. A job is a call of an export, a request to its
 //! `wasi:http/handler` or its `wasi:http/client`, or a call of an export by native code with its
-//! own bindings. A trap ends
-//! the instance. The jobs in flight are dropped, so their requests fail with [`Error::Retry`],
-//! and a new instance starts after the next wait from [`WAITS`]. A failed load is also retried
-//! after the next wait.
+//! own bindings. A trap ends the instance, as does a panic of the kernel's code while it runs.
+//! The jobs in flight are dropped, so their requests fail with [`Error::Retry`], and a new
+//! instance starts after the next wait from [`WAITS`]. A failed load is also retried after the
+//! next wait.
 //!
 //! The slot of a newer declaration loads alongside the serving slot, which handles every request
-//! until the newer slot's instance is running. Then the newer slot serves, and the older slot's
-//! task ends.
+//! until the newer slot's instance is running, but one for an interface that only the newer
+//! slot's world exports, which is refused for now. Then the newer slot serves, and the older
+//! slot's task ends.
 
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
