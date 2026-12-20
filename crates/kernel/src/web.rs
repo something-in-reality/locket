@@ -102,12 +102,30 @@ pub(crate) fn response_of(message: Message<Vec<u8>>) -> schema::Result<HttpRespo
 ///
 /// # Errors
 ///
-/// Returns [`schema::Error::Reject`] if `message` does not contain a request, or its head more
-/// fields than a header map holds.
+/// Returns the errors of [`request_of`].
 pub(crate) async fn serve(
     jobs: &Jobs,
     message: Message<Vec<u8>>,
 ) -> schema::Result<Message<Vec<u8>>> {
+    let (parts, body) = jobs.http(request_of(message)?).await.into_parts();
+    let status = HttpResponseHead {
+        status: parts.status.as_u16(),
+        headers: fields(&parts.headers),
+    };
+    Ok(Message {
+        value: schema::encode(&status),
+        streams: vec![pipe(body)],
+    })
+}
+
+/// Returns the request contained in `message`, with `Host` set to the authority of an
+/// absolute-form request that lacks it, as HTTP/1.1 requires (RFC 9112 §3.2).
+///
+/// # Errors
+///
+/// Returns [`schema::Error::Reject`] if `message` does not contain a request, or its head, with
+/// its `Host`, more fields than a header map holds.
+fn request_of(message: Message<Vec<u8>>) -> schema::Result<HttpRequest> {
     let head: HttpRequestHead = schema::decode(&message.value)?;
     let mut request = http::Request::new(body(message.streams));
     *request.method_mut() = head
@@ -119,8 +137,6 @@ pub(crate) async fn serve(
         .parse()
         .map_err(|_| schema::Error::Reject(format!("invalid uri `{}`", head.uri)))?;
     *request.headers_mut() = header_map(head.headers)?;
-    // Sets `Host` to the authority of an absolute-form request that lacks it, as HTTP/1.1
-    // requires (RFC 9112 §3.2).
     let authority = request
         .uri()
         .authority()
@@ -128,17 +144,17 @@ pub(crate) async fn serve(
     if let Some(Ok(host)) = authority.map(HeaderValue::from_str)
         && !request.headers().contains_key(http::header::HOST)
     {
-        request.headers_mut().insert(http::header::HOST, host);
+        let headers = request.headers_mut();
+        headers
+            .try_insert(http::header::HOST, host)
+            .map_err(too_many)?;
     }
-    let (parts, body) = jobs.http(request).await.into_parts();
-    let status = HttpResponseHead {
-        status: parts.status.as_u16(),
-        headers: fields(&parts.headers),
-    };
-    Ok(Message {
-        value: schema::encode(&status),
-        streams: vec![pipe(body)],
-    })
+    Ok(request)
+}
+
+/// Returns the error of a head of more fields than a header map holds.
+fn too_many<E>(_: E) -> schema::Error {
+    schema::Error::Reject("too many header fields".to_owned())
 }
 
 /// Returns the bytes of `body` as a pipe, which ends with the body's error if there is one.
@@ -180,8 +196,7 @@ fn header_map(fields: Vec<(String, Vec<u8>)>) -> schema::Result<HeaderMap> {
         else {
             continue;
         };
-        let refused = |_| schema::Error::Reject("too many header fields".to_owned());
-        headers.try_append(name, value).map_err(refused)?;
+        headers.try_append(name, value).map_err(too_many)?;
     }
     Ok(headers)
 }
@@ -321,7 +336,36 @@ mod tests {
     use http::Uri;
     use http::uri::Authority;
 
-    use super::{grants, header_map};
+    use http::{HeaderMap, HeaderName, HeaderValue};
+    use schema::wire::HttpRequestHead;
+
+    use super::{grants, header_map, request_of};
+
+    /// Returns `count` header fields of distinct names.
+    fn fields(count: usize) -> Vec<(String, Vec<u8>)> {
+        (0..count)
+            .map(|field| (format!("x-{field}"), b"v".to_vec()))
+            .collect()
+    }
+
+    #[test]
+    fn a_request_whose_head_fills_a_header_map_before_its_host_is_refused() {
+        let mut full = HeaderMap::new();
+        let held = fields(usize::from(u16::MAX))
+            .into_iter()
+            .take_while(|(name, value)| {
+                let name = HeaderName::try_from(name.as_str()).expect("a name");
+                let value = HeaderValue::from_bytes(value).expect("a value");
+                full.try_append(name, value).is_ok()
+            });
+        let head = HttpRequestHead {
+            method: "GET".to_owned(),
+            uri: "http://example.org/".to_owned(),
+            headers: fields(held.count()),
+        };
+        let request = request_of(crate::Message::from(schema::encode(&head)));
+        assert!(matches!(request, Err(schema::Error::Reject(_))));
+    }
 
     #[test]
     fn a_head_of_more_fields_than_a_header_map_holds_is_refused() {
