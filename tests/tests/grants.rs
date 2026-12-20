@@ -9,13 +9,16 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::Method;
-use identity::{Claims, Purpose, Seed};
+use identity::{Purpose, Seed};
 use manifest::Locket;
+use p256::ecdsa::Signature;
+use p256::ecdsa::signature::Verifier as _;
 use p256::pkcs8::DecodePrivateKey as _;
 use schema::declaration::{Declaration, Grants};
 use schema::kernel::{Ended, State};
 use schema::test::GUEST;
 use schema::{Hostname, Name, Placement, Principal};
+use serde_json::json;
 use tests::guests::probe::bindings::wasi::filesystem::types::ErrorCode as FilesystemError;
 use tests::guests::probe::bindings::wasi::http::types::ErrorCode as HttpError;
 use tests::guests::probe::bindings::wasi::sockets::ip_name_lookup::ErrorCode as LookupError;
@@ -271,21 +274,43 @@ fn a_token_carries_the_callers_principal_for_any_audience() {
         let (sim, probe) = probed(relayed, GUEST, &granted("")).await;
         let operator = sim.operator();
         let key = seed(&sim, &probe).p256_key();
+        let guest = sim.host(&GUEST);
+        let subject = Principal::Component(probe.clone()).to_string();
         for audience in [AUDIENCE, "https://other.example.org"] {
             let token = Token {
                 audience: audience.to_owned(),
             };
+            let before = guest.now().as_secs();
             let issued = operator.call(&probe, token).await.expect("a token");
-            let claims = issued.split('.').nth(1).expect("a token's claims");
-            let claims = URL_SAFE_NO_PAD.decode(claims).expect("base64url");
-            let claims: serde_json::Value = serde_json::from_slice(&claims).expect("JSON");
-            let claims = Claims::new(
-                format!("https://{RELAY}"),
-                Principal::Component(probe.clone()).to_string(),
-                audience.to_owned(),
-                claims["iat"].as_u64().expect("the time it was issued"),
+            let after = guest.now().as_secs();
+            let parts: Vec<&str> = issued.split('.').collect();
+            let [header, claims, signature] = parts[..] else {
+                panic!("`{issued}` is not a JWS of three parts");
+            };
+            let decoded = |part: &str| -> serde_json::Value {
+                let bytes = URL_SAFE_NO_PAD.decode(part).expect("base64url");
+                serde_json::from_slice(&bytes).expect("JSON")
+            };
+            let (header, claims) = ((decoded(header), header), (decoded(claims), claims));
+            assert_eq!(
+                (&header.0["alg"], &header.0["typ"]),
+                (&json!("ES256"), &json!("JWT"))
             );
-            assert_eq!(issued, identity::token(&key, &claims));
+            let named = [&claims.0["iss"], &claims.0["sub"], &claims.0["aud"]];
+            let expected = [
+                json!(format!("https://{RELAY}")),
+                json!(subject),
+                json!(audience),
+            ];
+            assert_eq!(named, expected.each_ref());
+            let at = claims.0["iat"].as_u64().expect("the time it was issued");
+            assert!((before..=after).contains(&at), "issued at {at}");
+            assert_eq!(claims.0["exp"].as_u64(), Some(at + 60 * 60));
+            let signature = URL_SAFE_NO_PAD.decode(signature).expect("base64url");
+            let signature = Signature::from_slice(&signature).expect("an ES256 signature");
+            let signed = format!("{}.{}", header.1, claims.1);
+            let verified = key.verifying_key().verify(signed.as_bytes(), &signature);
+            verified.expect("the key derived for the caller signs its token");
         }
     });
 }
