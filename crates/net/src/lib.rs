@@ -35,6 +35,8 @@
 mod endpoint;
 mod error;
 mod frame;
+#[cfg(fuzzing)]
+pub mod fuzz;
 mod iroh;
 #[cfg(feature = "test-utils")]
 mod memory;

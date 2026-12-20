@@ -568,7 +568,7 @@ async fn answer(
 
 /// The reason a head was not read.
 #[derive(Debug)]
-enum Read {
+pub(crate) enum Read {
     /// The stream failed or ended before its head, or its head did not arrive within [`HEAD`].
     Cut(io::Error),
     /// The head's frame is longer than [`FRAME`], or is not the postcard encoding of a head.
@@ -581,7 +581,7 @@ enum Read {
 /// holds the one before. The heads a connection keeps are therefore at most `WINDOW` bytes, plus
 /// the one being read, of at most [`FRAME`] bytes.
 #[derive(Debug)]
-struct Heads {
+pub(crate) struct Heads {
     /// Locked while a head's frame is read and its bytes of the window acquired.
     reading: tokio::sync::Mutex<()>,
     /// The bytes of the heads read and not yet answered.
@@ -601,7 +601,7 @@ impl Heads {
     /// Reads the frame of a head from `recv` once its first byte arrives, after the head before
     /// it, then acquires the frame's bytes from the window. Returns the head together with the
     /// acquired permit.
-    async fn read<R: AsyncRead + Unpin>(
+    pub(crate) async fn read<R: AsyncRead + Unpin>(
         &self,
         mut recv: R,
     ) -> std::result::Result<(MessageHead, OwnedSemaphorePermit), Read> {
@@ -656,7 +656,7 @@ async fn send_stream(
 /// # Errors
 ///
 /// Returns the error writing a frame failed with.
-async fn write_stream<W: AsyncWrite + Unpin>(
+pub(crate) async fn write_stream<W: AsyncWrite + Unpin>(
     frames: &mut FramedWrite<W, LengthDelimitedCodec>,
     name: StreamName,
     mut pipe: BoxStream<'static, schema::Result<Bytes>>,
@@ -680,7 +680,7 @@ async fn write_stream<W: AsyncWrite + Unpin>(
 /// Returns a pipe of the chunks read from `frames`, a stream that a message carries, whose name
 /// was read, as written by [`write_stream`]. The pipe ends with the error its writer ended it
 /// with, or with [`Error::Cut`] if the stream is cut before its end.
-fn chunks<R>(
+pub(crate) fn chunks<R>(
     frames: FramedRead<R, LengthDelimitedCodec>,
 ) -> BoxStream<'static, schema::Result<Bytes>>
 where
@@ -717,33 +717,99 @@ type Frames = FramedRead<RecvStream, LengthDelimitedCodec>;
 /// The streams that arrive on a connection, each kept until its message's head is read.
 struct Streams {
     /// `None` once the connection is closed.
-    slots: Mutex<Option<Slots>>,
+    slots: Mutex<Option<Slots<Frames>>>,
 }
 
-/// The streams of a connection, keyed by their message's stream id and their index, and the
+/// The streams `F` of a connection, keyed by their message's stream id and their index, and the
 /// messages whose head has not been read.
-#[derive(Default)]
-struct Slots {
+#[derive(Debug)]
+pub(crate) struct Slots<F> {
     /// Each stream that is expected, or that arrived before its message's head was read.
-    streams: BTreeMap<(u64, u32), Slot>,
+    streams: BTreeMap<(u64, u32), Slot<F>>,
     /// The opened messages whose head has not been read.
     unread: BTreeSet<u64>,
     /// The index of the next bidirectional stream each side opens, indexed by [`Side`].
     next: [u64; 2],
 }
 
-/// A stream that is expected or has arrived.
-enum Slot {
-    Expected(oneshot::Sender<Frames>),
-    Arrived(Frames),
+impl<F> Default for Slots<F> {
+    fn default() -> Slots<F> {
+        Slots {
+            streams: BTreeMap::new(),
+            unread: BTreeSet::new(),
+            next: [0; 2],
+        }
+    }
 }
 
-impl Slots {
+/// A stream that is expected or has arrived.
+#[derive(Debug)]
+enum Slot<F> {
+    Expected(oneshot::Sender<F>),
+    Arrived(F),
+}
+
+impl<F> Slots<F> {
     /// Returns whether a stream of the message `id` may arrive before the message's head is
     /// read: true if the message is opened and its head is unread, or if it is not yet opened.
     fn unread(&self, id: StreamId) -> bool {
         let opened = id.index() < self.next[id.initiator() as usize];
         !opened || self.unread.contains(&u64::from(id))
+    }
+
+    /// Records that the message on the bidirectional stream `id` is open and its head is unread.
+    pub(crate) fn open(&mut self, id: StreamId) {
+        let next = &mut self.next[id.initiator() as usize];
+        *next = (*next).max(id.index() + 1);
+        self.unread.insert(u64::from(id));
+    }
+
+    /// Sends `recv`, the stream `index` of the message `id`, to the receiver that expects it. If
+    /// none expects it, keeps it if the message's head is unread, and drops it otherwise.
+    pub(crate) fn arrive(&mut self, id: u64, index: u32, recv: F) {
+        match self.streams.remove(&(id, index)) {
+            Some(Slot::Expected(sender)) => drop(sender.send(recv)),
+            Some(Slot::Arrived(_)) => {}
+            None => {
+                let Ok(message) = VarInt::from_u64(id).map(StreamId::from) else {
+                    return;
+                };
+                if self.unread(message) {
+                    self.streams.insert((id, index), Slot::Arrived(recv));
+                }
+            }
+        }
+    }
+
+    /// Records that the head of the message `id` was read and declares `count` streams, and
+    /// returns a receiver of each, which receives its stream once the stream arrives. Every other
+    /// kept stream of the message is dropped.
+    pub(crate) fn read(&mut self, id: u64, count: u32) -> Vec<oneshot::Receiver<F>> {
+        let receivers = (0..count).map(|index| {
+            let (sender, receiver) = oneshot::channel();
+            match self.streams.remove(&(id, index)) {
+                Some(Slot::Arrived(recv)) => drop(sender.send(recv)),
+                _ => {
+                    self.streams.insert((id, index), Slot::Expected(sender));
+                }
+            }
+            receiver
+        });
+        let receivers = receivers.collect();
+        self.unread.remove(&id);
+        let unclaimed = self.streams.range((id, count)..=(id, u32::MAX));
+        let unclaimed: Vec<_> = unclaimed.map(|(key, _)| *key).collect();
+        for key in unclaimed {
+            self.streams.remove(&key);
+        }
+        receivers
+    }
+
+    /// Returns whether a stream of the message `id` is kept, or its head is unread.
+    #[cfg(fuzzing)]
+    pub(crate) fn keeps(&self, id: u64) -> bool {
+        let mut kept = self.streams.range((id, 0)..=(id, u32::MAX));
+        self.unread.contains(&id) || kept.any(|(_, slot)| matches!(slot, Slot::Arrived(_)))
     }
 }
 
@@ -760,12 +826,7 @@ impl Streams {
                 let streams = accepting.clone();
                 tokio::spawn(async move {
                     let mut frames = FramedRead::new(recv, codec());
-                    frames.decoder_mut().set_max_frame_length(NAME);
-                    let name = frames.next().await;
-                    frames.decoder_mut().set_max_frame_length(FRAME);
-                    if let Some(Ok(name)) = name
-                        && let Ok(name) = schema::decode::<StreamName>(&name)
-                    {
+                    if let Some(name) = name(&mut frames).await {
                         streams.arrive(name.message, name.index, frames);
                     }
                 });
@@ -779,9 +840,7 @@ impl Streams {
     /// and returns the message, whose streams are kept until it is read or dropped.
     fn open(self: &Arc<Streams>, id: StreamId) -> Unread {
         if let Some(slots) = self.slots.lock().as_mut() {
-            let next = &mut slots.next[id.initiator() as usize];
-            *next = (*next).max(id.index() + 1);
-            slots.unread.insert(u64::from(id));
+            slots.open(id);
         }
         Unread {
             streams: Some(self.clone()),
@@ -792,21 +851,8 @@ impl Streams {
     /// Sends `recv`, the stream `index` of the message `id`, to the pipe that expects it. If no
     /// pipe expects it, keeps it if the message's head is unread, and stops it otherwise.
     fn arrive(&self, id: u64, index: u32, recv: Frames) {
-        let mut slots = self.slots.lock();
-        let Some(slots) = slots.as_mut() else {
-            return;
-        };
-        match slots.streams.remove(&(id, index)) {
-            Some(Slot::Expected(sender)) => drop(sender.send(recv)),
-            Some(Slot::Arrived(_)) => {}
-            None => {
-                let Ok(message) = VarInt::from_u64(id).map(StreamId::from) else {
-                    return;
-                };
-                if slots.unread(message) {
-                    slots.streams.insert((id, index), Slot::Arrived(recv));
-                }
-            }
+        if let Some(slots) = self.slots.lock().as_mut() {
+            slots.arrive(id, index, recv);
         }
     }
 
@@ -814,33 +860,24 @@ impl Streams {
     /// returns a pipe for each. A pipe reads its stream once the stream arrives, and ends with an
     /// error if the connection closes first. Every other kept stream of the message is stopped.
     fn read(&self, id: StreamId, count: u32) -> Vec<BoxStream<'static, schema::Result<Bytes>>> {
-        let id = u64::from(id);
-        let mut slots = self.slots.lock();
-        let receivers: Vec<_> = (0..count)
-            .map(|index| {
-                let (sender, receiver) = oneshot::channel();
-                if let Some(slots) = slots.as_mut() {
-                    match slots.streams.remove(&(id, index)) {
-                        Some(Slot::Arrived(recv)) => drop(sender.send(recv)),
-                        _ => {
-                            slots.streams.insert((id, index), Slot::Expected(sender));
-                        }
-                    }
-                }
-                receiver
-            })
-            .collect();
-        if let Some(slots) = slots.as_mut() {
-            slots.unread.remove(&id);
-            let unclaimed = slots.streams.range((id, count)..=(id, u32::MAX));
-            let unclaimed: Vec<_> = unclaimed.map(|(key, _)| *key).collect();
-            for key in unclaimed {
-                slots.streams.remove(&key);
-            }
-        }
-        drop(slots);
+        let receivers = match self.slots.lock().as_mut() {
+            Some(slots) => slots.read(u64::from(id), count),
+            None => (0..count).map(|_| oneshot::channel().1).collect(),
+        };
         receivers.into_iter().map(pipe).collect()
     }
+}
+
+/// Reads the name of a stream that a message carries from `frames`, a frame of at most [`NAME`]
+/// bytes, and leaves `frames` reading frames of at most [`FRAME`] bytes. Returns `None` if the
+/// stream ends first, or its first frame is not the name of a stream.
+pub(crate) async fn name<R: AsyncRead + Unpin>(
+    frames: &mut FramedRead<R, LengthDelimitedCodec>,
+) -> Option<StreamName> {
+    frames.decoder_mut().set_max_frame_length(NAME);
+    let name = frames.next().await;
+    frames.decoder_mut().set_max_frame_length(FRAME);
+    schema::decode(&name?.ok()?).ok()
 }
 
 /// A message on a connection whose head is unread. Its streams that arrive are kept until its
