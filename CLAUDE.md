@@ -35,9 +35,10 @@ design.
    Rust function (`manifest`) computes the declaration and checks its meaning: rules that span
    files, and the world as observed. Nothing runs unless the declaration lists it.
 3. **One runtime.** The kernel links components and grants them resources. It knows nothing of
-   HTTP, TLS, nix, vendors, or what a topic means. A *request* is a call to one function of an
-   interface; a caller cannot tell a native component from a WebAssembly one, or this host from
-   another.
+   TLS, vendors, or what a topic means; of HTTP, only how to carry a `wasi:http` request and admit
+   it by its authority; of nix, only which hosts build a platform. A *request* is a call to one
+   function of an interface; a caller cannot tell a native component from a WebAssembly one, or
+   this host from another.
 4. **One store.** The database stores topics of keyed *events*; an event may carry a *body* of any
    size. All state is a fold of it. Nothing else persists.
 5. **One door.** Only `edge` has sockets. Every byte between the locket's components and the
@@ -139,8 +140,10 @@ A locket is a directory that is also a standard flake.
   derived secret is one that no person chooses, such as a backup's password: a module names it in
   `locket.derivedSecrets`, and the command derives it from the key, the host's name and its own
   (`Seed::secret`), so `locket key secret HOST NAME` prints it from the key alone. A host reads a
-  name of one kind only. There is no other kind of secret. Each deploy encrypts each secret again
-  for each host that reads it.
+  name of one kind only. Each deploy encrypts each secret again for each host that reads it.
+  Two other keys reach a host's software, through `edge`'s state directory rather than
+  `/run/secrets`: a certificate's key, for the host whose modules serve its name, and each
+  unit's token at the egress proxy (The edge).
 - State that must survive a reboot is declared with impermanence's own option,
   `environment.persistence."/persist"`, in the module that owns the state. Locket does not
   classify or back up state; a module backs up to its bucket with its own tool.
@@ -203,10 +206,13 @@ components; the vendor tokens the command gives its own kernel are in no declara
 - A component learns the declarations from its own kernel, through `locket:kernel/host`, so a
   declaration handed to a host takes effect there before it is published.
 - The declaration determines every *route* (which export an import reaches), every admission
-  (whether a request from another host is one the declaration allows), and every placement. No
-  other code makes these decisions. An import is routed to an export of the same interface at its
-  version or a later compatible one, by Cargo's caret rule, so a component built against an
-  earlier minor version of an interface keeps its routes.
+  (whether a request from another host is one the declaration allows), and every placement. The
+  kernel, the command and `database` each compute these from the declaration, through `schema`, for
+  the requests they send: the command sends to a host's one exporter of an interface, and a
+  component that imports an interface it exports names the host in its request's first value. An
+  import is routed to an export of the same interface at its version or a later compatible one, by
+  Cargo's caret rule, so a component built against an earlier minor version of an interface keeps
+  its routes.
 - A setting is a plain value; an item is sealed to each host of its component that reads it, and
   the component opens it through `locket:kernel/identity`.
 
@@ -240,11 +246,13 @@ same style.
   except an interface of types only and `wasi:cli`, `wasi:clocks` and `wasi:random`, which a
   language's runtime imports and which reach nothing outside the component. An import with no
   grant reaches nothing. There is no separate authorization step.
-- An interface between two components passes values, streams and futures, never a `resource`;
+- An interface between two components passes values and byte streams (`stream<u8>`, alone or
+  with a `future<result<_, error>>` that reports how it ended), never a `resource`;
   `locket:kernel/apps`, which passes `wasi:http`'s, is the kernel's own, served on the caller's
   host. Each function returns `result<_, error>`, where `error` is `retry(string)` or `reject(string)`:
   `schema::Error`, which every binding of the WIT takes as the type itself.
-- A component keeps no memory between decisions. A component that acts on events follows a topic
+- A component keeps no memory between decisions, but for the wait before `edge` orders a
+  certificate again (The edge). A component that acts on events follows a topic
   from `wasi:cli/run`, or reads it by key, folds what it reads, waits until it has read every offset
   it appended before it decides again, and records each action as an event. After a restart it folds
   again from each key's newest event.
@@ -278,8 +286,10 @@ exactly what the newest signed declaration specifies.
   the kernel's own component. `wasi:sockets` is a grant,
   `edge`'s alone, served by wasmtime-wasi over the host's network; a simulation gives the kernel
   its own `Sockets`. `identity` derives every key from a seed with BLAKE3's
-  `derive_key`, signs with RustCrypto's `p256` and encrypts with `aes-siv`. The host has one clock, and `wasi:clocks`, the database's timestamps and token times
-  all read it.
+  `derive_key`, signs with ed25519 (each endpoint, the envelope, a nix cache) and
+  RustCrypto's `p256` (tokens, certificate keys, sshd's host key), and encrypts with `aes-siv`.
+  The host has one clock, and `wasi:clocks`, the database's timestamps and token times all read
+  it.
 - `locket:kernel/identity` answers `token(audience)` with a token signed by the key derived for the
   caller, issued by the locket's relay. A component has a private key
   only where a format it writes needs one: `derive(purpose)` returns the key derived for the caller
@@ -316,9 +326,12 @@ exactly what the newest signed declaration specifies.
   `locket:kernel/host` (a declaration handed over, and the declarations it stores), and, on a
   host, publishes `locket.status.v5` and its components' standard error as `locket.diagnostic.v3`,
   through its route to `database`, admitted like any component's requests. The operator's kernel
-  writes its components' standard error to its own. It knows no other native component:
-  `locketd`, the command and the tests register `database` by name.
-- The kernel knows nothing of nix, of vendors, or of what a topic contains. WIT is the boundary
+  writes its components' standard error to its own. It knows the other native components only
+  as `schema::native` lists them, which places `database` and gives it its world; `locketd`, the
+  command and the tests register `database` by name.
+- The kernel knows nothing of vendors or of what a topic contains, and of nix only which hosts
+  build a platform: a request to a component on another host goes to a host that builds the
+  sender's platform where one runs it (`Declaration::host`). WIT is the boundary
   between a component and its kernel; iroh is the boundary between two kernels. The component
   model's ABI does not appear between kernels, and iroh does not appear between a component and
   its kernel.
@@ -391,7 +404,8 @@ events up to an offset, so that a follower declared the primary loses only the e
 
 A *controller* is a component that subscribes to the database and reconciles toward its fold,
 over a table that includes every event it appended itself. A single rule decides whether work for
-a declaration is attempted again: `due(serial, attempt, present)`, over the attempt the database
+a declaration is attempted again, except `edge`'s orders (The edge): `due(serial, attempt,
+present)`, over the attempt the database
 records for that serial and whether its outcome is still present. A failure's always is; a
 switch's success while the host runs or boots its system, and a build's while the store has its
 output.
@@ -425,7 +439,8 @@ table (`schema::edge::Table`): 443 for each app's hostname, and each public port
 through `locket.serve`, as `terminate` (TLS ends at the edge), `passthrough` (routed by SNI) or
 `raw` (bytes untouched, for STARTTLS). It ends TLS for an app's hostname and sends each request
 through `locket:kernel/apps` to the app's `wasi:http/handler`; it carries every module's connection,
-behind a PROXY v2 header (with the SSL TLV where it ended TLS), to the edge of the module's host
+behind a PROXY v2 header where the module's `serve` asks for one (with the SSL TLV where it ended
+TLS), to the edge of the module's host
 through `locket:edge`, which connects to the port on its loopback address. The first edge is the one
 ACME client: it orders each hostname's certificate over TLS-ALPN-01, any edge carrying the CA's
 connection to it, and publishes the chain. A name whose order failed is ordered again after a
@@ -571,7 +586,9 @@ peer. A type that postcard decodes needs none.
   An item that is public only for a test is a defect. The kernel's builder's `proc`, `clock`, `seed`
   and `sockets` are not: they are how the simulation gives a kernel its programs, clock, randomness
   and network. Nor is a crate's `fuzz` module, which exists only under `cfg(fuzzing)`, as
-  cargo-fuzz builds it, and exposes a private decoder to its fuzz target.
+  cargo-fuzz builds it, and exposes a private decoder to its fuzz target. The simulation reads the
+  file in which a kernel stores its declarations, and assembles the operator's kernel from public
+  items as the command does.
 - When a crate needs something from the rest of the system, it defines a trait of its own, and
   `kernel` implements it. `kernel` contains no component logic. The one exception: a native
   component implements `kernel::Native`, and its program registers it by name, as a tower
@@ -594,9 +611,10 @@ peer. A type that postcard decodes needs none.
   if it is part of the database's API used by both kernels and components: the operations, the typed
   topic and subscription built on them, and their fold. It may also hold a pure function of those
   types that two crates must agree on, such as `edge::Table`.
-- No code refers to a specific other component by name; the command finds a component by the
-  interface it exports. A `match` on a principal decides nothing beyond what the declaration and
-  the kernel's admission already decide.
+- No code refers to a specific other component by name, except a vendor's provider, which is the
+  component of the vendor's name and must export the interface of the request; the command finds
+  any other component by the interface it exports. A `match` on a principal decides nothing
+  beyond what the declaration and the kernel's admission already decide.
 
 ## Changing it
 
@@ -613,7 +631,10 @@ peer. A type that postcard decodes needs none.
   typed error variant when it refuses, and is unit tested.
 - A library returns its crate's `thiserror` enum, with a separate variant only where some caller
   handles it differently, and the cause as `#[source]`. A failure is classified as transient once,
-  where its cause is detected, and read through `is_transient()`; retries use backon. An outcome
+  where its cause is detected, and read through `is_transient()`; retries use backon. Two retries
+  read more: `database` retries an operation while no instance answers it (`is_unavailable`), and
+  `system` counts every failure of the host's own store in a fetch, `nix copy` included, as
+  transient, so the switch stays `Fetching` until it succeeds. An outcome
   the database records is a typed value. Only the command uses `anyhow`.
 - The locket's file is nix; other configuration is TOML; the wire format and the store use
   postcard. JSON is used only for what nix or a vendor speaks: a vendor's options reach its
