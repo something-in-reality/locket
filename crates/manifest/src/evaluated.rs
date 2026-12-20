@@ -70,6 +70,9 @@ pub struct Evaluation {
     pub egress: BTreeMap<Name, BTreeSet<Destination>>,
     /// The sealed files the host reads, keyed by name.
     pub secrets: BTreeMap<SecretName, Sealed>,
+    /// The secrets the host reads that the key derives for it, keyed by name
+    /// (`locket.derivedSecrets`).
+    pub derived: BTreeMap<SecretName, Sealed>,
     /// The host's `locket.buckets`, keyed by name.
     pub buckets: BTreeMap<String, Bucket>,
     /// The path below the secrets directory at which the host's `nix-darwin` places the
@@ -79,7 +82,8 @@ pub struct Evaluation {
     pub firewall: Ports,
 }
 
-/// A sealed file in `locket.secrets`: the user who owns it, and where it is placed.
+/// A file of `locket.secrets` or `locket.derivedSecrets`, which the host's sealed files contain:
+/// the user who owns it, and where it is placed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sealed {

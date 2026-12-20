@@ -338,6 +338,38 @@ in
       description = "The sealed files the host reads, by name.";
     };
 
+    derivedSecrets = mkOption {
+      type = types.attrsOf (
+        types.submodule (
+          { name, config, ... }:
+          {
+            options = {
+              owner = mkOption {
+                type = types.nullOr types.str;
+                default = null;
+                example = "alice";
+                description = "The user who reads the file; null for a file a unit reads.";
+              };
+              path = mkOption {
+                type = types.str;
+                readOnly = true;
+                default = lib.concatStringsSep "/" (
+                  [ directory ] ++ lib.optional (config.owner != null) config.owner ++ [ name ]
+                );
+                defaultText = lib.literalExpression ''"/run/secrets/[<owner>/]<name>"'';
+                description = "Where the file is placed, root's, and its owner's to read where it has one.";
+              };
+            };
+          }
+        )
+      );
+      default = { };
+      example = {
+        rustic-password = { };
+      };
+      description = "The secrets the host reads that no person chooses, by name. The command derives each from the locket's key, the host's name and the secret's name, as 64 hexadecimal digits, and seals it among the host's files, which `nixos` or `nix-darwin` places; `locket key secret <host> <name>` prints it. A name is either sealed (`locket.secrets`) or derived.";
+    };
+
     secretsDirectory = mkOption {
       type = types.str;
       readOnly = true;
@@ -391,11 +423,11 @@ in
       readOnly = true;
       default = lib.unique (
         lib.filter (owner: owner != null) (
-          lib.mapAttrsToList (_: secret: secret.owner) config.locket.secrets
+          lib.mapAttrsToList (_: secret: secret.owner) (config.locket.secrets // config.locket.derivedSecrets)
         )
       );
-      defaultText = lib.literalMD "each `owner` of `locket.secrets`";
-      description = "The users who own a file of `locket.secrets`, each of whose files is in the directory of its name below `locket.secretsDirectory`.";
+      defaultText = lib.literalMD "each `owner` of `locket.secrets` and `locket.derivedSecrets`";
+      description = "The users who own a file of `locket.secrets` or `locket.derivedSecrets`, each of whose files is in the directory of its name below `locket.secretsDirectory`.";
     };
   };
 
@@ -403,12 +435,25 @@ in
     assertions =
       map (owner: {
         assertion = lib.elem owner config.locket.users;
-        message = "a secret of `locket.secrets` is owned by `${owner}`, who is no user of the host";
+        message = "a secret of `locket.secrets` or `locket.derivedSecrets` is owned by `${owner}`, who is no user of the host";
       }) owners
-      ++ map (owner: {
-        assertion = !(config.locket.secrets ? ${owner}) || config.locket.secrets.${owner}.owner != null;
-        message = "secret `${owner}` of `locket.secrets` is named as the user `${owner}`, whose secrets are at `${directory}/${owner}`";
-      }) owners;
+      ++
+        lib.concatMap
+          (
+            option:
+            map (owner: {
+              assertion = !(config.locket.${option} ? ${owner}) || config.locket.${option}.${owner}.owner != null;
+              message = "secret `${owner}` of `locket.${option}` is named as the user `${owner}`, whose secrets are at `${directory}/${owner}`";
+            }) owners
+          )
+          [
+            "secrets"
+            "derivedSecrets"
+          ]
+      ++ map (name: {
+        assertion = !(config.locket.secrets ? ${name});
+        message = "secret `${name}` is in both `locket.secrets` and `locket.derivedSecrets`";
+      }) (lib.attrNames config.locket.derivedSecrets);
 
     environment.etc = lib.mkIf (config.locket.name != null) {
       "locket/host.toml".source = (pkgs.formats.toml { }).generate "host.toml" (

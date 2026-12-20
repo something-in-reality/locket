@@ -5,13 +5,13 @@
 # each activation creates the directory and the state directory, mode 0711, and the kernel's umask
 # makes each file it writes root's alone. Its standard error is /Library/Logs/locket.log.
 #
-# The `nix-darwin` component writes each file of `locket.secrets` at its path below
-# `locket.secretsDirectory`, root's and listed by root alone. It is below /run, nix-darwin's link
-# to /private/var/run, which macOS clears at boot, so the daemon makes the directory at each
-# start, before the kernel, and each owner's below it, root's, whose inherited entry gives the
-# owner each file written there to read. Each time a file whose `restartUnits` lists daemons is
-# written, the daemon `locket-secret-<name>` restarts each of them (`launchctl kickstart -k`), or
-# starts it where it does not run.
+# The `nix-darwin` component writes each file of `locket.secrets` and `locket.derivedSecrets` at
+# its path below `locket.secretsDirectory`, root's and listed by root alone. It is below /run,
+# nix-darwin's link to /private/var/run, which macOS clears at boot, so the daemon makes the
+# directory at each start, before the kernel, and each owner's below it, root's, whose inherited
+# entry gives the owner each file written there to read. Each time a file whose `restartUnits`
+# lists daemons is written, the daemon `locket-secret-<name>` restarts each of them (`launchctl
+# kickstart -k`), or starts it where it does not run.
 #
 # `edge` writes the certificate of each hostname of `locket.serve` below its state directory, the
 # key before the chain. Each time the chain of a hostname whose `certificate.restartUnits` lists

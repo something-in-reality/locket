@@ -31,7 +31,7 @@ use bytes::Bytes;
 use futures::stream::{self, BoxStream, StreamExt as _, TryStreamExt as _};
 use identity::{Root, Seed};
 use kernel::{Kernel, Message};
-use manifest::{Flake, Manifest, Printed};
+use manifest::{Flake, Manifest, Printed, Source};
 use schema::database::{Database as _, Put};
 use schema::declaration::{Component, Declaration, Envelope, Platform};
 use schema::interface::nix::COPY;
@@ -190,7 +190,14 @@ impl Prepared {
         );
         let (secrets, _) = manifest.secrets().map_err(Refusal::Manifest)?;
         let opened = (secrets.iter())
-            .map(|secret| Ok((secret.file.clone(), directory.open(root, &secret.file)?)))
+            .filter_map(|secret| match &secret.source {
+                Source::Sealed(file) => Some(
+                    directory
+                        .open(root, file)
+                        .map(|value| (file.clone(), value)),
+                ),
+                Source::Derived(_) => None,
+            })
             .collect::<Result<_>>()?;
         let declared = manifest.declare(root, &opened).map_err(Refusal::Manifest)?;
         Ok(Prepared {

@@ -41,7 +41,7 @@ pub use host_file::HostFile;
 pub use locket::{App, BucketOptions, Guest, Host, Locket, Part, Provided, Role, Vendored};
 pub use records::{Addressed, Pending};
 pub use secret::{SecretFile, SecretName, UserName};
-pub use secrets::{Note, Secret};
+pub use secrets::{Note, Secret, Source};
 
 /// The locket `locket` of `files`, with its hosts as nix printed them (`printed`), its apps as nix
 /// built them (`apps`), and the definition of each component of locket's release (`release`).

@@ -2,7 +2,7 @@
 # from the host's 10025 and 10443, with its MX record; the unit `mail`, which loads the sealed file
 # `resend-key` and the hostname's certificate and is restarted each time either is written; the
 # bucket `backup` of Google Cloud's `acme`; and the oneshot `backup`, which loads the sealed file
-# `backup-key` and lists no restart.
+# `backup-key` and the derived secret `backup-password`, and lists no restart.
 {
   nixos =
     { config, ... }:
@@ -34,6 +34,7 @@
         resend-key.restartUnits = [ "mail.service" ];
         backup-key = { };
       };
+      locket.derivedSecrets.backup-password = { };
       systemd.services.mail = {
         wantedBy = [ "multi-user.target" ];
         script = "true";
@@ -47,7 +48,10 @@
         script = "true";
         serviceConfig = {
           Type = "oneshot";
-          LoadCredential = [ "backup-key:${config.locket.secrets.backup-key.path}" ];
+          LoadCredential = [
+            "backup-key:${config.locket.secrets.backup-key.path}"
+            "backup-password:${config.locket.derivedSecrets.backup-password.path}"
+          ];
         };
       };
     };

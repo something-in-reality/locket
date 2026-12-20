@@ -1,15 +1,18 @@
-//! The sealed files each host reads, and where each is placed on the host.
+//! The secrets each host reads, and where each is placed on the host.
 //!
-//! A host reads each of its `locket.secrets`. A secret with no owner is the file of a part that
-//! the host is, `modules/<module>/<part>/secrets/<name>.secret`. A secret with an owner is the
-//! owner's own file, `users/<owner>/secrets/<name>.secret`, or otherwise a part's file with that
-//! name. The component on the host that places sealed files (`placer`) places each secret at the
-//! path below the host's secrets directory that the host's evaluation names. A host's files are
-//! one item of that component, sealed to the host ([`Secrets`]).
+//! A host reads each of its `locket.secrets` and `locket.derivedSecrets`. A secret of
+//! `locket.secrets` is a sealed file: with no owner, the file of a part that the host is,
+//! `modules/<module>/<part>/secrets/<name>.secret`; with an owner, the owner's own file,
+//! `users/<owner>/secrets/<name>.secret`, or otherwise a part's file with that name. A secret of
+//! `locket.derivedSecrets` is the host's secret of its name, which the key derives
+//! ([`Seed::secret`]). The component on the host that places sealed files (`placer`) places each
+//! secret at the path below the host's secrets directory that the host's evaluation names. A
+//! host's files are one item of that component, sealed to the host ([`Secrets`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use identity::{Locket, Seed};
 use schema::nix::Switch;
 use schema::secrets::Secrets;
 use schema::{Event as _, Name};
@@ -17,17 +20,26 @@ use zeroize::Zeroizing;
 
 use crate::{Error, Host, Manifest, Need, Sealed, SecretFile, SecretName, UserName, declare};
 
-/// A sealed file that a host reads, and where the component that places it places it.
+/// A secret that a host reads, and where the component that places it places it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Secret {
     /// The host.
     pub host: Name,
-    /// The file that contains the secret.
-    pub file: SecretFile,
+    /// Where the secret's value comes from.
+    pub source: Source,
     /// The component on the host that places the secret.
     pub component: Name,
     /// The path below the host's secrets directory, as the host's evaluation names it.
     pub path: String,
+}
+
+/// Where the value of a secret that a host reads comes from.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Source {
+    /// The sealed file that contains it, which the command opens with the key.
+    Sealed(SecretFile),
+    /// The key, which derives the host's secret of this name ([`Seed::secret`]).
+    Derived(SecretName),
 }
 
 /// The sealed files of a host, and the component on the host that places them, to which they
@@ -81,10 +93,10 @@ impl fmt::Display for Note {
 }
 
 impl Manifest<'_> {
-    /// Returns each sealed file that each host of `locket` in `files` reads, as `printed` contains
-    /// it, placed by the component of `release` on the host that places sealed files. Also returns
-    /// a note for each owned secret that no file contains and for each file that no host of any
-    /// locket in `files` reads.
+    /// Returns each secret that each host of `locket` in `files` reads, as `printed` contains it,
+    /// placed by the component of `release` on the host that places sealed files: each sealed
+    /// file, then each derived secret. Also returns a note for each owned secret that no file
+    /// contains and for each file that no host of any locket in `files` reads.
     ///
     /// # Errors
     ///
@@ -123,7 +135,7 @@ impl Manifest<'_> {
                     }
                 };
                 match (file, owner) {
-                    (Some(file), _) => read.push((file, path.clone())),
+                    (Some(file), _) => read.push((Source::Sealed(file), path.clone())),
                     (None, None) => {
                         return Err(Error::Unsealed {
                             host: name.clone(),
@@ -137,6 +149,11 @@ impl Manifest<'_> {
                     }),
                 }
             }
+            read.extend(
+                (evaluation.derived.iter()).map(|(secret, Sealed { path, .. })| {
+                    (Source::Derived(secret.clone()), path.clone())
+                }),
+            );
             if read.is_empty() {
                 continue;
             }
@@ -147,14 +164,19 @@ impl Manifest<'_> {
                         need: Need::Secrets,
                     }
                 })?;
-            secrets.extend(read.into_iter().map(|(file, path)| Secret {
+            secrets.extend(read.into_iter().map(|(source, path)| Secret {
                 host: name.clone(),
-                file,
+                source,
                 component: placer.clone(),
                 path,
             }));
         }
-        let mut read: BTreeSet<&SecretFile> = secrets.iter().map(|secret| &secret.file).collect();
+        let mut read: BTreeSet<&SecretFile> = (secrets.iter())
+            .filter_map(|secret| match &secret.source {
+                Source::Sealed(file) => Some(file),
+                Source::Derived(_) => None,
+            })
+            .collect();
         for other in files
             .lockets
             .values()
@@ -214,21 +236,30 @@ fn sources<'a>(
     sealed.iter().filter(part).collect()
 }
 
-/// Returns the files of each host that `secrets` lists, by host: each secret whose value
-/// `opened` contains, at its path, with the component that places it.
+/// Returns the files of each host that `secrets` lists, by host: each sealed file whose value
+/// `opened` contains, and each derived secret as the host's seed, a child of the locket's seed
+/// `locket`, derives it, at its path, with the component that places it.
 pub(crate) fn placed(
     secrets: &[Secret],
     opened: &BTreeMap<SecretFile, Zeroizing<Vec<u8>>>,
+    locket: &Seed<Locket>,
 ) -> BTreeMap<Name, Placed> {
     let mut placed: BTreeMap<Name, Placed> = BTreeMap::new();
     for secret in secrets {
-        let Some(value) = opened.get(&secret.file) else {
-            continue;
+        let value = match &secret.source {
+            Source::Sealed(file) => match opened.get(file) {
+                Some(value) => value.to_vec(),
+                None => continue,
+            },
+            Source::Derived(name) => {
+                let derived = locket.child(&secret.host).secret(name.as_str());
+                derived.as_bytes().to_vec()
+            }
         };
         let host = (placed.entry(secret.host.clone()))
             .or_insert_with(|| Placed::new(secret.component.clone()));
         let files = &mut host.secrets.files;
-        files.insert(secret.path.clone(), value.to_vec());
+        files.insert(secret.path.clone(), value);
     }
     placed
 }
@@ -268,12 +299,12 @@ mod tests {
         let read = |fixture: &Fixture| {
             let (secrets, _) = fixture.manifest().secrets().expect("the secrets");
             let token = |secret: &Secret| secret.host == EXETER && secret.path == "alice/token";
-            secrets.into_iter().find(token).map(|secret| secret.file)
+            secrets.into_iter().find(token).map(|secret| secret.source)
         };
         fixture.files.sealed.insert(part.clone());
-        assert_eq!(read(&fixture), Some(own.clone()));
+        assert_eq!(read(&fixture), Some(Source::Sealed(own.clone())));
         fixture.files.sealed.remove(&own);
-        assert_eq!(read(&fixture), Some(part));
+        assert_eq!(read(&fixture), Some(Source::Sealed(part)));
     }
 
     #[test]
@@ -332,7 +363,7 @@ mod tests {
         let (secrets, _) = fixture.manifest().secrets().expect("the secrets");
         let tokens = secrets
             .iter()
-            .filter(|secret| matches!(secret.file, SecretFile::Token { .. }));
+            .filter(|secret| matches!(secret.source, Source::Sealed(SecretFile::Token { .. })));
         assert_eq!(tokens.count(), 0);
         let declaration = fixture.declaration();
         let mut components = declaration.components.values();

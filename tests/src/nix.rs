@@ -821,6 +821,7 @@ fn evaluation<'a>(state: &'a mut State, host: &Name, platform: Platform) -> &'a 
             serve: BTreeMap::new(),
             egress: BTreeMap::new(),
             secrets: BTreeMap::new(),
+            derived: BTreeMap::new(),
             buckets: BTreeMap::new(),
             credentials: BTreeMap::new(),
             firewall: Ports {

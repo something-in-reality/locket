@@ -239,10 +239,19 @@ let
           (lib.setDefaultModuleLocation of.file (
             { config, ... }:
             {
-              assertions = lib.mapAttrsToList (guest: _: {
-                assertion = !(config.locket.secrets ? "${credentialOf guest}");
-                message = "`locket.secrets.\"${credentialOf guest}\"` is where the credential of the guest `${guest}` is placed";
-              }) guests;
+              assertions =
+                lib.concatMap
+                  (
+                    option:
+                    lib.mapAttrsToList (guest: _: {
+                      assertion = !(config.locket.${option} ? "${credentialOf guest}");
+                      message = "`locket.${option}.\"${credentialOf guest}\"` is where the credential of the guest `${guest}` is placed";
+                    }) guests
+                  )
+                  [
+                    "secrets"
+                    "derivedSecrets"
+                  ];
               services.hypervisor = {
                 enable = true;
                 guests = lib.mapAttrs (guest: configured: {
@@ -300,10 +309,10 @@ let
 
   # The host `host` of the locket `locket` as the command reads it: its system's store path and
   # derivation, its platform, the records of `locket.hostnames`, the forwards of `locket.serve`,
-  # the destinations of each unit of `locket.egress`, each sealed file it reads with its owner,
-  # `locket.buckets`, the credential of each of its guests, and the ports its own firewall admits.
-  # Each file placed in `locket.secretsDirectory` is named by its path below it, which the command
-  # uses as given.
+  # the destinations of each unit of `locket.egress`, each sealed file and each derived secret it
+  # reads with its owner, `locket.buckets`, the credential of each of its guests, and the ports
+  # its own firewall admits. Each file placed in `locket.secretsDirectory` is named by its path
+  # below it, which the command uses as given.
   evaluated =
     locket: host:
     let
@@ -333,6 +342,10 @@ let
         inherit (secret) owner;
         path = below secret.path;
       }) config.locket.secrets;
+      derived = lib.mapAttrs (_: secret: {
+        inherit (secret) owner;
+        path = below secret.path;
+      }) config.locket.derivedSecrets;
       buckets = lib.mapAttrs (_: bucket: {
         inherit (bucket) vendor account directory;
         path = below bucket.directory;

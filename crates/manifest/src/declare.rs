@@ -220,7 +220,7 @@ impl Manifest<'_> {
         let evaluations = evaluations(locket, printed);
         let (secrets, mut notes) = self.secrets()?;
         let seed = root.child(&locket.name);
-        let mut placed = secrets::placed(&secrets, opened);
+        let mut placed = secrets::placed(&secrets, opened, &seed);
         networks(locket, &evaluations)?;
         let placements = placements(locket, release);
         let mut topics: BTreeMap<TopicName, Retention> = schema::retention().into_iter().collect();
@@ -1448,12 +1448,12 @@ mod tests {
         let fixture = Fixture::new();
         let (secrets, _) = fixture.manifest().secrets().expect("the secrets");
         let opened = (secrets.iter())
-            .map(|secret| {
-                let value = format!("{}-value", secret.path);
-                (
-                    secret.file.clone(),
-                    zeroize::Zeroizing::new(value.into_bytes()),
-                )
+            .filter_map(|secret| match &secret.source {
+                Source::Sealed(file) => {
+                    let value = format!("{}-value", secret.path);
+                    Some((file.clone(), zeroize::Zeroizing::new(value.into_bytes())))
+                }
+                Source::Derived(_) => None,
             })
             .collect();
         let declared = fixture.manifest().declare(&fixture.root, &opened);
@@ -1473,10 +1473,12 @@ mod tests {
         let (placer, secrets) = placed(&fixture, &declaration, &EXETER);
         assert_eq!(placer, NIXOS);
         let file = |path: &str, value: &str| (path.to_owned(), value.as_bytes().to_vec());
+        let password = fixture.seed(&EXETER).secret("backup-password");
         let expected = Secrets {
             files: BTreeMap::from([
                 file("alice/token", "alice/token-value"),
                 file("backup-key", "backup-key-value"),
+                file("backup-password", &password),
                 file("buckets/backup/credentials.json", "{}"),
                 file("buckets/backup/environment", "KEY=value\n"),
                 file("buckets/backup/url", "gs://acme-fixture-exeter-backup"),
@@ -1724,7 +1726,7 @@ mod tests {
         let items =
             (declaration.components.values()).filter_map(|component| component.sealed.get(ITEM));
         let hosts: Vec<&Name> = items.flat_map(|item| item.0.keys()).collect();
-        assert_eq!(hosts, [&MAC]);
+        assert!(hosts.contains(&&MAC) && !hosts.contains(&&ARM), "{hosts:?}");
         let (_, secrets) = placed(&fixture, &declaration, &MAC);
         let credential = Credential::<identity::Host>::try_from(&secrets.files[path][..]);
         let credential = credential.expect("the guest's credential, its encoding");

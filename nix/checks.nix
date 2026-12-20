@@ -432,6 +432,19 @@ in
             holds = got.paths == [ "locket-secret-resend-key" ] && got.conditions == { };
             inherit got;
           };
+        "a secret's name is sealed or derived on a host, not both" =
+          let
+            got = map (assertion: assertion.message) (
+              lib.filter (assertion: !assertion.assertion)
+                (fixture.nixosConfigurations.exeter.extendModules {
+                  modules = [ { locket.derivedSecrets.resend-key = { }; } ];
+                }).config.assertions
+            );
+          in
+          {
+            holds = got == [ "secret `resend-key` is in both `locket.secrets` and `locket.derivedSecrets`" ];
+            inherit got;
+          };
         "a Mac's daemon that a sealed file's `restartUnits` lists is restarted each time it is written" = {
           holds =
             lib.hasInfix "<string>/bin/launchctl kickstart -k system/org.nixos.sync</string>" kickstart
