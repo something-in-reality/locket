@@ -19,7 +19,8 @@
 //! Every key, the faults, the vendors and each component's randomness are derived from the seed;
 //! the clock is tokio's paused clock. A test runs in [`each_seed`], once for each seed in
 //! `LOCKET_SEEDS`, on a runtime whose randomness is drawn from the seed. A wait is [`Sim::until`],
-//! with a deadline of [`WAIT`] in simulated time.
+//! with a deadline of [`WAIT`] in simulated time. Once a test's body returns, each simulation it
+//! started is checked for the rules every simulation keeps ([`Invariant`]).
 //!
 //! The kernels' `wasi:sockets` reach a network in memory, on which each host has its addresses
 //! and its own loopback, and the internet's services answer at [`SERVICES`] over TLS from the
@@ -34,6 +35,7 @@ mod fixture;
 pub mod guests;
 mod hosts;
 mod internet;
+mod invariants;
 pub mod machine;
 mod nix;
 mod programs;
@@ -41,7 +43,7 @@ mod sockets;
 mod terminal;
 pub mod vendors;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -60,6 +62,7 @@ use manifest::{Evaluation, Locket, SecretFile};
 use object_store::memory::InMemory;
 use parking_lot::{Mutex, MutexGuard};
 use rustls::pki_types::{CertificateDer, ServerName};
+use schema::certificate::Certificate;
 use schema::database::{Database as _, Offset, Put, Record, Start, Subscription, Topic};
 use schema::declaration::{Declaration, Envelope, Platform};
 use schema::kernel::{Declare, Diagnostic, State, Status};
@@ -76,6 +79,7 @@ pub use faults::{Acknowledged, Fault, Faults, Ledger, Reached};
 pub use fixture::{HOSTS, PLAIN, RUNS, VM, deploy, guested, installed, kernel, placed};
 pub use hosts::Host;
 pub use internet::{CLIENT, Dns, SERVICES};
+pub use invariants::Invariant;
 pub use machine::{FAILURE, Machine, Op};
 pub use nix::Nix;
 
@@ -94,6 +98,10 @@ pub use manifest::test::{app, guest, host, locket, machine};
 /// The simulated time a wait lasts before it fails. It is thirty minutes, so a wait outlasts a
 /// deploy, which ends unfinished once no host has changed for twenty minutes.
 pub const WAIT: Duration = Duration::from_secs(30 * 60);
+
+/// The simulated time within which the check of a simulation's invariants reads each topic it
+/// reads before it checks only what it does not read.
+const READ: Duration = Duration::from_secs(5 * 60);
 
 /// The time a simulation's clocks begin at: 2026-01-01T00:00:00Z.
 pub const EPOCH: Duration = Duration::from_secs(1_767_225_600);
@@ -144,6 +152,33 @@ thread_local! {
     /// The seed of the run that [`each_seed`] is running on this thread. [`Builder::start`]
     /// derives from it.
     static SEED: Cell<Option<u64>> = const { Cell::new(None) };
+
+    /// The simulations started by the run that [`each_seed`] is running on this thread, which it
+    /// checks once the test's body returns; `None` outside such a run.
+    static STARTED: RefCell<Option<Vec<Sim>>> = const { RefCell::new(None) };
+}
+
+/// The simulations a run of [`each_seed`] starts, from its start until it is dropped, however the
+/// run ends.
+struct Started;
+
+impl Started {
+    /// Begins collecting the simulations the run starts.
+    fn begin() -> Started {
+        STARTED.set(Some(Vec::new()));
+        Started
+    }
+
+    /// Returns the simulations the run started, in order.
+    fn take(&self) -> Vec<Sim> {
+        STARTED.with_borrow_mut(|started| started.as_mut().map(std::mem::take).unwrap_or_default())
+    }
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        drop(STARTED.take());
+    }
 }
 
 /// Runs `test` once for each seed in `LOCKET_SEEDS` (comma-separated; 1, 2 and 3 if unset), each
@@ -152,6 +187,9 @@ thread_local! {
 /// `select!` polls first. Each simulation the run starts derives every key and all randomness from
 /// the seed, so a run is a function of the seed. A run that panics prints its seed, which
 /// `LOCKET_SEEDS=<seed>` replays alone, and fails the test.
+///
+/// Once `test` returns, each simulation it started is checked for each [`Invariant`] it does not
+/// break on purpose ([`Sim::breaks`]).
 ///
 /// If `UPDATE_EXPECT` is set, `test` runs only for the first seed, so an `expect!` snapshot is
 /// rewritten once, by one run.
@@ -168,11 +206,19 @@ thread_local! {
 ///
 /// # Panics
 ///
-/// Panics if a run of `test` panics, or if `LOCKET_SEEDS` contains a seed that is not a number.
+/// Panics if a run of `test` panics, if a simulation it started breaks an invariant, or if
+/// `LOCKET_SEEDS` contains a seed that is not a number.
 pub fn each_seed(test: impl AsyncFn()) {
     for seed in seeds() {
         SEED.set(Some(seed));
-        let ran = std::panic::catch_unwind(AssertUnwindSafe(|| run(seed, test())));
+        let checked = async {
+            let started = Started::begin();
+            test().await;
+            for sim in started.take() {
+                sim.check().await;
+            }
+        };
+        let ran = std::panic::catch_unwind(AssertUnwindSafe(|| run(seed, checked)));
         SEED.set(None);
         if let Err(panic) = ran {
             eprintln!("seed {seed} failed; LOCKET_SEEDS={seed} replays it");
@@ -457,9 +503,15 @@ impl Builder {
             database,
             vendors,
             counts: Arc::default(),
-            _internet: serving,
-            directory,
+            broken: Arc::default(),
+            _internet: Arc::new(serving),
+            directory: Arc::new(directory),
         };
+        STARTED.with_borrow_mut(|started| {
+            if let Some(started) = started {
+                started.push(sim.shared());
+            }
+        });
         for host in every.iter().filter(|host| !created.contains(*host)) {
             sim.hosts.start(host).await;
         }
@@ -523,6 +575,7 @@ fn flake(directory: &Path, nix: &Nix, app: &App) {
 /// The command as a person runs it, on the simulation's machine `machine`. Its root `root` is the
 /// working directory and contains the key and the locket's files `files`. Each line typed at the
 /// terminal is read once, by the first run that asks for it.
+#[derive(Clone)]
 struct Command {
     hosts: Arc<Hosts>,
     machine: Name,
@@ -805,9 +858,11 @@ pub struct Sim {
     vendors: Arc<Vendors>,
     /// The appends in flight of the simulation's ledgers, and the rare states its faults reached.
     counts: Arc<Counts>,
-    /// The internet's services, served until the simulation ends.
-    _internet: AbortOnDropHandle<()>,
-    directory: tempfile::TempDir,
+    /// The invariants the test breaks on purpose, each with the reason.
+    broken: Arc<Mutex<BTreeMap<Invariant, &'static str>>>,
+    /// The internet's services, served until the simulation and the check of its invariants end.
+    _internet: Arc<AbortOnDropHandle<()>>,
+    directory: Arc<tempfile::TempDir>,
 }
 
 impl fmt::Debug for Sim {
@@ -946,6 +1001,84 @@ impl Sim {
     #[must_use]
     pub fn seed(&self) -> u64 {
         self.seed
+    }
+
+    /// Declares that the test breaks `invariant` on purpose, for the reason `because`, so the
+    /// simulation is not checked for it once the test's body returns ([`each_seed`]).
+    pub fn breaks(&self, invariant: Invariant, because: &'static str) {
+        self.broken.lock().insert(invariant, because);
+    }
+
+    /// Returns a simulation that shares every part of this one, which keeps them until it is
+    /// dropped, so [`each_seed`] can check the simulation after the test drops its own.
+    fn shared(&self) -> Sim {
+        Sim {
+            seed: self.seed,
+            root: schema::test::root(self.seed),
+            locket: self.locket.clone(),
+            hosts: Arc::clone(&self.hosts),
+            command: self.command.clone(),
+            operator: self.operator.clone(),
+            database: self.database.clone(),
+            vendors: Arc::clone(&self.vendors),
+            counts: Arc::clone(&self.counts),
+            broken: Arc::clone(&self.broken),
+            _internet: Arc::clone(&self._internet),
+            directory: Arc::clone(&self.directory),
+        }
+    }
+
+    /// Checks each [`Invariant`] that the test does not break on purpose ([`Sim::breaks`]). The
+    /// rules read from the database are checked only if the operator reads its topics within
+    /// [`READ`], as it does unless the test left the primary stopped or cut off.
+    ///
+    /// # Panics
+    ///
+    /// Panics with each breach found.
+    async fn check(&self) {
+        self.hosts.observe();
+        let mut breaches = self.hosts.serials.backwards();
+        let read = async {
+            let diagnostics = self.read(&Diagnostic::TOPIC).await?;
+            let switches = self.read(&Switch::TOPIC).await?;
+            let certificates = self.read(&Certificate::TOPIC).await?;
+            Some((diagnostics, switches, certificates))
+        };
+        match read.await {
+            Some((diagnostics, switches, certificates)) => {
+                breaches.extend(invariants::panicked(&diagnostics, &release_components()));
+                let activations = self.hosts.activations();
+                breaches.extend(invariants::activated_twice(&switches, &activations));
+                breaches.extend(invariants::authors(&certificates));
+            }
+            None => eprintln!(
+                "note: the database does not answer, so only `{:?}` is checked",
+                Invariant::SerialsRise
+            ),
+        }
+        let broken = self.broken.lock().clone();
+        let breaches: Vec<String> = (breaches.iter())
+            .filter(|breach| !broken.contains_key(&breach.invariant()))
+            .map(|breach| format!("{:?}: {breach}", breach.invariant()))
+            .collect();
+        assert!(
+            breaches.is_empty(),
+            "the simulation breaks its invariants:\n{}\n{self:?}",
+            breaches.join("\n")
+        );
+    }
+
+    /// Returns each record of `topic` as the operator reads them, or `None` if the database
+    /// does not answer within [`READ`].
+    async fn read(&self, topic: &TopicName) -> Option<Vec<Record>> {
+        self.introduce();
+        let database = self.database.client(Principal::Operator);
+        let read = async {
+            let subscription =
+                Subscription::<(), database::Client>::new(&database, topic, None, Start::All);
+            subscription.await?.stored().await
+        };
+        tokio::time::timeout(READ, read).await.ok()?.ok()
     }
 
     /// Returns the running declaration, as the command finds it: the newest of those stored in
@@ -1283,6 +1416,7 @@ impl Sim {
     pub async fn until<T>(&self, mut holds: impl AsyncFnMut() -> Option<T>) -> T {
         let deadline = tokio::time::Instant::now() + WAIT;
         loop {
+            self.hosts.observe();
             if let Some(value) = holds().await {
                 return value;
             }

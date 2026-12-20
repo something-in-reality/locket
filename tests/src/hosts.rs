@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use database::Database;
 use identity::{Credential, EndpointId, Names, RelayUrl, Root, SecretKey, Seed};
@@ -14,11 +15,13 @@ use object_store::memory::InMemory;
 use parking_lot::Mutex;
 use schema::database::Hash;
 use schema::declaration::{Declaration, Platform};
+use schema::nix::StorePath;
 use schema::{Name, native};
 
 use crate::bodies::Bodies;
 use crate::clock::Paused;
 use crate::internet::{Internet, Net, Reach};
+use crate::invariants::Serials;
 use crate::machine::Machine;
 use crate::nix::Nix;
 use crate::programs::Programs;
@@ -63,6 +66,8 @@ pub(crate) struct Hosts {
     stores: Mutex<BTreeMap<Name, Bodies>>,
     /// Each running host's kernel, and the database it runs.
     running: Mutex<BTreeMap<Name, (Kernel, Database)>>,
+    /// The serials each host's kernel has been seen to apply.
+    pub(crate) serials: Serials,
     me: Weak<Hosts>,
 }
 
@@ -112,6 +117,7 @@ impl Hosts {
             machines: Mutex::default(),
             stores: Mutex::default(),
             running: Mutex::default(),
+            serials: Serials::default(),
             me: me.clone(),
         })
     }
@@ -137,7 +143,13 @@ impl Hosts {
             let (system, root) = (self.nix.image(host), self.directories(host).root);
             let platform = self.nix.locket().hosts.get(host).map(|host| host.platform);
             let nixos = platform != Some(Platform::Aarch64Darwin);
-            Machine::new(host.clone(), (system, nixos), root, self.me.clone())
+            Machine::new(
+                host.clone(),
+                (system, nixos),
+                root,
+                self.clock,
+                self.me.clone(),
+            )
         });
         machine.clone()
     }
@@ -157,6 +169,24 @@ impl Hosts {
     pub(crate) fn database(&self, host: &Name) -> Option<Database> {
         let running = self.running.lock();
         running.get(host).map(|(_, database)| database.clone())
+    }
+
+    /// Records the serial that each running kernel applies.
+    pub(crate) fn observe(&self) {
+        for (host, kernel) in self.running() {
+            let serial = kernel.declaration().map(|declaration| declaration.serial);
+            self.serials.seen(&host, serial);
+        }
+    }
+
+    /// Returns each system activated on each host's machine, with the wall clock's time of each
+    /// activation.
+    pub(crate) fn activations(&self) -> BTreeMap<Name, Vec<(Duration, StorePath)>> {
+        let machines = self.machines.lock();
+        let activations = machines
+            .iter()
+            .map(|(host, machine)| (host.clone(), machine.activations()));
+        activations.collect()
     }
 
     /// Returns the running kernels, by host.
@@ -276,6 +306,8 @@ impl Hosts {
             .start()
             .await
             .unwrap_or_else(|error| panic!("`{host}` does not start: {error}"));
+        let serial = kernel.declaration().map(|declaration| declaration.serial);
+        self.serials.seen(host, serial);
         self.running.lock().insert(host.clone(), (kernel, database));
     }
 
@@ -285,6 +317,8 @@ impl Hosts {
         let kernel = self.running.lock().remove(host);
         match kernel {
             Some((kernel, _)) => {
+                let serial = kernel.declaration().map(|declaration| declaration.serial);
+                self.serials.seen(host, serial);
                 kernel.stop().await;
                 true
             }
@@ -315,6 +349,7 @@ impl Hosts {
     /// starts it. The host then behaves as a new machine waiting for a declaration.
     pub(crate) async fn lose(&self, host: &Name) {
         self.stop(host).await;
+        self.serials.forget(host);
         let directory = self.directory.join("hosts").join(host.as_str());
         std::fs::remove_dir_all(&directory).expect("the host's directory is removed");
         self.machines.lock().remove(host);

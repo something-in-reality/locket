@@ -18,7 +18,9 @@ use parking_lot::Mutex;
 use schema::Name;
 use schema::nix::StorePath;
 use tokio_util::task::AbortOnDropHandle;
+use wasmtime_wasi::HostWallClock as _;
 
+use crate::clock::Paused;
 use crate::hosts::Hosts;
 use crate::programs::Output;
 
@@ -168,7 +170,11 @@ struct Inner {
     failing_boots: bool,
     /// Whether the machine runs NixOS, whose root is a memory filesystem.
     nixos: bool,
+    /// The clock that times each activation.
+    clock: Paused,
     ops: Vec<Op>,
+    /// Each system activated, with the time of the wall clock at which it was activated.
+    activations: Vec<(Duration, StorePath)>,
 }
 
 /// A host's machine. Clones share the same state.
@@ -195,11 +201,13 @@ fn boot_id(boots: u32) -> String {
 
 impl Machine {
     /// Creates the machine of `host`, whose files are below `root`, which runs and boots `system`
-    /// from an uncounted boot, NixOS if `nixos` is true and macOS otherwise.
+    /// from an uncounted boot, NixOS if `nixos` is true and macOS otherwise, and times each
+    /// activation by `clock`.
     pub(crate) fn new(
         host: Name,
         (system, nixos): (StorePath, bool),
         root: PathBuf,
+        clock: Paused,
         hosts: Weak<Hosts>,
     ) -> Machine {
         let state = State {
@@ -224,7 +232,9 @@ impl Machine {
             rebooting: false,
             failing_boots: false,
             nixos,
+            clock,
             ops: Vec::new(),
+            activations: Vec::new(),
         };
         Machine {
             host,
@@ -255,6 +265,12 @@ impl Machine {
     #[must_use]
     pub fn ops(&self) -> Vec<Op> {
         self.inner.lock().ops.clone()
+    }
+
+    /// Returns each system activated, in order, with the time of the wall clock at which it was
+    /// activated.
+    pub(crate) fn activations(&self) -> Vec<(Duration, StorePath)> {
+        self.inner.lock().activations.clone()
     }
 
     /// Pauses each activation started from now on until [`Machine::finish`] is called.
@@ -395,7 +411,7 @@ impl Machine {
                 } else {
                     let profile = inner.state.profile.clone();
                     inner.state.current = profile.clone();
-                    inner.ops.push(Op::Activated(profile));
+                    activated(&mut inner, profile);
                     inner.exited = Some(0);
                 }
                 Output::ok(String::new())
@@ -512,6 +528,13 @@ fn end(inner: &mut Inner) {
     let system = inner.activating.clone();
     inner.state.current = system.clone();
     inner.activation = Activation::Inactive;
+    activated(inner, system);
+}
+
+/// Records that `inner` activated `system`, now.
+fn activated(inner: &mut Inner, system: StorePath) {
+    let now = inner.clock.now();
+    inner.activations.push((now, system.clone()));
     inner.ops.push(Op::Activated(system));
 }
 
