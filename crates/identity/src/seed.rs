@@ -311,6 +311,13 @@ impl<L: Level> Seed<L> {
     fn sealing_key(&self) -> Zeroizing<[u8; 64]> {
         derive(L::SEALING_KEY, &[self.bytes.as_slice()])
     }
+
+    /// Returns the 32 bytes that the seed derives from `name` under `context`: a child's seed, a
+    /// component's, or a host's secret. Each kind of value derived from a name has its own
+    /// context.
+    fn derived(&self, context: &'static str, name: &str) -> Zeroizing<[u8; 32]> {
+        derive(context, &[self.bytes.as_slice(), name.as_bytes()])
+    }
 }
 
 impl<L: Parent> Seed<L> {
@@ -333,10 +340,7 @@ impl<L: Parent> Seed<L> {
     /// ```
     #[must_use]
     pub fn child(&self, name: &Name) -> Seed<L::Child> {
-        Seed::new(derive(
-            L::CONTEXT,
-            &[self.bytes.as_slice(), name.as_str().as_bytes()],
-        ))
+        Seed::new(self.derived(L::CONTEXT, name.as_str()))
     }
 }
 
@@ -456,12 +460,6 @@ impl Seed<Host> {
             write!(text, "{byte:02x}").expect("a string accepts every write");
         }
         text
-    }
-
-    /// Returns the 32 bytes that the host derives from `name` under `context`. Each kind of value
-    /// derived from a name has its own context.
-    fn derived(&self, context: &'static str, name: &str) -> Zeroizing<[u8; 32]> {
-        derive(context, &[self.bytes.as_slice(), name.as_bytes()])
     }
 }
 
