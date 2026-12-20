@@ -388,6 +388,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_endpoint_that_closed_reaches_no_peer_for_now() {
+        for (a, b) in pairs().await {
+            a.close().await;
+            let called = timeout(STEP, a.call(b.id(), Message::from(vec![1]))).await;
+            assert_matches!(
+                called,
+                Ok(Err(error)) if schema::Transient::is_transient(&error),
+                "the call fails in time"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_stream_its_reader_drops_is_dropped_by_its_writer_while_it_has_nothing_to_write() {
         for (a, b) in pairs().await {
             let (kept, dropped) = oneshot::channel::<()>();

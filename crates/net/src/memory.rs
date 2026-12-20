@@ -175,6 +175,7 @@ impl Network {
             number,
             inbox,
             admission,
+            closed: CancellationToken::new(),
         })
     }
 
@@ -345,6 +346,10 @@ pub(crate) struct Port {
     inbox: Inbox,
     /// The members the endpoint accepts.
     admission: Admission,
+    /// Cancelled once the endpoint leaves the network, after which nothing it sends reaches a
+    /// peer. Another endpoint of its id replaces only its inbox, as two endpoints on iroh with one
+    /// key can each still connect.
+    closed: CancellationToken,
 }
 
 impl Port {
@@ -363,9 +368,11 @@ impl Port {
         self.admission.set(members);
     }
 
-    /// Leaves the network: anything sent to the endpoint is dropped, and everything in flight to
-    /// or from it ends, as a partition would end it.
+    /// Leaves the network, as a machine that is powered off: anything sent to the endpoint is
+    /// dropped, anything it sends reaches no one, and everything in flight to or from it ends, as
+    /// a partition would end it.
     pub(crate) fn close(&self) {
+        self.closed.cancel();
         let mut links = self.network.0.links.lock();
         if links.inboxes.get(&self.id).map(|(number, ..)| *number) == Some(self.number) {
             links.inboxes.remove(&self.id);
@@ -388,6 +395,9 @@ impl Port {
 
     /// Sends `message` to `peer` and returns the response.
     pub(crate) async fn call(&self, peer: EndpointId, message: Message) -> Result<Message> {
+        if self.closed.is_cancelled() {
+            return Err(unreachable(peer));
+        }
         let (network, from) = (&self.network, self.id);
         let (arrived, cut) = network.reach(from, peer).await?;
         let message = network.carry(fits(message)?, &cut, 0);
