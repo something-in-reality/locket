@@ -31,7 +31,7 @@ use wasmtime_wasi::HostWallClock as _;
 
 use crate::acme::{ACME, Directory};
 use crate::hosts::Hosts;
-use crate::vendors::{Cloudflare, Github, Google};
+use crate::vendors::{Cloudflare, Failures, Github, Google};
 
 /// The address that a name served by a stand-in resolves to if the test configures none. It is
 /// in TEST-NET-1 (RFC 5737) and is not a local address. The internet's services listen on it, as
@@ -377,8 +377,16 @@ impl Internet {
         let now = hosts.clock.now();
         match Vendor::of(request.uri().host()?)? {
             Vendor::Acme => Some(Arc::clone(&vendors.acme).answer(request, &self.net)),
-            Vendor::Cloudflare => Some(vendors.cloudflare.lock().answer(request, now)),
-            Vendor::Github => Some(vendors.github.lock().answer(request, now)),
+            Vendor::Cloudflare => {
+                let mut cloudflare = vendors.cloudflare.lock();
+                let answer = cloudflare.answer(request, now);
+                Some(delivered(answer, request, &mut cloudflare.failures))
+            }
+            Vendor::Github => {
+                let mut github = vendors.github.lock();
+                let answer = github.answer(request, now);
+                Some(delivered(answer, request, &mut github.failures))
+            }
             Vendor::Google => {
                 let mut google = vendors.google.lock();
                 let instances = |google: &Google| -> Vec<String> {
@@ -397,10 +405,27 @@ impl Internet {
                         hosts.joined(&host, crate::vendors::credential(esp));
                     }
                 }
-                Some(answer)
+                Some(delivered(answer, request, &mut google.failures))
             }
         }
     }
+}
+
+/// Returns `answer`, a vendor's answer to `request`, as the client receives it: `502 Bad Gateway`
+/// where the vendor's `failures` lose the answer to a request it acted on, one that is not a read
+/// and that it answered with success.
+fn delivered(
+    answer: http::Response<Bytes>,
+    request: &http::Request<Bytes>,
+    failures: &mut Failures,
+) -> http::Response<Bytes> {
+    let read = matches!(*request.method(), http::Method::GET | http::Method::HEAD);
+    if !(answer.status().is_success() && failures.lost(read)) {
+        return answer;
+    }
+    let mut lost = http::Response::new(Bytes::new());
+    *lost.status_mut() = http::StatusCode::BAD_GATEWAY;
+    lost
 }
 
 #[cfg(test)]

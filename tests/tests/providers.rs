@@ -2,7 +2,6 @@
 //! computed after it changes nothing, and it changes nothing the locket does not own.
 
 use std::assert_matches;
-use std::collections::BTreeSet;
 
 use http::Method;
 use manifest::{Bucket, Locket};
@@ -11,7 +10,7 @@ use schema::test::{CLOUD, GUEST};
 use schema::{Hostname, Name, Placement, Site};
 use serde_json::{Value, json};
 use tests::vendors::{Failed, Failing, OWNER, PROJECT, ZONE};
-use tests::{Builder, Exit, Sim, Verb, each_seed, locket, machine};
+use tests::{Builder, Exit, Sim, Verb, deploy, each_seed, locket, machine};
 
 /// The provider of the project [`PROJECT`].
 static GOOGLE: Name = Name::from_static("google-cloud");
@@ -174,8 +173,9 @@ struct Vendor {
     writes: fn(&Sim) -> Vec<(Method, String)>,
     /// Returns what the vendor's failures did.
     failed: fn(&Sim) -> Failed,
-    /// Returns each thing the account has, by its kind and name.
-    things: fn(&Sim) -> BTreeSet<String>,
+    /// Returns each thing the account has, by its kind and name, in order, once for each such
+    /// thing.
+    things: fn(&Sim) -> Vec<String>,
 }
 
 /// Cloudflare's stand-in.
@@ -190,7 +190,9 @@ const CLOUDFLARE: Vendor = Vendor {
             format!("record {kind} {name} {content}")
         });
         let settings = cloudflare.settings.keys().map(|id| format!("setting {id}"));
-        records.chain(settings).collect()
+        let mut things: Vec<String> = records.chain(settings).collect();
+        things.sort();
+        things
     },
 };
 
@@ -209,7 +211,8 @@ const GITHUB: Vendor = Vendor {
         let mut things = named("repository", &mut github.repositories.keys());
         things.extend(named("member", &mut github.members.keys()));
         things.extend(named("invitation", &mut github.invitations.keys()));
-        things.into_iter().collect()
+        things.sort();
+        things
     },
 };
 
@@ -240,7 +243,9 @@ const GOOGLE_CLOUD: Vendor = Vendor {
         let providers = google.providers.keys();
         let providers = providers.map(|(pool, id)| format!("provider {pool}/{id}"));
         let things = compute.chain(buckets).chain(objects).chain(uploads);
-        things.chain(pools).chain(providers).collect()
+        let mut things: Vec<String> = things.chain(pools).chain(providers).collect();
+        things.sort();
+        things
     },
 };
 
@@ -251,6 +256,17 @@ async fn planned(sim: &Sim) -> Vec<String> {
     let marks = ['+', '-', '~', '±'];
     let changes = diff.text.lines().filter(|line| line.starts_with(marks));
     changes.map(str::to_owned).collect()
+}
+
+/// Returns each of `things` that `others` does not have, as often as it appears in `things`
+/// beyond `others`.
+fn beyond(things: &[String], others: &[String]) -> Vec<String> {
+    let mut left = others.to_vec();
+    let unmatched = things.iter().filter(|thing| {
+        let found = left.iter().position(|other| other == *thing);
+        found.map(|at| left.remove(at)).is_none()
+    });
+    unmatched.cloned().collect()
 }
 
 /// Returns whether each of `writes` is among `planned`, as often as it appears there at most.
@@ -280,8 +296,7 @@ async fn converges_through(vendor: &Vendor, operated: bool, start: impl AsyncFn(
     let writes = (vendor.writes)(&sim);
     assert!(within(&writes, &written), "{writes:?} beyond {written:?}");
     let has = (vendor.things)(&sim);
-    let left: Vec<&String> = has.difference(&had).collect();
-    let missing: Vec<&String> = had.difference(&has).collect();
+    let (left, missing) = (beyond(&has, &had), beyond(&had, &has));
     assert_eq!(
         (left, missing),
         (Vec::new(), Vec::new()),
@@ -353,6 +368,92 @@ fn a_deploy_through_googles_failures_converges_and_writes_only_its_plan() {
             let other = json!({ "name": "other", "location": "US", "storageClass": "STANDARD" });
             sim.google().buckets.insert("other".to_owned(), other);
             sim
+        })
+        .await;
+    });
+}
+
+/// Deploys the locket of the simulation that `start` starts undeclared, once where `vendor` does
+/// not fail and once where it loses the answers to some of the writes it acts on
+/// ([`Failing::lost`]), then deploys again where it does not, which converges. Asserts that the
+/// deploy that lost answers wrote to the vendor only what the other deploy wrote, so that it
+/// sent no write whose answer was lost again and made no change twice, and that the account then
+/// has the same things as after the other deploy, and nothing to plan. An upload in progress is
+/// not compared: Cloud Storage keeps a resumable upload until it expires a week later, and no
+/// client can cancel one whose session it never learned.
+async fn converges_after_lost_answers(vendor: &Vendor, start: impl AsyncFn() -> Sim) {
+    let things = |sim: &Sim| -> Vec<String> {
+        let things = (vendor.things)(sim).into_iter();
+        things
+            .filter(|thing| !thing.starts_with("upload "))
+            .collect()
+    };
+    let calm = start().await;
+    calm.deploy().await;
+    let (written, had) = ((vendor.writes)(&calm), things(&calm));
+    drop(calm);
+    let sim = start().await;
+    let losing = Failing {
+        lost: 20,
+        ..Failing::default()
+    };
+    (vendor.fail)(&sim, losing);
+    let lost = sim.run(deploy()).await;
+    let writes = (vendor.writes)(&sim);
+    assert!(within(&writes, &written), "{writes:?} beyond {written:?}");
+    let failed = (vendor.failed)(&sim);
+    assert!(failed.lost > 0, "{failed:?}: {lost:?}");
+    (vendor.fail)(&sim, Failing::default());
+    sim.deploy().await;
+    let has = things(&sim);
+    let (left, missing) = (beyond(&has, &had), beyond(&had, &has));
+    assert_eq!(
+        (left, missing),
+        (Vec::new(), Vec::new()),
+        "left behind, and missing"
+    );
+    assert_eq!(planned(&sim).await, Vec::<String>::new());
+}
+
+#[test]
+fn a_deploy_through_cloudflares_lost_answers_makes_each_change_once_and_converges() {
+    each_seed(async || {
+        converges_after_lost_answers(&CLOUDFLARE, async || {
+            accounts(locket()).undeclared().start().await
+        })
+        .await;
+    });
+}
+
+#[test]
+fn a_deploy_through_githubs_lost_answers_makes_each_change_once_and_converges() {
+    each_seed(async || {
+        converges_after_lost_answers(&GITHUB, async || {
+            let sim = accounts(locket()).undeclared().start().await;
+            sim.github().add("old", false);
+            sim
+        })
+        .await;
+    });
+}
+
+#[test]
+fn a_deploy_through_googles_lost_answers_makes_each_change_once_and_converges() {
+    each_seed(async || {
+        converges_after_lost_answers(&GOOGLE_CLOUD, async || {
+            let backup = Bucket {
+                vendor: GOOGLE.clone(),
+                account: PROJECT.to_owned(),
+                directory: "/run/secrets/buckets/backup".to_owned(),
+                path: "buckets/backup".to_owned(),
+            };
+            accounts(configured("australia-southeast1-b"))
+                .evaluate(&CLOUD, move |evaluation| {
+                    evaluation.buckets.insert("backup".to_owned(), backup);
+                })
+                .undeclared()
+                .start()
+                .await
         })
         .await;
     });
