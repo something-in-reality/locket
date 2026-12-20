@@ -172,8 +172,10 @@ async fn tokens(declaration: &Declaration, host: &Name) -> Tokens {
 /// Returns each public port the host listens on while `served` is served, with how it listens:
 /// on an edge, port 80 and each port of the table; elsewhere, none.
 fn public(served: &Served) -> Vec<(u16, Listen)> {
+    if !served.edge() {
+        return Vec::new();
+    }
     let ports = [HTTP].into_iter().chain(served.table.ports.keys().copied());
-    let ports = ports.filter(|_| served.edge());
     ports
         .map(|port| (port, crate::inbound::listen as Listen))
         .collect()
