@@ -336,6 +336,7 @@ async fn subscribe(
         // The offset every yielded item is at or before, and the last bookmark yielded, if any:
         // the first bookmark is yielded even at offset zero, when the database holds no event.
         let (mut last, mut bookmarked) = (Offset::ZERO, None);
+        let mut yielded = false;
         let mut waits = WAITS.build();
         let mut declared = true;
         loop {
@@ -370,7 +371,7 @@ async fn subscribe(
                         }
                         Item::Event(_) | Item::Bookmark(_) => continue,
                     };
-                    waits = WAITS.build();
+                    (waits, yielded) = (WAITS.build(), true);
                     if sender.send(Ok(item)).await.is_err() {
                         return;
                     }
@@ -386,7 +387,7 @@ async fn subscribe(
             tracing::debug!("subscription to `{topic}` lost: {ended}");
             tokio::time::sleep(waits.next().expect("the waits are without end")).await;
             let mut resumed = request.clone();
-            resumed.request.start = Start::After(last);
+            resumed.request.start = resumed_at(request.request.start, last, yielded);
             match serve(&shared, &topic, &resumed, Some(&primary)).await {
                 Ok((_, resumed)) => served = resumed,
                 Err(error) => {
@@ -397,6 +398,19 @@ async fn subscribe(
         }
     });
     Ok(Items::new(receiver, task))
+}
+
+/// Returns where a subscription that began at `start` resumes once the primary that served it is
+/// lost, having yielded every item at or before `last` if `yielded`: where it began until it
+/// yields an item, and then after the later of `last` and the offset it began after. One that
+/// began from each key's newest value and has yielded some resumes after `last`, which folds to
+/// the same table.
+fn resumed_at(start: Start, last: Offset, yielded: bool) -> Start {
+    match start {
+        Start::After(after) => Start::After(after.max(last)),
+        Start::All | Start::Newest if yielded => Start::After(last),
+        Start::All | Start::Newest => start,
+    }
 }
 
 /// Returns the items of `request`, a subscription to `topic`, from the primary, on this host or
@@ -478,5 +492,29 @@ fn moved(began: Option<&Name>, primary: &Name) -> Result<()> {
             to: primary.clone(),
         }),
         Some(_) | None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_subscription_lost_before_it_yields_resumes_where_it_began_and_then_after_its_last_item() {
+        let (three, five) = (Offset::from(3), Offset::from(5));
+        for start in [Start::All, Start::Newest, Start::After(five)] {
+            assert_eq!(resumed_at(start, Offset::ZERO, false), start);
+        }
+        assert_eq!(resumed_at(Start::All, three, true), Start::After(three));
+        assert_eq!(resumed_at(Start::Newest, three, true), Start::After(three));
+        assert_eq!(
+            resumed_at(Start::After(five), three, true),
+            Start::After(five)
+        );
+        let seven = Offset::from(7);
+        assert_eq!(
+            resumed_at(Start::After(five), seven, true),
+            Start::After(seven)
+        );
     }
 }
