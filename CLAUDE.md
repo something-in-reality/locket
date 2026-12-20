@@ -444,11 +444,11 @@ machine but the Mac's configuration: lib.nix sets it as the Mac's
 `services.hypervisor.guests.<guest>`, with its platform's image, and the hypervisor's own module
 applies it at each activation. Its home and sound are the hypervisor's defaults. The command
 seals the guest's credential, its encoding, among the Mac's sealed files, and the Mac's
-`nix-darwin` places it at `/run/secrets/<guest>.cred`. At each activation, the Mac's activation
-reads it as root and hands a copy to the hypervisor's user, in a directory under `/tmp` that only
-that user reads and that the activation removes after; the hypervisor writes it on the ESP of a
-disk it creates as the systemd credential `locket`. The credential is opened on the Mac alone, is
-in no plan and no store path, and the hypervisor knows nothing of locket.
+`nix-darwin` places it at `/run/secrets/<guest>.cred`. Only while the guest has no disk, the Mac's
+activation reads it as root and hands a copy to the hypervisor's user, in a directory under `/tmp`
+that only that user reads and that the activation removes after; the hypervisor writes it on the
+ESP of the disk it creates as the systemd credential `locket`. The credential is opened on the
+Mac alone, is in no plan and no store path, and the hypervisor knows nothing of locket.
 
 **Providers.** A *provider* is a component for one vendor; each request names one of the vendor's
 *accounts*. Every resource interface of `locket:infrastructure` (`machine`, `dns`, `bucket`,
