@@ -82,6 +82,16 @@ pub enum Error {
         /// The primary the declaration names.
         to: Name,
     },
+    /// The primary that served a subscription holds a history that ends before the offset the
+    /// subscription reached, as one whose store was lost does: the subscription ends, and a new
+    /// one reads the primary's history as it is.
+    #[error("the history of the database's primary `{primary}` ends before offset {offset}")]
+    Rewound {
+        /// The primary.
+        primary: Name,
+        /// The offset the subscription reached.
+        offset: Offset,
+    },
     /// Another instance, or the kernel delivering a request to it, refused the request for good.
     #[error("request refused")]
     Rejected(#[source] schema::Error),
@@ -164,12 +174,12 @@ pub(crate) enum Unanswered {
 
 impl Transient for Error {
     /// An unavailable database, a store that failed for a transient cause ([`Failed`]), a body
-    /// cut short by a transient failure and a subscription whose primary moved may answer if
-    /// asked again. A follower that holds events the primary lacks, or another history, does not
-    /// until another declaration is applied.
+    /// cut short by a transient failure and a subscription whose primary moved or holds a shorter
+    /// history may answer if asked again. A follower that holds events the primary lacks, or
+    /// another history, does not until another declaration is applied.
     fn is_transient(&self) -> bool {
         match self {
-            Error::Unavailable(_) | Error::Moved { .. } => true,
+            Error::Unavailable(_) | Error::Moved { .. } | Error::Rewound { .. } => true,
             Error::Store(failed) => failed.is_transient(),
             Error::Body(error) => error.is_transient(),
             Error::Denied { .. }

@@ -540,6 +540,42 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_subscription_whose_primary_lost_its_history_ends_for_now() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let network = net::Network::new(0);
+        let declared = signed(&declaration());
+        let (cloud, primary) = started(&network, directory.path(), CLOUD, memory()).await;
+        let (guest, remote) = started(&network, directory.path(), GUEST, memory()).await;
+        for kernel in [&cloud, &guest] {
+            kernel
+                .declare(declared.clone())
+                .expect("the declaration applies");
+        }
+        let lines = Topic::<Diagnostic, Client>::from(primary.client(Principal::Operator));
+        for _ in 0..10 {
+            lines.publish(&line("a line")).await.expect("appended");
+        }
+        let reader = Principal::Component(schema::Placement {
+            component: native::KERNEL,
+            site: schema::Site::Host(GUEST),
+        });
+        let topic = Diagnostic::TOPIC;
+        let reading = remote.client(reader);
+        let subscribed = reading.subscribe(&topic, None, Start::All).await;
+        let mut items = subscribed.expect("admitted");
+        while let Some(Ok(schema::database::Item::Event(_))) = items.next().await {}
+        cloud.stop().await;
+        let lost = directory.path().join("lost");
+        let (cloud, _primary) = started(&network, &lost, CLOUD, memory()).await;
+        cloud.declare(declared).expect("the declaration applies");
+        let next = tokio::time::timeout(Duration::from_secs(60), items.next()).await;
+        assert!(
+            matches!(next, Ok(Some(Err(Error::Rewound { .. })))),
+            "{next:?}"
+        );
+    }
+
     /// A disk that refuses its first `full` writes for now, as a full disk does, and then writes
     /// as a disk in memory.
     #[derive(Debug, Default)]

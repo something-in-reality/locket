@@ -1,7 +1,8 @@
 //! [`Client`]: the database as one principal accesses it. On the primary's host it is served by
 //! the primary, once it has started; on any other host each operation is forwarded to the
 //! primary. A subscription is resumed when the primary is lost: where it began until it yields an
-//! item, and then after the last item it yielded.
+//! item, and then after the last item it yielded, unless the primary's history then ends before
+//! that item, which ends the subscription.
 
 use std::fmt;
 use std::pin::Pin;
@@ -324,7 +325,8 @@ type Served = BoxStream<'static, Result<Item>>;
 /// Subscribes as `request` asks, and returns the items once the primary admits the subscription.
 /// When the primary is lost, the items resume after the last one yielded, once it admits them
 /// again; as soon as the declaration names another primary, whose events may differ from those
-/// yielded, they end with [`Error::Moved`].
+/// yielded, they end with [`Error::Moved`], and once the primary bookmarks a history that ends
+/// before the last item yielded, as one whose store was lost does, with [`Error::Rewound`].
 async fn subscribe(
     shared: Arc<Shared>,
     topic: TopicName,
@@ -363,9 +365,13 @@ async fn subscribe(
                             last = event.offset;
                             Item::Event(event)
                         }
+                        Item::Bookmark(bookmark) if bookmark < last => {
+                            let (primary, offset) = (primary.clone(), last);
+                            drop(sender.send(Err(Error::Rewound { primary, offset })).await);
+                            return;
+                        }
                         Item::Bookmark(bookmark)
-                            if bookmarked.is_none_or(|bookmarked| bookmark > bookmarked)
-                                && bookmark >= last =>
+                            if bookmarked.is_none_or(|bookmarked| bookmark > bookmarked) =>
                         {
                             (last, bookmarked) = (bookmark, Some(bookmark));
                             Item::Bookmark(bookmark)
