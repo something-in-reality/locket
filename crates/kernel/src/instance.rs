@@ -326,9 +326,22 @@ impl Placed {
         }
     }
 
-    /// Returns the sending side of the serving slot's jobs.
-    pub(crate) fn jobs(&self) -> Jobs {
-        self.serving.jobs()
+    /// Returns the sending side of the jobs of the slot that answers a request for `interface`:
+    /// the serving slot, which answers every request until the next slot's instance runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Refused::Unready`] for an interface that the next slot's world exports and the
+    /// serving slot's does not: the request is answered once the next slot's instance runs.
+    pub(crate) fn jobs(&self, interface: &str) -> std::result::Result<Jobs, Refused> {
+        let exports = |slot: &Slot| slot.instance.world.exports(interface);
+        match &self.next {
+            Some(next) if exports(next) && !exports(&self.serving) => Err(Refused::Unready {
+                component: self.serving.jobs.name.clone(),
+                state: self.state(),
+            }),
+            Some(_) | None => Ok(self.serving.jobs()),
+        }
     }
 
     /// Returns whether the component runs as declared. Returns [`kernel::State::Replacing`] while

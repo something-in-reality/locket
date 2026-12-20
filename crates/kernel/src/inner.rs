@@ -714,7 +714,7 @@ impl Inner {
             let (interface, function) = (&request.interface, &request.function);
             return native.handle(principal, interface, function, message).await;
         }
-        let jobs = self.jobs(&request.target)?;
+        let jobs = self.jobs(&request.target, &request.interface)?;
         if request.interface == HTTP_HANDLER {
             return web::serve(&jobs, message).await;
         }
@@ -722,19 +722,20 @@ impl Inner {
             .await
     }
 
-    /// Returns the jobs of `target`'s instance on this kernel.
+    /// Returns the jobs of `target`'s instance on this kernel that answers a request for
+    /// `interface` ([`Placed::jobs`](instance::Placed::jobs)).
     ///
     /// # Errors
     ///
     /// Returns [`Refused::Undeclared`] if the kernel has no assignment, [`Refused::Absent`] if
     /// the assignment does not include `target`, and [`Refused::Unready`] if it does but no
-    /// instance runs it here: one is loading, or `target` is a native component that is not
-    /// registered.
-    fn jobs(&self, target: &Name) -> std::result::Result<Jobs, Refused> {
+    /// instance runs it here: one is loading, an instance that exports `interface` is loading
+    /// beside the one serving, or `target` is a native component that is not registered.
+    fn jobs(&self, target: &Name, interface: &str) -> std::result::Result<Jobs, Refused> {
         let assignment = self.assignment().ok_or(Refused::Undeclared)?;
         let slots = self.slots.lock();
         if let Some(placed) = slots.get(target) {
-            return Ok(placed.jobs());
+            return placed.jobs(interface);
         }
         let component = assignment.components.get(target);
         let component = component.ok_or_else(|| Refused::Absent(target.clone()))?;
@@ -801,7 +802,7 @@ impl Inner {
         }
         let route = assignment.served(sender, HTTP_CLIENT);
         let route = route.ok_or(HttpError::DestinationNotFound)?;
-        let jobs = (self.jobs(&route.target))
+        let jobs = (self.jobs(&route.target, HTTP_CLIENT))
             .map_err(|refused| HttpError::from(web::unreachable(&refused.into())))?;
         jobs.client(request).await
     }
@@ -919,15 +920,77 @@ mod tests {
     async fn a_target_the_kernel_does_not_run_is_absent_and_a_native_one_not_registered_unready() {
         let directory = tempfile::tempdir().expect("a directory");
         let kernel = operator(&directory).await;
-        let absent = kernel.inner.jobs(&SITE).map(drop);
+        let absent = kernel.inner.jobs(&SITE, HTTP_HANDLER).map(drop);
         assert_matches!(absent, Err(Refused::Absent(target)) if target == SITE);
         let database = native::DATABASE;
-        let unregistered = kernel.inner.jobs(&database).map(drop);
+        let unregistered = (kernel.inner)
+            .jobs(&database, schema::interface::database::DATABASE)
+            .map(drop);
         assert_matches!(
             unregistered,
             Err(Refused::Unready { component, state: State::Restarting(Ended::Native) })
                 if component == database
         );
+    }
+
+    /// Returns the canonical declaration at `serial` with `site` on `cloud` alone, from `source`,
+    /// exporting `exports`.
+    fn placed(serial: u64, source: Source, exports: &[&str]) -> Declaration {
+        let mut declaration = schema::test::declaration();
+        declaration.serial = serial;
+        let site = declaration.components.get_mut(&SITE).expect("the app");
+        site.instance.source = source;
+        site.instance.world = schema::declaration::World {
+            imports: Vec::new(),
+            exports: exports.iter().map(|&export| export.to_owned()).collect(),
+        };
+        declaration
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_for_an_export_only_a_loading_replacement_has_is_refused_for_now() {
+        const EXPORT: &str = "test:x/x@1.0.0";
+        let directory = tempfile::tempdir().expect("a directory");
+        let release = directory.path().join("release");
+        std::fs::create_dir_all(release.join(SITE.as_str())).expect("a directory");
+        let wasm = release.join(SITE.as_str()).join(schema::declaration::WASM);
+        std::fs::write(wasm, "(component)").expect("the component is written");
+        let network = net::Network::new(0);
+        let kernel = crate::fixture::host(&network, directory.path(), schema::test::CLOUD)
+            .release(&release)
+            .start()
+            .await
+            .expect("the kernel starts");
+        let locket = schema::test::root(0).child(&schema::test::LOCKET);
+        let first = placed(1, Source::Release, &[]);
+        kernel
+            .declare(Envelope::seal(&first, &locket))
+            .expect("the declaration applies");
+        let running = async || {
+            while kernel.inner.status().components.get(&SITE) != Some(&State::Running) {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(60), running())
+            .await
+            .expect("`site` runs");
+        let unfetched = schema::declaration::Built {
+            path: schema::test::path("site-2"),
+            derivation: schema::nix::Derivation {
+                path: schema::test::path("site-2.drv"),
+                platform: schema::declaration::Platform::Aarch64Linux,
+            },
+        };
+        let second = placed(2, Source::Store(unfetched), &[EXPORT]);
+        kernel
+            .declare(Envelope::seal(&second, &locket))
+            .expect("the declaration applies");
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let head = (kernel.inner).head(native::KERNEL, SITE, EXPORT, "call");
+        let answered = (kernel.inner)
+            .deliver(Principal::Operator, head, Raw::from(Vec::new()))
+            .await;
+        assert_matches!(answered, Err(Error::Retry(_)));
     }
 
     #[tokio::test(start_paused = true)]
