@@ -149,8 +149,9 @@ impl schema::database::Database for Routed {
 
 /// Stores in `inner` each newer declaration published on the topic of [`Envelope`], as read from
 /// `database`, the kernel's route to it: first the newest, then each one as it is published.
-/// Subscribes again, with backoff, if the database refuses the subscription, or once the kernel
-/// stores another declaration, as reported by `stored`. Returns once the kernel is dropped.
+/// Subscribes again, with backoff, if the database refuses or ends the subscription or fails to
+/// read a declaration's body, so the newest declaration is read again; a wait ends early once the
+/// kernel stores another declaration, as reported by `stored`. Returns once the kernel is dropped.
 pub(crate) async fn read(
     inner: Weak<Inner>,
     database: Routed,
@@ -184,10 +185,13 @@ pub(crate) async fn read(
                 item = newest.next() => item,
             };
             match item {
-                Some(Ok(Item::Event(event))) => {
-                    waits = WAITS.build();
-                    apply(&inner, &database, event).await;
-                }
+                Some(Ok(Item::Event(event))) => match apply(&inner, &database, event).await {
+                    Ok(()) => waits = WAITS.build(),
+                    Err(error) => {
+                        tracing::debug!("failed to read the published declaration: {error}");
+                        break;
+                    }
+                },
                 Some(Ok(Item::Bookmark(_))) => {}
                 Some(Err(error)) => tracing::debug!("failed to read the declaration: {error}"),
                 None => break,
@@ -207,35 +211,35 @@ pub(crate) async fn read(
 /// Stores in `inner` the declaration in `event`: its envelope, and its body as read from
 /// `database`. Reads no body for an event without both, for a serial the kernel already stores or
 /// has passed, or for an envelope that the locket's key did not sign.
-async fn apply(inner: &Weak<Inner>, database: &Routed, event: Record) {
+///
+/// # Errors
+///
+/// Returns the database's error if it fails to read the body, which leaves the declaration to be
+/// read again.
+async fn apply(inner: &Weak<Inner>, database: &Routed, event: Record) -> Result<()> {
     let envelope = event.value.as_deref().map(schema::decode::<Envelope>);
     let (Some(Ok(envelope)), Some(body)) = (envelope, event.body) else {
-        return;
+        return Ok(());
     };
     let checked =
         (inner.upgrade()).map(|inner| (inner.newest(), envelope.verify(&inner.identity.locket())));
     let Some((newest, signed)) = checked else {
-        return;
+        return Ok(());
     };
     if newest.is_some_and(|newest| envelope.serial <= newest) {
-        return;
+        return Ok(());
     }
     if let Err(error) = signed {
         tracing::debug!("the published declaration is not signed by the locket's key: {error}");
-        return;
+        return Ok(());
     }
-    let body = match contents(database, &body.hash).await {
-        Ok(body) => body,
-        Err(error) => {
-            tracing::debug!("failed to read the published declaration: {error}");
-            return;
-        }
-    };
+    let body = contents(database, &body.hash).await?;
     if let Some(inner) = inner.upgrade()
         && let Err(error) = inner.declare(Signed { envelope, body })
     {
         tracing::debug!("failed to apply the published declaration: {error}");
     }
+    Ok(())
 }
 
 /// Returns the body whose hash is `hash`, read whole from `database`.
@@ -386,6 +390,105 @@ mod tests {
     use schema::test::{CLOUD, LOCKET, declaration, root};
 
     use super::*;
+
+    /// A database that has published `published` as the newest declaration, and fails the first
+    /// read of its body, as it does while the body's bucket does not answer.
+    struct Published {
+        published: Signed,
+        /// The number of reads of the body so far.
+        reads: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl crate::Native for Published {
+        fn start(&self, _: crate::Handle) {}
+
+        fn add_to_linker(
+            &self,
+            _: &mut wasmtime::component::Linker<crate::State>,
+        ) -> wasmtime::Result<()> {
+            Ok(())
+        }
+
+        fn connect(&self, _: schema::Principal, _: &mut http::Extensions) {}
+
+        fn handle(
+            &self,
+            _: schema::Principal,
+            _: &str,
+            function: &str,
+            _: Message,
+        ) -> futures::future::BoxFuture<'static, Result<Message>> {
+            use std::sync::atomic::Ordering;
+
+            let Signed { envelope, body } = self.published.clone();
+            let streamed = |stream| Message {
+                value: schema::encode(&()),
+                streams: vec![stream],
+            };
+            let answered = match function {
+                Subscribe::FUNCTION => {
+                    let event = Record {
+                        topic: Envelope::TOPIC,
+                        offset: Offset::from(1),
+                        key: None,
+                        value: Some(schema::encode(&envelope)),
+                        body: Some(schema::database::Body {
+                            hash: Hash::of(&body),
+                            size: u64::try_from(body.len()).expect("a body's size fits a u64"),
+                        }),
+                        author: schema::Principal::Operator,
+                        time: 0,
+                    };
+                    let items = [Item::Event(event), Item::Bookmark(Offset::from(1))];
+                    let items = futures::stream::iter(items).chain(futures::stream::pending());
+                    Ok(streamed(net::framed(items)))
+                }
+                Read::FUNCTION if self.reads.fetch_add(1, Ordering::SeqCst) == 0 => {
+                    Err(Error::Retry("the bucket does not answer".to_owned()))
+                }
+                Read::FUNCTION => {
+                    let bytes = futures::stream::iter([Ok(Bytes::from(body))]);
+                    Ok(streamed(bytes.boxed()))
+                }
+                _ => Err(Error::Reject(format!("no function `{function}`"))),
+            };
+            Box::pin(std::future::ready(answered))
+        }
+
+        fn state(&self) -> watch::Receiver<schema::kernel::State> {
+            watch::Sender::new(schema::kernel::State::Running).subscribe()
+        }
+
+        fn close(&self) -> futures::future::BoxFuture<'static, ()> {
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_published_declaration_whose_body_fails_to_read_is_read_again() {
+        let locket = root(0).child(&LOCKET);
+        let mut newer = declaration();
+        newer.serial += 1;
+        let reads = Arc::default();
+        let database = Published {
+            published: Envelope::seal(&newer, &locket),
+            reads: Arc::clone(&reads),
+        };
+        let directory = tempfile::tempdir().expect("a directory");
+        let network = net::Network::new(0);
+        let kernel = crate::fixture::host(&network, directory.path(), CLOUD)
+            .native(native::DATABASE, database)
+            .start()
+            .await
+            .expect("the kernel starts");
+        kernel
+            .declare(Envelope::seal(&declaration(), &locket))
+            .expect("the declaration applies");
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let applied = kernel.declaration().map(|declaration| declaration.serial);
+        assert_eq!(applied, Some(newer.serial));
+        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_kernel_without_a_database_answers_retry_to_its_importers() {
