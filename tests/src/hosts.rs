@@ -8,7 +8,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use database::Database;
-use identity::{Credential, EndpointId, Names, RelayUrl, Root, SecretKey, Seed};
+use identity::{Credential, EndpointId, Root, SecretKey, Seed};
 use kernel::{Directories, Kernel};
 use net::{Loopback, Network};
 use object_store::memory::InMemory;
@@ -52,8 +52,6 @@ pub(crate) struct Hosts {
     pub(crate) directory: PathBuf,
     pub(crate) root: Seed<Root>,
     pub(crate) locket: Name,
-    /// The locket's relay, which each host's credential contains.
-    pub(crate) relay: Option<RelayUrl>,
     pub(crate) network: Network,
     /// The loopback that the kernels' iroh endpoints bind to instead of the in-memory network.
     pub(crate) loopback: Option<Loopback>,
@@ -98,7 +96,6 @@ pub(crate) struct Parts {
     pub(crate) nix: Nix,
     pub(crate) vendors: Arc<crate::internet::Vendors>,
     pub(crate) net: Arc<Net>,
-    pub(crate) relay: Option<RelayUrl>,
 }
 
 impl Hosts {
@@ -134,7 +131,6 @@ impl Hosts {
                 hosts: me.clone(),
                 net: parts.net,
             },
-            relay: parts.relay,
             machines: Mutex::default(),
             stores: Mutex::default(),
             running: Mutex::default(),
@@ -288,11 +284,7 @@ impl Hosts {
     /// Returns the credential of `host`, derived from the root key, with the locket's relay, as
     /// a person writes it when installing the machine.
     fn credential(&self, host: &Name) -> Credential<identity::Host> {
-        let names = Names {
-            locket: self.locket.clone(),
-            host: host.clone(),
-        };
-        Credential::new(&self.root, names, self.relay.clone())
+        self.nix.locket().credential(&self.root, host)
     }
 
     /// Returns the path below a host's root of its credential, on its ESP.

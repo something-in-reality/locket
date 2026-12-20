@@ -498,7 +498,6 @@ impl Builder {
             nix: nix.clone(),
             vendors: Arc::clone(&vendors),
             net: Arc::clone(&net),
-            relay: configured.relay_url(),
         });
         let edges: Vec<Name> = (configured.hosts.iter())
             .filter(|(_, host)| host.roles.contains(&manifest::Role::Edge))

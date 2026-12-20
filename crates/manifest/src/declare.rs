@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use identity::{Credential, Names, Purpose, Root, Seed};
+use identity::{Purpose, Root, Seed};
 use p256::pkcs8::{EncodePrivateKey as _, LineEnding};
 use schema::certificate::Certificate;
 use schema::declaration::{self, Declaration, Item, Mode, Platform};
@@ -473,7 +473,7 @@ fn hosts(
                 .ok_or_else(unswitched)?;
             let placed =
                 (placed.entry(mac.clone())).or_insert_with(|| Placed::new(component.clone()));
-            let credential = credential(root, locket, name).to_bytes();
+            let credential = locket.credential(root, name).to_bytes();
             let path = (evaluations.get(mac)).and_then(|mac| mac.credentials.get(name));
             let uncredentialed = || Error::Uncredentialed {
                 mac: mac.clone(),
@@ -513,7 +513,7 @@ fn hosts(
                 settings,
                 ports,
             });
-            let credential = credential(root, locket, name).to_bytes();
+            let credential = locket.credential(root, name).to_bytes();
             hosts.credentials.insert(name.clone(), credential);
         }
         let declared = declaration::Host {
@@ -938,16 +938,6 @@ fn certify(
         let sealed = Item::seal(&locket.child(&host), name, &item, key.as_bytes());
         seal(component, item, host, sealed);
     }
-}
-
-/// Returns the credential of the host `host` of `locket`, minted from the root key `root`, on
-/// the locket's relay.
-fn credential(root: &Seed<Root>, locket: &Locket, host: &Name) -> Credential<identity::Host> {
-    let names = Names {
-        locket: locket.name.clone(),
-        host: host.clone(),
-    };
-    Credential::new(root, names, locket.relay_url())
 }
 
 /// Checks that each component of `declaration` is placed, routed and granted in a way the kernel

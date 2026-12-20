@@ -5,7 +5,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use bytesize::ByteSize;
-use identity::RelayUrl;
+use identity::{Credential, Names, RelayUrl, Root, Seed};
 use schema::declaration::Platform;
 use schema::{Hostname, Name, ParseError};
 use serde::{Deserialize, Serialize};
@@ -252,6 +252,18 @@ impl Locket {
     #[must_use]
     pub fn relay_url(&self) -> Option<RelayUrl> {
         self.relay.as_ref().map(relay)
+    }
+
+    /// Returns the credential of the host `host`, derived from the root key `root`, with the
+    /// locket's relay: the credential a provider or a guest's hypervisor writes into the disk it
+    /// creates, and `locket key credential` writes for a machine a person installs.
+    #[must_use]
+    pub fn credential(&self, root: &Seed<Root>, host: &Name) -> Credential<identity::Host> {
+        let names = Names {
+            locket: self.name.clone(),
+            host: host.clone(),
+        };
+        Credential::new(root, names, self.relay_url())
     }
 
     /// Returns the names of the hosts with the role `role`.

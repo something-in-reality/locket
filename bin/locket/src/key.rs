@@ -13,7 +13,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
-use identity::{Credential, Id, Names, Root, Seed};
+use identity::{Credential, Id, Root, Seed};
 use manifest::{Class, SecretName};
 use zeroize::Zeroizing;
 
@@ -78,11 +78,7 @@ pub(crate) async fn credential(
     let Some(configured) = locket.hosts.get(&host.host) else {
         bail!("no host `{}` in locket `{}`", host.host, locket.name);
     };
-    let names = Names {
-        locket: locket.name.clone(),
-        host: host.host.clone(),
-    };
-    let credential = Credential::new(&root, names, locket.relay_url());
+    let credential = locket.credential(&root, &host.host);
     let file = machine.working.join(path);
     let write = || -> io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt as _;
