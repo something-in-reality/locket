@@ -267,6 +267,34 @@ fn a_demoted_primary_whose_last_event_the_new_primary_compacted_does_not_follow(
 }
 
 #[test]
+fn a_promotion_under_faults_leaves_each_following_follower_a_prefix_of_its_primary() {
+    each_seed(async || {
+        let sim = Sim::new(replicated()).await;
+        let ledgers = [OPERATOR, GUEST, CLOUD].map(|site| sim.ledger(&site));
+        let faults = sim.faults(&[OPERATOR, GUEST, CLOUD]);
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        sim.configure(|locket| *locket = promoted());
+        let deploy = || Verb::Deploy {
+            locket: None,
+            yes: true,
+        };
+        drop(sim.interrupt(deploy(), Duration::from_secs(10 * 60)).await);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        faults.end().await;
+        drop(ledgers.map(Ledger::stop));
+        drop(sim.run(deploy()).await);
+        // The demoted primary follows or is refused; the check of `Invariant::Prefix` after the
+        // test reads the two logs.
+        let database = placed(native::DATABASE.as_str(), CLOUD);
+        let state = sim.state(&database, |state| {
+            matches!(state, State::Running | State::Restarting(_))
+        });
+        state.await;
+        sim.count(&[Reached::PrimaryStoppedMidAppend, Reached::AppendFailed]);
+    });
+}
+
+#[test]
 fn a_write_on_a_followers_host_is_appended_by_the_primary() {
     each_seed(async || {
         let sim = Sim::new(replicated()).await;
