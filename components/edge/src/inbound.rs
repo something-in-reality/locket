@@ -161,16 +161,7 @@ async fn terminate(
 ) -> std::io::Result<tokio_rustls::server::TlsStream<Tcp>> {
     static HTTP_CONFIG: OnceLock<Arc<ServerConfig>> = OnceLock::new();
     static PLAIN_CONFIG: OnceLock<Arc<ServerConfig>> = OnceLock::new();
-    let config = |protocols: Vec<Vec<u8>>| {
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let mut config = ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .expect("aws-lc-rs supports the default versions")
-            .with_no_client_auth()
-            .with_cert_resolver(Arc::new(state::Certified));
-        config.alpn_protocols = protocols;
-        Arc::new(config)
-    };
+    let config = |protocols| state::server(state::Certified, protocols);
     let config = if http {
         HTTP_CONFIG.get_or_init(|| config(vec![b"http/1.1".to_vec()]))
     } else {

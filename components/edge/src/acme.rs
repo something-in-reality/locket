@@ -193,16 +193,7 @@ pub(crate) fn response(
 /// Returns the handshake's error, which includes a hostname with no order in progress.
 pub(crate) async fn respond<T: AsyncRead + AsyncWrite + Unpin>(io: T) -> io::Result<()> {
     static CONFIG: OnceLock<Arc<ServerConfig>> = OnceLock::new();
-    let config = CONFIG.get_or_init(|| {
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let mut config = ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .expect("aws-lc-rs supports the default versions")
-            .with_no_client_auth()
-            .with_cert_resolver(Arc::new(state::Challenges));
-        config.alpn_protocols = vec![ACME_TLS.to_vec()];
-        Arc::new(config)
-    });
+    let config = CONFIG.get_or_init(|| state::server(state::Challenges, vec![ACME_TLS.to_vec()]));
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::clone(config));
     let accepted = crate::io::within(HANDSHAKE, acceptor.accept(io)).await;
     let mut tls = accepted.ok_or(io::ErrorKind::TimedOut)??;

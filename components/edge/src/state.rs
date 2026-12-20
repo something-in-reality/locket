@@ -10,6 +10,7 @@ use locket::schema::edge::Table;
 use locket::schema::{Hostname, Name};
 
 use crate::egress::Tokens;
+use rustls::ServerConfig;
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 
@@ -108,6 +109,22 @@ fn named(
         .unwrap_or_else(PoisonError::into_inner)
         .get(&name)
         .cloned()
+}
+
+/// Returns the configuration of a TLS server that answers with the certified key `resolver`
+/// chooses, negotiates `protocols` by ALPN, and asks for no client certificate.
+pub(crate) fn server(
+    resolver: impl ResolvesServerCert + 'static,
+    protocols: Vec<Vec<u8>>,
+) -> Arc<ServerConfig> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("aws-lc-rs supports the default versions")
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(resolver));
+    config.alpn_protocols = protocols;
+    Arc::new(config)
 }
 
 /// Chooses the certified key of a ClientHello's server name, among the hostnames this host ends
