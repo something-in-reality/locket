@@ -1173,15 +1173,15 @@ mod tests {
     #[test]
     fn an_envelope_names_each_hosts_system_and_its_body() {
         let Signed { envelope, body } = Envelope::seal(&declaration(), &canonical());
-        let built = declaration().hosts[&GUEST]
-            .system
-            .clone()
-            .expect("a system");
-        let system = System {
-            path: built.path,
-            derivation: built.derivation.path,
-        };
-        assert_eq!(envelope.systems.get(&GUEST), Some(&system));
+        let systems = declaration().hosts.into_iter().map(|(name, host)| {
+            let built = host.system.expect("each canonical host has a system");
+            let system = System {
+                path: built.path,
+                derivation: built.derivation.path,
+            };
+            (name, system)
+        });
+        assert_eq!(envelope.systems, systems.collect::<BTreeMap<_, _>>());
         assert_eq!(envelope.serial, declaration().serial);
         assert_eq!(envelope.digest, Hash::of(&body).0);
         assert_eq!(envelope.format, FORMAT);
@@ -1557,7 +1557,7 @@ mod tests {
     }
 
     #[test]
-    fn a_key_that_does_not_parse_as_its_events_is_written_by_nobody() {
+    fn a_key_that_does_not_parse_as_its_events_is_written_by_no_host() {
         let declaration = crate::test::declaration();
         for (topic, key) in [
             (Status::TOPIC, "not a name"),
@@ -1565,7 +1565,6 @@ mod tests {
             (Certificate::TOPIC, "Not a hostname"),
             (Diagnostic::TOPIC, "cloud"),
             (Diagnostic::TOPIC, ""),
-            (Envelope::TOPIC, "cloud"),
         ] {
             assert!(
                 !declaration.writes(&kernel(&CLOUD), &put(&topic, Some(key), None)),

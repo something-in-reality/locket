@@ -912,7 +912,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_target_the_kernel_does_not_run_is_absent_and_one_it_runs_unready_until_it_answers() {
+    async fn a_target_the_kernel_does_not_run_is_absent_and_a_native_one_not_registered_unready() {
         let directory = tempfile::tempdir().expect("a directory");
         let kernel = operator(&directory).await;
         let absent = kernel.inner.jobs(&SITE).map(drop);
