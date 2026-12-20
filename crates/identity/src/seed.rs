@@ -24,7 +24,9 @@ use crate::sealed::Sealed;
 /// - one ed25519 endpoint key ([`Seed::endpoint_key`]), whose public half is [`Seed::id`];
 /// - one P-256 key that signs its principal's tokens ([`Seed::p256_key`]), and one P-256 key for
 ///   each name ([`Seed::named_p256_key`]);
-/// - one AES-256-SIV key ([`Seed::seal`], [`Seed::open`]).
+/// - one AES-256-SIV key ([`Seed::seal`], [`Seed::open`]);
+/// - at a host, the seed of each of its components ([`Seed::component`]), and one secret for
+///   each name ([`Seed::secret`]).
 ///
 /// Each key is derived under a context specific to the seed's level, so the same bytes at two
 /// levels give distinct keys. Derivation is one-way: a seed cannot be computed from its children
@@ -363,6 +365,9 @@ const EGRESS_TOKEN: &str = "locket 2026-12-20 egress token";
 /// also part of the input.
 const SSH_HOST_KEY: &str = "locket 2026-12-20 ssh host key";
 
+/// The context of a host's secret, which the host's seed derives from the secret's name.
+const SECRET: &str = "locket 2026-12-20 host secret";
+
 /// What a key that a seed derives for its principal is for ([`Seed::derive`]). Each purpose
 /// derives a different key.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -418,6 +423,39 @@ impl Seed<Host> {
     #[must_use]
     pub fn component(&self, name: &Name) -> Seed<Component> {
         Seed::new(self.derived(COMPONENT, name.as_str()))
+    }
+
+    /// Returns the host's secret named `name`, a secret that no person chooses: 32 bytes as 64
+    /// lowercase hexadecimal digits, with no newline.
+    ///
+    /// The bytes are BLAKE3 `derive_key` under a dedicated context of the host seed's 32 bytes
+    /// followed by the name, so each host derives its own secret of each name, and the key derives
+    /// it again from the names of the locket and the host alone. The text is written into a
+    /// string reserved up front, which never grows and is zeroized on drop.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Root, Seed};
+    ///
+    /// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
+    /// let host = locket.child(&"dev-3".parse()?);
+    /// let password = host.secret("rustic-password");
+    /// assert_eq!(password.len(), 64);
+    /// assert_eq!(*password, *locket.child(&"dev-3".parse()?).secret("rustic-password"));
+    /// assert_ne!(*password, *locket.child(&"dev-4".parse()?).secret("rustic-password"));
+    /// # Ok::<(), identity::Error>(())
+    /// ```
+    #[must_use]
+    pub fn secret(&self, name: &str) -> Zeroizing<String> {
+        use std::fmt::Write as _;
+
+        let bytes = self.derived(SECRET, name);
+        let mut text = Zeroizing::new(String::with_capacity(2 * bytes.len()));
+        for byte in bytes.iter() {
+            write!(text, "{byte:02x}").expect("a string accepts every write");
+        }
+        text
     }
 
     /// Returns the 32 bytes that the host derives from `name` under `context`. Each kind of value
@@ -876,6 +914,34 @@ mod tests {
             BTreeSet::from(keys.map(|key| key.to_sec1_bytes())).len(),
             keys.len()
         );
+    }
+
+    // The secret was computed with `b3sum --derive-key` from the known-answer root, through the
+    // locket's and the host's seeds. It pins the secret's context, the encoding of its name and
+    // its text, so that no change can alter a secret a host already uses, such as a backup's
+    // password.
+    #[test]
+    fn a_hosts_secret_derives_its_known_text() {
+        let host = fixture::known_root()
+            .child(&name("dev"))
+            .child(&name("dev-3"));
+        assert_eq!(
+            *host.secret("rustic-password"),
+            "d834e20c0409147aa93e3334a2e2a7305a8b654f2f3f7c20f6e05aea5e5c8993"
+        );
+    }
+
+    #[test]
+    fn each_host_derives_its_own_secret_of_each_name() {
+        let locket = fixture::known_root().child(&name("dev"));
+        let secret = |host: &str, named: &str| locket.child(&name(host)).secret(named);
+        let secrets = [
+            secret("dev-3", "rustic-password"),
+            secret("dev-4", "rustic-password"),
+            secret("dev-3", "git-token"),
+        ];
+        let distinct: BTreeSet<&str> = secrets.iter().map(|secret| secret.as_str()).collect();
+        assert_eq!(distinct.len(), secrets.len());
     }
 
     #[test]
