@@ -1,7 +1,7 @@
-//! A host's credential on the disk a provider creates: the file [`CREDENTIAL`] on the disk's ESP,
-//! which systemd reads as the credential `locket` and the host's unit loads. A provider writes it
-//! as the disk's bytes pass through ([`Stamp`]); a person who sets up a machine themselves
-//! installs the same file.
+//! A host's credential on the disk a provider creates: the file `loader/credentials/locket.cred`
+//! on the disk's ESP, which systemd reads as the credential `locket` and the host's unit loads. A
+//! provider writes it as the disk's bytes pass through ([`Stamp`]); a person who sets up a
+//! machine themselves installs the same file.
 
 use std::collections::BTreeMap;
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
@@ -15,17 +15,14 @@ const DIRECTORIES: [&str; 2] = ["loader", "credentials"];
 /// The name of the credential's file in [`DIRECTORIES`]: systemd's credential `locket`.
 const FILE: &str = "locket.cred";
 
-/// The credential's file on the ESP, from its root.
-pub const CREDENTIAL: &str = "loader/credentials/locket.cred";
-
 /// The sector a disk's partition table is laid out in.
 const SECTOR: LogicalBlockSize = LogicalBlockSize::Lb512;
 
 /// The bytes of a disk at an offset.
-pub type Run = (u64, Vec<u8>);
+pub(crate) type Run = (u64, Vec<u8>);
 
-/// A raw GPT disk's bytes in order, with a credential written at [`CREDENTIAL`] of its ESP as
-/// they pass.
+/// A raw GPT disk's bytes in order, with a credential written at [`FILE`] in [`DIRECTORIES`] of
+/// its ESP as they pass.
 ///
 /// Bytes before the partition table that locates the ESP are buffered until the table arrives.
 /// The ESP's bytes are buffered as they arrive, without its blocks of zeros, until the ESP is
@@ -33,7 +30,7 @@ pub type Run = (u64, Vec<u8>);
 /// are returned, still without the blocks of zeros. Every other byte is returned as it arrives.
 /// The runs are returned in the disk's order.
 #[derive(Debug)]
-pub struct Stamp {
+pub(crate) struct Stamp {
     credential: Vec<u8>,
     /// The bytes taken.
     taken: u64,
@@ -47,7 +44,7 @@ pub struct Stamp {
 
 impl Stamp {
     /// Returns the stamp of `credential`.
-    pub fn new(credential: &[u8]) -> Stamp {
+    pub(crate) fn new(credential: &[u8]) -> Stamp {
         Stamp {
             credential: credential.to_vec(),
             taken: 0,
@@ -63,7 +60,7 @@ impl Stamp {
     ///
     /// Of kind [`InvalidData`](io::ErrorKind::InvalidData) where the partition table names no
     /// ESP; and where the ESP is no FAT volume.
-    pub fn take(&mut self, bytes: &[u8]) -> io::Result<Vec<Run>> {
+    pub(crate) fn take(&mut self, bytes: &[u8]) -> io::Result<Vec<Run>> {
         let start = self.taken;
         self.taken += bytes.len() as u64;
         if self.esp.is_some() {
@@ -86,7 +83,7 @@ impl Stamp {
     /// # Errors
     ///
     /// Of kind [`InvalidData`](io::ErrorKind::InvalidData) where it ended before its ESP did.
-    pub fn finish(self) -> io::Result<()> {
+    pub(crate) fn finish(self) -> io::Result<()> {
         match self.esp {
             Some(esp) if self.taken >= esp.end => Ok(()),
             _ => Err(io::Error::new(
@@ -154,8 +151,8 @@ fn esp(head: &[u8]) -> io::Result<Option<Range<u64>>> {
     Ok(Some(start..start + len))
 }
 
-/// Writes `credential` at [`CREDENTIAL`] of the FAT volume `volume`, making its directories and
-/// replacing any file at its path.
+/// Writes `credential` at [`FILE`] in [`DIRECTORIES`] of the FAT volume `volume`, making its
+/// directories and replacing any file at its path.
 fn write<V: Read + Write + Seek>(volume: &mut V, credential: &[u8]) -> io::Result<()> {
     volume.seek(SeekFrom::Start(0))?;
     let fat = fatfs::FileSystem::new(&mut *volume, fatfs::FsOptions::new())?;
@@ -277,6 +274,9 @@ impl Seek for Blocks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The credential's file on the ESP, from its root.
+    const CREDENTIAL: &str = "loader/credentials/locket.cred";
 
     /// The size of a test's disk.
     const DISK: u64 = 4 << 20;

@@ -89,7 +89,7 @@ pub(crate) enum Error {
         image: String,
         /// Why it could not be read.
         #[source]
-        source: infrastructure::image::Error,
+        source: crate::image::Error,
     },
     /// The archive of a disk could not be written, or the credential could not be written on
     /// its ESP.

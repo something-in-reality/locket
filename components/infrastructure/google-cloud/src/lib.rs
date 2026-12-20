@@ -19,7 +19,7 @@
 //! machine whose zone or platform changes is replaced: its instance is deleted, then created again
 //! with the address of its region. Its boot disk is created from its image, imported as the image
 //! `<locket>-<host>-boot`, with the provision's credential written on its ESP
-//! ([`infrastructure::disk::Stamp`]).
+//! (`disk::Stamp`).
 //! The image is imported through a staging bucket, `<project>-<locket>-<host>`; the image and the
 //! bucket are deleted once the instance is created, with each other image the locket labelled. Its
 //! ports are admitted from anywhere by its firewall rule, `<locket>-<host>`. A host's bucket is a
@@ -49,7 +49,9 @@ mod archive;
 mod auth;
 mod bucket;
 mod client;
+mod disk;
 mod error;
+mod image;
 mod machine;
 mod pool;
 mod project;

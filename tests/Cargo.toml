@@ -72,7 +72,6 @@ anstream.workspace = true
 # A line the command's terminal reads, as the command's `Terminal` returns it.
 zeroize.workspace = true
 # The image a machine is made from, and where its credential is stamped.
-infrastructure.workspace = true
 gpt.workspace = true
 fatfs.workspace = true
 # The archive a provider stages a credential's volume in.
@@ -95,4 +94,6 @@ heck.workspace = true
 p256.workspace = true
 # The PROXY protocol header the edge writes before a module's connection.
 proxy-header.workspace = true
+# The owner text a provider writes on what it creates.
+infrastructure.workspace = true
 tokio ={ workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }

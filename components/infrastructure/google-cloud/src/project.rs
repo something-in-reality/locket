@@ -5,8 +5,6 @@
 //! [`Project::take`] performs each step.
 
 use http::Method;
-use infrastructure::disk::Stamp;
-use infrastructure::image::Image;
 use infrastructure::{Found, Kind};
 use locket::schema;
 use locket::schema::provider::Resource;
@@ -18,7 +16,9 @@ use crate::Provision;
 use crate::archive::Archive;
 use crate::bucket::Stored;
 use crate::client::{Client, STORAGE, Upload};
+use crate::disk::Stamp;
 use crate::error::{Error, Result};
+use crate::image::Image;
 use crate::machine::{LOCKET, Locket, Machine, Step};
 use crate::wire::Key;
 use crate::{bucket, machine, wire};

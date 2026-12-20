@@ -22,10 +22,8 @@
 //!
 //! A provider sends requests to a vendor's API through [`http`], with a bearer token and JSON
 //! bodies; each failure is an [`http::Error`], transient or not.
-//! [`image`] reads a machine's image, decompressed, from the stream of the request that creates
-//! the machine, and [`disk`] writes the host's credential, which the same request carries, to the
-//! ESP of that disk as the bytes pass through. [`account`] keeps an account in the state its settings configure: each thing they
-//! configure has a JSON state, compared in the form the settings use.
+//! [`account`] keeps an account in the state its settings configure: each thing they configure
+//! has a JSON state, compared in the form the settings use.
 
 use locket::schema::identity::{Id, Locket};
 use locket::schema::provider::{Change, Outcome, Resource, Update};
@@ -34,9 +32,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 pub mod account;
-pub mod disk;
 pub mod http;
-pub mod image;
 
 /// The text an owner starts with, before the locket's id.
 const OWNER: &str = "locket ";

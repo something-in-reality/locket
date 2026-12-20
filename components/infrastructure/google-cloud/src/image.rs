@@ -21,7 +21,7 @@ const BLOCK: usize = 3 + (128 << 10) + 4;
 
 /// Why an image cannot be read.
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub(crate) enum Error {
     /// The request carries no image.
     #[error("request has no image")]
     Empty,
@@ -50,11 +50,7 @@ impl Transient for Error {
 }
 
 /// A source of an image's compressed bytes, in order.
-#[expect(
-    async_fn_in_trait,
-    reason = "a component's futures stay on its one thread"
-)]
-pub trait Source {
+pub(crate) trait Source {
     /// Returns the next compressed bytes, or `None` at the end.
     async fn read(&mut self) -> Option<Vec<u8>>;
 }
@@ -76,7 +72,7 @@ impl Source for StreamReader<u8> {
 
 /// An image being read. [`Image::next`] returns the disk's bytes in order as it decompresses
 /// them.
-pub struct Image<S> {
+pub(crate) struct Image<S> {
     source: S,
     /// The bytes read so far. The bytes from `at` onward are not yet decompressed.
     input: Vec<u8>,
@@ -102,7 +98,7 @@ impl<S: Source> Image<S> {
     ///
     /// [`Error::Empty`] if `source` is empty, [`Error::Invalid`] if it is not a zstd frame, and
     /// [`Error::Unsized`] if its frame does not specify the disk size.
-    pub async fn new(source: S) -> Result<Image<S>, Error> {
+    pub(crate) async fn new(source: S) -> Result<Image<S>, Error> {
         let mut image = Image {
             source,
             input: Vec::new(),
@@ -125,7 +121,7 @@ impl<S: Source> Image<S> {
     }
 
     /// Returns the size of the disk in bytes, as specified by the image's frame.
-    pub fn size(&self) -> u64 {
+    pub(crate) fn size(&self) -> u64 {
         self.decoder.content_size()
     }
 
@@ -137,7 +133,7 @@ impl<S: Source> Image<S> {
     /// [`Error::Invalid`] or [`Error::Read`] if the image is not a valid zstd frame,
     /// [`Error::Truncated`] if it ends before its frame, and [`Error::Size`] if it does not
     /// contain exactly the number of bytes its frame specifies.
-    pub async fn next(&mut self) -> Result<Option<&[u8]>, Error> {
+    pub(crate) async fn next(&mut self) -> Result<Option<&[u8]>, Error> {
         loop {
             let written = self.decoder.read(&mut self.output).map_err(Error::Read)?;
             if written > 0 {
