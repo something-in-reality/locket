@@ -370,8 +370,8 @@ pub(crate) fn steps(
         .find(|rule| rule.name == name && locket.marks(rule.description.as_deref()));
     let opened = configured.and_then(|configured| firewall(configured, locket));
     let staging = staging(&listed.project, &locket.name, host);
-    let staged = (listed.buckets.iter())
-        .any(|bucket| bucket.name == staging && locket.labels(&bucket.labels));
+    let staged =
+        (listed.buckets.iter()).any(|bucket| staging_of(bucket, listed, locket) == Some(host));
     let labelled: Vec<&Image> = (listed.images.iter())
         .filter(|image| locket.labels(&image.labels))
         .collect();
@@ -1517,6 +1517,9 @@ mod tests {
         listed.buckets.push(wire(bucket));
         let machines = machines(&listed, &locket());
         assert!(machines.iter().all(|machine| !machine.staged));
+        let deleted = steps(FORGE, None, &listed, &locket()).expect("the steps");
+        let unstages = |step: &Step| matches!(step, Step::Unstage { .. });
+        assert!(!deleted.iter().any(unstages));
         listed.instances.clear();
         let remains = remains(&listed, &locket());
         let staged = |remains: &Remains| remains.resources.contains("staging bucket");
