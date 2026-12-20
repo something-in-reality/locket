@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::fmt;
 use std::time::Duration;
 
-use backon::{ExponentialBuilder, Retryable as _};
+use backon::{BackoffBuilder as _, ExponentialBuilder};
 use bytes::Bytes;
 use http::{HeaderValue, Method, StatusCode, Uri, header};
 use infrastructure::http::Answer;
@@ -26,12 +26,14 @@ pub(crate) const STORAGE: &str = "https://storage.googleapis.com/storage/v1/";
 /// Cloud Storage's upload API.
 const UPLOAD: &str = "https://storage.googleapis.com/upload/storage/v1/";
 
-/// The waits before a poll of an operation is sent again after a transient failure: one second,
-/// doubled up to eight, five times. The operation runs on meanwhile.
+/// The polls of a Compute Engine operation, each a `wait` that Compute Engine answers within two
+/// minutes: thirty, so an operation is waited for about an hour. A poll that fails transiently
+/// is sent again after a wait of one second, doubled up to eight; the operation runs on
+/// meanwhile.
 const POLLS: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_secs(1))
     .with_max_delay(Duration::from_secs(8))
-    .with_max_times(5);
+    .with_max_times(30);
 
 /// A client of the project's APIs, authenticated as the service account.
 pub(crate) struct Client {
@@ -162,26 +164,30 @@ impl Client {
         self.done(answer.success(wire::reason)?.json()?).await
     }
 
-    /// Waits for `operation` to finish, using Compute Engine's `wait` method. A poll that fails
-    /// transiently is sent again after each of [`POLLS`].
+    /// Waits for `operation` to finish, using Compute Engine's `wait` method, for at most
+    /// [`POLLS`]. A poll that fails transiently is sent again after the wait [`POLLS`] gives.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Operation`] with the errors reported by the finished operation, and the
-    /// error of a poll that fails for good or after [`POLLS`].
+    /// Returns [`Error::Operation`] with the errors reported by the finished operation, the error
+    /// of a poll that fails for good, and [`Error::Unfinished`] once [`POLLS`] ends with the
+    /// operation running.
     async fn done(&self, mut operation: Operation) -> Result<()> {
+        let mut polls = POLLS.build();
         while operation.status != Operation::DONE {
             let path = operation
                 .self_link
                 .split_once("/compute/v1/")
                 .map_or("", |(_, path)| path);
             let wait = format!("{COMPUTE}{path}/wait");
-            let poll = || self.call(Method::POST, &wait, None);
-            operation = poll
-                .retry(POLLS)
-                .sleep(locket::sleep)
-                .when(Error::is_transient)
-                .await?;
+            let after = polls
+                .next()
+                .ok_or_else(|| Error::Unfinished(operation.self_link.clone()))?;
+            match self.call(Method::POST, &wait, None).await {
+                Ok(polled) => operation = polled,
+                Err(error) if error.is_transient() => locket::sleep(after).await,
+                Err(error) => return Err(error),
+            }
         }
         operation
             .failure()
