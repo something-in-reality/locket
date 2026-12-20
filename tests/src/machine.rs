@@ -8,7 +8,9 @@
 //! it exists. A boot empties `/run`, and on NixOS each path the host's profile does not persist.
 //! Each change is recorded as an [`Op`]. An
 //! invocation with operands other than the ones a switch passes exits unsuccessfully, as the real
-//! program rejects arguments it does not recognize.
+//! program rejects arguments it does not recognize, and `systemd-run` refuses a transient unit
+//! whose name is loaded, as systemd does: the rollback's timer while it is armed, and the
+//! activation while it runs, or after it failed until its failure is reset.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
@@ -32,6 +34,9 @@ const PROFILE: &str = "/nix/var/nix/profiles/system";
 
 /// The name of the timer and service that revert an unconfirmed switch.
 const ROLLBACK: &str = "locket-rollback";
+
+/// The name of the transient unit an activation runs in.
+const SWITCH: &str = "locket-switch";
 
 /// The rollback timer.
 const TIMER: &str = "locket-rollback.timer";
@@ -434,9 +439,9 @@ impl Machine {
     }
 
     /// Runs `systemd-run` with `words`, which starts the rollback timer, an activation, or the
-    /// installation of a boot entry. An activation writes its output to the file in [`LOGS`]
-    /// named after its unit where its options name that file for both its standard output and
-    /// its standard error.
+    /// installation of a boot entry, and refuses a unit whose name is loaded. An activation
+    /// writes its output to the file in [`LOGS`] named after its unit where its options name that
+    /// file for both its standard output and its standard error.
     fn transient(&self, inner: &mut Inner, words: &[&str]) -> Output {
         let refused = || Output::failed("systemd-run: an invocation not modelled", 1);
         let [options @ .., switch, action] = words else {
@@ -476,6 +481,17 @@ impl Machine {
         if *action != if unit == BOOT { "boot" } else { "test" } {
             return refused();
         }
+        let loaded = match unit {
+            ROLLBACK => inner.timer.is_some(),
+            SWITCH => inner.activation != Activation::Inactive,
+            _ => false,
+        };
+        if loaded {
+            let message = format!(
+                "Failed to start transient unit: Unit {unit} was already loaded or has a fragment file."
+            );
+            return Output::failed(&message, 1);
+        }
         match (unit, after) {
             (ROLLBACK, Some(seconds)) => {
                 let Ok(seconds) = seconds.parse() else {
@@ -495,8 +511,7 @@ impl Machine {
                 inner.ops.push(Op::Armed(period));
             }
             (BOOT, None) => inner.ops.push(Op::Installed(system)),
-            (_, Some(_)) => return refused(),
-            (_, None) => {
+            (SWITCH, None) => {
                 inner.activation = Activation::Running;
                 inner.activating = system;
                 inner.log = log;
@@ -504,6 +519,7 @@ impl Machine {
                     end(inner);
                 }
             }
+            _ => return refused(),
         }
         Output::ok(String::new())
     }
