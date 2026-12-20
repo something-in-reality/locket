@@ -326,6 +326,15 @@ impl Cloudflare {
             ),
             (Method::POST, ["zones", zone, "dns_records"]) if exists(zone) => {
                 let written = body(request);
+                let identical = self.records.iter().any(|record| {
+                    let same = |field: &str| record[field] == written[field];
+                    record["zone_id"] == *zone && same("type") && same("name") && same("content")
+                });
+                if identical {
+                    let errors = json!([{ "code": 81058, "message": "An identical record already exists." }]);
+                    let refused = json!({ "success": false, "errors": errors, "result": null });
+                    return answer(StatusCode::BAD_REQUEST, &refused);
+                }
                 self.next += 1;
                 let mut record = written.clone();
                 record["id"] = json!(format!("r{}", self.next));
@@ -915,6 +924,9 @@ impl Google {
             (Method::POST, ["storage", "v1", "b"]) => {
                 let mut bucket = body(request);
                 let name = bucket["name"].as_str().unwrap_or_default().to_owned();
+                if self.buckets.contains_key(&name) {
+                    return google::conflict(&name);
+                }
                 if bucket["storageClass"].is_null() {
                     bucket["storageClass"] = json!("STANDARD");
                 }
@@ -930,6 +942,13 @@ impl Google {
                 Some(bucket) => answer(StatusCode::OK, bucket),
                 None => absent(name),
             },
+            (Method::DELETE, ["storage", "v1", "b", name])
+                if self.objects.keys().any(|(bucket, _)| bucket == name) =>
+            {
+                let message = "The bucket you tried to delete is not empty.";
+                let error = json!({ "error": { "code": 409, "message": message } });
+                answer(StatusCode::CONFLICT, &error)
+            }
             (Method::DELETE, ["storage", "v1", "b", name]) => match self.buckets.remove(*name) {
                 Some(_) => {
                     self.iam.remove(*name);
@@ -1201,6 +1220,13 @@ impl Github {
                     .as_str()
                     .unwrap_or_default()
                     .to_owned();
+                if self.repositories.contains_key(&name) {
+                    let errors = json!([{ "resource": "Repository", "code": "custom", "field": "name",
+                        "message": "name already exists on this account" }]);
+                    let refused =
+                        json!({ "message": "Repository creation failed.", "errors": errors });
+                    return answer(StatusCode::UNPROCESSABLE_ENTITY, &refused);
+                }
                 self.add(&name, false);
                 let repository = self
                     .repositories
