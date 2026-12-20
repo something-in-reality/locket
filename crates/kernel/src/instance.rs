@@ -16,9 +16,11 @@
 //! until the newer slot's instance is running. Then the newer slot serves, and the older slot's
 //! task ends.
 
+use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::io;
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::{Arc, Weak};
@@ -400,9 +402,9 @@ struct Task {
 }
 
 impl Task {
-    /// Loads the component and runs one instance at a time, each until it traps. Jobs sent while
-    /// it loads wait for the instance. Jobs sent while it waits to restart fail with the reason
-    /// for the failure.
+    /// Loads the component and runs one instance at a time, each until it traps or the kernel's
+    /// code panics while it runs. Jobs sent while it loads wait for the instance. Jobs sent while
+    /// it waits to restart fail with the reason for the failure.
     async fn supervise(mut self) {
         let mut waits = WAITS.build();
         loop {
@@ -417,9 +419,11 @@ impl Task {
             };
             loop {
                 let started = tokio::time::Instant::now();
-                let ended = match self.run(&loaded).await {
-                    Ok(()) => return,
-                    Err(ended) => ended,
+                let ran = AssertUnwindSafe(self.run(&loaded)).catch_unwind().await;
+                let ended = match ran {
+                    Ok(Ok(())) => return,
+                    Ok(Err(ended)) => ended,
+                    Err(panic) => Ended::Trap(panicked(&*panic)),
                 };
                 self.ended("instance ended", kernel::State::Restarting(ended));
                 if started.elapsed() > LONGEST {
@@ -519,6 +523,17 @@ impl Task {
         served
             .and_then(|served| served)
             .map_err(|error| Ended::Trap(report(error)))
+    }
+}
+
+/// Returns why an instance ended whose task panicked with `panic`: `panicked`, and the panic's
+/// message where it has one.
+fn panicked(panic: &(dyn Any + Send)) -> String {
+    let message = (panic.downcast_ref::<&str>().copied())
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str));
+    match message {
+        Some(message) => format!("panicked: {message}"),
+        None => "panicked".to_owned(),
     }
 }
 

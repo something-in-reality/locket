@@ -329,6 +329,80 @@ mod tests {
         );
     }
 
+    /// A native component that serves [`ECHO`], and panics as each instance that imports it
+    /// connects.
+    struct Panicking;
+
+    impl Native for Panicking {
+        fn start(&self, _: Handle) {}
+
+        fn add_to_linker(&self, linker: &mut Linker<State>) -> wasmtime::Result<()> {
+            Echo::default().add_to_linker(linker)
+        }
+
+        fn connect(&self, _: Principal, _: &mut http::Extensions) {
+            panic!("the native component fails");
+        }
+
+        fn handle(
+            &self,
+            _: Principal,
+            _: &str,
+            _: &str,
+            message: Message,
+        ) -> BoxFuture<'static, schema::Result<Message>> {
+            Box::pin(async move { Ok(message) })
+        }
+
+        fn state(&self) -> watch::Receiver<Shown> {
+            watch::Sender::new(Shown::Running).subscribe()
+        }
+
+        fn close(&self) -> BoxFuture<'static, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_instance_whose_kernel_code_panics_is_restarted_as_one_that_trapped() {
+        let caller = Name::from_static("caller");
+        let mut declared = declaration();
+        let mut calling = native(&[CLOUD]);
+        calling.instance.source = Source::Release;
+        calling.instance.world.exports.clear();
+        calling.instance.memory = Some(1 << 20);
+        declared
+            .components
+            .extend([(caller.clone(), calling), (echo(), native(&[CLOUD]))]);
+        let directory = tempfile::tempdir().expect("a directory");
+        let release = directory.path().join("release");
+        std::fs::create_dir_all(release.join(caller.as_str())).expect("a directory");
+        let wasm = release
+            .join(caller.as_str())
+            .join(schema::declaration::WASM);
+        std::fs::write(wasm, CALLER).expect("the component is written");
+        let network = net::Network::new(0);
+        let kernel = crate::fixture::host(&network, directory.path(), CLOUD)
+            .release(&release)
+            .native(echo(), Panicking)
+            .start()
+            .await
+            .expect("the kernel starts");
+        kernel
+            .declare(Envelope::seal(&declared, &root(0).child(&LOCKET)))
+            .expect("the declaration applies");
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        let state = kernel.inner.status().components.get(&caller).cloned();
+        assert!(
+            matches!(
+                &state,
+                Some(Shown::Restarting(schema::kernel::Ended::Trap(reason)))
+                    if reason.contains("the native component fails")
+            ),
+            "{state:?}"
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_request_from_another_host_to_a_native_component_reaches_its_handle() {
         let mut declared = declaration();
