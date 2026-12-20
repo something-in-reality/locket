@@ -288,6 +288,7 @@ mod tests {
     use tokio::time::timeout;
 
     use super::*;
+    use crate::iroh::{SLOT, WINDOW};
     use crate::{Error, FRAME, Network};
 
     /// The longest a test waits on one step, in real time: a step on loopback takes milliseconds.
@@ -353,6 +354,22 @@ mod tests {
             let refused = timeout(STEP, a.call(b.id(), Message::from(vec![0; FRAME]))).await;
             let refused = refused.expect("the message is refused in time");
             assert_matches!(refused, Err(Error::Limit { limit: FRAME }));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_message_declaring_more_streams_than_a_connections_window_holds_is_refused() {
+        let streams = WINDOW / SLOT + 1;
+        for (a, b) in pairs().await {
+            let message = Message {
+                value: Vec::new(),
+                streams: (0..streams)
+                    .map(|_| futures::stream::empty().boxed())
+                    .collect(),
+            };
+            let refused = timeout(STEP, a.call(b.id(), message)).await;
+            let refused = refused.expect("the message is refused in time");
+            assert_matches!(refused, Err(Error::Limit { limit }) if limit == WINDOW as usize);
         }
     }
 

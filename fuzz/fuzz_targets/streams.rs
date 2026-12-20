@@ -2,8 +2,9 @@
 //! start of a message's stream, as its head; a stream that a message carries, as its name and its
 //! chunks; or a sequence of messages opened, streams arriving and heads read, as the table of a
 //! connection's streams keeps them. A head or a stream read is read again from its own bytes, and
-//! the table keeps no stream of a message whose head was read, and passes each stream to at most
-//! the one receiver of its name.
+//! the table keeps no stream of a message whose head was read, passes each stream to at most the
+//! one receiver of its name, and keeps a slot of the window for each stream expected, whatever
+//! the count of streams a head declares.
 
 #![no_main]
 
@@ -11,26 +12,31 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use futures::{StreamExt as _, stream};
 use libfuzzer_sys::fuzz_target;
-use net::fuzz::{Table, head, stream, written};
+use net::fuzz::{SLOT, Table, head, stream, written};
 use schema::wire::StreamName;
 
 /// Reads `bytes` as the start of a message's stream, and a head read from them again from its
 /// own frame.
 fn heads(bytes: &[u8]) {
-    let Some((read, window)) = head(bytes) else {
+    let Some((read, frame, declared)) = head(bytes) else {
         return;
     };
     let length = u32::from_be_bytes(bytes[..4].try_into().expect("a frame's length is 4 bytes"));
     assert_eq!(
-        window, length,
+        frame, length as usize,
         "a head keeps its frame's bytes of the window"
+    );
+    assert_eq!(
+        declared,
+        read.streams as usize * SLOT,
+        "a head keeps a slot of the window for each stream it declares"
     );
     let framed = futures::executor::block_on(net::framed(stream::iter([read.clone()])).next());
     let framed = framed
         .expect("a head is framed")
         .expect("a head fits a frame");
     assert_eq!(
-        head(&framed).map(|(again, _)| again),
+        head(&framed).map(|(again, ..)| again),
         Some(read),
         "a head is read from its frame"
     );
@@ -97,8 +103,8 @@ fn table(bytes: &[u8]) {
                 if !read.insert(message) {
                     continue;
                 }
-                let count = u32::from(b % 8);
-                let pipes = table.read(message, count);
+                let count = u32::from(b) << (choice / 3 % 32);
+                let pipes = table.read(message, count).unwrap_or_default();
                 receivers.extend(
                     (0..count)
                         .zip(pipes)
@@ -109,6 +115,11 @@ fn table(bytes: &[u8]) {
         for &message in &read {
             assert!(!table.keeps(message), "no stream of a message read is kept");
         }
+        let (declared, acquired) = table.window();
+        assert_eq!(
+            declared, acquired,
+            "the window holds a slot for each stream expected, and no more"
+        );
     }
     let mut received = BTreeSet::new();
     for (message, index, mut receiver) in receivers {

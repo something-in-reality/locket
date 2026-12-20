@@ -22,7 +22,8 @@
 //! closes the member's oldest connection with [`EVICTED`] ([`Accepted`]). The resources a member
 //! can make the endpoint keep are then bounded by QUIC's own limits on each connection: [`STREAMS`]
 //! streams in each direction, and [`WINDOW`] bytes received and unread; by the connection's
-//! [`Heads`]: [`WINDOW`] bytes of heads read and not yet answered, plus the one head being read;
+//! [`Heads`]: [`WINDOW`] bytes of heads read and not yet answered, with [`SLOT`] bytes for each
+//! stream they declare that has not arrived, plus the one head being read;
 //! and by each carried stream being read, which buffers the frame it reads, of at most [`FRAME`]
 //! bytes, beside the window, and its name, of at most [`NAME`] bytes. A message's head is kept, and
 //! its handler runs, until the message is answered or the caller stops waiting.
@@ -64,13 +65,18 @@ const CONNECT: Duration = Duration::from_secs(30);
 
 /// The number of bytes a peer can send on a connection before it waits for the endpoint to read
 /// them: QUIC's receive window, the length of the longest frame. Also the maximum number of bytes
-/// of heads read and not yet answered on a connection. A connection reads one head at a time
-/// ([`Heads`]), so the bytes of heads it keeps are at most `WINDOW` plus one frame of [`FRAME`]
-/// bytes.
-const WINDOW: u32 = {
+/// a connection keeps for heads read and not yet answered, and for the streams they declare that
+/// have not arrived ([`SLOT`]). A connection reads one head at a time ([`Heads`]), so the bytes of
+/// heads it keeps are at most `WINDOW` plus one frame of [`FRAME`] bytes.
+pub(crate) const WINDOW: u32 = {
     assert!(FRAME <= u32::MAX as usize, "a window is at most 4 GiB");
     FRAME as u32
 };
+
+/// The bytes of a connection's window that each stream a head declares keeps until the stream
+/// arrives: more than the stream's slot in the connection's table and its pipe take. A head with
+/// no value declares at most `WINDOW / SLOT` streams.
+pub(crate) const SLOT: u32 = 256;
 
 /// The longest the frame of a head takes to arrive once its first byte has. A sender that stalls
 /// within a head delays the next head on its connection by this much at most.
@@ -195,7 +201,7 @@ impl Peer {
     async fn call(&self, message: Message) -> Result<Message> {
         let peer = self.connection.remote_id();
         let connection = &self.connection;
-        let head = frame(&MessageHead {
+        let head = framed(&MessageHead {
             value: message.value,
             streams: count(&message.streams)?,
         })?;
@@ -211,13 +217,13 @@ impl Peer {
             tokio::spawn(send_stream(connection.clone(), id, index, pipe));
         }
         let answer = self.heads.read(&mut recv).await;
-        let (answer, _window) = answer.map_err(|error| match error {
+        let (answer, _window, declared) = answer.map_err(|error| match error {
             Read::Cut(source) => closed(connection, peer, source),
             Read::Frame(error) => error,
         })?;
         Ok(Message {
             value: answer.value,
-            streams: unread.read(answer.streams),
+            streams: unread.read(answer.streams, declared),
         })
     }
 }
@@ -522,12 +528,12 @@ async fn answer(
     mut recv: RecvStream,
 ) {
     let id = recv.id();
-    let Ok((head, _held)) = heads.read(&mut recv).await else {
+    let Ok((head, _held, declared)) = heads.read(&mut recv).await else {
         return;
     };
     let message = Message {
         value: head.value,
-        streams: unread.read(head.streams),
+        streams: unread.read(head.streams, declared),
     };
     let (answer, answered) = oneshot::channel();
     let incoming = Incoming {
@@ -549,7 +555,7 @@ async fn answer(
         return;
     };
     let framed = count(&answered.streams).and_then(|streams| {
-        frame(&MessageHead {
+        framed(&MessageHead {
             value: answered.value,
             streams,
         })
@@ -577,9 +583,10 @@ pub(crate) enum Read {
 
 /// The heads of the messages on one connection, in one direction. They are read one at a time:
 /// each once its first byte arrives, within [`HEAD`]. Each keeps its bytes of the window of
-/// [`WINDOW`] bytes until its message is answered, and the next head is read only once the window
-/// holds the one before. The heads a connection keeps are therefore at most `WINDOW` bytes, plus
-/// the one being read, of at most [`FRAME`] bytes.
+/// [`WINDOW`] bytes until its message is answered, and [`SLOT`] bytes for each stream it declares
+/// until the stream arrives ([`charge`]). The next head is read only once the window holds the
+/// one before. The heads a connection keeps are therefore at most `WINDOW` bytes, with the slots
+/// of their streams, plus the one being read, of at most [`FRAME`] bytes.
 #[derive(Debug)]
 pub(crate) struct Heads {
     /// Locked while a head's frame is read and its bytes of the window acquired.
@@ -599,12 +606,14 @@ impl Default for Heads {
 
 impl Heads {
     /// Reads the frame of a head from `recv` once its first byte arrives, after the head before
-    /// it, then acquires the frame's bytes from the window. Returns the head together with the
-    /// acquired permit.
+    /// it, then acquires the head's [`charge`] from the window. Returns the head together with
+    /// the acquired permit, split in two: the frame's bytes, and [`SLOT`] bytes for each stream
+    /// the head declares. A head whose charge exceeds the window is refused with
+    /// [`Error::Limit`], before anything is acquired.
     pub(crate) async fn read<R: AsyncRead + Unpin>(
         &self,
         mut recv: R,
-    ) -> std::result::Result<(MessageHead, OwnedSemaphorePermit), Read> {
+    ) -> std::result::Result<(MessageHead, OwnedSemaphorePermit, OwnedSemaphorePermit), Read> {
         let mut first = [0; 1];
         recv.read_exact(&mut first).await.map_err(Read::Cut)?;
         let reading = self.reading.lock().await;
@@ -616,15 +625,55 @@ impl Heads {
             Ok(None) => return Err(Read::Cut(io::ErrorKind::UnexpectedEof.into())),
             Err(_) => return Err(Read::Cut(io::ErrorKind::TimedOut.into())),
         };
-        let length = u32::try_from(frame.len()).expect("a frame is at most a window long");
-        let permit = (self.window.clone())
-            .acquire_many_owned(length)
+        let head: MessageHead =
+            schema::decode(&frame).map_err(|error| Read::Frame(Error::Decode(error)))?;
+        let charged = charge(frame.len(), head.streams).map_err(Read::Frame)?;
+        let mut head_bytes = (self.window.clone())
+            .acquire_many_owned(charged)
             .await
             .expect("a connection's window is never closed");
         drop(reading);
-        let head = schema::decode(&frame).map_err(|error| Read::Frame(Error::Decode(error)))?;
-        Ok((head, permit))
+        let declared = (head_bytes.split(declared(head.streams)))
+            .expect("a head's charge includes its streams'");
+        Ok((head, head_bytes, declared))
     }
+}
+
+/// Returns the bytes of a connection's window that a head of `length` bytes, declaring `streams`
+/// streams, keeps: its own bytes, and [`SLOT`] bytes for each stream.
+///
+/// # Errors
+///
+/// [`Error::Limit`] if they are more than [`WINDOW`] bytes.
+pub(crate) fn charge(length: usize, streams: u32) -> Result<u32> {
+    let charged = u64::try_from(length).map_or(u64::MAX, |length| {
+        length.saturating_add(u64::from(streams) * u64::from(SLOT))
+    });
+    u32::try_from(charged)
+        .ok()
+        .filter(|charged| *charged <= WINDOW)
+        .ok_or(Error::Limit {
+            limit: WINDOW as usize,
+        })
+}
+
+/// Returns the bytes of a connection's window that `streams` declared streams keep.
+fn declared(streams: u32) -> usize {
+    streams as usize * SLOT as usize
+}
+
+/// Returns the frame of `head`, the head of a message or of its response, as a connection reads
+/// it.
+///
+/// # Errors
+///
+/// [`Error::Limit`] if the frame is longer than [`FRAME`] bytes, or if the head's [`charge`]
+/// exceeds a connection's window.
+pub(crate) fn framed(head: &MessageHead) -> Result<Bytes> {
+    let framed = frame(head)?;
+    let length = framed.len() - size_of::<u32>();
+    charge(length, head.streams)?;
+    Ok(framed)
 }
 
 /// Opens a stream on `connection`, named by the message's stream `id` and `index`, and writes
@@ -745,7 +794,8 @@ impl<F> Default for Slots<F> {
 /// A stream that is expected or has arrived.
 #[derive(Debug)]
 enum Slot<F> {
-    Expected(oneshot::Sender<F>),
+    /// The stream's receiver, and the stream's bytes of its connection's window.
+    Expected(oneshot::Sender<F>, Option<OwnedSemaphorePermit>),
     Arrived(F),
 }
 
@@ -768,7 +818,7 @@ impl<F> Slots<F> {
     /// none expects it, keeps it if the message's head is unread, and drops it otherwise.
     pub(crate) fn arrive(&mut self, id: u64, index: u32, recv: F) {
         match self.streams.remove(&(id, index)) {
-            Some(Slot::Expected(sender)) => drop(sender.send(recv)),
+            Some(Slot::Expected(sender, _declared)) => drop(sender.send(recv)),
             Some(Slot::Arrived(_)) => {}
             None => {
                 let Ok(message) = VarInt::from_u64(id).map(StreamId::from) else {
@@ -782,15 +832,25 @@ impl<F> Slots<F> {
     }
 
     /// Records that the head of the message `id` was read and declares `count` streams, and
-    /// returns a receiver of each, which receives its stream once the stream arrives. Every other
+    /// returns a receiver of each, which receives its stream once the stream arrives. Each
+    /// stream that has not arrived keeps [`SLOT`] bytes of `declared` until it does. Every other
     /// kept stream of the message is dropped.
-    pub(crate) fn read(&mut self, id: u64, count: u32) -> Vec<oneshot::Receiver<F>> {
+    pub(crate) fn read(
+        &mut self,
+        id: u64,
+        count: u32,
+        mut declared: Option<OwnedSemaphorePermit>,
+    ) -> Vec<oneshot::Receiver<F>> {
         let receivers = (0..count).map(|index| {
             let (sender, receiver) = oneshot::channel();
+            let slot = declared
+                .as_mut()
+                .and_then(|declared| declared.split(SLOT as usize));
             match self.streams.remove(&(id, index)) {
                 Some(Slot::Arrived(recv)) => drop(sender.send(recv)),
                 _ => {
-                    self.streams.insert((id, index), Slot::Expected(sender));
+                    self.streams
+                        .insert((id, index), Slot::Expected(sender, slot));
                 }
             }
             receiver
@@ -803,6 +863,16 @@ impl<F> Slots<F> {
             self.streams.remove(&key);
         }
         receivers
+    }
+
+    /// Returns the bytes of their connection's window that the streams expected keep.
+    #[cfg(fuzzing)]
+    pub(crate) fn declared(&self) -> usize {
+        let declared = self.streams.values().map(|slot| match slot {
+            Slot::Expected(_, Some(declared)) => declared.num_permits(),
+            Slot::Expected(_, None) | Slot::Arrived(_) => 0,
+        });
+        declared.sum()
     }
 
     /// Returns whether a stream of the message `id` is kept, or its head is unread.
@@ -858,10 +928,16 @@ impl Streams {
 
     /// Records that the head of the message `id` was read and declares `count` streams, and
     /// returns a pipe for each. A pipe reads its stream once the stream arrives, and ends with an
-    /// error if the connection closes first. Every other kept stream of the message is stopped.
-    fn read(&self, id: StreamId, count: u32) -> Vec<BoxStream<'static, schema::Result<Bytes>>> {
+    /// error if the connection closes first. Each stream that has not arrived keeps its bytes of
+    /// `declared` ([`Slots::read`]). Every other kept stream of the message is stopped.
+    fn read(
+        &self,
+        id: StreamId,
+        count: u32,
+        declared: Option<OwnedSemaphorePermit>,
+    ) -> Vec<BoxStream<'static, schema::Result<Bytes>>> {
         let receivers = match self.slots.lock().as_mut() {
-            Some(slots) => slots.read(u64::from(id), count),
+            Some(slots) => slots.read(u64::from(id), count, declared),
             None => (0..count).map(|_| oneshot::channel().1).collect(),
         };
         receivers.into_iter().map(pipe).collect()
@@ -892,13 +968,17 @@ struct Unread {
 
 impl Unread {
     /// Records that the message's head was read and declares `count` streams, and returns a pipe
-    /// for each ([`Streams::read`]).
-    fn read(mut self, count: u32) -> Vec<BoxStream<'static, schema::Result<Bytes>>> {
+    /// for each ([`Streams::read`]), each stream keeping its bytes of `declared` until it arrives.
+    fn read(
+        mut self,
+        count: u32,
+        declared: OwnedSemaphorePermit,
+    ) -> Vec<BoxStream<'static, schema::Result<Bytes>>> {
         let streams = self
             .streams
             .take()
             .expect("a message is read once, as it is consumed");
-        streams.read(self.id, count)
+        streams.read(self.id, count, Some(declared))
     }
 }
 
@@ -906,7 +986,7 @@ impl Drop for Unread {
     /// Forgets the message unless its head was read, as a head that declares no streams does.
     fn drop(&mut self) {
         if let Some(streams) = self.streams.take() {
-            drop(streams.read(self.id, 0));
+            drop(streams.read(self.id, 0, None));
         }
     }
 }
@@ -1056,7 +1136,7 @@ mod tests {
             (heads.read(next).await, started.elapsed())
         });
         assert_matches!(stalled, Err(Read::Cut(error)) if error.kind() == io::ErrorKind::TimedOut);
-        assert_matches!(next, Ok((read, _)) if read == head);
+        assert_matches!(next, Ok((read, ..)) if read == head);
         assert_eq!(waited, HEAD);
     }
 
@@ -1341,5 +1421,51 @@ mod tests {
         let stopped = stopped.expect("the late stream is stopped in time");
         assert_matches!(stopped, Ok(Some(_)));
         assert_eq!(kept(&peer.streams, id), 0);
+    }
+
+    #[tokio::test]
+    async fn a_head_declaring_more_streams_than_the_window_holds_is_refused_and_keeps_nothing() {
+        let loopback = Loopback::default();
+        let a = bound(&loopback, 1, |_| false).await;
+        let b = raw(&loopback, 2).await;
+        let accepting = async {
+            let incoming = b.accept().await.expect("the endpoint accepts");
+            incoming.await.expect("the connection is accepted")
+        };
+        let (connection, accepted) = timeout(STEP, async {
+            tokio::join!(connect(&a.endpoint, b.id()), accepting)
+        })
+        .await
+        .expect("the connection opens in time");
+        let peer = Peer::new(connection.expect("the connection opens"));
+        let answering = async {
+            let message = timeout(STEP, accepted.accept_bi()).await;
+            let (mut send, mut recv) = message
+                .expect("the message arrives in time")
+                .expect("the message arrives");
+            let head = timeout(STEP, recv.read_to_end(FRAME)).await;
+            head.expect("the head arrives in time")
+                .expect("the head arrives");
+            let answer = MessageHead {
+                value: Vec::new(),
+                streams: u32::MAX,
+            };
+            let answer = frame(&answer).expect("a head is framed");
+            let written = timeout(STEP, send.write_all(&answer)).await;
+            written
+                .expect("the answer is written in time")
+                .expect("the answer is written");
+            send.finish().expect("the answer is finished");
+            recv.id()
+        };
+        let (called, id) =
+            tokio::join!(timeout(STEP, peer.call(Message::from(vec![1]))), answering);
+        let called = called.expect("the call ends in time");
+        assert_matches!(called, Err(Error::Limit { limit }) if limit == WINDOW as usize);
+        assert_eq!(kept(&peer.streams, id), 0);
+        let slots = peer.streams.slots.lock();
+        assert_eq!(slots.as_ref().map(|slots| slots.streams.len()), Some(0));
+        drop(slots);
+        assert_eq!(peer.heads.window.available_permits(), WINDOW as usize);
     }
 }

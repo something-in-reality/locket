@@ -21,7 +21,8 @@ use tokio_util::sync::CancellationToken;
 use schema::wire::MessageHead;
 
 use crate::endpoint::{Admission, Inbox, Incoming, Members};
-use crate::frame::{count, frame, pieces};
+use crate::frame::{count, pieces};
+use crate::iroh::framed;
 use crate::{Endpoint, Error, Message, Result};
 
 /// Endpoints connected in memory, within one process.
@@ -38,10 +39,11 @@ use crate::{Endpoint, Error, Message, Result};
 ///   response. The response is not delivered. A stream of a message or response ends with
 ///   [`Error::Cut`], converted to a [`schema::Error`].
 /// - As on iroh, a caller that stops waiting for the response drops the receiver of
-///   [`Incoming::answer`]. A message or response whose head is longer than a frame ([`FRAME`]) is
-///   refused as iroh refuses it: the caller's message with [`Error::Limit`], and a response, or
-///   none, with [`Error::Cut`]. A stream's chunks arrive as iroh's do, as frames: an empty chunk
-///   is dropped, and a longer one split.
+///   [`Incoming::answer`]. A message whose head is longer than a frame ([`FRAME`]), or declares
+///   more streams than a connection's window holds, is refused with [`Error::Limit`]; a call whose
+///   response is such a message, or is dropped unanswered, ends with [`Error::Cut`]. A stream's
+///   chunks arrive as iroh's do, as frames: an empty chunk is dropped, and one longer than a frame
+///   is split.
 /// - It counts the bytes of the streams that messages carry ([`Network::carried`]).
 /// - The randomness of the drops and delays is derived from the network's seed.
 ///
@@ -105,18 +107,19 @@ fn reset() -> Error {
     Error::cut(io::Error::new(io::ErrorKind::ConnectionReset, "reset"))
 }
 
-/// Returns `message` if its head fits a frame, as iroh frames it.
+/// Returns `message` if a connection on iroh reads its head.
 ///
 /// # Errors
 ///
-/// The errors of [`count`] and [`frame`]: [`Error::Limit`] if the message carries more than
-/// `u32::MAX` streams or its head is longer than a frame.
+/// The errors of [`count`] and [`framed`]: [`Error::Limit`] if the message carries more than
+/// `u32::MAX` streams, if its head is longer than a frame, or if its head and its streams exceed
+/// a connection's window.
 fn fits(message: Message) -> Result<Message> {
     let head = MessageHead {
         value: message.value,
         streams: count(&message.streams)?,
     };
-    frame(&head)?;
+    framed(&head)?;
     Ok(Message {
         value: head.value,
         streams: message.streams,
