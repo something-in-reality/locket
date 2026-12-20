@@ -274,17 +274,19 @@ impl Store {
         self.get(&self.meta, POSITION)
     }
 
-    /// Computes a write with `f` over the store as it is, and commits it, on disk once this
-    /// returns.
+    /// Computes a write with `f` over the store as it is, and commits it: on disk before any
+    /// reader sees it, so no reader, a follower among them, sees an event a crash then loses.
     fn write<T>(&self, f: impl FnOnce(&mut Change<'_>) -> Result<T>) -> Result<T> {
         let _writing = self.writing.lock();
         let mut change = Change::new(self, self.position()?);
         let answer = f(&mut change)?;
         let offset = change.position.map_or(Offset::ZERO, |at| at.offset);
-        let mut batch = self.database.batch();
+        let mut batch = self
+            .database
+            .batch()
+            .durability(Some(PersistMode::SyncData));
         change.write(&mut batch);
-        batch.commit()?;
-        crate::blocking(|| self.database.persist(PersistMode::SyncData))?;
+        crate::blocking(|| batch.commit())?;
         if let Err(error) = crate::blocking(|| self.written.write_all_at(&be(offset), 0)) {
             tracing::warn!("failed to write the store's last offset: {error}");
         }
