@@ -353,7 +353,7 @@ impl Kind for Pools {
         let Some(found) = found else {
             return Ok((Vec::new(), Deleted::default()));
         };
-        let owned = found["description"].as_str() == Some(project.locket().owner().as_str());
+        let owned = project.locket().marks(found["description"].as_str());
         if found["state"] == "DELETED" {
             let deleted = Deleted {
                 pool: owned,
