@@ -99,6 +99,9 @@ async fn header(backend: &mut Tcp) -> ProxyHeader<'static> {
     header.into_owned()
 }
 
+/// The path and query that a test asks an app for, which the guest `web` answers with.
+const ASKED: &str = "/a/b?c=d";
+
 /// Asserts that `header` carries the addresses of `client`'s connection.
 fn carries(header: &ProxyHeader<'_>, client: &Tcp) {
     let address = header.proxied_address().expect("the client's addresses");
@@ -115,9 +118,10 @@ fn carries(header: &ProxyHeader<'_>, client: &Tcp) {
 fn an_apps_hostname_is_served_over_https() {
     each_seed(async || {
         let sim = Sim::new(installed()).await;
-        let request = Request::get(format!("https://{HOSTNAME}/")).body(Bytes::new());
+        let request = Request::get(format!("https://{HOSTNAME}{ASKED}")).body(Bytes::new());
         let response = sim.https(request.expect("a request")).await;
-        assert_eq!(response.status(), StatusCode::OK);
+        let answered = (response.status(), &response.body()[..]);
+        assert_eq!(answered, (StatusCode::OK, ASKED.as_bytes()));
         let certificate = certified(&sim, &HOSTNAME).await;
         let tls = sim.tcp(443).await.tls(HOSTNAME.as_str()).await;
         let presented = tls.expect("the edge answers TLS").presented().cloned();
@@ -131,9 +135,10 @@ fn an_app_on_a_host_that_is_no_edge_is_served_through_an_edge() {
         let mut locket = installed();
         locket.apps.get_mut(&SITE).expect("the site").hosts = vec![GUEST];
         let sim = Sim::new(locket).await;
-        let request = Request::get(format!("https://{HOSTNAME}/")).body(Bytes::new());
+        let request = Request::get(format!("https://{HOSTNAME}{ASKED}")).body(Bytes::new());
         let response = sim.https(request.expect("a request")).await;
-        assert_eq!(response.status(), StatusCode::OK);
+        let answered = (response.status(), &response.body()[..]);
+        assert_eq!(answered, (StatusCode::OK, ASKED.as_bytes()));
     });
 }
 
