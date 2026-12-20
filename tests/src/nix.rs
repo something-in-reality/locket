@@ -29,7 +29,7 @@ use aws_lc_rs::digest::{SHA256, digest};
 use manifest::{Class, Evaluation, Input, Locket, Printed, Role, System};
 use parking_lot::Mutex;
 use schema::Name;
-use schema::declaration::{Built, Forward, Platform, Tls};
+use schema::declaration::{Built, Platform};
 use schema::nix::StorePath;
 use schema::nix::narinfo::{CacheKey, Hash, NarInfo};
 use schema::provider::machine::Ports;
@@ -339,11 +339,7 @@ impl Nix {
                 .clone()
                 .filter(|_| relayer.as_ref() == Some(name))
             {
-                let forward = Forward {
-                    port: 7843,
-                    tls: Tls::Passthrough,
-                    proxy: false,
-                };
+                let forward = schema::test::RELAYING;
                 evaluation
                     .serve
                     .insert(relay, BTreeMap::from([(443, forward)]));

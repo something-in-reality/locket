@@ -12,7 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use identity::{Purpose, Root, Seed};
 
 use crate::declaration::{
-    Builder, Built, Component, Declaration, Grants, Host, Instance, Platform, Source, World,
+    Builder, Built, Component, Declaration, Forward, Grants, Host, Instance, Platform, Source, Tls,
+    World,
 };
 use crate::interface::http::HANDLER as HTTP_HANDLER;
 use crate::kernel::{State, Status};
@@ -34,6 +35,14 @@ pub const CLOUD: Name = Name::from_static("cloud");
 
 /// The app.
 pub const SITE: Name = Name::from_static("site");
+
+/// The forward of the relay's port on the host that serves it, as `nix/modules/relay.nix`
+/// serves it: port 7843, passed through.
+pub const RELAYING: Forward = Forward {
+    port: 7843,
+    tls: Tls::Passthrough,
+    proxy: false,
+};
 
 /// The hostname that the app serves.
 pub const HOSTNAME: Hostname = Hostname::from_static("example.org");

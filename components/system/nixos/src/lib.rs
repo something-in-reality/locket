@@ -24,7 +24,7 @@ mod layout;
 mod switch;
 
 use bindings::exports::wasi::cli::run;
-use locket::schema::nix::{Stage, StorePath, SwitchError};
+use locket::schema::nix::{STORE, Stage, StorePath, SwitchError};
 use locket::schema::{Report, Transient as _};
 use locket::{Process, setting};
 use system::host::{self, Acted, Links, PROFILE, Platform, Step, taken};
@@ -36,9 +36,6 @@ use crate::switch::{
     ACTIVATION, Act, CONFIRM_TIMEOUT, CONFIRMED, ConfirmTimeout, Observed, REVERT, ROLLBACK, RUN,
     SWITCH, TIMER,
 };
-
-/// The directory of the store.
-const STORE: &str = "/nix/store";
 
 /// The directory of Linux's random number interface.
 const RANDOM: &str = "/proc/sys/kernel/random";
