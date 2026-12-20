@@ -1285,6 +1285,9 @@ mod tests {
             BTreeSet::new()
         );
         assert!(opened.store.holds(&body.hash).expect("kept"));
+        opened.retain(10_000 + GRACE - 1, &topics);
+        let held = opened.store.holds(&body.hash).expect("kept");
+        assert!(held, "a body unnamed for less than a day is kept");
         opened.retain(10_000 + GRACE + 1, &topics);
         assert!(!opened.store.holds(&body.hash).expect("kept"));
     }

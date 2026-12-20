@@ -1307,7 +1307,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_members_stream_that_no_message_claims_is_not_held() {
+    async fn a_members_stream_naming_a_message_already_answered_is_not_held() {
         let loopback = Loopback::default();
         let a = bound(&loopback, 1, |_| false).await;
         let member = a.id();

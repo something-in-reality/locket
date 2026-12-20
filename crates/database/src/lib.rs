@@ -384,7 +384,7 @@ mod tests {
             .append(vec![put.body(body())])
             .await
             .expect("appended");
-        appended.expect("no conflict");
+        let bodied = appended.expect("no conflict");
         let read = client.read(&Hash::of(b"body")).await.expect("named");
         let read: Vec<Bytes> = read.map(|chunk| chunk.expect("whole")).collect().await;
         assert_eq!(read.concat(), b"body");
@@ -396,7 +396,10 @@ mod tests {
         while let Some(Ok(schema::database::Item::Event(record))) = items.next().await {
             offsets.push(record.offset);
         }
-        assert!(offsets.len() >= 2, "{offsets:?}");
+        assert!(
+            offsets.contains(&offset) && offsets.contains(&bodied),
+            "{offsets:?}"
+        );
         kernel.stop().await;
     }
 

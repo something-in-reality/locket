@@ -175,9 +175,11 @@ mod tests {
         let large = note(Some(vec![0; VALUE + 1]), None);
         let removal = note(None, Some(()));
         let many = vec![valued(); BATCH + 1];
+        let heavy = vec![note(Some(vec![0; VALUE]), None); BATCH_BYTES / VALUE + 1];
         for (batch, invalid) in [
             (vec![], Invalid::Puts),
             (many, Invalid::Puts),
+            (heavy, Invalid::Bytes),
             (vec![valued(), long], Invalid::Key),
             (vec![large], Invalid::Value),
             (vec![removal], Invalid::Removal),
