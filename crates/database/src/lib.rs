@@ -475,6 +475,46 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn an_operation_waiting_for_its_primary_to_begin_is_forwarded_once_another_is_declared() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let network = net::Network::new(0);
+        let mut unbegun = declaration();
+        unbegun.replicas = vec![LAPTOP];
+        let mut moved = declaration();
+        moved.serial += 1;
+        moved.database = GUEST;
+        let (cloud, database) = started(&network, directory.path(), CLOUD, memory()).await;
+        let (guest, _primary) = started(&network, directory.path(), GUEST, memory()).await;
+        for kernel in [&cloud, &guest] {
+            kernel
+                .declare(signed(&unbegun))
+                .expect("the declaration applies");
+        }
+        let kernel = Principal::Component(schema::Placement {
+            component: native::KERNEL,
+            site: schema::Site::Host(CLOUD),
+        });
+        let client = database.client(kernel);
+        let subscribing = tokio::spawn(async move {
+            let topic = Diagnostic::TOPIC;
+            client.subscribe(&topic, None, Start::All).await.map(drop)
+        });
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let member = database.shared.member();
+        assert!(member.is_none(), "`cloud` waits for `laptop` to begin");
+        for kernel in [&cloud, &guest] {
+            kernel
+                .declare(signed(&moved))
+                .expect("the declaration applies");
+        }
+        let subscribed = tokio::time::timeout(Duration::from_secs(60), subscribing).await;
+        assert!(
+            matches!(subscribed, Ok(Ok(Ok(())))),
+            "the subscription is served by `guest`: {subscribed:?}"
+        );
+    }
+
     /// A disk that refuses its first `full` writes for now, as a full disk does, and then writes
     /// as a disk in memory.
     #[derive(Debug, Default)]

@@ -202,19 +202,24 @@ async fn stalled(mut progressed: watch::Receiver<()>) {
 
 /// Returns the primary of this host, waiting for it while the declaration makes the host the
 /// primary and it has not started; or `None` where the host is not the primary, so the operation
-/// is forwarded.
+/// is forwarded, as it is once a declaration makes another host the primary while this one waits.
 async fn local(shared: &Shared) -> Option<Arc<Member>> {
     let mut members = shared.member.subscribe();
+    let mut declarations = shared.declarations();
     loop {
         let member = members.borrow_and_update().clone();
         if let Some(member) = member.filter(|member| member.role == Role::Primary) {
             return Some(member);
         }
-        let declaration = shared.declaration()?;
+        let declaration = declarations.borrow_and_update().clone()?;
         if Role::of(&declaration, shared.host.as_ref()) != Some(Role::Primary) {
             return None;
         }
-        if members.changed().await.is_err() {
+        let changed = tokio::select! {
+            changed = members.changed() => changed,
+            changed = declarations.changed() => changed,
+        };
+        if changed.is_err() {
             return None;
         }
     }
