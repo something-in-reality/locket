@@ -68,6 +68,10 @@ pub(crate) enum Refused {
         /// The target's state.
         state: State,
     },
+    /// The target's instance has not yet taken as many requests as its queue keeps: it is
+    /// loading, or has stalled.
+    #[error("`{0}` is busy")]
+    Busy(Name),
     /// The target has no such function.
     #[error("`{component}` has no function `{interface}/{function}`")]
     Unhandled {
@@ -107,12 +111,16 @@ pub(crate) enum Refused {
 impl Transient for Refused {
     /// Returns whether the request may be delivered later: once the kernel has a declaration,
     /// once the declaration lists the peer's host, once a kernel runs again, or once the target's
-    /// instance is running. Every other refusal is the declaration's, which only a new deploy
-    /// changes, or the request's own.
+    /// instance is running and takes its requests. Every other refusal is the declaration's,
+    /// which only a new deploy changes, or the request's own.
     fn is_transient(&self) -> bool {
         matches!(
             self,
-            Refused::Stopped | Refused::Undeclared | Refused::Stranger(_) | Refused::Unready { .. }
+            Refused::Stopped
+                | Refused::Undeclared
+                | Refused::Stranger(_)
+                | Refused::Unready { .. }
+                | Refused::Busy(_)
         )
     }
 }

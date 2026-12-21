@@ -118,17 +118,25 @@ fn report(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> String 
     schema::Report::new(&*error.into()).to_string()
 }
 
+/// The number of jobs that wait for an instance's loop to take them: those sent while the
+/// instance loads, or while the guest's code runs without yielding. A locket's components and
+/// peers have far fewer requests in flight at once, so a full queue belongs to an instance that
+/// has stalled, and a job that finds it full is refused for now ([`Refused::Busy`]) rather than
+/// kept, with its values, in the kernel's memory. The loop runs each job it takes concurrently
+/// with the others, until the job is answered or its caller stops waiting.
+const QUEUED: usize = 1024;
+
 /// A call in an instance's loop.
 type Call<'a> = BoxFuture<'a, ()>;
 
 /// A job sent to an instance. It runs in the instance's loop and replies to its sender.
 type Job = Box<dyn for<'a> FnOnce(&'a Accessor<State>, &'a Exports) -> Call<'a> + Send>;
 
-/// The sending side of a component's jobs.
+/// The sending side of a component's jobs, of which at most [`QUEUED`] wait to be taken.
 #[derive(Clone)]
 pub(crate) struct Jobs {
     name: Name,
-    jobs: mpsc::UnboundedSender<Job>,
+    jobs: mpsc::Sender<Job>,
     shown: Shown,
 }
 
@@ -149,8 +157,8 @@ impl Jobs {
     /// # Errors
     ///
     /// Returns [`Refused::Unready`] if the component's task has ended, or its instance ended
-    /// before `job` finished, and [`Error::Retry`], with the trap, if the instance trapped
-    /// during `job`.
+    /// before `job` finished, [`Refused::Busy`] if [`QUEUED`] jobs wait to be taken already, and
+    /// [`Error::Retry`], with the trap, if the instance trapped during `job`.
     async fn call<R, F>(&self, job: F) -> Result<R>
     where
         R: Send + 'static,
@@ -162,8 +170,12 @@ impl Jobs {
         let job: Job = Box::new(move |accessor, exports| {
             Box::pin(async move { drop(reply.send(job(accessor, exports).await)) })
         });
-        if self.jobs.send(job).is_err() {
-            return Err(self.unready().into());
+        match self.jobs.try_send(job) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                return Err(Refused::Busy(self.name.clone()).into());
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => return Err(self.unready().into()),
         }
         let answered = answer.await.map_err(|_| self.unready())?;
         answered.map_err(|trap| Error::Retry(format!("{trap:#}")))
@@ -243,7 +255,7 @@ impl Slot {
         name: &Name,
         instance: declaration::Instance,
     ) -> Slot {
-        let (jobs, received) = mpsc::unbounded_channel();
+        let (jobs, received) = mpsc::channel(QUEUED);
         let shown = Shown {
             state: Arc::new(Mutex::new(kernel::State::Loading)),
             changed: inner.changed.clone(),
@@ -399,7 +411,7 @@ struct Task {
     name: Name,
     instance: declaration::Instance,
     shown: Shown,
-    jobs: mpsc::UnboundedReceiver<Job>,
+    jobs: mpsc::Receiver<Job>,
 }
 
 impl Task {
@@ -609,7 +621,7 @@ fn exports(
 async fn serve(
     accessor: &Accessor<State>,
     exports: &Exports,
-    jobs: &mut mpsc::UnboundedReceiver<Job>,
+    jobs: &mut mpsc::Receiver<Job>,
 ) -> wasmtime::Result<()> {
     let mut calls: FuturesUnordered<Call<'_>> = FuturesUnordered::new();
     let run = exports
@@ -800,6 +812,25 @@ mod tests {
             ),
             vec![Change::Cancel(SITE)]
         );
+    }
+
+    #[tokio::test]
+    async fn a_job_sent_while_as_many_as_a_queue_keeps_wait_is_refused_for_now() {
+        let (sender, _received) = mpsc::channel(QUEUED);
+        let jobs = Jobs {
+            name: SITE,
+            jobs: sender,
+            shown: Shown {
+                state: Arc::new(Mutex::new(kernel::State::Loading)),
+                changed: Arc::new(Notify::new()),
+            },
+        };
+        for _ in 0..QUEUED {
+            let queued: Job = Box::new(|_, _| Box::pin(async {}));
+            assert!(jobs.jobs.try_send(queued).is_ok(), "the queue has room");
+        }
+        let refused = jobs.call(|_, _| Box::pin(async { Ok(()) })).await;
+        assert_eq!(refused, Err(Error::Retry("`site` is busy".to_owned())));
     }
 
     #[test]
