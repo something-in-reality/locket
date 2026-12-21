@@ -2467,6 +2467,7 @@ dependencies = [
  "futures",
  "postcard",
  "schema",
+ "thiserror 2.0.21",
  "wasip3",
  "wit-bindgen",
 ]
