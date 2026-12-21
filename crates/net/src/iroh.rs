@@ -27,6 +27,11 @@
 //! and by each carried stream being read, which buffers the frame it reads, of at most [`FRAME`]
 //! bytes, beside the window, and its name, of at most [`NAME`] bytes. A message's head is kept, and
 //! its handler runs, until the message is answered or the caller stops waiting.
+//!
+//! Each task of a connection, the reading of each stream's name, the writing of each stream, and
+//! the answering of each message, belongs to the connection's [`Tasks`]. Closing the endpoint
+//! ends the tasks of each of its connections and waits for them to end; the tasks of a
+//! connection the endpoint accepted also end once it accepts no more messages.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
@@ -51,11 +56,12 @@ use parking_lot::Mutex;
 use schema::wire::{End, MessageHead, StreamName};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+use tokio::task::JoinSet;
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 
 use crate::endpoint::{Admission, Builder, Inbox, Incoming, Members};
-use crate::frame::{count, frame, pieces, too_long, unframing};
-use crate::{Error, FRAME, Message, Result, codec};
+use crate::frame::{codec, count, frame, pieces, too_long, unframing};
+use crate::{Error, FRAME, Message, Result};
 
 /// The code with which a handler resets the stream of a message it leaves unanswered. A
 /// handler whose response exceeds a limit resets the stream with that limit as its code instead,
@@ -184,21 +190,24 @@ impl Unconnected {
     }
 }
 
-/// A message connection to a peer, and the streams that arrive on it.
+/// A message connection to a peer, the streams that arrive on it, and its tasks.
 struct Peer {
     connection: Connection,
     streams: Arc<Streams>,
     /// The heads of the responses on the connection.
     heads: Heads,
+    tasks: Tasks,
 }
 
 impl Peer {
     /// Returns the peer for `connection`, and starts accepting the streams that arrive on it.
     fn new(connection: Connection) -> Peer {
+        let tasks = Tasks::default();
         Peer {
-            streams: Streams::accept(connection.clone()),
+            streams: Streams::accept(connection.clone(), &tasks),
             connection,
             heads: Heads::default(),
+            tasks,
         }
     }
 
@@ -219,7 +228,7 @@ impl Peer {
         send.finish()
             .map_err(|source| closed(connection, peer, source))?;
         for (index, pipe) in (0..).zip(message.streams) {
-            tokio::spawn(send_stream(connection.clone(), id, index, pipe));
+            (self.tasks).spawn(send_stream(connection.clone(), id, index, pipe));
         }
         let answer = self.heads.read(&mut recv).await;
         let (answer, _window, declared) = answer.map_err(|error| match error {
@@ -355,11 +364,18 @@ impl Iroh {
         addresses.map(|addr| ips(&addr)).boxed()
     }
 
-    /// Closes the endpoint: its router stops accepting, and its connections are closed.
+    /// Closes the endpoint: its router stops accepting and ends the tasks of each connection it
+    /// accepted, the tasks of each connection to a peer end, and its connections are closed.
     pub(crate) async fn close(&self) {
         let router = self.router.lock().take();
         if let Some(router) = router {
             drop(router.shutdown().await);
+        }
+        let peers: Vec<_> = (self.peers.lock().values())
+            .filter_map(|connecting| connecting.peek()?.as_ref().ok().cloned())
+            .collect();
+        for peer in peers {
+            peer.tasks.close().await;
         }
         self.endpoint.close().await;
     }
@@ -431,33 +447,49 @@ fn refuse(connection: &Connection) {
 }
 
 /// The connections each member has open to the endpoint, oldest first, at most [`CONNECTIONS`]
-/// per member. Clones share the connections.
-#[derive(Debug, Clone, Default)]
-struct Accepted(Arc<Mutex<HashMap<EndpointId, VecDeque<Connection>>>>);
+/// per member, each with its tasks. Clones share the connections.
+#[derive(Clone, Default)]
+struct Accepted(Arc<Mutex<HashMap<EndpointId, VecDeque<(Connection, Tasks)>>>>);
+
+impl fmt::Debug for Accepted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Accepted").finish_non_exhaustive()
+    }
+}
 
 impl Accepted {
-    /// Adds `connection` to its peer's connections, and closes the oldest with [`EVICTED`] if
-    /// there are more than [`CONNECTIONS`]. The connection is tracked until the returned
-    /// [`Tracked`] is dropped.
-    fn track(&self, connection: &Connection) -> Tracked {
+    /// Adds `connection`, whose tasks are `tasks`, to its peer's connections, and closes the
+    /// oldest with [`EVICTED`] if there are more than [`CONNECTIONS`]. The connection is tracked
+    /// until the returned [`Tracked`] is dropped.
+    fn track(&self, connection: &Connection, tasks: &Tasks) -> Tracked {
         let key = connection.remote_id();
         let evicted = {
             let mut accepted = self.0.lock();
             let connections = accepted.entry(key).or_default();
-            connections.push_back(connection.clone());
+            connections.push_back((connection.clone(), tasks.clone()));
             if connections.len() > CONNECTIONS {
                 connections.pop_front()
             } else {
                 None
             }
         };
-        if let Some(evicted) = evicted {
+        if let Some((evicted, _)) = evicted {
             evicted.close(EVICTED, b"evicted");
         }
         Tracked {
             accepted: self.clone(),
             key,
             id: connection.stable_id(),
+        }
+    }
+
+    /// Ends the tasks of every connection tracked, and waits for them to end.
+    async fn close(&self) {
+        let tasks: Vec<_> = (self.0.lock().values().flatten())
+            .map(|(_, tasks)| tasks.clone())
+            .collect();
+        for tasks in tasks {
+            tasks.close().await;
         }
     }
 }
@@ -474,7 +506,7 @@ impl Drop for Tracked {
     fn drop(&mut self) {
         let mut accepted = self.accepted.0.lock();
         if let Some(connections) = accepted.get_mut(&self.key) {
-            connections.retain(|connection| connection.stable_id() != self.id);
+            connections.retain(|(connection, _)| connection.stable_id() != self.id);
             if connections.is_empty() {
                 accepted.remove(&self.key);
             }
@@ -497,10 +529,12 @@ impl fmt::Debug for Messages {
 }
 
 impl ProtocolHandler for Messages {
+    /// Answers each message on `connection` until it closes, then ends the connection's tasks.
     async fn accept(&self, connection: Connection) -> std::result::Result<(), AcceptError> {
         let peer = connection.remote_id();
-        let _tracked = self.accepted.track(&connection);
-        let streams = Streams::accept(connection.clone());
+        let tasks = Tasks::default();
+        let _tracked = self.accepted.track(&connection, &tasks);
+        let streams = Streams::accept(connection.clone(), &tasks);
         let heads = Arc::new(Heads::default());
         while let Ok((send, recv)) = connection.accept_bi().await {
             if !self.admission.contains(peer) {
@@ -511,25 +545,35 @@ impl ProtocolHandler for Messages {
             let answering = answer(
                 self.arrived.clone(),
                 connection.clone(),
+                tasks.clone(),
                 unread,
                 heads.clone(),
                 send,
                 recv,
             );
-            tokio::spawn(answering);
+            tasks.spawn(answering);
         }
+        tasks.close().await;
         Ok(())
+    }
+
+    /// Ends the tasks of every connection accepted, before the router stops accepting messages
+    /// and closes the connections.
+    async fn shutdown(&self) {
+        self.accepted.close().await;
     }
 }
 
 /// Sends the message read from `recv`, `unread`, to `arrived`, and writes the response it
-/// receives to `send`, opening the response's streams on `connection`. The message's head is
-/// read through `heads`, and keeps its bytes of their window until the message is answered. If
-/// the head is not a valid frame, no response is sent. If the message is not answered, `send` is
-/// reset. If the caller stops waiting, the message is dropped without a response.
+/// receives to `send`, opening the response's streams on `connection`, each written by a task of
+/// `tasks`. The message's head is read through `heads`, and keeps its bytes of their window until
+/// the message is answered. If the head is not a valid frame, no response is sent. If the message
+/// is not answered, `send` is reset. If the caller stops waiting, the message is dropped without
+/// a response.
 async fn answer(
     arrived: mpsc::Sender<Incoming>,
     connection: Connection,
+    tasks: Tasks,
     unread: Unread,
     heads: Arc<Heads>,
     mut send: SendStream,
@@ -579,7 +623,7 @@ async fn answer(
         return;
     }
     for (index, pipe) in (0..).zip(answered.streams) {
-        tokio::spawn(send_stream(connection.clone(), id, index, pipe));
+        tasks.spawn(send_stream(connection.clone(), id, index, pipe));
     }
 }
 
@@ -923,24 +967,25 @@ impl<F> Slots<F> {
 }
 
 impl Streams {
-    /// Returns the streams of `connection`, accepting each as it arrives until the connection
-    /// closes. Closing ends each expected stream with an error.
-    fn accept(connection: Connection) -> Arc<Streams> {
+    /// Returns the streams of `connection`, accepting each as it arrives, and reading its name,
+    /// in a task of `tasks`, until the connection closes or the tasks end. Then each expected
+    /// stream ends with an error.
+    fn accept(connection: Connection, tasks: &Tasks) -> Arc<Streams> {
         let streams = Arc::new(Streams {
             slots: Mutex::new(Some(Slots::default())),
         });
-        let accepting = streams.clone();
-        tokio::spawn(async move {
+        let accepting = Accepting(streams.clone());
+        let named = tasks.clone();
+        tasks.spawn(async move {
             while let Ok(recv) = connection.accept_uni().await {
-                let streams = accepting.clone();
-                tokio::spawn(async move {
+                let streams = accepting.0.clone();
+                named.spawn(async move {
                     let mut frames = FramedRead::new(recv, codec());
                     if let Some(name) = name(&mut frames).await {
                         streams.arrive(name.message, name.index, frames);
                     }
                 });
             }
-            *accepting.slots.lock() = None;
         });
         streams
     }
@@ -980,6 +1025,48 @@ impl Streams {
             None => (0..count).map(|_| oneshot::channel().1).collect(),
         };
         receivers.into_iter().map(pipe).collect()
+    }
+}
+
+/// The streams of a connection while it accepts them. Dropping it, as the accepting ends or its
+/// task is ended, ends each expected stream with an error.
+struct Accepting(Arc<Streams>);
+
+impl Drop for Accepting {
+    fn drop(&mut self) {
+        *self.0.slots.lock() = None;
+    }
+}
+
+/// The tasks of one connection: the reading of each stream's name, the writing of each stream,
+/// and the answering of each message. Each runs until it ends or the tasks are closed
+/// ([`Tasks::close`]); once the last clone is dropped, those still running are aborted. Clones
+/// share the tasks.
+#[derive(Clone)]
+struct Tasks(Arc<Mutex<Option<JoinSet<()>>>>);
+
+impl Default for Tasks {
+    fn default() -> Tasks {
+        Tasks(Arc::new(Mutex::new(Some(JoinSet::new()))))
+    }
+}
+
+impl Tasks {
+    /// Runs `task` until it ends or the tasks are closed; once they are closed, drops it. Forgets
+    /// each task that has ended.
+    fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+        if let Some(tasks) = self.0.lock().as_mut() {
+            while tasks.try_join_next().is_some() {}
+            tasks.spawn(task);
+        }
+    }
+
+    /// Aborts every task and waits for each to end. A task spawned later is dropped.
+    async fn close(&self) {
+        let tasks = self.0.lock().take();
+        if let Some(mut tasks) = tasks {
+            tasks.shutdown().await;
+        }
     }
 }
 
@@ -1121,11 +1208,9 @@ mod tests {
     /// Responds to each message `iroh` receives with the message's own value.
     fn echo(iroh: Arc<Iroh>) {
         tokio::spawn(async move {
-            while let Some(incoming) = iroh.accept().await {
-                let Incoming {
-                    message, answer, ..
-                } = incoming;
-                drop(answer.send(Message::from(message.value)));
+            while let Some(mut incoming) = iroh.accept().await {
+                let message = std::mem::take(&mut incoming.message);
+                incoming.respond(Message::from(message.value));
             }
         });
     }

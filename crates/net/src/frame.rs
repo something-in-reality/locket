@@ -25,21 +25,8 @@ pub const FRAME: usize = 64 << 20;
 
 /// Returns the codec of every frame: a length of four bytes, big-endian, then at most [`FRAME`]
 /// bytes.
-///
-/// # Examples
-///
-/// ```
-/// use bytes::{Bytes, BytesMut};
-/// use tokio_util::codec::{Decoder as _, Encoder as _};
-///
-/// let mut bytes = BytesMut::new();
-/// net::codec().encode(Bytes::from_static(b"value"), &mut bytes)?;
-/// assert_eq!(bytes[..], *b"\0\0\0\x05value");
-/// assert_eq!(net::codec().decode(&mut bytes)?.as_deref(), Some(&b"value"[..]));
-/// # Ok::<(), std::io::Error>(())
-/// ```
 #[must_use]
-pub fn codec() -> LengthDelimitedCodec {
+pub(crate) fn codec() -> LengthDelimitedCodec {
     LengthDelimitedCodec::builder()
         .max_frame_length(FRAME)
         .new_codec()
@@ -167,6 +154,18 @@ mod tests {
         let frames: Vec<_> = block_on(framed(stream::iter(values)).collect());
         let frames: schema::Result<Vec<Bytes>> = frames.into_iter().collect();
         frames.expect("each value is framed").concat()
+    }
+
+    #[test]
+    fn a_frame_is_its_length_in_four_big_endian_bytes_then_its_bytes() {
+        use tokio_util::codec::Decoder as _;
+
+        let mut bytes = BytesMut::new();
+        let encoded = codec().encode(Bytes::from_static(b"value"), &mut bytes);
+        encoded.expect("a short value is framed");
+        assert_eq!(bytes[..], *b"\0\0\0\x05value");
+        let decoded = codec().decode(&mut bytes).expect("the frame is whole");
+        assert_eq!(decoded.as_deref(), Some(&b"value"[..]));
     }
 
     #[test]

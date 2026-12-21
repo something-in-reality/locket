@@ -38,8 +38,8 @@ use crate::{Endpoint, Error, Message, Result};
 ///   response gets [`Error::Unreachable`], while the receiving endpoint continues to produce its
 ///   response. The response is not delivered. A stream of a message or response ends with
 ///   [`Error::Cut`], converted to a [`schema::Error`].
-/// - As on iroh, a caller that stops waiting for the response drops the receiver of
-///   [`Incoming::answer`]. A message whose head is longer than a frame ([`FRAME`]), or declares
+/// - As on iroh, a caller that stops waiting for the response cancels the handler
+///   ([`Incoming::cancelled`]). A message whose head is longer than a frame ([`FRAME`]), or declares
 ///   more streams than a connection's window holds, is refused with [`Error::Limit`], as is a
 ///   call whose response is such a message; a call whose response is dropped unanswered ends with
 ///   [`Error::Cut`]. A stream's chunks arrive as iroh's do, as frames: an empty chunk is
@@ -446,18 +446,13 @@ mod tests {
             },
         );
         let partitioned = async {
-            let Some(Incoming {
-                mut message,
-                answer,
-                ..
-            }) = b.accept().await
-            else {
+            let Some(mut incoming) = b.accept().await else {
                 panic!("a message arrives");
             };
             network.partition(a.id(), b.id());
-            (message.streams.remove(0).next().await, answer)
+            (incoming.message.streams.remove(0).next().await, incoming)
         };
-        let (called, (ended, _answer)) = tokio::join!(called, partitioned);
+        let (called, (ended, _incoming)) = tokio::join!(called, partitioned);
         assert_matches!(ended, Some(Err(schema::Error::Retry(_))));
         assert_matches!(called, Err(Error::Unreachable { peer }) if peer == b.id());
     }
@@ -473,10 +468,10 @@ mod tests {
         b.admit(move |peer| peer == member);
         let called = a.call(b.id(), Message::from(Vec::new()));
         let answered = async {
-            let Some(Incoming { answer, .. }) = b.accept().await else {
+            let Some(incoming) = b.accept().await else {
                 panic!("a message arrives");
             };
-            drop(answer.send(Message::from(vec![1])));
+            incoming.respond(Message::from(vec![1]));
         };
         let (called, ()) = tokio::join!(called, answered);
         assert_matches!(called, Ok(Message { value, .. }) if value == [1]);

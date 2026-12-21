@@ -44,6 +44,14 @@ impl<T> Message<T> {
     }
 }
 
+impl<T: Default> Default for Message<T> {
+    /// Returns a message containing the default value and no streams, which is what
+    /// [`std::mem::take`] leaves in place of a message it takes.
+    fn default() -> Message<T> {
+        Message::from(T::default())
+    }
+}
+
 impl<T> From<T> for Message<T> {
     /// Returns a message containing `value` and no streams.
     fn from(value: T) -> Message<T> {

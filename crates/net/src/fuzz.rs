@@ -13,7 +13,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::{Semaphore, oneshot};
 use tokio_util::codec::{FramedRead, FramedWrite};
 
-use crate::codec;
+use crate::frame::codec;
 use crate::iroh::{Heads, Slots, WINDOW, charge, chunks, name, write_stream};
 
 /// The bytes of a connection's window that each stream a head declares keeps until it arrives.

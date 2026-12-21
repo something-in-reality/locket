@@ -11,9 +11,9 @@
 //! stream of a message ends with the [`schema::Error`] its writer ended it with, or with a
 //! transport failure converted to one ([`Message`]).
 //!
-//! Every stream between two endpoints is a sequence of frames of one [`codec`], at most
-//! [`FRAME`] bytes each. A protocol that sends values as the bytes of a stream frames them the
-//! same way ([`framed`], [`unframed`]).
+//! Every stream between two endpoints is a sequence of frames, each its length in four bytes,
+//! big-endian, then at most [`FRAME`] bytes. A protocol that sends values as the bytes of a
+//! stream frames them the same way ([`framed`], [`unframed`]).
 //!
 //! # Examples
 //!
@@ -44,7 +44,7 @@ mod message;
 
 pub use endpoint::{Builder, Endpoint, Incoming, Members};
 pub use error::{Error, Result};
-pub use frame::{FRAME, codec, framed, unframed};
+pub use frame::{FRAME, framed, unframed};
 #[cfg(feature = "test-utils")]
 pub use iroh::Loopback;
 #[cfg(feature = "test-utils")]

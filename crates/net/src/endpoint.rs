@@ -46,8 +46,21 @@ impl fmt::Debug for Endpoint {
     }
 }
 
-/// A message that arrived at an endpoint, with the peer that sent it and where its response
-/// goes. Dropping `answer` ends the peer's call with an error.
+/// A message that arrived at an endpoint, with the peer that sent it. Its response is sent with
+/// [`Incoming::respond`]; dropping it unanswered ends the peer's call with an error.
+///
+/// # Examples
+///
+/// Answering each message with its own value, until the endpoint closes:
+///
+/// ```no_run
+/// # async fn echo(endpoint: net::Endpoint) {
+/// while let Some(mut incoming) = endpoint.accept().await {
+///     let message = std::mem::take(&mut incoming.message);
+///     incoming.respond(net::Message::from(message.value));
+/// }
+/// # }
+/// ```
 #[derive(Debug)]
 pub struct Incoming {
     /// The peer that sent the message.
@@ -55,7 +68,22 @@ pub struct Incoming {
     /// The message.
     pub message: Message,
     /// Receives the response.
-    pub answer: oneshot::Sender<Message>,
+    pub(crate) answer: oneshot::Sender<Message>,
+}
+
+impl Incoming {
+    /// Sends `response` to the peer as the message's response. A response to a peer that has
+    /// stopped waiting for it ([`Incoming::cancelled`]) is dropped, and so are its streams.
+    pub fn respond(self, response: Message) {
+        drop(self.answer.send(response));
+    }
+
+    /// Returns once the peer has stopped waiting for the response: its call was dropped, or the
+    /// connection that carried the message was cut. A handler stops then, as its response would
+    /// be dropped.
+    pub async fn cancelled(&mut self) {
+        self.answer.closed().await;
+    }
 }
 
 /// The peers an endpoint accepts connections from: its members.
@@ -324,9 +352,9 @@ mod tests {
     fn answering(b: &Endpoint, answer: impl FnOnce(Message) -> Option<Message> + Send + 'static) {
         let b = b.clone();
         tokio::spawn(async move {
-            let incoming = b.accept().await.expect("a message arrives");
-            if let Some(answered) = answer(incoming.message) {
-                drop(incoming.answer.send(answered));
+            let mut incoming = b.accept().await.expect("a message arrives");
+            if let Some(answered) = answer(std::mem::take(&mut incoming.message)) {
+                incoming.respond(answered);
             }
         });
     }
@@ -343,7 +371,7 @@ mod tests {
                 .expect("the message arrives in time")
                 .expect("the message arrives");
             calling.abort();
-            let cancelled = timeout(STEP, incoming.answer.closed()).await;
+            let cancelled = timeout(STEP, incoming.cancelled()).await;
             cancelled.expect("the handler is cancelled in time");
         }
     }
