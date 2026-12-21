@@ -249,7 +249,7 @@ struct Target {
 /// neither, as when a recreated machine runs its image.
 fn target(
     declared: &Declared,
-    host: &str,
+    host: &Name,
     last: Option<&Switch>,
     links: &Links,
 ) -> (Target, Option<Stage>) {
@@ -295,7 +295,7 @@ fn changing(switch: &Switch) -> bool {
 /// # Errors
 ///
 /// As [`store::fetch`] and [`store::keep`].
-async fn fetch(declared: &Declared, host: &str) -> Result<()> {
+async fn fetch(declared: &Declared, host: &Name) -> Result<()> {
     let declaration = &declared.declaration;
     let keys: Vec<CacheKey> = (declaration.builders.iter())
         .map(|builder| builder.key.clone())
@@ -538,7 +538,7 @@ mod tests {
             serial: 1,
             system: Some(path("system-older")),
         };
-        let target = target(&declared(declaration), GUEST.as_str(), Some(&older), &links);
+        let target = target(&declared(declaration), &GUEST, Some(&older), &links);
         assert_eq!(target, (finished, Some(Stage::Switching)));
     }
 
@@ -560,7 +560,7 @@ mod tests {
             profile: path("system-guest-0"),
         };
         let again = Target { serial: 1, system };
-        let target = target(&declared(declaration), GUEST.as_str(), Some(&ended), &links);
+        let target = target(&declared(declaration), &GUEST, Some(&ended), &links);
         assert_eq!(target, (again, None));
     }
 
@@ -584,7 +584,7 @@ mod tests {
             profile: runs,
         };
         let at = Target { serial: 1, system };
-        let target = target(&declared(declaration), GUEST.as_str(), Some(&ended), &links);
+        let target = target(&declared(declaration), &GUEST, Some(&ended), &links);
         assert_eq!(target, (at, Some(done)));
     }
 }

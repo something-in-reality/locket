@@ -199,8 +199,7 @@ fn a_builder_roots_what_it_makes_and_unroots_the_rest() {
             let name = PathBuf::from(format!("{BUILT}-{}", built.path.hash_part()));
             (name, PathBuf::from(built.path.as_str()))
         };
-        let links: BTreeMap<PathBuf, PathBuf> =
-            declaration.builds(GUEST.as_str()).map(link).collect();
+        let links: BTreeMap<PathBuf, PathBuf> = declaration.builds(&GUEST).map(link).collect();
         assert_eq!(sim.host(&GUEST).links(ROOTS), links);
     });
 }

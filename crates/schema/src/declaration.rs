@@ -512,8 +512,8 @@ pub struct Component {
 
 impl Component {
     /// Returns whether the component runs on `host`.
-    pub fn runs_on(&self, host: &str) -> bool {
-        self.hosts.iter().any(|placed| placed == host)
+    pub fn runs_on(&self, host: &Name) -> bool {
+        self.hosts.contains(host)
     }
 
     /// Returns whether the component runs at `site`: on the host, or at the operator's site.
@@ -585,12 +585,18 @@ impl Item {
     /// use schema::identity::{Root, Seed};
     ///
     /// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
-    /// let sealed = Item::seal(&host, "nixos", "token", b"re_123");
-    /// assert_eq!(*Item::open(&host, "nixos", "token", &sealed)?, b"re_123");
+    /// let nixos = "nixos".parse()?;
+    /// let sealed = Item::seal(&host, &nixos, "token", b"re_123");
+    /// assert_eq!(*Item::open(&host, &nixos, "token", &sealed)?, b"re_123");
     /// # Ok::<(), schema::identity::Error>(())
     /// ```
     #[must_use]
-    pub fn seal(host: &Seed<identity::Host>, component: &str, item: &str, value: &[u8]) -> Vec<u8> {
+    pub fn seal(
+        host: &Seed<identity::Host>,
+        component: &Name,
+        item: &str,
+        value: &[u8],
+    ) -> Vec<u8> {
         host.seal(&associated(component, item), value).encode()
     }
 
@@ -603,7 +609,7 @@ impl Item {
     /// [`identity::Error::Open`] if it does not open under `host`, `component` and `item`.
     pub fn open(
         host: &Seed<identity::Host>,
-        component: &str,
+        component: &Name,
         item: &str,
         sealed: &[u8],
     ) -> identity::Result<Zeroizing<Vec<u8>>> {
@@ -614,7 +620,7 @@ impl Item {
 
 /// Returns the associated data under which an item is sealed: the component's name, then the
 /// item's name, each as a separate part.
-fn associated<'a>(component: &'a str, item: &'a str) -> [&'a [u8]; 2] {
+fn associated<'a>(component: &'a Name, item: &'a str) -> [&'a [u8]; 2] {
     [component.as_bytes(), item.as_bytes()]
 }
 
@@ -764,8 +770,8 @@ impl Declaration {
 
     /// Returns whether `host` makes `platform`: a builder makes each platform it builds, and any
     /// other host its own platform.
-    pub fn makes(&self, host: &str, platform: Platform) -> bool {
-        match self.builders.iter().find(|builder| builder.host == host) {
+    pub fn makes(&self, host: &Name, platform: Platform) -> bool {
+        match self.builders.iter().find(|builder| builder.host == *host) {
             Some(builder) => builder.platforms.contains(&platform),
             None => self
                 .hosts
@@ -781,7 +787,7 @@ impl Declaration {
 
     /// Returns the store paths that `host` needs in its store: its system and each app assigned
     /// to it.
-    pub fn holds<'a>(&'a self, host: &str) -> impl Iterator<Item = &'a Built> {
+    pub fn holds<'a>(&'a self, host: &Name) -> impl Iterator<Item = &'a Built> {
         let system = self.hosts.get(host).and_then(|host| host.system.as_ref());
         let apps = self
             .components
@@ -794,9 +800,9 @@ impl Declaration {
     /// Returns the store paths that the builder `host` builds: each [`Built`] in the declaration
     /// whose derivation builds on a platform of which `host` is the builder
     /// ([`Declaration::builder`]).
-    pub fn builds<'a>(&'a self, host: &str) -> impl Iterator<Item = &'a Built> {
+    pub fn builds<'a>(&'a self, host: &Name) -> impl Iterator<Item = &'a Built> {
         let builds = move |built: &&Built| {
-            (self.builder(built.derivation.platform)).is_some_and(|builder| builder.host == host)
+            (self.builder(built.derivation.platform)).is_some_and(|builder| builder.host == *host)
         };
         let systems = self.hosts.values().filter_map(|host| host.system.as_ref());
         let apps = self.components.values().filter_map(Component::built);
@@ -810,7 +816,7 @@ impl Declaration {
     /// Returns whether the declaration assigns the component of `placement` to its site.
     pub fn places(&self, placement: &Placement) -> bool {
         self.components
-            .get(placement.component.as_str())
+            .get(&placement.component)
             .is_some_and(|component| component.runs_at(&placement.site))
     }
 
@@ -843,7 +849,7 @@ impl Declaration {
         self.places(placement)
             && self
                 .components
-                .get(placement.component.as_str())
+                .get(&placement.component)
                 .is_some_and(|component| component.instance.grants.uses(topic, how))
     }
 
@@ -1429,25 +1435,25 @@ mod tests {
         declaration
             .components
             .insert(Name::from_static("mirror"), site);
-        let builds = |host: &str| declaration.builds(host).cloned().collect::<Vec<_>>();
+        let builds = |host: &Name| declaration.builds(host).cloned().collect::<Vec<_>>();
         let linux = |name: &str| built(name, Platform::Aarch64Linux);
         let systems = [
             linux("system-cloud-1"),
             linux("system-guest-1"),
             linux("site"),
         ];
-        assert_eq!(builds("guest"), systems);
+        assert_eq!(builds(&GUEST), systems);
         assert_eq!(
-            builds("laptop"),
+            builds(&LAPTOP),
             [built("system-laptop-1", Platform::Aarch64Darwin)]
         );
-        assert_eq!(builds("cloud"), Vec::new());
+        assert_eq!(builds(&CLOUD), Vec::new());
     }
 
     #[test]
     fn a_host_holds_its_system_and_its_apps() {
         let declaration = declaration();
-        let holds: Vec<&Built> = declaration.holds("cloud").collect();
+        let holds: Vec<&Built> = declaration.holds(&CLOUD).collect();
         let linux = |name: &str| built(name, Platform::Aarch64Linux);
         assert_eq!(holds, [&linux("system-cloud-1"), &linux("site")]);
     }
@@ -1649,13 +1655,14 @@ mod tests {
     #[test]
     fn an_item_opens_only_for_its_host_component_and_name() {
         let (cloud, guest) = (canonical().child(&CLOUD), canonical().child(&GUEST));
-        let sealed = Item::seal(&cloud, "nixos", "token", b"re_123");
-        let opened = Item::open(&cloud, "nixos", "token", &sealed);
+        let nixos = name("nixos");
+        let sealed = Item::seal(&cloud, &nixos, "token", b"re_123");
+        let opened = Item::open(&cloud, &nixos, "token", &sealed);
         assert_eq!(*opened.expect("its host, component and name"), b"re_123");
         for (host, component, item) in [
-            (&guest, "nixos", "token"),
-            (&cloud, "site", "token"),
-            (&cloud, "nixos", "key"),
+            (&guest, &nixos, "token"),
+            (&cloud, &SITE, "token"),
+            (&cloud, &nixos, "key"),
         ] {
             let opened = Item::open(host, component, item, &sealed);
             assert_matches!(opened, Err(identity::Error::Open));

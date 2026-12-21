@@ -193,7 +193,7 @@ pub fn holders<'a>(declaration: &'a Declaration, name: &Hostname) -> BTreeSet<&'
 
 /// Returns the host where the proxy of the host software of `from` reaches the internet: `from`
 /// if it is an edge, otherwise the first edge. `None` for a locket with no edge.
-pub fn exit<'a>(declaration: &'a Declaration, from: &str) -> Option<&'a Name> {
+pub fn exit<'a>(declaration: &'a Declaration, from: &Name) -> Option<&'a Name> {
     let edges = &declaration.edges;
     edges.iter().find(|edge| *edge == from).or(edges.first())
 }
@@ -606,10 +606,10 @@ mod tests {
     fn the_proxy_exits_at_its_own_host_if_an_edge_and_else_at_the_first_edge() {
         let mut declaration = declaration();
         declaration.edges = vec![CLOUD, GUEST];
-        assert_eq!(exit(&declaration, "guest"), Some(&GUEST));
-        assert_eq!(exit(&declaration, "laptop"), Some(&CLOUD));
+        assert_eq!(exit(&declaration, &GUEST), Some(&GUEST));
+        assert_eq!(exit(&declaration, &LAPTOP), Some(&CLOUD));
         declaration.edges.clear();
-        assert_eq!(exit(&declaration, "laptop"), None);
+        assert_eq!(exit(&declaration, &LAPTOP), None);
     }
 
     #[test]

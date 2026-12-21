@@ -186,7 +186,7 @@ pub fn declaration() -> Declaration {
 #[must_use]
 pub fn status(declaration: &Declaration, host: &Name) -> Status {
     let placed = declaration.components.iter();
-    let placed = placed.filter(|(_, component)| component.runs_on(host.as_str()));
+    let placed = placed.filter(|(_, component)| component.runs_on(host));
     Status {
         host: host.clone(),
         version: identity::VERSION.to_owned(),

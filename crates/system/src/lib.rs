@@ -51,7 +51,7 @@ use std::collections::BTreeSet;
 use futures::future::{Either, select};
 use locket::schema::declaration::Built;
 use locket::schema::nix::{Attempt, Derivation, StorePath};
-use locket::schema::{Report, Transient as _};
+use locket::schema::{Name, Report, Transient as _};
 use locket::{Declared, declarations, retry};
 
 pub use error::{Error, Result};
@@ -98,7 +98,7 @@ where
 /// the system it names for `host`.
 ///
 /// [`Declaration::holds`]: locket::schema::declaration::Declaration::holds
-pub fn holds(declared: &Declared, host: &str) -> Vec<StorePath> {
+pub fn holds(declared: &Declared, host: &Name) -> Vec<StorePath> {
     if declared.unread() {
         let system = declared.envelope.systems.get(host);
         return system
@@ -115,7 +115,7 @@ pub fn holds(declared: &Declared, host: &str) -> Vec<StorePath> {
 /// system the envelope names whose host's platform the declaration has `host` build.
 ///
 /// [`Declaration::builds`]: locket::schema::declaration::Declaration::builds
-pub fn builds(declared: &Declared, host: &str) -> Vec<Built> {
+pub fn builds(declared: &Declared, host: &Name) -> Vec<Built> {
     let declaration = &declared.declaration;
     if !declared.unread() {
         return declaration.builds(host).cloned().collect();
@@ -128,7 +128,7 @@ pub fn builds(declared: &Declared, host: &str) -> Vec<Built> {
         .filter_map(|(name, system)| {
             let platform = declaration.hosts.get(name)?.platform;
             let builder = declaration.builder(platform)?;
-            (builder.host == host).then(|| Built {
+            (builder.host == *host).then(|| Built {
                 path: system.path.clone(),
                 derivation: Derivation {
                     path: system.derivation.clone(),
@@ -220,15 +220,15 @@ mod tests {
     #[test]
     fn a_host_holds_only_the_system_an_unread_envelope_names() {
         let declared = unread("system-guest-2");
-        assert_eq!(holds(&declared, GUEST.as_str()), [path("system-guest-2")]);
+        assert_eq!(holds(&declared, &GUEST), [path("system-guest-2")]);
         let read = Declared {
             envelope: Envelope::seal(&declaration(), &root(0).child(&LOCKET)).envelope,
             declaration: Arc::new(declaration()),
         };
-        let expected: Vec<_> = (declaration().holds(GUEST.as_str()))
+        let expected: Vec<_> = (declaration().holds(&GUEST))
             .map(|built| built.path.clone())
             .collect();
-        assert_eq!(holds(&read, GUEST.as_str()), expected);
+        assert_eq!(holds(&read, &GUEST), expected);
     }
 
     #[test]
@@ -240,7 +240,7 @@ mod tests {
             .expect("a builder")
             .host
             .clone();
-        let built = builds(&declared, builder.as_str());
+        let built = builds(&declared, &builder);
         let guest = built
             .iter()
             .find(|built| built.path == path("system-guest-2"));
@@ -251,7 +251,7 @@ mod tests {
             .into_iter()
             .filter(|host| *host != builder);
         for other in others {
-            let built = builds(&declared, other.as_str());
+            let built = builds(&declared, &other);
             assert!(
                 built
                     .iter()

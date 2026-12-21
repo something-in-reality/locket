@@ -421,7 +421,7 @@ fn an_item_sealed_by_a_declaration_alone_opens_only_for_its_component_on_its_hos
             .start()
             .await;
         let cloud = schema::test::root(sim.seed()).child(&LOCKET).child(&CLOUD);
-        let sealed = Item::seal(&cloud, PROBE.as_str(), ITEM, b"opened");
+        let sealed = Item::seal(&cloud, &PROBE, ITEM, b"opened");
         let handed = sim.edited(|declaration| {
             declaration.serial += 1;
             let probe = declaration.components.get_mut(&PROBE).expect("the probe");

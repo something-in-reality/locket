@@ -310,8 +310,7 @@ async fn serve(mut connection: Tcp) -> Result<()> {
         }
     };
     connection.unread(&read);
-    let here = served.host.as_str();
-    let exit = locket::schema::edge::exit(&served.declaration, here).cloned();
+    let exit = locket::schema::edge::exit(&served.declaration, &served.host).cloned();
     let target = Target::Internet((destination.host.clone(), destination.port));
     let opened = match exit {
         Some(exit) => carry::open(&exit, target, None).await,

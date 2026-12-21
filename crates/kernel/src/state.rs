@@ -282,7 +282,7 @@ fn natives(inner: &Inner, assignment: &Assignment, name: &Name) -> Natives {
 /// derived from the kernel's seed, the kernel's name, the component's name and the number of
 /// instances the kernel created before it. No two instances of a kernel draw the same randomness:
 /// neither a replacement and the instance it replaces nor two that follow a trap.
-fn randomness(inner: &Inner, name: &str) -> [u8; 32] {
+fn randomness(inner: &Inner, name: &Name) -> [u8; 32] {
     let instance = inner
         .instances
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);

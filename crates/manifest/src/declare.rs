@@ -1538,11 +1538,11 @@ mod tests {
         let derived = locket.named_p256_key("certificate site.example.org");
         for (host, bytes) in sealed(&declaration, &item) {
             let seed = fixture.seed(host);
-            let opened = Item::open(&seed, EDGE.as_str(), &item, bytes).expect("it opens");
+            let opened = Item::open(&seed, &EDGE, &item, bytes).expect("it opens");
             let key = p256::ecdsa::SigningKey::from_pkcs8_pem(pem(&opened)).expect("a P-256 key");
             assert_eq!(key.verifying_key(), derived.verifying_key());
             let other = fixture.seed(&MAC);
-            assert!(Item::open(&other, EDGE.as_str(), &item, bytes).is_err());
+            assert!(Item::open(&other, &EDGE, &item, bytes).is_err());
         }
     }
 
@@ -1554,7 +1554,7 @@ mod tests {
         let account = sealed(&declaration, ACCOUNT_KEY);
         assert_eq!(account.keys().collect::<Vec<_>>(), [&EXETER]);
         let seed = fixture.seed(&EXETER);
-        let opened = Item::open(&seed, EDGE.as_str(), ACCOUNT_KEY, &account[&EXETER]);
+        let opened = Item::open(&seed, &EDGE, ACCOUNT_KEY, &account[&EXETER]);
         let key = p256::ecdsa::SigningKey::from_pkcs8_pem(pem(&opened.expect("it opens")));
         let derived = locket.named_p256_key("acme");
         assert_eq!(
