@@ -195,7 +195,7 @@ impl Workload {
             Some(Ok(Exit::Converged)) => return,
             Some(Ok(Exit::Unfinished)) => Reached::Unfinished,
             Some(Ok(_)) => Reached::Failed,
-            Some(Err(Refusal::Manifest(_) | Refusal::Unreplicated { .. })) => {
+            Some(Err(Refusal::Manifest(_))) => {
                 if let Some((locket, stores)) = self.before.take() {
                     sim.configure(|configured| *configured = locket);
                     self.stores = stores;

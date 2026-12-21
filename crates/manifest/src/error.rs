@@ -219,6 +219,26 @@ pub enum Error {
         /// The guest.
         guest: Name,
     },
+    /// The locket's first deploy needs a guest that does not respond, as the database's host or
+    /// a replica. The database begins only once its host and every replica respond, and the
+    /// guest's Mac creates it only when it switches, which needs the database.
+    #[error("a first deploy cannot create the guest `{guest}`, which the database needs")]
+    Uncreated {
+        /// The guest.
+        guest: Name,
+        /// The Mac that runs it.
+        mac: Name,
+    },
+    /// The files make the database's host one that is neither the running declaration's nor
+    /// one of its replicas: its store does not follow the primary's, so as the primary it would
+    /// begin another history.
+    #[error("cannot move the database from `{from}` to `{to}`, which is not its replica")]
+    Unreplicated {
+        /// The running declaration's database host.
+        from: Name,
+        /// The host the files make the database's.
+        to: Name,
+    },
     /// A DNS name's records belong to no zone, because no account of a vendor that publishes
     /// names is a suffix of the name.
     #[error("no DNS zone for `{0}`")]
@@ -280,6 +300,13 @@ impl Error {
             Error::Unzoned(_) => {
                 Some("configure the zone's account in `accounts.<vendor>`".to_owned())
             }
+            Error::Uncreated { guest, mac } => Some(format!(
+                "create `{guest}` first: on `{mac}`, run `locket key credential {guest} \
+                 /run/secrets/{guest}.cred`, then switch `{mac}`"
+            )),
+            Error::Unreplicated { to, .. } => Some(format!(
+                "give `{to}` the role `replica` and deploy, then move the role `database` to it"
+            )),
             Error::Refused {
                 grant: Refusal::Handler,
                 ..

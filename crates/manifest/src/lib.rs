@@ -11,6 +11,8 @@
 //! - [`Manifest::secrets`]: the sealed files each host reads.
 //! - [`Manifest::declare`]: the declaration, with the machines and buckets each vendor provides.
 //! - [`Manifest::records`]: the DNS records of the hostnames, each by the vendor of its zone.
+//! - [`Locket::continues`]: whether a deploy keeps the database's one history from the
+//!   declaration the hosts run.
 
 use std::collections::BTreeMap;
 
@@ -27,6 +29,7 @@ mod fixture;
 mod host_file;
 mod locket;
 mod records;
+mod running;
 mod secret;
 mod secrets;
 #[cfg(feature = "test-utils")]

@@ -33,26 +33,6 @@ pub enum Refusal {
     /// Another deploy published a declaration after the one this deploy read.
     #[error("another deploy published a newer declaration")]
     Superseded,
-    /// The locket's first deploy names a guest that does not respond as the database's host or
-    /// a replica. The database begins only once its host and every replica respond, and the guest's
-    /// Mac creates it only when it switches, which needs the database.
-    #[error("a first deploy cannot create the guest `{guest}`, which the database needs")]
-    Uncreated {
-        /// The guest.
-        guest: Name,
-        /// The Mac that runs it.
-        mac: Name,
-    },
-    /// The files make the database's host one that is neither the running declaration's nor
-    /// one of its replicas: its store does not follow the primary's, so as the primary it would
-    /// begin another history.
-    #[error("cannot move the database from `{from}` to `{to}`, which is not its replica")]
-    Unreplicated {
-        /// The running declaration's database host.
-        from: Name,
-        /// The host the files make the database's.
-        to: Name,
-    },
     /// This machine is not a host of any locket, and `-C` was not given.
     #[error("this machine is not a host of any locket")]
     Unfound,
@@ -87,13 +67,6 @@ impl Refusal {
             Refusal::Unasked => Some("pass `--yes` to apply the changes without asking".to_owned()),
             Refusal::Unfound => Some("pass `-C <DIR>` with the locket's directory".to_owned()),
             Refusal::Superseded => Some("run `locket deploy` again".to_owned()),
-            Refusal::Uncreated { guest, mac } => Some(format!(
-                "create `{guest}` first: on `{mac}`, run `locket key credential {guest} \
-                 /run/secrets/{guest}.cred`, then switch `{mac}`"
-            )),
-            Refusal::Unreplicated { to, .. } => Some(format!(
-                "give `{to}` the role `replica` and deploy, then move the role `database` to it"
-            )),
             Refusal::Manifest(error) => error.help(),
             _ => None,
         }

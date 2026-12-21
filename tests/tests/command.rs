@@ -509,7 +509,10 @@ fn a_first_deploy_is_refused_before_anything_changes_while_a_replica_is_an_uncre
     each_seed(async || {
         let sim = Sim::builder(replicated()).undeclared().start().await;
         let shown = sim.run(deploy()).await;
-        assert_matches!(shown.exit, Err(Refusal::Uncreated { guest, .. }) if guest == VM);
+        assert_matches!(
+            shown.exit,
+            Err(Refusal::Manifest(manifest::Error::Uncreated { guest, .. })) if guest == VM
+        );
         assert_eq!(sim.google().writes(), []);
         for host in [LAPTOP, GUEST] {
             assert!(sim.host(&host).declaration().is_none(), "{host}");
