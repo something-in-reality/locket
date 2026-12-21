@@ -19,6 +19,7 @@ use clap::{Parser, Subcommand};
 use manifest::{SecretFile, SecretName};
 use schema::Name;
 
+mod action;
 mod deploy;
 mod error;
 mod files;

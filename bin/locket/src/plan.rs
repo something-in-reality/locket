@@ -9,7 +9,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::io::Write;
 use std::net::IpAddr;
 
 use anyhow::Result;
@@ -23,7 +22,7 @@ use schema::declaration::{
     Built, Component, Declaration, Forward, Grants, Host, Mode, Platform, Source,
 };
 use schema::interface::infrastructure::{ACCOUNT, BUCKET, MACHINE};
-use schema::provider::{Change, Outcome, Resources, Update, bucket, dns, machine};
+use schema::provider::{self, Change, Resources, Update, bucket, dns, machine};
 use schema::{Interface, Name, Retention};
 use serde::Serialize;
 
@@ -198,22 +197,17 @@ impl Providers<'_> {
     }
 
     /// Asks the provider of `planned`'s account to plan again and apply `change`, which creates
-    /// no machine. Writes the outcome to `out` and returns whether the change was applied.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of `out`.
+    /// no machine, and returns its answer.
     pub(crate) async fn apply(
         &self,
         planned: &Planned,
         change: &Change,
-        out: &mut (dyn Write + Send),
-    ) -> Result<bool> {
+    ) -> schema::Result<provider::Outcome> {
         let Planned {
             asked, configured, ..
         } = planned;
         let (account, consented) = (asked.provided(), change.clone());
-        let answer = match configured.clone() {
+        match configured.clone() {
             Configured::Machines(machines) => {
                 self.ask(asked, &machines.apply(account, consented)).await
             }
@@ -224,22 +218,12 @@ impl Providers<'_> {
                 self.ask(asked, &records.apply(account, consented)).await
             }
             Configured::Account => self.ask(asked, &().apply(account, consented)).await,
-        };
-        let (lines, applied) = outcome(asked, change, answer);
-        for line in lines {
-            writeln!(out, "{line}")?;
         }
-        Ok(applied)
     }
 
-    /// Asks the provider of `planned`'s account to plan again and apply `change`, which creates
-    /// or replaces a machine of `machines`, with `provision`, sending the image returned by `image` as the
-    /// stream of each attempt of the request. Writes the outcome to `out` and returns whether the
-    /// change was applied.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of `out`.
+    /// Asks the provider of `asked` to plan `machines` again and apply `change`, which creates
+    /// or replaces a machine, with `provision`, sending the image returned by `image` as the
+    /// stream of each attempt of the request. Returns the provider's answer.
     pub(crate) async fn create(
         &self,
         asked: &Account,
@@ -247,8 +231,7 @@ impl Providers<'_> {
         change: &Change,
         provision: machine::Provision,
         image: impl Fn() -> BoxStream<'static, schema::Result<Bytes>>,
-        out: &mut (dyn Write + Send),
-    ) -> Result<bool> {
+    ) -> schema::Result<provider::Outcome> {
         let request = machine::Create {
             account: asked.provided(),
             machines: machines.to_vec(),
@@ -259,19 +242,14 @@ impl Providers<'_> {
             value: request.clone(),
             streams: vec![image()],
         };
-        let answer = send(self.kernel, None, &asked.vendor, message, ASK).await;
-        let (lines, applied) = outcome(asked, change, answer);
-        for line in lines {
-            writeln!(out, "{line}")?;
-        }
-        Ok(applied)
+        send(self.kernel, None, &asked.vendor, message, ASK).await
     }
 }
 
 /// A zone asked for its plan only after the declaration is sent to the hosts: a zone with a name
 /// that points at an edge whose addresses are not yet known. The person consents to the records
 /// it names, and its plan may create or update those and change nothing else.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Late {
     /// The account.
     pub(crate) asked: Account,
@@ -413,10 +391,10 @@ impl Plan {
         })
     }
 
-    /// Returns each host whose machine the plan creates or replaces, with its account and the
-    /// change that creates it.
+    /// Returns each host whose machine the plan creates or replaces, with the change that
+    /// creates it.
     #[must_use]
-    pub(crate) fn creates(&self) -> BTreeMap<Name, (&Account, &Change)> {
+    pub(crate) fn creates(&self) -> BTreeMap<Name, Creates<'_>> {
         creates(&self.planned)
     }
 
@@ -551,47 +529,6 @@ pub(crate) fn planned(planned: &Planned) -> Vec<Line> {
     }
 }
 
-/// Returns the lines printed after the provider of the account `asked` answers `answer` to
-/// `change`, and whether the change was applied: a status line, or an error. A change the
-/// provider left because the account changed since the plan is an error, with help to deploy
-/// again.
-fn outcome(asked: &Account, change: &Change, answer: schema::Result<Outcome>) -> (Vec<Line>, bool) {
-    match answer {
-        Ok(Outcome::Applied) => {
-            let resource = change.resource();
-            let verb = match change {
-                Change::Create(_) => "Created",
-                Change::Update(_) => "Updated",
-                Change::Replace(_) => "Replaced",
-                Change::Delete(_) => "Deleted",
-            };
-            let subject = format!("{} {} in {asked}", resource.kind, resource.name);
-            (vec![Line::status(verb, subject)], true)
-        }
-        Ok(Outcome::Left(reason)) => {
-            let again = Line::help("run `locket deploy` again");
-            (vec![unapplied(asked, change, &reason), again], false)
-        }
-        Err(error) => (vec![unapplied(asked, change, &error)], false),
-    }
-}
-
-/// Returns the error line for `change` in the account `asked`, which was not applied because of
-/// `error`.
-pub(crate) fn unapplied(asked: &Account, change: &Change, error: &dyn fmt::Display) -> Line {
-    let verb = match change {
-        Change::Create(_) => "create",
-        Change::Update(_) => "update",
-        Change::Replace(_) => "replace",
-        Change::Delete(_) => "delete",
-    };
-    let resource = change.resource();
-    let (kind, name) = (&resource.kind, &resource.name);
-    Line::error(format!(
-        "failed to {verb} {kind} {name} in {asked}: {error}"
-    ))
-}
-
 /// Returns the Mac whose guest `host` of `locket` is, or `None` for a host that is not a guest.
 pub(crate) fn mac<'l>(locket: &'l manifest::Locket, host: &Name) -> Option<&'l Name> {
     locket
@@ -602,15 +539,23 @@ pub(crate) fn mac<'l>(locket: &'l manifest::Locket, host: &Name) -> Option<&'l N
         .map(|guest| &guest.host)
 }
 
+/// A change of a machine provider's plan that creates or replaces a host's machine: the
+/// account, the machines configured in it, and the change.
+pub(crate) type Creates<'p> = (&'p Account, &'p [machine::Machine], &'p Change);
+
 /// Returns each host whose machine one of the machine providers' plans in `planned` creates or
-/// replaces, with its account and the change that creates it.
-pub(crate) fn creates(planned: &[Planned]) -> BTreeMap<Name, (&Account, &Change)> {
-    let machines = planned.iter();
-    let machines = machines.filter(|planned| matches!(planned.configured, Configured::Machines(_)));
-    let created = machines.flat_map(|planned| {
-        let asked = &planned.asked;
+/// replaces, with the change that creates it.
+pub(crate) fn creates(planned: &[Planned]) -> BTreeMap<Name, Creates<'_>> {
+    let machines = planned
+        .iter()
+        .filter_map(|planned| match &planned.configured {
+            Configured::Machines(machines) => Some((planned, machines.as_slice())),
+            _ => None,
+        });
+    let created = machines.flat_map(|(planned, machines)| {
         let changes = planned.changes().iter();
-        changes.filter_map(move |change| Some((created(change)?, (asked, change))))
+        let creates = move |change| Some((created(change)?, (&planned.asked, machines, change)));
+        changes.filter_map(creates)
     });
     created.collect()
 }
@@ -930,10 +875,10 @@ mod tests {
     use schema::Name;
     use schema::declaration::{Builder, Grants, Platform};
     use schema::kernel::Status;
-    use schema::provider::{Change, Outcome, Resource, Update};
+    use schema::provider::{Change, Resource, Update};
     use schema::test::{CLOUD, GUEST, LAPTOP, SITE, cache_key};
 
-    use super::{Late, addresses, changes, outcome, reached, unsafe_granted};
+    use super::{Late, addresses, changes, reached, unsafe_granted};
     use crate::deploy::Observed;
     use crate::line::{Line, Mark};
 
@@ -1006,29 +951,6 @@ mod tests {
         let deleted = Change::Delete(record("www.example.org A"));
         let plan = [created, other.clone(), updated, deleted.clone()];
         assert_eq!(late.unconsented(&plan), [&other, &deleted]);
-    }
-
-    #[test]
-    fn a_change_the_provider_left_fails_with_help_to_deploy_again() {
-        let zone = Account {
-            vendor: Name::from_static("cloudflare"),
-            name: "example.org".to_owned(),
-            settings: "{}".to_owned(),
-        };
-        let created = Change::Create(Resource {
-            kind: "record".to_owned(),
-            name: "www.example.org A".to_owned(),
-            state: "192.0.2.1".to_owned(),
-        });
-        let left = Outcome::Left("the account changed since the plan was approved".to_owned());
-        let lines = [
-            Line::error(
-                "failed to create record www.example.org A in cloudflare example.org: the account \
-                 changed since the plan was approved",
-            ),
-            Line::help("run `locket deploy` again"),
-        ];
-        assert_eq!(outcome(&zone, &created, Ok(left)), (lines.to_vec(), false));
     }
 
     #[test]
