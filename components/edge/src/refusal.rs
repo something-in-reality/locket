@@ -41,6 +41,9 @@ pub(crate) enum Refusal {
     /// The connection failed after it was established.
     #[error("the connection failed")]
     Cut(#[from] io::Error),
+    /// The edge serves the most connections it serves at once ([`MOST`](crate::io::MOST)).
+    #[error("{} connections are open", crate::io::MOST)]
+    Busy,
     /// A client of the proxy sent something other than a `CONNECT` request.
     #[error("the request is not a CONNECT request")]
     Unsupported,
@@ -65,12 +68,15 @@ pub(crate) enum Refusal {
 }
 
 impl Transient for Refusal {
-    /// Returns whether the same connection may succeed later: before the first declaration, or
-    /// where the target or the connection failed. Every other refusal is decided by the
+    /// Returns whether the same connection may succeed later: before the first declaration,
+    /// where the target or the connection failed, or while the edge serves the most connections
+    /// it serves at once. Every other refusal is decided by the
     /// declaration, which only a new deploy changes.
     fn is_transient(&self) -> bool {
         match self {
-            Refusal::Undeclared | Refusal::Unreached { .. } | Refusal::Cut(_) => true,
+            Refusal::Undeclared | Refusal::Unreached { .. } | Refusal::Cut(_) | Refusal::Busy => {
+                true
+            }
             Refusal::Edgeless
             | Refusal::Elsewhere(_)
             | Refusal::Unforwarded(_)

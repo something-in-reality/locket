@@ -13,7 +13,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use wasip3::sockets::types::ErrorCode;
 
 use crate::carry::{self, Target};
-use crate::io::{Counted, within};
+use crate::io::within;
 use crate::refusal::Refusal;
 use crate::state;
 
@@ -40,17 +40,11 @@ pub(crate) fn listen(port: u16) -> std::result::Result<(), ErrorCode> {
 }
 
 /// Serves each connection `listener` accepts on `port` as a task of its own, for as long as the
-/// component runs. A connection beyond the most the edge serves at once is closed.
+/// component runs.
 fn accept(port: u16, listener: Listener) {
-    listener.serve(move |connection| {
-        let counted = Counted::new();
-        async move {
-            let Some(_counted) = counted else {
-                return;
-            };
-            if let Err(error) = route(port, connection).await {
-                eprintln!("failed to serve a connection to port {port}: {error}");
-            }
+    listener.serve(move |connection| async move {
+        if let Err(error) = route(port, connection).await {
+            eprintln!("failed to serve a connection to port {port}: {error}");
         }
     });
 }
@@ -91,7 +85,10 @@ async fn route(port: u16, mut connection: Tcp) -> Result<()> {
         let orderer = locket::schema::edge::orderer(&served.declaration).cloned();
         let orderer = orderer.ok_or(Refusal::Edgeless)?;
         let opened = carry::open(&orderer, Target::Challenge, None).await?;
-        drop(carry::join(connection, opened).await);
+        carry::ended(
+            "a challenge's connection",
+            carry::join(connection, opened).await,
+        );
         return Ok(());
     }
     let Some((name, route)) = hello
@@ -130,7 +127,8 @@ async fn route(port: u16, mut connection: Tcp) -> Result<()> {
 ///
 /// # Errors
 ///
-/// Returns the error of [`carry::open`]; the connection itself ends quietly.
+/// Returns the error of [`carry::open`]; how the connection ends is reported as
+/// [`carry::ended`] does.
 async fn forward<T>(
     io: T,
     forwarded: &Forwarded,
@@ -145,7 +143,7 @@ where
     let forward = forwarded.forward;
     let header = (forward.proxy).then(|| carry::header(client, server, name, terminated));
     let opened = carry::open(&forwarded.host, Target::Port(forward.port), header).await?;
-    drop(carry::join(io, opened).await);
+    carry::ended("a forwarded connection", carry::join(io, opened).await);
     Ok(())
 }
 

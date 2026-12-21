@@ -123,10 +123,11 @@ pub(crate) async fn within<F: Future>(longest: Duration, future: F) -> Option<F:
     }
 }
 
-/// The most connections the edge serves at once on its public ports.
-const MOST: usize = 1024;
+/// The most connections the edge serves at once: those it accepts on any port, public or
+/// loopback, and those another host's edge carries to it.
+pub(crate) const MOST: usize = 1024;
 
-/// The connections the edge serves at once on its public ports.
+/// The connections the edge serves at once.
 static OPEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// One of the connections the edge serves at once, counted while it lives.

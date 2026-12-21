@@ -17,6 +17,7 @@ use wit_bindgen::StreamReader;
 use crate::bindings::locket::edge::edge as peer;
 pub(crate) use crate::bindings::locket::edge::edge::Target;
 use crate::bindings::wit_stream;
+use crate::io::Counted;
 use crate::refusal::Refusal;
 use crate::state::{self, Served};
 
@@ -158,8 +159,8 @@ where
 ///
 /// # Errors
 ///
-/// Returns [`Refusal::Elsewhere`] if `host` is not this host, and the refusal of
-/// [`open_here`].
+/// Returns [`Refusal::Elsewhere`] if `host` is not this host, [`Refusal::Busy`] if the edge
+/// serves the most connections it serves at once, and the refusal of [`open_here`].
 pub(crate) async fn accept(
     host: &str,
     target: Target,
@@ -170,11 +171,38 @@ pub(crate) async fn accept(
     if served.host.as_str() != host {
         return Err(Refusal::Elsewhere(host.to_owned()));
     }
+    let counted = Counted::new().ok_or(Refusal::Busy)?;
     let opened = open_here(&served, target, header.as_deref()).await?;
     let (writer, returned) = wit_stream::new::<u8>();
-    // A connection that ends with an error is one its client or its target reset.
-    wit_bindgen::spawn_local(async move { drop(join(Duplex::new(sent, writer), opened).await) });
+    wit_bindgen::spawn_local(async move {
+        ended(
+            "a carried connection",
+            join(Duplex::new(sent, writer), opened).await,
+        );
+        drop(counted);
+    });
     Ok(returned)
+}
+
+/// Writes how a connection, described by `what`, ended to standard error, unless it ended
+/// complete or because its client or its target closed it, reset it or left it idle, as happens
+/// to many connections from the internet.
+pub(crate) fn ended(what: &str, ended: io::Result<()>) {
+    let Err(error) = ended else {
+        return;
+    };
+    let closed = matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::NotConnected
+            | io::ErrorKind::TimedOut
+    );
+    if !closed {
+        eprintln!("{what} failed: {error}");
+    }
 }
 
 #[cfg(test)]

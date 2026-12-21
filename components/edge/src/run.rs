@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use backon::{BackoffBuilder as _, ConstantBuilder, ExponentialBackoff, ExponentialBuilder};
 use futures::StreamExt as _;
-use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use futures::channel::mpsc::{self, Receiver, Sender};
 use futures::future::{Either, select};
 use instant_acme::Account;
 use locket::schema::certificate::Certificate;
@@ -58,7 +58,7 @@ pub(crate) async fn run() -> Error {
         Err(error) => return error.into(),
     };
     wit_bindgen::spawn_local(loopback());
-    let (wake, woken) = mpsc::unbounded();
+    let (wake, woken) = mpsc::channel(0);
     let ended = match select(pin!(serve(host, wake)), pin!(order(woken))).await {
         Either::Left((ended, _)) | Either::Right((ended, _)) => ended,
     };
@@ -98,13 +98,14 @@ async fn loopback() {
     }
 }
 
-/// Serves each declaration and certificate as it arrives, as `host`, and sends to `wake` as it
-/// serves each declaration.
+/// Serves each declaration and certificate as it arrives, as `host`, and wakes `wake` as it
+/// serves each declaration: a channel that holds one wake, which covers every declaration served
+/// before it is taken.
 ///
 /// # Errors
 ///
 /// Returns the error of the declarations or the certificates that ends it.
-async fn serve(host: Name, wake: UnboundedSender<()>) -> Result<Infallible> {
+async fn serve(host: Name, mut wake: Sender<()>) -> Result<Infallible> {
     let mut declarations = locket::declarations()?;
     let mut certificates = Topic::<Certificate>::new().follow().await?;
     let mut listening = BTreeSet::new();
@@ -124,7 +125,9 @@ async fn serve(host: Name, wake: UnboundedSender<()>) -> Result<Infallible> {
             tokens,
         });
         let served = state::served().expect("a declaration is served");
-        drop(wake.unbounded_send(()));
+        // A full channel holds a wake already, and `order`, which holds the receiver, runs for as
+        // long as this does.
+        drop(wake.try_send(()));
         let ports = public(&served);
         let mut unbound = !listen(&ports, &mut listening);
         let mut listens = LISTENS.build();
@@ -216,7 +219,7 @@ fn listen(ports: &[(u16, Listen)], listening: &mut BTreeSet<u16>) -> bool {
 /// # Errors
 ///
 /// Returns the error of the certificates that ends it.
-async fn order(mut woken: UnboundedReceiver<()>) -> Result<Infallible> {
+async fn order(mut woken: Receiver<()>) -> Result<Infallible> {
     let mut orders = Orders {
         account: None,
         certificates: Topic::<Certificate>::new().follow().await?,

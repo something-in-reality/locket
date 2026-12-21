@@ -18,6 +18,8 @@ use wasip3::sockets::types::{ErrorCode, TcpSocket};
 use wasip3::wit_stream;
 use wit_bindgen::{FutureReader, StreamReader, StreamResult, StreamWriter};
 
+use crate::io::Counted;
+
 /// The number of bytes requested by one read from a socket.
 const READ: usize = 64 * 1024;
 
@@ -52,14 +54,22 @@ impl Listener {
     }
 
     /// Serves each connection the listener accepts with the task `serve` returns for it, for as
-    /// long as the component runs.
+    /// long as the component runs. Each task is [`Counted`] among the connections the edge serves
+    /// at once while it runs; a connection beyond the most it serves is closed as it is accepted.
     pub(crate) fn serve<F: Future<Output = ()> + 'static>(
         mut self,
         serve: impl Fn(Tcp) -> F + 'static,
     ) {
         wit_bindgen::spawn_local(async move {
             while let Some(socket) = self.accepted.next().await {
-                wit_bindgen::spawn_local(serve(Tcp::new(socket)));
+                let Some(counted) = Counted::new() else {
+                    continue;
+                };
+                let served = serve(Tcp::new(socket));
+                wit_bindgen::spawn_local(async move {
+                    served.await;
+                    drop(counted);
+                });
             }
         });
     }
