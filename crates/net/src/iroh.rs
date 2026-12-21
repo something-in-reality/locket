@@ -449,7 +449,10 @@ fn refuse(connection: &Connection) {
 /// The connections each member has open to the endpoint, oldest first, at most [`CONNECTIONS`]
 /// per member, each with its tasks. Clones share the connections.
 #[derive(Clone, Default)]
-struct Accepted(Arc<Mutex<HashMap<EndpointId, VecDeque<(Connection, Tasks)>>>>);
+struct Accepted(Arc<Mutex<HashMap<EndpointId, VecDeque<Open>>>>);
+
+/// A connection a member has open to the endpoint, and its tasks.
+type Open = (Connection, Tasks);
 
 impl fmt::Debug for Accepted {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
