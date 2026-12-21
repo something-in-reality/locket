@@ -5,7 +5,6 @@ use std::io;
 use aws_lc_rs::error::{KeyRejected, Unspecified};
 use bytesize::ByteSize;
 use http::uri::InvalidUri;
-use infrastructure::{InvalidSettings, Refused};
 use jiff::SignedDuration;
 use locket::schema::Transient;
 use locket::schema::provider::machine::Platform;
@@ -29,9 +28,11 @@ pub(crate) enum Error {
     /// The assertion could not be signed with the service account's key.
     #[error("failed to sign with the service account key")]
     Sign(#[source] Unspecified),
-    /// A request to one of Google's APIs failed, or its response is an error.
-    #[error("request to Google Cloud failed")]
-    Http(#[from] infrastructure::http::Error),
+    /// A request to one of Google's APIs failed, its response is an error, the project contains
+    /// a resource with a configured name that the locket does not own, or a project's or a
+    /// machine's settings do not parse.
+    #[error(transparent)]
+    Infrastructure(#[from] infrastructure::Error),
     /// A list's URL is not a valid URL.
     #[error("invalid URL `{url}`")]
     Url {
@@ -95,9 +96,6 @@ pub(crate) enum Error {
     /// its ESP.
     #[error("failed to archive a disk")]
     Archive(#[source] io::Error),
-    /// A project's or a machine's settings do not parse.
-    #[error(transparent)]
-    Settings(#[from] InvalidSettings),
     /// A period of a snapshot schedule is not a span, or is a span of months or years.
     #[error("expected `{name}` to be a period such as `1d`, found `{found}`")]
     Period {
@@ -149,9 +147,6 @@ pub(crate) enum Error {
         /// The type of boot disk the configured machine type takes.
         taken: &'static str,
     },
-    /// The project contains a resource with a configured name that the locket does not own.
-    #[error(transparent)]
-    Refused(#[from] Refused),
     /// A bucket is configured, and the project's settings have no `buckets`.
     #[error("no `buckets` in the settings of project `{project}` for bucket `{bucket}`")]
     NoBuckets {
@@ -192,7 +187,7 @@ impl Transient for Error {
     /// yet.
     fn is_transient(&self) -> bool {
         match self {
-            Error::Http(error) => error.is_transient(),
+            Error::Infrastructure(error) => error.is_transient(),
             Error::Partial { .. } | Error::Unaddressed { .. } | Error::Unbucketed { .. } => true,
             Error::Key(_)
             | Error::Pem(_)
@@ -205,14 +200,12 @@ impl Transient for Error {
             | Error::Session { .. }
             | Error::Project { .. }
             | Error::Archive(_)
-            | Error::Settings(_)
             | Error::Period { .. }
             | Error::Every(_)
             | Error::Keep(_)
             | Error::Platform(_)
             | Error::Shrink { .. }
             | Error::Retype { .. }
-            | Error::Refused(_)
             | Error::NoBuckets { .. }
             | Error::Relocate { .. }
             | Error::Issuers { .. }
@@ -255,7 +248,7 @@ mod tests {
     #[test]
     fn a_rate_limit_stays_transient_through_the_crate_error() {
         let limited = refused(StatusCode::FORBIDDEN, "rateLimitExceeded");
-        assert_matches!(limited, Error::Http(_));
+        assert_matches!(limited, Error::Infrastructure(_));
         assert!(limited.is_transient());
         let returned = locket::schema::Error::from(limited);
         assert_matches!(returned, locket::schema::Error::Retry(_));
@@ -264,7 +257,7 @@ mod tests {
     #[test]
     fn a_permission_denied_stays_rejected_through_the_crate_error() {
         let denied = refused(StatusCode::FORBIDDEN, "forbidden");
-        assert_matches!(denied, Error::Http(_));
+        assert_matches!(denied, Error::Infrastructure(_));
         let returned = locket::schema::Error::from(denied);
         assert_matches!(returned, locket::schema::Error::Reject(_));
     }

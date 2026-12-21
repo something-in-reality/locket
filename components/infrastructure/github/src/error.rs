@@ -5,12 +5,9 @@ use locket::schema::Transient;
 /// Why a request to the provider failed.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
-    /// A request to GitHub failed.
-    #[error("request to GitHub failed")]
-    Http(#[from] infrastructure::http::Error),
-    /// An owner's settings do not parse.
+    /// A request to GitHub failed, or an owner's settings do not parse.
     #[error(transparent)]
-    Settings(#[from] infrastructure::InvalidSettings),
+    Infrastructure(#[from] infrastructure::Error),
     /// GitHub has no owner with the login.
     #[error("no GitHub owner `{0}`")]
     NoOwner(String),
@@ -47,9 +44,8 @@ impl Transient for Error {
     /// transient, such as a rate limit.
     fn is_transient(&self) -> bool {
         match self {
-            Error::Http(error) => error.is_transient(),
-            Error::Settings(_)
-            | Error::NoOwner(_)
+            Error::Infrastructure(error) => error.is_transient(),
+            Error::NoOwner(_)
             | Error::Foreign { .. }
             | Error::User(_)
             | Error::SharedArchived(_)

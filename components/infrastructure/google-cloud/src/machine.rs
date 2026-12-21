@@ -624,7 +624,7 @@ fn path(link: &str) -> &str {
 /// # Errors
 ///
 /// Returns [`Error::Platform`] for a platform that Compute Engine does not run, and
-/// [`Error::Settings`] naming the machine for settings that [`Settings`] does not accept.
+/// [`Error::Infrastructure`] naming the machine for settings that [`Settings`] does not accept.
 pub(crate) fn configured(machine: &machines::Machine) -> Result<Machine> {
     architecture(machine.platform)?;
     let what = format!("machine `{}`", machine.host);

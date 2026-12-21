@@ -193,7 +193,7 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Http`] if the request fails, or the response is an error or not JSON of
+    /// Returns [`Error::Infrastructure`] if the request fails, or the response is an error or not JSON of
     /// type `T`.
     pub(crate) async fn call<T: DeserializeOwned>(
         &self,
@@ -308,12 +308,11 @@ impl Client {
         url.query_pairs_mut()
             .append_pair("uploadType", "resumable")
             .append_pair("name", object);
-        let media_type = HeaderValue::from_str(media_type).map_err(|source| {
-            infrastructure::http::Error::Invalid {
+        let media_type =
+            HeaderValue::from_str(media_type).map_err(|source| infrastructure::Error::Invalid {
                 uri: url.to_string(),
                 source: source.into(),
-            }
-        })?;
+            })?;
         let api = (*self.api().await?).clone();
         let api = api.header(HeaderName::from_static("x-upload-content-type"), media_type);
         let answer =

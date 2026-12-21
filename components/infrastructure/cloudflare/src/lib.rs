@@ -18,7 +18,6 @@
 
 use bindings::exports::locket::infrastructure::account::Guest as Accounts;
 use bindings::exports::locket::infrastructure::dns::Guest as Records;
-use infrastructure::InvalidSettings;
 use locket::schema::Result;
 use locket::schema::provider::dns::Record;
 use locket::schema::provider::{Account, Change, Outcome};
@@ -85,8 +84,8 @@ impl Accounts for Component {
 ///
 /// # Errors
 ///
-/// Returns [`InvalidSettings`] if they do not parse.
-fn settings(account: &Account) -> std::result::Result<Settings, InvalidSettings> {
+/// Returns [`infrastructure::Error::Settings`] if they do not parse.
+fn settings(account: &Account) -> std::result::Result<Settings, infrastructure::Error> {
     let what = format!("zone `{}`", account.name);
     infrastructure::settings(&what, &account.settings)
 }

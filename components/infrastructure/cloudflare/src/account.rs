@@ -257,7 +257,6 @@ pub(crate) fn put(existing: &Value, from: &Value, to: &Value) -> Value {
 mod tests {
     use std::assert_matches;
 
-    use infrastructure::InvalidSettings;
     use serde_json::json;
 
     use super::{Settings, put};
@@ -271,7 +270,7 @@ mod tests {
         ];
         for settings in refused {
             let parsed = infrastructure::settings::<Settings>("zone `example.org`", settings);
-            assert_matches!(parsed, Err(InvalidSettings { .. }));
+            assert_matches!(parsed, Err(infrastructure::Error::Settings { .. }));
         }
     }
 

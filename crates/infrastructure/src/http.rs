@@ -9,8 +9,8 @@
 //! have acted on it.
 //! [`Answer::success`] returns a response whose status is a success, and [`Error::Refused`] or
 //! [`Error::Status`] with the host's reason otherwise. Each failure is an [`Error`], whose cause
-//! is its source; it is transient ([`Transient`]) if the host may later answer the same request:
-//! no response, a refusal, or a server error (5xx).
+//! is its source; it is transient ([`Transient`](locket::schema::Transient)) if the host may
+//! later answer the same request: no response, a refusal, or a server error (5xx).
 
 use std::fmt;
 use std::time::Duration;
@@ -19,11 +19,12 @@ use backon::{ExponentialBuilder, Retryable as _, Sleeper};
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, header};
 use http_body_util::{BodyExt as _, Full};
-use locket::schema::Transient;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use wasip3::http::types::ErrorCode;
 use wasip3::http_compat::{http_from_wasi_response, http_into_wasi_request};
+
+use crate::Error;
 
 /// The `User-Agent` of every request, which some hosts require.
 const USER_AGENT: &str = concat!("locket/", env!("CARGO_PKG_VERSION"));
@@ -38,80 +39,6 @@ const RESENDS: ExponentialBuilder = ExponentialBuilder::new()
 /// The most that the waits before a refused request is sent again total. A refusal whose wait
 /// would take them beyond it is returned.
 const RESENT: Duration = Duration::from_secs(60);
-
-/// A request to a vendor's API that failed, or a response that is an error.
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-    /// The request is not a valid HTTP request: its URI or a header's value is invalid.
-    #[error("invalid request to `{uri}`")]
-    Invalid {
-        /// The request's URI.
-        uri: String,
-        /// Why the request is invalid.
-        #[source]
-        source: Box<dyn std::error::Error + Send + Sync>,
-    },
-    /// The component has no grant for the request's host.
-    #[error("permission denied: `{host}` is not granted")]
-    Denied {
-        /// The host.
-        host: String,
-    },
-    /// The host did not respond, or its response did not arrive complete.
-    #[error("no response from {host}")]
-    Unanswered {
-        /// The host.
-        host: String,
-        /// The failure `wasi:http` reported.
-        #[source]
-        source: ErrorCode,
-    },
-    /// The host refused the request without acting on it: it limited the rate (429, or a
-    /// reason the host marks as a refusal) or was unavailable (503).
-    #[error("{host} refused the request with {}: {}", .status.as_u16(), .reason.message)]
-    Refused {
-        /// The host.
-        host: String,
-        /// The status.
-        status: StatusCode,
-        /// The host's reason.
-        reason: Reason,
-        /// How long the host asked to wait before the request is sent again (`Retry-After` in
-        /// seconds), if it asked.
-        after: Option<Duration>,
-    },
-    /// The host answered with a status that is not a success, and did not refuse the request.
-    #[error("{host} answered {}: {}", .status.as_u16(), .reason.message)]
-    Status {
-        /// The host.
-        host: String,
-        /// The status.
-        status: StatusCode,
-        /// The host's reason.
-        reason: Reason,
-    },
-    /// The response's body is not the JSON of the expected type.
-    #[error("failed to decode response from {host}")]
-    Decode {
-        /// The host.
-        host: String,
-        /// Why the body does not decode.
-        #[source]
-        source: serde_json::Error,
-    },
-}
-
-impl Transient for Error {
-    /// Returns whether the host may later answer the same request: it did not respond, it
-    /// refused the request, or it failed (5xx).
-    fn is_transient(&self) -> bool {
-        match self {
-            Error::Unanswered { .. } | Error::Refused { .. } => true,
-            Error::Status { status, .. } => status.is_server_error(),
-            Error::Invalid { .. } | Error::Denied { .. } | Error::Decode { .. } => false,
-        }
-    }
-}
 
 /// Returns a `method` request to `uri` with `body` as JSON, and the bearer token `token` if one
 /// is given.
@@ -455,6 +382,8 @@ mod tests {
     use std::assert_matches;
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
+
+    use locket::schema::Transient as _;
 
     use super::*;
 

@@ -6,7 +6,7 @@
 //! locket owns it, and creates, updates and deletes them. [`plan`] reads the account and returns
 //! the changes needed to reach the configured state, without changing anything. The changes are
 //! the `diff` of the configured things and the things the locket owns, each as a [`Resource`]
-//! that a plan displays. Planning is refused ([`Refused::Unowned`]) if the account contains a
+//! that a plan displays. Planning is refused ([`Error::Unowned`]) if the account contains a
 //! thing with a configured name that the locket does not own. [`apply`] plans again and applies
 //! the one consented change if the new plan still contains it, and completes it where an earlier
 //! attempt applied it, or part of it, before its answer was lost ([`apply`]). A change that
@@ -24,17 +24,20 @@
 //!
 //! A provider sends requests to a vendor's API through [`http`], with a bearer token and JSON
 //! bodies; a request the vendor refused without acting on it is sent again after the vendor's
-//! `Retry-After` or a backoff, and each failure is an [`http::Error`], transient or not.
+//! `Retry-After` or a backoff. Each failure is an [`Error`], transient or not.
 //! [`account`] keeps an account in the state its settings configure: each thing they configure
 //! has a JSON state, compared in the form the settings use.
 
+use locket::schema::Result;
 use locket::schema::identity::{Id, Locket};
 use locket::schema::provider::{Change, Outcome, Resource, Update};
-use locket::schema::{Error, Result, Transient};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+pub use crate::error::Error;
+
 pub mod account;
+mod error;
 pub mod http;
 
 /// The text an owner starts with, before the locket's id.
@@ -172,29 +175,6 @@ pub trait Kind {
     ) -> Result<()>;
 }
 
-/// A plan that the things in an account refuse.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum Refused {
-    /// The account contains a thing with the name of a configured thing, and the locket does not
-    /// own it.
-    #[error("{kind} `{name}` is not owned by this locket: {found}")]
-    Unowned {
-        /// The thing's kind.
-        kind: String,
-        /// The thing's name.
-        name: String,
-        /// The state of the thing the account contains.
-        found: String,
-    },
-}
-
-impl Transient for Refused {
-    /// Returns `false`: the same plan of the same things is refused again.
-    fn is_transient(&self) -> bool {
-        false
-    }
-}
-
 /// A thing that exists in an account, and whether the locket owns it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found<T> {
@@ -300,7 +280,7 @@ async fn planned<K: Kind>(
 ///
 /// # Errors
 ///
-/// Returns [`Refused::Unowned`] for a configured name that `listed` contains unowned, and the
+/// Returns [`Error::Unowned`] for a configured name that `listed` contains unowned, and the
 /// error of [`Kind::replaces`] for an update the kind cannot make.
 fn paired<K: Kind>(
     configured: &[K::Configured],
@@ -319,7 +299,7 @@ fn paired<K: Kind>(
         found.map(|found| (resource, found))
     });
     if let Some((resource, found)) = taken {
-        let unowned = Refused::Unowned {
+        let unowned = Error::Unowned {
             kind: resource.kind.clone(),
             name: resource.name.clone(),
             found: found.state.clone(),
@@ -384,7 +364,7 @@ fn paired<K: Kind>(
 ///
 /// # Errors
 ///
-/// [`Refused::Unowned`] if the account contains a thing that the locket does not own with the
+/// [`Error::Unowned`] if the account contains a thing that the locket does not own with the
 /// name of a configured thing, and the errors of [`Kind::list`] and [`Kind::replaces`].
 pub async fn plan<K: Kind>(
     account: &K::Account,
@@ -511,7 +491,8 @@ async fn applied<K: Kind>(
     let content = || {
         let resource = consented.resource();
         let (kind, name) = (&resource.kind, &resource.name);
-        content.ok_or_else(|| Error::Reject(format!("nothing to create {kind} `{name}` from")))
+        let nothing = || format!("nothing to create {kind} `{name}` from");
+        content.ok_or_else(|| locket::schema::Error::Reject(nothing()))
     };
     let (existing, configured) = (&planned.existing, &planned.configured);
     match consented {
@@ -531,29 +512,11 @@ async fn applied<K: Kind>(
     Ok(Outcome::Applied)
 }
 
-/// Settings that do not parse as the vendor's type.
-#[derive(Debug, thiserror::Error)]
-#[error("invalid settings for {what}")]
-pub struct InvalidSettings {
-    /// What the settings are of, such as ``machine `forge` ``.
-    pub what: String,
-    /// Why they do not parse.
-    #[source]
-    pub source: serde_json::Error,
-}
-
-impl Transient for InvalidSettings {
-    /// Returns `false`: the same settings are refused again.
-    fn is_transient(&self) -> bool {
-        false
-    }
-}
-
 /// Parses `settings`, the JSON of the settings of `what`, as the vendor's type `T`.
 ///
 /// # Errors
 ///
-/// Returns [`InvalidSettings`] if the text is not JSON, has a field unknown to `T`, or has a value
+/// Returns [`Error::Settings`] if the text is not JSON, has a field unknown to `T`, or has a value
 /// that `T` does not parse.
 ///
 /// # Examples
@@ -571,8 +534,8 @@ impl Transient for InvalidSettings {
 /// assert!(refused.is_err());
 /// # Ok::<(), locket::schema::Error>(())
 /// ```
-pub fn settings<T: DeserializeOwned>(what: &str, settings: &str) -> Result<T, InvalidSettings> {
-    serde_json::from_str(settings).map_err(|source| InvalidSettings {
+pub fn settings<T: DeserializeOwned>(what: &str, settings: &str) -> Result<T, Error> {
+    serde_json::from_str(settings).map_err(|source| Error::Settings {
         what: what.to_owned(),
         source,
     })
@@ -629,10 +592,7 @@ mod tests {
     use proptest::sample::select;
     use serde::{Deserialize, Serialize};
 
-    use super::{
-        Found, InvalidSettings, Kind, Refused, apply, change, diff, is_owner, owner, paired, plan,
-        written,
-    };
+    use super::{Found, Kind, apply, change, diff, is_owner, owner, paired, plan, written};
 
     /// Returns the changes that bring an account containing `listed` to `configured`.
     fn changes<K: Kind>(
@@ -773,7 +733,7 @@ mod tests {
             owned: false,
         }];
         let planned = changes::<Things>(&[setting("strict")], existing);
-        let unowned = Refused::Unowned {
+        let unowned = super::Error::Unowned {
             kind: "setting".into(),
             name: "ssl".into(),
             found: "full".into(),
@@ -1100,6 +1060,6 @@ mod tests {
             zone: String,
         }
         let read = super::settings::<Settings>("machine `forge`", r#"{"zone":"a","cores":4}"#);
-        assert_matches!(read, Err(InvalidSettings { what, .. }) if what == "machine `forge`");
+        assert_matches!(read, Err(super::Error::Settings { what, .. }) if what == "machine `forge`");
     }
 }

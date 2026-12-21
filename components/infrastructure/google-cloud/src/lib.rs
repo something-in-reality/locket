@@ -179,7 +179,7 @@ fn stores(account: &Account, buckets: &[Bucket]) -> Result<(Project, Vec<Stores>
 ///
 /// # Errors
 ///
-/// Returns [`infrastructure::InvalidSettings`] if the account's settings are malformed, and
+/// Returns [`infrastructure::Error::Settings`] if the account's settings are malformed, and
 /// [`Error::NoBuckets`] if they have no `buckets` and `buckets` is not empty.
 fn stored(account: &Account, buckets: &[Bucket]) -> Result<(Project, Vec<Stored>)> {
     let what = format!("project `{}`", account.name);

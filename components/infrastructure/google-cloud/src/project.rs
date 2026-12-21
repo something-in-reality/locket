@@ -194,7 +194,7 @@ impl Project {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Http`] if the project cannot be read.
+    /// Returns [`Error::Infrastructure`] if the project cannot be read.
     pub(crate) async fn machines(&self) -> Result<Vec<machines::Existing>> {
         Ok(machine::addressed(&self.listed().await?, &self.locket))
     }

@@ -82,7 +82,7 @@ impl Settings {
     ///
     /// # Errors
     ///
-    /// [`Error::Settings`] if they do not parse, and [`Error::SharedArchived`] if the settings
+    /// [`Error::Infrastructure`] if they do not parse, and [`Error::SharedArchived`] if the settings
     /// every repository shares configure `archived`.
     pub(crate) fn parse(login: &str, text: &str) -> Result<Settings> {
         let settings: Settings = infrastructure::settings(&format!("owner `{login}`"), text)?;
@@ -375,7 +375,12 @@ mod tests {
     #[test]
     fn settings_with_an_unknown_field_are_invalid() {
         let parsed = settings(&json!({ "teams": {} }));
-        assert_matches!(parsed, Err(Error::Settings(_)));
+        assert_matches!(
+            parsed,
+            Err(Error::Infrastructure(
+                infrastructure::Error::Settings { .. }
+            ))
+        );
     }
 
     #[test]
