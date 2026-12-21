@@ -46,7 +46,7 @@ impl Peers for Handle {
     ) -> BoxFuture<'static, schema::Result<Message>> {
         let (kernel, host) = (self.clone(), host.clone());
         Box::pin(async move {
-            let peer = interface::database::PEER;
+            let peer = &interface::database::PEER;
             kernel.send(&host, peer, function, message).await
         })
     }

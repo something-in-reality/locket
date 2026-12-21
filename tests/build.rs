@@ -35,6 +35,7 @@ fn main() {
         }
         let types = requests::Types {
             request: "schema::Request",
+            interface: "schema::Interface",
             bindings: "bindings",
             own: &[("locket:kernel/types", "error", "schema::Error")],
         };

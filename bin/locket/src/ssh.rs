@@ -14,6 +14,7 @@ use bytes::Bytes;
 use futures::TryStreamExt as _;
 use futures::stream::BoxStream;
 use kernel::Message;
+use schema::declaration;
 use schema::shell::Open;
 use schema::{Request as _, native};
 use tokio_util::io::{ReaderStream, StreamReader};
@@ -57,8 +58,7 @@ pub(crate) async fn ssh(
         .with_context(|| format!("`{host}` has no declaration"))?;
     let declaration = (stored.open(&operator.seed().id()))
         .with_context(|| format!("failed to read the declaration of `{host}`"))?;
-    let shell = declaration
-        .exporter(host, Open::INTERFACE)
+    let shell = declaration::exporter(&declaration.components, host, &Open::INTERFACE)
         .map_err(Refusal::from)?;
     let keys = ::ssh::ClientKeys::new(&operator.seed(), host, shell);
     let (input, writer) = tokio::io::simplex(BUFFER);

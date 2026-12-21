@@ -14,7 +14,9 @@ use schema::nix::narinfo::CacheKey;
 use schema::provider::dns::Kind;
 use schema::provider::{bucket, machine};
 use schema::secrets::ITEM;
-use schema::{Event as _, Hostname, Name, OPERATOR, Retention, Site, TopicName, native, setting};
+use schema::{
+    Event as _, Hostname, Interface, Name, OPERATOR, Retention, Site, TopicName, native, setting,
+};
 use zeroize::Zeroizing;
 
 use crate::files::filed;
@@ -370,7 +372,7 @@ fn cache_key(
     host: &Name,
 ) -> Result<CacheKey, Error> {
     let name =
-        declaration::exporter(components, host, CACHE).map_err(|source| Error::Uncached {
+        declaration::exporter(components, host, &CACHE).map_err(|source| Error::Uncached {
             host: host.clone(),
             source: Box::new(source),
         })?;
@@ -766,7 +768,7 @@ fn seal(component: &mut declaration::Component, item: String, host: Name, sealed
 
 /// The interfaces of locket that an app may import, besides those the kernel serves under a
 /// grant: the database, and the identity of its caller.
-const OPEN: [&str; 2] = [interface::database::DATABASE, interface::kernel::IDENTITY];
+const OPEN: [Interface; 2] = [interface::database::DATABASE, interface::kernel::IDENTITY];
 
 /// Returns what the files refuse the app that `definition` defines: the grants `unsafe` and
 /// `sockets`, which no app has; an import of `wasi:http/handler`, which the kernel links for no
@@ -783,23 +785,16 @@ fn refusal(definition: &Definition) -> Option<Refusal> {
         return Some(Refusal::Sockets);
     }
     let imports = &definition.world.imports;
-    let handler = interface::unversioned(interface::http::HANDLER);
-    if imports
-        .iter()
-        .any(|import| interface::unversioned(import) == handler)
-    {
+    if (imports.iter()).any(|import| import.eq_ignore_version(&interface::http::HANDLER)) {
         return Some(Refusal::Handler);
     }
-    let internal = |import: &&String| {
-        import.starts_with("locket:")
-            && !OPEN
-                .iter()
-                .any(|open| interface::unversioned(open) == interface::unversioned(import))
+    let internal = |import: &&Interface| {
+        import.namespace() == "locket" && !OPEN.iter().any(|open| open.eq_ignore_version(import))
     };
     if let Some(import) = imports.iter().find(internal) {
         return Some(Refusal::Import(import.clone()));
     }
-    let lockets = |export: &&String| export.starts_with("locket:");
+    let lockets = |export: &&Interface| export.namespace() == "locket";
     if let Some(export) = definition.world.exports.iter().find(lockets) {
         return Some(Refusal::Export(export.clone()));
     }
@@ -960,8 +955,9 @@ fn routed(declaration: &Declaration) -> Result<(), Error> {
                 host: host.clone(),
             });
         }
-        let routed = |interface: &&String| {
-            interface.starts_with("wasi:") || declaration.route(name.as_str(), interface).is_some()
+        let routed = |interface: &&Interface| {
+            interface.namespace() == "wasi"
+                || declaration::route(&declaration.components, name, interface).is_some()
         };
         let instance = &component.instance;
         if instance.source != declaration::Source::Native
@@ -1000,7 +996,7 @@ mod tests {
     use schema::provider::dns::Kind;
     use schema::provider::machine::Ports;
     use schema::secrets::{ITEM, Secrets};
-    use schema::{Event as _, Hostname, Name, OPERATOR, Retention, TopicName, native};
+    use schema::{Event as _, Hostname, Interface, Name, OPERATOR, Retention, TopicName, native};
 
     use proptest::collection::{btree_set, vec};
     use proptest::prelude::*;
@@ -1190,8 +1186,11 @@ mod tests {
     fn an_app_that_imports_wasi_http_handler_is_refused() {
         let mut fixture = Fixture::new();
         let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
-        let handler = interface::http::HANDLER.to_owned();
-        flake.definition.world.imports.push(handler);
+        flake
+            .definition
+            .world
+            .imports
+            .push(interface::http::HANDLER);
         let refused = fixture.declare().expect_err("refused");
         assert_matches!(
             &refused,
@@ -1216,8 +1215,8 @@ mod tests {
         for import in internal {
             let mut fixture = Fixture::new();
             let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
-            flake.definition.world.imports.push(import.to_owned());
-            let refused = Refusal::Import(import.to_owned());
+            flake.definition.world.imports.push(import.clone());
+            let refused = Refusal::Import(import.clone());
             assert_matches!(
                 fixture.declare(),
                 Err(Error::Refused { component, grant }) if component == SITE && grant == refused,
@@ -1227,7 +1226,7 @@ mod tests {
         let mut fixture = Fixture::new();
         let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
         let open = [interface::database::DATABASE, interface::kernel::IDENTITY];
-        (flake.definition.world.imports).extend(open.map(str::to_owned));
+        (flake.definition.world.imports).extend(open);
         assert_matches!(fixture.declare(), Ok(_));
     }
 
@@ -1235,7 +1234,7 @@ mod tests {
     fn an_app_exports_none_of_lockets_interfaces() {
         let mut fixture = Fixture::new();
         let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
-        let shell = interface::shell::SHELL.to_owned();
+        let shell = interface::shell::SHELL;
         flake.definition.world.exports.push(shell.clone());
         assert_matches!(
             fixture.declare(),
@@ -1351,7 +1350,7 @@ mod tests {
     #[test]
     fn an_import_is_routed_to_one_exporter() {
         let mut fixture = Fixture::new();
-        let interface = "test:absent/absent@1.0.0".to_owned();
+        let interface = Interface::from_static("test:absent/absent@1.0.0");
         let nixos = fixture.release.get_mut(&NIXOS).expect("nixos");
         nixos.world.imports.push(interface.clone());
         assert_matches!(

@@ -11,7 +11,7 @@ use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use kernel::{Handle, Message, State};
 use schema::database::{Body, Expected, Hash, Item, Offset, Put, Record, Start};
-use schema::{Error, Principal, Site, TopicName, interface};
+use schema::{Error, Interface, Principal, Site, TopicName, interface};
 use tokio::sync::{oneshot, watch};
 use wasmtime::StoreContextMut;
 use wasmtime::component::{
@@ -61,24 +61,21 @@ impl kernel::Native for Database {
     fn handle(
         &self,
         from: Principal,
-        interface: &str,
+        interface: &Interface,
         function: &str,
         message: Message,
     ) -> BoxFuture<'static, schema::Result<Message>> {
         let (database, interface, function) =
-            (self.clone(), interface.to_owned(), function.to_owned());
+            (self.clone(), interface.clone(), function.to_owned());
         Box::pin(async move {
-            let serves = |export| interface::serves(export, &interface);
-            match interface.as_str() {
-                _ if serves(interface::database::PEER) => {
-                    serve::handle(&database.shared, &from, &function, message).await
-                }
-                _ if serves(interface::database::DATABASE) => {
-                    serve::operation(&database.client(from), &function, message).await
-                }
-                interface => Err(Error::Reject(format!(
+            if interface::database::PEER.serves(&interface) {
+                serve::handle(&database.shared, &from, &function, message).await
+            } else if interface::database::DATABASE.serves(&interface) {
+                serve::operation(&database.client(from), &function, message).await
+            } else {
+                Err(Error::Reject(format!(
                     "`database` does not handle `{interface}`"
-                ))),
+                )))
             }
         })
     }

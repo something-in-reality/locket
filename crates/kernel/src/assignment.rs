@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use schema::declaration::{self, Component, Declaration};
-use schema::{Name, interface, native};
+use schema::{Interface, Name, native};
 
 /// The components a kernel runs, and the target of each of their imports.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -18,7 +18,7 @@ pub(crate) struct Assignment {
     /// The components the kernel runs, by name.
     pub(crate) components: BTreeMap<Name, Component>,
     /// The target of each import that a route binds, by component and interface.
-    routes: BTreeMap<(Name, String), Route>,
+    routes: BTreeMap<Name, BTreeMap<Interface, Route>>,
 }
 
 /// The target of an import: the component that serves it, and where.
@@ -83,19 +83,20 @@ impl Assignment {
     fn routed(
         components: BTreeMap<Name, Component>,
         reachable: &BTreeMap<Name, Component>,
-        at: impl Fn(&str) -> At,
+        at: impl Fn(&Name) -> At,
     ) -> Assignment {
-        let mut routes = BTreeMap::new();
+        let mut routes: BTreeMap<Name, BTreeMap<Interface, Route>> = BTreeMap::new();
         for (name, component) in &components {
             for interface in &component.instance.world.imports {
                 let Some(target) = declaration::route(reachable, name, interface) else {
                     continue;
                 };
                 let route = Route {
-                    target: target.parse().expect("a component's key is a name"),
+                    target: target.clone(),
                     at: at(target),
                 };
-                routes.insert((name.clone(), interface.clone()), route);
+                let routed = routes.entry(name.clone()).or_default();
+                routed.insert(interface.clone(), route);
             }
         }
         Assignment { components, routes }
@@ -103,17 +104,17 @@ impl Assignment {
 
     /// Returns the target of the import `interface` of the component `component`, if a route
     /// binds it.
-    pub(crate) fn route(&self, component: &Name, interface: &str) -> Option<&Route> {
-        self.routes.get(&(component.clone(), interface.to_owned()))
+    pub(crate) fn route(&self, component: &Name, interface: &Interface) -> Option<&Route> {
+        self.routes.get(component)?.get(interface)
     }
 
     /// Returns the target of the import of the component `component` that `export`, an interface
-    /// the kernel serves at its own version, serves ([`interface::serves`]): an import of that
+    /// the kernel serves at its own version, serves ([`Interface::serves`]): an import of that
     /// version or an earlier compatible one, if a route binds it.
-    pub(crate) fn served(&self, component: &Name, export: &str) -> Option<&Route> {
+    pub(crate) fn served(&self, component: &Name, export: &Interface) -> Option<&Route> {
         let imports = &self.components.get(component)?.instance.world.imports;
         (imports.iter())
-            .filter(|import| interface::serves(export, import))
+            .filter(|import| export.serves(import))
             .find_map(|import| self.route(component, import))
     }
 }
@@ -127,7 +128,7 @@ mod tests {
     use super::*;
 
     /// The interface `callee` exports and `caller` imports.
-    const CALL: &str = "test:call/call@1.0.0";
+    const CALL: Interface = Interface::from_static("test:call/call@1.0.0");
 
     /// Returns a WebAssembly component from the release with `world`, on `hosts`.
     fn component(world: World, hosts: &[Name]) -> Component {
@@ -149,7 +150,7 @@ mod tests {
     /// Returns `caller`, which imports [`CALL`] and `locket:database`, on `hosts`.
     fn caller(hosts: &[Name]) -> (Name, Component) {
         let world = World {
-            imports: vec![CALL.to_owned(), DATABASE.to_owned()],
+            imports: vec![CALL, DATABASE],
             exports: Vec::new(),
         };
         (Name::from_static("caller"), component(world, hosts))
@@ -159,7 +160,7 @@ mod tests {
     fn callee(hosts: &[Name]) -> (Name, Component) {
         let world = World {
             imports: Vec::new(),
-            exports: vec![CALL.to_owned()],
+            exports: vec![CALL],
         };
         (Name::from_static("callee"), component(world, hosts))
     }
@@ -178,7 +179,7 @@ mod tests {
     /// [`CALL`].
     fn delivered(declaration: &Declaration, host: &Name) -> At {
         let assignment = Assignment::of(declaration, host);
-        let route = assignment.route(&caller(&[]).0, CALL).expect("a route");
+        let route = assignment.route(&caller(&[]).0, &CALL).expect("a route");
         assert_eq!(route.target.as_str(), "callee");
         route.at.clone()
     }
@@ -220,7 +221,8 @@ mod tests {
         let mut declaration = calling(&[CLOUD]);
         let callee = callee(&[]).0;
         let exporter = declaration.components.get_mut(&callee).expect("the callee");
-        exporter.instance.world.exports = vec!["test:call/call@1.2.0".to_owned()];
+        let later = Interface::from_static("test:call/call@1.2.0");
+        exporter.instance.world.exports = vec![later.clone()];
         let assignment = Assignment::of(&declaration, &CLOUD);
         let caller = caller(&[]).0;
         let served = |export| {
@@ -228,8 +230,9 @@ mod tests {
                 .served(&caller, export)
                 .map(|route| &route.target)
         };
-        assert_eq!(served("test:call/call@1.2.0"), Some(&callee));
-        assert_eq!(served("test:call/call@2.0.0"), None);
+        assert_eq!(served(&later), Some(&callee));
+        let incompatible = Interface::from_static("test:call/call@2.0.0");
+        assert_eq!(served(&incompatible), None);
     }
 
     #[test]
@@ -245,9 +248,11 @@ mod tests {
         ];
         expected.sort_unstable();
         assert_eq!(names, expected);
-        let called = assignment.route(&caller(&[]).0, CALL).expect("a route");
+        let called = assignment.route(&caller(&[]).0, &CALL).expect("a route");
         assert_eq!((called.target.as_str(), &called.at), ("callee", &At::Here));
-        let stored = assignment.route(&caller(&[]).0, DATABASE).expect("a route");
+        let stored = assignment
+            .route(&caller(&[]).0, &DATABASE)
+            .expect("a route");
         assert_eq!((&stored.target, &stored.at), (&native::DATABASE, &At::Here));
     }
 

@@ -17,6 +17,8 @@ use wit_parser::{Docs, Function, InterfaceId, Resolve, Type, TypeDefKind, TypeOw
 pub(crate) struct Types<'a> {
     /// The trait `Request`.
     pub(crate) request: &'a str,
+    /// The type `Interface`.
+    pub(crate) interface: &'a str,
     /// The module in which bindgen generates the types of the WIT.
     pub(crate) bindings: &'a str,
     /// The WIT types defined elsewhere, by interface at any version and name, with the Rust type
@@ -72,10 +74,12 @@ impl Types<'_> {
         write!(
             code,
             "\nimpl {} for {name} {{\n    \
-             const INTERFACE: &'static str = {id:?};\n    \
+             const INTERFACE: {interface} = {interface}::from_static({id:?});\n    \
              const FUNCTION: &'static str = {:?};\n    \
              type Response = {response};\n}}\n\n",
-            self.request, function.name,
+            self.request,
+            function.name,
+            interface = self.interface,
         )
         .expect("a string is written");
         code

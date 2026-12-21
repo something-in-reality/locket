@@ -39,7 +39,7 @@ use schema::declaration::{self, Source, WASM};
 use schema::interface::cli::RUN;
 use schema::interface::http::{CLIENT, HANDLER};
 use schema::kernel::{self, Ended};
-use schema::{Error, Name, Result};
+use schema::{Error, Interface, Name, Result};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_util::task::AbortOnDropHandle;
 use wasmtime::component::types::ComponentItem;
@@ -57,7 +57,7 @@ use crate::inner::Inner;
 use crate::refused::Refused;
 use crate::state::State;
 use crate::web::{self, HttpRequest, HttpResponse};
-use crate::{engine, link, names, state};
+use crate::{engine, link, state};
 
 /// The longest wait between two instances. If an instance ran longer than this, [`WAITS`]
 /// starts over.
@@ -172,7 +172,7 @@ impl Jobs {
     /// Calls `function` of the export that serves an import of `interface` with `request`.
     pub(crate) async fn export(
         &self,
-        interface: String,
+        interface: Interface,
         function: String,
         request: Message<Vec<u8>>,
     ) -> Result<Message<Vec<u8>>> {
@@ -180,7 +180,7 @@ impl Jobs {
         self.call(move |accessor, exports| {
             Box::pin(async move {
                 let exported = exports.funcs.iter().find(|((exported, called), _)| {
-                    *called == function && schema::interface::serves(exported, &interface)
+                    *called == function && exported.serves(&interface)
                 });
                 let Some((_, &func)) = exported else {
                     let refused = Refused::Unhandled {
@@ -336,7 +336,7 @@ impl Placed {
     ///
     /// Returns [`Refused::Unready`] for an interface that the next slot's world exports and the
     /// serving slot's does not: the request is answered once the next slot's instance runs.
-    pub(crate) fn jobs(&self, interface: &str) -> std::result::Result<Jobs, Refused> {
+    pub(crate) fn jobs(&self, interface: &Interface) -> std::result::Result<Jobs, Refused> {
         let exports = |slot: &Slot| slot.instance.world.exports(interface);
         match &self.next {
             Some(next) if exports(next) && !exports(&self.serving) => Err(Refused::Unready {
@@ -378,9 +378,9 @@ impl Shown {
 }
 
 /// An instance's exports: each function of an exported interface, keyed by the interface and
-/// function names, its `wasi:http/handler` and its `wasi:http/client`.
+/// the function's name, its `wasi:http/handler` and its `wasi:http/client`.
 pub(crate) struct Exports {
-    funcs: HashMap<(String, String), Func>,
+    funcs: HashMap<(Interface, String), Func>,
     http: Option<Arc<Proxy>>,
     client: Option<Arc<web::Exported>>,
 }
@@ -555,7 +555,8 @@ fn file(inner: &Inner, name: &Name, source: &Source) -> std::result::Result<Path
     }
 }
 
-/// Returns the exports of `instance`, an instance of `component` in `store`.
+/// Returns the exports of `instance`, an instance of `component` in `store`. An export that is
+/// not an interface of a package is not one a request can name, and is left out.
 fn exports(
     component: &wasmtime::component::Component,
     instance: Instance,
@@ -564,19 +565,22 @@ fn exports(
     let engine = component.engine();
     let mut funcs = HashMap::new();
     let (mut http, mut client) = (None, None);
-    for (interface, export) in component.component_type().exports(engine) {
+    for (name, export) in component.component_type().exports(engine) {
         let ComponentItem::ComponentInstance(exported) = export.ty else {
             continue;
         };
-        if names::same(interface, HANDLER) {
+        let Ok(interface) = name.parse::<Interface>() else {
+            continue;
+        };
+        if interface.eq_ignore_version(&HANDLER) {
             http = Some(Arc::new(Proxy::P3(Service::new(&mut *store, &instance)?)));
         }
-        if names::same(interface, CLIENT) {
+        if interface.eq_ignore_version(&CLIENT) {
             client = Some(Arc::new(web::Exported::new(&mut *store, &instance)?));
         }
         let index = component
-            .get_export_index(None, interface)
-            .ok_or_else(|| format_err!("no export `{interface}`"))?;
+            .get_export_index(None, name)
+            .ok_or_else(|| format_err!("no export `{name}`"))?;
         for (function, item) in exported.exports(engine) {
             if !matches!(item.ty, ComponentItem::ComponentFunc(_)) {
                 continue;
@@ -585,7 +589,7 @@ fn exports(
                 .get_export_index(Some(&index), function)
                 .and_then(|index| instance.get_func(&mut *store, index))
                 .ok_or_else(|| format_err!("no function `{interface}/{function}`"))?;
-            funcs.insert((interface.to_owned(), function.to_owned()), func);
+            funcs.insert((interface.clone(), function.to_owned()), func);
         }
     }
     Ok(Exports {
@@ -611,7 +615,7 @@ async fn serve(
     let run = exports
         .funcs
         .iter()
-        .find(|((interface, function), _)| names::same(interface, RUN) && function == "run");
+        .find(|((interface, function), _)| interface.eq_ignore_version(&RUN) && function == "run");
     let run = run.map(|(_, &run)| run);
     let mut ran = pin!(
         async move {

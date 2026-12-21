@@ -14,7 +14,6 @@
 //! exports it, and [`admits`] returns whether a principal may send a request for an interface to
 //! a component. Every kernel makes routing and admission decisions with these functions only.
 //!
-//! [`route`]: Declaration::route
 //! [`admits`]: Declaration::admits
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,8 +31,8 @@ use zeroize::Zeroizing;
 use crate::database::{Hash, Put};
 use crate::edge::Destination;
 use crate::{
-    Event, Hostname, Name, ParseError, Placement, Principal, Result, Retention, Site, TopicName,
-    nix,
+    Event, Hostname, Interface, Name, ParseError, Placement, Principal, Result, Retention, Site,
+    TopicName, nix,
 };
 
 /// The format of the [`Declaration`] this crate reads and writes: the `format` of each
@@ -554,17 +553,17 @@ pub enum Source {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct World {
     /// The imported interfaces.
-    pub imports: Vec<String>,
+    pub imports: Vec<Interface>,
     /// The exported interfaces.
-    pub exports: Vec<String>,
+    pub exports: Vec<Interface>,
 }
 
 impl World {
     /// Returns whether the world exports an interface that serves an import of `interface`
-    /// ([`interface::serves`](crate::interface::serves)).
+    /// ([`Interface::serves`]).
     #[must_use]
-    pub fn exports(&self, interface: &str) -> bool {
-        (self.exports.iter()).any(|export| crate::interface::serves(export, interface))
+    pub fn exports(&self, interface: &Interface) -> bool {
+        (self.exports.iter()).any(|export| export.serves(interface))
     }
 }
 
@@ -742,34 +741,13 @@ impl Declaration {
         stored.is_none_or(|stored| self.serial > stored)
     }
 
-    /// Returns the components to which a route may bind the import of `interface` by
-    /// `component` ([`routes`]).
-    fn routes(&self, component: &str, interface: &str) -> Vec<&str> {
-        routes(&self.components, component, interface)
-    }
-
-    /// Returns the one component of `host` that exports `interface` ([`exporter`]).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Unexported`] if none or several do.
-    pub fn exporter(&self, host: &Name, interface: &str) -> Result<&Name, Unexported> {
-        exporter(&self.components, host, interface)
-    }
-
-    /// Returns the single component that serves `interface` to `component`, whose world imports
-    /// it ([`route`]).
-    pub fn route(&self, component: &str, interface: &str) -> Option<&str> {
-        route(&self.components, component, interface)
-    }
-
     /// Returns the host that serves a request for `component` sent from the host `from`, or from
     /// the operator's site if `from` is `None`: `from` if the component runs there, otherwise the
     /// component's first host that makes the platform of `from` ([`Declaration::makes`]),
     /// otherwise its first host.
     ///
     /// Returns `None` for a component that no host runs.
-    pub fn host<'a>(&'a self, component: &str, from: Option<&'a Name>) -> Option<&'a Name> {
+    pub fn host<'a>(&'a self, component: &Name, from: Option<&'a Name>) -> Option<&'a Name> {
         let component = self.components.get(component)?;
         if let Some(from) = from
             && component.runs_on(from)
@@ -843,20 +821,17 @@ impl Declaration {
     /// `target` exports it, that is, if a route binds its import to `target`. An interface that
     /// `target` also imports at any version, such as `locket:database/peer`, is one between the
     /// instances of `target`: only `target` itself may send it.
-    pub fn admits(&self, principal: &Principal, target: &str, interface: &str) -> bool {
+    pub fn admits(&self, principal: &Principal, target: &Name, interface: &Interface) -> bool {
         match principal {
             Principal::Operator => true,
             Principal::Component(placement) => {
-                let unversioned = crate::interface::unversioned(interface);
                 let peers = |target: &Component| {
                     let mut imports = target.instance.world.imports.iter();
-                    imports.any(|import| crate::interface::unversioned(import) == unversioned)
+                    imports.any(|import| import.eq_ignore_version(interface))
                 };
                 self.places(placement)
-                    && self
-                        .routes(&placement.component, interface)
-                        .contains(&target)
-                    && (placement.component == target
+                    && routes(&self.components, &placement.component, interface).contains(&target)
+                    && (placement.component == *target
                         || !self.components.get(target).is_some_and(peers))
             }
         }
@@ -995,8 +970,8 @@ pub enum Unexported {
     Absent {
         /// The host.
         host: Name,
-        /// The interface, with its version.
-        interface: String,
+        /// The interface.
+        interface: Interface,
     },
     /// Several components of the host export the interface, so a request for it cannot tell
     /// which one is meant, and is sent to none.
@@ -1004,8 +979,8 @@ pub enum Unexported {
     Several {
         /// The host.
         host: Name,
-        /// The interface, with its version.
-        interface: String,
+        /// The interface.
+        interface: Interface,
         /// The components that export it, by name.
         exporters: Vec<Name>,
     },
@@ -1020,7 +995,7 @@ pub enum Unexported {
 pub fn exporter<'a>(
     components: &'a BTreeMap<Name, Component>,
     host: &Name,
-    interface: &str,
+    interface: &Interface,
 ) -> Result<&'a Name, Unexported> {
     let exports = |component: &Component| {
         component.runs_on(host) && component.instance.world.exports(interface)
@@ -1032,22 +1007,25 @@ pub fn exporter<'a>(
         [exporter] => Ok(exporter),
         [] => Err(Unexported::Absent {
             host: host.clone(),
-            interface: interface.to_owned(),
+            interface: interface.clone(),
         }),
         _ => Err(Unexported::Several {
             host: host.clone(),
-            interface: interface.to_owned(),
+            interface: interface.clone(),
             exporters: exporters.into_iter().cloned().collect(),
         }),
     }
 }
 
 /// Returns the components of `components` whose world exports `interface`.
-fn exporters<'a>(components: &'a BTreeMap<Name, Component>, interface: &str) -> Vec<&'a str> {
+fn exporters<'a>(
+    components: &'a BTreeMap<Name, Component>,
+    interface: &Interface,
+) -> Vec<&'a Name> {
     components
         .iter()
         .filter(|(_, component)| component.instance.world.exports(interface))
-        .map(|(name, _)| name.as_str())
+        .map(|(name, _)| name)
         .collect()
 }
 
@@ -1055,10 +1033,10 @@ fn exporters<'a>(components: &'a BTreeMap<Name, Component>, interface: &str) -> 
 /// by `component`: the components that export it, if `component`'s world imports it.
 fn routes<'a>(
     components: &'a BTreeMap<Name, Component>,
-    component: &str,
-    interface: &str,
-) -> Vec<&'a str> {
-    let imports = |component: &Component| lists(&component.instance.world.imports, interface);
+    component: &Name,
+    interface: &Interface,
+) -> Vec<&'a Name> {
+    let imports = |component: &Component| component.instance.world.imports.contains(interface);
     if components.get(component).is_some_and(imports) {
         exporters(components, interface)
     } else {
@@ -1074,18 +1052,13 @@ fn routes<'a>(
 /// chooses.
 pub fn route<'a>(
     components: &'a BTreeMap<Name, Component>,
-    component: &str,
-    interface: &str,
-) -> Option<&'a str> {
+    component: &Name,
+    interface: &Interface,
+) -> Option<&'a Name> {
     match routes(components, component, interface)[..] {
         [exporter] => Some(exporter),
         _ => None,
     }
-}
-
-/// Returns whether `interfaces` lists `interface`.
-fn lists(interfaces: &[String], interface: &str) -> bool {
-    interfaces.iter().any(|listed| listed == interface)
 }
 
 #[cfg(test)]
@@ -1140,7 +1113,7 @@ mod tests {
             instance: Instance {
                 source: Source::Release,
                 world: World {
-                    imports: vec![HTTP_HANDLER.to_owned()],
+                    imports: vec![HTTP_HANDLER],
                     exports: Vec::new(),
                 },
                 ..site.instance.clone()
@@ -1283,38 +1256,39 @@ mod tests {
     #[test]
     fn a_route_binds_an_import_to_its_one_exporter() {
         let mut declaration = declaration();
-        let database = interface::database::DATABASE;
-        assert_eq!(
-            declaration.route(&KERNEL, database),
-            Some(DATABASE.as_str())
-        );
-        assert_eq!(declaration.route(&SITE, database), None);
+        let database = &interface::database::DATABASE;
+        let routed = |declaration: &Declaration, component: &Name| -> Option<Name> {
+            route(&declaration.components, component, database).cloned()
+        };
+        assert_eq!(routed(&declaration, &KERNEL), Some(DATABASE));
+        assert_eq!(routed(&declaration, &SITE), None);
         let exporter = declaration.components[&DATABASE].clone();
         declaration
             .components
             .insert(Name::from_static("another"), exporter);
-        assert_eq!(declaration.route(&KERNEL, database), None);
+        assert_eq!(routed(&declaration, &KERNEL), None);
     }
 
     #[test]
     fn a_hosts_exporter_of_an_interface_is_its_one_component_that_exports_it() {
-        let shell = interface::shell::SHELL;
+        let shell = &interface::shell::SHELL;
         let mut declaration = declaration();
         let site = declaration
             .components
             .get_mut(&SITE)
             .expect("the app `site`");
-        site.instance.world.exports.push(shell.to_owned());
-        assert_matches!(declaration.exporter(&CLOUD, shell), Ok(name) if *name == SITE);
+        site.instance.world.exports.push(shell.clone());
+        let components = &declaration.components;
+        assert_matches!(exporter(components, &CLOUD, shell), Ok(name) if *name == SITE);
         assert_matches!(
-            declaration.exporter(&LAPTOP, shell),
+            exporter(components, &LAPTOP, shell),
             Err(Unexported::Absent { host, .. }) if host == LAPTOP
         );
         let blog = Name::from_static("blog");
         let other = declaration.components[&SITE].clone();
         declaration.components.insert(blog.clone(), other);
         assert_matches!(
-            declaration.exporter(&CLOUD, shell),
+            exporter(&declaration.components, &CLOUD, shell),
             Err(Unexported::Several { host, exporters, .. })
                 if host == CLOUD && exporters == [blog, SITE]
         );
@@ -1323,24 +1297,26 @@ mod tests {
     #[test]
     fn a_route_binds_an_import_to_an_export_of_its_version_or_a_later_compatible_one() {
         let mut declaration = declaration();
-        let imports = ["1.0.0", "1.2.0", "1.3.0", "2.0.0"].map(|at| format!("test:x/y@{at}"));
+        let imports = ["1.0.0", "1.2.0", "1.3.0", "2.0.0"].map(|at| {
+            let import = format!("test:x/y@{at}");
+            import.parse::<Interface>().expect("an interface")
+        });
         let components = &mut declaration.components;
         let exporter = components.get_mut(&DATABASE).expect("the database");
-        exporter.instance.world.exports = vec!["test:x/y@1.2.0".to_owned()];
+        exporter.instance.world.exports = vec![Interface::from_static("test:x/y@1.2.0")];
         let importer = components.get_mut(&SITE).expect("the app");
         importer.instance.world.imports = imports.to_vec();
         let routed = imports
             .each_ref()
-            .map(|import| declaration.route(&SITE, import));
-        let database = DATABASE;
-        let exporter = Some(database.as_str());
+            .map(|import| route(&declaration.components, &SITE, import));
+        let exporter = Some(&DATABASE);
         assert_eq!(routed, [exporter, exporter, None, None]);
     }
 
     #[test]
     fn a_component_is_admitted_by_its_import_at_its_site_to_a_component_that_exports_it() {
         let mut declaration = declaration();
-        let database = interface::database::DATABASE;
+        let database = &interface::database::DATABASE;
         let at = |site: Name| {
             Principal::Component(Placement {
                 component: SITE,
@@ -1352,7 +1328,7 @@ mod tests {
             "not imported"
         );
         let site = declaration.components.get_mut(&SITE).expect("the app");
-        site.instance.world.imports.push(database.to_owned());
+        site.instance.world.imports.push(database.clone());
         assert!(declaration.admits(&at(CLOUD), &DATABASE, database));
         assert!(
             !declaration.admits(&at(LAPTOP), &DATABASE, database),
@@ -1367,9 +1343,9 @@ mod tests {
     #[test]
     fn an_interface_its_target_also_imports_is_admitted_from_the_target_alone() {
         let mut declaration = declaration();
-        let peer = interface::database::PEER;
+        let peer = &interface::database::PEER;
         let site = declaration.components.get_mut(&SITE).expect("the app");
-        site.instance.world.imports.push(peer.to_owned());
+        site.instance.world.imports.push(peer.clone());
         let on_cloud = |component: Name| {
             Principal::Component(Placement {
                 component,
@@ -1378,20 +1354,21 @@ mod tests {
         };
         assert!(!declaration.admits(&on_cloud(SITE), &DATABASE, peer));
         assert!(declaration.admits(&on_cloud(DATABASE), &DATABASE, peer));
-        let database = interface::database::DATABASE;
+        let database = &interface::database::DATABASE;
         assert!(declaration.admits(&on_cloud(KERNEL), &DATABASE, database));
     }
 
     #[test]
     fn an_interface_its_target_also_imports_is_admitted_from_the_target_alone_at_any_version() {
         let mut declaration = declaration();
-        let earlier = interface::database::PEER;
+        let earlier = &interface::database::PEER;
         let (name, at) = earlier
             .split_once('@')
             .expect("an interface with its version");
         let mut version = semver::Version::parse(at).expect("a version");
         version.patch += 1;
-        let later = &format!("{name}@{version}");
+        let later = &format!("{name}@{version}").parse::<Interface>();
+        let later = later.as_ref().expect("an interface");
         let target = declaration
             .components
             .get_mut(&DATABASE)
@@ -1402,14 +1379,15 @@ mod tests {
             listed.push(later.clone());
         }
         let site = declaration.components.get_mut(&SITE).expect("the app");
-        site.instance.world.imports.push(earlier.to_owned());
+        site.instance.world.imports.push(earlier.clone());
         let on_cloud = |component: Name| {
             Principal::Component(Placement {
                 component,
                 site: Site::Host(CLOUD),
             })
         };
-        assert_eq!(declaration.route(&SITE, earlier), Some(DATABASE.as_str()));
+        let routed = route(&declaration.components, &SITE, earlier);
+        assert_eq!(routed, Some(&DATABASE));
         assert!(!declaration.admits(&on_cloud(SITE), &DATABASE, earlier));
         assert!(declaration.admits(&on_cloud(DATABASE), &DATABASE, later));
     }
@@ -1440,7 +1418,8 @@ mod tests {
         assert_eq!(declaration.host(&SITE, Some(&GUEST)), Some(&CLOUD));
         assert_eq!(declaration.host(&SITE, Some(&elsewhere)), Some(&LAPTOP));
         assert_eq!(declaration.host(&SITE, None), Some(&LAPTOP));
-        assert_eq!(declaration.host("unplaced", Some(&GUEST)), None);
+        let unplaced = Name::from_static("unplaced");
+        assert_eq!(declaration.host(&unplaced, Some(&GUEST)), None);
     }
 
     #[test]

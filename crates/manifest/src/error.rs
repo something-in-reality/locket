@@ -4,7 +4,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use schema::edge::Conflict;
-use schema::{Hostname, Name, ParseError, TopicName};
+use schema::{Hostname, Interface, Name, ParseError, TopicName};
 
 use crate::{SecretFile, SecretName};
 
@@ -234,7 +234,7 @@ pub enum Error {
         /// The component.
         component: Name,
         /// The interface it imports.
-        interface: String,
+        interface: Interface,
     },
     /// A component runs on a host that the locket does not declare.
     #[error("`{component}` is placed on unknown host `{host}`")]
@@ -330,10 +330,10 @@ pub enum Refusal {
     Handler,
     /// An app's import of one of locket's interfaces other than `locket:database/database` and
     /// `locket:kernel/identity`.
-    Import(String),
+    Import(Interface),
     /// An app's export of one of locket's interfaces, which would receive requests meant for a
     /// release component, such as the operator's shell.
-    Export(String),
+    Export(Interface),
     /// A grant to an app to write one of locket's topics.
     Write(TopicName),
 }

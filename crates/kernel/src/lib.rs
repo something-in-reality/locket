@@ -48,7 +48,7 @@
 //! socket. `locket:kernel/identity` is the kernel's, as is `locket:kernel/proc`, which only an
 //! instance granted `unsafe` links. An interface routed to a registered native
 //! component is linked by it ([`Native::add_to_linker`]). Any other interface is linked to the
-//! target of its route ([`Declaration::route`]), using only the component's types; a component
+//! target of its route ([`route`]), using only the component's types; a component
 //! that imports an interface it exports reaches its own instance on the host that each request's
 //! first value names. `wasi:http` is carried, not sent: `locket:kernel/apps`, which a kernel
 //! serves to the components of its own host, reaches the `wasi:http/handler` of the app it names,
@@ -102,7 +102,7 @@
 //! ```
 //!
 //! [`Declaration::admits`]: schema::declaration::Declaration::admits
-//! [`Declaration::route`]: schema::declaration::Declaration::route
+//! [`route`]: schema::declaration::route
 //! [`Source`]: schema::declaration::Source
 
 use std::collections::BTreeMap;

@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use crate::declaration::{Component, Envelope, Grants, Instance, Mode, Source, World};
 use crate::kernel::{Diagnostic, Status};
-use crate::{Event, Name};
+use crate::{Event, Interface, Name};
 
 /// The kernel, on every host.
 pub const KERNEL: Name = Name::from_static("kernel");

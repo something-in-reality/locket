@@ -15,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use futures::future::BoxFuture;
 use schema::declaration::Declaration;
-use schema::{Error, Name, Principal};
+use schema::{Error, Interface, Name, Principal};
 use tokio::sync::watch;
 use wasmtime::component::Linker;
 use wasmtime_wasi::HostWallClock;
@@ -53,7 +53,7 @@ pub trait Native: Send + Sync + 'static {
     fn handle(
         &self,
         from: Principal,
-        interface: &str,
+        interface: &Interface,
         function: &str,
         message: Message,
     ) -> BoxFuture<'static, schema::Result<Message>>;
@@ -116,12 +116,17 @@ impl Handle {
     pub async fn send(
         &self,
         host: &Name,
-        interface: &str,
+        interface: &Interface,
         function: &str,
         message: Message,
     ) -> schema::Result<Message> {
         let inner = self.inner.upgrade().ok_or_else(stopped)?;
-        let head = inner.head(self.name.clone(), self.name.clone(), interface, function);
+        let head = inner.head(
+            self.name.clone(),
+            self.name.clone(),
+            interface.clone(),
+            function,
+        );
         inner.send(head, Some(host), message).await
     }
 
@@ -180,7 +185,7 @@ mod tests {
     use crate::assignment::Assignment;
 
     /// The interface [`Echo`] serves.
-    const ECHO: &str = "test:echo/echo@1.0.0";
+    const ECHO: Interface = Interface::from_static("test:echo/echo@1.0.0");
 
     /// A component that imports [`ECHO`], whose `ping` answers a `u32`.
     const CALLER: &str = r#"
@@ -194,7 +199,7 @@ mod tests {
     #[derive(Clone, Default)]
     struct Echo {
         kernel: Arc<Mutex<Option<Handle>>>,
-        handled: Arc<Mutex<Vec<(Principal, String, String)>>>,
+        handled: Arc<Mutex<Vec<(Principal, Interface, String)>>>,
     }
 
     impl Native for Echo {
@@ -203,7 +208,7 @@ mod tests {
         }
 
         fn add_to_linker(&self, linker: &mut Linker<State>) -> wasmtime::Result<()> {
-            let mut echo = linker.instance(ECHO)?;
+            let mut echo = linker.instance(&ECHO)?;
             echo.func_wrap("ping", |_, (): ()| Ok((7_u32,)))
         }
 
@@ -214,11 +219,11 @@ mod tests {
         fn handle(
             &self,
             from: Principal,
-            interface: &str,
+            interface: &Interface,
             function: &str,
             message: Message,
         ) -> BoxFuture<'static, schema::Result<Message>> {
-            let handled = (from, interface.to_owned(), function.to_owned());
+            let handled = (from, interface.clone(), function.to_owned());
             self.handled.lock().push(handled);
             Box::pin(async move { Ok(message) })
         }
@@ -244,8 +249,8 @@ mod tests {
             instance: Instance {
                 source: Source::Native,
                 world: World {
-                    imports: vec![ECHO.to_owned()],
-                    exports: vec![ECHO.to_owned()],
+                    imports: vec![ECHO],
+                    exports: vec![ECHO],
                 },
                 settings: BTreeMap::new(),
                 grants: Grants::default(),
@@ -265,7 +270,7 @@ mod tests {
             instance: Instance {
                 source: Source::Release,
                 world: World {
-                    imports: vec![ECHO.to_owned()],
+                    imports: vec![ECHO],
                     exports: Vec::new(),
                 },
                 ..exporter.instance.clone()
@@ -301,7 +306,7 @@ mod tests {
         use wasmtime_wasi_http::Error as HttpError;
 
         let mut fetcher = native(&[]);
-        fetcher.instance.world.imports.push(CLIENT.to_owned());
+        fetcher.instance.world.imports.push(CLIENT);
         fetcher.instance.grants.http = vec![Authority::from_static("example.org")];
         let directory = tempfile::tempdir().expect("a directory");
         let components = BTreeMap::from([(echo(), fetcher)]);
@@ -347,7 +352,7 @@ mod tests {
         fn handle(
             &self,
             _: Principal,
-            _: &str,
+            _: &Interface,
             _: &str,
             message: Message,
         ) -> BoxFuture<'static, schema::Result<Message>> {
@@ -428,7 +433,7 @@ mod tests {
         }
         let cloud = echoes[&CLOUD].kernel.lock().clone().expect("started");
         let message = Message::from(vec![1, 2, 3]);
-        let response = cloud.send(&GUEST, ECHO, "ping", message).await;
+        let response = cloud.send(&GUEST, &ECHO, "ping", message).await;
         assert_eq!(
             response.map(|response| response.value).ok(),
             Some(vec![1, 2, 3])
@@ -439,7 +444,7 @@ mod tests {
         });
         assert_eq!(
             *echoes[&GUEST].handled.lock(),
-            [(from, ECHO.to_owned(), "ping".to_owned())]
+            [(from, ECHO, "ping".to_owned())]
         );
     }
 }

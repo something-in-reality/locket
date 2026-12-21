@@ -12,7 +12,7 @@ use std::task::{Context, Poll};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use schema::declaration::Instance;
-use schema::{Name, interface};
+use schema::{Interface, Name, interface};
 use tokio::io::AsyncWrite;
 use wasmtime::component::{Linker, ResourceTable};
 use wasmtime::{ResourceLimiter, bail, format_err};
@@ -237,28 +237,29 @@ pub(crate) fn linker(
         proc::add_to_linker(&mut linker)?;
     }
     sockets::add_to_linker(&mut linker, &*inner.sockets, declared.grants.sockets)?;
-    for (import, item) in component.component_type().imports(engine) {
+    for (imported, item) in component.component_type().imports(engine) {
         if link::types_only(&item.ty, engine) {
-            linker.instance(import)?;
+            linker.instance(imported)?;
             continue;
         }
-        let listed = declared.world.imports.iter().any(|listed| listed == import);
-        if !(names::ungranted(import) || listed) {
-            bail!("`{import}` is not in its world");
-        }
-        if names::same(import, interface::kernel::PROC) && !declared.grants.r#unsafe {
+        let import = (imported.parse::<Interface>().ok())
+            .filter(|import| names::ungranted(import) || declared.world.imports.contains(import));
+        let Some(import) = import else {
+            bail!("`{imported}` is not in its world");
+        };
+        if import.eq_ignore_version(&interface::kernel::PROC) && !declared.grants.r#unsafe {
             return Err(proc::Ungranted.into());
         }
-        if names::served(import) {
+        if names::served(&import) {
             continue;
         }
         let route = assignment
-            .route(name, import)
+            .route(name, &import)
             .ok_or_else(|| format_err!("no one component exports `{import}`"))?;
         if inner.natives.contains_key(&route.target) {
             continue;
         }
-        link::link(&mut linker, component, import, inner.route(name, import))?;
+        link::link(&mut linker, component, &import, inner.route(name, &import))?;
     }
     Ok(linker)
 }

@@ -33,7 +33,7 @@ use identity::{Root, Seed};
 use kernel::{Kernel, Message};
 use manifest::{Flake, Manifest, Printed, Source};
 use schema::database::{Database as _, Put};
-use schema::declaration::{Component, Declaration, Envelope, Platform};
+use schema::declaration::{self, Component, Declaration, Envelope, Platform};
 use schema::interface::nix::COPY;
 use schema::kernel::Status;
 use schema::nix::{Add, Missing, StorePath};
@@ -795,7 +795,8 @@ async fn copy_to(
     builder: &Name,
     derivations: &BTreeSet<StorePath>,
 ) -> Result<()> {
-    let store = declaration.exporter(builder, COPY).map_err(Refusal::from)?;
+    let store = declaration::exporter(&declaration.components, builder, &COPY);
+    let store = store.map_err(Refusal::from)?;
     let derivations: Vec<StorePath> = derivations.iter().cloned().collect();
     let requisites = nix.requisites(&derivations).await?;
     let sender = native::KERNEL;

@@ -1,6 +1,7 @@
 //! The types that locket signs, logs and sends.
 //!
-//! This crate defines the [`Declaration`] and the routes derived from it;
+//! This crate defines the [`Declaration`] and the routes derived from it, between the
+//! [`Interface`]s that components import and export ([`interface`]);
 //! the [`TopicName`]s of the database and the [`Retention`] of each; the [`Principal`] of a
 //! request; the database's values and its typed topics ([`database`]); the [`Event`]s of locket's
 //! topics ([`certificate`], [`kernel`], [`nix`]); what the edges serve ([`edge`]); the requests
@@ -26,6 +27,7 @@ use serde::{Deserialize, Serialize};
 pub use declaration::retention;
 pub use hostname::Hostname;
 pub use identity::{self, Name};
+pub use interface::Interface;
 pub use report::Report;
 pub use topic::{Retention, TopicName};
 
@@ -49,6 +51,7 @@ pub mod database;
 pub mod declaration;
 pub mod edge;
 mod hostname;
+pub mod interface;
 pub mod kernel;
 pub mod native;
 pub mod nix;
@@ -61,45 +64,13 @@ pub mod test;
 mod topic;
 pub mod wire;
 
-/// The interfaces of locket's WIT root, each as a world names it, with its version: a module
-/// for each package, with a constant for each of its interfaces, generated from the WIT.
-pub mod interface {
-    include!(concat!(env!("OUT_DIR"), "/interface.rs"));
-
-    /// Returns whether an export of the interface `export` serves an import of `import`, each
-    /// named with its version, such as `locket:database/database@2.0.0`: both name one interface
-    /// of one package, and the export's version is compatible with the import's as Cargo's caret
-    /// requirement defines it. The major versions are equal, or below 1.0.0 the minor ones, and
-    /// the export's version is at least the import's, so an export may add functions to those an
-    /// import calls. A name without a version serves only itself.
-    pub fn serves(export: &str, import: &str) -> bool {
-        let (Some((exported, at)), Some((imported, wanted))) =
-            (export.split_once('@'), import.split_once('@'))
-        else {
-            return export == import;
-        };
-        let at = semver::Version::parse(at);
-        let wanted = semver::VersionReq::parse(&format!("^{wanted}"));
-        exported == imported && at.is_ok_and(|at| wanted.is_ok_and(|wanted| wanted.matches(&at)))
-    }
-
-    /// Returns `interface`, named with its version or without, without its version:
-    /// `locket:database/database` for `locket:database/database@2.0.0`.
-    #[must_use]
-    pub fn unversioned(interface: &str) -> &str {
-        interface
-            .split_once('@')
-            .map_or(interface, |(name, _)| name)
-    }
-}
-
 /// A call to one function of an interface, and the type of its response.
 ///
 /// Its value is sent as postcard; a stream it carries in either direction uses the wire format.
 pub trait Request: Serialize + DeserializeOwned + Schema + Send + 'static {
     /// The interface whose handler receives the request, as a world names it, such as
     /// `locket:kernel/host@3.0.0`.
-    const INTERFACE: &'static str;
+    const INTERFACE: Interface;
     /// The function of the interface that the request calls.
     const FUNCTION: &'static str;
     /// The handler's response.
@@ -471,22 +442,6 @@ mod tests {
         let decoded = decode::<E>(&encode(event));
         prop_assert_eq!(decoded.as_ref(), Ok(event));
         Ok(())
-    }
-
-    #[test]
-    fn an_export_serves_an_import_of_its_interface_at_an_earlier_compatible_version() {
-        use super::interface::serves;
-        assert!(serves("a:b/c@1.2.0", "a:b/c@1.0.0"));
-        assert!(serves("a:b/c@1.0.0", "a:b/c@1.0.0"));
-        assert!(!serves("a:b/c@1.0.0", "a:b/c@1.2.0"));
-        assert!(!serves("a:b/c@2.0.0", "a:b/c@1.0.0"));
-        assert!(!serves("a:b/d@1.2.0", "a:b/c@1.0.0"));
-        assert!(serves("wasi:http/handler@0.3.2", "wasi:http/handler@0.3.0"));
-        assert!(!serves(
-            "wasi:http/handler@0.4.0",
-            "wasi:http/handler@0.3.0"
-        ));
-        assert!(serves("a:b/c", "a:b/c"));
     }
 
     proptest! {

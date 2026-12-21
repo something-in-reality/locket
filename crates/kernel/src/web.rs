@@ -289,7 +289,7 @@ impl WasiHttpHooks for Client {
 ///
 /// Returns wasmtime's error if the interface is already defined.
 pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> {
-    linker.instance(APPS)?.func_wrap_concurrent(
+    linker.instance(&APPS)?.func_wrap_concurrent(
         "handle",
         |accessor: &Accessor<State>, (app, request): (String, Resource<Request>)| {
             Box::pin(async move {
@@ -311,10 +311,12 @@ pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> 
                     Err(code) => return Ok((Err(code),)),
                 };
                 let inner = accessor.with(|mut store| store.get().apps.inner.clone());
-                let delivered = match inner.upgrade() {
-                    Some(inner) => inner.app(&app, request).await,
-                    None => Err(Refused::Stopped.into()),
+                let delivered = async {
+                    let app: Name = app.parse()?;
+                    let inner = inner.upgrade().ok_or(Refused::Stopped)?;
+                    inner.app(&app, request).await
                 };
+                let delivered = delivered.await;
                 let response = match delivered {
                     Ok(response) => Ok(accessor.with(
                         |mut store| -> wasmtime::Result<Resource<Response>> {

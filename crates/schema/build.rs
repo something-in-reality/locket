@@ -1,8 +1,8 @@
 //! Generates, from locket's WIT root (`crates/locket/wit`), each name and request type the crate
 //! carries:
 //!
-//! - `interface.rs`: a module for each package of the root, with the name of each of its
-//!   interfaces as a constant, as a world names it with its version.
+//! - `interface.rs`: a module for each package of the root, with each of its interfaces as a
+//!   constant `Interface`, as a world names it with its version.
 //! - `<package>/<interface>.rs`: the request type of each function of the interfaces of the
 //!   packages of [`REQUESTS`], as [`requests`] writes them, in the module `<interface>_requests`,
 //!   whose items are re-exported by the module that includes the file.
@@ -33,6 +33,7 @@ const NATIVE: [(&str, &str); 2] = [("kernel", "../kernel"), ("database", "../dat
 /// carried beside the request's value, as each `stream` is.
 const TYPES: requests::Types<'static> = requests::Types {
     request: "crate::Request",
+    interface: "crate::Interface",
     bindings: "crate::provider::bindings",
     own: &[
         (
@@ -164,7 +165,7 @@ fn holds_resource(resolve: &Resolve, ty: &Type) -> bool {
     }
 }
 
-/// Returns the constant named after `interface` whose value is its name with its version.
+/// Returns the constant `Interface` named after `interface`, with its version.
 fn constant(resolve: &Resolve, interface: InterfaceId) -> String {
     let id = resolve.id_of(interface).expect("an interface of a package");
     let name = resolve.interfaces[interface]
@@ -172,7 +173,7 @@ fn constant(resolve: &Resolve, interface: InterfaceId) -> String {
         .as_deref()
         .expect("a named interface");
     format!(
-        "/// `{id}`.\npub const {}: &str = {id:?};\n",
+        "/// `{id}`.\npub const {}: super::Interface = super::Interface::from_static({id:?});\n",
         name.to_shouty_snake_case()
     )
 }
@@ -182,17 +183,18 @@ fn constant(resolve: &Resolve, interface: InterfaceId) -> String {
 fn world_function(resolve: &Resolve, world: WorldId, name: &str, directory: &str) -> String {
     let (imports, exports) = world::interfaces(resolve, world);
     let list = |names: Vec<String>| {
-        let quoted: Vec<String> = names.iter().map(|name| format!("{name:?}")).collect();
-        quoted.join(", ")
+        let interfaces: Vec<String> = (names.iter())
+            .map(|name| format!("Interface::from_static({name:?})"))
+            .collect();
+        interfaces.join(", ")
     };
     format!(
         "/// Returns the world of the native component `{name}`, as `crates/{}/world.wit`\n\
          /// declares it.\n\
          pub fn {name}() -> World {{\n    \
-         let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();\n    \
          World {{\n        \
-         imports: names(&[{}]),\n        \
-         exports: names(&[{}]),\n    \
+         imports: vec![{}],\n        \
+         exports: vec![{}],\n    \
          }}\n}}\n\n",
         directory.trim_start_matches("../"),
         list(imports),

@@ -88,7 +88,7 @@ impl Fixture {
         locket.apps.insert(SITE, app);
         let world = World {
             imports: Vec::new(),
-            exports: vec![HTTP_HANDLER.to_owned()],
+            exports: vec![HTTP_HANDLER],
         };
         let flake = Flake {
             built: schema::test::built("site", Platform::Aarch64Linux),

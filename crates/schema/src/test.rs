@@ -142,8 +142,8 @@ pub fn declaration() -> Declaration {
         instance: Instance {
             source: Source::Store(built("site", Platform::Aarch64Linux)),
             world: World {
-                imports: vec!["wasi:http/types@0.3.2".to_owned()],
-                exports: vec![HTTP_HANDLER.to_owned()],
+                imports: vec![crate::interface::http::TYPES],
+                exports: vec![HTTP_HANDLER],
             },
             settings: BTreeMap::new(),
             grants: Grants::default(),

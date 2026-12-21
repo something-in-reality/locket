@@ -73,7 +73,7 @@ impl Manifest<'_> {
         let accounts = accounts(locket);
         let zones: Vec<&Account> = (accounts.iter())
             .filter(|account| {
-                (release.get(&account.vendor)).is_some_and(|defined| defined.world.exports(DNS))
+                (release.get(&account.vendor)).is_some_and(|defined| defined.world.exports(&DNS))
             })
             .collect();
         // The zone that is the longest suffix of `name`.

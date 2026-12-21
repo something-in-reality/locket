@@ -442,8 +442,8 @@ mod tests {
         let packages = resolve.packages.iter().map(|(_, package)| package);
         let locket = packages.filter(|package| package.name.namespace == "locket");
         let interfaces = locket.flat_map(|package| package.interfaces.values().copied());
-        let apps = Some(schema::interface::kernel::APPS);
-        interfaces.filter(move |interface| resolve.id_of(*interface).as_deref() != apps)
+        let apps = schema::interface::kernel::APPS;
+        interfaces.filter(move |interface| resolve.id_of(*interface).as_deref() != Some(&*apps))
     }
 
     /// Returns the type that `id` refers to, following each `use` of it.
@@ -458,7 +458,7 @@ mod tests {
     fn every_function_of_locket_returns_a_component_error() {
         let resolve = &resolved();
         let types = interfaces(resolve).find(|interface| {
-            resolve.id_of(*interface).as_deref() == Some(schema::interface::kernel::TYPES)
+            resolve.id_of(*interface).as_deref() == Some(schema::interface::kernel::TYPES.as_str())
         });
         let error = resolve.interfaces[types.expect("locket:kernel/types")].types["error"];
         let returns_error = |result: Option<Type>| {

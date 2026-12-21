@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use schema::Name;
 use schema::declaration::{Declaration, World};
+use schema::interface::filesystem::{PREOPENS, TYPES as DESCRIPTORS};
 use schema::kernel::{Ended, State};
 use schema::test::GUEST;
 use tests::guests::probe::{Allocate, Arguments, Now, Random, Settings};
@@ -25,12 +26,6 @@ const MEMORY: u64 = 16 << 20;
 
 /// The memory a test has the probe allocate within [`MEMORY`].
 const ALLOCATED: u64 = 4 << 20;
-
-/// An interface of `wasi:filesystem` the probe imports.
-const PREOPENS: &str = "wasi:filesystem/preopens@0.3.2";
-
-/// Another interface of `wasi:filesystem` the probe imports.
-const DESCRIPTORS: &str = "wasi:filesystem/types@0.3.2";
 
 /// Returns the world of the app `probe` in `declaration`.
 fn world(declaration: &mut Declaration) -> &mut World {
@@ -57,14 +52,14 @@ fn a_world_that_lists_one_interface_of_a_package_admits_no_other() {
         let (sim, probe) = probed(locket(), GUEST, PLAIN).await;
         hand(&sim, &GUEST, |declaration| {
             let world = world(declaration);
-            assert!(world.imports.contains(&PREOPENS.to_owned()));
-            world.imports.retain(|import| import != DESCRIPTORS);
+            assert!(world.imports.contains(&PREOPENS));
+            world.imports.retain(|import| *import != DESCRIPTORS);
         })
         .await;
         let failed = sim.state(&probe, |state| *state != State::Running).await;
         assert_matches!(
             failed,
-            State::Replacing(Some(Ended::Link(reason))) if reason.contains(DESCRIPTORS)
+            State::Replacing(Some(Ended::Link(reason))) if reason.contains(DESCRIPTORS.as_str())
         );
     });
 }

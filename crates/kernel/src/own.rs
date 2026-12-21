@@ -45,7 +45,7 @@ pub(crate) async fn handle(inner: &Inner, request: &Head, message: Message) -> R
         interface: request.interface.clone(),
         function: request.function.clone(),
     };
-    if !schema::interface::serves(Declare::INTERFACE, &request.interface) {
+    if !Declare::INTERFACE.serves(&request.interface) {
         return Err(unhandled().into());
     }
     match request.function.as_str() {
@@ -75,7 +75,7 @@ pub(crate) async fn handle(inner: &Inner, request: &Head, message: Message) -> R
 /// `locket:database/database` through the route of its own component, `kernel`, which the kernel
 /// admits as it admits any component's.
 pub(crate) fn database(inner: &Inner) -> Routed {
-    inner.route(&native::KERNEL, Append::INTERFACE)
+    inner.route(&native::KERNEL, &Append::INTERFACE)
 }
 
 impl Routed {
@@ -414,7 +414,7 @@ mod tests {
         fn handle(
             &self,
             _: schema::Principal,
-            _: &str,
+            _: &schema::Interface,
             function: &str,
             _: Message,
         ) -> futures::future::BoxFuture<'static, Result<Message>> {

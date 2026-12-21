@@ -19,7 +19,7 @@
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Name};
+use crate::{Error, Interface, Name};
 
 /// The ALPN of messages between kernels.
 pub const ALPN: &[u8] = b"locket/kernel/6";
@@ -59,7 +59,7 @@ pub struct Head {
     /// The target component.
     pub target: Name,
     /// The interface of the target that the request calls, as a world names it.
-    pub interface: String,
+    pub interface: Interface,
     /// The function of the interface that the request calls.
     pub function: String,
 }

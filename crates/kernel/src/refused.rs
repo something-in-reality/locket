@@ -4,7 +4,7 @@
 use identity::EndpointId;
 use schema::declaration::{Declaration, Unopened};
 use schema::kernel::State;
-use schema::{Name, Principal, Transient};
+use schema::{Interface, Name, Principal, Transient};
 
 /// Why a kernel does not deliver or answer a request: a decision of its admission or of its
 /// routing by the declaration it applies, the state of the kernel or of the target's
@@ -27,7 +27,7 @@ pub(crate) enum Refused {
         /// The sender.
         principal: Principal,
         /// The interface of the request.
-        interface: String,
+        interface: Interface,
         /// The component it is sent to.
         target: Name,
     },
@@ -37,11 +37,11 @@ pub(crate) enum Refused {
         /// The importing component.
         sender: Name,
         /// The import.
-        interface: String,
+        interface: Interface,
     },
     /// No host runs the component.
     #[error("no host runs `{0}`")]
-    Unplaced(String),
+    Unplaced(Name),
     /// The declaration has no host of the name.
     #[error("no host `{0}`")]
     Unknown(Name),
@@ -74,7 +74,7 @@ pub(crate) enum Refused {
         /// The target.
         component: Name,
         /// The interface of the request.
-        interface: String,
+        interface: Interface,
         /// The function of the request.
         function: String,
     },
@@ -141,7 +141,7 @@ pub(crate) fn admit(
     declaration: Option<&Declaration>,
     principal: &Principal,
     target: &Name,
-    interface: &str,
+    interface: &Interface,
 ) -> Result<(), Refused> {
     if *principal == Principal::Operator {
         return Ok(());
@@ -152,7 +152,7 @@ pub(crate) fn admit(
     }
     Err(Refused::Denied {
         principal: principal.clone(),
-        interface: interface.to_owned(),
+        interface: interface.clone(),
         target: target.clone(),
     })
 }
@@ -180,7 +180,7 @@ mod tests {
     #[test]
     fn the_operator_is_admitted_with_no_declaration() {
         let database = DATABASE_COMPONENT;
-        let admitted = admit(None, &Principal::Operator, &database, DATABASE);
+        let admitted = admit(None, &Principal::Operator, &database, &DATABASE);
         assert_matches!(admitted, Ok(()));
     }
 
@@ -188,7 +188,7 @@ mod tests {
     fn a_component_is_refused_for_now_until_its_kernel_has_a_declaration() {
         let kernel = on_cloud(KERNEL);
         let database = DATABASE_COMPONENT;
-        let refused = admit(None, &kernel, &database, DATABASE);
+        let refused = admit(None, &kernel, &database, &DATABASE);
         assert_matches!(&refused, Err(Refused::Undeclared));
         assert!(refused.is_err_and(|refused| refused.is_transient()));
     }
@@ -241,7 +241,7 @@ mod tests {
         let refusals = [
             Refused::Unhandled {
                 component: KERNEL,
-                interface: DATABASE.to_owned(),
+                interface: DATABASE,
                 function: "append".to_owned(),
             },
             Refused::Older {
@@ -261,10 +261,10 @@ mod tests {
         let kernel = on_cloud(KERNEL);
         let database = DATABASE_COMPONENT;
         assert_matches!(
-            admit(Some(&declaration), &kernel, &database, DATABASE),
+            admit(Some(&declaration), &kernel, &database, &DATABASE),
             Ok(())
         );
-        let refused = admit(Some(&declaration), &kernel, &SITE, DATABASE);
+        let refused = admit(Some(&declaration), &kernel, &SITE, &DATABASE);
         assert_matches!(&refused, Err(Refused::Denied { .. }));
         assert!(refused.is_err_and(|refused| !refused.is_transient()));
     }

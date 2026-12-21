@@ -24,7 +24,7 @@ use schema::declaration::{
 };
 use schema::interface::infrastructure::{ACCOUNT, BUCKET, MACHINE};
 use schema::provider::{Change, Outcome, Resources, Update, bucket, dns, machine};
-use schema::{Name, Retention};
+use schema::{Interface, Name, Retention};
 use serde::Serialize;
 
 use crate::Refusal;
@@ -36,7 +36,7 @@ use crate::operator::{ASK, send};
 pub(crate) fn accounts(
     command: &BTreeMap<Name, Component>,
     accounts: &BTreeSet<Account>,
-    interface: &str,
+    interface: &Interface,
 ) -> Vec<Account> {
     let exports = |vendor: &Name| {
         (command.get(vendor)).is_some_and(|component| component.instance.world.exports(interface))
@@ -104,7 +104,7 @@ impl Providers<'_> {
     /// account whose vendor's component in the command exports `interface`, with none.
     fn configured<T: Clone>(
         &self,
-        interface: &str,
+        interface: &Interface,
         configured: &BTreeMap<Account, Vec<T>>,
     ) -> Vec<(Account, Vec<T>)> {
         let listed = accounts(self.command, self.accounts, interface).into_iter();
@@ -328,7 +328,7 @@ impl Plan {
         moved(observed.declaration(), &prepared.directory.locket)?;
         let declared = &prepared.declared;
         let machines = providers
-            .plan(providers.configured(MACHINE, &declared.machines))
+            .plan(providers.configured(&MACHINE, &declared.machines))
             .await;
         let (listed, unlisted) = providers
             .listed(machines.iter().map(|planned| &planned.asked))
@@ -358,12 +358,12 @@ impl Plan {
             }
         });
         let records = providers.plan(ready).await;
-        let configured = providers.configured(BUCKET, &declared.buckets);
+        let configured = providers.configured(&BUCKET, &declared.buckets);
         let (accessed, unaccessed) = providers.access(&configured).await;
         let buckets = providers.plan(configured).await;
         let mut declaration = (declared.declaration(root, &accessed)).map_err(Refusal::Manifest)?;
         declaration.serial = (observed.declaration()).map_or(1, |running| running.serial + 1);
-        let accounted = accounts(providers.command, providers.accounts, ACCOUNT);
+        let accounted = accounts(providers.command, providers.accounts, &ACCOUNT);
         let accounts = providers
             .plan(accounted.into_iter().map(|asked| (asked, ())).collect())
             .await;

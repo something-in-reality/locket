@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use schema::Error;
+use schema::{Error, Interface};
 use wasmtime::component::types::{ComponentFunc, ComponentItem, Type};
 use wasmtime::component::{Accessor, Component, Func, Linker, Val};
 use wasmtime::{Engine, bail, format_err};
@@ -30,7 +30,7 @@ use crate::{Message, codec, pipe};
 pub(crate) fn link<T: Send + 'static>(
     linker: &mut Linker<T>,
     component: &Component,
-    interface: &str,
+    interface: &Interface,
     target: Routed,
 ) -> wasmtime::Result<()> {
     let engine = component.engine();

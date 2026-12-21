@@ -8,7 +8,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 use schema::declaration::{Grants, Platform, World};
-use schema::{Name, ParseError, Retention, TopicName, interface};
+use schema::{Interface, Name, ParseError, Retention, TopicName, interface};
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IntoDeserializer as _};
 use serde_with::{DeserializeFromStr, DisplayFromStr, serde_as};
@@ -226,11 +226,7 @@ impl Definition {
     pub fn grants(&self, name: &Name) -> Result<Grants, Error> {
         let grants = &self.component.grants;
         let imports = &self.world.imports;
-        if !grants.r#unsafe
-            && imports
-                .iter()
-                .any(|import| import == interface::kernel::PROC)
-        {
+        if !grants.r#unsafe && imports.contains(&interface::kernel::PROC) {
             return Err(Error::Refused {
                 component: name.clone(),
                 grant: Refusal::Proc,
@@ -277,7 +273,7 @@ fn resolve(directory: &Path) -> Result<World, Unresolved> {
     let package = resolve.push_groups(main, deps.into_iter().chain(roots).collect())?;
     let world = resolve.select_world(&[package], None)?;
     agrees(&resolve)?;
-    Ok(interfaces(&resolve, world))
+    Ok(interfaces(&resolve, world)?)
 }
 
 /// Returns the packages of the `deps/` directory `deps`, or none if it does not exist: each
@@ -385,9 +381,20 @@ fn root() -> Resolve {
 
 /// Returns the interfaces imported and exported by the world `world` of `resolve`
 /// ([`world::interfaces`]).
-fn interfaces(resolve: &Resolve, world: WorldId) -> World {
+///
+/// # Errors
+///
+/// Returns [`ParseError`] for an interface that is not an interface of a package, such as one
+/// the world defines itself.
+fn interfaces(resolve: &Resolve, world: WorldId) -> Result<World, ParseError> {
     let (imports, exports) = world::interfaces(resolve, world);
-    World { imports, exports }
+    let parsed = |names: Vec<String>| -> Result<Vec<Interface>, ParseError> {
+        names.into_iter().map(Interface::try_from).collect()
+    };
+    Ok(World {
+        imports: parsed(imports)?,
+        exports: parsed(exports)?,
+    })
 }
 
 impl Component {
@@ -479,7 +486,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use schema::declaration::{Grants, World};
-    use schema::{Name, Retention, TopicName};
+    use schema::{Interface, Name, ParseError, Retention, TopicName};
     use wit_parser::Resolve;
 
     use crate::*;
@@ -503,7 +510,7 @@ mod tests {
     "#;
 
     /// Returns the world `world` of a package containing [`INTERFACES`].
-    fn resolve(world: &str) -> World {
+    fn resolve(world: &str) -> Result<World, ParseError> {
         let mut resolve = Resolve::default();
         let text = format!("{INTERFACES}\n{world}");
         let package = resolve
@@ -513,24 +520,30 @@ mod tests {
         super::interfaces(&resolve, world)
     }
 
+    /// The interface `call` of [`INTERFACES`].
+    const CALL: Interface = Interface::from_static("test:example/call@1.0.0");
+
+    /// The interface `serve` of [`INTERFACES`].
+    const SERVE: Interface = Interface::from_static("test:example/serve@1.0.0");
+
     #[test]
     fn a_world_resolves_to_the_interfaces_it_imports_and_exports() {
         let world = resolve("world example { import call; export serve; }");
         let expected = World {
-            imports: vec!["test:example/call@1.0.0".to_owned()],
-            exports: vec!["test:example/serve@1.0.0".to_owned()],
+            imports: vec![CALL],
+            exports: vec![SERVE],
         };
-        assert_eq!(world, expected);
+        assert_matches!(world, Ok(world) if world == expected);
     }
 
     #[test]
     fn an_imported_interface_of_types_alone_is_no_import() {
         let world = resolve("world example { import types; import call; }");
         let expected = World {
-            imports: vec!["test:example/call@1.0.0".to_owned()],
+            imports: vec![CALL],
             exports: Vec::new(),
         };
-        assert_eq!(world, expected);
+        assert_matches!(world, Ok(world) if world == expected);
     }
 
     #[test]
@@ -538,12 +551,20 @@ mod tests {
         let world = resolve("world example { export types; export serve; }");
         let expected = World {
             imports: Vec::new(),
-            exports: vec![
-                "test:example/types@1.0.0".to_owned(),
-                "test:example/serve@1.0.0".to_owned(),
-            ],
+            exports: vec![Interface::from_static("test:example/types@1.0.0"), SERVE],
         };
-        assert_eq!(world, expected);
+        assert_matches!(world, Ok(world) if world == expected);
+    }
+
+    #[test]
+    fn a_world_that_imports_or_exports_an_interface_of_no_package_does_not_resolve() {
+        let defined = "interface { handle: func(request: string) -> string; }";
+        for world in [
+            format!("world example {{ import local: {defined} }}"),
+            format!("world example {{ export local: {defined} }}"),
+        ] {
+            assert_matches!(resolve(&world), Err(ParseError { .. }), "{world}");
+        }
     }
 
     #[test]
@@ -577,7 +598,7 @@ mod tests {
     fn a_world_importing_proc_without_unsafe_is_refused() {
         let mut definition = Definition {
             world: World {
-                imports: vec![schema::interface::kernel::PROC.to_owned()],
+                imports: vec![schema::interface::kernel::PROC],
                 exports: Vec::new(),
             },
             component: Component::without_file(),
@@ -622,7 +643,7 @@ mod tests {
     fn a_package_of_deps_with_the_name_of_a_root_package_is_the_roots() {
         let source = source(str::to_owned);
         let definition = Definition::read(source.path()).expect("the world resolves");
-        assert_eq!(definition.world.exports, ["wasi:http/handler@0.3.2"]);
+        assert_eq!(definition.world.exports, [schema::interface::http::HANDLER]);
     }
 
     #[test]

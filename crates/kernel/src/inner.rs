@@ -21,7 +21,7 @@ use schema::declaration::{Declaration, Envelope, Signed, Source, Unopened};
 use schema::interface::http::{CLIENT as HTTP_CLIENT, HANDLER as HTTP_HANDLER};
 use schema::kernel::{Diagnostic, Ended, State, Status};
 use schema::native;
-use schema::{Error, Name, OPERATOR, Placement, Principal, Result, Site};
+use schema::{Error, Interface, Name, OPERATOR, Placement, Principal, Result, Site};
 use tokio::sync::{Notify, mpsc, watch};
 
 use crate::assignment::{Assignment, At};
@@ -637,14 +637,14 @@ impl Inner {
     pub(crate) fn target(
         &self,
         sender: &Name,
-        interface: &str,
+        interface: &Interface,
         message: &Raw,
     ) -> Result<(Name, Option<Name>)> {
         let assignment = self.assignment().ok_or_else(undeclared)?;
         let route = assignment.route(sender, interface);
         let route = route.ok_or_else(|| Refused::Unrouted {
             sender: sender.clone(),
-            interface: interface.to_owned(),
+            interface: interface.clone(),
         })?;
         if route.target == *sender {
             return Ok((route.target.clone(), Some(self.peer(sender, message)?)));
@@ -653,7 +653,7 @@ impl Inner {
             At::Here => None,
             At::Host(host) => Some(host.clone()),
             At::Nowhere => {
-                return Err(Refused::Unplaced(route.target.to_string()).into());
+                return Err(Refused::Unplaced(route.target.clone()).into());
             }
         };
         Ok((route.target.clone(), host))
@@ -734,7 +734,7 @@ impl Inner {
     /// the assignment does not include `target`, and [`Refused::Unready`] if it does but no
     /// instance runs it here: one is loading, an instance that exports `interface` is loading
     /// beside the one serving, or `target` is a native component that is not registered.
-    fn jobs(&self, target: &Name, interface: &str) -> std::result::Result<Jobs, Refused> {
+    fn jobs(&self, target: &Name, interface: &Interface) -> std::result::Result<Jobs, Refused> {
         let assignment = self.assignment().ok_or(Refused::Undeclared)?;
         let slots = self.slots.lock();
         if let Some(placed) = slots.get(target) {
@@ -754,22 +754,28 @@ impl Inner {
 
     /// Returns the target of the import `interface` of the component `sender` of this kernel:
     /// the component to which the assignment routes it, wherever that component runs.
-    pub(crate) fn route(&self, sender: &Name, interface: &str) -> Routed {
+    pub(crate) fn route(&self, sender: &Name, interface: &Interface) -> Routed {
         Routed {
             inner: self.me.clone(),
             sender: sender.clone(),
-            interface: interface.to_owned(),
+            interface: interface.clone(),
         }
     }
 
     /// Returns the head of a request from `sender` to `function` of `interface` of `target`,
     /// with the serial of the declaration the kernel applies.
-    pub(crate) fn head(&self, sender: Name, target: Name, interface: &str, function: &str) -> Head {
+    pub(crate) fn head(
+        &self,
+        sender: Name,
+        target: Name,
+        interface: Interface,
+        function: &str,
+    ) -> Head {
         Head {
             serial: self.serial(),
             sender,
             target,
-            interface: interface.to_owned(),
+            interface,
             function: function.to_owned(),
         }
     }
@@ -803,9 +809,9 @@ impl Inner {
         if !granted {
             return Err(HttpError::HttpRequestDenied);
         }
-        let route = assignment.served(sender, HTTP_CLIENT);
+        let route = assignment.served(sender, &HTTP_CLIENT);
         let route = route.ok_or(HttpError::DestinationNotFound)?;
-        let jobs = (self.jobs(&route.target, HTTP_CLIENT))
+        let jobs = (self.jobs(&route.target, &HTTP_CLIENT))
             .map_err(|refused| HttpError::from(web::unreachable(&refused.into())))?;
         jobs.client(request).await
     }
@@ -820,13 +826,13 @@ impl Inner {
     /// a component named `app` or its response is not one, and the error of its delivery.
     pub(crate) async fn app(
         &self,
-        app: &str,
+        app: &Name,
         request: web::HttpRequest,
     ) -> Result<web::HttpResponse> {
         let declaration = self.declaration().ok_or_else(undeclared)?;
         let host = declaration.host(app, self.identity.host()).cloned();
-        let host = host.ok_or_else(|| Refused::Unplaced(app.to_owned()))?;
-        let head = self.head(native::KERNEL, app.parse()?, HTTP_HANDLER, "handle");
+        let host = host.ok_or_else(|| Refused::Unplaced(app.clone()))?;
+        let head = self.head(native::KERNEL, app.clone(), HTTP_HANDLER, "handle");
         let response = self
             .send(head, Some(&host), web::message_of(request))
             .await?;
@@ -840,7 +846,7 @@ impl Inner {
 pub(crate) struct Routed {
     inner: Weak<Inner>,
     sender: Name,
-    interface: String,
+    interface: Interface,
 }
 
 impl Routed {
@@ -855,7 +861,12 @@ impl Routed {
     pub(crate) async fn call(&self, function: &str, message: Raw) -> Result<Raw> {
         let inner = self.inner.upgrade().ok_or(Refused::Stopped)?;
         let (target, host) = inner.target(&self.sender, &self.interface, &message)?;
-        let head = inner.head(self.sender.clone(), target, &self.interface, function);
+        let head = inner.head(
+            self.sender.clone(),
+            target,
+            self.interface.clone(),
+            function,
+        );
         inner.send(head, host.as_ref(), message).await
     }
 }
@@ -923,11 +934,11 @@ mod tests {
     async fn a_target_the_kernel_does_not_run_is_absent_and_a_native_one_not_registered_unready() {
         let directory = tempfile::tempdir().expect("a directory");
         let kernel = operator(&directory).await;
-        let absent = kernel.inner.jobs(&SITE, HTTP_HANDLER).map(drop);
+        let absent = kernel.inner.jobs(&SITE, &HTTP_HANDLER).map(drop);
         assert_matches!(absent, Err(Refused::Absent(target)) if target == SITE);
         let database = native::DATABASE;
         let unregistered = (kernel.inner)
-            .jobs(&database, schema::interface::database::DATABASE)
+            .jobs(&database, &schema::interface::database::DATABASE)
             .map(drop);
         assert_matches!(
             unregistered,
@@ -938,21 +949,21 @@ mod tests {
 
     /// Returns the canonical declaration at `serial` with `site` on `cloud` alone, from `source`,
     /// exporting `exports`.
-    fn placed(serial: u64, source: Source, exports: &[&str]) -> Declaration {
+    fn placed(serial: u64, source: Source, exports: &[Interface]) -> Declaration {
         let mut declaration = schema::test::declaration();
         declaration.serial = serial;
         let site = declaration.components.get_mut(&SITE).expect("the app");
         site.instance.source = source;
         site.instance.world = schema::declaration::World {
             imports: Vec::new(),
-            exports: exports.iter().map(|&export| export.to_owned()).collect(),
+            exports: exports.to_vec(),
         };
         declaration
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_request_for_an_export_only_a_loading_replacement_has_is_refused_for_now() {
-        const EXPORT: &str = "test:x/x@1.0.0";
+        const EXPORT: Interface = Interface::from_static("test:x/x@1.0.0");
         let directory = tempfile::tempdir().expect("a directory");
         let release = directory.path().join("release");
         std::fs::create_dir_all(release.join(SITE.as_str())).expect("a directory");
