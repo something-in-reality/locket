@@ -25,13 +25,12 @@ use crate::inner::Inner;
 use crate::native::Natives;
 use crate::proc::Proc;
 use crate::signer::{self, Signer};
-use crate::sockets::{self, Sockets, SocketsView};
+use crate::sockets::{self, Network};
 use crate::{engine, link, names, proc, web};
 
 /// The contents of an instance's store: its WASI context, limited by its grants; the table that
 /// contains its resources, including those of native components; and its principal
-/// ([`State::principal`]), as whom the functions of a native component it imports act. An
-/// embedder's [`Sockets`] reaches it through [`State::sockets`].
+/// ([`State::principal`]), as whom the functions of a native component it imports act.
 pub struct State {
     wasi: WasiCtx,
     pub(crate) table: ResourceTable,
@@ -47,8 +46,9 @@ pub struct State {
     pub(crate) identity: Signer,
     /// The host's programs, which `locket:kernel/proc` runs for a component granted `unsafe`.
     pub(crate) proc: Arc<dyn Proc>,
-    /// What serves `wasi:sockets` to the instance, if its grant allows sockets.
-    sockets: Arc<dyn Sockets>,
+    /// The network that serves `wasi:sockets` to the instance, if its grant allows sockets and
+    /// the kernel was given one ([`Network`]).
+    network: Option<Arc<dyn Network>>,
     pub(crate) memory: Memory,
 }
 
@@ -133,7 +133,7 @@ impl State {
             principal: inner.identity.principal(name),
             identity: Signer::of(inner, name),
             proc: inner.proc.clone(),
-            sockets: Arc::clone(&inner.sockets),
+            network: inner.network.clone().filter(|_| grants.sockets),
             memory: Memory {
                 limit: (instance.memory).map_or(usize::MAX, |memory| {
                     usize::try_from(memory).unwrap_or(usize::MAX)
@@ -148,12 +148,18 @@ impl State {
         &self.principal
     }
 
-    /// Returns what an embedder's [`Sockets`] reaches of the instance: its resources, and the
-    /// [`Sockets`] its kernel was given.
-    pub fn sockets(&mut self) -> SocketsView<'_> {
-        SocketsView {
+    /// Returns what the kernel's `wasi:sockets` reaches of the instance: its resources, and the
+    /// kernel's network.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the instance has no network: `wasi:sockets` is linked to the kernel's network
+    /// only for an instance with the grant on a kernel given one ([`sockets::add_to_linker`]).
+    pub(crate) fn network(&mut self) -> sockets::View<'_> {
+        let network = self.network.as_ref();
+        sockets::View {
             table: &mut self.table,
-            sockets: &*self.sockets,
+            network: network.expect("an instance linked to the kernel's network holds it"),
         }
     }
 
@@ -187,8 +193,8 @@ impl WasiHttpView for State {
 /// `inner`'s host. An interface that contains only types is linked as an empty instance. Every
 /// other import must be in the component's world or belong to a package provided without a
 /// grant. A `wasi:` interface is linked to the kernel's implementation: `wasi:sockets` to the
-/// kernel's [`Sockets`] for a component with the grant and to wasmtime-wasi's, which refuse every
-/// use, for any other ([`sockets`]), and `wasi:http/client` to the exporter of `wasi:http/client`
+/// kernel's [`Network`] for a component with the grant on a kernel given one, and otherwise to
+/// wasmtime-wasi's, which refuse every use without the grant ([`sockets`]), and `wasi:http/client` to the exporter of `wasi:http/client`
 /// on this kernel. `locket:kernel/identity` and `locket:kernel/apps` are the kernel's
 /// ([`names::served`]), as is `locket:kernel/proc`, which only a component granted `unsafe`
 /// links. An import routed to a registered native component is linked by that component. Any
@@ -226,7 +232,7 @@ pub(crate) fn linker(
     if declared.grants.r#unsafe {
         proc::add_to_linker(&mut linker)?;
     }
-    sockets::add_to_linker(&mut linker, &*inner.sockets, declared.grants.sockets)?;
+    sockets::add_to_linker(&mut linker, inner.network.as_ref(), declared.grants.sockets)?;
     for (imported, item) in component.component_type().imports(engine) {
         if link::types_only(&item.ty, engine) {
             linker.instance(imported)?;

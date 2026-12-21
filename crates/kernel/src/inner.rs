@@ -29,7 +29,7 @@ use crate::clock::Clock;
 use crate::instance::{self, Change, Jobs, Placed, Shown, Slot};
 use crate::native::{Handle, Natives};
 use crate::refused::{self, Refused};
-use crate::sockets::Sockets;
+use crate::sockets::Network;
 use crate::wire::{self, Head};
 use crate::{Builder, Directories, Message, Proc, web};
 
@@ -200,8 +200,9 @@ pub(crate) struct Inner {
     /// Locked while a declaration is compared with the applied one, stored and applied.
     declaring: Mutex<()>,
     slots: Mutex<BTreeMap<Name, Placed>>,
-    /// What serves `wasi:sockets` to an instance with the `sockets` grant.
-    pub(crate) sockets: Arc<dyn Sockets>,
+    /// The network that serves `wasi:sockets` to an instance with the `sockets` grant, or `None`
+    /// for the host's, which wasmtime-wasi serves.
+    pub(crate) network: Option<Arc<dyn Network>>,
     /// Whether the kernel's work runs in the order its runtime polls each task
     /// ([`Builder::ordered`](crate::Builder::ordered)).
     pub(crate) ordered: bool,
@@ -246,7 +247,7 @@ impl Inner {
             proc,
             clock,
             seed,
-            sockets,
+            network,
             ordered,
             natives,
         } = builder;
@@ -282,7 +283,7 @@ impl Inner {
                 stored: watch::Sender::new(Stored::default()),
                 declaring: Mutex::default(),
                 slots: Mutex::default(),
-                sockets,
+                network,
                 ordered,
                 changed: Arc::default(),
                 diagnostics,

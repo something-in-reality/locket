@@ -285,7 +285,7 @@ exactly what the newest signed declaration specifies.
   `edge` sends through `locket:kernel/apps` to the `wasi:http/handler` of the app it names, as
   the kernel's own component. `wasi:sockets` is a grant,
   `edge`'s alone, served by wasmtime-wasi over the host's network; a simulation gives the kernel
-  its own `Sockets`. `identity` derives every key from a seed with BLAKE3's
+  its own `Network`, which listens, connects and resolves, and over which the kernel serves it. `identity` derives every key from a seed with BLAKE3's
   `derive_key`, signs with ed25519 (each endpoint, the envelope, a nix cache) and
   RustCrypto's `p256` (tokens, certificate keys, sshd's host key), and encrypts with `aes-siv`.
   The host has one clock, and `wasi:clocks`, the database's timestamps and token times all read
@@ -583,7 +583,7 @@ peer. A type that postcard decodes needs none.
 
 - A crate's interface is what its `lib.rs` exports. If a caller needs more, the interface is wrong.
   An item that is public only for a test is a defect. The kernel's builder's `proc`, `clock`, `seed`,
-  `sockets` and `ordered`, and `Database::with_disk`, are not: they are how the simulation gives a
+  `network` and `ordered`, and `Database::with_disk`, are not: they are how the simulation gives a
   kernel its programs, clock, randomness, network and scheduling, and a host its disk. Nor is a
   crate's `fuzz` module, which exists only under `cfg(fuzzing)`, as cargo-fuzz builds it, and
   exposes a private decoder to its fuzz target. The simulation reads the file in which a kernel

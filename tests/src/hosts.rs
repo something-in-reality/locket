@@ -335,7 +335,7 @@ impl Hosts {
             .proc(programs)
             .clock(self.clock.skewed(self.skew(host)))
             .seed(self.seed)
-            .sockets(self.reach(host.as_str()))
+            .network(self.reach(host.as_str()))
             .ordered()
             .start()
             .await

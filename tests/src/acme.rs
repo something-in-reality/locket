@@ -101,11 +101,12 @@ async fn tls(
     name: &str,
     alpn: &[u8],
     verifier: Arc<dyn ServerCertVerifier>,
-) -> io::Result<TlsStream<Box<dyn crate::internet::Io>>> {
+) -> io::Result<TlsStream<impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>> {
     let connector = TlsConnector::from(Arc::new(client(verifier, alpn)));
     let name = ServerName::try_from(name.to_owned()).expect("a DNS name");
     let connection = net.connect(INTERNET, address)?;
-    connector.connect(name, connection.io).await
+    let io = tokio::io::join(connection.received, connection.sent);
+    connector.connect(name, io).await
 }
 
 /// Returns the first certificate presented by the server of `tls`.

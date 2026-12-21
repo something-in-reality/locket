@@ -25,9 +25,9 @@
 //! with a deadline of [`WAIT`] in simulated time. Once a test's body returns, each simulation it
 //! started is checked for the rules every simulation keeps ([`Invariant`]).
 //!
-//! The kernels' `wasi:sockets` reach a network in memory, on which each host has its addresses
-//! and its own loopback, and the internet's services answer at [`SERVICES`] over TLS from the
-//! ACME directory's CA. A test connects to a host as a client on the internet ([`Sim::connect`],
+//! The kernels' `wasi:sockets` reach a network in memory ([`kernel::Network`]), on which each host
+//! has its addresses and its own loopback, and the internet's services answer at [`SERVICES`]
+//! over TLS from the ACME directory's CA. A test connects to a host as a client on the internet ([`Sim::connect`],
 //! [`Sim::tcp`]) and listens on a host's loopback as its service ([`Sim::backend`]).
 
 pub mod acme;
@@ -43,7 +43,6 @@ mod invariants;
 pub mod machine;
 mod nix;
 mod programs;
-mod sockets;
 mod terminal;
 pub mod vendors;
 mod workload;
@@ -783,7 +782,7 @@ impl cli::Kernels for Command {
                 .proc(programs)
                 .clock(self.hosts.clock)
                 .seed(self.hosts.seed)
-                .sockets(self.hosts.reach(OPERATOR))
+                .network(self.hosts.reach(OPERATOR))
                 .ordered();
             anyhow::Ok(builder)
         }
@@ -1854,7 +1853,7 @@ fn shown(exit: anyhow::Result<Exit>, out: &[u8]) -> Shown {
 
 /// A port of a host's loopback address that a test holds ([`Sim::hold`]), until it is dropped.
 pub struct Held {
-    _listener: internet::Listener,
+    _listener: kernel::Listener,
 }
 
 impl fmt::Debug for Held {
@@ -1892,9 +1891,9 @@ impl fmt::Debug for Tcp {
 
 impl Tcp {
     /// Returns `connection`, whose TLS trusts the certificates `trusted` verifies.
-    fn new(connection: internet::Connection, trusted: Arc<Trusted>) -> Tcp {
+    fn new(connection: kernel::Connection, trusted: Arc<Trusted>) -> Tcp {
         Tcp {
-            stream: Box::new(connection.io),
+            stream: Box::new(tokio::io::join(connection.received, connection.sent)),
             local: connection.local,
             peer: connection.peer,
             presented: None,

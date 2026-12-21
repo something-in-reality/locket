@@ -1,4 +1,5 @@
-//! The network a simulation's kernels reach through `wasi:sockets` ([`Net`]), DNS ([`Dns`]), and
+//! The network a simulation's kernels reach through `wasi:sockets` ([`Net`], as the
+//! [`kernel::Network`] of each place, [`Reach`]), DNS ([`Dns`]), and
 //! the internet's services: the vendors' APIs and the ACME directory, served over TLS and
 //! HTTP/1.1 at [`SERVICES`] ([`Internet`]).
 //!
@@ -16,14 +17,15 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Weak};
 
 use bytes::Bytes;
-use futures::StreamExt as _;
-use futures::stream::BoxStream;
+use futures::future::BoxFuture;
+use futures::{FutureExt as _, StreamExt as _};
 use http_body_util::{BodyExt as _, Full};
 use hyper_util::rt::TokioIo;
+use kernel::{Connection, Listener};
 use parking_lot::Mutex;
 use rustls::ServerConfig;
 use schema::Name;
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::DuplexStream;
 use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 use tokio_util::task::AbortOnDropHandle;
@@ -64,38 +66,6 @@ const BUFFERED: usize = 64 * 1024;
 
 /// The first port a place connects from.
 const EPHEMERAL: u16 = 49_152;
-
-/// A connection's bytes, in both directions.
-pub(crate) trait Io: AsyncRead + AsyncWrite + Send + Unpin + 'static {}
-
-impl<T: AsyncRead + AsyncWrite + Send + Unpin + 'static> Io for T {}
-
-/// A connection on the network, accepted or connected.
-pub(crate) struct Connection {
-    /// The bytes received and sent. Shutting down its writing side ends what the peer reads.
-    pub(crate) io: Box<dyn Io>,
-    /// The address of this end.
-    pub(crate) local: SocketAddr,
-    /// The address of the peer.
-    pub(crate) peer: SocketAddr,
-}
-
-impl std::fmt::Debug for Connection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Connection")
-            .field("local", &self.local)
-            .field("peer", &self.peer)
-            .finish_non_exhaustive()
-    }
-}
-
-/// A socket listening on one address: the address, and the connections it accepts.
-pub(crate) struct Listener {
-    /// The address it listens on, with the port the network chose if it was asked for port 0.
-    pub(crate) local: SocketAddr,
-    /// Each connection it accepts.
-    pub(crate) accepted: BoxStream<'static, io::Result<Connection>>,
-}
 
 /// The stand-ins for the services a kernel connects to on the internet.
 #[derive(Debug)]
@@ -269,17 +239,10 @@ impl Net {
             .and_then(|at| at.listener(address))
             .ok_or_else(refused)?;
         let (near, far) = tokio::io::duplex(BUFFERED);
-        let accepted = Connection {
-            io: Box::new(far),
-            local: address,
-            peer: source,
-        };
-        sender.send(accepted).map_err(|_| refused())?;
-        Ok(Connection {
-            io: Box::new(near),
-            local: source,
-            peer: address,
-        })
+        sender
+            .send(connection(far, address, source))
+            .map_err(|_| refused())?;
+        Ok(connection(near, source, address))
     }
 
     /// Returns the next port a place connects or listens from.
@@ -289,13 +252,38 @@ impl Net {
     }
 }
 
-/// The network as one place sees it, which the `wasi:sockets` of the place's kernel reaches
-/// ([`crate::sockets`]). Names resolve through the DNS stand-in.
+/// Returns the connection whose end `io` is at `local` and whose peer is at `peer`.
+fn connection(io: DuplexStream, local: SocketAddr, peer: SocketAddr) -> Connection {
+    let (received, sent) = tokio::io::split(io);
+    Connection {
+        local,
+        peer,
+        received: Box::new(received),
+        sent: Box::new(sent),
+    }
+}
+
+/// The network as one place sees it: the [`kernel::Network`] of the kernel of the place, whose
+/// names resolve through the DNS stand-in.
 #[derive(Debug, Clone)]
 pub(crate) struct Reach {
     pub(crate) net: Arc<Net>,
     pub(crate) place: String,
     pub(crate) vendors: Arc<Vendors>,
+}
+
+impl kernel::Network for Reach {
+    fn listen(&self, address: SocketAddr) -> io::Result<Listener> {
+        self.net.listen(&self.place, address)
+    }
+
+    fn connect(&self, address: SocketAddr) -> BoxFuture<'static, io::Result<Connection>> {
+        futures::future::ready(self.net.connect(&self.place, address)).boxed()
+    }
+
+    fn resolve(&self, name: &str) -> BoxFuture<'static, io::Result<Vec<IpAddr>>> {
+        futures::future::ready(self.vendors.dns.lock().resolve(name)).boxed()
+    }
 }
 
 /// The internet's services: each stand-in, at [`SERVICES`] on port 443. An instance created by
@@ -330,7 +318,8 @@ impl Internet {
     /// Serves one connection: TLS, then HTTP/1.1 requests, each answered by the stand-in for its
     /// host.
     async fn connection(self, connection: Connection, tls: Arc<ServerConfig>) {
-        let Ok(stream) = TlsAcceptor::from(tls).accept(connection.io).await else {
+        let io = tokio::io::join(connection.received, connection.sent);
+        let Ok(stream) = TlsAcceptor::from(tls).accept(io).await else {
             return;
         };
         let name = stream.get_ref().1.server_name().unwrap_or_default();

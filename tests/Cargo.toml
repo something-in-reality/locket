@@ -62,11 +62,8 @@ async-trait.workspace = true
 # The schedule of faults, drawn from the seed.
 rand.workspace = true
 expect-test.workspace = true
-# The clock the kernels read, and the hooks a component's `wasi:http/client` is answered through.
+# The clock the kernels read.
 wasmtime-wasi.workspace = true
-# The kernels' `wasi:sockets` on the simulation's network: its bindings and its host functions.
-wasmtime.workspace = true
-wasmtime-wasi-http.workspace = true
 # What the command writes, without colour.
 anstream.workspace = true
 # A line the command's terminal reads, as the command's `Terminal` returns it.

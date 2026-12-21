@@ -43,9 +43,9 @@
 //! release ([`Builder::release`]) or the host's root ([`Directories::root`]), and linked one import
 //! at a time. An import not listed in its world is rejected. The kernel implements `wasi:cli`,
 //! `wasi:clocks`, `wasi:random`, `wasi:filesystem` and `wasi:config` within the component's
-//! grants. `wasi:sockets` is a grant, which only `edge` has: an instance with it is linked to the
-//! kernel's [`Sockets`], wasmtime-wasi's on a host, and every other instance is refused every
-//! socket. `locket:kernel/identity` is the kernel's, as is `locket:kernel/proc`, which only an
+//! grants. `wasi:sockets` is a grant, which only `edge` has: an instance with it reaches the
+//! host's network through wasmtime-wasi, or the kernel's [`Network`] where it was given one, and
+//! every other instance is refused every socket. `locket:kernel/identity` is the kernel's, as is `locket:kernel/proc`, which only an
 //! instance granted `unsafe` links. An interface routed to a registered native
 //! component is linked by it ([`Native::add_to_linker`]). Any other interface is linked to the
 //! target of its route ([`route`]), using only the component's types; a component
@@ -148,13 +148,12 @@ pub use bindings::types;
 pub use native::{Handle, Native};
 pub use net::Message;
 pub use proc::{Proc, Process, SystemProc};
-pub use sockets::{Sockets, SocketsView};
+pub use sockets::{Connection, Listener, Network};
 pub use state::State;
 pub use web::{HttpRequest, HttpResponse};
 
 use clock::{Clock, SystemWall};
 use inner::{Identity, Inner};
-use sockets::SystemSockets;
 
 /// An error that prevents a kernel from starting.
 #[derive(Debug, thiserror::Error)]
@@ -314,8 +313,9 @@ pub struct Builder {
     /// component's WASI randomness. Taken from the operating system's randomness if none is
     /// given.
     seed: [u8; 32],
-    /// What serves `wasi:sockets` to an instance with the `sockets` grant.
-    sockets: Arc<dyn Sockets>,
+    /// The network that serves `wasi:sockets` to an instance with the `sockets` grant, or `None`
+    /// for the host's.
+    network: Option<Arc<dyn Network>>,
     /// Whether the kernel's work runs in the order its runtime polls each task
     /// ([`Builder::ordered`]).
     ordered: bool,
@@ -352,7 +352,7 @@ impl Builder {
             proc: Arc::new(SystemProc),
             clock: Clock::new(SystemWall),
             seed: system_seed(),
-            sockets: Arc::new(SystemSockets),
+            network: None,
             ordered: false,
             natives: BTreeMap::new(),
         }
@@ -397,11 +397,11 @@ impl Builder {
         }
     }
 
-    /// Serves `wasi:sockets` to an instance with the `sockets` grant through `sockets` instead of
-    /// wasmtime-wasi's, which reach the host's network.
-    pub fn sockets(self, sockets: impl Sockets) -> Builder {
+    /// Serves `wasi:sockets` to an instance with the `sockets` grant over `network` instead of
+    /// the host's network, which wasmtime-wasi serves.
+    pub fn network(self, network: impl Network) -> Builder {
         Builder {
-            sockets: Arc::new(sockets),
+            network: Some(Arc::new(network)),
             ..self
         }
     }
