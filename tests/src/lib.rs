@@ -206,8 +206,7 @@ impl Drop for Started {
 /// the seed, so a run is a function of the seed. A run that panics prints its seed, which
 /// `LOCKET_SEEDS=<seed>` replays alone, and fails the test.
 ///
-/// Once `test` returns, each simulation it started is checked for each [`Invariant`] it does not
-/// break on purpose ([`Sim::breaks`]).
+/// Once `test` returns, each simulation it started is checked for each [`Invariant`].
 ///
 /// If `UPDATE_EXPECT` is set, `test` runs only for the first seed, so an `expect!` snapshot is
 /// rewritten once, by one run.
@@ -531,7 +530,6 @@ impl Builder {
             database,
             vendors,
             counts: Arc::default(),
-            broken: Arc::default(),
             directory: Arc::new(directory),
         };
         STARTED.with_borrow_mut(|started| {
@@ -893,8 +891,6 @@ pub struct Sim {
     vendors: Arc<Vendors>,
     /// The appends in flight of the simulation's ledgers, and the rare states its faults reached.
     counts: Arc<Counts>,
-    /// The invariants the test breaks on purpose, each with the reason.
-    broken: Arc<Mutex<BTreeMap<Invariant, &'static str>>>,
     directory: Arc<tempfile::TempDir>,
 }
 
@@ -1037,12 +1033,6 @@ impl Sim {
         self.seed
     }
 
-    /// Declares that the test breaks `invariant` on purpose, for the reason `because`, so the
-    /// simulation is not checked for it once the test's body returns ([`each_seed`]).
-    pub fn breaks(&self, invariant: Invariant, because: &'static str) {
-        self.broken.lock().insert(invariant, because);
-    }
-
     /// Returns a simulation that shares every part of this one, which keeps them until it is
     /// dropped, so [`each_seed`] can check the simulation after the test drops its own.
     fn shared(&self) -> Sim {
@@ -1056,14 +1046,13 @@ impl Sim {
             database: self.database.clone(),
             vendors: Arc::clone(&self.vendors),
             counts: Arc::clone(&self.counts),
-            broken: Arc::clone(&self.broken),
             directory: Arc::clone(&self.directory),
         }
     }
 
-    /// Checks each [`Invariant`] that the test does not break on purpose ([`Sim::breaks`]). The
-    /// rules read from the database are checked only if the operator reads its topics within
-    /// [`READ`], as it does unless the test left the primary stopped or cut off.
+    /// Checks each [`Invariant`]. The rules read from the database are checked only if the
+    /// operator reads its topics within [`READ`], as it does unless the test left the primary
+    /// stopped or cut off.
     /// [`Invariant::ActivatedOnce`] attributes each activation by the time of the primary's switch
     /// events, read on the primary's clock, so it is checked where each primary of a declaration
     /// seen applied has the same skew: always unless the hosts' clocks are skewed, and otherwise
@@ -1110,9 +1099,7 @@ impl Sim {
         if let Some(declaration) = self.running() {
             breaches.extend(self.forks(&declaration));
         }
-        let broken = self.broken.lock().clone();
         let breaches: Vec<String> = (breaches.iter())
-            .filter(|breach| !broken.contains_key(&breach.invariant()))
             .map(|breach| format!("{:?}: {breach}", breach.invariant()))
             .collect();
         assert!(

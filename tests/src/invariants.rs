@@ -1,6 +1,5 @@
 //! The rules every simulation keeps, which [`each_seed`](crate::each_seed) checks once a test's
-//! body returns ([`Invariant`]). A test that breaks one on purpose names it with
-//! [`Sim::breaks`](crate::Sim::breaks).
+//! body returns ([`Invariant`]).
 //!
 //! The rules are read from what the simulation recorded: the database's diagnostics, switches and
 //! certificates, as the operator reads them; the activations of each machine; the serial each
