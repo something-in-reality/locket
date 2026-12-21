@@ -34,7 +34,7 @@ mod ssh;
 mod watch;
 
 pub use crate::error::{Refusal, report};
-pub use crate::machine::{Kernels, Machine, Terminal, Unset};
+pub use crate::machine::{Kernels, Machine, OperatorKernel, Terminal, Unset};
 pub use crate::release::Release;
 pub use crate::watch::Moment;
 

@@ -31,9 +31,9 @@ use schema::kernel::{Declare, Declared};
 use schema::{Name, Principal, Transient as _};
 use schema::{Request, native};
 
-use crate::Machine;
 use crate::Refusal;
 use crate::files::Directory;
+use crate::{Machine, OperatorKernel};
 
 /// How long each host has to report which declaration it stores.
 const ASKED: Duration = Duration::from_secs(10);
@@ -258,10 +258,15 @@ impl<'a> Operator<'a> {
     pub(crate) async fn kernel(&self, components: BTreeMap<Name, Component>) -> Result<Local> {
         let release = self.machine.release.clone()?;
         let directories = self.directories()?;
-        let name = self.address.locket.clone();
-        let relay = self.address.relay.clone();
-        let bound = (self.machine.kernels)(name, self.seed(), relay, components, directories);
-        let builder = bound.await.context("failed to bind the endpoint")?;
+        let kernel = OperatorKernel {
+            locket: self.address.locket.clone(),
+            seed: self.seed(),
+            relay: self.address.relay.clone(),
+            components,
+            directories,
+        };
+        let bound = self.machine.kernels.bind(kernel).await;
+        let builder = bound.context("failed to bind the endpoint")?;
         let builder =
             (builder.release(&release.components)).native(native::DATABASE, Database::new);
         let kernel = builder

@@ -20,20 +20,32 @@ use crate::Refusal;
 use crate::Release;
 use crate::nix::Nix;
 
-/// Returns the builder of the operator's kernel for the named locket, with the given seed as its
-/// key, running the given components in the given directories. The kernel's endpoint is bound
-/// on the locket's relay if the locket configures one, which also issues its components' tokens.
-pub type Kernels = Arc<
-    dyn Fn(
-            Name,
-            Seed<Locket>,
-            Option<RelayUrl>,
-            BTreeMap<Name, Component>,
-            Directories,
-        ) -> BoxFuture<'static, Result<kernel::Builder>>
-        + Send
-        + Sync,
->;
+/// Creates the operator's kernel: binds its endpoint, and gives it its wall clock, seed and
+/// network. [`Machine::this`] binds an endpoint on iroh; a test gives the kernel its own.
+pub trait Kernels: Send + Sync {
+    /// Returns the builder of the operator's kernel `kernel`, with its endpoint bound on the
+    /// locket's relay if the locket configures one, which also issues its components' tokens.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the endpoint does not bind.
+    fn bind(&self, kernel: OperatorKernel) -> BoxFuture<'_, Result<kernel::Builder>>;
+}
+
+/// The operator's kernel of a locket, as [`Kernels::bind`] creates it.
+#[derive(Debug)]
+pub struct OperatorKernel {
+    /// The locket's name.
+    pub locket: Name,
+    /// The locket's seed, which the kernel's key is derived from.
+    pub seed: Seed<Locket>,
+    /// The locket's relay, if it configures one.
+    pub relay: Option<RelayUrl>,
+    /// The components the kernel runs.
+    pub components: BTreeMap<Name, Component>,
+    /// The directories the kernel keeps its files in.
+    pub directories: Directories,
+}
 
 /// The machine the command runs on: everything outside the process. [`Machine::this`] returns
 /// the machine this process runs on; a test sets each field itself.
@@ -56,7 +68,7 @@ pub struct Machine {
     /// The release the command is installed with.
     pub release: Result<Release, Unset>,
     /// Creates the operator's kernel, which provides its endpoint, wall clock, seed and network.
-    pub kernels: Kernels,
+    pub kernels: Arc<dyn Kernels>,
     /// The terminal a person runs the command from.
     pub terminal: Arc<dyn Terminal>,
 }
@@ -111,23 +123,6 @@ impl Machine {
     /// output and error. A part that the environment does not configure is [`Unset`].
     #[must_use]
     pub fn this() -> Machine {
-        let kernels: Kernels = Arc::new(|name, seed, relay, components, directories| {
-            async move {
-                let endpoint = net::Endpoint::builder(seed.endpoint_key())
-                    .relay(relay.clone())
-                    .bind()
-                    .await?;
-                Ok(Kernel::operator(
-                    name,
-                    seed,
-                    relay,
-                    components,
-                    endpoint,
-                    directories,
-                ))
-            }
-            .boxed()
-        });
         Machine {
             working: PathBuf::from("."),
             key: key(),
@@ -136,7 +131,7 @@ impl Machine {
             root: PathBuf::from("/"),
             state: state(),
             release: release(),
-            kernels,
+            kernels: Arc::new(Iroh),
             terminal: Arc::new(Stdio),
         }
     }
@@ -236,6 +231,36 @@ fn release() -> Result<Release, Unset> {
         .or_else(|| std::env::var_os("LOCKET_COMPONENTS").map(PathBuf::from))
         .ok_or(Unset::Release)?;
     Ok(Release { components })
+}
+
+/// The operator's kernel on iroh, with the system's clock, randomness and network.
+struct Iroh;
+
+impl Kernels for Iroh {
+    fn bind(&self, kernel: OperatorKernel) -> BoxFuture<'_, Result<kernel::Builder>> {
+        async move {
+            let OperatorKernel {
+                locket,
+                seed,
+                relay,
+                components,
+                directories,
+            } = kernel;
+            let endpoint = net::Endpoint::builder(seed.endpoint_key())
+                .relay(relay.clone())
+                .bind()
+                .await?;
+            Ok(Kernel::operator(
+                locket,
+                seed,
+                relay,
+                components,
+                endpoint,
+                directories,
+            ))
+        }
+        .boxed()
+    }
 }
 
 /// The process's standard input, output and error. Output and error are written in colour if

@@ -59,6 +59,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use database::Database;
+use futures::future::BoxFuture;
 use futures::{FutureExt as _, StreamExt as _};
 use http_body_util::Full;
 use identity::{Credential, EndpointId, Names, RelayUrl, Root, Seed};
@@ -631,43 +632,6 @@ struct Command {
 }
 
 impl Command {
-    /// Returns how the operator's kernel is created on the command's machine: on the simulation's
-    /// network, with the stand-ins' programs, and on the simulation's clock, seed and internet.
-    fn kernels(&self) -> cli::Kernels {
-        let (hosts, machine, root) = (
-            Arc::clone(&self.hosts),
-            self.machine.clone(),
-            self.root.clone(),
-        );
-        Arc::new(move |name, seed, relay, components, directories| {
-            let hosts = Arc::clone(&hosts);
-            let programs = Programs {
-                machine: machine.clone(),
-                root: root.clone(),
-                hosts: Arc::downgrade(&hosts),
-            };
-            async move {
-                let endpoint = hosts
-                    .endpoint(
-                        seed.endpoint_key(),
-                        EndpointId::from(seed.id()),
-                        BTreeSet::new(),
-                    )
-                    .await;
-                let builder =
-                    Kernel::operator(name, seed, relay, components, endpoint, directories)
-                        .release(&hosts.release)
-                        .proc(programs)
-                        .clock(hosts.clock)
-                        .seed(hosts.seed)
-                        .sockets(hosts.reach(OPERATOR))
-                        .ordered();
-                anyhow::Ok(builder)
-            }
-            .boxed()
-        })
-    }
-
     /// Returns the machine the command runs on, with its kernels' state in `state` under its root
     /// and `terminal` as its terminal. The machine is the locket's Mac if the locket declares one,
     /// otherwise a Linux machine that is not a host.
@@ -686,7 +650,7 @@ impl Command {
             release: Ok(cli::Release {
                 components: self.hosts.release.clone(),
             }),
-            kernels: self.kernels(),
+            kernels: Arc::new(self.clone()),
             terminal: Arc::new(terminal),
         }
     }
@@ -773,13 +737,57 @@ impl Command {
             root: self.root.clone(),
             state: self.root.join(OPERATOR).join(locket.as_str()),
         };
-        let building = (self.kernels())(locket.clone(), seed, relay, components, directories);
-        let builder = building.await.expect("the endpoint binds");
+        let kernel = cli::OperatorKernel {
+            locket: locket.clone(),
+            seed,
+            relay,
+            components,
+            directories,
+        };
+        let builder = cli::Kernels::bind(self, kernel).await;
+        let builder = builder.expect("the endpoint binds");
         let builder = builder.native(native::DATABASE, Database::new);
         let kernel = builder.start().await.expect("the operator's kernel starts");
         let database = kernel.native::<Database>(&native::DATABASE);
         let database = database.expect("the kernel runs the database").clone();
         (kernel, database)
+    }
+}
+
+impl cli::Kernels for Command {
+    /// Creates the operator's kernel on the command's machine: on the simulation's network, with
+    /// the stand-ins' programs, and on the simulation's clock, seed and internet.
+    fn bind(&self, kernel: cli::OperatorKernel) -> BoxFuture<'_, anyhow::Result<kernel::Builder>> {
+        let programs = Programs {
+            machine: self.machine.clone(),
+            root: self.root.clone(),
+            hosts: Arc::downgrade(&self.hosts),
+        };
+        async move {
+            let cli::OperatorKernel {
+                locket,
+                seed,
+                relay,
+                components,
+                directories,
+            } = kernel;
+            let endpoint = (self.hosts)
+                .endpoint(
+                    seed.endpoint_key(),
+                    EndpointId::from(seed.id()),
+                    BTreeSet::new(),
+                )
+                .await;
+            let builder = Kernel::operator(locket, seed, relay, components, endpoint, directories)
+                .release(&self.hosts.release)
+                .proc(programs)
+                .clock(self.hosts.clock)
+                .seed(self.hosts.seed)
+                .sockets(self.hosts.reach(OPERATOR))
+                .ordered();
+            anyhow::Ok(builder)
+        }
+        .boxed()
     }
 }
 
