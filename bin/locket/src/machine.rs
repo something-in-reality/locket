@@ -228,9 +228,13 @@ fn state() -> Result<PathBuf, Unset> {
     Ok(base.join("locket"))
 }
 
-/// Returns the release this build of `locket` is installed with ([`kernel::installed`]).
+/// Returns the release this build of `locket` is installed with: the directory that
+/// `LOCKET_COMPONENTS` names in the build environment, otherwise in the runtime environment.
 fn release() -> Result<Release, Unset> {
-    let components = kernel::installed().ok_or(Unset::Release)?;
+    let components = option_env!("LOCKET_COMPONENTS")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("LOCKET_COMPONENTS").map(PathBuf::from))
+        .ok_or(Unset::Release)?;
     Ok(Release { components })
 }
 

@@ -310,6 +310,9 @@ pub struct Builder {
     seed: [u8; 32],
     /// What serves `wasi:sockets` to an instance with the `sockets` grant.
     sockets: Arc<dyn Sockets>,
+    /// Whether the kernel's work runs in the order its runtime polls each task
+    /// ([`Builder::ordered`]).
+    ordered: bool,
     /// The native components, by name.
     natives: Natives,
 }
@@ -344,6 +347,7 @@ impl Builder {
             clock: Clock::new(SystemWall),
             seed: system_seed(),
             sockets: Arc::new(SystemSockets),
+            ordered: false,
             natives: Natives::new(),
         }
     }
@@ -392,6 +396,18 @@ impl Builder {
     pub fn sockets(self, sockets: impl Sockets) -> Builder {
         Builder {
             sockets: Arc::new(sockets),
+            ..self
+        }
+    }
+
+    /// Runs the kernel's work in the order its runtime polls each task, as a simulation on a
+    /// single-threaded runtime needs: each file operation of a guest runs in place, and a guest
+    /// continues past each epoch without yielding, so no thread and no operating system timer
+    /// changes the order of its tasks. Otherwise each file operation of a guest runs on tokio's
+    /// blocking threads, and a guest yields its worker at each epoch.
+    pub fn ordered(self) -> Builder {
+        Builder {
+            ordered: true,
             ..self
         }
     }
@@ -454,36 +470,11 @@ fn system_seed() -> [u8; 32] {
     seed
 }
 
-/// Returns whether the kernel runs on a single-threaded runtime, as in a simulation, where every
-/// task runs in the order the runtime polls it. On such a runtime, blocking work runs in place
-/// ([`blocking`]), as does each file operation of a guest, and a guest continues without yielding
-/// at each epoch ([`engine::store`]). On a multi-threaded runtime, blocking work moves off the
-/// worker and a guest yields its worker at each epoch.
-///
-/// # Panics
-///
-/// Panics outside a tokio runtime.
-pub(crate) fn ordered() -> bool {
-    use tokio::runtime::{Handle, RuntimeFlavor};
-
-    Handle::current().runtime_flavor() == RuntimeFlavor::CurrentThread
-}
-
-/// Returns the directory of the release this build is installed with, for
-/// [`Builder::release`]: the directory that `LOCKET_COMPONENTS` names in the build environment,
-/// otherwise in the runtime environment.
-#[must_use]
-pub fn installed() -> Option<PathBuf> {
-    option_env!("LOCKET_COMPONENTS")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("LOCKET_COMPONENTS").map(PathBuf::from))
-}
-
 /// Runs the blocking function `f` on the calling task's thread and returns its result. On a
 /// multi-threaded runtime, the thread's other tasks are first moved to another worker
-/// ([`tokio::task::block_in_place`]). On a single-threaded runtime, where every task runs in the
-/// order the runtime polls it, as in a simulation, and outside a runtime, it runs in place.
-pub fn blocking<T>(f: impl FnOnce() -> T) -> T {
+/// ([`tokio::task::block_in_place`]). On a single-threaded runtime, which cannot move them, and
+/// outside a runtime, it runs in place.
+pub(crate) fn blocking<T>(f: impl FnOnce() -> T) -> T {
     use tokio::runtime::{Handle, RuntimeFlavor};
 
     match Handle::try_current().map(|handle| handle.runtime_flavor()) {

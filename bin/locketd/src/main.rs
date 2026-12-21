@@ -100,7 +100,7 @@ async fn main() -> ExitCode {
 async fn run(arguments: Arguments) -> Result<(), Failure> {
     let mut interrupt = signal(SignalKind::interrupt()).map_err(Failure::Signal)?;
     let mut terminate = signal(SignalKind::terminate()).map_err(Failure::Signal)?;
-    let release = kernel::installed().ok_or(Failure::Release)?;
+    let release = installed().ok_or(Failure::Release)?;
     let credential =
         Credential::<Host>::read(&arguments.credential).map_err(|source| Failure::Credential {
             path: arguments.credential.clone(),
@@ -143,4 +143,12 @@ async fn run(arguments: Arguments) -> Result<(), Failure> {
     }
     kernel.stop().await;
     ready
+}
+
+/// Returns the directory of the release this build is installed with: the directory that
+/// `LOCKET_COMPONENTS` names in the build environment, otherwise in the runtime environment.
+fn installed() -> Option<PathBuf> {
+    option_env!("LOCKET_COMPONENTS")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("LOCKET_COMPONENTS").map(PathBuf::from))
 }

@@ -504,8 +504,8 @@ impl Task {
         let inner = self.inner.upgrade().ok_or(Ended::Stopped)?;
         let state = State::new(&inner, &self.assignment, &self.name, &self.instance)
             .map_err(|error| Ended::State(report(error)))?;
+        let mut store = engine::store(state, inner.ordered);
         drop(inner);
-        let mut store = engine::store(state);
         store.limiter(|state| &mut state.memory);
         let instance = loaded
             .pre

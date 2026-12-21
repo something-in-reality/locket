@@ -8,9 +8,9 @@
 //!
 //! The engine's WebAssembly is interrupted at each epoch, which a thread of the process advances
 //! every [`TICK`]. An instance's store yields its worker to the runtime at each epoch, so a guest
-//! that computes without awaiting occupies a worker for at most one tick. On a single-threaded
-//! runtime ([`crate::ordered`]) the guest continues without yielding, so no operating system
-//! timer affects the order of its tasks.
+//! that computes without awaiting occupies a worker for at most one tick. On an ordered kernel
+//! ([`Builder::ordered`](crate::Builder::ordered)) the guest continues without yielding, so no
+//! operating system timer affects the order of its tasks.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Weak};
@@ -86,16 +86,11 @@ pub(crate) fn engine() -> &'static Engine {
 }
 
 /// Returns a store of the engine that contains `data`. At each epoch its WebAssembly yields to the
-/// runtime and resumes at the next poll. On a single-threaded runtime it continues without
-/// yielding.
-///
-/// # Panics
-///
-/// Panics outside a tokio runtime.
-pub(crate) fn store<T: 'static>(data: T) -> Store<T> {
+/// runtime and resumes at the next poll, or continues without yielding if `ordered`.
+pub(crate) fn store<T: 'static>(data: T, ordered: bool) -> Store<T> {
     let mut store = Store::new(engine(), data);
     store.set_epoch_deadline(1);
-    if crate::ordered() {
+    if ordered {
         store.epoch_deadline_callback(|_| Ok(UpdateDeadline::Continue(1)));
     } else {
         store.epoch_deadline_async_yield_and_update(1);
@@ -146,7 +141,7 @@ mod tests {
         let (ran, other) = mpsc::channel();
         runtime.spawn(async move {
             let module = Module::new(engine(), SPIN).expect("the module compiles");
-            let mut store = store(());
+            let mut store = store((), false);
             let instance = Instance::new_async(&mut store, &module, &[])
                 .await
                 .expect("the module instantiates");

@@ -661,7 +661,8 @@ impl Command {
                         .proc(programs)
                         .clock(hosts.clock)
                         .seed(hosts.seed)
-                        .sockets(hosts.reach(OPERATOR));
+                        .sockets(hosts.reach(OPERATOR))
+                        .ordered();
                 anyhow::Ok(builder)
             }
             .boxed()
@@ -1723,6 +1724,7 @@ impl Sim {
             .native(native::DATABASE, database.clone())
             .clock(self.hosts.clock)
             .seed(self.seed)
+            .ordered()
             .start()
             .await
             .expect("the stranger's kernel starts");

@@ -337,6 +337,7 @@ impl Hosts {
             .clock(self.clock.skewed(self.skew(host)))
             .seed(self.seed)
             .sockets(self.reach(host.as_str()))
+            .ordered()
             .start()
             .await
             .unwrap_or_else(|error| panic!("`{host}` does not start: {error}"));

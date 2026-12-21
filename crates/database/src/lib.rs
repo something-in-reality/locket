@@ -64,7 +64,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
-use kernel::{Handle, blocking};
+use kernel::Handle;
 use object_store::ObjectStore;
 use parking_lot::Mutex;
 use schema::declaration::Declaration;
@@ -257,6 +257,19 @@ impl Database {
             epochs: epochs.collect(),
             events,
         }))
+    }
+}
+
+/// Runs the blocking function `f` on the calling task's thread and returns its result. On a
+/// multi-threaded runtime, the thread's other tasks are first moved to another worker
+/// ([`tokio::task::block_in_place`]). On a single-threaded runtime, which cannot move them, and
+/// outside a runtime, it runs in place.
+pub(crate) fn blocking<T>(f: impl FnOnce() -> T) -> T {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+
+    match Handle::try_current().map(|handle| handle.runtime_flavor()) {
+        Ok(RuntimeFlavor::MultiThread) => tokio::task::block_in_place(f),
+        _ => f(),
     }
 }
 

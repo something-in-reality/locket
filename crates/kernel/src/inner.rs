@@ -202,6 +202,9 @@ pub(crate) struct Inner {
     slots: Mutex<BTreeMap<Name, Placed>>,
     /// What serves `wasi:sockets` to an instance with the `sockets` grant.
     pub(crate) sockets: Arc<dyn Sockets>,
+    /// Whether the kernel's work runs in the order its runtime polls each task
+    /// ([`Builder::ordered`](crate::Builder::ordered)).
+    pub(crate) ordered: bool,
     /// Notified at each change to what the kernel runs.
     pub(crate) changed: Arc<Notify>,
     /// On a host's kernel, receives each line the components write to standard error, and the
@@ -244,6 +247,7 @@ impl Inner {
             clock,
             seed,
             sockets,
+            ordered,
             natives,
         } = builder;
         let state = &directories.state;
@@ -271,6 +275,7 @@ impl Inner {
             declaring: Mutex::default(),
             slots: Mutex::default(),
             sockets,
+            ordered,
             changed: Arc::default(),
             diagnostics,
             lost: Mutex::default(),
