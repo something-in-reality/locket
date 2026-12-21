@@ -1,12 +1,12 @@
 //! A vendor's REST API, called through `wasi:http/client` with a bearer token and JSON.
 //!
-//! [`send`] sends a request with [`USER_AGENT`] and returns its response with the whole body.
-//! A request that the host refused without acting on it ([`Error::Refused`]) is sent again, after
-//! the host's `Retry-After` or else after each of [`RESENDS`], while the waits total at most
-//! [`RESENT`]; no other request is sent again, since the host may have acted on it.
-//! [`Client`] sends a vendor's requests with its token and headers, and reads its errors with
-//! the vendor's reason: it decodes a response, finds an object that may be absent, and removes
-//! one.
+//! [`Client`] sends a vendor's requests, with its token and headers and locket's `User-Agent`,
+//! and returns each response with its whole body, or reads it with the vendor's reason: it
+//! decodes a response, finds an object that may be absent, and removes one. A request that the
+//! host refused without acting on it ([`Error::Refused`]) is sent again, after the host's
+//! `Retry-After` or else after a wait of one second, doubled up to sixteen, up to eight times,
+//! while the waits total at most a minute; no other request is sent again, since the host may
+//! have acted on it.
 //! [`Answer::success`] returns a response whose status is a success, and [`Error::Refused`] or
 //! [`Error::Status`] with the host's reason otherwise. Each failure is an [`Error`], whose cause
 //! is its source; it is transient ([`Transient`]) if the host may later answer the same request:
@@ -26,18 +26,18 @@ use wasip3::http::types::ErrorCode;
 use wasip3::http_compat::{http_from_wasi_response, http_into_wasi_request};
 
 /// The `User-Agent` of every request, which some hosts require.
-pub const USER_AGENT: &str = concat!("locket/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("locket/", env!("CARGO_PKG_VERSION"));
 
 /// The waits before a refused request is sent again where the host does not say how long to
 /// wait: one second, doubled up to sixteen, up to eight times.
-pub const RESENDS: ExponentialBuilder = ExponentialBuilder::new()
+const RESENDS: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_secs(1))
     .with_max_delay(Duration::from_secs(16))
     .with_max_times(8);
 
 /// The most that the waits before a refused request is sent again total. A refusal whose wait
 /// would take them beyond it is returned.
-pub const RESENT: Duration = Duration::from_secs(60);
+const RESENT: Duration = Duration::from_secs(60);
 
 /// A request to a vendor's API that failed, or a response that is an error.
 #[derive(Debug, thiserror::Error)]
@@ -113,29 +113,30 @@ impl Transient for Error {
     }
 }
 
-/// Returns a `method` request to `uri` with `body` and the bearer token `token`.
+/// Returns a `method` request to `uri` with `body` as JSON, and the bearer token `token` if one
+/// is given.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Invalid`] if `uri` is not a valid URI or `token` is not a valid header
 /// value.
-pub fn request(
+fn request(
     method: Method,
     uri: &str,
-    token: &str,
+    token: Option<&str>,
     body: Bytes,
 ) -> Result<Request<Bytes>, Error> {
     let mut request = Request::builder().method(method).uri(uri);
     if !body.is_empty() {
         request = request.header(header::CONTENT_TYPE, "application/json");
     }
-    request
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .body(body)
-        .map_err(|source| Error::Invalid {
-            uri: uri.to_owned(),
-            source: source.into(),
-        })
+    if let Some(token) = token {
+        request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    request.body(body).map_err(|source| Error::Invalid {
+        uri: uri.to_owned(),
+        source: source.into(),
+    })
 }
 
 /// Returns `value` as a JSON body.
@@ -183,7 +184,7 @@ pub struct Reason {
 /// ends, [`Error::Denied`] if the component has no grant for the request's host,
 /// [`Error::Invalid`] if `wasi:http` cannot carry the request, and [`Error::Unanswered`] if the
 /// host does not respond.
-pub async fn send(
+async fn send(
     request: Request<Bytes>,
     reason: impl Fn(&Answer) -> Option<Reason>,
 ) -> Result<Answer, Error> {
@@ -328,10 +329,10 @@ impl Answer {
 
 /// A client of a vendor's JSON API. It sends each request with the bearer token and the headers
 /// it was created with, and reads each error response with the vendor's `reason`
-/// ([`Answer::success`]).
+/// ([`Answer::success`]). It is the one way a provider sends a request.
 #[derive(Clone)]
 pub struct Client {
-    token: String,
+    token: Option<String>,
     headers: HeaderMap,
     reason: fn(&Answer) -> Option<Reason>,
 }
@@ -350,27 +351,42 @@ impl Client {
     #[must_use]
     pub fn new(token: String, reason: fn(&Answer) -> Option<Reason>) -> Client {
         Client {
-            token,
+            token: Some(token),
             headers: HeaderMap::new(),
             reason,
         }
     }
 
-    /// Returns the client, which also sends the header `name` with `value` in each request.
+    /// Creates a client that sends no token, for a request that carries its credential itself,
+    /// and reads an error response with `reason`.
+    #[must_use]
+    pub fn unauthenticated(reason: fn(&Answer) -> Option<Reason>) -> Client {
+        Client {
+            token: None,
+            headers: HeaderMap::new(),
+            reason,
+        }
+    }
+
+    /// Returns the client, which also sends the header `name` with `value` in each request. A
+    /// `Content-Type` replaces that of a JSON body.
     #[must_use]
     pub fn header(mut self, name: HeaderName, value: HeaderValue) -> Client {
         self.headers.insert(name, value);
         self
     }
 
-    /// Sends `method` to `url` with `body` as JSON ([`send`]), and returns the response whatever
-    /// its status.
+    /// Sends `method` to `url` with `body` as JSON, sending it again while the host refuses it
+    /// as the module describes, and returns the response whatever its status.
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`request`] and [`send`].
+    /// Returns [`Error::Invalid`] if the request is not a valid HTTP request, [`Error::Denied`]
+    /// if the component has no grant for its host, [`Error::Unanswered`] if the host does not
+    /// respond, and [`Error::Refused`] if it refuses the request after it was sent again for a
+    /// minute.
     pub async fn send(&self, method: Method, url: &str, body: Bytes) -> Result<Answer, Error> {
-        let mut request = request(method, url, &self.token, body)?;
+        let mut request = request(method, url, self.token.as_deref(), body)?;
         request.headers_mut().extend(self.headers.clone());
         send(request, self.reason).await
     }
@@ -473,7 +489,8 @@ mod tests {
         method: Method,
         answers: Vec<Result<Answer, Error>>,
     ) -> (Result<Answer, Error>, usize, Vec<Duration>) {
-        let request = request(method, "https://api.example.org/things", "t", Bytes::new());
+        let uri = "https://api.example.org/things";
+        let request = request(method, uri, Some("t"), Bytes::new());
         let request = request.expect("a valid request");
         let (answers, sends) = (RefCell::new(answers.into_iter()), Cell::new(0));
         let send = |_| {

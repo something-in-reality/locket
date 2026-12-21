@@ -176,19 +176,11 @@ impl Client {
             .append_pair("grant_type", auth::GRANT)
             .append_pair("assertion", &assertion)
             .finish();
-        let request = http::Request::builder()
-            .method(Method::POST)
-            .uri(&self.key.token_uri)
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(Bytes::from(form))
-            .map_err(|source| infrastructure::http::Error::Invalid {
-                uri: self.key.token_uri.clone(),
-                source: source.into(),
-            })?;
-        let token: Token = infrastructure::http::send(request, wire::reason)
-            .await?
-            .success(wire::reason)?
-            .json()?;
+        let form_type = HeaderValue::from_static("application/x-www-form-urlencoded");
+        let exchange = infrastructure::http::Client::unauthenticated(wire::reason)
+            .header(header::CONTENT_TYPE, form_type);
+        let token: Token =
+            (exchange.call(Method::POST, &self.key.token_uri, Bytes::from(form))).await?;
         let api = Rc::new(infrastructure::http::Client::new(
             token.access_token.clone(),
             wire::reason,
@@ -380,13 +372,11 @@ impl Upload {
         let end = self.sent + bytes.len() as u64;
         let total = if last { end.to_string() } else { "*".into() };
         let range = format!("bytes {}-{}/{total}", self.sent, end - 1);
-        let request = http::Request::builder()
-            .method(Method::PUT)
-            .uri(self.session.clone())
-            .header(header::CONTENT_RANGE, range)
-            .body(Bytes::from(bytes))
-            .expect("an upload's session is a URI and its range is ASCII");
-        let answer = infrastructure::http::send(request, wire::reason).await?;
+        let range = HeaderValue::from_str(&range).expect("a range is ASCII");
+        let session = infrastructure::http::Client::unauthenticated(wire::reason)
+            .header(header::CONTENT_RANGE, range);
+        let url = self.session.to_string();
+        let answer = session.send(Method::PUT, &url, Bytes::from(bytes)).await?;
         let accepted = |answer: &Answer| {
             let range = answer
                 .headers
