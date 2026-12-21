@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use locket::filesystem::{directory, failed};
+use locket::filesystem::directory;
 use locket::proc::Command;
 use locket::schema::nix::narinfo::{CacheKey, NarInfo};
 use locket::schema::nix::{BATCH, StorePath};
@@ -20,6 +20,7 @@ use wasip3::filesystem::types::{Descriptor, DescriptorFlags, ErrorCode, OpenFlag
 use wit_bindgen::StreamReader;
 
 use crate::cache::Cache;
+use crate::error::failed;
 use crate::log::{Child, output};
 use crate::{Error, Result};
 
@@ -252,7 +253,7 @@ pub async fn root(name: &str, path: &StorePath) -> Result<()> {
         .await
     {
         Ok(()) | Err(ErrorCode::Exist) => {}
-        Err(code) => return Err(failed(&format!("make `{ROOTS}`"), code).into()),
+        Err(code) => return Err(failed("make", ROOTS, code)),
     }
     let link = format!("{ROOTS}/{name}");
     output(on(
@@ -274,8 +275,7 @@ pub async fn roots() -> Result<Vec<String>> {
     };
     let (listed, end) = roots.read_directory();
     let listed = listed.collect().await;
-    end.await
-        .map_err(|code| failed(&format!("read `{ROOTS}`"), code))?;
+    end.await.map_err(|code| failed("read", ROOTS, code))?;
     Ok(listed.into_iter().map(|entry| entry.name).collect())
 }
 
@@ -291,7 +291,7 @@ pub async fn unroot(name: &str) -> Result<()> {
     };
     match roots.unlink_file_at(name.to_owned()).await {
         Ok(()) | Err(ErrorCode::NoEntry) => Ok(()),
-        Err(code) => Err(failed(&format!("remove `{ROOTS}/{name}`"), code).into()),
+        Err(code) => Err(failed("remove", format!("{ROOTS}/{name}"), code)),
     }
 }
 
@@ -339,7 +339,7 @@ async fn opened() -> Result<Option<Descriptor>> {
     match opened {
         Ok(roots) => Ok(Some(roots)),
         Err(ErrorCode::NoEntry) => Ok(None),
-        Err(code) => Err(failed(&format!("open `{ROOTS}`"), code).into()),
+        Err(code) => Err(failed("open", ROOTS, code)),
     }
 }
 

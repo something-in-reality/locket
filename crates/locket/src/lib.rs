@@ -16,8 +16,7 @@
 //!
 //! [`setting`] reads and parses a setting from `wasi:config`. [`declarations`] follows the
 //! declarations that the host's kernel stores, signed by the locket's key, through
-//! `locket:kernel/host`: the newest, then each newer one; [`declared`] returns the newest
-//! declarations returned to the component.
+//! `locket:kernel/host`, as a stream: the newest, then each newer one.
 //!
 //! [`Database`] is `locket:database`, the database's operations ([`schema::database::Database`]).
 //! On top of it, a [`Topic`] is a topic of one [`Event`](schema::Event) type: its events are
@@ -27,7 +26,8 @@
 //! subscribes to it from its `wasi:cli/run`. Each event is stored as its postcard encoding, and
 //! may carry a body of any size, whose bytes are [`Contents`], written through a [`Writer`].
 //!
-//! A [`Process`] is a program on the host, started through `locket:kernel/proc`.
+//! A [`Process`] is a program on the host, started through `locket:kernel/proc`;
+//! [`Process::output`] runs one to its end.
 //!
 //! [`retry`] runs a round of a component's work again after each transient failure, with
 //! `backon`'s exponential backoff on `wasi:clocks` ([`sleep`]).
@@ -35,24 +35,27 @@
 //! [`filesystem`] opens a directory below the component's preopened directories: `/state`, with
 //! the grant `state`, and `/`, with the grant `unsafe`.
 //!
+//! Each operation of this crate fails with its [`Error`], which classifies itself as transient
+//! ([`Transient`](schema::Transient)), so that `?` converts it to the WIT's
+//! [`schema::Error`] in an export.
+//!
 //! The bindings compile on every target but call the host only on WebAssembly, so a component's
 //! logic and glue code can be checked and unit-tested natively.
 
+use std::collections::VecDeque;
+use std::error::Error as StdError;
 use std::fmt;
 use std::str::FromStr;
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use backon::{ExponentialBuilder, Retryable as _};
 
-use wit_bindgen::{FutureReader, JoinHandle, StreamReader};
+use wit_bindgen::{FutureReader, StreamReader, StreamResult};
 
 pub use schema;
-use schema::declaration::{Declaration, Envelope, System};
-use schema::identity::{Id, Locket};
+use schema::Transient;
 use schema::kernel::Exit;
 use schema::nix::{Exited, tail};
-use schema::{Error, Result};
 
 #[expect(
     missing_docs,
@@ -85,8 +88,8 @@ pub use bindings::locket::database::database;
 pub use bindings::locket::kernel::{host, identity, proc};
 
 /// `locket:kernel/types`, which a component's bindings take with wit-bindgen's `with`: its `error`
-/// is [`Error`] itself, so an export returns a [`Result`] and `?` converts what it calls, and its
-/// `exit` is [`schema::kernel::Exit`].
+/// is [`schema::Error`] itself, so an export returns a [`schema::Result`] and `?` converts what it
+/// calls, and its `exit` is [`schema::kernel::Exit`].
 pub mod types {
     pub use crate::bindings::locket::kernel::types::*;
     pub use schema::Error;
@@ -94,10 +97,14 @@ pub mod types {
 }
 pub use bindings::wasi::config;
 
+mod declarations;
+mod error;
 pub mod filesystem;
 pub mod sockets;
 mod topic;
 
+pub use declarations::{Declarations, Declared, declarations};
+pub use error::{Error, Result};
 pub use topic::{Contents, Database, End, Followed, Items, Subscription, Topic, Writer};
 
 use bindings::wit_stream;
@@ -109,28 +116,24 @@ const RETRIES: ExponentialBuilder = ExponentialBuilder::new()
     .with_max_delay(Duration::from_secs(5 * 60))
     .without_max_times();
 
-/// Runs `round` until it succeeds or fails permanently. A failure for which `transient` returns
-/// `true` is written to standard error after `what`, and the round runs again after a delay that
-/// starts at one second and doubles with each failure, up to five minutes, with no limit on the
-/// number of attempts.
+/// Runs `round` until it succeeds or fails permanently. A transient failure
+/// ([`Transient::is_transient`]) is written to standard error after `what`, and the round runs
+/// again after a delay that starts at one second and doubles with each failure, up to five
+/// minutes, with no limit on the number of attempts.
 ///
 /// # Errors
 ///
-/// Returns the first failure of `round` for which `transient` returns `false`.
-pub async fn retry<T, E, F, Fut>(
-    what: &str,
-    transient: impl FnMut(&E) -> bool,
-    round: F,
-) -> std::result::Result<T, E>
+/// Returns the first failure of `round` that is not transient.
+pub async fn retry<T, E, F, Fut>(what: &str, round: F) -> std::result::Result<T, E>
 where
-    E: std::error::Error + 'static,
+    E: Transient,
     F: FnMut() -> Fut,
     Fut: Future<Output = std::result::Result<T, E>>,
 {
     round
         .retry(RETRIES)
         .sleep(sleep)
-        .when(transient)
+        .when(E::is_transient)
         .notify(|error, wait| {
             eprintln!(
                 "{what} failed: {}; again in {wait:?}",
@@ -150,170 +153,35 @@ pub async fn sleep(duration: Duration) {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Reject`] if the component has no such setting or it does not parse as a
-/// `T`, and [`Error::Retry`] if `wasi:config` cannot respond now.
+/// Returns [`Error::Unset`] if the component has no such setting, and the errors of
+/// [`optional_setting`].
 pub fn setting<T>(name: &str) -> Result<T>
 where
     T: FromStr,
-    T::Err: fmt::Display,
+    T::Err: StdError + Send + Sync + 'static,
 {
-    optional_setting(name)?.ok_or_else(|| Error::Reject(format!("no setting `{name}`")))
+    optional_setting(name)?.ok_or_else(|| Error::Unset(name.to_owned()))
 }
 
 /// Returns the setting `name`, parsed as a `T`, or `None` if the component has no such setting.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Reject`] if the setting does not parse as a `T`, and [`Error::Retry`] if
-/// `wasi:config` cannot respond now.
+/// Returns [`Error::Setting`] if the setting does not parse as a `T`, and [`Error::Config`] if
+/// `wasi:config` fails to read it.
 pub fn optional_setting<T>(name: &str) -> Result<Option<T>>
 where
     T: FromStr,
-    T::Err: fmt::Display,
+    T::Err: StdError + Send + Sync + 'static,
 {
-    let value = config::store::get(name)?;
+    let value = config::store::get(name).map_err(Error::Config)?;
     let parse = |value: String| {
-        value
-            .parse()
-            .map_err(|error| Error::Reject(format!("invalid setting `{name}`: {error}")))
+        value.parse().map_err(|error| Error::Setting {
+            name: name.to_owned(),
+            source: Box::new(error),
+        })
     };
     value.map(parse).transpose()
-}
-
-/// Follows the declarations that the host's kernel stores and the locket's key signed, starting
-/// from the newest. The key is the one whose id is the setting
-/// [`LOCKET_ID`](schema::setting::LOCKET_ID).
-///
-/// # Errors
-///
-/// Returns the errors of [`setting`].
-pub fn declarations() -> Result<Declarations> {
-    Ok(Declarations {
-        locket: setting(schema::setting::LOCKET_ID)?,
-        serial: None,
-    })
-}
-
-/// The newest declarations returned by any [`Declarations`] of the component. This is a static
-/// and not a thread local, because each component-model task, `run` and each request, has its
-/// own thread locals.
-static NEWEST: Mutex<Option<Arc<Declared>>> = Mutex::new(None);
-
-/// Returns the newest declarations returned by any [`Declarations`] of the component, which each
-/// of its exports uses to respond, or `None` if none have been returned yet.
-pub fn declared() -> Option<Arc<Declared>> {
-    NEWEST
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
-}
-
-/// The declarations of the component's host, as [`Declarations::next`] returns them: the newest
-/// envelope the host's kernel stores, and the newest declaration the component reads.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Declared {
-    /// The envelope of the newest declaration. Its serial is above the declaration's where its
-    /// format is one this version does not read.
-    pub envelope: Envelope,
-    /// The newest declaration whose format this version reads: the one the kernel applies.
-    pub declaration: Arc<Declaration>,
-}
-
-impl Declared {
-    /// Returns whether the newest declaration is of a format this version does not read, so
-    /// that only its envelope is known.
-    pub fn unread(&self) -> bool {
-        self.envelope.serial != self.declaration.serial
-    }
-}
-
-/// The declarations that the host's kernel stores, as [`declarations`] follows them.
-#[derive(Debug)]
-pub struct Declarations {
-    locket: Id<Locket>,
-    /// The serial of the last returned envelope.
-    serial: Option<u64>,
-}
-
-impl Declarations {
-    /// Returns the declarations once the kernel stores one that the locket's key signed whose
-    /// serial is above the last returned one, and that or an older one has a format this
-    /// version reads. They become the value of [`declared`] if they are newer than the ones
-    /// stored there. Each time the kernel answers with nothing to return, it is asked again for
-    /// a serial above the newest it stores. Cancel safe.
-    ///
-    /// # Errors
-    ///
-    /// Returns the kernel's error, which is `retry` while it cannot answer.
-    pub async fn next(&mut self) -> Result<Arc<Declared>> {
-        let mut after = self.serial;
-        loop {
-            let kept = host::declared(after).await?;
-            let stored = kept.iter().map(|(envelope, _)| envelope.serial).max();
-            after = stored.or(after);
-            let kept = kept.into_iter().filter_map(|(envelope, body)| {
-                let envelope = Envelope::try_from(envelope).ok()?;
-                envelope.verify(&self.locket).ok()?;
-                Some((envelope, body))
-            });
-            let mut newest = None;
-            let mut read = None;
-            for (envelope, body) in kept {
-                if let Ok(declaration) = envelope.open(&body, &self.locket) {
-                    read = Some(declaration);
-                }
-                newest = Some(envelope);
-            }
-            let (Some(envelope), Some(declaration)) = (newest, read) else {
-                continue;
-            };
-            if self.serial.is_some_and(|serial| envelope.serial <= serial) {
-                continue;
-            }
-            self.serial = Some(envelope.serial);
-            let declared = Arc::new(Declared {
-                envelope,
-                declaration: Arc::new(declaration),
-            });
-            let mut stored = NEWEST.lock().unwrap_or_else(PoisonError::into_inner);
-            let serial = stored.as_ref().map(|stored| stored.envelope.serial);
-            if serial.is_none_or(|serial| declared.envelope.serial > serial) {
-                *stored = Some(declared.clone());
-            }
-            return Ok(declared);
-        }
-    }
-}
-
-impl TryFrom<host::Envelope> for Envelope {
-    type Error = schema::ParseError;
-
-    /// Returns the envelope `locket:kernel/host` carries, with each host's name and each store
-    /// path parsed.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ParseError`](schema::ParseError) for a name or a store path that does not
-    /// parse.
-    fn try_from(envelope: host::Envelope) -> std::result::Result<Envelope, schema::ParseError> {
-        let systems = envelope.systems.into_iter().map(|(host, system)| {
-            let system = System {
-                path: system.path.parse()?,
-                derivation: system.derivation.parse()?,
-            };
-            let name = host.parse();
-            let name =
-                name.map_err(|error| schema::ParseError::new("name", &host).with_source(error));
-            Ok((name?, system))
-        });
-        Ok(Envelope {
-            serial: envelope.serial,
-            systems: systems.collect::<std::result::Result<_, schema::ParseError>>()?,
-            format: envelope.format,
-            digest: envelope.digest,
-            signature: envelope.signature,
-        })
-    }
 }
 
 impl proc::Command {
@@ -332,13 +200,15 @@ impl proc::Command {
     }
 }
 
-/// A program on the host, started through `locket:kernel/proc`: its standard output, its standard
-/// error, and how it ended.
+/// The number of bytes of a program's standard error that [`Process::wait`] keeps, the last it
+/// writes, from which a failure reports its last lines ([`tail`]).
+const KEPT: usize = 64 * 1024;
+
+/// A program on the host, started through `locket:kernel/proc`: its standard error, and how it
+/// ended. [`Process::start`] returns its standard output beside it.
 pub struct Process {
     /// The program.
     pub program: String,
-    /// The standard output.
-    pub stdout: StreamReader<u8>,
     /// The standard error.
     pub stderr: StreamReader<u8>,
     /// How the program ended, available once it ends.
@@ -354,70 +224,76 @@ impl fmt::Debug for Process {
 }
 
 impl Process {
-    /// Starts `command` with its standard input closed.
+    /// Starts `command` with `stdin` as its standard input, or with its standard input closed
+    /// where `stdin` is `None`, and returns the process and its standard output.
     ///
     /// # Errors
     ///
-    /// Returns the same errors as [`Process::fed`].
-    pub async fn start(command: proc::Command) -> Result<Process> {
-        let (input, stdin) = wit_stream::new::<u8>();
-        drop(input);
-        Process::fed(command, stdin).await
-    }
-
-    /// Starts `command` with `stdin` as its standard input.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Reject`] if the program does not start, and [`Error::Retry`] if it cannot
-    /// start now.
-    pub async fn fed(command: proc::Command, stdin: StreamReader<u8>) -> Result<Process> {
+    /// Returns [`Error::Request`] if the program does not start, as `locket:kernel/proc` answers:
+    /// `retry` if it cannot start now.
+    pub async fn start(
+        command: proc::Command,
+        stdin: Option<StreamReader<u8>>,
+    ) -> Result<(Process, StreamReader<u8>)> {
+        let stdin = stdin.unwrap_or_else(|| {
+            let (input, stdin) = wit_stream::new::<u8>();
+            drop(input);
+            stdin
+        });
         let program = command.program.clone();
         let (stdout, stderr, status) = proc::run(command, stdin).await?;
-        Ok(Process {
+        let process = Process {
             program,
-            stdout,
             stderr,
             status,
-        })
+        };
+        Ok((process, stdout))
     }
 
-    /// Waits for the program to exit, and returns its standard output.
+    /// Runs `command` with its standard input closed until it exits, and returns its standard
+    /// output, as [`std::process::Command::output`] does.
     ///
     /// # Errors
     ///
-    /// Returns [`Exited`], with the last lines of standard error ([`tail`]), if the program does
-    /// not exit with status 0.
-    pub async fn output(self) -> std::result::Result<Vec<u8>, Exited> {
+    /// Returns the errors of [`Process::start`] and [`Process::wait`].
+    pub async fn output(command: proc::Command) -> Result<Vec<u8>> {
+        let (process, stdout) = Process::start(command, None).await?;
+        let (stdout, waited) = futures::join!(stdout.collect(), process.wait());
+        waited?;
+        Ok(stdout)
+    }
+
+    /// Waits for the program to exit, reading its standard error and keeping the last of it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Exited`], with the last lines of standard error ([`tail`]), if the
+    /// program does not exit with status 0.
+    pub async fn wait(self) -> Result<()> {
         let Process {
             program,
-            stdout,
-            stderr,
+            mut stderr,
             status,
         } = self;
-        let stderr: JoinHandle<Vec<u8>> = wit_bindgen::spawn_local(stderr.collect());
-        let stdout = stdout.collect().await;
-        let stderr = stderr.await.unwrap_or_default();
-        let status = status.await;
-        if status.success() {
-            return Ok(stdout);
-        }
-        Err(Exited {
-            program,
-            status,
-            output: tail(String::from_utf8_lossy(&stderr).lines()),
-        })
-    }
-}
-
-impl From<config::store::Error> for Error {
-    /// Returns a failure of `wasi:config` as [`Error::Retry`], so the request may be sent again.
-    fn from(error: config::store::Error) -> Error {
-        match error {
-            config::store::Error::Upstream(message) | config::store::Error::Io(message) => {
-                Error::Retry(message)
+        let mut kept = VecDeque::with_capacity(KEPT);
+        loop {
+            let (result, chunk) = stderr.read(Vec::with_capacity(KEPT)).await;
+            kept.extend(chunk);
+            kept.drain(..kept.len().saturating_sub(KEPT));
+            if matches!(result, StreamResult::Dropped | StreamResult::Cancelled) {
+                break;
             }
         }
+        let status = status.await;
+        if status.success() {
+            return Ok(());
+        }
+        let output = tail(String::from_utf8_lossy(kept.make_contiguous()).lines());
+        Err(Error::Exited(Exited {
+            program,
+            status,
+            output,
+        }))
     }
 }
 
@@ -509,7 +385,7 @@ mod tests {
 
     #[test]
     fn every_handle_is_send_so_a_routers_handler_holds_it_across_an_await() {
-        use super::{Contents, Process, Subscription, Topic, Writer};
+        use super::{Contents, Declarations, Process, Subscription, Topic, Writer};
         use schema::declaration::Envelope;
 
         fn send<T: Send>() {}
@@ -518,5 +394,6 @@ mod tests {
         send::<Contents>();
         send::<Writer>();
         send::<Process>();
+        send::<Declarations>();
     }
 }

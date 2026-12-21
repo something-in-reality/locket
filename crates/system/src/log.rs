@@ -12,7 +12,7 @@ use std::fmt;
 use locket::Process;
 use locket::proc::Command;
 use serde::Deserialize;
-use wit_bindgen::{FutureReader, JoinHandle, StreamReader, StreamResult};
+use wit_bindgen::{FutureReader, StreamReader, StreamResult};
 
 use crate::{Error, Result};
 use locket::schema::kernel::Exit;
@@ -96,12 +96,14 @@ impl Child {
     ///
     /// Returns [`Error::Locket`] if the program does not start, or `proc` currently rejects it.
     pub async fn start(command: Command) -> Result<(Child, StreamReader<u8>)> {
-        let Process {
-            program,
+        let (
+            Process {
+                program,
+                stderr,
+                status,
+            },
             stdout,
-            stderr,
-            status,
-        } = Process::start(command).await?;
+        ) = Process::start(command, None).await?;
         let child = Child {
             program,
             stderr: Some(stderr),
@@ -166,9 +168,9 @@ impl Child {
 /// As [`Child::start`] and [`Child::wait`].
 pub async fn output(command: Command) -> Result<Vec<u8>> {
     let (child, stdout) = Child::start(command).await?;
-    let stdout: JoinHandle<Vec<u8>> = wit_bindgen::spawn_local(stdout.collect());
-    child.wait().await?;
-    Ok(stdout.await.unwrap_or_default())
+    let (stdout, waited) = futures::join!(stdout.collect(), child.wait());
+    waited?;
+    Ok(stdout)
 }
 
 /// Returns the last lines of the file `name` in [`LOGS`] ([`tail`]), or an empty string if there is

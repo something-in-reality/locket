@@ -29,6 +29,9 @@ const LISTENS: ConstantBuilder = ConstantBuilder::new()
     .with_delay(Duration::from_secs(60))
     .without_max_times();
 
+/// The invariant of following the declarations: their stream never ends.
+const ENDLESS: &str = "the declarations never end";
+
 /// The soonest a certificate issued due already is ordered again.
 const SOONEST: Duration = Duration::from_secs(60);
 
@@ -52,7 +55,7 @@ pub(crate) async fn run() -> Error {
     let host = match locket::optional_setting::<Name>(setting::HOST) {
         Ok(Some(host)) => host,
         Ok(None) => return pending().await,
-        Err(error) => return error,
+        Err(error) => return error.into(),
     };
     wit_bindgen::spawn_local(loopback());
     let (wake, woken) = mpsc::unbounded();
@@ -105,7 +108,9 @@ async fn serve(host: Name, wake: UnboundedSender<()>) -> Result<Infallible> {
     let mut declarations = locket::declarations()?;
     let mut certificates = Topic::<Certificate>::new().follow().await?;
     let mut listening = BTreeSet::new();
-    let mut declaration = declarations.next().await?.declaration.clone();
+    let mut declaration = (declarations.next().await.expect(ENDLESS)?)
+        .declaration
+        .clone();
     loop {
         let table = Table::of(&declaration).unwrap_or_else(|conflict| {
             eprintln!("serving no hostname: {conflict}");
@@ -133,11 +138,11 @@ async fn serve(host: Name, wake: UnboundedSender<()>) -> Result<Infallible> {
                 }
             };
             let changed = select(
-                Box::pin(declarations.next()),
+                declarations.next(),
                 select(Box::pin(certificates.changed()), Box::pin(again)),
             );
             match changed.await {
-                Either::Left((newer, _)) => break newer?.declaration.clone(),
+                Either::Left((newer, _)) => break newer.expect(ENDLESS)?.declaration.clone(),
                 Either::Right((Either::Left((changed, _)), _)) => changed?,
                 Either::Right((Either::Right(((), _)), _)) => {
                     unbound = !listen(&ports, &mut listening);
@@ -344,7 +349,7 @@ async fn reach<E: Event>(followed: &mut Followed<E>, appended: Result<Offset>) {
 enum Unordered {
     /// A setting of the orderer's account is missing.
     #[error("failed to read the setting `{0}`")]
-    Setting(&'static str, #[source] Error),
+    Setting(&'static str, #[source] locket::Error),
     /// An item of the orderer's account does not open.
     #[error("failed to open the item `{0}`")]
     Item(&'static str, #[source] Error),

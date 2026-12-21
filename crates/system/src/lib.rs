@@ -48,13 +48,17 @@ use std::sync::Arc;
 
 use std::collections::BTreeSet;
 
+use futures::StreamExt as _;
 use futures::future::{Either, select};
 use locket::schema::declaration::Built;
 use locket::schema::nix::{Attempt, Derivation, StorePath};
-use locket::schema::{Name, Report, Transient as _};
+use locket::schema::{Name, Report};
 use locket::{Declared, declarations, retry};
 
 pub use error::{Error, Result};
+
+/// The invariant of following the declarations: their stream never ends.
+const ENDLESS: &str = "the declarations never end";
 
 /// Reconciles toward the newest declaration for as long as the component runs.
 ///
@@ -74,18 +78,18 @@ where
     Fut: Future<Output = Result<()>>,
 {
     let mut declarations = declarations()?;
-    let mut newest = declarations.next().await?;
+    let mut newest = declarations.next().await.expect(ENDLESS)?;
     loop {
         let newer = {
             let reconciled = pin!(async {
-                let ended = retry(what, Error::is_transient, || round(newest.clone())).await;
+                let ended = retry(what, || round(newest.clone())).await;
                 if let Err(error) = ended {
                     eprintln!("{what} failed: {}", Report::new(&error));
                 }
                 pending::<Infallible>().await
             });
-            match select(pin!(declarations.next()), reconciled).await {
-                Either::Left((newer, _)) => newer?,
+            match select(declarations.next(), reconciled).await {
+                Either::Left((newer, _)) => newer.expect(ENDLESS)?,
                 Either::Right((never, _)) => match never {},
             }
         };

@@ -84,9 +84,6 @@ pub(crate) enum Refusal {
         #[source]
         error: BuildError,
     },
-    /// The builder has received no declaration yet.
-    #[error("no declaration")]
-    Undeclared,
     /// The host is not a builder in its declaration of serial `current`, which is the
     /// requester's `serial` or newer where the refusal is final.
     #[error("not a builder in declaration {current}")]
@@ -117,7 +114,6 @@ impl Transient for Refusal {
         match self {
             Refusal::Behind { .. }
             | Refusal::Building { .. }
-            | Refusal::Undeclared
             | Refusal::Absent { .. }
             | Refusal::Cut => true,
             Refusal::Unbuilding { current, serial } => current < serial,

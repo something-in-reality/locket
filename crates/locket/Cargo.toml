@@ -20,11 +20,15 @@ schema.workspace = true
 wit-bindgen.workspace = true
 wasip3.workspace = true
 backon.workspace = true
-# A subscription's items, a `Stream`.
+# A subscription's items and the declarations, each a `Stream`.
 futures.workspace = true
+# The crate's `Error`.
+thiserror.workspace = true
 # The error of an event that is not its topic's type.
 postcard.workspace = true
 
 [dev-dependencies]
 # The WIT under `wit/`, resolved, as the tests read it.
 wit-parser.workspace = true
+# The canonical locket as values, `schema::test`.
+schema = { workspace = true, features = ["test-utils"] }

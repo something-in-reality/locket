@@ -100,41 +100,38 @@ impl Platform for Nixos {
                 Ok(Acted::Observe)
             }
             Act::Restore { current } => taken(commit(&current, Checks::Skip).await),
-            Act::Reset(units) => taken(ran(command::reset(&units)).await),
-            Act::Try => taken(ran(command::trial(self.period)).await),
+            Act::Reset(units) => taken(Process::output(command::reset(&units)).await),
+            Act::Try => taken(Process::output(command::trial(self.period)).await),
             Act::Activate(system) => {
-                taken(ran(command::activate(SWITCH, system.as_str(), Checks::Run)).await)
+                let activate = command::activate(SWITCH, system.as_str(), Checks::Run);
+                taken(Process::output(activate).await)
             }
             Act::Revert => taken(revert().await),
-            Act::Stop => taken(ran(command::stop()).await),
+            Act::Stop => taken(Process::output(command::stop()).await),
         }
     }
-}
-
-/// Runs `command` until it exits.
-async fn ran(command: locket::proc::Command) -> Result<()> {
-    Process::start(command).await?.output().await?;
-    Ok(())
 }
 
 /// Reverts immediately: starts the rollback's service, then stops its timer.
 async fn revert() -> Result<()> {
     for command in command::revert() {
-        ran(command).await?;
+        Process::output(command).await?;
     }
     Ok(())
 }
 
 /// Sets the profile to `target` and installs its boot entry, with `checks`.
 async fn commit(target: &StorePath, checks: Checks) -> Result<()> {
-    ran(host::set_profile(target)).await?;
-    ran(command::boot(target, checks)).await
+    Process::output(host::set_profile(target)).await?;
+    Process::output(command::boot(target, checks)).await?;
+    Ok(())
 }
 
 /// Sets the profile to `target`, installs its boot entry, and reboots the host.
 async fn boot(target: &StorePath) -> Result<()> {
     commit(target, Checks::Run).await?;
-    ran(command::reboot()).await
+    Process::output(command::reboot()).await?;
+    Ok(())
 }
 
 /// Returns the outcome of a commit or boot whose result is `ended`. If it failed permanently,
@@ -158,7 +155,7 @@ async fn undone(
     let restored = async {
         commit(previous, Checks::Skip).await?;
         if activate {
-            ran(command::activate(ROLLBACK, PROFILE, Checks::Skip)).await?;
+            Process::output(command::activate(ROLLBACK, PROFILE, Checks::Skip)).await?;
         }
         Ok::<_, Error>(())
     };
@@ -175,14 +172,11 @@ async fn undone(
 /// `fetched` is whether this round fetched everything the host needs.
 async fn observe(target: &StorePath, links: Links, fetched: bool) -> Result<Observed> {
     let Links { current, profile } = links;
-    let shown = Process::start(command::show()).await?.output().await?;
+    let shown = Process::output(command::show()).await?;
     let mut units = switch::units(&String::from_utf8_lossy(&shown));
     let mut unit = |name: &str| units.remove(name).unwrap_or_default();
     let (timer, revert, activation) = (unit(TIMER), unit(REVERT), unit(ACTIVATION));
-    let assessment = Process::start(command::assessment())
-        .await?
-        .output()
-        .await?;
+    let assessment = Process::output(command::assessment()).await?;
     Ok(Observed {
         current,
         profile,
@@ -200,10 +194,7 @@ async fn observe(target: &StorePath, links: Links, fetched: bool) -> Result<Obse
 /// Returns whether switching from the running system to `target` requires a reboot, according
 /// to their layouts. A layout file missing from the store contributes nothing to the layout.
 async fn reboots(target: &StorePath) -> Result<bool> {
-    let files = Process::start(command::layouts(target))
-        .await?
-        .output()
-        .await?;
+    let files = Process::output(command::layouts(target)).await?;
     let files = String::from_utf8_lossy(&files);
     let mut read = Vec::new();
     for path in files.lines() {

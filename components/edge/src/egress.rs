@@ -43,7 +43,7 @@ impl Tokens {
     /// # Errors
     ///
     /// Returns the error of the first file that cannot be read or written.
-    pub(crate) async fn write(&self) -> Result<()> {
+    pub(crate) async fn write(&self) -> locket::Result<()> {
         for (unit, token) in &self.0 {
             let path = format!("{DIRECTORY}/{unit}");
             locket::filesystem::write("/state", &path, token.as_bytes()).await?;

@@ -127,9 +127,9 @@ fn next<P: Platform>(
 /// # Errors
 ///
 /// Returns a transient failure, which ends the round.
-pub fn taken(ended: Result<()>) -> Result<Acted> {
-    match ended {
-        Ok(()) => Ok(Acted::Observe),
+pub fn taken<T, E: Into<Error>>(ended: Result<T, E>) -> Result<Acted> {
+    match ended.map_err(Into::into) {
+        Ok(_) => Ok(Acted::Observe),
         Err(error) if error.is_transient() => Err(error),
         Err(error) => Ok(Acted::Publish(Stage::Done(Err(error.into())))),
     }
@@ -388,7 +388,7 @@ impl Links {
     /// Returns the error of running [`links`], and [`Error::Invalid`] if its output is not
     /// exactly two store paths.
     async fn read() -> Result<Links> {
-        String::from_utf8_lossy(&Process::start(links()).await?.output().await?).parse()
+        String::from_utf8_lossy(&Process::output(links()).await?).parse()
     }
 }
 
@@ -510,12 +510,12 @@ mod tests {
             status: Exit::Exited(1),
             output: String::new(),
         };
-        let failed = taken(Err(Error::Exited(exited.clone())));
+        let failed = taken(Err::<(), _>(Error::Exited(exited.clone())));
         let ended = Acted::Publish(Stage::Done(Err(SwitchError::Exited(exited))));
         assert_eq!(failed.ok(), Some(ended));
-        let transient = Error::Locket(locket::schema::Error::Retry("unreached".to_owned()));
-        assert!(taken(Err(transient)).is_err());
-        assert_eq!(taken(Ok(())).ok(), Some(Acted::Observe));
+        let transient = Error::from(locket::schema::Error::Retry("unreached".to_owned()));
+        assert!(taken(Err::<(), _>(transient)).is_err());
+        assert_eq!(taken(Ok::<(), Error>(())).ok(), Some(Acted::Observe));
     }
 
     #[test]

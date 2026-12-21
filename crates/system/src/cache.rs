@@ -8,7 +8,7 @@
 //! `nar/<NAR hash>.nar`. nix checks each NAR against its narinfo's hash and size, and each
 //! narinfo's signature against the keys it is told to trust ([`Cache::copy`]).
 
-use locket::filesystem::{create, directory, failed, write};
+use locket::filesystem::{create, directory, write};
 use locket::schema::nix::narinfo::{CacheKey, NarInfo};
 use locket::schema::nix::{STORE, StorePath};
 use wasip3::filesystem::types::{
@@ -17,6 +17,7 @@ use wasip3::filesystem::types::{
 use wasip3::wit_stream;
 use wit_bindgen::{StreamReader, StreamResult};
 
+use crate::error::failed;
 use crate::log::{nix, output};
 use crate::{Error, Result};
 
@@ -65,7 +66,7 @@ impl Cache {
         let file = self.file(narinfo)?;
         let written = create(&self.directory(), &file).await?;
         let done = written.write_via_stream(nar, 0).await;
-        done.map_err(|code| failed(&format!("write `{}/{file}`", self.directory()), code))?;
+        done.map_err(|code| failed("write", format!("{}/{file}", self.directory()), code))?;
         self.narinfo(narinfo).await
     }
 
@@ -78,7 +79,7 @@ impl Cache {
     /// NAR does, and [`Error::Locket`] if a file cannot be written.
     pub async fn take(&self, narinfo: &NarInfo, nars: &mut StreamReader<u8>) -> Result<()> {
         let file = self.file(narinfo)?;
-        let unwritten = |code| failed(&format!("write `{}/{file}`", self.directory()), code);
+        let unwritten = |code| failed("write", format!("{}/{file}", self.directory()), code);
         let written = create(&self.directory(), &file).await?;
         let (mut writer, reader) = wit_stream::new::<u8>();
         let done = written.write_via_stream(reader, 0);
@@ -182,12 +183,11 @@ async fn removed(parent: &Descriptor, name: &str, at: &str) -> Result<()> {
     let directory = match directory {
         Ok(directory) => directory,
         Err(ErrorCode::NoEntry) => return Ok(()),
-        Err(code) => return Err(failed(&format!("open `{at}`"), code).into()),
+        Err(code) => return Err(failed("open", at, code)),
     };
     let (listed, end) = directory.read_directory();
     let listed = listed.collect().await;
-    end.await
-        .map_err(|code| failed(&format!("read `{at}`"), code))?;
+    end.await.map_err(|code| failed("read", at, code))?;
     for entry in listed {
         let path = format!("{at}/{}", entry.name);
         if matches!(entry.type_, DescriptorType::Directory) {
@@ -195,12 +195,12 @@ async fn removed(parent: &Descriptor, name: &str, at: &str) -> Result<()> {
         } else {
             (directory.unlink_file_at(entry.name.clone()))
                 .await
-                .map_err(|code| failed(&format!("remove `{path}`"), code))?;
+                .map_err(|code| failed("remove", &path, code))?;
         }
     }
     (parent.remove_directory_at(name.to_owned()))
         .await
-        .map_err(|code| failed(&format!("remove `{at}`"), code).into())
+        .map_err(|code| failed("remove", at, code))
 }
 
 #[cfg(test)]

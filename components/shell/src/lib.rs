@@ -20,8 +20,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bindings::exports::locket::shell::shell::Guest as Shell;
 use bindings::exports::wasi::cli::run::Guest as Run;
+use locket::Process;
 use locket::identity::{self, Purpose};
-use locket::proc::{self, Command};
+use locket::proc::Command;
 use locket::schema::identity::{Id, Locket};
 use locket::schema::{Error, Result, setting};
 use locket::types::Error as Refusal;
@@ -94,7 +95,7 @@ async fn write() -> Result<()> {
     }
     chmod("0600", [path(KEY)]).await?;
     chmod("0644", [path(AUTHORIZED_KEYS), path(CONFIG)]).await?;
-    chmod("0755", [directory]).await
+    Ok(chmod("0755", [directory]).await?)
 }
 
 /// Returns sshd's host key, the P-256 key whose secret scalar is `scalar`, as PKCS #8 in PEM.
@@ -119,25 +120,21 @@ fn host_key(scalar: &[u8]) -> Result<String> {
 ///
 /// # Errors
 ///
-/// Returns the errors of `locket:kernel/proc` if `chmod` does not start, and [`Error::Retry`] if it
-/// fails.
-async fn chmod(mode: &str, paths: impl IntoIterator<Item = String>) -> Result<()> {
+/// Returns the errors of [`Process::output`]: [`locket::Error::Exited`] if `chmod` fails.
+async fn chmod(mode: &str, paths: impl IntoIterator<Item = String>) -> locket::Result<()> {
     let arguments = std::iter::once(mode.to_owned()).chain(paths);
-    let process = locket::Process::start(Command::new("chmod", arguments)).await?;
-    process
-        .output()
-        .await
-        .map(drop)
-        .map_err(|exited| Error::Retry(exited.to_string()))
+    Process::output(Command::new("chmod", arguments)).await?;
+    Ok(())
 }
 
 /// Opens a session: one `sshd -i` whose standard input is `input`. Returns its standard output,
-/// and how sshd ended, an error where it exits other than 0.
+/// and how sshd ended: an error where it exits other than 0, with the last lines of its standard
+/// error ([`Process::wait`]).
 ///
 /// # Errors
 ///
 /// Returns [`Error::Retry`] before the run has written sshd's files, and the errors of
-/// `locket:kernel/proc` if sshd does not start.
+/// [`Process::start`] if sshd does not start.
 async fn open(
     input: StreamReader<u8>,
 ) -> Result<(
@@ -150,17 +147,12 @@ async fn open(
     let directory: String = locket::setting(setting::STATE)?;
     let config = format!("{directory}/{CONFIG}");
     let arguments = ["-i", "-e", "-f", &config].map(str::to_owned);
-    let (output, errors, status) = proc::run(Command::new("sshd", arguments), input).await?;
+    let (sshd, output) = Process::start(Command::new("sshd", arguments), Some(input)).await?;
     let (end, ended) = bindings::wit_future::new(|| Ok(()));
     wit_bindgen::spawn_local(async move {
-        let errors = errors.collect().await;
-        let status = status.await;
-        let exited = (!status.success()).then(|| {
-            let errors = String::from_utf8_lossy(&errors);
-            let last = errors.lines().last().unwrap_or_default();
-            Refusal::Reject(format!("sshd {status}: {last}"))
-        });
-        drop(end.write(exited.map_or(Ok(()), Err)).await);
+        let exited = sshd.wait().await.map_err(Refusal::from);
+        // Writing fails only where the session's client no longer reads how sshd ended.
+        drop(end.write(exited).await);
     });
     Ok((output, ended))
 }

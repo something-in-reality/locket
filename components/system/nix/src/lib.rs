@@ -16,11 +16,10 @@
 //! It exports `locket:nix/cache` over the host's store. The narinfo of a path the store holds is
 //! the store's registration of it ([`store::registrations`]), its NAR uncompressed, signed by the
 //! key the component derives through `locket:kernel/identity` for `nix-cache`, under the name the
-//! newest declaration ([`locket::declared`]) gives the builder's key; its NAR is
-//! `nix-store --dump`'s. A request for a path missing from the store is answered as
+//! newest declaration its kernel stores ([`locket::declarations`]) gives the builder's key; its
+//! NAR is `nix-store --dump`'s. A request for a path missing from the store is answered as
 //! `build::answer` decides under the newest declaration: `retry` while the path is being built,
-//! if no declaration has been received, or if the requester's declaration is newer; and `reject`
-//! once its build has failed. A path it neither holds nor builds is asked, through
+//! or if the requester's declaration is newer; and `reject` once its build has failed. A path it neither holds nor builds is asked, through
 //! `locket:nix/peer`, of the builder of each platform this builder is not the builder of
 //! (`build::others`), by the rule that decides who builds; the first narinfo or NAR one answers
 //! is the answer, and there is no narinfo where none holds or builds the path. It serves
@@ -39,8 +38,8 @@ use bindings::exports::locket::nix::copy;
 use bindings::exports::locket::nix::peer as peered;
 use bindings::exports::wasi::cli::run;
 use bindings::locket::nix::peer;
+use futures::StreamExt as _;
 use locket::Declared;
-use locket::declared;
 use locket::identity::{self, Purpose};
 use locket::schema::database::Expected;
 use locket::schema::declaration::Built;
@@ -155,7 +154,7 @@ impl served::Guest for Nix {
     async fn narinfo(serial: u64, path: String) -> std::result::Result<Option<String>, Error> {
         let path: StorePath = path.parse()?;
         let host: Name = setting(locket::schema::setting::HOST)?;
-        let declared = declared().ok_or(Refusal::Undeclared)?;
+        let declared = newest().await?;
         if let Some(narinfo) = narinfo(&declared, &host, serial, &path).await? {
             return Ok(Some(narinfo));
         }
@@ -179,7 +178,7 @@ impl served::Guest for Nix {
             return nar(&path).await;
         }
         let host: Name = setting(locket::schema::setting::HOST)?;
-        let declared = declared().ok_or(Refusal::Undeclared)?;
+        let declared = newest().await?;
         let mut refusal = Error::from(Refusal::Absent { path: path.clone() });
         for builder in build::others(&declared.declaration, &host) {
             match peer::nar(builder.to_string(), path.to_string()).await {
@@ -199,7 +198,7 @@ impl peered::Guest for Nix {
     ) -> std::result::Result<Option<String>, Error> {
         let path: StorePath = path.parse()?;
         let host: Name = setting(locket::schema::setting::HOST)?;
-        let declared = declared().ok_or(Refusal::Undeclared)?;
+        let declared = newest().await?;
         narinfo(&declared, &host, serial, &path).await
     }
 
@@ -213,6 +212,17 @@ impl peered::Guest for Nix {
         }
         nar(&path).await
     }
+}
+
+/// Returns the newest declarations the host's kernel stores, the first that
+/// [`locket::declarations`] yields.
+///
+/// # Errors
+///
+/// Returns the errors of [`locket::declarations`], and the kernel's error.
+async fn newest() -> std::result::Result<Arc<Declared>, Error> {
+    let newest = locket::declarations()?.next().await;
+    Ok(newest.expect("the declarations never end")?)
 }
 
 /// Returns the narinfo of `path` in the store of the builder `host`, signed by its key, or the
@@ -270,7 +280,7 @@ impl copy::Guest for Nix {
             .iter()
             .map(|narinfo| narinfo.path.clone())
             .collect();
-        let declared = declared().ok_or(Refusal::Undeclared)?;
+        let declared = newest().await?;
         let lacking = store::missing(&paths).await?;
         let cache = Cache::create(ADDED).await?;
         for narinfo in &narinfos {

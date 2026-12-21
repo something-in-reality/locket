@@ -16,6 +16,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 locket.workspace = true
 system.workspace = true
+# The first of the declarations, a `Stream`.
+futures.workspace = true
 wit-bindgen.workspace = true
 wasip3.workspace = true
 # Each refusal of a request, typed.

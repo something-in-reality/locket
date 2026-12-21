@@ -1,15 +1,18 @@
 //! [`Error`], the error returned when running a program, or reading nix's output, fails.
 
+use std::path::PathBuf;
+
 use locket::schema;
 use locket::schema::nix::{BuildError, Exited, StorePath, SwitchError};
+use wasip3::filesystem::types::ErrorCode;
 
 /// An error from running a program or reading nix's output.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// A request to locket failed: a program did not start, or the database or another
-    /// host's store did not respond or rejected the request.
+    /// A request to locket failed: a program did not start, a file could not be read or written,
+    /// or the database or another host's store did not respond or rejected the request.
     #[error(transparent)]
-    Locket(#[from] schema::Error),
+    Locket(locket::Error),
     /// A program exited with a status other than 0.
     #[error(transparent)]
     Exited(#[from] Exited),
@@ -64,11 +67,39 @@ impl From<schema::ParseError> for Error {
     }
 }
 
+impl From<locket::Error> for Error {
+    /// Converts a failure of locket, where a program exited unsuccessfully into
+    /// [`Error::Exited`].
+    fn from(error: locket::Error) -> Error {
+        match error {
+            locket::Error::Exited(exited) => Error::Exited(exited),
+            error => Error::Locket(error),
+        }
+    }
+}
+
+impl From<schema::Error> for Error {
+    /// Converts a failed request into [`Error::Locket`].
+    fn from(error: schema::Error) -> Error {
+        Error::Locket(error.into())
+    }
+}
+
 impl From<postcard::Error> for Error {
     /// Converts a decoding failure into a rejected request to locket.
     fn from(error: postcard::Error) -> Error {
-        Error::Locket(error.into())
+        schema::Error::from(error).into()
     }
+}
+
+/// Returns the error of `operation` on `path`, a `wasi:filesystem` operation that failed with
+/// `code`.
+pub(crate) fn failed(operation: &'static str, path: impl Into<PathBuf>, code: ErrorCode) -> Error {
+    Error::Locket(locket::Error::Filesystem {
+        operation,
+        path: path.into(),
+        code,
+    })
 }
 
 impl From<Error> for SwitchError {

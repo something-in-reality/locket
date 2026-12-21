@@ -9,13 +9,12 @@ use std::task::{Context, Poll, ready};
 
 use futures::Stream;
 use schema::database::{Body, Conflict, Expected, Hash, Item, Offset, Put, Record, Start};
-use schema::{Error, Placement, Principal, Result, Site, TopicName};
-use wit_bindgen::{
-    FutureReader, FutureWriter, JoinHandle, StreamReader, StreamResult, StreamWriter,
-};
+use schema::{ParseError, Placement, Principal, Site, TopicName};
+use wit_bindgen::{FutureReader, FutureWriter, StreamReader, StreamWriter};
 
 use crate::bindings::{wit_future, wit_stream};
 use crate::database as wit;
+use crate::{Error, Result};
 
 /// The topic of `E`, accessed by the component through `locket:database`.
 pub type Topic<E> = schema::database::Topic<E, Database>;
@@ -26,11 +25,8 @@ pub type Subscription<E> = schema::database::Subscription<E, Database>;
 /// A subscription to the topic of `E` through `locket:database`, and the table it folds.
 pub type Followed<E> = schema::database::Followed<E, Database>;
 
-/// How a body's bytes ended: `ok`, or why they are incomplete.
-pub type End = Result<()>;
-
-/// The number of bytes that [`Contents::read`] asks for at a time.
-const CHUNK: usize = 64 * 1024;
+/// How a body's bytes ended: `ok`, or why they are incomplete, as the WIT carries it.
+pub type End = schema::Result<()>;
 
 /// The database as accessed by the component: `append`, `subscribe` and `read` of
 /// `locket:database`.
@@ -43,7 +39,7 @@ const CHUNK: usize = 64 * 1024;
 pub struct Database;
 
 impl schema::database::Database for Database {
-    type Error = Error;
+    type Error = schema::Error;
     type Items = Items;
     type Contents = Contents;
 
@@ -51,14 +47,15 @@ impl schema::database::Database for Database {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] if the component has no grant to write a put's topic, may not
-    /// write a put's key, or a put exceeds the database's limits. Returns [`Error::Retry`] if the
-    /// primary did not answer, in which case the batch may still have been appended, or if it
-    /// refused the batch by an older declaration than the one stored on the component's host.
+    /// Returns [`schema::Error::Reject`] if the component has no grant to write a put's topic,
+    /// may not write a put's key, or a put exceeds the database's limits. Returns
+    /// [`schema::Error::Retry`] if the primary did not answer, in which case the batch may still
+    /// have been appended, or if it refused the batch by an older declaration than the one stored
+    /// on the component's host.
     async fn append(
         &self,
         batch: Vec<Put<Contents>>,
-    ) -> Result<std::result::Result<Offset, Conflict>> {
+    ) -> schema::Result<std::result::Result<Offset, Conflict>> {
         let batch = batch.into_iter().map(|put| wit::Put {
             topic: put.topic.to_string(),
             key: put.key,
@@ -80,9 +77,14 @@ impl schema::database::Database for Database {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] if the component has no grant to read the topic in a
+    /// Returns [`schema::Error::Reject`] if the component has no grant to read the topic in a
     /// declaration at least as new as the one stored on its host.
-    async fn subscribe(&self, topic: &TopicName, key: Option<&str>, start: Start) -> Result<Items> {
+    async fn subscribe(
+        &self,
+        topic: &TopicName,
+        key: Option<&str>,
+        start: Start,
+    ) -> schema::Result<Items> {
         let start = match start {
             Start::All => wit::Start::All,
             Start::Newest => wit::Start::Newest,
@@ -101,8 +103,8 @@ impl schema::database::Database for Database {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] if no event the component may read names the body.
-    async fn read(&self, hash: &Hash) -> Result<Contents> {
+    /// Returns [`schema::Error::Reject`] if no event the component may read names the body.
+    async fn read(&self, hash: &Hash) -> schema::Result<Contents> {
         let (stream, end) = wit::read(hash.0.to_vec()).await?;
         Ok(Contents { stream, end })
     }
@@ -112,7 +114,7 @@ impl schema::database::Database for Database {
         eprintln!("an event of `{topic}` at or before {bookmark} is not its type: {error}");
     }
 
-    fn is_transient(error: &Error) -> bool {
+    fn is_transient(error: &schema::Error) -> bool {
         error.is_transient()
     }
 }
@@ -142,59 +144,22 @@ impl Contents {
         (contents, Writer { stream, end })
     }
 
-    /// Returns contents of `bytes`, which a task of the component writes.
-    pub fn bytes(bytes: Vec<u8>) -> Contents {
-        let (contents, mut writer) = Contents::writer();
-        let written: JoinHandle<()> = wit_bindgen::spawn_local(async move {
-            if writer.write(bytes).await.is_ok() {
-                writer.finish().await;
-            }
-        });
-        drop(written);
-        contents
-    }
-
-    /// Returns the next chunk, or `None` once the bytes have ended. Call
-    /// [`finish`](Contents::finish) to find out whether they were complete.
-    pub async fn read(&mut self) -> Option<Vec<u8>> {
-        loop {
-            let (result, chunk) = self.stream.read(Vec::with_capacity(CHUNK)).await;
-            if !chunk.is_empty() {
-                return Some(chunk);
-            }
-            if matches!(result, StreamResult::Dropped | StreamResult::Cancelled) {
-                return None;
-            }
-        }
-    }
-
-    /// Returns how the bytes ended.
+    /// Returns every byte, once they have ended complete.
     ///
     /// # Errors
     ///
-    /// Returns the error of the writer or the database if they ended incomplete, or do not match
-    /// their hash.
-    pub async fn finish(self) -> Result<()> {
-        drop(self.stream);
-        self.end.await
-    }
-
-    /// Returns every byte, once they have ended.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`Contents::finish`].
-    pub async fn collect(mut self) -> Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        while let Some(chunk) = self.read().await {
-            bytes.extend_from_slice(&chunk);
-        }
-        self.finish().await?;
+    /// Returns [`Error::Request`] with the error of the writer or the database if the bytes ended
+    /// incomplete, or do not match their hash: [`Error::Unfinished`] as `reject` where the writer
+    /// was dropped before it finished.
+    pub async fn collect(self) -> Result<Vec<u8>> {
+        let bytes = self.stream.collect().await;
+        self.end.await?;
         Ok(bytes)
     }
 
-    /// Returns the stream of bytes and the future of their end, to pass to another interface that
-    /// takes a stream, such as the body of a `wasi:http` response.
+    /// Returns the stream of bytes and the future of their end, to read them a chunk at a time or
+    /// to pass to another interface that takes a stream, such as the body of a `wasi:http`
+    /// response.
     pub fn into_parts(self) -> (StreamReader<u8>, FutureReader<End>) {
         (self.stream, self.end)
     }
@@ -202,8 +167,7 @@ impl Contents {
 
 /// Returns the end of contents whose writer was dropped before it finished.
 fn unfinished() -> End {
-    let reason = "the body's writer was dropped unfinished";
-    Err(Error::Reject(reason.to_owned()))
+    Err(Error::Unfinished.into())
 }
 
 /// The writer of a body's bytes: chunk by chunk, then their end.
@@ -223,12 +187,12 @@ impl Writer {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Retry`] if the reader stopped reading.
+    /// Returns [`Error::Unread`] if the reader stopped reading.
     pub async fn write(&mut self, chunk: Vec<u8>) -> Result<()> {
         if self.stream.write_all(chunk).await.is_empty() {
             Ok(())
         } else {
-            Err(Error::Retry("the body's reader stopped reading".to_owned()))
+            Err(Error::Unread)
         }
     }
 
@@ -273,9 +237,9 @@ impl std::fmt::Debug for Items {
 }
 
 impl Stream for Items {
-    type Item = Result<Item>;
+    type Item = schema::Result<Item>;
 
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Item>>> {
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<schema::Result<Item>>> {
         let this = self.get_mut();
         if let Some(reading) = &mut this.read {
             let (items, item) = ready!(reading.as_mut().poll(cx));
@@ -300,9 +264,10 @@ impl Stream for Items {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Reject`] for an event whose author is not a valid component and site name,
-/// whose body's hash is not 32 bytes, or whose time is before the Unix epoch or out of range.
-fn item_of(topic: &TopicName, item: wit::Item) -> Result<Item> {
+/// Returns [`schema::Error::Reject`] for an event whose author is not a valid component and site
+/// name, whose body's hash is not 32 bytes, or whose time is before the Unix epoch or out of
+/// range.
+fn item_of(topic: &TopicName, item: wit::Item) -> schema::Result<Item> {
     let event = match item {
         wit::Item::Bookmark(offset) => return Ok(Item::Bookmark(offset.into())),
         wit::Item::Event(event) => event,
@@ -324,7 +289,7 @@ fn item_of(topic: &TopicName, item: wit::Item) -> Result<Item> {
         }),
         None => None,
     };
-    let refused = || Error::Reject(format!("invalid event time: {:?}", event.time));
+    let refused = || ParseError::new("event time", format!("{:?}", event.time));
     let seconds = u64::try_from(event.time.seconds).map_err(|_| refused())?;
     let milliseconds = u64::from(event.time.nanoseconds / 1_000_000);
     let time = (seconds.checked_mul(1000))
@@ -404,7 +369,7 @@ mod tests {
             ),
         ];
         for read in refused {
-            assert_matches!(read, Err(Error::Reject(_)));
+            assert_matches!(read, Err(schema::Error::Reject(_)));
         }
     }
 }

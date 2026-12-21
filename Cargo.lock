@@ -3097,6 +3097,7 @@ dependencies = [
  "futures",
  "postcard",
  "schema",
+ "thiserror 2.0.21",
  "wasip3",
  "wit-bindgen",
  "wit-parser 0.264.0",
@@ -3541,6 +3542,7 @@ dependencies = [
 name = "nix"
 version = "1.0.0"
 dependencies = [
+ "futures",
  "locket",
  "system",
  "thiserror 2.0.21",

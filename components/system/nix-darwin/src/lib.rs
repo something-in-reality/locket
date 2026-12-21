@@ -100,18 +100,15 @@ pub(crate) fn print() -> Command {
 
 /// Sets the profile to `target`, and starts the activation's job.
 async fn activate(target: &StorePath) -> Result<()> {
-    Process::start(host::set_profile(target))
-        .await?
-        .output()
-        .await?;
-    Process::start(kickstart()).await?.output().await?;
+    Process::output(host::set_profile(target)).await?;
+    Process::output(kickstart()).await?;
     Ok(())
 }
 
 /// Returns the state of the activation's job. A failed job carries the last lines of its output,
 /// if it wrote any.
 async fn job() -> Result<Unit> {
-    let printed = Process::start(print()).await?.output().await?;
+    let printed = Process::output(print()).await?;
     switch::job(&String::from_utf8_lossy(&printed))
         .logged(ACTIVATION)
         .await

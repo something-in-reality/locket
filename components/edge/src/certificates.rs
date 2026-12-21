@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use locket::schema::certificate::Certificate;
 use locket::schema::database::Table;
 use locket::schema::edge;
-use locket::schema::{Error, Hostname, Report, Result};
+use locket::schema::{Error, Hostname, Report};
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::sign::{CertifiedKey, SigningKey};
@@ -58,7 +58,7 @@ impl Key {
     /// # Errors
     ///
     /// Returns [`Unkeyed::Invalid`] if `pem` is not a P-256 key in PKCS #8.
-    pub(crate) fn from_pem(pem: &str) -> std::result::Result<Key, Unkeyed> {
+    pub(crate) fn from_pem(pem: &str) -> Result<Key, Unkeyed> {
         let pair = rcgen::KeyPair::from_pem(pem).map_err(|error| Unkeyed::Invalid(error.into()))?;
         let der = PrivateKeyDer::from_pem_slice(pem.as_bytes());
         let der = der.map_err(|error| Unkeyed::Invalid(error.into()))?;
@@ -78,7 +78,7 @@ impl Key {
     ///
     /// Returns [`Unkeyed::Unopened`] with the kernel's error, and [`Unkeyed::Invalid`] for an item
     /// that is not UTF-8 or no key ([`Key::from_pem`]).
-    pub(crate) async fn of(name: &Hostname) -> std::result::Result<Option<Key>, Unkeyed> {
+    pub(crate) async fn of(name: &Hostname) -> Result<Option<Key>, Unkeyed> {
         let item = edge::certificate_key(name);
         let opened = locket::identity::open(item.clone()).await;
         let Some(opened) = opened.map_err(|error| Unkeyed::Unopened(item, error))? else {
@@ -114,7 +114,7 @@ impl Chain {
     pub(crate) fn parse(pem: &str) -> Option<Chain> {
         let certificates: Vec<CertificateDer<'static>> =
             CertificateDer::pem_slice_iter(pem.as_bytes())
-                .collect::<std::result::Result<_, _>>()
+                .collect::<Result<_, _>>()
                 .ok()?;
         let (_, first) = x509_parser::parse_x509_certificate(certificates.first()?).ok()?;
         let time =
@@ -183,6 +183,7 @@ pub(crate) async fn apply(served: &Served, table: &Table<Certificate>) {
         if served.serves(name)
             && let Err(error) = deliver(name, &key, chain).await
         {
+            let error = Report::new(&error);
             eprintln!("failed to write the certificate of `{name}`: {error}");
         }
     }
@@ -191,7 +192,7 @@ pub(crate) async fn apply(served: &Served, table: &Table<Certificate>) {
 
 /// Writes `key` and `chain`, the certificate of `name`, to the files the host's modules read,
 /// each unless it holds them already ([`locket::filesystem::write`]).
-async fn deliver(name: &Hostname, key: &Key, chain: &Chain) -> Result<()> {
+async fn deliver(name: &Hostname, key: &Key, chain: &Chain) -> locket::Result<()> {
     let path = |file| format!("{DIRECTORY}/{name}/{file}");
     locket::filesystem::write("/state", &path("key.pem"), key.pem.as_bytes()).await?;
     locket::filesystem::write("/state", &path("chain.pem"), chain.pem.as_bytes()).await

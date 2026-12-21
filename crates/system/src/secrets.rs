@@ -22,18 +22,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::future::Future;
+use std::path::Path;
 use std::pin::pin;
 use std::time::Duration;
 
 use futures::future::{Either, select};
-use locket::filesystem::{failed, write};
+use locket::filesystem::write;
+use locket::schema::Report;
 use locket::schema::secrets::{ITEM, Secrets};
-use locket::schema::{Report, Transient as _};
 use locket::{identity, retry};
 use wasip3::filesystem::types::{
     Descriptor, DescriptorFlags, DescriptorType, OpenFlags, PathFlags,
 };
 
+use crate::error::failed;
 use crate::{Error, Result};
 
 /// The directory of the host's sealed files: nix's `locket.secretsDirectory`.
@@ -102,11 +104,7 @@ pub async fn refreshing<T>(work: impl Future<Output = T>) -> T {
 /// permanent failure is written to standard error, and the caller goes on, so that a version
 /// that cannot place the files still switches to a system that can.
 pub async fn placed() {
-    let placing = retry(
-        "placing the host's sealed files",
-        Error::is_transient,
-        place,
-    );
+    let placing = retry("placing the host's sealed files", place);
     if let Err(error) = placing.await {
         eprintln!(
             "failed to place the host's sealed files: {}",
@@ -133,7 +131,7 @@ pub async fn place() -> Result<()> {
     }
     for path in plan.removals {
         let removed = directory.unlink_file_at(path.clone()).await;
-        removed.map_err(|code| failed(&format!("remove `{path}`"), code))?;
+        removed.map_err(|code| failed("remove", Path::new(DIRECTORY).join(&path), code))?;
     }
     tokened(&secrets.tokens).await
 }
@@ -144,7 +142,7 @@ pub async fn place() -> Result<()> {
 pub async fn refresh() -> Infallible {
     loop {
         locket::sleep(REFRESH).await;
-        let written = retry("writing the tokens", Error::is_transient, || async {
+        let written = retry("writing the tokens", || async {
             let tokens = opened().await?.tokens;
             let _writing = WRITING.lock().await;
             tokened(&tokens).await
@@ -182,7 +180,7 @@ async fn files(directory: &Descriptor) -> Result<BTreeMap<String, Vec<u8>>> {
         let (entries, end) = listed.read_directory();
         let entries = entries.collect().await;
         end.await
-            .map_err(|code| failed(&format!("list `{prefix}`"), code))?;
+            .map_err(|code| failed("list", Path::new(DIRECTORY).join(&prefix), code))?;
         for entry in entries {
             let path = format!("{prefix}{}", entry.name);
             match entry.type_ {
@@ -200,7 +198,7 @@ async fn files(directory: &Descriptor) -> Result<BTreeMap<String, Vec<u8>>> {
                             DescriptorFlags::READ,
                         )
                         .await
-                        .map_err(|code| failed(&format!("open `{path}`"), code))?;
+                        .map_err(|code| failed("open", Path::new(DIRECTORY).join(&path), code))?;
                     pending.push((format!("{path}/"), Some(below)));
                 }
                 _ => {}

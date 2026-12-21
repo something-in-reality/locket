@@ -272,7 +272,7 @@ impl Guest for Probe {
         let hash = <[u8; 32]>::try_from(hash)
             .map_err(|_| Error::Reject("a hash is 32 bytes".to_owned()))?;
         let read = async { Database.read(&Hash(hash)).await?.collect().await };
-        Ok(read.await)
+        Ok(read.await.map_err(Error::from))
     }
 
     async fn fold(offset: u64) -> Result<Vec<(String, u64, Vec<u8>)>, Error> {
