@@ -118,7 +118,8 @@ impl Kind for Records {
     const SHARED_NAMES: bool = true;
 
     type Account = Zone;
-    type Resource = Record;
+    type Configured = Record;
+    type Existing = Record;
     type Content = ();
     type Listed = Vec<DnsRecord>;
 
@@ -203,7 +204,8 @@ pub(crate) struct Things;
 
 impl Kind for Things {
     type Account = Zone;
-    type Resource = Resource;
+    type Configured = Resource;
+    type Existing = Resource;
     type Content = ();
     type Listed = ();
 

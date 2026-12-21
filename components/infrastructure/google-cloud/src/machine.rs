@@ -32,7 +32,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bytesize::ByteSize;
-use infrastructure::Refused;
+use infrastructure::Found;
 use jiff::SignedDuration;
 use locket::schema::identity::{self, Id};
 use locket::schema::provider::Resource;
@@ -71,15 +71,34 @@ pub(crate) struct Remains {
     pub(crate) resources: BTreeSet<&'static str>,
 }
 
-/// A host's machine as a plan compares it: a machine configured or with its instance in the
-/// project, or what remains of one that is not configured and whose instance is gone, which a
-/// plan deletes.
+/// The resources a project has with the names of a configured machine that the locket did not
+/// create: its network, or its instance, address, snapshot schedule or firewall rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Foreign {
+    /// The host.
+    pub(crate) host: String,
+    /// Each resource, as its kind and its name in backticks: ``address `test-forge` ``.
+    pub(crate) resources: Vec<String>,
+}
+
+/// A host's machine as it exists in the project: a machine with its instance, what remains of
+/// one whose instance is gone, or what the project has with its names that the locket did not
+/// create.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Compared {
-    /// A machine configured, or with its instance in the project.
+    /// A machine with its instance in the project.
     Machine(Machine),
     /// What remains of a machine whose instance is gone.
     Remains(Remains),
+    /// What the project has with the names of a configured machine that the locket did not
+    /// create.
+    Foreign(Foreign),
+}
+
+impl From<Machine> for Compared {
+    fn from(machine: Machine) -> Compared {
+        Compared::Machine(machine)
+    }
 }
 
 impl Compared {
@@ -88,32 +107,49 @@ impl Compared {
         match self {
             Compared::Machine(machine) => &machine.host,
             Compared::Remains(remains) => &remains.host,
+            Compared::Foreign(foreign) => &foreign.host,
         }
     }
 
-    /// Returns the machine, or `None` for what remains of one.
+    /// Returns the machine, or `None` for what remains of one or what the locket did not create.
     pub(crate) fn machine(&self) -> Option<&Machine> {
         match self {
             Compared::Machine(machine) => Some(machine),
-            Compared::Remains(_) => None,
+            Compared::Remains(_) | Compared::Foreign(_) => None,
         }
     }
 
-    /// Returns the machine as a plan shows it ([`resource`]), or what remains of one: the kind
-    /// `machine`, its host, and a state that lists the resources that remain.
+    /// Returns the machine as a plan shows it ([`resource`]), what remains of one, or what the
+    /// locket did not create: the kind `machine`, its host, and a state that lists the resources
+    /// that remain, or those the locket did not create.
     pub(crate) fn resource(&self) -> Resource {
-        match self {
-            Compared::Machine(machine) => resource(machine),
+        let state = match self {
+            Compared::Machine(machine) => return resource(machine),
             Compared::Remains(remains) => {
                 let resources: Vec<&str> = remains.resources.iter().copied().collect();
-                Resource {
-                    kind: KIND.to_owned(),
-                    name: remains.host.clone(),
-                    state: format!("remains: {}", resources.join(", ")),
-                }
+                format!("remains: {}", resources.join(", "))
             }
+            Compared::Foreign(foreign) => foreign.resources.join(", "),
+        };
+        Resource {
+            kind: KIND.to_owned(),
+            name: self.host().to_owned(),
+            state,
         }
     }
+}
+
+/// A change of a host's machine, as a plan pairs what exists with what is configured.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Changed<'c> {
+    /// Creates the machine.
+    Create(&'c Machine),
+    /// Changes the machine in place.
+    Update(&'c Compared, &'c Machine),
+    /// Deletes the machine's instance and creates it again.
+    Replace(&'c Compared, &'c Machine),
+    /// Deletes the machine, or what remains of it.
+    Delete(&'c Compared),
 }
 
 /// The label on the resources the locket creates. Its value is the locket's id in z-base-32.
@@ -210,11 +246,11 @@ pub(crate) enum Step {
         bucket: String,
         architecture: &'static str,
     },
-    /// Makes the instance `name` of `settings`, its boot disk from the image `boot`, with the
+    /// Makes the instance `name` of `machine`, its boot disk from the image `boot`, with the
     /// external address `name` of its region.
     Insert {
         name: String,
-        settings: Settings,
+        machine: Machine,
         boot: String,
     },
     /// Stops the instance `name` in `zone`.
@@ -286,14 +322,6 @@ pub(crate) fn staging_bucket(locket: &Locket, host: &str, name: &str, region: &s
     })
 }
 
-/// Returns whether applying `configured` creates an instance: the project has no instance for its
-/// host, or has one in another zone or of another platform.
-fn creates(configured: &Machine, listed: &Listed, locket: &Locket) -> bool {
-    let mut existing = machines(listed, locket).into_iter();
-    let existing = existing.find(|existing| existing.host == configured.host);
-    existing.is_none_or(|existing| replaced(&existing, configured))
-}
-
 /// Returns `import`, the import of a boot image for `architecture`, preceded by the deletion of
 /// the existing image `existing` unless it is ready and for that architecture. Returns no step if
 /// it is, as where an earlier creation imported it and then failed.
@@ -309,48 +337,43 @@ fn imported(existing: Option<&Image>, architecture: &str, import: Step) -> Vec<S
     }
 }
 
-/// Returns the steps, in order, that create or change the machine of `host`, in a project whose
-/// resources are `listed`, to match `configured`, or that delete it if `configured` is `None`.
+/// Returns the steps, in order, that make `change` in a project whose resources are `listed`.
 ///
-/// First, the locket's resources for the host that `configured` does not keep are deleted: the
-/// instance if it is deleted or replaced; each snapshot schedule except that of a kept instance
-/// that configures one, detached from its disk if the instance is kept; the firewall rule if no
-/// port is configured; and each address in another region. Then the configured resources that
-/// do not exist are created: the network; if an instance is created, its address, the staging
-/// bucket and the boot image unless the project has it ready, then the instance; if the instance
-/// is kept, its machine type is changed between a stop and a start, and its disk is grown. Then
-/// each image the locket labelled and the staging bucket are deleted, the firewall rule is
-/// created or changed, and the snapshot schedule is created or changed and attached. If
-/// `configured` is `None` and no other instance of the locket remains, the network is deleted last.
+/// First, the locket's resources for the host that the change does not keep are deleted: the
+/// instance if it is deleted or replaced; each snapshot schedule except that of an instance
+/// changed in place that configures one, detached from its disk if the instance is kept; the
+/// firewall rule if no port is configured; and each address in another region. Then the
+/// configured resources that do not exist are created: the network; if an instance is created,
+/// its address, the staging bucket and the boot image unless the project has it ready, then the
+/// instance; if the instance is changed in place, its machine type is changed between a stop and
+/// a start, and its disk is grown. Then each image the locket labelled and the staging bucket are
+/// deleted, the firewall rule is created or changed, and the snapshot schedule is created or
+/// changed and attached. If the machine is deleted and no other instance of the locket remains,
+/// the network is deleted last.
 ///
 /// # Errors
 ///
-/// Returns the errors of [`check`]: if the project has a resource with one of the machine's names
-/// that the locket did not create, or the machine cannot change in place as configured.
-pub(crate) fn steps(
-    host: &str,
-    configured: Option<&Machine>,
-    listed: &Listed,
-    locket: &Locket,
-) -> Result<Vec<Step>> {
-    check(
-        configured.map(std::slice::from_ref).unwrap_or_default(),
-        listed,
-        locket,
-    )?;
+/// Returns [`Error::Platform`] if an instance is created for a platform that Compute Engine does
+/// not run.
+pub(crate) fn steps(change: Changed<'_>, listed: &Listed, locket: &Locket) -> Result<Vec<Step>> {
+    let (configured, host) = match change {
+        Changed::Create(to) | Changed::Update(_, to) | Changed::Replace(_, to) => {
+            (Some(to), to.host.as_str())
+        }
+        Changed::Delete(from) => (None, from.host()),
+    };
+    let (in_place, removed) = match change {
+        Changed::Update(from, _) => (from.machine(), None),
+        Changed::Replace(from, _) | Changed::Delete(from) => (None, from.machine()),
+        Changed::Create(_) => (None, None),
+    };
+    let created = matches!(change, Changed::Create(_) | Changed::Replace(..));
+    let in_place = in_place.map(|from| &from.settings);
     let to = configured.map(|configured| &configured.settings);
     let name = instance(&locket.name, host);
-    let mut existing = machines(listed, locket).into_iter();
-    let from = existing.find(|existing| existing.host == host);
-    let from = from.map(|from| from.settings);
-    let created = configured.is_some_and(|configured| creates(configured, listed, locket));
-    let (in_place, removed) = match from {
-        Some(from) if configured.is_some() && !created => (Some(from), None),
-        from => (None, from),
-    };
     let region = to.map(|to| to.zone.region());
     let snapshots = to.and_then(|to| to.snapshots);
-    let disk = in_place.as_ref().and_then(|existing| {
+    let disk = in_place.and_then(|existing| {
         (listed.disks.iter())
             .find(|disk| disk.name == name && last(&disk.zone) == existing.zone.as_str())
     });
@@ -381,16 +404,13 @@ pub(crate) fn steps(
 
     if let Some(removed) = removed {
         steps.push(Step::DeleteInstance {
-            zone: removed.zone,
+            zone: removed.settings.zone.clone(),
             name: name.clone(),
         });
     }
     for policy in policies.iter().filter(|policy| !keeps(policy)) {
         let path = path(&policy.self_link).to_owned();
-        if let Some((existing, disk)) = in_place
-            .as_ref()
-            .zip(disk.filter(|disk| attached(disk, policy)))
-        {
+        if let Some((existing, disk)) = in_place.zip(disk.filter(|disk| attached(disk, policy))) {
             steps.push(Step::Detach {
                 zone: existing.zone.clone(),
                 disk: disk.name.clone(),
@@ -439,11 +459,11 @@ pub(crate) fn steps(
         ));
         steps.push(Step::Insert {
             name: name.clone(),
-            settings: to.clone(),
+            machine: configured.clone(),
             boot: boot.clone(),
         });
     }
-    if let (Some(from), Some(to)) = (&in_place, to) {
+    if let (Some(from), Some(to)) = (in_place, to) {
         let zone = &to.zone;
         if from.machine_type != to.machine_type {
             steps.push(Step::Stop {
@@ -906,8 +926,16 @@ pub(crate) fn internal(instance: &Instance) -> Option<String> {
 
 /// Returns whether changing `from` to `to` replaces the instance, that is, whether the zone or
 /// the platform differs.
-pub(crate) fn replaced(from: &Machine, to: &Machine) -> bool {
-    from.settings.zone != to.settings.zone || from.platform != to.platform
+///
+/// # Errors
+///
+/// Returns the errors of [`in_place`] for a machine that changes in place.
+pub(crate) fn replaced(from: &Machine, to: &Machine) -> Result<bool> {
+    if from.settings.zone != to.settings.zone || from.platform != to.platform {
+        return Ok(true);
+    }
+    in_place(from, to)?;
+    Ok(false)
 }
 
 /// Returns `machine` as a plan shows it: the kind `machine`, its host, and a state consisting of
@@ -943,57 +971,68 @@ pub(crate) fn as_configured(existing: &Machine, configured: &Machine) -> Machine
     existing
 }
 
-/// Checks that `locket` can create `configured` in a project whose resources are `listed`, and
-/// change in place each of its machines that exists and is not replaced ([`in_place`]). A plan
-/// checks it, so it refuses before anything changes.
-///
-/// # Errors
-///
-/// Returns [`Refused::Unowned`] if the project has a network with the locket's name, or an instance,
-/// firewall rule, address or snapshot schedule with a declared machine's name, that the locket
-/// did not create, and the errors of [`in_place`].
-pub(crate) fn check(configured: &[Machine], listed: &Listed, locket: &Locket) -> Result<()> {
-    let network = &locket.name;
-    if (listed.networks.iter())
-        .any(|existing| existing.name == *network && !locket.marks(existing.description.as_deref()))
-        && !configured.is_empty()
-    {
-        return Err(unowned("network", network).into());
-    }
-    for machine in configured {
-        let name = instance(&locket.name, &machine.host);
-        let named = |existing: &str| existing == name;
-        let taken = if (listed.instances.iter())
-            .any(|existing| named(&existing.name) && !locket.labels(&existing.labels))
-        {
-            Some("instance")
-        } else if (listed.addresses.iter())
-            .any(|existing| named(&existing.name) && !locket.marks(existing.description.as_deref()))
-        {
-            Some("address")
-        } else if (listed.policies.iter())
-            .any(|existing| named(&existing.name) && !locket.marks(existing.description.as_deref()))
-        {
-            Some("snapshot schedule")
-        } else if (listed.firewalls.iter())
-            .any(|existing| named(&existing.name) && !locket.marks(existing.description.as_deref()))
-        {
-            Some("firewall rule")
-        } else {
-            None
-        };
-        if let Some(kind) = taken {
-            return Err(unowned(kind, &name).into());
-        }
-    }
-    let existing = machines(listed, locket);
-    for to in configured {
-        let from = existing.iter().find(|existing| existing.host == to.host);
-        if let Some(from) = from.filter(|from| !replaced(from, to)) {
-            in_place(from, to)?;
-        }
-    }
-    Ok(())
+/// Returns the things of the project in `listed` that a plan of `configured` compares: each
+/// machine of `locket` with its instance, and what remains of each machine that `configured`
+/// does not configure, each owned; and, unowned, what the project has with the names of each
+/// configured machine that `locket` did not create ([`foreign`]).
+pub(crate) fn found(
+    configured: &[Machine],
+    listed: &Listed,
+    locket: &Locket,
+) -> Vec<Found<Compared>> {
+    let hosts: BTreeSet<&str> = configured
+        .iter()
+        .map(|machine| machine.host.as_str())
+        .collect();
+    let existing = machines(listed, locket).into_iter().map(Compared::Machine);
+    let remains = remains(listed, locket).into_iter();
+    let remains = remains.filter(|remains| !hosts.contains(remains.host.as_str()));
+    let owned = existing
+        .chain(remains.map(Compared::Remains))
+        .map(Found::owned);
+    let foreign = configured.iter().filter_map(|machine| {
+        let foreign = foreign(&machine.host, listed, locket)?;
+        Some(Found {
+            thing: Compared::Foreign(foreign),
+            owned: false,
+        })
+    });
+    owned.chain(foreign).collect()
+}
+
+/// Returns what the project in `listed` has with the names of the machine of `host` that
+/// `locket` did not create, or `None` if it has nothing: the locket's network, `<locket>`, and
+/// the machine's instance, address, snapshot schedule and firewall rule, `<locket>-<host>`.
+fn foreign(host: &str, listed: &Listed, locket: &Locket) -> Option<Foreign> {
+    let name = instance(&locket.name, host);
+    let theirs =
+        |named: &str, description: Option<&str>| named == name && !locket.marks(description);
+    let network = (listed.networks.iter()).any(|network| {
+        network.name == locket.name && !locket.marks(network.description.as_deref())
+    });
+    let instance = (listed.instances.iter())
+        .any(|instance| instance.name == name && !locket.labels(&instance.labels));
+    let address = (listed.addresses.iter())
+        .any(|address| theirs(&address.name, address.description.as_deref()));
+    let policy =
+        (listed.policies.iter()).any(|policy| theirs(&policy.name, policy.description.as_deref()));
+    let rule =
+        (listed.firewalls.iter()).any(|rule| theirs(&rule.name, rule.description.as_deref()));
+    let resources = [
+        (network, "network", &locket.name),
+        (instance, "instance", &name),
+        (address, "address", &name),
+        (policy, "snapshot schedule", &name),
+        (rule, "firewall rule", &name),
+    ];
+    let resources: Vec<String> = (resources.into_iter())
+        .filter(|(found, _, _)| *found)
+        .map(|(_, kind, name)| format!("{kind} `{name}`"))
+        .collect();
+    (!resources.is_empty()).then(|| Foreign {
+        host: host.to_owned(),
+        resources,
+    })
 }
 
 /// Checks that the machine `from`, as the project has it, can change in place to `to`, as
@@ -1028,26 +1067,17 @@ fn in_place(from: &Machine, to: &Machine) -> Result<()> {
     Ok(())
 }
 
-/// Returns the refusal of the resource `name` of `kind`, which the project contains and the
-/// locket did not create.
-fn unowned(kind: &str, name: &str) -> Refused {
-    Refused::Unowned {
-        kind: kind.to_owned(),
-        name: name.to_owned(),
-    }
-}
-
-/// Returns the body of the creation of the instance of `machine`, whose settings are `settings`,
-/// in `locket` and on its network, with its boot disk created from the image `boot` in `project`,
-/// and its external address `address`.
+/// Returns the body of the creation of the instance of `machine`, in `locket` and on its network,
+/// with its boot disk created from the image `boot` in `project`, and its external address
+/// `address`.
 pub(crate) fn insert(
     machine: &Machine,
-    settings: &Settings,
     locket: &Locket,
     project: &str,
     boot: &str,
     address: &str,
 ) -> Value {
+    let settings = &machine.settings;
     let (zone, machine_type) = (settings.zone.as_str(), settings.machine_type.as_str());
     let disk_type = disk_type(machine_type);
     let disk_type = format!("zones/{zone}/diskTypes/{disk_type}");
@@ -1218,6 +1248,35 @@ mod tests {
         }
     }
 
+    /// Returns the steps of the change that a plan makes to the machine of `forge` in `listed`,
+    /// toward `configured`: a creation where the project has no instance of it, a replacement or
+    /// an update where it has, and a deletion of the machine, or of what remains of it, where it
+    /// is not configured.
+    fn planned(configured: Option<&Machine>, listed: &Listed) -> Result<Vec<Step>> {
+        let locket = locket();
+        let machines: Vec<Machine> = configured.into_iter().cloned().collect();
+        let found = found(&machines, listed, &locket).into_iter();
+        let mut existing = found.filter(|found| found.owned && found.thing.host() == FORGE);
+        let existing = existing
+            .next()
+            .map(|found| match (found.thing, configured) {
+                (Compared::Machine(existing), Some(configured)) => {
+                    Compared::Machine(as_configured(&existing, configured))
+                }
+                (existing, _) => existing,
+            });
+        let change = match (&existing, configured) {
+            (None, Some(to)) => Changed::Create(to),
+            (Some(from), Some(to)) => match from.machine() {
+                Some(machine) if replaced(machine, to)? => Changed::Replace(from, to),
+                _ => Changed::Update(from, to),
+            },
+            (Some(from), None) => Changed::Delete(from),
+            (None, None) => return Ok(Vec::new()),
+        };
+        steps(change, listed, &locket)
+    }
+
     /// Returns the step that imports the machine's boot image through its staging bucket.
     fn import_boot() -> Step {
         Step::ImportBoot {
@@ -1234,7 +1293,7 @@ mod tests {
         let bucket = staging_bucket(&locket(), FORGE, STAGING, "us-central1");
         let insert = Step::Insert {
             name: NAME.to_owned(),
-            settings: forge(settings).settings,
+            machine: forge(settings),
             boot: BOOT.to_owned(),
         };
         let deleted = deleted
@@ -1286,7 +1345,7 @@ mod tests {
             vec![rule],
             scheduled_daily("us-central1-a"),
         ];
-        let steps = steps(FORGE, Some(&machine), &listed, &locket);
+        let steps = planned(Some(&machine), &listed);
         assert_eq!(steps.expect("the machine's steps"), expected.concat());
     }
 
@@ -1304,7 +1363,7 @@ mod tests {
         listed.images.push(labelled(BOOT, READY));
         let insert = Step::Insert {
             name: NAME.to_owned(),
-            settings: machine.settings.clone(),
+            machine: machine.clone(),
             boot: BOOT.to_owned(),
         };
         let finished = [
@@ -1315,7 +1374,7 @@ mod tests {
             },
             Step::MakeRule(firewall(&machine, &locket).expect("a port")),
         ];
-        let steps = steps(FORGE, Some(&machine), &listed, &locket);
+        let steps = planned(Some(&machine), &listed);
         let expected = [finished.to_vec(), scheduled_daily("us-central1-a")];
         assert_eq!(steps.expect("the machine's steps"), expected.concat());
     }
@@ -1339,9 +1398,9 @@ mod tests {
         for (listed, step) in cases {
             let existing = machines(&listed, &locket);
             let existing = as_configured(&existing[0], &machine);
-            let (planned, configured) = (resource(&existing), resource(&machine));
-            assert_eq!(planned.state, format!("{} staged", configured.state));
-            let steps = steps(FORGE, Some(&machine), &listed, &locket);
+            let (shown, configured) = (resource(&existing), resource(&machine));
+            assert_eq!(shown.state, format!("{} staged", configured.state));
+            let steps = planned(Some(&machine), &listed);
             assert_eq!(steps.expect("the machine's steps"), vec![step]);
         }
     }
@@ -1350,7 +1409,7 @@ mod tests {
     fn a_machine_as_configured_takes_no_step() {
         for settings in [DAILY, PLAIN] {
             let machine = forge(settings);
-            let steps = steps(FORGE, Some(&machine), &created(&machine), &locket());
+            let steps = planned(Some(&machine), &created(&machine));
             assert_eq!(steps.expect("the machine's steps"), Vec::new());
         }
     }
@@ -1372,7 +1431,7 @@ mod tests {
             },
             Step::Start { zone, name },
         ];
-        let steps = steps(FORGE, Some(&larger), &listed, &locket());
+        let steps = planned(Some(&larger), &listed);
         assert_eq!(steps.expect("the machine's steps"), retyped);
     }
 
@@ -1384,7 +1443,7 @@ mod tests {
     #[test]
     fn a_disk_grows_in_place() {
         let listed = created(&disk("50GiB"));
-        let grown = steps(FORGE, Some(&disk("100GiB")), &listed, &locket());
+        let grown = planned(Some(&disk("100GiB")), &listed);
         let resize = Step::Resize {
             zone: zone("us-central1-a"),
             name: NAME.to_owned(),
@@ -1396,7 +1455,7 @@ mod tests {
     #[test]
     fn a_disk_that_would_shrink_is_refused_before_anything_changes() {
         let listed = created(&disk("50GiB"));
-        let shrunk = check(&[disk("20GiB")], &listed, &locket());
+        let shrunk = planned(Some(&disk("20GiB")), &listed);
         let (from, to) = (ByteSize::gib(50), ByteSize::gib(20));
         assert_matches!(shrunk, Err(Error::Shrink { from: f, to: t, .. }) if (f, t) == (from, to));
     }
@@ -1407,7 +1466,7 @@ mod tests {
         let listed = created(&forge(PLAIN));
         let retyped = forge(&PLAIN.replace("c4a-standard-1", "t2a-standard-1"));
         assert_matches!(
-            check(&[retyped], &listed, &locket()),
+            planned(Some(&retyped), &listed),
             Err(Error::Retype {
                 disk: "hyperdisk-balanced",
                 taken: "pd-balanced",
@@ -1415,7 +1474,7 @@ mod tests {
             })
         );
         let larger = forge(&PLAIN.replace("c4a-standard-1", "c4a-standard-2"));
-        assert_matches!(check(&[larger], &listed, &locket()), Ok(()));
+        assert_matches!(planned(Some(&larger), &listed), Ok(_));
     }
 
     #[test]
@@ -1434,7 +1493,7 @@ mod tests {
             scheduled_daily("us-central1-b"),
         ];
         let listed = created(&forge(DAILY));
-        let steps = steps(FORGE, Some(&forge(&moved)), &listed, &locket());
+        let steps = planned(Some(&forge(&moved)), &listed);
         assert_eq!(steps.expect("the machine's steps"), expected.concat());
     }
 
@@ -1459,7 +1518,7 @@ mod tests {
         let mut created_in = instance_created(&moved, vec![import_boot()], &[BOOT]);
         created_in[0] = Step::MakeBucket(staging_bucket(&locket, FORGE, STAGING, "europe-west1"));
         let listed = created(&forge(PLAIN));
-        let steps = steps(FORGE, Some(&forge(&moved)), &listed, &locket);
+        let steps = planned(Some(&forge(&moved)), &listed);
         assert_eq!(
             steps.expect("the machine's steps"),
             [moved_out, created_in].concat()
@@ -1504,7 +1563,7 @@ mod tests {
             },
             Step::DeleteNetwork("test".to_owned()),
         ];
-        let steps = steps(FORGE, None, &listed, &locket());
+        let steps = planned(None, &listed);
         assert_eq!(steps.expect("the steps"), deleted);
     }
 
@@ -1517,7 +1576,7 @@ mod tests {
         listed.buckets.push(wire(bucket));
         let machines = machines(&listed, &locket());
         assert!(machines.iter().all(|machine| !machine.staged));
-        let deleted = steps(FORGE, None, &listed, &locket()).expect("the steps");
+        let deleted = planned(None, &listed).expect("the steps");
         let unstages = |step: &Step| matches!(step, Step::Unstage { .. });
         assert!(!deleted.iter().any(unstages));
         listed.instances.clear();
@@ -1542,7 +1601,7 @@ mod tests {
             },
         ];
         let last = Step::DeleteNetwork("test".to_owned());
-        let steps = |listed: &Listed| steps(FORGE, None, listed, &locket()).expect("the steps");
+        let steps = |listed: &Listed| planned(None, listed).expect("the steps");
         assert_eq!(steps(&listed), [deleted.clone(), vec![last]].concat());
         let mut other = listed.instances[0].clone();
         other.name = "test-other".to_owned();
@@ -1554,7 +1613,7 @@ mod tests {
     #[test]
     fn nothing_the_locket_did_not_make_is_changed() {
         let machine = forge(DAILY);
-        let ours = steps(FORGE, None, &created(&machine), &locket()).expect("the machine's steps");
+        let ours = planned(None, &created(&machine)).expect("the machine's steps");
         let mut listed = created(&machine);
         let zone = format!("{LINK}/zones/us-central1-a");
         let machine_type = format!("{zone}/machineTypes/e2-small");
@@ -1569,24 +1628,29 @@ mod tests {
         let region = format!("{LINK}/regions/europe-west1");
         let taken = json!({ "name": NAME, "description": "theirs", "region": region });
         listed.addresses.push(wire(taken));
-        let theirs = steps(FORGE, None, &listed, &locket()).expect("the machine's steps");
+        let theirs = planned(None, &listed).expect("the machine's steps");
         assert_eq!(theirs, ours);
     }
 
     #[test]
-    fn a_machine_is_refused_where_an_address_the_locket_did_not_make_has_its_name() {
+    fn an_address_the_locket_did_not_make_with_a_machines_name_is_found_unowned() {
         let machine = forge(DAILY);
         let mut listed = created(&machine);
         listed.addresses.clear();
         let region = format!("{LINK}/regions/us-central1");
         let taken = json!({ "name": NAME, "description": "theirs", "region": region });
         listed.addresses.push(wire(taken));
-        let refused = steps(FORGE, Some(&machine), &listed, &locket());
-        assert_matches!(
-            refused,
-            Err(Error::Refused(Refused::Unowned { kind, name }))
-                if kind == "address" && name == NAME
-        );
+        let foreign = Foreign {
+            host: FORGE.to_owned(),
+            resources: vec![format!("address `{NAME}`")],
+        };
+        let unowned = Found {
+            thing: Compared::Foreign(foreign),
+            owned: false,
+        };
+        let found = found(std::slice::from_ref(&machine), &listed, &locket());
+        assert!(found.contains(&unowned), "{found:?}");
+        assert_eq!(super::found(&[], &listed, &locket()).len(), 1);
     }
 
     #[test]
@@ -1596,8 +1660,7 @@ mod tests {
         listed.instances.clear();
         listed.disks.clear();
         listed.images.push(labelled(BOOT, READY));
-        let steps =
-            |listed: &Listed| steps(FORGE, Some(&machine), listed, &locket()).expect("the steps");
+        let steps = |listed: &Listed| planned(Some(&machine), listed).expect("the steps");
         let deleted = [BOOT];
         assert_eq!(
             steps(&listed),
@@ -1619,7 +1682,7 @@ mod tests {
         let mut image = labelled(BOOT, READY);
         image.architecture = Some("X86_64".to_owned());
         listed.images.push(image);
-        let steps = steps(FORGE, Some(&machine), &listed, &locket());
+        let steps = planned(Some(&machine), &listed);
         let imported = vec![Step::DeleteImage(BOOT.to_owned()), import_boot()];
         let expected = instance_created(PLAIN, imported, &[BOOT]);
         assert_eq!(steps.expect("the machine's steps"), expected);
@@ -1632,7 +1695,7 @@ mod tests {
         listed.instances.clear();
         listed.disks.clear();
         listed.images.push(labelled("test-0e5751c026e543b2", READY));
-        let steps = steps(FORGE, Some(&machine), &listed, &locket());
+        let steps = planned(Some(&machine), &listed);
         let deleted = ["test-0e5751c026e543b2", BOOT];
         let expected = instance_created(PLAIN, vec![import_boot()], &deleted);
         assert_eq!(steps.expect("the machine's steps"), expected);

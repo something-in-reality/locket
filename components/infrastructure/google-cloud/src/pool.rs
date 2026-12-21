@@ -323,7 +323,8 @@ pub(crate) struct Pools;
 
 impl Kind for Pools {
     type Account = Project;
-    type Resource = Pool;
+    type Configured = Pool;
+    type Existing = Pool;
     type Content = ();
     type Listed = Deleted;
 
@@ -499,7 +500,8 @@ impl Bindings {
 
 impl Kind for Bindings {
     type Account = Project;
-    type Resource = Binding;
+    type Configured = Binding;
+    type Existing = Binding;
     type Content = ();
     type Listed = ();
 

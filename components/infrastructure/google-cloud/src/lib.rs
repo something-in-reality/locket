@@ -33,7 +33,7 @@ use bindings::exports::locket::infrastructure::bucket::Guest as Buckets;
 use bindings::exports::locket::infrastructure::machine::{Guest as Machines, Provision};
 use locket::schema::Result;
 use locket::schema::provider::bucket::{Bucket, BucketAccess};
-use locket::schema::provider::machine::{Existing, Machine};
+use locket::schema::provider::machine::{self as machines, Existing};
 use locket::schema::provider::{Account, Change, Outcome};
 use locket::schema::setting::TOKEN;
 use locket::setting;
@@ -42,7 +42,7 @@ use locket::types;
 use crate::account::Settings;
 use crate::bucket::Stored;
 use crate::error::Error;
-use crate::machine::{Compared, Locket};
+use crate::machine::{Locket, Machine};
 use crate::project::{Instances, Project};
 
 mod account;
@@ -65,7 +65,7 @@ struct Component;
 impl Machines for Component {
     async fn plan(
         account: Account,
-        machines: Vec<Machine>,
+        machines: Vec<machines::Machine>,
     ) -> std::result::Result<Vec<Change>, types::Error> {
         let machines = configured(&machines)?;
         infrastructure::plan::<Instances>(&project(&account)?, &machines).await
@@ -73,7 +73,7 @@ impl Machines for Component {
 
     async fn apply(
         account: Account,
-        machines: Vec<Machine>,
+        machines: Vec<machines::Machine>,
         consented: Change,
     ) -> std::result::Result<Outcome, types::Error> {
         let machines = configured(&machines)?;
@@ -83,7 +83,7 @@ impl Machines for Component {
 
     async fn create(
         account: Account,
-        machines: Vec<Machine>,
+        machines: Vec<machines::Machine>,
         consented: Change,
         provision: Provision,
     ) -> std::result::Result<Outcome, types::Error> {
@@ -171,11 +171,8 @@ fn project(account: &Account) -> Result<Project> {
 /// # Errors
 ///
 /// Returns the error of the first machine that [`machine::configured`] refuses.
-fn configured(machines: &[Machine]) -> std::result::Result<Vec<Compared>, Error> {
-    let configured = machines.iter().map(machine::configured);
-    configured
-        .map(|machine| Ok(Compared::Machine(machine?)))
-        .collect()
+fn configured(machines: &[machines::Machine]) -> std::result::Result<Vec<Machine>, Error> {
+    machines.iter().map(machine::configured).collect()
 }
 
 /// Returns the project `account`, and the Cloud Storage bucket in that project for each of

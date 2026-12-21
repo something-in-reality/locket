@@ -210,7 +210,8 @@ pub(crate) struct Things;
 
 impl Kind for Things {
     type Account = Owner;
-    type Resource = Resource;
+    type Configured = Resource;
+    type Existing = Resource;
     type Content = ();
     type Listed = ();
 
