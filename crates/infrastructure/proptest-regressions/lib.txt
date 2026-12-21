@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 834ed32427a91f8e051a06b7d978902eb1784031a65495cf2efac2537d1876d3 # shrinks to configured = [Resource { kind: "machine", name: "c", state: "2" }, Resource { kind: "machine", name: "c", state: "2" }], existing = [Found { thing: Resource { kind: "machine", name: "c", state: "3" }, owned: true }, Found { thing: Resource { kind: "machine", name: "c", state: "1" }, owned: true }]

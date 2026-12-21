@@ -915,6 +915,24 @@ mod tests {
         })
     }
 
+    /// Returns any configuration of things of kind `K`, as the files configure them: each thing
+    /// once, so no two have one name, or, where things of `K` share names, one name and one state.
+    /// The files configure a host once, and a vendor refuses a record identical to another.
+    fn any_configured<K: Kind>() -> impl Strategy<Value = Vec<Resource>> {
+        vec(any_thing(), 0..6).prop_map(|things| {
+            let mut configured: Vec<Resource> = Vec::new();
+            for thing in things {
+                let same = |other: &Resource| {
+                    super::named(other, &thing) && (!K::SHARED_NAMES || other.state == thing.state)
+                };
+                if !configured.iter().any(same) {
+                    configured.push(thing);
+                }
+            }
+            configured
+        })
+    }
+
     /// Returns any account: things, each owned by the locket or not.
     fn any_account() -> impl Strategy<Value = Vec<Found<Resource>>> {
         let existing =
@@ -972,7 +990,7 @@ mod tests {
     proptest! {
         #[test]
         fn a_plan_is_refused_exactly_when_a_foreign_thing_has_a_configured_name(
-            configured in vec(any_thing(), 0..6),
+            configured in any_configured::<Things>(),
             existing in any_account(),
         ) {
             let refused = changes::<Things>(&configured, existing.clone());
@@ -981,7 +999,7 @@ mod tests {
 
         #[test]
         fn a_plan_after_its_changes_are_applied_is_empty(
-            configured in vec(any_thing(), 0..6),
+            configured in any_configured::<Things>(),
             existing in any_account(),
         ) {
             prop_assume!(!taken(&configured, &existing));
@@ -993,7 +1011,7 @@ mod tests {
 
         #[test]
         fn a_change_sent_again_after_its_answer_was_lost_is_found_applied_among_shared_names(
-            configured in vec(any_thing(), 0..6),
+            configured in any_configured::<Records>(),
             existing in any_account(),
         ) {
             prop_assume!(!taken(&configured, &existing));
@@ -1005,7 +1023,7 @@ mod tests {
 
         #[test]
         fn applying_a_plan_changes_no_foreign_thing(
-            configured in vec(any_thing(), 0..6),
+            configured in any_configured::<Things>(),
             existing in any_account(),
         ) {
             prop_assume!(!taken(&configured, &existing));
