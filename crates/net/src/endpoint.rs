@@ -46,8 +46,8 @@ impl fmt::Debug for Endpoint {
     }
 }
 
-/// A message that arrived at an endpoint, with the peer that sent it. Its response is sent with
-/// [`Incoming::respond`]; dropping it unanswered ends the peer's call with an error.
+/// A message that arrived at an endpoint, with the peer that sent it and the [`Responder`] that
+/// sends its response.
 ///
 /// # Examples
 ///
@@ -55,9 +55,8 @@ impl fmt::Debug for Endpoint {
 ///
 /// ```no_run
 /// # async fn echo(endpoint: net::Endpoint) {
-/// while let Some(mut incoming) = endpoint.accept().await {
-///     let message = std::mem::take(&mut incoming.message);
-///     incoming.respond(net::Message::from(message.value));
+/// while let Some(net::Incoming { message, responder, .. }) = endpoint.accept().await {
+///     responder.respond(net::Message::from(message.value));
 /// }
 /// # }
 /// ```
@@ -67,22 +66,32 @@ pub struct Incoming {
     pub peer: EndpointId,
     /// The message.
     pub message: Message,
-    /// Receives the response.
-    pub(crate) answer: oneshot::Sender<Message>,
+    /// Sends the response.
+    pub responder: Responder,
 }
 
-impl Incoming {
+/// Sends the response to one [`Incoming`] message. Dropping it unanswered ends the peer's call
+/// with an error.
+#[derive(Debug)]
+pub struct Responder(oneshot::Sender<Message>);
+
+impl Responder {
+    /// Returns the responder whose response `answer` receives.
+    pub(crate) fn new(answer: oneshot::Sender<Message>) -> Responder {
+        Responder(answer)
+    }
+
     /// Sends `response` to the peer as the message's response. A response to a peer that has
-    /// stopped waiting for it ([`Incoming::cancelled`]) is dropped, and so are its streams.
+    /// stopped waiting for it ([`Responder::cancelled`]) is dropped, and so are its streams.
     pub fn respond(self, response: Message) {
-        drop(self.answer.send(response));
+        drop(self.0.send(response));
     }
 
     /// Returns once the peer has stopped waiting for the response: its call was dropped, or the
     /// connection that carried the message was cut. A handler stops then, as its response would
     /// be dropped.
     pub async fn cancelled(&mut self) {
-        self.answer.closed().await;
+        self.0.closed().await;
     }
 }
 
@@ -352,9 +361,9 @@ mod tests {
     fn answering(b: &Endpoint, answer: impl FnOnce(Message) -> Option<Message> + Send + 'static) {
         let b = b.clone();
         tokio::spawn(async move {
-            let mut incoming = b.accept().await.expect("a message arrives");
-            if let Some(answered) = answer(std::mem::take(&mut incoming.message)) {
-                incoming.respond(answered);
+            let incoming = b.accept().await.expect("a message arrives");
+            if let Some(answered) = answer(incoming.message) {
+                incoming.responder.respond(answered);
             }
         });
     }
@@ -371,7 +380,7 @@ mod tests {
                 .expect("the message arrives in time")
                 .expect("the message arrives");
             calling.abort();
-            let cancelled = timeout(STEP, incoming.cancelled()).await;
+            let cancelled = timeout(STEP, incoming.responder.cancelled()).await;
             cancelled.expect("the handler is cancelled in time");
         }
     }

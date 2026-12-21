@@ -17,6 +17,7 @@
 use std::sync::Weak;
 
 use identity::EndpointId;
+use net::Incoming;
 pub(crate) use schema::wire::Head;
 use schema::wire::{Answer, Request};
 use schema::{Error, Result};
@@ -69,18 +70,22 @@ impl net::Members for Members {
 /// request it passed on, so the kernel releases the resources it kept for them as it stops.
 pub(crate) async fn accept(inner: Weak<Inner>, endpoint: net::Endpoint) {
     let mut handed = JoinSet::new();
-    while let Some(mut incoming) = endpoint.accept().await {
+    while let Some(incoming) = endpoint.accept().await {
         while handed.try_join_next().is_some() {}
         let Some(inner) = inner.upgrade() else {
             return;
         };
-        let (peer, message) = (incoming.peer, std::mem::take(&mut incoming.message));
+        let Incoming {
+            peer,
+            message,
+            mut responder,
+        } = incoming;
         handed.spawn(async move {
             let answered = tokio::select! {
                 answered = answered(&inner, peer, message) => answered,
-                () = incoming.cancelled() => return,
+                () = responder.cancelled() => return,
             };
-            incoming.respond(answered);
+            responder.respond(answered);
         });
     }
 }

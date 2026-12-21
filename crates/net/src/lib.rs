@@ -42,7 +42,7 @@ mod iroh;
 mod memory;
 mod message;
 
-pub use endpoint::{Builder, Endpoint, Incoming, Members};
+pub use endpoint::{Builder, Endpoint, Incoming, Members, Responder};
 pub use error::{Error, Result};
 pub use frame::{FRAME, framed, unframed};
 #[cfg(feature = "test-utils")]

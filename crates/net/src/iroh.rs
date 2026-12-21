@@ -59,7 +59,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 
-use crate::endpoint::{Admission, Builder, Inbox, Incoming, Members};
+use crate::endpoint::{Admission, Builder, Inbox, Incoming, Members, Responder};
 use crate::frame::{codec, count, frame, pieces, too_long, unframing};
 use crate::{Error, FRAME, Message, Result};
 
@@ -594,7 +594,7 @@ async fn answer(
     let incoming = Incoming {
         peer: connection.remote_id(),
         message,
-        answer,
+        responder: Responder::new(answer),
     };
     if arrived.send(incoming).await.is_err() {
         drop(send.reset(UNANSWERED));
@@ -1211,9 +1211,10 @@ mod tests {
     /// Responds to each message `iroh` receives with the message's own value.
     fn echo(iroh: Arc<Iroh>) {
         tokio::spawn(async move {
-            while let Some(mut incoming) = iroh.accept().await {
-                let message = std::mem::take(&mut incoming.message);
-                incoming.respond(Message::from(message.value));
+            while let Some(incoming) = iroh.accept().await {
+                incoming
+                    .responder
+                    .respond(Message::from(incoming.message.value));
             }
         });
     }
