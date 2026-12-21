@@ -23,7 +23,7 @@ fuzz_target!(|bytes: &[u8]| {
     if let Ok(narinfo) = text.parse::<NarInfo>() {
         check(narinfo);
     }
-    for narinfo in NarInfo::registrations(text).into_iter().flatten() {
+    for narinfo in schema::fuzz::registered(text).into_iter().flatten() {
         check(narinfo);
     }
 });

@@ -50,6 +50,8 @@ pub mod certificate;
 pub mod database;
 pub mod declaration;
 pub mod edge;
+#[cfg(fuzzing)]
+pub mod fuzz;
 mod hostname;
 pub mod interface;
 pub mod kernel;

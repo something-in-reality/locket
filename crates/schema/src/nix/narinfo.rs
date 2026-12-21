@@ -380,7 +380,7 @@ impl NarInfo {
     /// # Errors
     ///
     /// Returns [`ParseError`] for text of any other form.
-    fn registered(text: &str) -> Result<Vec<NarInfo>, ParseError> {
+    pub(crate) fn registered(text: &str) -> Result<Vec<NarInfo>, ParseError> {
         let mut lines = text.lines();
         let mut parsed = Vec::new();
         while let Some(path) = lines.next() {
