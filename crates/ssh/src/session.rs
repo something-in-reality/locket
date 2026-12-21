@@ -1,7 +1,9 @@
 //! [`Session`], an SSH connection to a host's sshd.
 
 use std::io;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use russh::client::{self, Handle, Msg};
@@ -9,10 +11,10 @@ use russh::keys::{PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::{Channel, ChannelMsg, Disconnect, Pty, Sig};
 use rustix::process::Signal;
 use rustix::termios::{self, OptionalActions, SpecialCodeIndex, Termios, Winsize};
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
 use tokio::net::UnixStream;
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
 use crate::error::{Error, Result};
@@ -34,6 +36,14 @@ const VDISABLE: u8 = if cfg!(target_os = "macos") { 0xff } else { 0 };
 
 /// The value of a disabled control character in SSH's terminal modes (RFC 4254, section 8).
 const SSH_VDISABLE: u32 = 255;
+
+/// The number of signals and terminal sizes a session keeps until it sends them to the command.
+/// A person sends signals and resizes a terminal far slower than a session sends them, so a full
+/// queue holds the next until one is sent.
+const CONTROLS: usize = 16;
+
+/// The number of bytes of standard input a session reads at a time.
+const INPUT: usize = 32 * 1024;
 
 /// An SSH connection to a host's sshd, authenticated as one of the host's users.
 ///
@@ -121,7 +131,7 @@ impl Session {
         if let Ok(colorterm) = std::env::var("COLORTERM") {
             (channel.set_env(false, "COLORTERM", colorterm).await).map_err(Error::Session)?;
         }
-        let (controls, received) = mpsc::unbounded_channel();
+        let (controls, received) = mpsc::channel(CONTROLS);
         let mut tasks = JoinSet::new();
         let stdin = io::stdin();
         let raw = if argv.is_empty() && termios::isatty(&stdin) {
@@ -147,7 +157,7 @@ impl Session {
                 while changes.recv().await.is_some() {
                     // If the size cannot be read, the host's terminal size is left unchanged.
                     if let Ok(size) = termios::tcgetwinsize(io::stdin())
-                        && resized.send(Control::Resize(size)).is_err()
+                        && resized.send(Control::Resize(size)).await.is_err()
                     {
                         break;
                     }
@@ -167,7 +177,7 @@ impl Session {
             let forwarded = controls.clone();
             tasks.spawn(async move {
                 while received.recv().await.is_some() {
-                    if forwarded.send(Control::Signal(sig.clone())).is_err() {
+                    if forwarded.send(Control::Signal(sig.clone())).await.is_err() {
                         break;
                     }
                 }
@@ -304,21 +314,37 @@ async fn start(channel: &Channel<Msg>, argv: &[String]) -> Result<()> {
 /// Copies `stdin` and each of `controls` to the command on `channel`, and the command's output to
 /// `stdout` and `stderr`, until the host closes the channel. Returns how the command exited.
 ///
-/// The end of `stdin` sends end of input to the command. If reading or sending the input fails,
-/// for example because the command exited before reading all of it, the input is closed as if it
-/// had ended.
+/// The end of `stdin` sends end of input to the command. If sending the input fails, because the
+/// command exited before reading all of it, the input is closed as if it had ended.
+///
+/// # Errors
+///
+/// [`Error::Terminal`] if reading `stdin` or writing `stdout` or `stderr` fails, and the errors
+/// of [`Session::attach`] otherwise.
 async fn relay(
     channel: Channel<Msg>,
     mut stdin: impl AsyncRead + Unpin,
     mut stdout: impl AsyncWrite + Unpin,
     mut stderr: impl AsyncWrite + Unpin,
-    mut controls: mpsc::UnboundedReceiver<Control>,
+    mut controls: mpsc::Receiver<Control>,
 ) -> Result<Exit> {
     let (mut read, write) = channel.split();
     let mut writer = write.make_writer();
     let sent = async {
-        tokio::io::copy(&mut stdin, &mut writer).await?;
-        writer.shutdown().await
+        let mut chunk = vec![0; INPUT];
+        loop {
+            let length = stdin.read(&mut chunk).await.map_err(Error::Terminal)?;
+            if length == 0 {
+                break;
+            }
+            // A command that no longer reads its input ends the sending, as the input's end does.
+            if writer.write_all(&chunk[..length]).await.is_err() {
+                return Ok(());
+            }
+        }
+        // A command that exited before the input ended takes no end of input.
+        drop(writer.shutdown().await);
+        Ok::<(), Error>(())
     };
     tokio::pin!(sent);
     let (mut sending, mut controlling) = (true, true);
@@ -326,8 +352,10 @@ async fn relay(
     loop {
         tokio::select! {
             biased;
-            // A failed input closes the input, as its end does.
-            _ = &mut sent, if sending => sending = false,
+            ended = &mut sent, if sending => {
+                sending = false;
+                ended?;
+            }
             control = controls.recv(), if controlling => match control {
                 Some(Control::Signal(sig)) => write.signal(sig).await.map_err(Error::Session)?,
                 Some(Control::Resize(size)) => write
@@ -429,12 +457,48 @@ impl Drop for Raw {
 
 /// Returns a stream of the bytes read from `input`, which is read on a separate thread and copied
 /// through a socket pair. A blocking read is never cancelled: the thread waits on `input`, and the
-/// process can exit while `input` is still open. The stream ends when `input` ends.
-fn threaded(mut input: impl io::Read + Send + 'static) -> io::Result<UnixStream> {
+/// process can exit while `input` is still open. The stream ends when `input` ends, and with
+/// `input`'s error if reading it fails.
+fn threaded(mut input: impl io::Read + Send + 'static) -> io::Result<Threaded> {
     let (mut writer, reader) = std::os::unix::net::UnixStream::pair()?;
-    std::thread::spawn(move || io::copy(&mut input, &mut writer));
+    let (copied, ended) = oneshot::channel();
+    std::thread::spawn(move || {
+        let read = io::copy(&mut input, &mut writer);
+        drop(writer);
+        drop(copied.send(read));
+    });
     reader.set_nonblocking(true)?;
-    UnixStream::from_std(reader)
+    Ok(Threaded {
+        reader: UnixStream::from_std(reader)?,
+        ended,
+    })
+}
+
+/// The bytes a thread copies from its input through a socket pair, and how the copying ended,
+/// which the thread sends once it closes its end of the pair.
+struct Threaded {
+    reader: UnixStream,
+    ended: oneshot::Receiver<io::Result<u64>>,
+}
+
+impl AsyncRead for Threaded {
+    /// Reads the bytes copied, and at their end, the error the copying ended with, if it did.
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let filled = buf.filled().len();
+        ready!(Pin::new(&mut self.reader).poll_read(cx, buf))?;
+        if buf.filled().len() > filled || buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        match ready!(Pin::new(&mut self.ended).poll(cx)) {
+            Ok(Err(error)) => Poll::Ready(Err(error)),
+            // A thread ends without sending how the copying ended only if it panics.
+            Ok(Ok(_)) | Err(_) => Poll::Ready(Ok(())),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -563,7 +627,7 @@ mod tests {
         let argv: Vec<String> = argv.iter().map(|word| (*word).to_owned()).collect();
         let channel = session.channel().await?;
         start(&channel, &argv).await?;
-        let (_, controls) = mpsc::unbounded_channel();
+        let (_, controls) = mpsc::channel(CONTROLS);
         let (input, output, error) = (tokio::io::empty(), tokio::io::sink(), tokio::io::sink());
         relay(channel, input, output, error, controls).await
     }
