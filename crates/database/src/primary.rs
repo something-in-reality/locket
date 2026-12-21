@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use crate::admit;
 use crate::bodies::{Bodies, Staged};
 use crate::client::{Contents, Items};
-use crate::error::{Error, Result, Unanswered};
+use crate::error::{Error, Refused, Result, Unanswered};
 use crate::member::Member;
 use crate::peer::{self, Follow, Followed, Peers as _, function};
 use crate::store::{Appended, Epoch, View};
@@ -35,7 +35,7 @@ impl Member {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Behind`] if a follower holds an event, and [`Error::Unavailable`] if a
+    /// Returns [`Refused::Behind`] if a follower holds an event, and [`Error::Unavailable`] if a
     /// follower does not answer.
     pub(crate) async fn begin(&self) -> Result<()> {
         if self.store.offset() > Offset::ZERO {
@@ -51,11 +51,12 @@ impl Member {
             });
             let (offset, _) = peer::answer::<Offset>(response, None)?;
             if offset > Offset::ZERO {
-                return Err(Error::Behind {
+                return Err(Refused::Behind {
                     follower: follower.clone(),
                     offset,
                     primary: Offset::ZERO,
-                });
+                }
+                .into());
             }
         }
         Ok(())
@@ -141,7 +142,7 @@ impl Member {
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`admit::read`], and [`Error::Unnamed`] where the store does not
+    /// Returns the errors of [`admit::read`], and [`Refused::Unnamed`] where the store does not
     /// hold the body.
     pub(crate) async fn read(&self, author: Principal, hash: Hash) -> Result<Contents> {
         let declaration = self.declaration()?;
@@ -154,10 +155,10 @@ impl Member {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unnamed`] where the store does not hold it.
+    /// Returns [`Refused::Unnamed`] where the store does not hold it.
     pub(crate) async fn give(&self, hash: Hash) -> Result<Contents> {
         if !crate::blocking(|| self.store.holds(&hash))? {
-            return Err(Error::Unnamed(hash));
+            return Err(Refused::Unnamed(hash).into());
         }
         Bodies::read(&self.place()?, hash).await
     }
@@ -166,7 +167,7 @@ impl Member {
     /// events the store holds, then each batch appended, each followed by a bookmark at the
     /// offset it reaches with the epochs that begin in it. Each range is read through one view of
     /// the store, so compaction while it is read removes none of its events. It yields
-    /// [`Error::Behind`] or [`Error::Diverged`] first where the follower does not hold a prefix
+    /// [`Refused::Behind`] or [`Refused::Diverged`] first where the follower does not hold a prefix
     /// of the store's history ([`judge`]), and otherwise a bookmark at once if it holds every
     /// event.
     pub(crate) fn follow(self: &Arc<Self>, follower: Name, follow: Follow) -> Items<Followed> {
@@ -263,20 +264,22 @@ fn viewed(member: &Weak<Member>) -> Result<View> {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Behind`] where the follower's last offset is after `upto`, and
-/// [`Error::Diverged`] where its epoch there is not `own`.
+/// Returns [`Refused::Behind`] where the follower's last offset is after `upto`, and
+/// [`Refused::Diverged`] where its epoch there is not `own`.
 fn judge(follower: &Name, follow: &Follow, upto: Offset, own: Option<Epoch>) -> Result<()> {
     if follow.after > upto {
-        return Err(Error::Behind {
+        return Err(Refused::Behind {
             follower: follower.clone(),
             offset: follow.after,
             primary: upto,
-        });
+        }
+        .into());
     }
     if follow.epoch != own {
-        return Err(Error::Diverged {
+        return Err(Refused::Diverged {
             offset: follow.after,
-        });
+        }
+        .into());
     }
     Ok(())
 }
@@ -306,7 +309,7 @@ impl Subscription {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Denied`] once a declaration withdraws the grant, and the store's failure.
+    /// Returns [`Refused::Denied`] once a declaration withdraws the grant, and the store's failure.
     async fn serve(&self, sender: &mpsc::Sender<Result<Item>>) -> Result<()> {
         let (mut stored, mut declarations, stopped, view) = {
             let member = self.member()?;
@@ -423,15 +426,15 @@ mod tests {
         assert_matches!(judged(follow(9, Some(2)), 9, Some(2)), Ok(()));
         assert_matches!(
             judged(follow(7, Some(2)), 9, Some(3)),
-            Err(Error::Diverged { offset }) if offset == Offset::from(7)
+            Err(Error::Refused(Refused::Diverged { offset })) if offset == Offset::from(7)
         );
         assert_matches!(
             judged(follow(7, Some(2)), 9, None),
-            Err(Error::Diverged { .. })
+            Err(Error::Refused(Refused::Diverged { .. }))
         );
         assert_matches!(
             judged(follow(10, Some(2)), 9, Some(2)),
-            Err(Error::Behind { follower, offset, primary })
+            Err(Error::Refused(Refused::Behind { follower, offset, primary }))
                 if follower == GUEST && offset == Offset::from(10) && primary == Offset::from(9)
         );
     }

@@ -8,7 +8,7 @@ use schema::declaration::{Declaration, Mode};
 use schema::{Principal, TopicName};
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Error, Result};
+use crate::error::{Refused, Result};
 
 /// The most bytes of keys and values a batch holds: 16 MiB, which the store writes at once.
 const BATCH_BYTES: usize = 16 << 20;
@@ -38,8 +38,8 @@ pub enum Invalid {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Invalid`] for a batch past a limit or a removal with a body ([`Invalid`]); and
-/// [`Error::Denied`] for a put to a topic the author may not write, or of a key or value the
+/// Returns [`Refused::Invalid`] for a batch past a limit or a removal with a body ([`Invalid`]); and
+/// [`Refused::Denied`] for a put to a topic the author may not write, or of a key or value the
 /// topic's event type does not let it write.
 pub(crate) fn append<B>(
     declaration: &Declaration,
@@ -47,32 +47,32 @@ pub(crate) fn append<B>(
     batch: &[Put<B>],
 ) -> Result<()> {
     if batch.is_empty() || batch.len() > BATCH {
-        return Err(Error::Invalid(Invalid::Puts));
+        return Err(Refused::Invalid(Invalid::Puts).into());
     }
     let bytes: usize = (batch.iter())
         .map(|put| put.key.as_ref().map_or(0, String::len) + put.value.as_ref().map_or(0, Vec::len))
         .sum();
     if bytes > BATCH_BYTES {
-        return Err(Error::Invalid(Invalid::Bytes));
+        return Err(Refused::Invalid(Invalid::Bytes).into());
     }
     for put in batch {
         if put.key.as_ref().is_some_and(|key| key.len() > KEY) {
-            return Err(Error::Invalid(Invalid::Key));
+            return Err(Refused::Invalid(Invalid::Key).into());
         }
         if put.value.as_ref().is_some_and(|value| value.len() > VALUE) {
-            return Err(Error::Invalid(Invalid::Value));
+            return Err(Refused::Invalid(Invalid::Value).into());
         }
         if put.value.is_none() && put.body.is_some() {
-            return Err(Error::Invalid(Invalid::Removal));
+            return Err(Refused::Invalid(Invalid::Removal).into());
         }
-        let denied = || Error::Denied {
+        let denied = || Refused::Denied {
             author: author.clone(),
             topic: put.topic.clone(),
             how: Mode::Write,
         };
         if !declaration.grants(author, &put.topic, Mode::Write) || !declaration.writes(author, put)
         {
-            return Err(denied());
+            return Err(denied().into());
         }
     }
     Ok(())
@@ -82,7 +82,7 @@ pub(crate) fn append<B>(
 ///
 /// # Errors
 ///
-/// Returns [`Error::Denied`] if the author may not read the topic, and [`Error::Invalid`] for a
+/// Returns [`Refused::Denied`] if the author may not read the topic, and [`Refused::Invalid`] for a
 /// key of more than [`KEY`] bytes.
 pub(crate) fn subscribe(
     declaration: &Declaration,
@@ -91,14 +91,15 @@ pub(crate) fn subscribe(
     key: Option<&str>,
 ) -> Result<()> {
     if key.is_some_and(|key| key.len() > KEY) {
-        return Err(Error::Invalid(Invalid::Key));
+        return Err(Refused::Invalid(Invalid::Key).into());
     }
     if !declaration.grants(author, topic, Mode::Read) {
-        return Err(Error::Denied {
+        return Err(Refused::Denied {
             author: author.clone(),
             topic: topic.clone(),
             how: Mode::Read,
-        });
+        }
+        .into());
     }
     Ok(())
 }
@@ -108,7 +109,7 @@ pub(crate) fn subscribe(
 ///
 /// # Errors
 ///
-/// Returns [`Error::Unnamed`] if the author may read none of the topics.
+/// Returns [`Refused::Unnamed`] if the author may read none of the topics.
 pub(crate) fn read(
     declaration: &Declaration,
     author: &Principal,
@@ -121,7 +122,7 @@ pub(crate) fn read(
     if readable {
         Ok(())
     } else {
-        Err(Error::Unnamed(*hash))
+        Err(Refused::Unnamed(*hash).into())
     }
 }
 
@@ -135,6 +136,7 @@ mod tests {
     use schema::{Event as _, Placement, Site};
 
     use super::*;
+    use crate::error::Error;
 
     const NOTES: TopicName = TopicName::from_static("test.notes.v1");
 
@@ -186,7 +188,7 @@ mod tests {
         ] {
             let refused = append(&declaration, operator, &batch);
             assert!(
-                matches!(refused, Err(Error::Invalid(found)) if found == invalid),
+                matches!(refused, Err(Error::Refused(Refused::Invalid(found))) if found == invalid),
                 "{refused:?}"
             );
         }
@@ -199,10 +201,10 @@ mod tests {
         let refused = append(&declaration, &site(), &[note(Some(vec![1]), None)]);
         assert!(matches!(
             refused,
-            Err(Error::Denied {
+            Err(Error::Refused(Refused::Denied {
                 how: Mode::Write,
                 ..
-            })
+            }))
         ));
         assert!(subscribe(&declaration, &site(), &NOTES, None).is_ok());
         let kernel = |host| {
@@ -215,7 +217,9 @@ mod tests {
         let put = Put::<()>::set(&guest);
         assert!(append(&declaration, &kernel(GUEST), std::slice::from_ref(&put)).is_ok());
         let refused = append(&declaration, &kernel(CLOUD), &[put]);
-        assert!(matches!(refused, Err(Error::Denied { topic, .. }) if topic == Status::TOPIC));
+        assert!(
+            matches!(refused, Err(Error::Refused(Refused::Denied { topic, .. })) if topic == Status::TOPIC)
+        );
     }
 
     #[test]
@@ -228,7 +232,9 @@ mod tests {
         let other = TopicName::from_static("test.other.v1");
         let unread = BTreeSet::from([other.clone()]);
         let refused = read(&declaration, &site(), &body.hash, &unread);
-        assert!(matches!(refused, Err(Error::Unnamed(hash)) if hash == body.hash));
+        assert!(
+            matches!(refused, Err(Error::Refused(Refused::Unnamed(hash))) if hash == body.hash)
+        );
         let named = BTreeSet::from([other, NOTES]);
         assert!(read(&declaration, &site(), &body.hash, &named).is_ok());
     }

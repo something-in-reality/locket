@@ -203,7 +203,7 @@ fn refused(reason: &str) -> Refused {
 
 /// Returns the response of `result`, refused by the declaration of `serial`.
 fn answered<T: Serialize>(result: Result<T>, serial: u64) -> Message {
-    let answer: Answer<T> = result.map_err(|error| Refusal::of(&error, serial));
+    let answer: Answer<T> = result.map_err(|error| Refusal::of(error, serial));
     peer::message(&answer, Vec::new())
 }
 
@@ -231,7 +231,7 @@ fn appending(
         tokio::select! {
             biased;
             answer = &mut appended => {
-                let answer = answer.map_err(|error| Refusal::of(&error, serial));
+                let answer = answer.map_err(|error| Refusal::of(error, serial));
                 Some((Appending::Answer(answer), None))
             }
             Ok(()) = storing.changed() => Some((Appending::Stored, Some((appended, storing)))),
@@ -250,7 +250,7 @@ fn delivered<T: Serialize + Send + 'static>(items: Result<Items<T>>, serial: u64
         let mut items = items?;
         match items.next().await {
             Some(Ok(item)) => Some((Delivery::Item(item), Some(items))),
-            Some(Err(error)) => Some((Delivery::End(Refusal::of(&error, serial)), None)),
+            Some(Err(error)) => Some((Delivery::End(Refusal::of(error, serial)), None)),
             None => None,
         }
     });

@@ -23,7 +23,7 @@ use tokio::sync::watch;
 use kernel::Handle;
 
 use crate::client::Contents;
-use crate::error::{Error, Result};
+use crate::error::{Error, Refused, Result};
 use crate::store::Store;
 
 /// The size of each part of a multipart upload, and the most a body is buffered before one.
@@ -83,7 +83,7 @@ impl Bodies {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Bucket`] for a bucket `object_store` cannot reach.
+    /// Returns [`Error::Store`] for a bucket `object_store` cannot reach.
     pub(crate) fn place(&self, declaration: &Declaration, kernel: &Handle) -> Result<Place> {
         let Some(bucket) = &declaration.bucket else {
             return Ok(Place {
@@ -140,7 +140,7 @@ impl Bodies {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Body`] with the writer's error if the contents end incomplete, and the
+    /// Returns [`Refused::Body`] with the writer's error if the contents end incomplete, and the
     /// store's failure.
     pub(crate) async fn stage(
         &self,
@@ -155,7 +155,7 @@ impl Bodies {
         let mut buffered = BytesMut::new();
         let mut upload: Option<WriteMultipart> = None;
         while let Some(chunk) = contents.next().await {
-            let chunk = chunk.map_err(Error::Body)?;
+            let chunk = chunk.map_err(Refused::Body)?;
             hasher.update(&chunk);
             size += u64::try_from(chunk.len()).expect("a chunk fits in memory");
             match &mut upload {
@@ -259,7 +259,7 @@ impl Bodies {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Body`] if the contents end incomplete or do not match the hash, and the
+    /// Returns [`Refused::Body`] if the contents end incomplete or do not match the hash, and the
     /// store's failure.
     pub(crate) async fn keep(&self, place: &Place, hash: Hash, contents: Contents) -> Result<()> {
         let staged = self
@@ -268,7 +268,7 @@ impl Bodies {
         if staged.body.hash != hash {
             drop(place.store.delete(&staged.path).await);
             let mismatch = format!("body {} does not match its hash {hash}", staged.body.hash);
-            return Err(Error::Body(schema::Error::Reject(mismatch)));
+            return Err(Refused::Body(schema::Error::Reject(mismatch)).into());
         }
         let moving = self.lock().await;
         Bodies::promote(place, &staged, &moving).await

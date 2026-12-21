@@ -191,7 +191,7 @@ fn a_demoted_primary_does_not_follow_a_history_unlike_its_own() {
         // Cloud's kernel may write events of its own after the line, before it stops, so cloud
         // diverges at the offset of its last event, at or after the line's.
         let diverged = |offset| {
-            let diverged = database::Error::Diverged { offset };
+            let diverged = database::Refused::Diverged { offset };
             State::Restarting(Ended::State(Report::new(&diverged).to_string()))
         };
         let database = placed(native::DATABASE.as_str(), CLOUD);
@@ -247,7 +247,7 @@ fn a_demoted_primary_whose_last_event_the_new_primary_compacted_does_not_follow(
         });
         let refused = refused.await;
         let diverged = |offset| {
-            let diverged = database::Error::Diverged { offset };
+            let diverged = database::Refused::Diverged { offset };
             State::Restarting(Ended::State(Report::new(&diverged).to_string()))
         };
         let after = std::iter::successors(Some(offset), |offset| Some(offset.next()));
@@ -585,11 +585,11 @@ fn a_topic_is_read_and_written_only_as_granted() {
             let log = sim.component(&probe).database();
             match log.append(vec![note("a", Some(vec![1]))]).await {
                 Ok(_) => assert!(writes, "{name} wrote"),
-                Err(database::Error::Denied {
+                Err(database::Error::Refused(database::Refused::Denied {
                     author: denied,
                     topic,
                     how,
-                }) => {
+                })) => {
                     assert!(!writes, "{name} did not write");
                     assert_eq!((denied, topic, how), (author.clone(), NOTES, Mode::Write));
                 }
@@ -597,11 +597,11 @@ fn a_topic_is_read_and_written_only_as_granted() {
             }
             match log.subscribe(&NOTES, None, Start::Newest).await {
                 Ok(_) => assert!(reads, "{name} read"),
-                Err(database::Error::Denied {
+                Err(database::Error::Refused(database::Refused::Denied {
                     author: denied,
                     topic,
                     how,
-                }) => {
+                })) => {
                     assert!(!reads, "{name} did not read");
                     assert_eq!((denied, topic, how), (author, NOTES, Mode::Read));
                 }
@@ -867,7 +867,7 @@ fn a_subscription_ends_rejected_once_its_grant_is_withdrawn() {
         let author = schema::Principal::Component(reader);
         assert_matches!(
             items.next().await,
-            Some(Err(database::Error::Denied { author: denied, topic, how: Mode::Read }))
+            Some(Err(database::Error::Refused(database::Refused::Denied { author: denied, topic, how: Mode::Read })))
                 if denied == author && topic == NOTES
         );
         assert_matches!(items.next().await, None);
@@ -992,11 +992,11 @@ async fn denied(sim: &Sim, author: &Placement, put: Put<()>) {
         .append(vec![sent(&put)])
         .await
     {
-        Err(database::Error::Denied {
+        Err(database::Error::Refused(database::Refused::Denied {
             author: denied,
             topic,
             how: Mode::Write,
-        }) => {
+        })) => {
             assert_eq!((&denied, topic), (&principal, put.topic));
         }
         appended => panic!("{principal} wrote `{:?}`: {appended:?}", put.key),
@@ -1084,7 +1084,7 @@ fn a_component_at_the_operators_site_reads_by_its_grants() {
         let refused = edge.subscribe(&Switch::TOPIC, None, Start::All).await;
         assert_matches!(
             refused,
-            Err(database::Error::Denied { author: denied, topic, how: Mode::Read })
+            Err(database::Error::Refused(database::Refused::Denied { author: denied, topic, how: Mode::Read }))
                 if denied == author && topic == Switch::TOPIC
         );
     });

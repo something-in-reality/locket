@@ -15,14 +15,12 @@ use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use kernel::Handle;
 use net::Message;
-use schema::database::{Hash, Item, Offset, Record};
-use schema::declaration::Mode;
-use schema::{Name, Principal, TopicName, Transient as _, interface};
+use schema::database::{Item, Offset, Record};
+use schema::{Name, Principal, Transient as _, interface};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::admit::Invalid;
-use crate::error::{Error, Result, Unanswered};
+use crate::error::{Error, Refused, Result, Unanswered};
 use crate::store::{Appended, Epoch};
 
 /// The requests of `locket:database/peer` an instance sends through its kernel.
@@ -74,8 +72,8 @@ pub(crate) struct Forwarded<R> {
 
 /// A follower's request for the events after `after`, its last offset, where `epoch` is the
 /// epoch of `after`, or `None` before every event. The stream ends at once with
-/// [`Error::Behind`] if the primary's last offset is before `after`, and with
-/// [`Error::Diverged`] if the primary's epoch at `after` is another.
+/// [`Refused::Behind`] if the primary's last offset is before `after`, and with
+/// [`Refused::Diverged`] if the primary's epoch at `after` is another.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Follow {
     pub(crate) after: Offset,
@@ -117,63 +115,17 @@ pub(crate) enum Appending {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Refusal {
     pub(crate) serial: u64,
-    pub(crate) failure: Failure,
-}
-
-/// A failure, as one instance tells another.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum Failure {
-    Denied {
-        author: Principal,
-        topic: TopicName,
-        how: Mode,
-    },
-    Invalid(Invalid),
-    Unnamed(Hash),
-    Body(schema::Error),
-    /// The follower's last offset is after the primary's.
-    Behind {
-        follower: Name,
-        offset: Offset,
-        primary: Offset,
-    },
-    /// The follower's epoch at this offset differs from the primary's.
-    Diverged(Offset),
-    /// Any other failure: its report, as `retry` where it is transient and `reject` otherwise.
-    Other(schema::Error),
+    pub(crate) failure: Refused,
 }
 
 impl Refusal {
-    /// Returns `error` as a refusal by the declaration of `serial`.
-    pub(crate) fn of(error: &Error, serial: u64) -> Refusal {
+    /// Returns `error` as a refusal by the declaration of `serial`: an instance's refusal as it
+    /// is, and any other failure as its report, `retry` where it is transient and `reject`
+    /// otherwise ([`Refused::Rejected`]).
+    pub(crate) fn of(error: Error, serial: u64) -> Refusal {
         let failure = match error {
-            Error::Denied { author, topic, how } => Failure::Denied {
-                author: author.clone(),
-                topic: topic.clone(),
-                how: *how,
-            },
-            Error::Invalid(invalid) => Failure::Invalid(*invalid),
-            Error::Unnamed(hash) => Failure::Unnamed(*hash),
-            Error::Body(error) => Failure::Body(error.clone()),
-            Error::Behind {
-                follower,
-                offset,
-                primary,
-            } => Failure::Behind {
-                follower: follower.clone(),
-                offset: *offset,
-                primary: *primary,
-            },
-            Error::Diverged { offset } => Failure::Diverged(*offset),
-            Error::Rejected(error) => Failure::Other(error.clone()),
-            error => {
-                let report = schema::Report::new(error).to_string();
-                Failure::Other(if error.is_transient() {
-                    schema::Error::Retry(report)
-                } else {
-                    schema::Error::Reject(report)
-                })
-            }
+            Error::Refused(refused) => refused,
+            error => Refused::Rejected(schema::Error::from(error)),
         };
         Refusal { serial, failure }
     }
@@ -183,21 +135,8 @@ impl Refusal {
     /// asked again.
     pub(crate) fn error(self, serial: Option<u64>) -> Error {
         let error = match self.failure {
-            Failure::Denied { author, topic, how } => Error::Denied { author, topic, how },
-            Failure::Invalid(invalid) => Error::Invalid(invalid),
-            Failure::Unnamed(hash) => Error::Unnamed(hash),
-            Failure::Body(error) => Error::Body(error),
-            Failure::Behind {
-                follower,
-                offset,
-                primary,
-            } => Error::Behind {
-                follower,
-                offset,
-                primary,
-            },
-            Failure::Diverged(offset) => Error::Diverged { offset },
-            Failure::Other(error) => Error::sent(error),
+            Refused::Rejected(error) => Error::sent(error),
+            refused => Error::Refused(refused),
         };
         if serial.is_some_and(|serial| serial > self.serial) && !error.is_transient() {
             Error::unavailable(Unanswered::Older(self.serial))
@@ -239,7 +178,7 @@ pub(crate) fn value<T: DeserializeOwned>(
 /// # Errors
 ///
 /// Returns the refusal; [`Error::Unavailable`] where the kernel did not deliver the request, or
-/// the instance did not answer; and [`Error::Rejected`] for a request refused for good, before
+/// the instance did not answer; and [`Refused::Rejected`] for a request refused for good, before
 /// it was handled, or an answer that does not decode.
 pub(crate) fn answer<T: DeserializeOwned>(
     response: schema::Result<Message>,
@@ -253,36 +192,44 @@ pub(crate) fn answer<T: DeserializeOwned>(
 mod tests {
     use super::*;
 
+    use schema::database::Hash;
+    use schema::declaration::Mode;
+    use schema::{Name, TopicName};
+
+    use crate::admit::Invalid;
+    use crate::error::Failed;
+
     #[test]
     fn a_refusal_for_good_by_an_older_declaration_is_answered_again() {
         let denied = Refusal {
             serial: 3,
-            failure: Failure::Unnamed(Hash::of(b"body")),
+            failure: Refused::Unnamed(Hash::of(b"body")),
         };
         assert!(matches!(
             denied.clone().error(Some(4)),
             Error::Unavailable(_)
         ));
-        assert!(matches!(denied.clone().error(Some(3)), Error::Unnamed(_)));
-        assert!(matches!(denied.error(None), Error::Unnamed(_)));
+        let unnamed = |error| matches!(error, Error::Refused(Refused::Unnamed(_)));
+        assert!(unnamed(denied.clone().error(Some(3))));
+        assert!(unnamed(denied.error(None)));
     }
 
     #[test]
     fn a_forwarded_refusal_keeps_whether_it_is_transient() {
-        let corrupt = Error::Bucket {
-            url: "s3://bucket".to_owned(),
-            source: None,
-        };
-        let refused = Refusal::of(&corrupt, 3).error(Some(3));
-        assert!(matches!(refused, Error::Rejected(_)));
-        let unanswered = Refusal::of(&Error::unavailable(Unanswered::Older(2)), 3);
+        let unusable = Error::Store(Failed::bucket("s3://bucket", None));
+        let refused = Refusal::of(unusable, 3).error(Some(3));
+        assert!(matches!(refused, Error::Refused(Refused::Rejected(_))));
+        let unanswered = Refusal::of(Error::unavailable(Unanswered::Older(2)), 3);
         assert!(matches!(unanswered.error(Some(3)), Error::Unavailable(_)));
     }
 
     #[test]
     fn a_request_refused_before_it_is_handled_keeps_whether_it_is_transient() {
         let rejected = answer::<()>(Err(schema::Error::Reject("denied".to_owned())), Some(3));
-        assert!(matches!(rejected, Err(Error::Rejected(_))));
+        assert!(matches!(
+            rejected,
+            Err(Error::Refused(Refused::Rejected(_)))
+        ));
         let retried = answer::<()>(Err(schema::Error::Retry("busy".to_owned())), Some(3));
         assert!(matches!(retried, Err(Error::Unavailable(_))));
     }
@@ -323,21 +270,21 @@ mod tests {
         };
         let refused = |failure| Answer::<()>::Err(Refusal { serial: 3, failure });
         let failures = [
-            Failure::Denied {
+            Refused::Denied {
                 author: Principal::Operator,
                 topic: topic.clone(),
                 how: Mode::Write,
             },
-            Failure::Invalid(Invalid::Key),
-            Failure::Unnamed(hash),
-            Failure::Body(schema::Error::Retry("stalled".to_owned())),
-            Failure::Behind {
+            Refused::Invalid(Invalid::Key),
+            Refused::Unnamed(hash),
+            Refused::Body(schema::Error::Retry("stalled".to_owned())),
+            Refused::Behind {
                 follower: Name::from_static("guest"),
                 offset: offset.next(),
                 primary: offset,
             },
-            Failure::Diverged(offset),
-            Failure::Other(schema::Error::Reject("denied".to_owned())),
+            Refused::Diverged { offset },
+            Refused::Rejected(schema::Error::Reject("denied".to_owned())),
         ];
         let mut pinned = vec![
             (
@@ -399,7 +346,7 @@ mod tests {
                 "delivery end",
                 bytes(&Delivery::<Item>::End(Refusal {
                     serial: 3,
-                    failure: Failure::Diverged(offset),
+                    failure: Refused::Diverged { offset },
                 })),
             ),
             ("appending stored", bytes(&Appending::Stored)),

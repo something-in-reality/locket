@@ -21,7 +21,7 @@ use schema::Name;
 use schema::declaration::Bucket;
 use serde::Deserialize;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Failed, Result};
 
 /// Google's Security Token Service, which exchanges a host's token for an access token.
 const EXCHANGE: &str = "https://sts.googleapis.com/v1/token";
@@ -34,17 +34,14 @@ const EARLY: Duration = Duration::from_secs(60);
 ///
 /// # Errors
 ///
-/// Returns [`Error::Bucket`] for a bucket whose URL is not `gs://<name>`, that names no audience
+/// Returns [`Error::Store`] for a bucket whose URL is not `gs://<name>`, that names no audience
 /// for `host`, or that `object_store` cannot build.
 pub(crate) fn store(bucket: &Bucket, host: &Name, kernel: Handle) -> Result<Arc<dyn ObjectStore>> {
     let name = bucket
         .url
         .strip_prefix("gs://")
         .filter(|name| !name.is_empty());
-    let unusable = |source| Error::Bucket {
-        url: bucket.url.clone(),
-        source,
-    };
+    let unusable = |source| Error::Store(Failed::bucket(&bucket.url, source));
     let name = name.ok_or_else(|| unusable(None))?;
     let audience = bucket.audiences.get(host).ok_or_else(|| unusable(None))?;
     let credentials = Federated {

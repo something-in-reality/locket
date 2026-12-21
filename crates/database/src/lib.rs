@@ -86,7 +86,7 @@ mod store;
 
 pub use admit::Invalid;
 pub use client::{Client, Contents, Items};
-pub use error::{Error, Failed, Unreadable};
+pub use error::{Error, Failed, Refused};
 
 use bodies::Bodies;
 use member::Member;
@@ -513,7 +513,7 @@ mod tests {
         let body = futures::stream::iter([Ok(Bytes::from_static(b"body"))]).boxed();
         let appended = client.append(vec![put().body(body)]).await;
         assert!(
-            matches!(appended, Err(Error::Bucket { .. })),
+            matches!(&appended, Err(error @ Error::Store(_)) if !schema::Transient::is_transient(error)),
             "{appended:?}"
         );
     }

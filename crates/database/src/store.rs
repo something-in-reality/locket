@@ -172,7 +172,7 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Corrupt`] for a store of another format or none, for damaged files, also
+    /// Returns [`Error::Store`] for a store of another format or none, for damaged files, also
     /// where fjall panics on them, and for a store whose last event is before the last one a
     /// write stored, and the store's failure to open.
     pub(crate) fn open(directory: &Path) -> Result<Store> {
@@ -181,7 +181,7 @@ impl Store {
             let said = (panic.downcast_ref::<String>().map(String::as_str))
                 .or_else(|| panic.downcast_ref::<&str>().copied())
                 .unwrap_or("no message");
-            Err(Error::Corrupt(Unreadable::Panicked(said.to_owned())))
+            Err(Unreadable::Panicked(said.to_owned()).into())
         })
     }
 
@@ -217,8 +217,8 @@ impl Store {
                 store.meta.insert(FORMAT_KEY, schema::encode(&FORMAT))?;
                 store.database.persist(PersistMode::SyncData)?;
             }
-            Some(found) => return Err(Error::Corrupt(Unreadable::Format { found })),
-            None => return Err(Error::Corrupt(Unreadable::Unformatted)),
+            Some(found) => return Err(Unreadable::Format { found }.into()),
+            None => return Err(Unreadable::Unformatted.into()),
         }
         let offset = store.position()?.map_or(Offset::ZERO, |at| at.offset);
         let written = store.written()?;
@@ -227,7 +227,7 @@ impl Store {
                 held: offset,
                 written,
             };
-            return Err(Error::Corrupt(lost));
+            return Err(lost.into());
         }
         store.stored.send_replace(offset);
         Ok(store)
@@ -237,14 +237,14 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Corrupt`] if it holds anything but eight bytes, and the file's failure.
+    /// Returns [`Error::Store`] if it holds anything but eight bytes, and the file's failure.
     fn written(&self) -> Result<Offset> {
         let mut bytes = Vec::new();
         crate::blocking(|| std::io::Read::read_to_end(&mut &self.written, &mut bytes))?;
         match <[u8; 8]>::try_from(bytes.as_slice()) {
             Ok(offset) => Ok(Offset::from(u64::from_be_bytes(offset))),
             Err(_) if bytes.is_empty() => Ok(Offset::ZERO),
-            Err(_) => Err(Error::Corrupt(Unreadable::Written)),
+            Err(_) => Err(Unreadable::Written.into()),
         }
     }
 
@@ -565,7 +565,7 @@ impl View {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Corrupt`] for an offset whose event is missing, and the store's failure.
+    /// Returns [`Error::Store`] for an offset whose event is missing, and the store's failure.
     pub(crate) fn log(&self, after: Offset, upto: Offset) -> Result<(Vec<Record>, Offset)> {
         let range = be(after.next())..be(upto.next());
         let mut records = Vec::new();
@@ -575,7 +575,7 @@ impl View {
             let offset = offset_of(&key)?;
             let (topic, end): Logged = decode(&value)?;
             let stored = self.snapshot.get(&self.events, event_key(&topic, offset))?;
-            let stored = stored.ok_or(Error::Corrupt(Unreadable::Missing(offset)))?;
+            let stored = stored.ok_or(Error::from(Unreadable::Missing(offset)))?;
             bytes += stored.len();
             records.push(decode::<Stored>(&stored)?.record(&topic, offset));
             if end && (records.len() >= PAGE || bytes > PAGE_BYTES) {
@@ -1023,9 +1023,9 @@ impl<'a> Change<'a> {
     }
 }
 
-/// Returns the value postcard encodes in `bytes`, or [`Error::Corrupt`].
+/// Returns the value postcard encodes in `bytes`, or [`Error::Store`].
 fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
-    schema::decode(bytes).map_err(|error| Error::Corrupt(Unreadable::Value(error)))
+    schema::decode(bytes).map_err(|error| Error::from(Unreadable::Value(error)))
 }
 
 /// Returns the eight big-endian bytes of `offset`: the key of `log` and `epochs`, and the end of
@@ -1065,13 +1065,13 @@ fn keyed(topic: &TopicName, key: Option<&str>) -> Vec<u8> {
 /// Returns the offset in the last eight big-endian bytes of `key`: the key of `log`, or of an
 /// event or a reference to a body.
 fn offset_of(key: &[u8]) -> Result<Offset> {
-    let offset = key.last_chunk().ok_or(Error::Corrupt(Unreadable::Key))?;
+    let offset = key.last_chunk().ok_or(Error::from(Unreadable::Key))?;
     Ok(Offset::from(u64::from_be_bytes(*offset)))
 }
 
 /// Returns the hash whose 32 bytes are `bytes`.
 fn hash_of(bytes: &[u8]) -> Result<Hash> {
-    Hash::try_from(bytes).map_err(|_| Error::Corrupt(Unreadable::Key))
+    Hash::try_from(bytes).map_err(|_| Error::from(Unreadable::Key))
 }
 
 #[cfg(test)]
@@ -1531,7 +1531,7 @@ mod tests {
                 let at = format!("{} at {at}", damaged.display());
                 match read {
                     Ok(records) => assert_eq!(records, written, "{at}"),
-                    Err(error) => assert_matches!(error, Error::Corrupt(_), "{at}"),
+                    Err(error) => assert!(error.unreadable().is_some(), "{at}: {error:?}"),
                 }
             }
         }
@@ -1547,6 +1547,7 @@ mod tests {
             .expect("written");
         let Opened { store, directory } = opened;
         drop(store);
-        assert_matches!(Store::open(directory.path()), Err(Error::Corrupt(_)));
+        let opened = Store::open(directory.path());
+        assert!(opened.is_err_and(|error| error.unreadable().is_some()));
     }
 }

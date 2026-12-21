@@ -415,7 +415,7 @@ pub(crate) async fn published(local: &Local) -> std::result::Result<Published, d
         let chunks: Vec<Bytes> = contents
             .try_collect()
             .await
-            .map_err(database::Error::Body)?;
+            .map_err(|error| database::Error::from(database::Refused::Body(error)))?;
         Ok(chunks.concat())
     };
     let body = reached(read).await?;

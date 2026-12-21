@@ -99,8 +99,8 @@ async fn follow(member: Weak<Member>, shared: Weak<Shared>, named: mpsc::Unbound
 ///
 /// # Errors
 ///
-/// Returns [`Error::Behind`] if the primary's last offset is before the follower's,
-/// [`Error::Diverged`] if its epoch at the follower's last offset is another, the primary's
+/// Returns [`Refused::Behind`] if the primary's last offset is before the follower's,
+/// [`Refused::Diverged`] if its epoch at the follower's last offset is another, the primary's
 /// other refusals, as the follower's declaration returns them ([`peer::Refusal::error`]), and
 /// [`Error::Unavailable`] once the stream ends, a body cannot be fetched now, or the member has
 /// stopped.

@@ -171,7 +171,7 @@ impl Member {
     /// # Errors
     ///
     /// Returns [`Error::Unavailable`] while the store's directory cannot be created or opened,
-    /// [`Error::Corrupt`] for a store of another format or a damaged one, and the errors of
+    /// [`Error::Store`] for a store of another format or a damaged one, and the errors of
     /// [`Member::begin`].
     async fn start(
         shared: &Arc<Shared>,
@@ -347,15 +347,15 @@ mod tests {
     use std::io;
 
     use super::*;
-    use crate::error::Failed;
 
     #[test]
     fn a_store_that_fails_to_open_is_attempted_again_only_where_its_files_failed() {
-        let retried = |failed| unopened(Error::Store(failed)).is_unavailable();
-        assert!(retried(Failed::Io(io::ErrorKind::PermissionDenied.into())));
-        assert!(retried(Failed::Events(fjall::Error::Locked)));
+        let retried = |failed: Error| unopened(failed).is_unavailable();
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        assert!(retried(Error::from(denied)));
+        assert!(retried(Error::from(fjall::Error::Locked)));
         for damaged in [fjall::Error::Unrecoverable, fjall::Error::InvalidTrailer] {
-            assert!(!retried(Failed::Events(damaged)));
+            assert!(!retried(Error::from(damaged)));
         }
     }
 }

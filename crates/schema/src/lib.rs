@@ -299,21 +299,31 @@ impl Transient for postcard::Error {
     }
 }
 
-impl Transient for identity::Error {
-    /// An I/O error is transient if its kind is: an interrupted, blocked, timed-out or busy
-    /// operation. A name, an id, a key, a seal or a signature that `identity` rejects is rejected
-    /// permanently.
+impl Transient for std::io::Error {
+    /// An operation is transient if it may succeed when attempted again: it was interrupted,
+    /// would have blocked or timed out, or found the disk full, a quota exceeded or a resource
+    /// busy. A missing file, a refused permission and invalid data fail again.
     fn is_transient(&self) -> bool {
         use std::io::ErrorKind;
 
+        matches!(
+            self.kind(),
+            ErrorKind::Interrupted
+                | ErrorKind::WouldBlock
+                | ErrorKind::TimedOut
+                | ErrorKind::StorageFull
+                | ErrorKind::QuotaExceeded
+                | ErrorKind::ResourceBusy
+        )
+    }
+}
+
+impl Transient for identity::Error {
+    /// An I/O error is transient where an [`std::io::Error`] of its kind is. A name, an id, a
+    /// key, a seal or a signature that `identity` rejects is rejected permanently.
+    fn is_transient(&self) -> bool {
         match self {
-            identity::Error::Io(error) => matches!(
-                error.kind(),
-                ErrorKind::Interrupted
-                    | ErrorKind::WouldBlock
-                    | ErrorKind::TimedOut
-                    | ErrorKind::ResourceBusy
-            ),
+            identity::Error::Io(error) => error.is_transient(),
             identity::Error::Value { .. }
             | identity::Error::Seed { .. }
             | identity::Error::Hex

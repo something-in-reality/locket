@@ -7,6 +7,7 @@ use fjall::LsmError;
 use schema::database::{Hash, Offset};
 use schema::declaration::Mode;
 use schema::{Name, Principal, TopicName, Transient};
+use serde::{Deserialize, Serialize};
 
 use crate::admit::Invalid;
 use crate::store::Epoch;
@@ -14,64 +15,16 @@ use crate::store::Epoch;
 /// Why the database did not perform an operation.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// No instance that could perform it answered in time. The batch of an append may still have been appended.
+    /// No instance that could perform it answered in time. The batch of an append may still have
+    /// been appended.
     #[error("database unavailable")]
     Unavailable(#[source] Box<dyn std::error::Error + Send + Sync>),
-    /// The author has no grant for the topic, or may not write the key or the value.
-    #[error("permission denied: {author} may not {how} `{topic}`")]
-    Denied {
-        /// The principal refused.
-        author: Principal,
-        /// The topic.
-        topic: TopicName,
-        /// The access refused.
-        how: Mode,
-    },
-    /// A batch or a subscription is invalid.
-    #[error("invalid request")]
-    Invalid(#[source] Invalid),
-    /// No event the author may read names the body.
-    #[error("no event the author may read names body {0}")]
-    Unnamed(Hash),
-    /// A body ended incomplete, or its bytes do not match its hash.
-    #[error("body incomplete")]
-    Body(#[source] schema::Error),
-    /// The declaration's bucket cannot be reached through `object_store`: its URL is not
-    /// `gs://<name>`, or the store cannot be built.
-    #[error("unusable bucket `{url}`")]
-    Bucket {
-        /// The bucket's URL.
-        url: String,
-        /// Why `object_store` cannot build it, if it was asked to.
-        #[source]
-        source: Option<object_store::Error>,
-    },
-    /// The member's store failed.
+    /// An instance refused it, by the declaration it applies.
+    #[error(transparent)]
+    Refused(#[from] Refused),
+    /// The member's store failed, or holds bytes this version does not read.
     #[error("failed to access the database's store")]
     Store(#[source] Failed),
-    /// The member's store holds bytes this version does not read: a store of another format, or
-    /// damaged data. It is refused, not read again.
-    #[error("the database's store is unreadable")]
-    Corrupt(#[source] Unreadable),
-    /// A follower holds events the primary lacks: an empty primary does not begin, and the
-    /// follower does not follow, until another declaration is applied.
-    #[error("follower `{follower}` holds events to offset {offset}, and the primary to {primary}")]
-    Behind {
-        /// The follower.
-        follower: Name,
-        /// The offset of the follower's last event.
-        offset: Offset,
-        /// The offset of the primary's last event.
-        primary: Offset,
-    },
-    /// A follower's last offset is of another epoch than the primary's at that offset: it holds
-    /// another history, as a demoted primary does that appended events its follower never
-    /// received. It does not follow until another declaration is applied.
-    #[error("the event at offset {offset} differs from the primary's")]
-    Diverged {
-        /// The offset.
-        offset: Offset,
-    },
     /// The declaration names another primary than the one that served a subscription, whose
     /// events may differ from those it yielded: the subscription ends, and a new one reads the
     /// new primary's.
@@ -92,12 +45,55 @@ pub enum Error {
         /// The offset the subscription reached.
         offset: Offset,
     },
-    /// Another instance, or the kernel delivering a request to it, refused the request for good.
-    #[error("request refused")]
-    Rejected(#[source] schema::Error),
     /// A typed topic failed on its own side.
     #[error(transparent)]
     Topic(#[from] schema::database::Error),
+}
+
+/// Why an instance refused an operation, as one instance tells another.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
+pub enum Refused {
+    /// The author has no grant for the topic, or may not write the key or the value.
+    #[error("permission denied: {author} may not {how} `{topic}`")]
+    Denied {
+        /// The principal refused.
+        author: Principal,
+        /// The topic.
+        topic: TopicName,
+        /// The access refused.
+        how: Mode,
+    },
+    /// A batch or a subscription is invalid.
+    #[error("invalid request")]
+    Invalid(#[source] Invalid),
+    /// No event the author may read names the body.
+    #[error("no event the author may read names body {0}")]
+    Unnamed(Hash),
+    /// A body ended incomplete, or its bytes do not match its hash.
+    #[error("body incomplete")]
+    Body(#[source] schema::Error),
+    /// A follower holds events the primary lacks: an empty primary does not begin, and the
+    /// follower does not follow, until another declaration is applied.
+    #[error("follower `{follower}` holds events to offset {offset}, and the primary to {primary}")]
+    Behind {
+        /// The follower.
+        follower: Name,
+        /// The offset of the follower's last event.
+        offset: Offset,
+        /// The offset of the primary's last event.
+        primary: Offset,
+    },
+    /// A follower's last offset is of another epoch than the primary's at that offset: it holds
+    /// another history, as a demoted primary does that appended events its follower never
+    /// received. It does not follow until another declaration is applied.
+    #[error("the event at offset {offset} differs from the primary's")]
+    Diverged {
+        /// The offset.
+        offset: Offset,
+    },
+    /// Another instance, or the kernel delivering a request to it, refused the request for good.
+    #[error("request refused")]
+    Rejected(#[source] schema::Error),
 }
 
 impl Error {
@@ -115,12 +111,21 @@ impl Error {
     }
 
     /// Returns `error`, with which the kernel or another instance answered a request:
-    /// [`Error::Unavailable`] where it is transient, and [`Error::Rejected`] otherwise.
+    /// [`Error::Unavailable`] where it is transient, and [`Refused::Rejected`] otherwise.
     pub(crate) fn sent(error: schema::Error) -> Error {
         if error.is_transient() {
             Error::unavailable(error)
         } else {
-            Error::Rejected(error)
+            Refused::Rejected(error).into()
+        }
+    }
+
+    /// Returns why the store is unreadable, if it is.
+    #[cfg(test)]
+    pub(crate) fn unreadable(&self) -> Option<&Unreadable> {
+        match self {
+            Error::Store(Failed(Cause::Unreadable(unreadable))) => Some(unreadable),
+            _ => None,
         }
     }
 }
@@ -178,33 +183,25 @@ impl Transient for Error {
         match self {
             Error::Unavailable(_) | Error::Moved { .. } | Error::Rewound { .. } => true,
             Error::Store(failed) => failed.is_transient(),
-            Error::Body(error) => error.is_transient(),
-            Error::Denied { .. }
-            | Error::Behind { .. }
-            | Error::Diverged { .. }
-            | Error::Invalid(_)
-            | Error::Unnamed(_)
-            | Error::Bucket { .. }
-            | Error::Corrupt(_)
-            | Error::Rejected(_)
-            | Error::Topic(_) => false,
+            Error::Refused(Refused::Body(error)) => error.is_transient(),
+            Error::Refused(_) | Error::Topic(_) => false,
         }
     }
 }
 
 impl From<io::Error> for Error {
     fn from(error: io::Error) -> Error {
-        Error::Store(Failed::Io(error))
+        Error::Store(Failed(Cause::Io(error)))
     }
 }
 
 impl From<fjall::Error> for Error {
-    /// Returns [`Error::Corrupt`] where fjall finds its files damaged, and
-    /// [`Error::Store`] otherwise.
+    /// Returns an unreadable store where fjall finds its files damaged, and a failed one
+    /// otherwise.
     fn from(error: fjall::Error) -> Error {
         match damaged(&error) {
-            true => Error::Corrupt(Unreadable::Damaged(error)),
-            false => Error::Store(Failed::Events(error)),
+            true => Unreadable::Damaged(error).into(),
+            false => Error::Store(Failed(Cause::Events(error))),
         }
     }
 }
@@ -235,13 +232,25 @@ fn damaged(error: &fjall::Error) -> bool {
 
 impl From<object_store::Error> for Error {
     fn from(error: object_store::Error) -> Error {
-        Error::Store(Failed::Bodies(error))
+        Error::Store(Failed(Cause::Bodies(error)))
     }
 }
 
-/// Why the member's store failed.
+impl From<Unreadable> for Error {
+    fn from(unreadable: Unreadable) -> Error {
+        Error::Store(Failed(Cause::Unreadable(unreadable)))
+    }
+}
+
+/// Why the member's store failed: a file, the events in fjall, a body through `object_store`,
+/// the bucket the declaration names, or bytes the store holds that this version does not read.
 #[derive(Debug, thiserror::Error)]
-pub enum Failed {
+#[error(transparent)]
+pub struct Failed(pub(crate) Cause);
+
+/// The cause of a [`Failed`] store.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Cause {
     /// A file of the store, or its directory, failed.
     #[error(transparent)]
     Io(io::Error),
@@ -251,29 +260,49 @@ pub enum Failed {
     /// `object_store` failed to read or write a body.
     #[error(transparent)]
     Bodies(object_store::Error),
+    /// The declaration's bucket cannot be reached through `object_store`: its URL is not
+    /// `gs://<name>`, it names no audience for the host, or the store cannot be built.
+    #[error("unusable bucket `{url}`")]
+    Bucket {
+        url: String,
+        #[source]
+        source: Option<object_store::Error>,
+    },
+    /// The store holds bytes this version does not read: a store of another format, or damaged
+    /// data. It is refused, not read again.
+    #[error("the database's store is unreadable")]
+    Unreadable(#[source] Unreadable),
 }
 
 impl Failed {
-    /// Returns whether the store may succeed if asked again: where a file operation was
-    /// interrupted, timed out, or found the disk full or busy; where fjall's database is locked by
+    /// Returns the failure of the bucket at `url`, which `object_store` cannot reach for
+    /// `source`, if it was asked to.
+    pub(crate) fn bucket(url: &str, source: Option<object_store::Error>) -> Failed {
+        let url = url.to_owned();
+        Failed(Cause::Bucket { url, source })
+    }
+
+    /// Returns whether the store may succeed if asked again: where a file operation may
+    /// ([`Transient` for `io::Error`](schema::Transient)); where fjall's database is locked by
     /// another opening; and where the bucket did not answer, or did not yet admit the token
-    /// federated for it, which the vendor accepts only once it learns of a new writer. A missing
-    /// file, a refused permission, a poisoned or damaged database and a request the bucket
-    /// refuses as invalid fail again.
+    /// federated for it, which the vendor accepts only once it learns of a new writer. A poisoned
+    /// or damaged database, an unusable bucket, a request the bucket refuses as invalid and an
+    /// unreadable store fail again.
     fn is_transient(&self) -> bool {
-        match self {
-            Failed::Io(error)
-            | Failed::Events(
-                fjall::Error::Io(error) | fjall::Error::Storage(LsmError::Io(error)),
-            ) => io_transient(error),
-            Failed::Events(error) => matches!(error, fjall::Error::Locked),
-            Failed::Bodies(error) => matches!(
+        match &self.0 {
+            Cause::Io(error)
+            | Cause::Events(fjall::Error::Io(error) | fjall::Error::Storage(LsmError::Io(error))) => {
+                error.is_transient()
+            }
+            Cause::Events(error) => matches!(error, fjall::Error::Locked),
+            Cause::Bodies(error) => matches!(
                 error,
                 object_store::Error::Generic { .. }
                     | object_store::Error::JoinError { .. }
                     | object_store::Error::PermissionDenied { .. }
                     | object_store::Error::Unauthenticated { .. }
             ),
+            Cause::Bucket { .. } | Cause::Unreadable(_) => false,
         }
     }
 
@@ -282,9 +311,9 @@ impl Failed {
     /// database.
     pub(crate) fn is_files(&self) -> bool {
         matches!(
-            self,
-            Failed::Io(_)
-                | Failed::Events(
+            self.0,
+            Cause::Io(_)
+                | Cause::Events(
                     fjall::Error::Io(_)
                         | fjall::Error::Storage(LsmError::Io(_))
                         | fjall::Error::Locked
@@ -293,22 +322,9 @@ impl Failed {
     }
 }
 
-/// Returns whether a file operation that failed with `error` may succeed if attempted again.
-fn io_transient(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::Interrupted
-            | io::ErrorKind::WouldBlock
-            | io::ErrorKind::TimedOut
-            | io::ErrorKind::StorageFull
-            | io::ErrorKind::QuotaExceeded
-            | io::ErrorKind::ResourceBusy
-    )
-}
-
 /// Why the member's store is unreadable.
 #[derive(Debug, thiserror::Error)]
-pub enum Unreadable {
+pub(crate) enum Unreadable {
     /// The store is of another format than this version's.
     #[error("store of format {found}, expected format {}", crate::store::FORMAT)]
     Format {
@@ -362,7 +378,7 @@ mod tests {
         assert!(io(io::ErrorKind::StorageFull).is_transient());
         assert!(!io(io::ErrorKind::NotFound).is_transient());
         assert!(!io(io::ErrorKind::PermissionDenied).is_transient());
-        let events = |error| Error::Store(Failed::Events(error));
+        let events = |error| Error::Store(Failed(Cause::Events(error)));
         assert!(events(fjall::Error::Locked).is_transient());
         assert!(events(fjall::Error::Io(io::ErrorKind::Interrupted.into())).is_transient());
         assert!(!events(fjall::Error::Poisoned).is_transient());
