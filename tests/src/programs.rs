@@ -8,12 +8,13 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 
 use kernel::{Command, Proc, Process};
 use schema::Name;
 use schema::kernel::Exit;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::sync::oneshot;
 
 use crate::hosts::Hosts;
 use crate::machine::Op;
@@ -79,25 +80,33 @@ impl Proc for Programs {
         let (stdin, mut input) = tokio::io::duplex(1 << 16);
         let (mut output, stdout) = tokio::io::duplex(1 << 16);
         let (mut error, stderr) = tokio::io::duplex(1 << 16);
-        let ran = tokio::spawn(async move {
-            let mut read = Vec::new();
-            input.read_to_end(&mut read).await?;
-            let ran = if command.program == "sshd" {
-                sshd_i(&command.arguments, read)
-            } else {
-                run(&hosts, &machine, &root, &command).await
+        let (exited, ran) = oneshot::channel();
+        let owner = Arc::clone(&hosts);
+        owner.tasks.spawn(async move {
+            let running = async {
+                let mut read = Vec::new();
+                input.read_to_end(&mut read).await?;
+                let ran = if command.program == "sshd" {
+                    sshd_i(&command.arguments, read)
+                } else {
+                    run(&hosts, &machine, &root, &command).await
+                };
+                let (out, err) =
+                    tokio::join!(output.write_all(&ran.stdout), error.write_all(&ran.stderr));
+                out?;
+                err?;
+                io::Result::Ok(Exit::Exited(ran.status))
             };
-            let (out, err) =
-                tokio::join!(output.write_all(&ran.stdout), error.write_all(&ran.stderr));
-            out?;
-            err?;
-            io::Result::Ok(Exit::Exited(ran.status))
+            drop(exited.send(running.await));
         });
         Ok(Process {
             stdin: Box::pin(stdin),
             stdout: Box::pin(stdout),
             stderr: Box::pin(stderr),
-            status: Box::pin(async move { ran.await.map_err(io::Error::other)? }),
+            status: Box::pin(async move {
+                ran.await
+                    .map_err(|_| io::Error::other("the program's stand-in ended without an exit"))?
+            }),
         })
     }
 }

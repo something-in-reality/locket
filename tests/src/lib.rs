@@ -43,6 +43,7 @@ mod invariants;
 pub mod machine;
 mod nix;
 mod programs;
+mod tasks;
 mod terminal;
 pub mod vendors;
 mod workload;
@@ -75,7 +76,6 @@ use schema::{Event, Name, Placement, Principal, Site, TopicName};
 use schema::{Request, native};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio_rustls::TlsConnector;
-use tokio_util::task::AbortOnDropHandle;
 
 pub use cli::{Exit, KeyAction, Refusal, Verb};
 pub use expect_test::expect;
@@ -96,7 +96,7 @@ use crate::acme::{Directory, First, Trusted};
 use crate::clock::Paused;
 use crate::faults::{Appender, Counts};
 use crate::hosts::{Hosts, Parts};
-use crate::internet::{CLIENTS, Internet, Net, Vendors};
+use crate::internet::{CLIENTS, Net, Vendors};
 use crate::programs::Programs;
 use crate::terminal::Terminal;
 use crate::vendors::{Cloudflare, Failures, Github, Google};
@@ -496,7 +496,7 @@ impl Builder {
             skewed: self.skewed || std::env::var_os(SKEWED).is_some(),
             nix: nix.clone(),
             vendors: Arc::clone(&vendors),
-            net: Arc::clone(&net),
+            net,
         });
         let edges: Vec<Name> = (configured.hosts.iter())
             .filter(|(_, host)| host.roles.contains(&manifest::Role::Edge))
@@ -512,12 +512,7 @@ impl Builder {
                 .map(|address| SocketAddr::new(address, 443))
                 .collect()
         }));
-        let internet = Internet {
-            vendors: Arc::clone(&vendors),
-            hosts: Arc::downgrade(&hosts),
-            net,
-        };
-        let serving = internet.serve();
+        hosts.internet.clone().serve(&hosts.tasks);
         nix.root(&machine, root.clone());
         let command = Command {
             hosts: Arc::clone(&hosts),
@@ -550,7 +545,6 @@ impl Builder {
             vendors,
             counts: Arc::default(),
             broken: Arc::default(),
-            _internet: Arc::new(serving),
             directory: Arc::new(directory),
         };
         STARTED.with_borrow_mut(|started| {
@@ -914,8 +908,6 @@ pub struct Sim {
     counts: Arc<Counts>,
     /// The invariants the test breaks on purpose, each with the reason.
     broken: Arc<Mutex<BTreeMap<Invariant, &'static str>>>,
-    /// The internet's services, served until the simulation and the check of its invariants end.
-    _internet: Arc<AbortOnDropHandle<()>>,
     directory: Arc<tempfile::TempDir>,
 }
 
@@ -1078,7 +1070,6 @@ impl Sim {
             vendors: Arc::clone(&self.vendors),
             counts: Arc::clone(&self.counts),
             broken: Arc::clone(&self.broken),
-            _internet: Arc::clone(&self._internet),
             directory: Arc::clone(&self.directory),
         }
     }
@@ -1095,6 +1086,7 @@ impl Sim {
     ///
     /// Panics with each breach found.
     async fn check(&self) {
+        self.hosts.tasks.reap();
         self.hosts.observe();
         let mut breaches = self.hosts.serials.backwards();
         let read = async {
@@ -1519,10 +1511,12 @@ impl Sim {
     ///
     /// # Panics
     ///
-    /// Panics with the simulation's state if [`WAIT`] passes first.
+    /// Panics with the simulation's state if [`WAIT`] passes first, and with the panic of a task
+    /// of the simulation that panicked.
     pub async fn until<T>(&self, mut holds: impl AsyncFnMut() -> Option<T>) -> T {
         let deadline = tokio::time::Instant::now() + WAIT;
         loop {
+            self.hosts.tasks.reap();
             self.hosts.observe();
             if let Some(value) = holds().await {
                 return value;

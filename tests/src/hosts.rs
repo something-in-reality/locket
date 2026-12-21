@@ -27,6 +27,7 @@ use crate::invariants::Serials;
 use crate::machine::Machine;
 use crate::nix::Nix;
 use crate::programs::Programs;
+use crate::tasks::Tasks;
 
 /// The directories every host's image contains, which the release's components read and write.
 const IMAGE: [&str; 7] = [
@@ -71,6 +72,8 @@ pub(crate) struct Hosts {
     running: Mutex<BTreeMap<Name, (Kernel, Database)>>,
     /// The serials each host's kernel has been seen to apply.
     pub(crate) serials: Serials,
+    /// The tasks the simulation starts beside its kernels.
+    pub(crate) tasks: Tasks,
     me: Weak<Hosts>,
 }
 
@@ -135,6 +138,7 @@ impl Hosts {
             stores: Mutex::default(),
             running: Mutex::default(),
             serials: Serials::default(),
+            tasks: Tasks::default(),
             me: me.clone(),
         })
     }
@@ -366,12 +370,13 @@ impl Hosts {
         self.start(host).await;
     }
 
-    /// Reboots `host` in a separate task, as a machine reboots after it has responded: stops its
-    /// kernel, empties what the boot does not keep ([`Machine::empty`]), and starts the kernel.
+    /// Reboots `host` in a task of the simulation, as a machine reboots after it has responded:
+    /// stops its kernel, empties what the boot does not keep ([`Machine::empty`]), and starts the
+    /// kernel.
     pub(crate) fn rebooted(&self, host: &Name) {
         if let Some(hosts) = self.me.upgrade() {
             let host = host.clone();
-            tokio::spawn(async move {
+            self.tasks.spawn(async move {
                 hosts.stop(&host).await;
                 hosts.machine(&host).empty();
                 hosts.start(&host).await;
@@ -406,12 +411,13 @@ impl Hosts {
         }
     }
 
-    /// Starts `host` in a separate task, as a machine starts once it is created with `credential`
-    /// on its ESP: by its vendor, or by its Mac's hypervisor.
+    /// Starts `host` in a task of the simulation, as a machine starts once it is created with
+    /// `credential` on its ESP: by its vendor, or by its Mac's hypervisor.
     pub(crate) fn joined(&self, host: &Name, credential: Vec<u8>) {
         if let Some(hosts) = self.me.upgrade() {
             let host = host.clone();
-            tokio::spawn(async move { hosts.join(&host, credential).await });
+            self.tasks
+                .spawn(async move { hosts.join(&host, credential).await });
         }
     }
 

@@ -28,11 +28,11 @@ use schema::Name;
 use tokio::io::DuplexStream;
 use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
-use tokio_util::task::AbortOnDropHandle;
 use wasmtime_wasi::HostWallClock as _;
 
 use crate::acme::{ACME, Directory};
 use crate::hosts::Hosts;
+use crate::tasks::Tasks;
 use crate::vendors::{Cloudflare, Failures, Github, Google};
 
 /// The address that a name served by a stand-in resolves to if the test configures none. It is
@@ -296,23 +296,26 @@ pub(crate) struct Internet {
 }
 
 impl Internet {
-    /// Serves the stand-ins on port 443 of the internet's addresses until the returned task is
-    /// dropped.
+    /// Serves the stand-ins on port 443 of the internet's addresses, in `tasks`, each connection
+    /// in a task of the simulation.
     ///
     /// # Panics
     ///
     /// Panics if the port is taken.
-    pub(crate) fn serve(self) -> AbortOnDropHandle<()> {
+    pub(crate) fn serve(self, tasks: &Tasks) {
         self.net.place(INTERNET, BTreeSet::from([SERVICES]));
         let unspecified = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
         let listener = self.net.listen(INTERNET, SocketAddr::new(unspecified, 443));
         let mut listener = listener.expect("the internet's port is free");
         let tls = Arc::new(self.vendors.acme.server(&SERVED));
-        AbortOnDropHandle::new(tokio::spawn(async move {
+        tasks.spawn(async move {
             while let Some(Ok(connection)) = listener.accepted.next().await {
-                tokio::spawn(self.clone().connection(connection, Arc::clone(&tls)));
+                if let Some(hosts) = self.hosts.upgrade() {
+                    let served = self.clone().connection(connection, Arc::clone(&tls));
+                    hosts.tasks.spawn(served);
+                }
             }
-        }))
+        });
     }
 
     /// Serves one connection: TLS, then HTTP/1.1 requests, each answered by the stand-in for its
@@ -365,7 +368,7 @@ impl Internet {
         let hosts = self.hosts.upgrade()?;
         let now = hosts.clock.now();
         match Vendor::of(request.uri().host()?)? {
-            Vendor::Acme => Some(Arc::clone(&vendors.acme).answer(request, &self.net)),
+            Vendor::Acme => Some(Arc::clone(&vendors.acme).answer(request, self, &hosts.tasks)),
             Vendor::Cloudflare => {
                 let mut cloudflare = vendors.cloudflare.lock();
                 let answer = cloudflare.answer(request, now);

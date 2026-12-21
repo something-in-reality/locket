@@ -47,9 +47,11 @@ use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, ServerConfig, S
 use serde_json::{Value, json};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
+use tokio_util::task::AbortOnDropHandle;
 use x509_parser::extensions::GeneralName;
 
-use crate::internet::{INTERNET, Net};
+use crate::internet::{INTERNET, Internet, Net};
+use crate::tasks::Tasks;
 
 /// A response's status, headers and body.
 pub type Answer = (StatusCode, HeaderMap, Bytes);
@@ -118,14 +120,15 @@ fn presented<T>(tls: &TlsStream<T>) -> CertificateDer<'static> {
         .into_owned()
 }
 
-/// Sends `request` over `io` using HTTP/1.1 and returns the response.
+/// Sends `request` over `io` using HTTP/1.1 and returns the response. The connection is served
+/// until the response is read.
 pub(crate) async fn exchange<T>(io: T, request: http::Request<Full<Bytes>>) -> io::Result<Answer>
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let handshake = hyper::client::conn::http1::handshake(TokioIo::new(io)).await;
     let (mut sender, connection) = handshake.map_err(io::Error::other)?;
-    tokio::spawn(connection);
+    let _serving = AbortOnDropHandle::new(tokio::spawn(connection));
     let response = sender
         .send_request(request)
         .await
@@ -559,12 +562,13 @@ impl Directory {
         self.inner.lock().issued.clone()
     }
 
-    /// Responds to `request` as the RFC 8555 resources do, validating a challenge over `net`.
-    /// Each response carries a new nonce.
+    /// Responds to `request` as the RFC 8555 resources do, validating a challenge from
+    /// `internet` in a task of `tasks`. Each response carries a new nonce.
     pub(crate) fn answer(
         self: Arc<Self>,
         request: &http::Request<Bytes>,
-        net: &Arc<Net>,
+        internet: &Internet,
+        tasks: &Tasks,
     ) -> http::Response<Bytes> {
         let path = request.uri().path().trim_start_matches('/').to_owned();
         let segments: Vec<&str> = path.split('/').collect();
@@ -580,7 +584,9 @@ impl Directory {
             }
             (&Method::HEAD | &Method::GET, ["nonce"]) => (StatusCode::OK, None, String::new()),
             (&Method::POST, _) => match verified(&mut inner, request.body(), &url(&path)) {
-                Ok((signer, payload)) => self.post(&mut inner, &segments, signer, &payload, net),
+                Ok((signer, payload)) => {
+                    self.post(&mut inner, &segments, signer, &payload, internet, tasks)
+                }
                 Err(refused) => refused,
             },
             _ => (StatusCode::NOT_FOUND, None, String::new()),
@@ -599,14 +605,16 @@ impl Directory {
 
     /// Responds to a verified POST by `signer` to the resource `segments` with `payload`. A key
     /// may create a new account. An account may create a new order for one DNS name, and request
-    /// that order's order, authorization, challenge, finalization and certificate resources.
+    /// that order's order, authorization, challenge, finalization and certificate resources. A
+    /// challenge is validated from `internet` in a task of `tasks`.
     fn post(
         self: &Arc<Self>,
         inner: &mut Inner,
         segments: &[&str],
         signer: Signer,
         payload: &Value,
-        net: &Arc<Net>,
+        internet: &Internet,
+        tasks: &Tasks,
     ) -> Answered {
         let json = |value: Value| (StatusCode::OK, None, value.to_string());
         let account = match (segments, signer) {
@@ -672,7 +680,7 @@ impl Directory {
             "challenge" => {
                 if inner.orders[index].challenge == "pending" {
                     inner.orders[index].challenge = "processing";
-                    tokio::spawn(Arc::clone(self).validate(index, Arc::clone(net)));
+                    tasks.spawn(Arc::clone(self).validate(index, internet.clone()));
                 }
                 json(challenge_json(&inner.orders[index], index))
             }
@@ -738,9 +746,9 @@ impl Directory {
     }
 
     /// Validates the TLS-ALPN-01 challenge of the order `index` against the validation addresses
-    /// on `net`, retrying for [`VALIDATING`]. The challenge is valid once an address presents a
+    /// from `internet`, retrying for [`VALIDATING`]. The challenge is valid once an address presents a
     /// certificate whose `acmeIdentifier` contains the digest of the key authorization.
-    async fn validate(self: Arc<Self>, index: usize, net: Arc<Net>) {
+    async fn validate(self: Arc<Self>, index: usize, internet: Internet) {
         let (name, authorization) = {
             let inner = self.inner.lock();
             let order = &inner.orders[index];
@@ -753,7 +761,7 @@ impl Directory {
         let mut valid = false;
         while !valid && tokio::time::Instant::now() < deadline {
             for &address in &addresses {
-                if let Ok(answered) = answered(&net, address, &name).await
+                if let Ok(answered) = answered(&internet.net, address, &name).await
                     && answered == expected.as_ref()
                 {
                     valid = true;
