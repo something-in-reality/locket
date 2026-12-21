@@ -507,18 +507,6 @@ impl Kind for Buckets {
         }
     }
 
-    /// Returns whether changing `from` to `to` recreates it: never.
-    ///
-    /// # Errors
-    ///
-    /// The error of [`bucket::moved`] for a bucket whose location would change.
-    fn replaces(from: &Stores, to: &Stores) -> schema::Result<bool> {
-        if let (Stores::Bucket(from), Stores::Bucket(to)) = (from, to) {
-            bucket::moved(from, to)?;
-        }
-        Ok(false)
-    }
-
     /// Lists the project's buckets, the locket's pool, and the bindings of the buckets that
     /// `configured` binds.
     async fn list(
@@ -560,18 +548,24 @@ impl Kind for Buckets {
     /// Changes `from` to `to`: a bucket's storage class, the pool's providers, or a writer's
     /// binding.
     ///
+    /// # Errors
+    ///
+    /// The error of [`bucket::moved`] for a bucket whose location would change, and the errors of
+    /// the requests.
+    ///
     /// # Panics
     ///
-    /// Panics if `to` is the pool and `from` is not. A plan updates a thing only from one of its
-    /// own kind and name.
+    /// Panics if `from` and `to` are of different kinds. A plan updates a thing only from one of
+    /// its own kind and name.
     async fn update(
         project: &Project,
         deleted: &pool::Deleted,
         from: &Stores,
         to: &Stores,
     ) -> schema::Result<()> {
-        match to {
-            Stores::Bucket(to) => {
+        match (from, to) {
+            (Stores::Bucket(from), Stores::Bucket(to)) => {
+                bucket::moved(from, to)?;
                 let url = format!("{STORAGE}b/{}", to.name);
                 let class = json!({ "storageClass": to.class });
                 let _: IgnoredAny = project
@@ -579,13 +573,11 @@ impl Kind for Buckets {
                     .call(Method::PATCH, &url, json(&class))
                     .await?;
             }
-            Stores::Pool(to) => {
-                let Stores::Pool(from) = from else {
-                    unreachable!("a plan updates the pool only from the pool");
-                };
-                pool::update(project, deleted, from, to).await?;
+            (Stores::Pool(from), Stores::Pool(to)) => {
+                pool::update(project, deleted, from, to).await?
             }
-            Stores::Binding(binding) => pool::bind(project, binding).await?,
+            (Stores::Binding(_), Stores::Binding(binding)) => pool::bind(project, binding).await?,
+            (from, to) => unreachable!("a plan updates {from:?} to {to:?}, of another kind"),
         }
         Ok(())
     }
