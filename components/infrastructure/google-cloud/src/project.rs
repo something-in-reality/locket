@@ -20,6 +20,7 @@ use crate::disk::Stamp;
 use crate::error::{Error, Result};
 use crate::image::Image;
 use crate::machine::{Changed, Compared, LOCKET, Locket, Machine, Step};
+use crate::pool::{self, Binding, Pool};
 use crate::wire::Key;
 use crate::{bucket, machine, wire};
 
@@ -430,48 +431,130 @@ impl Kind for Instances {
     }
 }
 
-/// The project's buckets for hosts' services. Each is a Cloud Storage bucket.
+/// What the project's buckets need: each bucket, the locket's workload identity pool, and each
+/// writer's binding to its bucket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Stores {
+    /// A Cloud Storage bucket.
+    Bucket(Stored),
+    /// The locket's workload identity pool, with a provider for each writer.
+    Pool(Pool),
+    /// A writer's binding to its bucket.
+    Binding(Binding),
+}
+
+/// The project's buckets for hosts' services and the locket, each a Cloud Storage bucket, with the
+/// workload identity pool and bindings through which their writers write them ([`pool`]).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Buckets;
 
 impl Kind for Buckets {
     type Account = Project;
-    type Configured = Stored;
-    type Existing = Stored;
+    type Configured = Stores;
+    type Existing = Stores;
     type Content = ();
-    type Listed = ();
+    type Listed = pool::Deleted;
 
-    fn resource(stored: &Stored) -> Resource {
-        bucket::resource(stored)
+    fn resource(stores: &Stores) -> Resource {
+        match stores {
+            Stores::Bucket(stored) => bucket::resource(stored),
+            Stores::Pool(pool) => pool::resource(pool),
+            Stores::Binding(binding) => pool::bound(binding),
+        }
     }
 
-    async fn list(project: &Project, _: &[Stored]) -> schema::Result<(Vec<Found<Stored>>, ())> {
+    /// Returns whether changing `from` to `to` recreates it: never.
+    ///
+    /// # Errors
+    ///
+    /// The error of [`bucket::moved`] for a bucket whose location would change.
+    fn replaces(from: &Stores, to: &Stores) -> schema::Result<bool> {
+        if let (Stores::Bucket(from), Stores::Bucket(to)) = (from, to) {
+            bucket::moved(from, to)?;
+        }
+        Ok(false)
+    }
+
+    /// Lists the project's buckets, the locket's pool, and the bindings of the buckets that
+    /// `configured` binds.
+    async fn list(
+        project: &Project,
+        configured: &[Stores],
+    ) -> schema::Result<(Vec<Found<Stores>>, pool::Deleted)> {
         let buckets = project.client.buckets().await?;
-        let found = buckets
-            .iter()
-            .map(|listed| bucket::found(listed, &project.locket));
-        Ok((found.collect(), ()))
+        let buckets = (buckets.iter()).map(|listed| bucket::found(listed, &project.locket));
+        let (pool, deleted) = pool::listed(project).await?;
+        let bound = configured.iter().filter_map(|stores| match stores {
+            Stores::Binding(binding) => Some(binding),
+            Stores::Bucket(_) | Stores::Pool(_) => None,
+        });
+        let bindings = pool::bindings_of(project, bound).await?;
+        let found = (buckets.map(|found| found.map(Stores::Bucket)))
+            .chain(pool.map(|found| found.map(Stores::Pool)))
+            .chain(bindings.into_iter().map(|found| found.map(Stores::Binding)));
+        Ok((found.collect(), deleted))
     }
 
-    async fn create(project: &Project, (): &(), stored: &Stored, (): ()) -> schema::Result<()> {
-        let url = format!("{STORAGE}b?project={}", project.client.project());
-        let body = bucket::insert(stored, &project.locket);
-        let _: IgnoredAny = project.client.call(Method::POST, &url, Some(&body)).await?;
+    async fn create(
+        project: &Project,
+        deleted: &pool::Deleted,
+        stores: &Stores,
+        (): (),
+    ) -> schema::Result<()> {
+        match stores {
+            Stores::Bucket(stored) => {
+                let url = format!("{STORAGE}b?project={}", project.client.project());
+                let body = bucket::insert(stored, &project.locket);
+                let _: IgnoredAny = project.client.call(Method::POST, &url, Some(&body)).await?;
+            }
+            Stores::Pool(pool) => pool::create(project, deleted, pool).await?,
+            Stores::Binding(binding) => pool::bind(project, binding).await?,
+        }
         Ok(())
     }
 
-    async fn update(project: &Project, (): &(), from: &Stored, to: &Stored) -> schema::Result<()> {
-        let change = bucket::change(from, to)?;
-        let url = format!("{STORAGE}b/{}", to.name);
-        let _: IgnoredAny = project
-            .client
-            .call(Method::PATCH, &url, Some(&change))
-            .await?;
+    /// Changes `from` to `to`: a bucket's storage class, the pool's providers, or a writer's
+    /// binding.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `to` is the pool and `from` is not. A plan updates a thing only from one of its
+    /// own kind and name.
+    async fn update(
+        project: &Project,
+        deleted: &pool::Deleted,
+        from: &Stores,
+        to: &Stores,
+    ) -> schema::Result<()> {
+        match to {
+            Stores::Bucket(to) => {
+                let url = format!("{STORAGE}b/{}", to.name);
+                let class = json!({ "storageClass": to.class });
+                let _: IgnoredAny = project
+                    .client
+                    .call(Method::PATCH, &url, Some(&class))
+                    .await?;
+            }
+            Stores::Pool(to) => {
+                let Stores::Pool(from) = from else {
+                    unreachable!("a plan updates the pool only from the pool");
+                };
+                pool::update(project, deleted, from, to).await?;
+            }
+            Stores::Binding(binding) => pool::bind(project, binding).await?,
+        }
         Ok(())
     }
 
-    async fn delete(project: &Project, (): &(), stored: &Stored) -> schema::Result<()> {
-        let url = format!("{STORAGE}b/{}", stored.name);
-        Ok(project.client.remove(&url).await?)
+    async fn delete(project: &Project, _: &pool::Deleted, stores: &Stores) -> schema::Result<()> {
+        match stores {
+            Stores::Bucket(stored) => {
+                let url = format!("{STORAGE}b/{}", stored.name);
+                project.client.remove(&url).await?;
+            }
+            Stores::Pool(_) => pool::delete(project).await?,
+            Stores::Binding(binding) => pool::unbind(project, binding).await?,
+        }
+        Ok(())
     }
 }

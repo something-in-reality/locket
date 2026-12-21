@@ -20,8 +20,7 @@ use aws_lc_rs::digest;
 use backon::{BackoffBuilder as _, ConstantBuilder};
 
 use http::Method;
-use infrastructure::{Found, Kind};
-use locket::schema;
+use infrastructure::Found;
 use locket::schema::provider::Resource;
 use locket::schema::provider::bucket::Bucket;
 use serde_json::{Value, json};
@@ -34,10 +33,10 @@ use crate::project::Project;
 use crate::wire::{Longrunning, Providers};
 
 /// The kind of the pool, as a plan names it.
-pub(crate) const POOL: &str = "pool";
+const POOL: &str = "pool";
 
 /// The kind of a writer's binding to its bucket, as a plan names it.
-pub(crate) const BINDING: &str = "binding";
+const BINDING: &str = "binding";
 
 /// The role a writer has on its bucket.
 const ROLE: &str = "roles/storage.objectAdmin";
@@ -317,257 +316,228 @@ pub(crate) struct Deleted {
     providers: BTreeSet<String>,
 }
 
-/// The locket's workload identity pool in the project, with its provider.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Pools;
-
-impl Kind for Pools {
-    type Account = Project;
-    type Configured = Pool;
-    type Existing = Pool;
-    type Content = ();
-    type Listed = Deleted;
-
-    fn resource(pool: &Pool) -> Resource {
-        let providers: Vec<String> = (pool.providers.iter())
-            .map(|(id, provider)| {
-                let kids: Vec<&str> = provider.keys.keys().map(String::as_str).collect();
-                let condition = provider.condition.as_deref().unwrap_or("none");
-                format!(
-                    "{id}: issuer={} condition={condition} keys={}",
-                    provider.issuer,
-                    kids.join(",")
-                )
-            })
-            .collect();
-        Resource {
-            kind: POOL.to_owned(),
-            name: pool.id.clone(),
-            state: providers.join("; "),
-        }
+/// Returns `pool` as a plan shows it: the kind `pool`, its id, and each provider with its issuer,
+/// condition and keys.
+pub(crate) fn resource(pool: &Pool) -> Resource {
+    let providers: Vec<String> = (pool.providers.iter())
+        .map(|(id, provider)| {
+            let kids: Vec<&str> = provider.keys.keys().map(String::as_str).collect();
+            let condition = provider.condition.as_deref().unwrap_or("none");
+            format!(
+                "{id}: issuer={} condition={condition} keys={}",
+                provider.issuer,
+                kids.join(",")
+            )
+        })
+        .collect();
+    Resource {
+        kind: POOL.to_owned(),
+        name: pool.id.clone(),
+        state: providers.join("; "),
     }
+}
 
-    /// Lists the locket's pool with its providers. A deleted pool is listed as no pool, and
-    /// recorded as deleted if it carries the locket's owner text.
-    async fn list(project: &Project, _: &[Pool]) -> schema::Result<(Vec<Found<Pool>>, Deleted)> {
-        let found: Option<Value> = project.client().find(&pool_url(project)).await?;
-        let Some(found) = found else {
-            return Ok((Vec::new(), Deleted::default()));
+/// Returns `binding` as a plan shows it: the kind `binding`, its bucket and subject, and its role.
+pub(crate) fn bound(binding: &Binding) -> Resource {
+    Resource {
+        kind: BINDING.to_owned(),
+        name: format!("{} {}", binding.bucket, binding.subject),
+        state: ROLE.to_owned(),
+    }
+}
+
+/// Returns the locket's pool in `project` with its providers, and what is deleted. A deleted pool
+/// is listed as no pool, and recorded as deleted if it carries the locket's owner text.
+pub(crate) async fn listed(project: &Project) -> Result<(Option<Found<Pool>>, Deleted)> {
+    let found: Option<Value> = project.client().find(&pool_url(project)).await?;
+    let Some(found) = found else {
+        return Ok((None, Deleted::default()));
+    };
+    let owned = project.locket().marks(found["description"].as_str());
+    if found["state"] == "DELETED" {
+        let deleted = Deleted {
+            pool: owned,
+            providers: BTreeSet::new(),
         };
-        let owned = project.locket().marks(found["description"].as_str());
-        if found["state"] == "DELETED" {
-            let deleted = Deleted {
-                pool: owned,
-                providers: BTreeSet::new(),
-            };
-            return Ok((Vec::new(), deleted));
-        }
+        return Ok((None, deleted));
+    }
+    let (providers, deleted) = providers(project).await?;
+    let pool = Pool {
+        id: id(project.locket()),
+        providers,
+    };
+    let deleted = Deleted {
+        pool: false,
+        providers: deleted,
+    };
+    Ok((Some(Found { thing: pool, owned }), deleted))
+}
+
+/// Creates `pool` with its providers. A pool that `deleted` records as deleted is undeleted
+/// instead, and its providers, as they exist once it is undeleted, are changed to `pool`'s.
+pub(crate) async fn create(project: &Project, deleted: &Deleted, pool: &Pool) -> Result<()> {
+    if deleted.pool {
+        let url = format!("{}:undelete", pool_url(project));
+        let operation = project.client().call(Method::POST, &url, None).await?;
+        done(project, operation).await?;
         let (providers, deleted) = providers(project).await?;
-        let pool = Pool {
-            id: id(project.locket()),
+        let undeleted = Pool {
+            id: pool.id.clone(),
             providers,
         };
         let deleted = Deleted {
             pool: false,
             providers: deleted,
         };
-        Ok((vec![Found { thing: pool, owned }], deleted))
+        return update(project, &deleted, &undeleted, pool).await;
     }
-
-    /// Creates `pool` with its providers. A pool that `deleted` records as deleted is undeleted
-    /// instead, and its providers, as they exist once it is undeleted, are changed to `pool`'s.
-    async fn create(
-        project: &Project,
-        deleted: &Deleted,
-        pool: &Pool,
-        (): (),
-    ) -> schema::Result<()> {
-        if deleted.pool {
-            let url = format!("{}:undelete", pool_url(project));
-            let operation = project.client().call(Method::POST, &url, None).await?;
-            done(project, operation).await?;
-            let (providers, deleted) = providers(project).await?;
-            let undeleted = Pool {
-                id: pool.id.clone(),
-                providers,
-            };
-            let deleted = Deleted {
-                pool: false,
-                providers: deleted,
-            };
-            return Pools::update(project, &deleted, &undeleted, pool).await;
-        }
-        let url = format!(
-            "{IAM}projects/{}/locations/global/workloadIdentityPools?workloadIdentityPoolId={}",
-            project.client().project(),
-            pool.id
-        );
-        let body = json!({ "description": project.locket().owner() });
-        let operation = project
-            .client()
-            .call(Method::POST, &url, Some(&body))
-            .await?;
-        done(project, operation).await?;
-        for (id, provider) in &pool.providers {
-            add_provider(project, deleted, id, provider).await?;
-        }
-        Ok(())
+    let url = format!(
+        "{IAM}projects/{}/locations/global/workloadIdentityPools?workloadIdentityPoolId={}",
+        project.client().project(),
+        pool.id
+    );
+    let body = json!({ "description": project.locket().owner() });
+    let operation = project
+        .client()
+        .call(Method::POST, &url, Some(&body))
+        .await?;
+    done(project, operation).await?;
+    for (id, provider) in &pool.providers {
+        add_provider(project, deleted, id, provider).await?;
     }
+    Ok(())
+}
 
-    async fn update(
-        project: &Project,
-        deleted: &Deleted,
-        from: &Pool,
-        to: &Pool,
-    ) -> schema::Result<()> {
-        let existing: BTreeSet<&String> = from.providers.keys().collect();
-        for id in existing
-            .iter()
-            .filter(|id| !to.providers.contains_key(**id))
-        {
-            project.client().remove(&provider_url(project, id)).await?;
-        }
-        for (id, provider) in &to.providers {
-            match from.providers.get(id) {
-                None => add_provider(project, deleted, id, provider).await?,
-                Some(existing) if existing != provider => {
-                    patch_provider(project, id, provider).await?;
-                }
-                Some(_) => {}
+/// Changes the providers of the pool `from` to those of `to`: deletes each that `to` lacks, adds
+/// each that `from` lacks, and changes each that differs.
+pub(crate) async fn update(
+    project: &Project,
+    deleted: &Deleted,
+    from: &Pool,
+    to: &Pool,
+) -> Result<()> {
+    let existing: BTreeSet<&String> = from.providers.keys().collect();
+    for id in existing
+        .iter()
+        .filter(|id| !to.providers.contains_key(**id))
+    {
+        project.client().remove(&provider_url(project, id)).await?;
+    }
+    for (id, provider) in &to.providers {
+        match from.providers.get(id) {
+            None => add_provider(project, deleted, id, provider).await?,
+            Some(existing) if existing != provider => {
+                patch_provider(project, id, provider).await?;
             }
+            Some(_) => {}
         }
-        Ok(())
     }
-
-    async fn delete(project: &Project, _: &Deleted, _: &Pool) -> schema::Result<()> {
-        Ok(project.client().remove(&pool_url(project)).await?)
-    }
+    Ok(())
 }
 
-/// The bindings in the project of each bucket's writer to its bucket.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Bindings;
+/// Deletes the locket's pool in `project`. Succeeds if it does not exist.
+pub(crate) async fn delete(project: &Project) -> Result<()> {
+    project.client().remove(&pool_url(project)).await
+}
 
-impl Bindings {
-    /// Returns the policy of `bucket`, or `None` if the project has no bucket with that name.
-    async fn policy(project: &Project, bucket: &str) -> Result<Option<Value>> {
-        project
-            .client()
-            .find(&format!("{STORAGE}b/{bucket}/iam"))
-            .await
+/// Returns the policy of `bucket`, or `None` if the project has no bucket with that name.
+async fn policy(project: &Project, bucket: &str) -> Result<Option<Value>> {
+    let url = format!("{STORAGE}b/{bucket}/iam");
+    project.client().find(&url).await
+}
+
+/// Sets the policy of `bucket` to `policy`.
+async fn set_policy(project: &Project, bucket: &str, policy: &Value) -> Result<()> {
+    let url = format!("{STORAGE}b/{bucket}/iam");
+    let _: Value = project
+        .client()
+        .call(Method::PUT, &url, Some(policy))
+        .await?;
+    Ok(())
+}
+
+/// Returns `policy` without `member` in its bindings of [`ROLE`].
+fn without(mut policy: Value, member: &str) -> Value {
+    let bindings = policy["bindings"].as_array().cloned().unwrap_or_default();
+    let bindings = bindings.into_iter().map(|mut binding| {
+        if binding["role"] == ROLE {
+            let members = binding["members"].as_array().cloned().unwrap_or_default();
+            let members = members.into_iter().filter(|other| other != member);
+            binding["members"] = Value::Array(members.collect());
+        }
+        binding
+    });
+    policy["bindings"] = Value::Array(bindings.collect());
+    policy
+}
+
+/// Returns the principal of the writer of `binding` in the locket's pool in `project`.
+async fn member(project: &Project, binding: &Binding) -> Result<String> {
+    let number = project.number().await?;
+    Ok(principal(&number, project.locket(), &binding.subject))
+}
+
+/// Grants the writer of `binding` [`ROLE`] on its bucket.
+///
+/// # Errors
+///
+/// Returns [`Error::Unbucketed`] if the project has no bucket of the binding yet.
+pub(crate) async fn bind(project: &Project, binding: &Binding) -> Result<()> {
+    let member = member(project, binding).await?;
+    let policy = policy(project, &binding.bucket).await?;
+    let policy = policy.ok_or_else(|| Error::Unbucketed {
+        bucket: binding.bucket.clone(),
+    })?;
+    let mut policy = without(policy, &member);
+    let granted = json!({ "role": ROLE, "members": [member] });
+    if let Some(bindings) = policy["bindings"].as_array_mut() {
+        bindings.push(granted);
     }
+    set_policy(project, &binding.bucket, &policy).await
+}
 
-    /// Updates the policy of `bucket` so that `member` has [`ROLE`] if `granted` is true, and does
-    /// not have it otherwise.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Unbucketed`] if the project has no bucket `bucket` yet.
-    async fn bind(project: &Project, bucket: &str, member: &str, granted: bool) -> Result<()> {
-        let mut policy =
-            Bindings::policy(project, bucket)
-                .await?
-                .ok_or_else(|| Error::Unbucketed {
-                    bucket: bucket.to_owned(),
-                })?;
+/// Revokes the writer of `binding`'s [`ROLE`] on its bucket. Succeeds if the bucket does not
+/// exist.
+pub(crate) async fn unbind(project: &Project, binding: &Binding) -> Result<()> {
+    let member = member(project, binding).await?;
+    let Some(policy) = policy(project, &binding.bucket).await? else {
+        return Ok(());
+    };
+    set_policy(project, &binding.bucket, &without(policy, &member)).await
+}
+
+/// Returns the bindings to their buckets of the writers of each of `bound` that the locket's pool
+/// names. The project's number is requested only if `bound` names at least one bucket.
+pub(crate) async fn bindings_of(
+    project: &Project,
+    bound: impl Iterator<Item = &Binding>,
+) -> Result<Vec<Found<Binding>>> {
+    let mut buckets: Vec<&str> = bound.map(|binding| binding.bucket.as_str()).collect();
+    buckets.dedup();
+    if buckets.is_empty() {
+        return Ok(Vec::new());
+    }
+    let number = project.number().await?;
+    let prefix = principal(&number, project.locket(), "");
+    let mut found = Vec::new();
+    for bucket in buckets {
+        let Some(policy) = policy(project, bucket).await? else {
+            continue;
+        };
         let bindings = policy["bindings"].as_array().cloned().unwrap_or_default();
-        let mut bindings: Vec<Value> = bindings
-            .into_iter()
-            .map(|mut binding| {
-                if binding["role"] == ROLE {
-                    let members = binding["members"].as_array().cloned().unwrap_or_default();
-                    let members: Vec<Value> = members
-                        .into_iter()
-                        .filter(|other| other != member)
-                        .collect();
-                    binding["members"] = Value::Array(members);
-                }
-                binding
-            })
-            .collect();
-        if granted {
-            bindings.push(json!({ "role": ROLE, "members": [member] }));
-        }
-        policy["bindings"] = Value::Array(bindings);
-        let url = format!("{STORAGE}b/{bucket}/iam");
-        let _: Value = project
-            .client()
-            .call(Method::PUT, &url, Some(&policy))
-            .await?;
-        Ok(())
-    }
-}
-
-impl Kind for Bindings {
-    type Account = Project;
-    type Configured = Binding;
-    type Existing = Binding;
-    type Content = ();
-    type Listed = ();
-
-    fn resource(binding: &Binding) -> Resource {
-        Resource {
-            kind: BINDING.to_owned(),
-            name: format!("{} {}", binding.bucket, binding.subject),
-            state: ROLE.to_owned(),
-        }
-    }
-
-    /// Lists the bindings of the buckets named in `configured`. The project's number is requested
-    /// only if `configured` names at least one bucket.
-    async fn list(
-        project: &Project,
-        configured: &[Binding],
-    ) -> schema::Result<(Vec<Found<Binding>>, ())> {
-        let mut buckets: Vec<&str> = configured
+        let members = bindings
             .iter()
-            .map(|binding| binding.bucket.as_str())
-            .collect();
-        buckets.dedup();
-        if buckets.is_empty() {
-            return Ok((Vec::new(), ()));
-        }
-        let number = project.number().await?;
-        let prefix = principal(&number, project.locket(), "");
-        let mut found = Vec::new();
-        for bucket in buckets {
-            let Some(policy) = Bindings::policy(project, bucket).await? else {
-                continue;
-            };
-            let bindings = policy["bindings"].as_array().cloned().unwrap_or_default();
-            let members = bindings
-                .iter()
-                .filter(|binding| binding["role"] == ROLE)
-                .flat_map(|binding| binding["members"].as_array().cloned().unwrap_or_default());
-            found.extend(members.filter_map(|member| {
-                let subject = member.as_str()?.strip_prefix(&prefix)?;
-                Some(Found::owned(Binding {
-                    bucket: bucket.to_owned(),
-                    subject: subject.to_owned(),
-                }))
-            }));
-        }
-        Ok((found, ()))
+            .filter(|binding| binding["role"] == ROLE)
+            .flat_map(|binding| binding["members"].as_array().cloned().unwrap_or_default());
+        found.extend(members.filter_map(|member| {
+            let subject = member.as_str()?.strip_prefix(&prefix)?;
+            Some(Found::owned(Binding {
+                bucket: bucket.to_owned(),
+                subject: subject.to_owned(),
+            }))
+        }));
     }
-
-    async fn create(project: &Project, (): &(), binding: &Binding, (): ()) -> schema::Result<()> {
-        let number = project.number().await?;
-        let member = principal(&number, project.locket(), &binding.subject);
-        Ok(Bindings::bind(project, &binding.bucket, &member, true).await?)
-    }
-
-    async fn update(project: &Project, (): &(), _: &Binding, to: &Binding) -> schema::Result<()> {
-        Bindings::create(project, &(), to, ()).await
-    }
-
-    async fn delete(project: &Project, (): &(), binding: &Binding) -> schema::Result<()> {
-        let number = project.number().await?;
-        let member = principal(&number, project.locket(), &binding.subject);
-        if Bindings::policy(project, &binding.bucket).await?.is_some() {
-            Bindings::bind(project, &binding.bucket, &member, false).await?;
-        }
-        Ok(())
-    }
+    Ok(found)
 }
 
 #[cfg(test)]

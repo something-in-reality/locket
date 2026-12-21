@@ -84,14 +84,14 @@ pub(crate) fn resource(bucket: &Stored) -> Resource {
     }
 }
 
-/// Returns the request body that changes the bucket `from`, as it exists in the project, to `to`.
-/// Only the default storage class changes.
+/// Checks that the bucket `from`, as it exists in the project, can change to `to`: only its
+/// default storage class changes.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Relocate`] if `to` has a different location. A bucket's location is fixed
 /// when it is created.
-pub(crate) fn change(from: &Stored, to: &Stored) -> Result<Value> {
+pub(crate) fn moved(from: &Stored, to: &Stored) -> Result<()> {
     if from.location != to.location {
         return Err(Error::Relocate {
             bucket: to.name.clone(),
@@ -99,7 +99,7 @@ pub(crate) fn change(from: &Stored, to: &Stored) -> Result<Value> {
             to: to.location.clone(),
         });
     }
-    Ok(json!({ "storageClass": to.class }))
+    Ok(())
 }
 
 /// Google's Security Token Service, which exchanges a host's token for an access token.
@@ -272,14 +272,13 @@ mod tests {
 
     #[test]
     fn a_bucket_changes_its_storage_class_in_place() {
-        let changed = change(&backup("EU", "STANDARD"), &backup("EU", "NEARLINE"));
-        let changed = changed.expect("a change of storage class");
-        assert_eq!(changed, json!({ "storageClass": "NEARLINE" }));
+        let changed = moved(&backup("EU", "STANDARD"), &backup("EU", "NEARLINE"));
+        assert_matches!(changed, Ok(()));
     }
 
     #[test]
     fn a_bucket_keeps_its_location() {
-        let moved = change(&backup("EU", "STANDARD"), &backup("US", "STANDARD"));
+        let moved = moved(&backup("EU", "STANDARD"), &backup("US", "STANDARD"));
         assert_matches!(moved, Err(Error::Relocate { .. }));
     }
 }

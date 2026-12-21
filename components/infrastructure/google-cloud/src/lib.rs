@@ -43,7 +43,7 @@ use crate::account::Settings;
 use crate::bucket::Stored;
 use crate::error::Error;
 use crate::machine::{Locket, Machine};
-use crate::project::{Instances, Project};
+use crate::project::{Instances, Project, Stores};
 
 mod account;
 mod archive;
@@ -102,13 +102,8 @@ impl Buckets for Component {
         account: Account,
         buckets: Vec<Bucket>,
     ) -> std::result::Result<Vec<Change>, types::Error> {
-        let (project, stored) = stored(&account, &buckets)?;
-        let pools = pool::configured(&buckets, &locket()?)?;
-        let bindings = pool::bindings(&buckets, &stored);
-        let mut changes = infrastructure::plan::<project::Buckets>(&project, &stored).await?;
-        changes.extend(infrastructure::plan::<pool::Pools>(&project, &pools).await?);
-        changes.extend(infrastructure::plan::<pool::Bindings>(&project, &bindings).await?);
-        Ok(changes)
+        let (project, stores) = stores(&account, &buckets)?;
+        infrastructure::plan::<project::Buckets>(&project, &stores).await
     }
 
     async fn apply(
@@ -116,21 +111,8 @@ impl Buckets for Component {
         buckets: Vec<Bucket>,
         consented: Change,
     ) -> std::result::Result<Outcome, types::Error> {
-        let (project, stored) = stored(&account, &buckets)?;
-        let outcome = match consented.resource().kind.as_str() {
-            pool::POOL => {
-                let pools = pool::configured(&buckets, &locket()?)?;
-                infrastructure::apply::<pool::Pools>(&project, &pools, &consented, ()).await?
-            }
-            pool::BINDING => {
-                let bindings = pool::bindings(&buckets, &stored);
-                infrastructure::apply::<pool::Bindings>(&project, &bindings, &consented, ()).await?
-            }
-            _ => {
-                infrastructure::apply::<project::Buckets>(&project, &stored, &consented, ()).await?
-            }
-        };
-        Ok(outcome)
+        let (project, stores) = stores(&account, &buckets)?;
+        infrastructure::apply::<project::Buckets>(&project, &stores, &consented, ()).await
     }
 
     async fn access(
@@ -173,6 +155,23 @@ fn project(account: &Account) -> Result<Project> {
 /// Returns the error of the first machine that [`machine::configured`] refuses.
 fn configured(machines: &[machines::Machine]) -> std::result::Result<Vec<Machine>, Error> {
     machines.iter().map(machine::configured).collect()
+}
+
+/// Returns the project `account`, and what it needs for `buckets`: the Cloud Storage bucket for
+/// each, then the locket's pool with a provider for each writer, then each writer's binding to
+/// its bucket ([`pool`]).
+///
+/// # Errors
+///
+/// Returns the errors of [`stored`] and of [`pool::configured`].
+fn stores(account: &Account, buckets: &[Bucket]) -> Result<(Project, Vec<Stores>)> {
+    let (project, stored) = stored(account, buckets)?;
+    let pools = pool::configured(buckets, &locket()?)?;
+    let bindings = pool::bindings(buckets, &stored);
+    let stores = (stored.into_iter().map(Stores::Bucket))
+        .chain(pools.into_iter().map(Stores::Pool))
+        .chain(bindings.into_iter().map(Stores::Binding));
+    Ok((project, stores.collect()))
 }
 
 /// Returns the project `account`, and the Cloud Storage bucket in that project for each of

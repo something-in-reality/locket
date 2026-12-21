@@ -209,6 +209,14 @@ impl<T> Found<T> {
     pub fn owned(thing: T) -> Found<T> {
         Found { thing, owned: true }
     }
+
+    /// Returns the thing as `f` converts it, owned as it is.
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Found<U> {
+        Found {
+            thing: f(self.thing),
+            owned: self.owned,
+        }
+    }
 }
 
 /// The configured and existing things a plan of things of kind `K` compares, each with its
