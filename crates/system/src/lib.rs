@@ -72,6 +72,10 @@ const ENDLESS: &str = "the declarations never end";
 ///
 /// Returns [`Error::Locket`] if the component has no setting of the locket's id, or its kernel
 /// refuses to answer.
+///
+/// # Panics
+///
+/// Never panics: the declarations never end.
 pub async fn reconcile<F, Fut>(what: &str, round: F) -> Result<Infallible>
 where
     F: Fn(Arc<Declared>) -> Fut,
