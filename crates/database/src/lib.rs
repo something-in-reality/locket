@@ -47,21 +47,19 @@
 //! #     endpoint: net::Endpoint,
 //! #     directories: Directories,
 //! # ) -> Result<(), Box<dyn std::error::Error>> {
-//! let directory = directories.state.join(native::DATABASE.as_str());
-//! let bodies = object_store::memory::InMemory::new();
-//! let host = credential.names().host.clone();
-//! let database = Database::new(Some(host), directory, Arc::new(bodies));
+//! let disk = Arc::new(object_store::memory::InMemory::new());
 //! let kernel = Kernel::host(credential, endpoint, directories)
-//!     .native(native::DATABASE, database.clone())
+//!     .native(native::DATABASE, |kernel| Database::new(kernel, disk))
 //!     .start()
 //!     .await?;
+//! let database = kernel.native::<Database>(&native::DATABASE);
 //! # Ok(())
 //! # }
 //! ```
 
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use kernel::Handle;
@@ -69,7 +67,7 @@ use object_store::ObjectStore;
 use parking_lot::Mutex;
 use schema::declaration::Declaration;
 use schema::kernel::State;
-use schema::{Name, Principal};
+use schema::{Name, Principal, Site};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -111,7 +109,8 @@ pub struct Log {
 }
 
 /// The database of one kernel: the primary or a follower where the declaration makes the host one,
-/// and otherwise a client of the primary. Clones share it.
+/// and otherwise a client of the primary. The kernel creates it as it starts
+/// ([`kernel::Builder::native`]). Clones share it.
 #[derive(Clone)]
 pub struct Database {
     shared: Arc<Shared>,
@@ -127,6 +126,8 @@ impl fmt::Debug for Database {
 
 /// The state every part of an instance shares.
 pub(crate) struct Shared {
+    /// The kernel that runs the instance.
+    pub(crate) kernel: Handle,
     /// The host the instance runs on, or `None` on the operator's kernel.
     pub(crate) host: Option<Name>,
     /// The instance's directory, where a member keeps its store.
@@ -134,8 +135,6 @@ pub(crate) struct Shared {
     /// Where the instance's members keep bodies, on the host's disk where the locket has no
     /// bucket, or `None` on the operator's kernel, which runs no member.
     pub(crate) bodies: Option<Arc<Bodies>>,
-    /// The kernel, once it starts the instance.
-    started: OnceLock<Started>,
     /// The member the instance runs, while the declaration makes its host one.
     pub(crate) member: watch::Sender<Option<Arc<Member>>>,
     /// The instance's state, as its host's status reports it.
@@ -144,36 +143,15 @@ pub(crate) struct Shared {
     supervisor: Mutex<Option<AbortOnDropHandle<()>>>,
 }
 
-/// The kernel that started an instance, and the declarations it applies.
-struct Started {
-    kernel: Handle,
-    declarations: watch::Receiver<Option<Arc<Declaration>>>,
-}
-
 impl Shared {
-    /// Returns the kernel that started the instance.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Unavailable`] before the kernel starts it.
-    pub(crate) fn kernel(&self) -> Result<&Handle, Error> {
-        let started = self.started.get();
-        started
-            .map(|started| &started.kernel)
-            .ok_or_else(|| Error::unavailable(error::Unanswered::Unstarted))
-    }
-
     /// Returns the declaration the instance applies: the one its kernel admits requests by.
     pub(crate) fn declaration(&self) -> Option<Arc<Declaration>> {
-        self.started.get()?.declarations.borrow().clone()
+        self.kernel.declarations().borrow().clone()
     }
 
     /// Returns a receiver of each declaration the instance applies.
     pub(crate) fn declarations(&self) -> watch::Receiver<Option<Arc<Declaration>>> {
-        match self.started.get() {
-            Some(started) => started.declarations.clone(),
-            None => watch::Sender::new(None).subscribe(),
-        }
+        self.kernel.declarations()
     }
 
     /// Returns the member the instance runs, if its host is one.
@@ -183,45 +161,32 @@ impl Shared {
 }
 
 impl Database {
-    /// Returns the database of the kernel of `host`, or of the operator's kernel if `host` is
-    /// `None`, which keeps its store under `directory` and, when the locket has no bucket, its
-    /// bodies in `disk`. It serves nothing until a kernel starts it.
-    pub fn new(host: Option<Name>, directory: PathBuf, disk: Arc<dyn ObjectStore>) -> Database {
-        let bodies = (host.clone()).map(|host| Arc::new(Bodies::new(host, disk)));
-        let shared = Arc::new(Shared {
-            host,
-            directory,
-            bodies,
-            started: OnceLock::new(),
-            member: watch::Sender::new(None),
-            state: watch::Sender::new(State::Running),
-            supervisor: Mutex::new(None),
-        });
-        Database { shared }
-    }
-
-    /// Starts the instance on the kernel `kernel`: it applies each declaration the kernel
-    /// applies, and runs the primary or a follower while one makes its host one. Starting it
-    /// again has no effect.
+    /// Returns the database of the kernel that `kernel` reaches, which keeps its store in the
+    /// kernel's directory for it and, when the locket has no bucket, its bodies in `disk`. It
+    /// applies each declaration the kernel applies, and runs the primary or a follower while one
+    /// makes its host one.
     ///
     /// # Panics
     ///
     /// Panics outside a tokio runtime.
-    pub(crate) fn start(&self, kernel: Handle) {
-        let declarations = kernel.declarations();
-        if self
-            .shared
-            .started
-            .set(Started {
-                kernel,
-                declarations,
-            })
-            .is_err()
-        {
-            return;
-        }
-        let supervisor = tokio::spawn(member::supervise(Arc::downgrade(&self.shared)));
-        *self.shared.supervisor.lock() = Some(AbortOnDropHandle::new(supervisor));
+    pub fn new(kernel: Handle, disk: Arc<dyn ObjectStore>) -> Database {
+        let host = match kernel.site() {
+            Site::Host(host) => Some(host.clone()),
+            Site::Operator => None,
+        };
+        let bodies = (host.clone()).map(|host| Arc::new(Bodies::new(host, disk)));
+        let shared = Arc::new(Shared {
+            directory: kernel.directory().to_owned(),
+            kernel,
+            host,
+            bodies,
+            member: watch::Sender::new(None),
+            state: watch::Sender::new(State::Running),
+            supervisor: Mutex::new(None),
+        });
+        let supervisor = tokio::spawn(member::supervise(Arc::downgrade(&shared)));
+        *shared.supervisor.lock() = Some(AbortOnDropHandle::new(supervisor));
+        Database { shared }
     }
 
     /// Returns the database as `author` accesses it.
@@ -324,16 +289,13 @@ mod tests {
             root: directory.join("root"),
             state: directory.join("state"),
         };
-        let database = Database::new(
-            Some(host),
-            directories.state.join(native::DATABASE.as_str()),
-            disk,
-        );
         let kernel = Kernel::host(credential, endpoint, directories)
-            .native(native::DATABASE, database.clone())
+            .native(native::DATABASE, |kernel| Database::new(kernel, disk))
             .start()
             .await
             .expect("the kernel starts");
+        let database = kernel.native::<Database>(&native::DATABASE);
+        let database = database.expect("the kernel runs the database").clone();
         (kernel, database)
     }
 
@@ -373,7 +335,7 @@ mod tests {
         let client = database.client(Principal::Operator);
         let author = Principal::Component(schema::Placement {
             component: native::KERNEL,
-            site: schema::Site::Host(CLOUD),
+            site: Site::Host(CLOUD),
         });
         let line = Diagnostic {
             component: native::KERNEL,
@@ -509,7 +471,7 @@ mod tests {
         }
         let kernel = Principal::Component(schema::Placement {
             component: native::KERNEL,
-            site: schema::Site::Host(CLOUD),
+            site: Site::Host(CLOUD),
         });
         let client = database.client(kernel);
         let subscribing = tokio::spawn(async move {
@@ -574,7 +536,7 @@ mod tests {
         }
         let reader = Principal::Component(schema::Placement {
             component: native::KERNEL,
-            site: schema::Site::Host(GUEST),
+            site: Site::Host(GUEST),
         });
         let topic = Diagnostic::TOPIC;
         let reading = remote.client(reader);

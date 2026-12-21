@@ -154,7 +154,6 @@ pub use web::{HttpRequest, HttpResponse};
 
 use clock::{Clock, SystemWall};
 use inner::{Identity, Inner};
-use native::Natives;
 use sockets::SystemSockets;
 
 /// An error that prevents a kernel from starting.
@@ -250,6 +249,13 @@ impl Kernel {
         self.inner.declaration()
     }
 
+    /// Returns the native component `name`, if one of type `N` is registered under it
+    /// ([`Builder::native`]).
+    pub fn native<N: Native>(&self, name: &Name) -> Option<&N> {
+        let native: &dyn std::any::Any = &**self.inner.natives.get(name)?;
+        native.downcast_ref()
+    }
+
     /// Returns the time of the kernel's wall clock, which each native component reads
     /// ([`Handle::now`]).
     pub fn now(&self) -> std::time::SystemTime {
@@ -313,8 +319,8 @@ pub struct Builder {
     /// Whether the kernel's work runs in the order its runtime polls each task
     /// ([`Builder::ordered`]).
     ordered: bool,
-    /// The native components, by name.
-    natives: Natives,
+    /// What creates each native component, by name.
+    natives: BTreeMap<Name, native::New>,
 }
 
 impl fmt::Debug for Builder {
@@ -348,7 +354,7 @@ impl Builder {
             seed: system_seed(),
             sockets: Arc::new(SystemSockets),
             ordered: false,
-            natives: Natives::new(),
+            natives: BTreeMap::new(),
         }
     }
 
@@ -412,15 +418,21 @@ impl Builder {
         }
     }
 
-    /// Registers `native` as the native component `name`: each import that the declaration routes
-    /// to `name` is linked by it, and each request whose target is `name` is handled by it.
-    pub fn native(mut self, name: Name, native: impl Native) -> Builder {
-        self.natives.insert(name, Arc::new(native));
+    /// Registers the native component `name`, which `new` creates as the kernel starts, from the
+    /// handle through which it reaches the kernel: each import that the declaration routes to
+    /// `name` is linked by it, and each request whose target is `name` is handled by it.
+    pub fn native<N: Native>(
+        mut self,
+        name: Name,
+        new: impl FnOnce(Handle) -> N + Send + 'static,
+    ) -> Builder {
+        let new: native::New = Box::new(|kernel| Arc::new(new(kernel)));
+        self.natives.insert(name, new);
         self
     }
 
-    /// Starts the kernel: starts each native component, starts accepting on its endpoint, applies
-    /// its stored declaration, and runs the components the declaration assigns.
+    /// Starts the kernel: creates each native component, starts accepting on its endpoint,
+    /// applies its stored declaration, and runs the components the declaration assigns.
     ///
     /// # Errors
     ///

@@ -328,10 +328,9 @@ impl Hosts {
             root: directories.root.clone(),
             hosts: self.me.clone(),
         };
-        let directory = directories.state.join(native::DATABASE.as_str());
-        let database = Database::new(Some(host.clone()), directory, Arc::new(self.store(host)));
+        let disk = Arc::new(self.store(host));
         let kernel = Kernel::host(credential, endpoint, directories)
-            .native(native::DATABASE, database.clone())
+            .native(native::DATABASE, |kernel| Database::new(kernel, disk))
             .release(&self.release)
             .proc(programs)
             .clock(self.clock.skewed(self.skew(host)))
@@ -341,6 +340,8 @@ impl Hosts {
             .start()
             .await
             .unwrap_or_else(|error| panic!("`{host}` does not start: {error}"));
+        let database = kernel.native::<Database>(&native::DATABASE);
+        let database = database.expect("the kernel runs the database").clone();
         self.serials.seen(host, kernel.declaration().as_deref());
         self.running.lock().insert(host.clone(), (kernel, database));
     }

@@ -262,16 +262,19 @@ impl<'a> Operator<'a> {
         let directories = self.directories()?;
         let name = self.address.locket.clone();
         let relay = self.address.relay.clone();
-        let directory = directories.state.join(native::DATABASE.as_str());
-        let database = Database::new(None, directory, Arc::new(InMemory::new()));
         let bound = (self.machine.kernels)(name, self.seed(), relay, components, directories);
         let builder = bound.await.context("failed to bind the endpoint")?;
-        let builder =
-            (builder.release(&release.components)).native(native::DATABASE, database.clone());
+        let builder = (builder.release(&release.components)).native(native::DATABASE, |kernel| {
+            Database::new(kernel, Arc::new(InMemory::new()))
+        });
         let kernel = builder
             .start()
             .await
             .context("failed to start the kernel")?;
+        let database = kernel.native::<Database>(&native::DATABASE);
+        let database = database
+            .expect("the kernel runs the database it creates")
+            .clone();
         Ok(Local { kernel, database })
     }
 

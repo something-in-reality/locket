@@ -400,16 +400,12 @@ mod tests {
     }
 
     impl crate::Native for Published {
-        fn start(&self, _: crate::Handle) {}
-
         fn add_to_linker(
             &self,
             _: &mut wasmtime::component::Linker<crate::State>,
         ) -> wasmtime::Result<()> {
             Ok(())
         }
-
-        fn connect(&self, _: schema::Principal, _: &mut http::Extensions) {}
 
         fn handle(
             &self,
@@ -477,7 +473,7 @@ mod tests {
         let directory = tempfile::tempdir().expect("a directory");
         let network = net::Network::new(0);
         let kernel = crate::fixture::host(&network, directory.path(), CLOUD)
-            .native(native::DATABASE, database)
+            .native(native::DATABASE, |_| database)
             .start()
             .await
             .expect("the kernel starts");

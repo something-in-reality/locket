@@ -128,9 +128,6 @@ impl Error {
 /// Why no instance that could perform an operation answered, where the database itself finds it.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Unanswered {
-    /// The kernel has not started the instance.
-    #[error("`database` has not started")]
-    Unstarted,
     /// The instance has applied no declaration.
     #[error("no declaration")]
     Undeclared,

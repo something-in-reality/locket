@@ -269,7 +269,7 @@ async fn forward_append(
         request: Append { batch: puts },
     };
     let response = shared
-        .kernel()?
+        .kernel
         .request(&primary, Append::FUNCTION, peer::message(&append, streams))
         .await;
     let ((), mut streams) = peer::answer::<()>(response, serial)?;
@@ -303,7 +303,7 @@ async fn forward_read(
             request: Read { hash },
         };
         let response = shared
-            .kernel()?
+            .kernel
             .request(&primary, Read::FUNCTION, peer::message(&read, Vec::new()))
             .await;
         let ((), mut streams) = peer::answer::<()>(response, serial)?;
@@ -469,7 +469,7 @@ async fn forwarded(
     moved(began, &primary)?;
     let message = peer::message(request, Vec::new());
     let response = shared
-        .kernel()?
+        .kernel
         .request(&primary, Subscribe::FUNCTION, message)
         .await;
     let serial = shared.declaration().map(|declaration| declaration.serial);

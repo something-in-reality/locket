@@ -258,32 +258,38 @@ impl Inner {
         let (diagnostics, published) = (identity.host())
             .map(|_| mpsc::channel(DIAGNOSTICS))
             .unzip();
-        let inner = Arc::new_cyclic(|me: &Weak<Inner>| Inner {
-            me: me.clone(),
-            assignment: Mutex::new(assignment.map(Arc::new)),
-            identity,
-            endpoint,
-            release,
-            clock,
-            seed,
-            instances: AtomicU64::new(0),
-            directories,
-            natives,
-            proc,
-            applied: watch::Sender::new(None),
-            stored: watch::Sender::new(Stored::default()),
-            declaring: Mutex::default(),
-            slots: Mutex::default(),
-            sockets,
-            ordered,
-            changed: Arc::default(),
-            diagnostics,
-            lost: Mutex::default(),
-            stopped: AtomicBool::new(false),
+        let applied = watch::Sender::new(None);
+        let inner = Arc::new_cyclic(|me: &Weak<Inner>| {
+            let natives = natives.into_iter().map(|(name, new)| {
+                let declarations = applied.subscribe();
+                let state = &directories.state;
+                let kernel = Handle::new(me, &identity, &clock, state, declarations, &name);
+                (name, new(kernel))
+            });
+            Inner {
+                me: me.clone(),
+                assignment: Mutex::new(assignment.map(Arc::new)),
+                natives: natives.collect(),
+                identity,
+                endpoint,
+                release,
+                clock,
+                seed,
+                instances: AtomicU64::new(0),
+                directories,
+                proc,
+                applied,
+                stored: watch::Sender::new(Stored::default()),
+                declaring: Mutex::default(),
+                slots: Mutex::default(),
+                sockets,
+                ordered,
+                changed: Arc::default(),
+                diagnostics,
+                lost: Mutex::default(),
+                stopped: AtomicBool::new(false),
+            }
         });
-        for (name, native) in &inner.natives {
-            native.start(Handle::new(&inner, name));
-        }
         inner.endpoint.admit(wire::Members(Arc::downgrade(&inner)));
         for signed in inner.read_stored() {
             if let Err(error) = inner.declare(signed) {
@@ -370,11 +376,6 @@ impl Inner {
             .borrow()
             .as_ref()
             .map(|declaration| declaration.serial)
-    }
-
-    /// Returns a receiver of each applied declaration.
-    pub(crate) fn declarations(&self) -> watch::Receiver<Option<Arc<Declaration>>> {
-        self.applied.subscribe()
     }
 
     /// Returns what the kernel runs.

@@ -1,6 +1,5 @@
 //! The resources an instance of a component can access: its store's [`State`], built from its
-//! grants, with the context of each native component it imports, and the linker for its
-//! imports.
+//! grants and naming its principal, and the linker for its imports.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -12,7 +11,7 @@ use std::task::{Context, Poll};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use schema::declaration::Instance;
-use schema::{Interface, Name, interface};
+use schema::{Interface, Name, Principal, interface};
 use tokio::io::AsyncWrite;
 use wasmtime::component::{Linker, ResourceTable};
 use wasmtime::{ResourceLimiter, bail, format_err};
@@ -30,9 +29,9 @@ use crate::sockets::{self, Sockets, SocketsView};
 use crate::{engine, link, names, proc, web};
 
 /// The contents of an instance's store: its WASI context, limited by its grants; the table that
-/// contains its resources, including those of native components; and the context of each native
-/// component it imports ([`State::extension`]), which determines what the native component's
-/// host functions can access. An embedder's [`Sockets`] reaches it through [`State::sockets`].
+/// contains its resources, including those of native components; and its principal
+/// ([`State::principal`]), as whom the functions of a native component it imports act. An
+/// embedder's [`Sockets`] reaches it through [`State::sockets`].
 pub struct State {
     wasi: WasiCtx,
     pub(crate) table: ResourceTable,
@@ -42,8 +41,8 @@ pub struct State {
     /// What `locket:kernel/apps` sends a request to an app through.
     pub(crate) apps: web::Apps,
     config: WasiConfigVariables,
-    /// The context of each native component the component imports, as each connected it.
-    extensions: http::Extensions,
+    /// The principal of the instance's requests.
+    principal: Principal,
     /// The signer of `locket:kernel/identity`: the component's keys.
     pub(crate) identity: Signer,
     /// The host's programs, which `locket:kernel/proc` runs for a component granted `unsafe`.
@@ -73,16 +72,14 @@ impl fmt::Debug for State {
 }
 
 impl State {
-    /// Returns the state of a new instance of the component `name` of `assignment`, created from
-    /// `instance`, on `inner`'s host, connected to each native component its imports are routed
-    /// to, with randomness of its own ([`randomness`]).
+    /// Returns the state of a new instance of the component `name`, created from `instance`, on
+    /// `inner`'s host, with randomness of its own ([`randomness`]).
     ///
     /// # Errors
     ///
     /// Returns an error if a grant's directory cannot be opened.
     pub(crate) fn new(
         inner: &Arc<Inner>,
-        assignment: &Assignment,
         name: &Name,
         instance: &Instance,
     ) -> Result<State, Error> {
@@ -121,11 +118,6 @@ impl State {
             wasi.allow_tcp(true);
             wasi.allow_ip_name_lookup(true);
         }
-        let principal = inner.identity.principal(name);
-        let mut extensions = http::Extensions::new();
-        for native in natives(inner, assignment, name).into_values() {
-            native.connect(principal.clone(), &mut extensions);
-        }
         Ok(State {
             wasi: wasi.build(),
             table: ResourceTable::new(),
@@ -138,7 +130,7 @@ impl State {
                 inner: Arc::downgrade(inner),
             },
             config: crate::setting::variables(&inner.identity, instance, state.as_deref()),
-            extensions,
+            principal: inner.identity.principal(name),
             identity: Signer::of(inner, name),
             proc: inner.proc.clone(),
             sockets: Arc::clone(&inner.sockets),
@@ -151,10 +143,9 @@ impl State {
         })
     }
 
-    /// Returns the context of type `T` that a native component the instance imports added when
-    /// it connected ([`Native::connect`](crate::Native::connect)), or `None` if none did.
-    pub fn extension<T: Clone + Send + Sync + 'static>(&self) -> Option<&T> {
-        self.extensions.get::<T>()
+    /// Returns the instance's principal: its component, at the kernel's site.
+    pub fn principal(&self) -> &Principal {
+        &self.principal
     }
 
     /// Returns what an embedder's [`Sockets`] reaches of the instance: its resources, and the

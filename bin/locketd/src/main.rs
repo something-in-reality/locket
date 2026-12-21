@@ -116,9 +116,10 @@ async fn run(arguments: Arguments) -> Result<(), Failure> {
         root: "/".into(),
         state: arguments.state,
     };
-    let host = credential.names().host.clone();
-    let directory = directories.state.join(native::DATABASE.as_str());
-    let path = directory.join("bodies");
+    let path = directories
+        .state
+        .join(native::DATABASE.as_str())
+        .join("bodies");
     std::fs::create_dir_all(&path).map_err(|source| Failure::Directory {
         path: path.clone(),
         source,
@@ -127,9 +128,10 @@ async fn run(arguments: Arguments) -> Result<(), Failure> {
         path: path.clone(),
         source,
     })?;
-    let database = Database::new(Some(host), directory, Arc::new(bodies));
     let kernel = Kernel::host(credential, endpoint, directories)
-        .native(native::DATABASE, database)
+        .native(native::DATABASE, |kernel| {
+            Database::new(kernel, Arc::new(bodies))
+        })
         .release(release)
         .start()
         .await

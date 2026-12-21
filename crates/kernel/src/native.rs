@@ -2,26 +2,31 @@
 //! ([`Builder::native`](crate::Builder::native)) and declared like any other component, with
 //! `Source::Native`.
 //!
-//! A native component serves the instances whose imports its routes bind ([`Native::add_to_linker`],
-//! [`Native::connect`]), and handles each admitted request whose target is its name
-//! ([`Native::handle`]). It reaches the kernel through a [`Handle`]: the declarations the kernel
-//! applies, requests to its own instance on another host, the kernel's clock, its tokens, and
-//! requests to the internet through its route to `edge`, within its `http` grant.
+//! The kernel creates each native component as it starts, from the [`Handle`] through which the
+//! component reaches the kernel: the declarations the kernel applies, requests to its own instance
+//! on another host, the kernel's clock, its tokens, and requests to the internet through its route
+//! to `edge`, within its `http` grant. A native component links each import its routes bind
+//! ([`Native::add_to_linker`]), whose functions find the principal of the calling instance with
+//! [`State::principal`], and handles each admitted request whose target is its name
+//! ([`Native::handle`]).
 
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use futures::future::BoxFuture;
 use schema::declaration::Declaration;
-use schema::{Error, Interface, Name, Principal};
+use schema::{Error, Interface, Name, Principal, Site};
 use tokio::sync::watch;
 use wasmtime::component::Linker;
 use wasmtime_wasi::HostWallClock;
 
 use crate::Message;
-use crate::inner::Inner;
+use crate::clock::Clock;
+use crate::inner::{Identity, Inner};
 use crate::refused::Refused;
 use crate::signer::Signer;
 use crate::state::State;
@@ -30,23 +35,16 @@ use crate::web::{HttpRequest, HttpResponse};
 /// A native component: code that the kernel runs in its own process, which serves the instances
 /// whose imports are routed to it and handles the requests sent to it.
 ///
-/// The kernel calls [`start`](Native::start) once, before it admits any request, and
+/// The kernel creates it as it starts, before it admits any request, and calls
 /// [`close`](Native::close) once, when it stops.
-pub trait Native: Send + Sync + 'static {
-    /// Starts the component on the kernel that `kernel` reaches.
-    fn start(&self, kernel: Handle);
-
+pub trait Native: Any + Send + Sync {
     /// Defines in `linker` each interface the component serves to an instance that imports it.
-    /// Each function finds the instance's context with [`State::extension`].
+    /// Each function finds the principal of the calling instance with [`State::principal`].
     ///
     /// # Errors
     ///
     /// Returns wasmtime's error if `linker` already defines one of the interfaces.
     fn add_to_linker(&self, linker: &mut Linker<State>) -> wasmtime::Result<()>;
-
-    /// Adds to `extensions` the context of an instance of `principal` that imports an interface
-    /// the component serves.
-    fn connect(&self, principal: Principal, extensions: &mut http::Extensions);
 
     /// Handles `message`, the values of the request `function` of `interface`, which `from` sent
     /// and the kernel admitted, and returns the response.
@@ -68,13 +66,21 @@ pub trait Native: Send + Sync + 'static {
 /// The native components of a kernel, by name.
 pub(crate) type Natives = BTreeMap<Name, Arc<dyn Native>>;
 
+/// What creates a native component from its handle, as [`Builder::native`](crate::Builder::native)
+/// registers it.
+pub(crate) type New = Box<dyn FnOnce(Handle) -> Arc<dyn Native> + Send>;
+
 /// What a native component reaches of the kernel that runs it. A handle does not keep the
-/// kernel running: once the kernel is dropped, each request through it fails.
+/// kernel running: before the kernel has started and once it is dropped, each request through it
+/// fails.
 #[derive(Clone)]
 pub struct Handle {
     inner: Weak<Inner>,
     /// The native component's name.
     name: Name,
+    site: Site,
+    directory: PathBuf,
+    declarations: watch::Receiver<Option<Arc<Declaration>>>,
     signer: Arc<Signer>,
 }
 
@@ -82,28 +88,48 @@ impl fmt::Debug for Handle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Handle")
             .field("name", &self.name)
+            .field("site", &self.site)
             .finish_non_exhaustive()
     }
 }
 
 impl Handle {
-    /// Returns the handle of the native component `name` of `inner`.
-    pub(crate) fn new(inner: &Arc<Inner>, name: &Name) -> Handle {
-        let signer = Signer::of(inner, name);
+    /// Returns the handle of the native component `name` of the kernel `inner`, identified by
+    /// `identity`, whose clock is `clock`, whose state directory is `state`, and which applies
+    /// each declaration `declarations` receives.
+    pub(crate) fn new(
+        inner: &Weak<Inner>,
+        identity: &Identity,
+        clock: &Clock,
+        state: &Path,
+        declarations: watch::Receiver<Option<Arc<Declaration>>>,
+        name: &Name,
+    ) -> Handle {
         Handle {
-            inner: Arc::downgrade(inner),
+            inner: inner.clone(),
             name: name.clone(),
-            signer: Arc::new(signer),
+            site: identity.site(),
+            directory: state.join(name.as_str()),
+            declarations,
+            signer: Arc::new(Signer::new(identity, clock, inner.clone(), name)),
         }
+    }
+
+    /// Returns the kernel's site: its host, or the operator's site.
+    pub fn site(&self) -> &Site {
+        &self.site
+    }
+
+    /// Returns the component's directory: its name, in the kernel's state directory. The
+    /// component creates it.
+    pub fn directory(&self) -> &Path {
+        &self.directory
     }
 
     /// Returns a receiver of each declaration the kernel applies, which is the declaration its
     /// admission reads.
     pub fn declarations(&self) -> watch::Receiver<Option<Arc<Declaration>>> {
-        match self.inner.upgrade() {
-            Some(inner) => inner.declarations(),
-            None => watch::Sender::new(None).subscribe(),
-        }
+        self.declarations.clone()
     }
 
     /// Sends `message`, the values of the request `function` of `interface`, from this component
@@ -194,26 +220,41 @@ mod tests {
             (export "ping" (func (result u32))))))
     "#;
 
+    /// A component that imports [`ECHO`] and calls its `ping` as it is instantiated.
+    const PINGING: &str = r#"
+        (component
+          (import "test:echo/echo@1.0.0" (instance $echo
+            (export "ping" (func (result u32)))))
+          (core func $ping (canon lower (func $echo "ping")))
+          (core module $pings
+            (import "echo" "ping" (func $ping (result i32)))
+            (func $start (drop (call $ping)))
+            (start $start))
+          (core instance (instantiate $pings
+            (with "echo" (instance (export "ping" (func $ping)))))))
+    "#;
+
     /// A native component that serves [`ECHO`], keeps its handle, and answers each request it
     /// handles with the request's own values, recording who sent it.
-    #[derive(Clone, Default)]
     struct Echo {
-        kernel: Arc<Mutex<Option<Handle>>>,
-        handled: Arc<Mutex<Vec<(Principal, Interface, String)>>>,
+        kernel: Handle,
+        handled: Mutex<Vec<(Principal, Interface, String)>>,
+    }
+
+    impl Echo {
+        /// Returns the component that reaches its kernel through `kernel`.
+        fn new(kernel: Handle) -> Echo {
+            Echo {
+                kernel,
+                handled: Mutex::default(),
+            }
+        }
     }
 
     impl Native for Echo {
-        fn start(&self, kernel: Handle) {
-            *self.kernel.lock() = Some(kernel);
-        }
-
         fn add_to_linker(&self, linker: &mut Linker<State>) -> wasmtime::Result<()> {
             let mut echo = linker.instance(&ECHO)?;
             echo.func_wrap("ping", |_, (): ()| Ok((7_u32,)))
-        }
-
-        fn connect(&self, principal: Principal, extensions: &mut http::Extensions) {
-            extensions.insert(principal);
         }
 
         fn handle(
@@ -281,7 +322,7 @@ mod tests {
             BTreeMap::from([(Name::from_static("caller"), caller), (echo(), native(&[]))]);
         let directory = tempfile::tempdir().expect("a directory");
         let kernel = crate::fixture::operator(directory.path(), None, components.clone())
-            .native(echo(), Echo::default())
+            .native(echo(), Echo::new)
             .start()
             .await
             .expect("the kernel starts");
@@ -310,13 +351,12 @@ mod tests {
         fetcher.instance.grants.http = vec![Authority::from_static("example.org")];
         let directory = tempfile::tempdir().expect("a directory");
         let components = BTreeMap::from([(echo(), fetcher)]);
-        let native = Echo::default();
-        let _kernel = crate::fixture::operator(directory.path(), None, components)
-            .native(echo(), native.clone())
+        let kernel = crate::fixture::operator(directory.path(), None, components)
+            .native(echo(), Echo::new)
             .start()
             .await
             .expect("the kernel starts");
-        let handle = native.kernel.lock().clone().expect("started");
+        let handle = &kernel.native::<Echo>(&echo()).expect("registered").kernel;
         let fetched = async |uri: &str| {
             let body = Empty::new().map_err(|never| match never {}).boxed_unsync();
             let request = http::Request::get(uri).body(body).expect("a request");
@@ -334,19 +374,15 @@ mod tests {
         );
     }
 
-    /// A native component that serves [`ECHO`], and panics as each instance that imports it
-    /// connects.
+    /// A native component that serves [`ECHO`], whose `ping` panics.
     struct Panicking;
 
     impl Native for Panicking {
-        fn start(&self, _: Handle) {}
-
         fn add_to_linker(&self, linker: &mut Linker<State>) -> wasmtime::Result<()> {
-            Echo::default().add_to_linker(linker)
-        }
-
-        fn connect(&self, _: Principal, _: &mut http::Extensions) {
-            panic!("the native component fails");
+            let mut echo = linker.instance(&ECHO)?;
+            echo.func_wrap("ping", |_, (): ()| -> wasmtime::Result<(u32,)> {
+                panic!("the native component fails")
+            })
         }
 
         fn handle(
@@ -385,11 +421,11 @@ mod tests {
         let wasm = release
             .join(caller.as_str())
             .join(schema::declaration::WASM);
-        std::fs::write(wasm, CALLER).expect("the component is written");
+        std::fs::write(wasm, PINGING).expect("the component is written");
         let network = net::Network::new(0);
         let kernel = crate::fixture::host(&network, directory.path(), CLOUD)
             .release(&release)
-            .native(echo(), Panicking)
+            .native(echo(), |_| Panicking)
             .start()
             .await
             .expect("the kernel starts");
@@ -415,35 +451,34 @@ mod tests {
         let signed = Envelope::seal(&declared, &root(0).child(&LOCKET));
         let network = net::Network::new(0);
         let directory = tempfile::tempdir().expect("a directory");
-        let mut kernels = Vec::new();
-        let mut echoes = BTreeMap::new();
+        let mut kernels = BTreeMap::new();
         for host in [CLOUD, GUEST] {
-            let native = Echo::default();
             let directory = directory.path().join(host.as_str());
             let kernel = crate::fixture::host(&network, &directory, host.clone())
-                .native(echo(), native.clone())
+                .native(echo(), Echo::new)
                 .start()
                 .await
                 .expect("the kernel starts");
             kernel
                 .declare(signed.clone())
                 .expect("the declaration applies");
-            echoes.insert(host, native);
-            kernels.push(kernel);
+            kernels.insert(host, kernel);
         }
-        let cloud = echoes[&CLOUD].kernel.lock().clone().expect("started");
+        let echoes = |host: &Name| kernels[host].native::<Echo>(&echo()).expect("registered");
         let message = Message::from(vec![1, 2, 3]);
-        let response = cloud.send(&GUEST, &ECHO, "ping", message).await;
+        let response = (echoes(&CLOUD).kernel)
+            .send(&GUEST, &ECHO, "ping", message)
+            .await;
         assert_eq!(
             response.map(|response| response.value).ok(),
             Some(vec![1, 2, 3])
         );
         let from = Principal::Component(schema::Placement {
             component: echo(),
-            site: schema::Site::Host(CLOUD),
+            site: Site::Host(CLOUD),
         });
         assert_eq!(
-            *echoes[&GUEST].handled.lock(),
+            *echoes(&GUEST).handled.lock(),
             [(from, ECHO, "ping".to_owned())]
         );
     }

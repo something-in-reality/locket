@@ -774,12 +774,14 @@ impl Command {
             root: self.root.clone(),
             state: self.root.join(OPERATOR).join(locket.as_str()),
         };
-        let directory = directories.state.join(native::DATABASE.as_str());
-        let database = Database::new(None, directory, Arc::new(InMemory::new()));
         let building = (self.kernels())(locket.clone(), seed, relay, components, directories);
         let builder = building.await.expect("the endpoint binds");
-        let builder = builder.native(native::DATABASE, database.clone());
+        let builder = builder.native(native::DATABASE, |kernel| {
+            Database::new(kernel, Arc::new(InMemory::new()))
+        });
         let kernel = builder.start().await.expect("the operator's kernel starts");
+        let database = kernel.native::<Database>(&native::DATABASE);
+        let database = database.expect("the kernel runs the database").clone();
         (kernel, database)
     }
 }
@@ -1718,10 +1720,10 @@ impl Sim {
             root: directory.join("root"),
             state: directory.join("state"),
         };
-        let directory = directories.state.join(native::DATABASE.as_str());
-        let database = Database::new(Some(host.clone()), directory, Arc::new(InMemory::new()));
         let kernel = Kernel::host(credential, endpoint, directories)
-            .native(native::DATABASE, database.clone())
+            .native(native::DATABASE, |kernel| {
+                Database::new(kernel, Arc::new(InMemory::new()))
+            })
             .clock(self.hosts.clock)
             .seed(self.seed)
             .ordered()
@@ -1731,6 +1733,8 @@ impl Sim {
         kernel
             .declare(self.sign(&self.declaration()))
             .expect("the stranger holds the declaration");
+        let database = kernel.native::<Database>(&native::DATABASE);
+        let database = database.expect("the kernel runs the database").clone();
         let sender = native::KERNEL;
         let principal = Principal::Component(Placement {
             component: sender.clone(),

@@ -185,7 +185,7 @@ impl Member {
             .clone()
             .expect("only a host's instance is a member");
         let bodies = (shared.bodies.as_ref()).expect("a host's instance keeps bodies");
-        let kernel = shared.kernel()?.clone();
+        let kernel = shared.kernel.clone();
         let store = match store {
             Some(store) => Arc::clone(store),
             None => {

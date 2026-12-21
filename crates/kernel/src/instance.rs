@@ -502,7 +502,7 @@ impl Task {
     /// Runs an instance until it traps, or until the slot is dropped.
     async fn run(&mut self, loaded: &Loaded) -> std::result::Result<(), Ended> {
         let inner = self.inner.upgrade().ok_or(Ended::Stopped)?;
-        let state = State::new(&inner, &self.assignment, &self.name, &self.instance)
+        let state = State::new(&inner, &self.name, &self.instance)
             .map_err(|error| Ended::State(report(error)))?;
         let mut store = engine::store(state, inner.ordered);
         drop(inner);
