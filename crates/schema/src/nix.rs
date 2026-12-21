@@ -31,6 +31,10 @@ pub struct StorePath(String);
 /// The directory of every store path.
 pub const STORE: &str = "/nix/store";
 
+/// The most store paths given to one `nix-store` command, which keeps each command's arguments
+/// within the system's limit.
+pub const BATCH: usize = 1024;
+
 /// The characters of nix's base-32 alphabet, in order of value.
 pub const BASE32: &[u8; 32] = b"0123456789abcdfghijklmnpqrsvwxyz";
 

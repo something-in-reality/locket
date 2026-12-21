@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use locket::filesystem::{directory, failed};
 use locket::proc::Command;
-use locket::schema::nix::StorePath;
 use locket::schema::nix::narinfo::{CacheKey, NarInfo};
+use locket::schema::nix::{BATCH, StorePath};
 use wasip3::filesystem::types::{Descriptor, DescriptorFlags, ErrorCode, OpenFlags, PathFlags};
 use wit_bindgen::StreamReader;
 
@@ -61,9 +61,6 @@ pub const ROOTS: &str = "/nix/var/nix/gcroots/locket";
 
 /// The name of the [`Cache`] a host fetches through.
 const FETCH: &str = "fetch";
-
-/// The maximum number of paths passed to one command.
-const BATCH: usize = 1024;
 
 /// Returns the command that runs [`NIX_STORE`] with `arguments`, with the log written as
 /// `internal-json`, which a [`Child`] reads.
@@ -125,24 +122,14 @@ pub async fn substitute(paths: &[StorePath]) -> Result<()> {
 }
 
 /// Returns the narinfo of each path of `paths`, which must be in the store, as the store
-/// registers it: its NAR uncompressed, and no signature.
+/// registers it ([`NarInfo::registrations`]).
 ///
 /// # Errors
 ///
 /// Returns the error of `nix-store --dump-db`, which is [`Error::Exited`] for a path not in the
 /// store, and [`Error::Invalid`] if its output does not parse.
 pub async fn registrations(paths: &[StorePath]) -> Result<Vec<NarInfo>> {
-    let mut registered = Vec::new();
-    for batch in paths.chunks(BATCH) {
-        let printed = output(on(&["--dump-db"], batch)).await?;
-        let printed = String::from_utf8_lossy(&printed);
-        let parsed = NarInfo::registrations(&printed).map_err(|_| Error::Invalid {
-            what: "registration",
-            value: printed.clone().into_owned(),
-        })?;
-        registered.extend(parsed);
-    }
-    Ok(registered)
+    NarInfo::registrations(paths, async |arguments| output(nix_store(arguments)).await).await
 }
 
 /// Returns the NAR of `path`, as `nix-store --dump` writes it, and the program writing it, which

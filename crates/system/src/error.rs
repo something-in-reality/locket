@@ -54,6 +54,16 @@ impl schema::Transient for Error {
     }
 }
 
+impl From<schema::ParseError> for Error {
+    /// Converts text nix printed that does not parse into [`Error::Invalid`].
+    fn from(error: schema::ParseError) -> Error {
+        Error::Invalid {
+            what: error.expected(),
+            value: error.found().to_owned(),
+        }
+    }
+}
+
 impl From<postcard::Error> for Error {
     /// Converts a decoding failure into a rejected request to locket.
     fn from(error: postcard::Error) -> Error {

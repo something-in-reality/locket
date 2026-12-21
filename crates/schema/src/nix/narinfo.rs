@@ -1,7 +1,7 @@
 //! [`NarInfo`]: nix's description of a store object in a binary cache, the text of
 //! `<hash part>.narinfo`, parsed and printed as nix reads and writes it; the fingerprint a
 //! cache's key signs ([`NarInfo::sign`], [`NarInfo::verifies`]); the store's own registration of
-//! a path, as `nix-store --dump-db` prints it ([`NarInfo::registrations`]); and the
+//! a path, read with `nix-store --dump-db` ([`NarInfo::registrations`]); and the
 //! [`Hash`](struct@Hash), [`Signature`] and [`CacheKey`] a narinfo names.
 //!
 //! A narinfo is a line `<key>: <value>` for each field, in the order nix writes them: `StorePath`,
@@ -46,7 +46,7 @@ use ed25519_dalek::{Signer as _, SigningKey, Verifier as _, VerifyingKey};
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
-use super::{BASE32, STORE, StorePath};
+use super::{BASE32, BATCH, STORE, StorePath};
 use crate::ParseError;
 
 /// The SHA-256 digest of a NAR, written `sha256:<digest>` in nix's base-32 alphabet, as a narinfo
@@ -350,6 +350,28 @@ impl NarInfo {
         })
     }
 
+    /// Returns the narinfo of each of `paths` as a store registers it: the narinfo of its
+    /// uncompressed NAR, with no signature. `dump` runs `nix-store` with the arguments it is
+    /// given, `--dump-db` and at most [`BATCH`] of the paths, and returns what it prints.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error of `dump`, and [`ParseError`], converted, if what it prints does
+    /// not parse.
+    pub async fn registrations<E: From<ParseError>>(
+        paths: &[StorePath],
+        mut dump: impl AsyncFnMut(Vec<String>) -> Result<Vec<u8>, E>,
+    ) -> Result<Vec<NarInfo>, E> {
+        let mut registered = Vec::with_capacity(paths.len());
+        for batch in paths.chunks(BATCH) {
+            let paths = batch.iter().map(ToString::to_string);
+            let arguments = std::iter::once("--dump-db".to_owned()).chain(paths);
+            let printed = dump(arguments.collect()).await?;
+            registered.extend(NarInfo::registered(&String::from_utf8_lossy(&printed))?);
+        }
+        Ok(registered)
+    }
+
     /// Parses the store's registration of each path, as `nix-store --dump-db <path>...` prints
     /// it, as the narinfo of its uncompressed NAR: for each path, a line each for the path, its
     /// NAR hash in hexadecimal, its NAR size, its deriver (empty where the store knows none), and
@@ -358,7 +380,7 @@ impl NarInfo {
     /// # Errors
     ///
     /// Returns [`ParseError`] for text of any other form.
-    pub fn registrations(text: &str) -> Result<Vec<NarInfo>, ParseError> {
+    fn registered(text: &str) -> Result<Vec<NarInfo>, ParseError> {
         let mut lines = text.lines();
         let mut parsed = Vec::new();
         while let Some(path) = lines.next() {
@@ -516,7 +538,7 @@ mod tests {
     #[test]
     fn a_registration_has_the_fingerprint_nixs_cache_signed() {
         let [registered] = <[NarInfo; 1]>::try_from(
-            NarInfo::registrations(REGISTRATION).expect("the registration parses"),
+            NarInfo::registered(REGISTRATION).expect("the registration parses"),
         )
         .expect("one path");
         let served: NarInfo = NIXOS.parse().expect("cache.nixos.org's narinfo parses");
@@ -528,6 +550,26 @@ mod tests {
             ..registered
         };
         assert!(signed.verifies(&key));
+    }
+
+    #[test]
+    fn the_registrations_of_more_paths_than_a_batch_are_read_by_one_command_per_batch() {
+        let paths: Vec<StorePath> = (0..=BATCH)
+            .map(|path| {
+                let path = format!("/nix/store/0c0xg1fp4f8wg2nfz3dnp5z7jd9ddx0m-{path}");
+                path.parse().expect("a store path")
+            })
+            .collect();
+        let mut dumped = Vec::new();
+        let dump = async |arguments: Vec<String>| {
+            dumped.push(arguments);
+            Ok::<_, ParseError>(Vec::new())
+        };
+        let registered = futures::executor::block_on(NarInfo::registrations(&paths, dump));
+        assert_eq!(registered.expect("no registration").len(), 0);
+        let sizes: Vec<usize> = dumped.iter().map(Vec::len).collect();
+        assert_eq!(sizes, [BATCH + 1, 2]);
+        assert!(dumped.iter().all(|arguments| arguments[0] == "--dump-db"));
     }
 
     #[test]

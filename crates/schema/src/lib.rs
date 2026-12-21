@@ -359,6 +359,18 @@ impl ParseError {
         }
     }
 
+    /// Returns what the text names: its type, and its grammar if it has one.
+    #[must_use]
+    pub fn expected(&self) -> &'static str {
+        self.expected
+    }
+
+    /// Returns the text that does not parse.
+    #[must_use]
+    pub fn found(&self) -> &str {
+        &self.found
+    }
+
     /// Returns the error with `source`, the error for a part of the text.
     #[must_use]
     pub fn with_source(self, source: impl std::error::Error + Send + Sync + 'static) -> ParseError {

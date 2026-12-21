@@ -20,10 +20,10 @@ use bytes::Bytes;
 use futures::stream::BoxStream;
 use kernel::{Command, Process};
 use manifest::{Definition, Flake, Locket, Printed};
-use schema::Name;
 use schema::declaration::{Built, Platform};
 use schema::nix::narinfo::NarInfo;
 use schema::nix::{Derivation, Exited, StorePath};
+use schema::{Name, ParseError};
 use serde::de::DeserializeOwned;
 use tokio::io::AsyncReadExt as _;
 
@@ -57,6 +57,9 @@ pub enum Error {
         /// The output it printed.
         printed: String,
     },
+    /// `nix-store --dump-db` printed a registration that does not parse.
+    #[error("failed to read the registrations printed by `nix-store --dump-db`")]
+    Registration(#[from] ParseError),
     /// nix printed JSON that is not of the type the command reads.
     #[error("failed to read the output of `{command}`")]
     Json {
@@ -179,25 +182,17 @@ impl Nix<'_> {
     }
 
     /// Returns the narinfo of each of `paths` in this machine's store, as the store registers it
-    /// and `nix-store --dump-db` prints it: its NAR uncompressed, and no signature.
+    /// ([`NarInfo::registrations`]).
     ///
     /// # Errors
     ///
-    /// Returns nix's error, or [`Error::Printed`] if its output does not parse.
+    /// Returns nix's error, or [`Error::Registration`] if its output does not parse.
     pub(crate) async fn registrations(self, paths: &[StorePath]) -> Result<Vec<NarInfo>, Error> {
-        let arguments = std::iter::once("--dump-db".to_owned());
-        let command = program(
-            "nix-store",
-            arguments.chain(paths.iter().map(ToString::to_string)),
-        );
-        let shown = shown(&command);
-        let (printed, _) = self.run(command).await?;
-        let printed = String::from_utf8_lossy(&printed);
-        NarInfo::registrations(&printed).map_err(|_| Error::Printed {
-            command: shown,
-            what: "registrations",
-            printed: printed.into_owned(),
-        })
+        let dump = async |arguments| {
+            let (printed, _) = self.run(program("nix-store", arguments)).await?;
+            Ok(printed)
+        };
+        NarInfo::registrations(paths, dump).await
     }
 
     /// Returns the NAR of `path` in this machine's store, as `nix-store --dump` writes it. The
