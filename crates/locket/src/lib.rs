@@ -36,8 +36,7 @@
 //! the grant `state`, and `/`, with the grant `unsafe`.
 //!
 //! Each operation of this crate fails with its [`Error`], which classifies itself as transient
-//! ([`Transient`](schema::Transient)), so that `?` converts it to the WIT's
-//! [`schema::Error`] in an export.
+//! ([`schema::Transient`]), so that `?` converts it to the WIT's [`schema::Error`] in an export.
 //!
 //! The bindings compile on every target but call the host only on WebAssembly, so a component's
 //! logic and glue code can be checked and unit-tested natively.

@@ -53,8 +53,8 @@ type Stored = schema::Result<Vec<(host::Envelope, Vec<u8>)>>;
 ///
 /// Each item is the declarations once the kernel stores one that the locket's key signed whose
 /// serial is above the last yielded one, and that or an older one has a format this version
-/// reads ([`newest`]). Each time the kernel answers with nothing to yield, it is asked again for a
-/// serial above the newest it stores. An item is the kernel's error where it fails, which is
+/// reads. Each time the kernel answers with nothing to yield, it is asked again for a serial above
+/// the newest it stores. An item is the kernel's error where it fails, which is
 /// `retry` while it cannot answer; the stream then asks it again. The stream never ends, and the
 /// request to the kernel is kept across polls, so dropping a `next` loses nothing.
 pub struct Declarations {

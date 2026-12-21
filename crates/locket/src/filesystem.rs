@@ -3,7 +3,8 @@
 //!
 //! A component has at most two preopened directories: `/state`, its private directory, with the
 //! grant `state`, and `/`, the host's whole filesystem, with the grant `unsafe`. A path is opened
-//! below the preopened directory that contains it, the longer where both do ([`containing`]).
+//! below the preopened directory that contains it, the longer where both do, by whole
+//! components: `/stateful` is not below `/state`.
 
 use std::path::Path;
 
