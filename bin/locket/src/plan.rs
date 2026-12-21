@@ -47,16 +47,37 @@ pub(crate) fn accounts(
         .collect()
 }
 
+/// The resources the files configure in an account, through one interface of
+/// `locket:infrastructure`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Configured {
+    /// Its machines, through `machine`.
+    Machines(Vec<machine::Machine>),
+    /// Its buckets, through `bucket`.
+    Buckets(Vec<bucket::Bucket>),
+    /// A zone's records, through `dns`.
+    Records(Vec<dns::Record>),
+    /// What the account's settings configure, through `account`.
+    Account,
+}
+
 /// An account's plan for the resources configured in it, or the error its provider returned
 /// instead.
 #[derive(Debug, Clone)]
-pub(crate) struct Planned<S> {
+pub(crate) struct Planned {
     /// The account.
     pub(crate) asked: Account,
     /// The resources configured in it.
-    pub(crate) configured: S,
+    pub(crate) configured: Configured,
     /// The provider's plan, or the error it returned instead.
     pub(crate) plan: schema::Result<Vec<Change>>,
+}
+
+impl Planned {
+    /// Returns the changes of the plan: none if the provider returned an error instead.
+    pub(crate) fn changes(&self) -> &[Change] {
+        self.plan.as_deref().unwrap_or_default()
+    }
 }
 
 /// The providers the operator's kernel asks: the kernel, the components it runs, and the
@@ -83,14 +104,16 @@ impl Providers<'_> {
     }
 
     /// Returns the plan of each account in `configured` for the resources configured in it.
-    pub(crate) async fn plan<S: Resources>(
-        &self,
-        configured: Vec<(Account, S)>,
-    ) -> Vec<Planned<S>> {
+    pub(crate) async fn plan(&self, configured: Vec<(Account, Configured)>) -> Vec<Planned> {
         let mut plans = Vec::with_capacity(configured.len());
         for (asked, configured) in configured {
-            let request = configured.clone().plan(asked.provided());
-            let plan = self.ask(&asked, &request).await;
+            let account = asked.provided();
+            let plan = match configured.clone() {
+                Configured::Machines(machines) => self.ask(&asked, &machines.plan(account)).await,
+                Configured::Buckets(buckets) => self.ask(&asked, &buckets.plan(account)).await,
+                Configured::Records(records) => self.ask(&asked, &records.plan(account)).await,
+                Configured::Account => self.ask(&asked, &().plan(account)).await,
+            };
             plans.push(Planned {
                 asked,
                 configured,
@@ -112,6 +135,18 @@ impl Providers<'_> {
             listed.map(|asked| (asked, Vec::new())).collect();
         resources.extend(configured.clone());
         resources.into_iter().collect()
+    }
+
+    /// Returns each of `configured`, an account and the resources configured in it, as one of
+    /// `kind`'s.
+    fn of<T>(
+        configured: Vec<(Account, T)>,
+        kind: impl Fn(T) -> Configured,
+    ) -> Vec<(Account, Configured)> {
+        let configured = configured.into_iter();
+        configured
+            .map(|(asked, resources)| (asked, kind(resources)))
+            .collect()
     }
 
     /// Returns the access each bucket's writer needs, for each account in `buckets` that
@@ -168,22 +203,37 @@ impl Providers<'_> {
     /// # Errors
     ///
     /// Returns the error of `out`.
-    pub(crate) async fn apply<S: Resources>(
+    pub(crate) async fn apply(
         &self,
-        planned: &Planned<S>,
+        planned: &Planned,
         change: &Change,
         out: &mut (dyn Write + Send),
     ) -> Result<bool> {
         let Planned {
             asked, configured, ..
         } = planned;
-        let request = (configured.clone()).apply(asked.provided(), change.clone());
-        let message = || Message::from(request.clone());
-        self.applied(asked, change, message, out).await
+        let (account, consented) = (asked.provided(), change.clone());
+        let answer = match configured.clone() {
+            Configured::Machines(machines) => {
+                self.ask(asked, &machines.apply(account, consented)).await
+            }
+            Configured::Buckets(buckets) => {
+                self.ask(asked, &buckets.apply(account, consented)).await
+            }
+            Configured::Records(records) => {
+                self.ask(asked, &records.apply(account, consented)).await
+            }
+            Configured::Account => self.ask(asked, &().apply(account, consented)).await,
+        };
+        let (lines, applied) = outcome(asked, change, answer);
+        for line in lines {
+            writeln!(out, "{line}")?;
+        }
+        Ok(applied)
     }
 
     /// Asks the provider of `planned`'s account to plan again and apply `change`, which creates
-    /// or replaces a machine, with `provision`, sending the image returned by `image` as the
+    /// or replaces a machine of `machines`, with `provision`, sending the image returned by `image` as the
     /// stream of each attempt of the request. Writes the outcome to `out` and returns whether the
     /// change was applied.
     ///
@@ -192,15 +242,16 @@ impl Providers<'_> {
     /// Returns the error of `out`.
     pub(crate) async fn create(
         &self,
-        planned: &Planned<Vec<machine::Machine>>,
+        asked: &Account,
+        machines: &[machine::Machine],
         change: &Change,
         provision: machine::Provision,
         image: impl Fn() -> BoxStream<'static, schema::Result<Bytes>>,
         out: &mut (dyn Write + Send),
     ) -> Result<bool> {
         let request = machine::Create {
-            account: planned.asked.provided(),
-            machines: planned.configured.clone(),
+            account: asked.provided(),
+            machines: machines.to_vec(),
             consented: change.clone(),
             provision,
         };
@@ -208,22 +259,6 @@ impl Providers<'_> {
             value: request.clone(),
             streams: vec![image()],
         };
-        self.applied(&planned.asked, change, message, out).await
-    }
-
-    /// Sends the request of `message` to the provider of the account `asked`, which applies
-    /// `change`. Writes the outcome to `out` and returns whether the change was applied.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of `out`.
-    async fn applied<R: Request<Response = Outcome>>(
-        &self,
-        asked: &Account,
-        change: &Change,
-        message: impl Fn() -> Message<R>,
-        out: &mut (dyn Write + Send),
-    ) -> Result<bool> {
         let answer = send(self.kernel, None, &asked.vendor, message, ASK).await;
         let (lines, applied) = outcome(asked, change, answer);
         for line in lines {
@@ -286,19 +321,14 @@ pub(crate) struct Plan {
     pub(crate) running: Option<Declaration>,
     /// The new declaration.
     pub(crate) declaration: Declaration,
-    /// Each machine provider's plan.
-    pub(crate) machines: Vec<Planned<Vec<machine::Machine>>>,
-    /// Each bucket provider's plan.
-    pub(crate) buckets: Vec<Planned<Vec<bucket::Bucket>>>,
-    /// Each account whose provider returned an error for its buckets' access, with the error.
-    pub(crate) unaccessed: Vec<(Account, schema::Error)>,
-    /// Each DNS provider's plan, one per zone.
-    pub(crate) records: Vec<Planned<Vec<dns::Record>>>,
+    /// Each provider's plan, in the order they are applied: the machines', the buckets', each
+    /// zone's records', then the accounts'.
+    pub(crate) planned: Vec<Planned>,
     /// Each zone with a name that points at an edge whose addresses are not yet known, asked
     /// once the hosts have received the declaration and their addresses are known.
-    pub(crate) late_records: Vec<Late>,
-    /// Each account's plan.
-    pub(crate) accounts: Vec<Planned<()>>,
+    pub(crate) late: Vec<Late>,
+    /// Each account whose provider returned an error for its buckets' access, with the error.
+    pub(crate) unaccessed: Vec<(Account, schema::Error)>,
     /// Each account whose machines could not be listed, with the error.
     pub(crate) unlisted: Vec<(Account, schema::Error)>,
 }
@@ -325,8 +355,9 @@ impl Plan {
             .continues(observed.declaration(), &responded)
             .map_err(Refusal::Manifest)?;
         let declared = &prepared.declared;
+        let machines = providers.configured(&MACHINE, &declared.machines);
         let machines = providers
-            .plan(providers.configured(&MACHINE, &declared.machines))
+            .plan(Providers::of(machines, Configured::Machines))
             .await;
         let (listed, unlisted) = providers
             .listed(machines.iter().map(|planned| &planned.asked))
@@ -344,10 +375,10 @@ impl Plan {
                 .filter(|pending| pending.vendor == zone.vendor && pending.account == zone.name);
             pending.map(|pending| pending.name.to_string()).collect()
         };
-        let (late_records, ready): (Vec<_>, Vec<_>) = (addressed.records.clone())
+        let (late, ready): (Vec<_>, Vec<_>) = (addressed.records.clone())
             .into_iter()
             .partition(|(zone, _)| !pending(zone).is_empty());
-        let late_records = late_records.into_iter().map(|(asked, records)| {
+        let late = late.into_iter().map(|(asked, records)| {
             let names = pending(&asked).into_iter();
             let names = names.chain(records.into_iter().map(|record| record.name));
             Late {
@@ -355,26 +386,29 @@ impl Plan {
                 asked,
             }
         });
-        let records = providers.plan(ready).await;
+        let records = providers
+            .plan(Providers::of(ready, Configured::Records))
+            .await;
         let configured = providers.configured(&BUCKET, &declared.buckets);
         let (accessed, unaccessed) = providers.access(&configured).await;
-        let buckets = providers.plan(configured).await;
+        let buckets = providers
+            .plan(Providers::of(configured, Configured::Buckets))
+            .await;
         let mut declaration = (declared.declaration(root, &accessed)).map_err(Refusal::Manifest)?;
         declaration.serial = (observed.declaration()).map_or(1, |running| running.serial + 1);
         let accounted = accounts(providers.command, providers.accounts, &ACCOUNT);
-        let accounts = providers
-            .plan(accounted.into_iter().map(|asked| (asked, ())).collect())
-            .await;
+        let accounted = accounted
+            .into_iter()
+            .map(|asked| (asked, Configured::Account));
+        let accounts = providers.plan(accounted.collect()).await;
+        let planned = [machines, buckets, records, accounts].into_iter().flatten();
         Ok(Plan {
             notes: declared.notes.clone(),
             running: observed.declaration().cloned(),
             declaration,
-            machines,
-            buckets,
+            planned: planned.collect(),
+            late: late.collect(),
             unaccessed,
-            records,
-            late_records: late_records.collect(),
-            accounts,
             unlisted,
         })
     }
@@ -383,7 +417,13 @@ impl Plan {
     /// change that creates it.
     #[must_use]
     pub(crate) fn creates(&self) -> BTreeMap<Name, (&Account, &Change)> {
-        creates(&self.machines)
+        creates(&self.planned)
+    }
+
+    /// Returns each machine provider's plan.
+    pub(crate) fn machines(&self) -> impl Iterator<Item = &Planned> {
+        let machines = |planned: &&Planned| matches!(planned.configured, Configured::Machines(_));
+        self.planned.iter().filter(machines)
     }
 
     /// Returns the platform of the host whose machine `change` creates, which is the platform of
@@ -408,27 +448,21 @@ impl Plan {
     /// or after the declaration is sent.
     #[must_use]
     pub(crate) fn changes(&self) -> bool {
-        let planned =
-            |plan: &schema::Result<Vec<Change>>| plan.as_ref().is_ok_and(|c| !c.is_empty());
         self.declares()
-            || self.machines.iter().any(|planned_| planned(&planned_.plan))
-            || self.buckets.iter().any(|planned_| planned(&planned_.plan))
-            || self.records.iter().any(|planned_| planned(&planned_.plan))
-            || self.accounts.iter().any(|planned_| planned(&planned_.plan))
-            || (self.late_records.iter()).any(|late| !late.consented.is_empty())
+            || self
+                .planned
+                .iter()
+                .any(|planned| !planned.changes().is_empty())
+            || (self.late.iter()).any(|late| !late.consented.is_empty())
     }
 
     /// Returns whether a provider failed to return a plan, a bucket access, or a list of its
     /// machines.
     #[must_use]
     pub(crate) fn failed(&self) -> bool {
-        let failed = |plan: &schema::Result<Vec<Change>>| plan.is_err();
         !self.unlisted.is_empty()
             || !self.unaccessed.is_empty()
-            || self.machines.iter().any(|planned| failed(&planned.plan))
-            || self.buckets.iter().any(|planned| failed(&planned.plan))
-            || self.records.iter().any(|planned| failed(&planned.plan))
-            || self.accounts.iter().any(|planned| failed(&planned.plan))
+            || self.planned.iter().any(|planned| planned.plan.is_err())
     }
 
     /// Returns the confirmation question for the plan, naming each machine it deletes or
@@ -436,10 +470,8 @@ impl Plan {
     #[must_use]
     pub(crate) fn question(&self) -> String {
         let deleted: Vec<String> = self
-            .machines
-            .iter()
-            .filter_map(|planned| planned.plan.as_ref().ok())
-            .flatten()
+            .machines()
+            .flat_map(Planned::changes)
             .filter_map(|change| match change {
                 Change::Delete(resource) | Change::Replace(Update { from: resource, .. }) => {
                     Some(format!("`{}`", resource.name))
@@ -476,11 +508,8 @@ impl fmt::Display for Plan {
         lines.extend(self.unaccessed.iter().map(|(asked, error)| {
             Line::error(format!("failed to get bucket access in {asked}: {error}"))
         }));
-        lines.extend(self.machines.iter().flat_map(planned));
-        lines.extend(self.buckets.iter().flat_map(planned));
-        lines.extend(self.records.iter().flat_map(planned));
-        lines.extend(self.accounts.iter().flat_map(planned));
-        let late = self.late_records.iter();
+        lines.extend(self.planned.iter().flat_map(planned));
+        let late = self.late.iter();
         lines.extend(late.filter(|late| !late.consented.is_empty()).map(|late| {
             let names: Vec<&str> = late.consented.iter().map(String::as_str).collect();
             let text = format!(
@@ -499,7 +528,7 @@ impl fmt::Display for Plan {
 }
 
 /// Returns a line for each change in `planned`, or one line with its provider's error.
-pub(crate) fn planned<S>(planned: &Planned<S>) -> Vec<Line> {
+pub(crate) fn planned(planned: &Planned) -> Vec<Line> {
     let account = planned.asked.to_string();
     match &planned.plan {
         Ok(changes) => changes
@@ -573,15 +602,15 @@ pub(crate) fn mac<'l>(locket: &'l manifest::Locket, host: &Name) -> Option<&'l N
         .map(|guest| &guest.host)
 }
 
-/// Returns each host whose machine one of `machines` creates or replaces, with its account and
-/// the change that creates it.
-pub(crate) fn creates(
-    machines: &[Planned<Vec<machine::Machine>>],
-) -> BTreeMap<Name, (&Account, &Change)> {
-    let planned =
-        (machines.iter()).filter_map(|planned| Some((&planned.asked, planned.plan.as_ref().ok()?)));
-    let created = planned.flat_map(|(asked, changes)| {
-        (changes.iter()).filter_map(move |change| Some((created(change)?, (asked, change))))
+/// Returns each host whose machine one of the machine providers' plans in `planned` creates or
+/// replaces, with its account and the change that creates it.
+pub(crate) fn creates(planned: &[Planned]) -> BTreeMap<Name, (&Account, &Change)> {
+    let machines = planned.iter();
+    let machines = machines.filter(|planned| matches!(planned.configured, Configured::Machines(_)));
+    let created = machines.flat_map(|planned| {
+        let asked = &planned.asked;
+        let changes = planned.changes().iter();
+        changes.filter_map(move |change| Some((created(change)?, (asked, change))))
     });
     created.collect()
 }

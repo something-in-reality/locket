@@ -37,7 +37,7 @@ use schema::declaration::{self, Component, Declaration, Envelope, Platform};
 use schema::interface::nix::COPY;
 use schema::kernel::Status;
 use schema::nix::{Add, Missing, StorePath};
-use schema::provider::{Change, Resources, machine};
+use schema::provider::{Change, machine};
 use schema::{Event as _, Name, Transient as _, native};
 use tokio::time::Instant;
 use tokio_util::io::ReaderStream;
@@ -47,7 +47,7 @@ use crate::line::{Line, elapsed};
 use crate::nix::Nix;
 use crate::operator::{self, ASK, HANDED, REACH, reached, retried, send};
 use crate::operator::{Local, Running};
-use crate::plan::{self, Late, Plan, Planned, Providers};
+use crate::plan::{self, Configured, Late, Plan, Planned, Providers};
 use crate::watch::{self, QUIET, Tables};
 use crate::{Address, Exit, Machine, Operator, Refusal, Within, key};
 
@@ -331,11 +331,10 @@ impl Deploy<'_> {
             self.ask().await?;
         }
         let mut lost = BTreeSet::new();
-        let machines = self.plan.machines.clone();
+        let (machines, others): (Vec<Planned>, Vec<Planned>) = (self.plan.planned.iter().cloned())
+            .partition(|planned| matches!(planned.configured, Configured::Machines(_)));
         let mut failed = !self.create(&machines, &mut lost, out).await?;
-        failed |= !applied(self.providers, &self.plan.buckets, out).await?;
-        failed |= !applied(self.providers, &self.plan.records, out).await?;
-        failed |= !applied(self.providers, &self.plan.accounts, out).await?;
+        failed |= !applied(self.providers, &others, out).await?;
         if signs {
             let serial = self.plan.declaration.serial;
             let line = Line::status("Signing", format!("declaration (serial {serial})"));
@@ -370,7 +369,7 @@ impl Deploy<'_> {
             .into_iter()
             .partition(|host| self.mac(host).is_some());
         self.refused(&refused, out)?;
-        for late in self.plan.late_records.clone() {
+        for late in self.plan.late.clone() {
             failed |= !self.records(&late, out).await?;
         }
         let builders = (declaration.builders.iter())
@@ -486,13 +485,13 @@ impl Deploy<'_> {
     /// Returns the error of `out`.
     async fn create(
         &mut self,
-        machines: &[Planned<Vec<machine::Machine>>],
+        machines: &[Planned],
         lost: &mut BTreeSet<Name>,
         out: &mut (dyn Write + Send),
     ) -> Result<bool> {
         let changes = machines.iter().flat_map(|planned| {
-            let changes = planned.plan.as_deref().unwrap_or_default();
-            changes.iter().map(move |change| (planned, change))
+            let changes = planned.changes().iter();
+            changes.map(move |change| (planned, change))
         });
         let platforms: BTreeSet<Platform> = (changes.clone())
             .filter_map(|(_, change)| self.plan.image(change))
@@ -512,7 +511,9 @@ impl Deploy<'_> {
         }
         let credentials = &self.prepared.declared.credentials;
         for (planned, change) in changes {
-            let Some(host) = plan::created(change) else {
+            let (Some(host), Configured::Machines(configured)) =
+                (plan::created(change), &planned.configured)
+            else {
                 all &= self.providers.apply(planned, change, out).await?;
                 continue;
             };
@@ -527,8 +528,9 @@ impl Deploy<'_> {
                 credential: credential.clone(),
             };
             let stream = || read(image);
+            let asked = &planned.asked;
             if !(self.providers)
-                .create(planned, change, provision, stream, out)
+                .create(asked, configured, change, provision, stream, out)
                 .await?
             {
                 all = false;
@@ -546,12 +548,12 @@ impl Deploy<'_> {
     /// # Errors
     ///
     /// Returns the error of `out`.
-    async fn late<S: Resources>(
+    async fn late(
         &self,
         late: &Late,
-        configured: S,
+        configured: Configured,
         out: &mut (dyn Write + Send),
-    ) -> Result<(Planned<S>, bool)> {
+    ) -> Result<(Planned, bool)> {
         let asked = &late.asked;
         writeln!(out, "{}", Line::status("Planning", asked.to_string()))?;
         let planned = self.providers.plan(vec![(asked.clone(), configured)]).await;
@@ -590,7 +592,7 @@ impl Deploy<'_> {
     ///
     /// Returns the error of `out`.
     async fn records(&self, late: &Late, out: &mut (dyn Write + Send)) -> Result<bool> {
-        let machines = self.plan.machines.iter().map(|planned| &planned.asked);
+        let machines = self.plan.machines().map(|planned| &planned.asked);
         let (listed, _) = self.providers.listed(machines).await;
         let reported = self.observed.addresses();
         let addresses = plan::addresses(&reported, &self.answered, &listed);
@@ -607,7 +609,8 @@ impl Deploy<'_> {
             }
         };
         let records = addressed.records.get(&late.asked).cloned();
-        let (planned, consented) = self.late(late, records.unwrap_or_default(), out).await?;
+        let records = Configured::Records(records.unwrap_or_default());
+        let (planned, consented) = self.late(late, records, out).await?;
         Ok(applied(self.providers, &[planned], out).await? && consented)
     }
 
@@ -747,14 +750,14 @@ impl Deploy<'_> {
 /// # Errors
 ///
 /// Returns the error of `out`.
-async fn applied<S: Resources>(
+async fn applied(
     providers: Providers<'_>,
-    plans: &[Planned<S>],
+    plans: &[Planned],
     out: &mut (dyn Write + Send),
 ) -> Result<bool> {
     let mut all = true;
     for planned in plans {
-        for change in planned.plan.as_deref().unwrap_or_default() {
+        for change in planned.changes() {
             all &= providers.apply(planned, change, out).await?;
         }
     }
@@ -910,12 +913,9 @@ mod tests {
                 serial,
                 ..schema::test::declaration()
             },
-            machines: Vec::new(),
-            buckets: Vec::new(),
+            planned: Vec::new(),
+            late: Vec::new(),
             unaccessed: Vec::new(),
-            records: Vec::new(),
-            late_records: Vec::new(),
-            accounts: Vec::new(),
             unlisted: Vec::new(),
         }
     }
