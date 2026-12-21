@@ -1,17 +1,19 @@
 //! Where a member keeps bodies, through `object_store`: the locket's bucket when the declaration
 //! names one, which the primary writes and every member reads, and otherwise each member's own
-//! disk.
+//! disk, the directory `bodies` in the instance's directory.
 //!
 //! A body is written to `staging/<host>/<n>` while it is hashed, then moved to `bodies/<hash>`
 //! once the store holds it. A body the store no longer holds is deleted ([`Bodies::sweep`]). Moving
 //! a body into place and deleting one are each done under [`Bodies::lock`], with the store's state
 //! read under it, so that a body the store keeps again is never deleted.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytes::BytesMut;
 use futures::{StreamExt as _, TryStreamExt as _};
+use object_store::local::LocalFileSystem;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt as _, PutPayload, WriteMultipart};
 use parking_lot::Mutex;
@@ -37,13 +39,20 @@ const PARTS: usize = 2;
 /// place or deleting one is ordered across them.
 pub(crate) struct Bodies {
     host: Name,
-    disk: Arc<dyn ObjectStore>,
+    /// The member's disk, where the declaration names no bucket.
+    disk: Mutex<Disk>,
     /// The store of the last bucket the declaration named, by its URL.
     bucket: Mutex<Option<(String, Arc<dyn ObjectStore>)>>,
     /// The number of the next staged body.
     staged: AtomicU64,
     /// Locked while a body is moved into place or deleted.
     moving: tokio::sync::Mutex<()>,
+}
+
+/// A member's disk: a directory, opened as it is first used, or a store in its place.
+pub(crate) enum Disk {
+    Directory(PathBuf),
+    Store(Arc<dyn ObjectStore>),
 }
 
 /// The store a declaration keeps bodies in.
@@ -69,10 +78,10 @@ fn path(hash: &Hash) -> Path {
 impl Bodies {
     /// Returns the bodies of the member on `host`, kept on `disk` unless the declaration names a
     /// bucket.
-    pub(crate) fn new(host: Name, disk: Arc<dyn ObjectStore>) -> Bodies {
+    pub(crate) fn new(host: Name, disk: Disk) -> Bodies {
         Bodies {
             host,
-            disk,
+            disk: Mutex::new(disk),
             bucket: Mutex::new(None),
             staged: AtomicU64::new(0),
             moving: tokio::sync::Mutex::new(()),
@@ -83,11 +92,12 @@ impl Bodies {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Store`] for a bucket `object_store` cannot reach.
+    /// Returns [`Error::Store`] for a bucket `object_store` cannot reach, and for a disk whose
+    /// directory cannot be created or opened.
     pub(crate) fn place(&self, declaration: &Declaration, kernel: &Handle) -> Result<Place> {
         let Some(bucket) = &declaration.bucket else {
             return Ok(Place {
-                store: Arc::clone(&self.disk),
+                store: self.disk()?,
                 shared: false,
             });
         };
@@ -106,6 +116,23 @@ impl Bodies {
             store,
             shared: true,
         })
+    }
+
+    /// Returns the member's disk, opening its directory, which it creates, on first use.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Store`] if the directory cannot be created or opened.
+    fn disk(&self) -> Result<Arc<dyn ObjectStore>> {
+        let mut disk = self.disk.lock();
+        let directory = match &*disk {
+            Disk::Store(store) => return Ok(Arc::clone(store)),
+            Disk::Directory(directory) => directory.clone(),
+        };
+        crate::blocking(|| std::fs::create_dir_all(&directory))?;
+        let store: Arc<dyn ObjectStore> = Arc::new(LocalFileSystem::new_with_prefix(&directory)?);
+        *disk = Disk::Store(Arc::clone(&store));
+        Ok(store)
     }
 
     /// Returns the staging directory of this member.
@@ -358,7 +385,7 @@ mod tests {
     #[tokio::test]
     async fn a_body_is_staged_named_by_its_hash_and_read_back_verified() {
         let disk = Arc::new(InMemory::new());
-        let bodies = Bodies::new(Name::from_static("cloud"), disk.clone());
+        let bodies = Bodies::new(Name::from_static("cloud"), Disk::Store(disk.clone()));
         let place = Place {
             store: disk.clone(),
             shared: false,
@@ -399,7 +426,7 @@ mod tests {
             ..ThrottleConfig::default()
         };
         let store = Arc::new(ThrottledStore::new(InMemory::new(), slow));
-        let bodies = Bodies::new(Name::from_static("cloud"), store.clone());
+        let bodies = Bodies::new(Name::from_static("cloud"), Disk::Store(store.clone()));
         let place = Place {
             store,
             shared: false,
@@ -439,7 +466,7 @@ mod tests {
         let (kept, other) = (Hash::of(b"body"), Hash::of(b"other"));
         store.hold(0, &[kept]).expect("kept");
         let disk = Arc::new(InMemory::new());
-        let bodies = Bodies::new(Name::from_static("cloud"), disk.clone());
+        let bodies = Bodies::new(Name::from_static("cloud"), Disk::Store(disk.clone()));
         let place = Place {
             store: disk.clone(),
             shared: false,

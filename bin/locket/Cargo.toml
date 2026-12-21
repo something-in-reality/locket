@@ -27,8 +27,6 @@ manifest.workspace = true
 # The operator's endpoint, which its kernel is built on.
 net.workspace = true
 database.workspace = true
-# The operator's database keeps its bodies in memory.
-object_store.workspace = true
 ssh.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true

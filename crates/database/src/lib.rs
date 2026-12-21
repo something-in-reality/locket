@@ -35,8 +35,6 @@
 //! Registering the database of a host's kernel:
 //!
 //! ```no_run
-//! use std::sync::Arc;
-//!
 //! use database::Database;
 //! use identity::{Credential, Host};
 //! use kernel::{Directories, Kernel};
@@ -47,9 +45,8 @@
 //! #     endpoint: net::Endpoint,
 //! #     directories: Directories,
 //! # ) -> Result<(), Box<dyn std::error::Error>> {
-//! let disk = Arc::new(object_store::memory::InMemory::new());
 //! let kernel = Kernel::host(credential, endpoint, directories)
-//!     .native(native::DATABASE, |kernel| Database::new(kernel, disk))
+//!     .native(native::DATABASE, Database::new)
 //!     .start()
 //!     .await?;
 //! let database = kernel.native::<Database>(&native::DATABASE);
@@ -88,7 +85,7 @@ pub use admit::Invalid;
 pub use client::{Client, Contents, Items};
 pub use error::{Error, Failed, Refused};
 
-use bodies::Bodies;
+use bodies::{Bodies, Disk};
 use member::Member;
 
 /// A member's log as its store holds it, for a simulation to check the database's rules.
@@ -161,15 +158,32 @@ impl Shared {
 }
 
 impl Database {
-    /// Returns the database of the kernel that `kernel` reaches, which keeps its store in the
-    /// kernel's directory for it and, when the locket has no bucket, its bodies in `disk`. It
-    /// applies each declaration the kernel applies, and runs the primary or a follower while one
-    /// makes its host one.
+    /// Returns the database of the kernel that `kernel` reaches. It applies each declaration the
+    /// kernel applies, and runs the primary or a follower while one makes its host one. A member
+    /// keeps its store in `store` in its directory ([`Handle::directory`]) and, when the locket
+    /// has no bucket, its bodies in `bodies` there.
     ///
     /// # Panics
     ///
     /// Panics outside a tokio runtime.
-    pub fn new(kernel: Handle, disk: Arc<dyn ObjectStore>) -> Database {
+    pub fn new(kernel: Handle) -> Database {
+        let disk = Disk::Directory(kernel.directory().join("bodies"));
+        Database::on(kernel, disk)
+    }
+
+    /// Returns the database of the kernel that `kernel` reaches, as [`Database::new`] does, but
+    /// keeping its bodies on `disk` instead of in its directory, as a simulation's hosts do.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside a tokio runtime.
+    pub fn with_disk(kernel: Handle, disk: Arc<dyn ObjectStore>) -> Database {
+        Database::on(kernel, Disk::Store(disk))
+    }
+
+    /// Returns the database of the kernel that `kernel` reaches, which keeps its bodies on
+    /// `disk`.
+    fn on(kernel: Handle, disk: Disk) -> Database {
         let host = match kernel.site() {
             Site::Host(host) => Some(host.clone()),
             Site::Operator => None,
@@ -290,7 +304,7 @@ mod tests {
             state: directory.join("state"),
         };
         let kernel = Kernel::host(credential, endpoint, directories)
-            .native(native::DATABASE, |kernel| Database::new(kernel, disk))
+            .native(native::DATABASE, |kernel| Database::with_disk(kernel, disk))
             .start()
             .await
             .expect("the kernel starts");

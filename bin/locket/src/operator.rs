@@ -7,15 +7,14 @@
 //! subscriptions has [`REACH`] to complete ([`reached`]).
 //!
 //! The operator's kernel runs the database as its native component `database` ([`Local`]), a
-//! client of the members that keeps its bodies in memory and none of the database, so any number
-//! of commands can run at once. Only a deploy takes the lock on the locket's state
+//! client of the members that keeps none of the database, so any number of commands can run at
+//! once. Only a deploy takes the lock on the locket's state
 //! ([`Operator::lock`]), so one deploy runs at a time.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
@@ -26,7 +25,6 @@ use futures::TryStreamExt as _;
 use identity::{Id, Locket, RelayUrl, Root, Seed};
 use kernel::{Directories, Kernel, Message};
 use manifest::HostFile;
-use object_store::memory::InMemory;
 use schema::database::{Database as _, Expected, Offset, Topic};
 use schema::declaration::{Component, Declaration, Envelope, Signed};
 use schema::kernel::{Declare, Declared};
@@ -250,8 +248,8 @@ impl<'a> Operator<'a> {
         })
     }
 
-    /// Starts the operator's kernel running `components` of the release and the database. The
-    /// database keeps bodies in memory, and the kernel takes no lock.
+    /// Starts the operator's kernel running `components` of the release and the database, which
+    /// keeps nothing on disk. The kernel takes no lock.
     ///
     /// # Errors
     ///
@@ -264,9 +262,8 @@ impl<'a> Operator<'a> {
         let relay = self.address.relay.clone();
         let bound = (self.machine.kernels)(name, self.seed(), relay, components, directories);
         let builder = bound.await.context("failed to bind the endpoint")?;
-        let builder = (builder.release(&release.components)).native(native::DATABASE, |kernel| {
-            Database::new(kernel, Arc::new(InMemory::new()))
-        });
+        let builder =
+            (builder.release(&release.components)).native(native::DATABASE, Database::new);
         let kernel = builder
             .start()
             .await

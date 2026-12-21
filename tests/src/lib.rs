@@ -64,7 +64,6 @@ use http_body_util::Full;
 use identity::{Credential, EndpointId, Names, RelayUrl, Root, Seed};
 use kernel::{Directories, Kernel, Message};
 use manifest::{Evaluation, Locket, SecretFile};
-use object_store::memory::InMemory;
 use parking_lot::{Mutex, MutexGuard};
 use rustls::pki_types::{CertificateDer, ServerName};
 use schema::certificate::Certificate;
@@ -776,9 +775,7 @@ impl Command {
         };
         let building = (self.kernels())(locket.clone(), seed, relay, components, directories);
         let builder = building.await.expect("the endpoint binds");
-        let builder = builder.native(native::DATABASE, |kernel| {
-            Database::new(kernel, Arc::new(InMemory::new()))
-        });
+        let builder = builder.native(native::DATABASE, Database::new);
         let kernel = builder.start().await.expect("the operator's kernel starts");
         let database = kernel.native::<Database>(&native::DATABASE);
         let database = database.expect("the kernel runs the database").clone();
@@ -1721,9 +1718,7 @@ impl Sim {
             state: directory.join("state"),
         };
         let kernel = Kernel::host(credential, endpoint, directories)
-            .native(native::DATABASE, |kernel| {
-                Database::new(kernel, Arc::new(InMemory::new()))
-            })
+            .native(native::DATABASE, Database::new)
             .clock(self.hosts.clock)
             .seed(self.seed)
             .ordered()

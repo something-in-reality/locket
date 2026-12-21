@@ -330,7 +330,7 @@ impl Hosts {
         };
         let disk = Arc::new(self.store(host));
         let kernel = Kernel::host(credential, endpoint, directories)
-            .native(native::DATABASE, |kernel| Database::new(kernel, disk))
+            .native(native::DATABASE, |kernel| Database::with_disk(kernel, disk))
             .release(&self.release)
             .proc(programs)
             .clock(self.clock.skewed(self.skew(host)))
