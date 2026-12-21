@@ -18,6 +18,7 @@ use locket::schema::declaration::Declaration;
 use locket::schema::edge::{self, HTTP, Table};
 use locket::schema::{Error, Event, Hostname, Name, Report, Result, setting};
 use locket::{Followed, Topic};
+use wasip3::sockets::ip_name_lookup::resolve_addresses;
 
 use crate::certificates::{self, Key};
 use crate::egress::Tokens;
@@ -37,6 +38,11 @@ const SOONEST: Duration = Duration::from_secs(60);
 
 /// The longest the orderer waits before it looks at its certificates again.
 const LOOK: Duration = Duration::from_secs(60 * 60);
+
+/// The wait before the orderer looks again at a name that is due but resolves to no address: a
+/// minute. A CA resolves the name before it validates the challenge, so an order placed before the
+/// name's records exist fails.
+const UNRESOLVED: Duration = Duration::from_secs(60);
 
 /// The waits after the failed orders of a name, one after each failure in a row: a quarter of an
 /// hour, doubled with each further failure, up to a day.
@@ -255,8 +261,11 @@ struct Orders {
 }
 
 impl Orders {
-    /// Orders each certificate of `served`'s table that is due and not waiting after a failure,
-    /// and publishes its chain. Returns when the next one is due.
+    /// Orders each certificate of `served`'s table that is due, not waiting after a failure, and
+    /// whose name resolves, and publishes its chain. A name that resolves to no address, such as
+    /// one whose records a deploy writes once the hosts have the declaration, is not ordered: it is
+    /// looked at again after [`UNRESOLVED`], and its wait after failed orders is unchanged.
+    /// Returns when the next one is due.
     async fn order(&mut self, served: &Served) -> SystemTime {
         let mut wake = SystemTime::now() + LOOK;
         for name in served.table.names() {
@@ -278,6 +287,10 @@ impl Orders {
             let due = due(certificates::renewal(chain.as_ref(), &key), again);
             if due > SystemTime::now() {
                 wake = wake.min(due);
+                continue;
+            }
+            if !resolves(name).await {
+                wake = wake.min(SystemTime::now() + UNRESOLVED);
                 continue;
             }
             match self.issue(name, &key).await {
@@ -329,6 +342,13 @@ impl Orders {
         let account = self.account.as_ref().expect("the account is open");
         Ok(acme::order(account, name, key).await?)
     }
+}
+
+/// Returns whether `name` resolves to an address, as a CA resolves it before it validates the
+/// challenge of its order.
+async fn resolves(name: &Hostname) -> bool {
+    let resolved = resolve_addresses(name.as_str().to_owned()).await;
+    resolved.is_ok_and(|addresses| !addresses.is_empty())
 }
 
 /// Waits until `followed` has read `appended`, the offset of an event the orderer appended, or

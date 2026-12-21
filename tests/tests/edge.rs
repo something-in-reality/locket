@@ -25,7 +25,7 @@ use schema::kernel::Diagnostic;
 use schema::test::{CLOUD, GUEST, HOSTNAME, SITE};
 use schema::{Event as _, Hostname, Name};
 use tests::acme::{self, First};
-use tests::{Sim, Tcp, each_seed, installed};
+use tests::{Sim, Tcp, each_seed, installed, locket};
 
 /// A module's hostname.
 const MAIL: Hostname = Hostname::from_static("mail.example.org");
@@ -161,6 +161,22 @@ fn a_certificate_is_ordered_once_per_name_by_the_first_edge() {
             .map(|record| record.author.to_string())
             .collect();
         assert_eq!(authors, ["component:edge@cloud"]);
+    });
+}
+
+#[test]
+fn a_name_whose_records_a_deploy_writes_late_is_ordered_once_it_resolves_and_no_order_fails() {
+    each_seed(async || {
+        // The canonical locket's edge is a machine the deploy creates, so its zone is late: the
+        // deploy writes its records once the hosts have the declaration.
+        let sim = Sim::new(locket()).await;
+        certified(&sim, &HOSTNAME).await;
+        let records = sim.records(&Diagnostic::TOPIC).await.into_iter();
+        let lines = records.filter_map(|record| record.decode::<Diagnostic>().ok()?.value);
+        let failed: Vec<String> = (lines.map(|diagnostic| diagnostic.line))
+            .filter(|line| line.starts_with("failed to order"))
+            .collect();
+        assert_eq!(failed, Vec::<String>::new());
     });
 }
 

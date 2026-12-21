@@ -442,8 +442,10 @@ behind a PROXY v2 header where the module's `serve` asks for one (with the SSL T
 TLS), to the edge of the module's host
 through `locket:edge`, which connects to the port on its loopback address. The first edge is the one
 ACME client: it orders each hostname's certificate over TLS-ALPN-01, any edge carrying the CA's
-connection to it, and publishes the chain. A name whose order failed is ordered again after a
-wait that doubles with each failure in a row, which the instance keeps in memory. Each
+connection to it, and publishes the chain. It orders a name only once the name resolves, and
+looks again a minute later while it does not, so a name whose records a deploy writes late fails
+no order. A name whose order failed is ordered again after a wait that doubles with each failure
+in a row, which the instance keeps in memory. Each
 certificate's key is derived from the locket's key by the command and sealed to every edge and to
 the host whose modules serve the name,
 whose edge writes the key and chain to files and whose `certificate.restartUnits` restart on
