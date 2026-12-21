@@ -6,9 +6,10 @@
 //! signed with ES256 by the key it names (a new account's `jwk` or an account's `kid`), for the
 //! URL it is sent to, with a nonce the stand-in issued and no request has used. It accepts a
 //! request for an order only from the account that placed it, and a finalization only if the CSR
-//! requests the order's name and nothing else. It validates TLS-ALPN-01 against the edges'
-//! addresses on port 443 as a CA does, connecting from the internet over the simulation's network,
-//! and retrying for [`VALIDATING`]. It issues certificates from a CA whose Ed25519 key is derived
+//! requests the order's name and nothing else. It validates TLS-ALPN-01 as a CA does: it resolves
+//! the order's name once on the internet, where the locket's names are the records its providers
+//! wrote, and connects to port 443 of each address over the simulation's network, retrying for
+//! [`VALIDATING`]. It issues certificates from a CA whose Ed25519 key is derived
 //! from the simulation's seed, so a chain depends only on the seed and the request, and a client
 //! trusts it at the test locket's time ([`Trusted`]). The same CA issues the certificate of the
 //! internet's services (`Directory::server`), which the edge trusts through its setting `roots`.
@@ -319,16 +320,12 @@ enum Signer {
     Account(usize),
 }
 
-/// The addresses a challenge is validated against: the edges' addresses on port 443.
-type Validating = Arc<dyn Fn() -> Vec<SocketAddr> + Send + Sync>;
-
 /// The stand-in for the ACME directory at [`ACME`].
 pub struct Directory {
     ca: CertifiedIssuer<'static, KeyPair>,
     /// The key of the internet's services, whose certificate the CA issues.
     served: KeyPair,
     first: First,
-    validating: Mutex<Validating>,
     inner: Mutex<Inner>,
 }
 
@@ -479,8 +476,7 @@ fn thumbprint(jwk: &Value) -> String {
 }
 
 impl Directory {
-    /// Creates the stand-in with a CA key derived from `seed`. It validates challenges against
-    /// no address until it is told the edges' (`Directory::validate_with`).
+    /// Creates the stand-in with a CA key derived from `seed`.
     ///
     /// # Panics
     ///
@@ -502,20 +498,8 @@ impl Directory {
             ca,
             served: ed25519_key(seed, "internet"),
             first,
-            validating: Mutex::new(Arc::new(Vec::new)),
             inner: Mutex::new(Inner::default()),
         }
-    }
-
-    /// Validates each challenge from now on against the addresses `addresses` returns at the
-    /// time.
-    pub(crate) fn validate_with(&self, addresses: Validating) {
-        *self.validating.lock() = addresses;
-    }
-
-    /// Validates each challenge from now on against `addresses` only.
-    pub fn validate_at(&self, addresses: Vec<SocketAddr>) {
-        self.validate_with(Arc::new(move || addresses.clone()));
     }
 
     /// Returns the CA's certificate.
@@ -745,9 +729,10 @@ impl Directory {
         format!("{}{}", certificate.pem(), self.ca.pem())
     }
 
-    /// Validates the TLS-ALPN-01 challenge of the order `index` against the validation addresses
-    /// from `internet`, retrying for [`VALIDATING`]. The challenge is valid once an address presents a
-    /// certificate whose `acmeIdentifier` contains the digest of the key authorization.
+    /// Validates the TLS-ALPN-01 challenge of the order `index` from `internet`, as a CA does: it
+    /// resolves the order's name once, and connects to port 443 of each of its addresses,
+    /// retrying for [`VALIDATING`]. A name that resolves to nothing is invalid at once. The challenge is valid once an address presents a certificate whose
+    /// `acmeIdentifier` contains the digest of the key authorization.
     async fn validate(self: Arc<Self>, index: usize, internet: Internet) {
         let (name, authorization) = {
             let inner = self.inner.lock();
@@ -756,11 +741,12 @@ impl Directory {
             (order.name.clone(), format!("{}.{thumbprint}", order.token))
         };
         let expected = digest(&SHA256, authorization.as_bytes());
-        let addresses = (self.validating.lock())();
+        let addresses = internet.vendors.resolve(&name).unwrap_or_default();
         let deadline = tokio::time::Instant::now() + VALIDATING;
         let mut valid = false;
-        while !valid && tokio::time::Instant::now() < deadline {
+        while !valid && !addresses.is_empty() && tokio::time::Instant::now() < deadline {
             for &address in &addresses {
+                let address = SocketAddr::new(address, 443);
                 if let Ok(answered) = answered(&internet.net, address, &name).await
                     && answered == expected.as_ref()
                 {

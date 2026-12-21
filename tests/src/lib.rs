@@ -27,7 +27,8 @@
 //!
 //! The kernels' `wasi:sockets` reach a network in memory ([`kernel::Network`]), on which each host
 //! has its addresses and its own loopback, and the internet's services answer at [`SERVICES`]
-//! over TLS from the ACME directory's CA. A test connects to a host as a client on the internet ([`Sim::connect`],
+//! over TLS from the ACME directory's CA. A name resolves as the records the locket's providers
+//! wrote give it ([`Dns`]). A test connects to a name as a client on the internet ([`Sim::https`],
 //! [`Sim::tcp`]) and listens on a host's loopback as its service ([`Sim::backend`]).
 
 pub mod acme;
@@ -72,7 +73,7 @@ use schema::database::{Database as _, Offset, Put, Record, Start, Subscription, 
 use schema::declaration::{Declaration, Envelope, Platform, Signed};
 use schema::kernel::{Declare, Diagnostic, State, Status};
 use schema::nix::{Attempt, Build, Switch};
-use schema::{Event, Name, Placement, Principal, Site, TopicName};
+use schema::{Event, Hostname, Name, Placement, Principal, Site, TopicName};
 use schema::{Request, native};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio_rustls::TlsConnector;
@@ -498,20 +499,6 @@ impl Builder {
             vendors: Arc::clone(&vendors),
             net,
         });
-        let edges: Vec<Name> = (configured.hosts.iter())
-            .filter(|(_, host)| host.roles.contains(&manifest::Role::Edge))
-            .map(|(name, _)| name.clone())
-            .collect();
-        let validated = Arc::downgrade(&hosts);
-        vendors.acme.validate_with(Arc::new(move || {
-            let Some(hosts) = validated.upgrade() else {
-                return Vec::new();
-            };
-            let addresses = edges.iter().flat_map(|edge| hosts.addresses(edge));
-            addresses
-                .map(|address| SocketAddr::new(address, 443))
-                .collect()
-        }));
         hosts.internet.clone().serve(&hosts.tasks);
         nix.root(&machine, root.clone());
         let command = Command {
@@ -1405,50 +1392,42 @@ impl Sim {
         wasmtime_wasi::HostWallClock::now(&self.hosts.clock)
     }
 
-    /// Sends `request` to the edge's HTTPS port for the name in its authority, once the edge
-    /// presents a certificate for that name issued by the ACME directory's CA ([`Tcp::tls`]).
-    /// Returns the response.
+    /// Sends `request` to the HTTPS port of the name in its authority, as a client on the
+    /// internet ([`Sim::tcp`]), once the edge presents a certificate for that name issued by the
+    /// ACME directory's CA ([`Tcp::tls`]). Returns the response.
     ///
     /// # Panics
     ///
     /// Panics if the request names no host, the edge does not present such a certificate within
     /// [`WAIT`], or the edge does not respond.
     pub async fn https(&self, request: http::Request<Bytes>) -> http::Response<Bytes> {
-        let name = request
-            .uri()
-            .host()
-            .expect("a request names its host")
-            .to_owned();
-        let tls = self.until(async || self.tcp(443).await.tls(&name).await.ok());
+        let name = request.uri().host().expect("a request names its host");
+        let tls = self.until(async || self.connected(name, 443).await.tls(name).await.ok());
         tls.await.request(request).await
     }
 
-    /// Connects to port `port` of the first edge of the running declaration, as a client on the
-    /// internet, once it is listening ([`Sim::connect`]).
+    /// Connects to port `port` of `name` as a client on the internet: resolves the name, as the
+    /// records the locket's providers wrote give it, and connects to the first of its addresses
+    /// at which something listens, once one does.
     ///
     /// # Panics
     ///
-    /// Panics if the locket has no edge, or nothing listens on the port within [`WAIT`].
-    pub async fn tcp(&self, port: u16) -> Tcp {
-        let declaration = self.declaration();
-        let edge = declaration.edges.first().expect("the locket has an edge");
-        let address = self.hosts.addresses(edge).into_iter().next();
-        let address = address.expect("an edge has an address");
-        self.connect(SocketAddr::new(address, port)).await
+    /// Panics if the name resolves to no address at which something listens on the port within
+    /// [`WAIT`].
+    pub async fn tcp(&self, name: &Hostname, port: u16) -> Tcp {
+        self.connected(name.as_str(), port).await
     }
 
-    /// Connects to `address` from [`CLIENT`], a client on the internet, once something listens
-    /// there, and returns the connection.
-    ///
-    /// # Panics
-    ///
-    /// Panics if nothing listens at `address` within [`WAIT`].
-    pub async fn connect(&self, address: SocketAddr) -> Tcp {
+    /// Connects to port `port` of the name `name`, as [`Sim::tcp`] does.
+    async fn connected(&self, name: &str, port: u16) -> Tcp {
         let net = &self.hosts.internet.net;
-        let connected = self
-            .until(async || net.connect(CLIENTS, address).ok())
-            .await;
-        Tcp::new(connected, self.trusted())
+        let connected = self.until(async || {
+            let addresses = self.vendors.resolve(name).ok()?.into_iter();
+            let mut connected =
+                addresses.map(|address| net.connect(CLIENTS, SocketAddr::new(address, port)));
+            connected.find_map(Result::ok)
+        });
+        Tcp::new(connected.await, self.trusted())
     }
 
     /// Returns a verifier for certificates issued by the ACME directory's CA.
@@ -1856,7 +1835,7 @@ impl fmt::Debug for Held {
     }
 }
 
-/// A connection on the simulation's network, either from a client to the edge ([`Sim::connect`])
+/// A connection on the simulation's network, either from a client to the edge ([`Sim::tcp`])
 /// or from the edge to a module's service ([`Sim::backend`]). It runs over TLS once [`Tcp::tls`]
 /// opens it.
 pub struct Tcp {

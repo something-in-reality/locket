@@ -374,6 +374,24 @@ impl Cloudflare {
         }
     }
 
+    /// Returns the addresses `name` resolves to in the account: the contents of its `A` and `AAAA`
+    /// records in a zone of the account that contains it.
+    pub(crate) fn resolve(&self, name: &str) -> Vec<IpAddr> {
+        let zoned = |record: &Value| {
+            self.zones.iter().any(|(id, zone)| {
+                let within = name == zone || name.ends_with(&format!(".{zone}"));
+                record["zone_id"] == *id && within
+            })
+        };
+        let addressed = self.records.iter().filter(|record| {
+            record["name"] == name
+                && ["A", "AAAA"].contains(&record["type"].as_str().unwrap_or_default())
+        });
+        let addressed = addressed.filter(|record| zoned(record));
+        let addresses = addressed.filter_map(|record| record["content"].as_str()?.parse().ok());
+        addresses.collect()
+    }
+
     /// Returns what the account contains, which only a write changes: its zones, their records,
     /// and the zone's settings and bot management.
     #[must_use]

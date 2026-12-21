@@ -123,7 +123,7 @@ fn an_apps_hostname_is_served_over_https() {
         let answered = (response.status(), &response.body()[..]);
         assert_eq!(answered, (StatusCode::OK, ASKED.as_bytes()));
         let certificate = certified(&sim, &HOSTNAME).await;
-        let tls = sim.tcp(443).await.tls(HOSTNAME.as_str()).await;
+        let tls = sim.tcp(&HOSTNAME, 443).await.tls(HOSTNAME.as_str()).await;
         let presented = tls.expect("the edge answers TLS").presented().cloned();
         assert_eq!(presented, Some(acme::leaf(&certificate.chain)));
     });
@@ -169,7 +169,12 @@ fn a_certificate_with_a_third_left_is_ordered_again() {
     each_seed(async || {
         let sim = Sim::builder(installed()).acme(First::Ending).start().await;
         let renewed = async || {
-            let tls = sim.tcp(443).await.tls(HOSTNAME.as_str()).await.ok()?;
+            let tls = sim
+                .tcp(&HOSTNAME, 443)
+                .await
+                .tls(HOSTNAME.as_str())
+                .await
+                .ok()?;
             let issued = sim.acme().issued();
             let presented = tls.presented()?;
             (issued.len() == 2 && *presented == acme::leaf(&issued[1])).then_some(())
@@ -185,9 +190,8 @@ fn a_challenge_reaching_another_edge_is_answered_by_the_orderer() {
         let guest = locket.hosts.get_mut(&GUEST).expect("guest");
         guest.roles.insert(Role::Edge);
         let sim = Sim::builder(locket).undeclared().start().await;
-        let at = sim.host(&GUEST).addresses().into_iter();
-        sim.acme()
-            .validate_at(at.map(|address| SocketAddr::new(address, 443)).collect());
+        let at = sim.host(&GUEST).addresses().into_iter().collect();
+        sim.dns().names.insert(HOSTNAME.as_str().to_owned(), at);
         sim.deploy().await;
         let certificate = certified(&sim, &HOSTNAME).await;
         assert_eq!(sim.acme().issued(), [certificate.chain]);
@@ -201,13 +205,21 @@ fn http_redirects_a_served_name_to_https() {
         let request = Request::get("/a?b")
             .header(HOST, HOSTNAME.as_str())
             .body(Bytes::new());
-        let response = sim.tcp(80).await.request(request.expect("a request")).await;
+        let response = sim
+            .tcp(&HOSTNAME, 80)
+            .await
+            .request(request.expect("a request"))
+            .await;
         assert_eq!(response.status(), StatusCode::PERMANENT_REDIRECT);
         assert_eq!(response.headers()[LOCATION], "https://example.org/a?b");
         let other = Request::get("/")
             .header(HOST, "other.example.org")
             .body(Bytes::new());
-        let response = sim.tcp(80).await.request(other.expect("a request")).await;
+        let response = sim
+            .tcp(&HOSTNAME, 80)
+            .await
+            .request(other.expect("a request"))
+            .await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     });
 }
@@ -218,8 +230,8 @@ fn a_raw_port_is_carried_to_its_hosts_port_behind_a_proxy_header() {
         let modules = vec![served(CLOUD, MAIL, 25, 10025, Tls::Raw)];
         let sim = serving(installed(), modules).await;
         let (mut backend, mut client) = {
-            let cloud = CLOUD;
-            tokio::join!(sim.backend(&cloud, 10025), sim.tcp(25))
+            let (cloud, mail) = (CLOUD, MAIL);
+            tokio::join!(sim.backend(&cloud, 10025), sim.tcp(&mail, 25))
         };
         client.write(b"EHLO").await;
         let header = header(&mut backend).await;
@@ -235,8 +247,8 @@ fn a_modules_hostname_on_another_host_is_carried_there() {
         let modules = vec![served(GUEST, MAIL, 25, 10025, Tls::Raw)];
         let sim = serving(installed(), modules).await;
         let (mut backend, mut client) = {
-            let guest = GUEST;
-            tokio::join!(sim.backend(&guest, 10025), sim.tcp(25))
+            let (guest, mail) = (GUEST, MAIL);
+            tokio::join!(sim.backend(&guest, 10025), sim.tcp(&mail, 25))
         };
         client.write(b"EHLO").await;
         carries(&header(&mut backend).await, &client);
@@ -254,7 +266,7 @@ fn names_sharing_a_port_are_carried_by_their_client_hello_untouched() {
         let sim = serving(installed(), modules).await;
         let hello = acme::client_hello(IMAP.as_str());
         let connected = async {
-            let mut client = sim.tcp(8443).await;
+            let mut client = sim.tcp(&IMAP, 8443).await;
             client.write(&hello).await;
             client
         };
@@ -277,7 +289,7 @@ fn a_terminated_port_carries_plaintext_behind_the_ssl_tlv() {
         let sim = serving(installed(), modules).await;
         certified(&sim, &MAIL).await;
         let connected = async {
-            let tls = sim.until(async || sim.tcp(993).await.tls(MAIL.as_str()).await.ok());
+            let tls = sim.until(async || sim.tcp(&MAIL, 993).await.tls(MAIL.as_str()).await.ok());
             let mut client = tls.await;
             client.write(b"a1 CAPABILITY").await;
             client
@@ -303,8 +315,8 @@ fn a_forward_without_proxy_sends_the_bytes_alone() {
         module.proxy = false;
         let sim = serving(installed(), vec![module]).await;
         let (mut backend, mut client) = {
-            let cloud = CLOUD;
-            tokio::join!(sim.backend(&cloud, 10025), sim.tcp(25))
+            let (cloud, mail) = (CLOUD, MAIL);
+            tokio::join!(sim.backend(&cloud, 10025), sim.tcp(&mail, 25))
         };
         client.write(b"EHLO").await;
         assert_eq!(backend.read(4).await, b"EHLO");

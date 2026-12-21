@@ -77,31 +77,40 @@ pub(crate) struct Vendors {
     pub(crate) acme: Arc<Directory>,
 }
 
-/// The stand-in for DNS. It records the addresses each name resolves to and each connection the
-/// internet's services accepted.
+/// The stand-in for DNS. A name resolves to the addresses the test configures for it; otherwise
+/// to [`SERVICES`] if a stand-in serves it; and otherwise to the addresses of its `A` and `AAAA`
+/// records in the zones of the Cloudflare account, as the locket's providers write them. It also
+/// records each connection the internet's services accepted.
 #[derive(Debug, Default)]
 pub struct Dns {
-    /// The addresses of each name configured by the test. A name the test does not configure
-    /// resolves to [`SERVICES`] if a stand-in serves it, and to nothing otherwise.
+    /// The addresses of each name the test configures, which take the place of any other.
     pub names: BTreeMap<String, Vec<IpAddr>>,
     /// Each connection the internet's services accepted, in order, as the name its ClientHello
     /// asked for and the address it was sent to.
     pub sent: Vec<(String, SocketAddr)>,
 }
 
-impl Dns {
-    /// Returns the addresses `name` resolves to.
+impl Vendors {
+    /// Returns the addresses `name` resolves to on the internet: those the test configures for it
+    /// ([`Dns::names`]); [`SERVICES`] for a name a stand-in serves; and otherwise the addresses of
+    /// its records in the Cloudflare account's zones ([`Cloudflare::resolve`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::NotFound`] if `name` resolves to nothing.
     pub(crate) fn resolve(&self, name: &str) -> io::Result<Vec<IpAddr>> {
-        if let Some(addresses) = self.names.get(name) {
+        if let Some(addresses) = self.dns.lock().names.get(name) {
             return Ok(addresses.clone());
         }
-        match Vendor::of(name) {
-            Some(_) => Ok(vec![SERVICES]),
-            None => Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("`{name}` resolves to nothing"),
-            )),
+        let addresses = match Vendor::of(name) {
+            Some(_) => vec![SERVICES],
+            None => self.cloudflare.lock().resolve(name),
+        };
+        if addresses.is_empty() {
+            let unresolved = format!("`{name}` resolves to nothing");
+            return Err(io::Error::new(io::ErrorKind::NotFound, unresolved));
         }
+        Ok(addresses)
     }
 }
 
@@ -264,7 +273,7 @@ fn connection(io: DuplexStream, local: SocketAddr, peer: SocketAddr) -> Connecti
 }
 
 /// The network as one place sees it: the [`kernel::Network`] of the kernel of the place, whose
-/// names resolve through the DNS stand-in.
+/// names resolve on the internet ([`Vendors::resolve`]).
 #[derive(Debug, Clone)]
 pub(crate) struct Reach {
     pub(crate) net: Arc<Net>,
@@ -282,7 +291,7 @@ impl kernel::Network for Reach {
     }
 
     fn resolve(&self, name: &str) -> BoxFuture<'static, io::Result<Vec<IpAddr>>> {
-        futures::future::ready(self.vendors.dns.lock().resolve(name)).boxed()
+        futures::future::ready(self.vendors.resolve(name)).boxed()
     }
 }
 

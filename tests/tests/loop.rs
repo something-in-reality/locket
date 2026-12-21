@@ -226,7 +226,12 @@ fn hosts_whose_clocks_disagree_by_minutes_deploy_renew_certificates_and_refresh_
             .await;
         let ending = EPOCH + Duration::from_secs(24 * 60 * 60);
         let renewed = async || {
-            let tls = sim.tcp(443).await.tls(HOSTNAME.as_str()).await.ok()?;
+            let tls = sim
+                .tcp(&HOSTNAME, 443)
+                .await
+                .tls(HOSTNAME.as_str())
+                .await
+                .ok()?;
             let (_, leaf) = x509_parser::parse_x509_certificate(tls.presented()?).ok()?;
             let expires = leaf.validity().not_after.timestamp();
             (u64::try_from(expires).ok()? > ending.as_secs()).then_some(())
