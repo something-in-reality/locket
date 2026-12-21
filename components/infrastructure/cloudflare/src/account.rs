@@ -8,25 +8,39 @@
 //! };
 //! ```
 //!
-//! A setting is the thing `setting <id>`, keyed by Cloudflare's id. Its state is the value
-//! configured, in Cloudflare's JSON. The bot management is the thing `bot-management <zone>`. Its
+//! A setting is the thing `setting <id>` ([`Kind::Setting`]), keyed by Cloudflare's id. Its state
+//! is the value configured, in Cloudflare's JSON. The bot management is the thing
+//! `bot-management <zone>` ([`Kind::BotManagement`]). Its
 //! state is the fields configured, limited to those Cloudflare's reference documents as writable,
 //! each with the values the reference lists ([`BotManagement`]). Both exist as long as the zone
 //! does: neither is created or deleted, and one that is not configured is neither read nor
 //! changed.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
-use infrastructure::account::resource;
-use locket::schema::provider::Resource;
+use infrastructure::account::{Thing, changed};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// The kind of a zone's setting.
-pub(crate) const SETTING: &str = "setting";
+/// The kind of a thing a zone's settings configure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// A setting of the zone, named by Cloudflare's id.
+    Setting,
+    /// The zone's bot management, named by the zone.
+    BotManagement,
+}
 
-/// The kind of a zone's bot management.
-pub(crate) const BOT_MANAGEMENT: &str = "bot-management";
+impl fmt::Display for Kind {
+    /// Writes the kind as a plan shows it: `setting` or `bot-management`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Kind::Setting => "setting",
+            Kind::BotManagement => "bot-management",
+        })
+    }
+}
 
 /// A zone's settings.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -42,15 +56,16 @@ pub(crate) struct Settings {
 impl Settings {
     /// Returns the things the settings declare for the zone `zone`: each setting, then the bot
     /// management.
-    pub(crate) fn configured(&self, zone: &str) -> Vec<Resource> {
-        let settings = self
-            .settings
-            .iter()
-            .map(|(id, value)| resource(SETTING, id, value));
-        let bot = self.bot_management.as_ref().map(|fields| {
-            let fields =
-                serde_json::to_value(fields).expect("the bot management's fields serialize");
-            resource(BOT_MANAGEMENT, zone, &fields)
+    pub(crate) fn configured(&self, zone: &str) -> Vec<Thing<Kind>> {
+        let settings = self.settings.iter().map(|(id, value)| Thing {
+            kind: Kind::Setting,
+            name: id.clone(),
+            state: value.clone(),
+        });
+        let bot = self.bot_management.as_ref().map(|fields| Thing {
+            kind: Kind::BotManagement,
+            name: zone.to_owned(),
+            state: serde_json::to_value(fields).expect("the bot management's fields serialize"),
         });
         settings.chain(bot).collect()
     }
@@ -223,23 +238,17 @@ pub(crate) fn bot_management(existing: Value) -> Value {
 /// contains each field that changes. For an object field, it contains the members of `existing`
 /// overlaid with the members configured in `to`.
 pub(crate) fn put(existing: &Value, from: &Value, to: &Value) -> Value {
-    let Value::Object(to) = to else {
-        return to.clone();
-    };
-    let changed = to
-        .iter()
-        .filter(|(field, value)| from.get(*field) != Some(*value));
-    let fields = changed.map(|(field, value)| {
-        let value = match (existing.get(field), value) {
+    let fields = changed(from, to).into_iter().map(|(field, value)| {
+        let value = match (existing.get(&field), value) {
             (Some(Value::Object(existing)), Value::Object(configured)) => {
                 let mut members = existing.clone();
                 members.retain(|_, member| !member.is_null());
-                members.extend(configured.clone());
+                members.extend(configured);
                 Value::Object(members)
             }
-            _ => value.clone(),
+            (_, value) => value,
         };
-        (field.clone(), value)
+        (field, value)
     });
     Value::Object(fields.collect())
 }
@@ -249,8 +258,9 @@ mod tests {
     use std::assert_matches;
 
     use infrastructure::InvalidSettings;
+    use serde_json::json;
 
-    use super::Settings;
+    use super::{Settings, put};
 
     #[test]
     fn settings_with_a_field_or_value_the_reference_does_not_list_are_refused() {
@@ -263,5 +273,17 @@ mod tests {
             let parsed = infrastructure::settings::<Settings>("zone `example.org`", settings);
             assert_matches!(parsed, Err(InvalidSettings { .. }));
         }
+    }
+
+    #[test]
+    fn a_bot_management_change_sends_each_changed_field_over_the_zones_members() {
+        let existing = json!({
+            "fight_mode": false,
+            "ai_agents": { "muse": "block", "instinct": null, "openai_agent": "disabled" },
+        });
+        let from = json!({ "fight_mode": false, "ai_agents": { "muse": "block" } });
+        let to = json!({ "fight_mode": false, "ai_agents": { "openai_agent": "block" } });
+        let fields = json!({ "ai_agents": { "muse": "block", "openai_agent": "block" } });
+        assert_eq!(put(&existing, &from, &to), fields);
     }
 }

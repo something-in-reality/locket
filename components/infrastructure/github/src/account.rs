@@ -26,28 +26,41 @@
 //! its `archived` field only.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
-use infrastructure::account::{read, resource, state};
-use locket::schema::provider::Resource;
+use infrastructure::account::Thing;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::error::{Error, Result};
 
-/// The kind of an owner's organization.
-pub(crate) const ORGANIZATION: &str = "organization";
+/// The kind of a thing an owner's settings configure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// The owner's organization, named by the owner's login.
+    Organization,
+    /// A user's membership of the organization, named by the user's login.
+    Member,
+    /// A repository, named by its name.
+    Repository,
+}
 
-/// The kind of a user's membership of the organization.
-pub(crate) const MEMBER: &str = "member";
-
-/// The kind of a repository.
-pub(crate) const REPOSITORY: &str = "repository";
+impl fmt::Display for Kind {
+    /// Writes the kind as a plan shows it: `organization`, `member` or `repository`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Kind::Organization => "organization",
+            Kind::Member => "member",
+            Kind::Repository => "repository",
+        })
+    }
+}
 
 /// The field of a repository that archives it.
-pub(crate) const ARCHIVED: &str = "archived";
+const ARCHIVED: &str = "archived";
 
 /// The field of a repository that specifies who can see it.
-pub(crate) const VISIBILITY: &str = "visibility";
+const VISIBILITY: &str = "visibility";
 
 /// An owner's settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -93,14 +106,14 @@ pub(crate) struct Tables {
 impl Settings {
     /// Returns the things the settings declare for the owner `login`: its organization, each member,
     /// and each repository with its own settings overriding the shared ones.
-    pub(crate) fn configured(&self, login: &str) -> Vec<Resource> {
+    pub(crate) fn configured(&self, login: &str) -> Vec<Thing<Kind>> {
         let organization = (self.organization.iter())
-            .map(|organization| resource(ORGANIZATION, login, &fields(organization)));
+            .map(|organization| thing(Kind::Organization, login, fields(organization)));
         let members = (self.members.iter().flatten())
-            .map(|(user, member)| resource(MEMBER, user, &fields(member)));
+            .map(|(user, member)| thing(Kind::Member, user, fields(member)));
         let repositories = (self.repositories.iter().flatten()).map(|(name, own)| {
             let settings = own.over(&self.repository);
-            resource(REPOSITORY, name, &fields(&settings))
+            thing(Kind::Repository, name, fields(&settings))
         });
         organization.chain(members).chain(repositories).collect()
     }
@@ -122,6 +135,15 @@ impl Settings {
 /// Returns the fields of a thing, as the settings configure them, as the JSON of its state.
 fn fields<T: Serialize>(fields: &T) -> Value {
     serde_json::to_value(fields).expect("a thing's fields serialize")
+}
+
+/// Returns the thing of `kind` named `name` with the state `state`.
+fn thing(kind: Kind, name: &str, state: Value) -> Thing<Kind> {
+    Thing {
+        kind,
+        name: name.to_owned(),
+        state,
+    }
 }
 
 /// `organization`: the fields of an organization that locket sets, with GitHub's names.
@@ -238,7 +260,7 @@ pub(crate) struct Contents {
 }
 
 /// Returns whether `configured` lists the thing of `kind` named `name`, ignoring case.
-fn listed(configured: &[Resource], kind: &str, name: &str) -> bool {
+fn listed(configured: &[Thing<Kind>], kind: Kind, name: &str) -> bool {
     configured
         .iter()
         .any(|thing| thing.kind == kind && thing.name.eq_ignore_ascii_case(name))
@@ -254,35 +276,37 @@ fn archived(value: &Value) -> bool {
 /// result contains each declared thing that exists, under the name the settings use, and each
 /// member or repository missing from a declared table.
 pub(crate) fn existing(
-    configured: &[Resource],
+    configured: &[Thing<Kind>],
     tables: Tables,
     contents: &Contents,
-) -> Vec<Resource> {
+) -> Vec<Thing<Kind>> {
+    let member = |role: &Role| json!({ "role": role });
     let mut existing = Vec::new();
-    for thing in configured {
-        let value = match thing.kind.as_str() {
-            ORGANIZATION => contents.organization.clone(),
-            MEMBER => (contents.members.iter())
-                .find(|(user, _)| user.eq_ignore_ascii_case(&thing.name))
-                .map(|(_, role)| json!({ "role": role })),
-            _ => (contents.repositories.iter())
-                .find(|(name, _)| name.eq_ignore_ascii_case(&thing.name))
+    for configured in configured {
+        let named = |name: &String| name.eq_ignore_ascii_case(&configured.name);
+        let state = match configured.kind {
+            Kind::Organization => contents.organization.clone(),
+            Kind::Member => (contents.members.iter())
+                .find(|(user, _)| named(user))
+                .map(|(_, role)| member(role)),
+            Kind::Repository => (contents.repositories.iter())
+                .find(|(name, _)| named(name))
                 .map(|(_, value)| value.clone()),
         };
-        if let Some(value) = value {
-            existing.push(resource(&thing.kind, &thing.name, &value));
+        if let Some(state) = state {
+            existing.push(thing(configured.kind, &configured.name, state));
         }
     }
     if tables.members {
         let unlisted = (contents.members.iter())
-            .filter(|(user, _)| !listed(configured, MEMBER, user))
-            .map(|(user, role)| resource(MEMBER, user, &json!({ "role": role })));
+            .filter(|(user, _)| !listed(configured, Kind::Member, user))
+            .map(|(user, role)| thing(Kind::Member, user, member(role)));
         existing.extend(unlisted);
     }
     if tables.repositories {
         let unlisted = (contents.repositories.iter())
-            .filter(|(name, _)| !listed(configured, REPOSITORY, name))
-            .map(|(name, value)| resource(REPOSITORY, name, value));
+            .filter(|(name, _)| !listed(configured, Kind::Repository, name))
+            .map(|(name, value)| thing(Kind::Repository, name, value.clone()));
         existing.extend(unlisted);
     }
     existing
@@ -291,28 +315,60 @@ pub(crate) fn existing(
 /// Returns `existing` as read through `configured`, the thing the settings declare under the same
 /// name. A repository that is archived and that the settings declare archived is compared by its
 /// `archived` field only, so `configured` is returned. Any other thing is read by the fields the
-/// settings configure
-/// ([`read`]).
-pub(crate) fn as_configured(existing: &Resource, configured: &Resource) -> Resource {
-    let is_archived = |thing: &Resource| state(thing).is_ok_and(|value| archived(&value));
-    if existing.kind == REPOSITORY && is_archived(existing) && is_archived(configured) {
+/// settings configure ([`Thing::as_configured`]).
+pub(crate) fn as_configured(existing: &Thing<Kind>, configured: &Thing<Kind>) -> Thing<Kind> {
+    let repository = existing.kind == Kind::Repository;
+    if repository && archived(&existing.state) && archived(&configured.state) {
         return configured.clone();
     }
-    read(existing, configured)
+    existing.as_configured(configured)
+}
+
+/// A request that sets fields of a repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Edit {
+    /// Sets these fields with the repository's own route.
+    Fields(Map<String, Value>),
+    /// Sets the repository's visibility, which GitHub answers as unprocessable where the
+    /// repository already has it.
+    Visibility(Value),
+}
+
+/// Returns the requests that set `fields` of a repository, in the order GitHub requires: an
+/// unarchive, the other fields, the visibility, and finally an archive. An archived repository
+/// takes no other change.
+pub(crate) fn edits(mut fields: Map<String, Value>) -> Vec<Edit> {
+    let archived = fields.remove(ARCHIVED);
+    let visibility = fields.remove(VISIBILITY);
+    let archive =
+        |archived: bool| Edit::Fields(Map::from_iter([(ARCHIVED.to_owned(), json!(archived))]));
+    let mut edits = Vec::new();
+    if archived == Some(Value::Bool(false)) {
+        edits.push(archive(false));
+    }
+    if !fields.is_empty() {
+        edits.push(Edit::Fields(fields));
+    }
+    edits.extend(visibility.map(Edit::Visibility));
+    if archived == Some(Value::Bool(true)) {
+        edits.push(archive(true));
+    }
+    edits
 }
 
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
 
-    use infrastructure::account::{resource, state};
-    use serde_json::json;
+    use serde_json::{Value, json};
 
-    use super::{Contents, MEMBER, REPOSITORY, Role, Settings, Tables, as_configured, existing};
+    use super::{
+        Contents, Edit, Kind, Role, Settings, Tables, as_configured, edits, existing, thing,
+    };
     use crate::error::Error;
 
     /// Returns the settings of the owner `acme` from `json`.
-    fn settings(json: &serde_json::Value) -> Result<Settings, Error> {
+    fn settings(json: &Value) -> Result<Settings, Error> {
         Settings::parse("acme", &json.to_string())
     }
 
@@ -336,12 +392,12 @@ mod tests {
         }));
         let configured = parsed.expect("valid settings").configured("acme");
         let fields = json!({ "visibility": "public", "has_wiki": false, "archived": false });
-        assert_eq!(configured, [resource(REPOSITORY, "site", &fields)]);
+        assert_eq!(configured, [thing(Kind::Repository, "site", fields)]);
     }
 
     #[test]
     fn a_member_or_repository_missing_from_a_declared_table_is_listed_as_existing() {
-        let configured = [resource(MEMBER, "alice", &json!({ "role": "admin" }))];
+        let configured = [thing(Kind::Member, "alice", json!({ "role": "admin" }))];
         let tables = Tables {
             members: true,
             repositories: false,
@@ -355,40 +411,58 @@ mod tests {
             repositories: vec![("site".to_owned(), json!({ "archived": false }))],
         };
         let existing = existing(&configured, tables, &contents);
-        let names: Vec<(&str, &str)> = (existing.iter())
-            .map(|thing| (thing.kind.as_str(), thing.name.as_str()))
+        let names: Vec<(Kind, &str)> = (existing.iter())
+            .map(|thing| (thing.kind, thing.name.as_str()))
             .collect();
-        assert_eq!(names, [(MEMBER, "alice"), (MEMBER, "bob")]);
+        assert_eq!(names, [(Kind::Member, "alice"), (Kind::Member, "bob")]);
     }
 
     #[test]
     fn an_archived_repository_configured_archived_is_compared_by_archived_alone() {
-        let existing = resource(
-            REPOSITORY,
+        let existing = thing(
+            Kind::Repository,
             "old",
-            &json!({ "archived": true, "has_wiki": true }),
+            json!({ "archived": true, "has_wiki": true }),
         );
-        let configured = resource(
-            REPOSITORY,
+        let configured = thing(
+            Kind::Repository,
             "old",
-            &json!({ "archived": true, "has_wiki": false }),
+            json!({ "archived": true, "has_wiki": false }),
         );
         assert_eq!(as_configured(&existing, &configured), configured);
     }
 
     #[test]
     fn a_repository_configured_unarchived_is_compared_by_its_fields() {
-        let existing = resource(
-            REPOSITORY,
+        let existing = thing(
+            Kind::Repository,
             "site",
-            &json!({ "archived": true, "has_wiki": true }),
+            json!({ "archived": true, "has_wiki": true }),
         );
-        let configured = resource(
-            REPOSITORY,
+        let configured = thing(
+            Kind::Repository,
             "site",
-            &json!({ "archived": false, "has_wiki": false }),
+            json!({ "archived": false, "has_wiki": false }),
         );
-        let read = state(&as_configured(&existing, &configured)).expect("a JSON state");
+        let read = as_configured(&existing, &configured).state;
         assert_eq!(read, json!({ "archived": true, "has_wiki": true }));
+    }
+
+    #[test]
+    fn a_repository_is_unarchived_first_and_archived_last() {
+        let fields = |fields: Value| fields.as_object().cloned().expect("an object");
+        let unarchived = json!({ "archived": false, "visibility": "public", "has_wiki": true });
+        let expected = [
+            Edit::Fields(fields(json!({ "archived": false }))),
+            Edit::Fields(fields(json!({ "has_wiki": true }))),
+            Edit::Visibility(json!("public")),
+        ];
+        assert_eq!(edits(fields(unarchived)), expected);
+        let archived = json!({ "archived": true, "description": "old" });
+        let expected = [
+            Edit::Fields(fields(json!({ "description": "old" }))),
+            Edit::Fields(fields(json!({ "archived": true }))),
+        ];
+        assert_eq!(edits(fields(archived)), expected);
     }
 }

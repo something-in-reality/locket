@@ -3,15 +3,15 @@
 
 use std::cell::RefCell;
 
-use infrastructure::account::{read, resource, state};
-use infrastructure::{Found, Kind};
+use infrastructure::Found;
+use infrastructure::account::Thing;
 use locket::schema::Result;
 use locket::schema::identity::{Id, Locket};
 use locket::schema::provider::Resource;
 use locket::schema::provider::dns::Record;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
-use crate::account::{self, BOT_MANAGEMENT, SETTING};
+use crate::account::{self, Kind};
 use crate::client::Client;
 use crate::dns;
 use crate::error::Error;
@@ -69,9 +69,9 @@ impl Zone {
 
     /// Returns the zone's value of each setting in `configured`. Settings missing from the zone's
     /// list of settings are read individually by id.
-    async fn settings(&self, id: &str, configured: &[Resource]) -> Result<Vec<Setting>> {
+    async fn settings(&self, id: &str, configured: &[Thing<Kind>]) -> Result<Vec<Setting>> {
         let wanted: Vec<&str> = (configured.iter())
-            .filter(|thing| thing.kind == SETTING)
+            .filter(|thing| thing.kind == Kind::Setting)
             .map(|thing| thing.name.as_str())
             .collect();
         if wanted.is_empty() {
@@ -86,24 +86,19 @@ impl Zone {
         Ok(settings)
     }
 
-    /// Sets the thing `to`, whose current value is `from` if it exists.
-    async fn set(&self, from: Option<&Resource>, to: &Resource) -> Result<()> {
+    /// Sets the thing `to`, whose current state is `from` if it exists.
+    async fn set(&self, from: Option<&Thing<Kind>>, to: &Thing<Kind>) -> Result<()> {
         let id = self.id().await?;
-        let configured = state(to)?;
-        match to.kind.as_str() {
-            SETTING => {
-                self.client.set_setting(&id, &to.name, &configured).await?;
-            }
-            BOT_MANAGEMENT => {
+        match to.kind {
+            Kind::Setting => self.client.set_setting(&id, &to.name, &to.state).await,
+            Kind::BotManagement => {
                 let current = account::bot_management(self.client.bot_management(&id).await?);
-                let from = from.map(state).transpose()?;
-                let from = from.unwrap_or_else(|| Value::Object(serde_json::Map::new()));
-                let fields = account::put(&current, &from, &configured);
-                self.client.put_bot_management(&id, &fields).await?;
+                let none = Value::Object(Map::new());
+                let from = from.map_or(&none, |from| &from.state);
+                let fields = account::put(&current, from, &to.state);
+                self.client.put_bot_management(&id, &fields).await
             }
-            _ => return Err(absent(&self.name, to).into()),
         }
-        Ok(())
     }
 }
 
@@ -112,7 +107,7 @@ impl Zone {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Records;
 
-impl Kind for Records {
+impl infrastructure::Kind for Records {
     /// The records of one name and type are one for each value: the `A` record of a hostname for
     /// each edge, or the `TXT` records of a domain.
     const SHARED_NAMES: bool = true;
@@ -170,30 +165,24 @@ impl Kind for Records {
 /// whose bot management is `bot` if it was read. A thing the zone does not have is omitted, so a
 /// plan creates it.
 fn existing(
-    configured: &[Resource],
+    configured: &[Thing<Kind>],
     settings: &[Setting],
     bot: Option<&Value>,
-) -> Vec<Found<Resource>> {
+) -> Vec<Found<Thing<Kind>>> {
     let existing = configured.iter().filter_map(|thing| {
-        let value = match thing.kind.as_str() {
-            SETTING => (settings.iter())
+        let state = match thing.kind {
+            Kind::Setting => (settings.iter())
                 .find(|setting| setting.id == thing.name)
                 .map(|setting| setting.value.clone().unwrap_or(Value::Null)),
-            BOT_MANAGEMENT => bot.cloned(),
-            _ => None,
+            Kind::BotManagement => bot.cloned(),
         };
-        Some(Found::owned(resource(&thing.kind, &thing.name, &value?)))
+        Some(Found::owned(Thing {
+            kind: thing.kind,
+            name: thing.name.clone(),
+            state: state?,
+        }))
     });
     existing.collect()
-}
-
-/// Returns the error for `thing`, which the zone `zone` does not have.
-fn absent(zone: &str, thing: &Resource) -> Error {
-    Error::Absent {
-        zone: zone.to_owned(),
-        kind: thing.kind.clone(),
-        name: thing.name.clone(),
-    }
 }
 
 /// The things a zone's settings configure: each setting and the bot management. Each exists as
@@ -202,25 +191,31 @@ fn absent(zone: &str, thing: &Resource) -> Error {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Things;
 
-impl Kind for Things {
+impl infrastructure::Kind for Things {
     type Account = Zone;
-    type Configured = Resource;
-    type Existing = Resource;
+    type Configured = Thing<Kind>;
+    type Existing = Thing<Kind>;
     type Content = ();
     type Listed = ();
 
-    fn resource(thing: &Resource) -> Resource {
-        thing.clone()
+    fn resource(thing: &Thing<Kind>) -> Resource {
+        thing.resource()
     }
 
-    fn as_configured(found: &Resource, configured: &Resource) -> Resource {
-        read(found, configured)
+    fn as_configured(found: &Thing<Kind>, configured: &Thing<Kind>) -> Thing<Kind> {
+        found.as_configured(configured)
     }
 
-    async fn list(zone: &Zone, configured: &[Resource]) -> Result<(Vec<Found<Resource>>, ())> {
+    async fn list(
+        zone: &Zone,
+        configured: &[Thing<Kind>],
+    ) -> Result<(Vec<Found<Thing<Kind>>>, ())> {
         let id = zone.id().await?;
         let settings = zone.settings(&id, configured).await?;
-        let bot = if configured.iter().any(|thing| thing.kind == BOT_MANAGEMENT) {
+        let bot = if configured
+            .iter()
+            .any(|thing| thing.kind == Kind::BotManagement)
+        {
             Some(account::bot_management(
                 zone.client.bot_management(&id).await?,
             ))
@@ -230,17 +225,17 @@ impl Kind for Things {
         Ok((existing(configured, &settings, bot.as_ref()), ()))
     }
 
-    async fn create(zone: &Zone, (): &(), thing: &Resource, (): ()) -> Result<()> {
+    async fn create(zone: &Zone, (): &(), thing: &Thing<Kind>, (): ()) -> Result<()> {
         zone.set(None, thing).await
     }
 
-    async fn update(zone: &Zone, (): &(), from: &Resource, to: &Resource) -> Result<()> {
+    async fn update(zone: &Zone, (): &(), from: &Thing<Kind>, to: &Thing<Kind>) -> Result<()> {
         zone.set(Some(from), to).await
     }
 
-    async fn delete(_: &Zone, (): &(), thing: &Resource) -> Result<()> {
+    async fn delete(_: &Zone, (): &(), thing: &Thing<Kind>) -> Result<()> {
         let undeletable = Error::Undeletable {
-            kind: thing.kind.clone(),
+            kind: thing.kind,
             name: thing.name.clone(),
         };
         Err(undeletable.into())
@@ -250,12 +245,12 @@ impl Kind for Things {
 #[cfg(test)]
 mod tests {
     use infrastructure::Kind as _;
-    use infrastructure::account::resource;
+    use infrastructure::account::Thing;
     use locket::schema::test;
     use serde_json::json;
 
     use super::{Things, Zone, existing};
-    use crate::account::{BOT_MANAGEMENT, SETTING};
+    use crate::account::Kind;
     use crate::error::Error;
     use crate::wire::Setting;
 
@@ -265,11 +260,20 @@ mod tests {
         Zone::new("token".to_owned(), "example.org", locket)
     }
 
+    /// Returns the setting `id` with the value `value`.
+    fn setting(id: &str, value: serde_json::Value) -> Thing<Kind> {
+        Thing {
+            kind: Kind::Setting,
+            name: id.to_owned(),
+            state: value,
+        }
+    }
+
     #[test]
     fn a_setting_the_zone_does_not_have_is_not_listed() {
         let configured = [
-            resource(SETTING, "ssl", &json!("strict")),
-            resource(SETTING, "always_use_tls", &json!("on")),
+            setting("ssl", json!("strict")),
+            setting("always_use_tls", json!("on")),
         ];
         let settings = [Setting {
             id: "ssl".to_owned(),
@@ -285,13 +289,13 @@ mod tests {
 
     #[tokio::test]
     async fn the_bot_management_is_never_deleted() {
-        let thing = resource(
-            BOT_MANAGEMENT,
-            "example.org",
-            &json!({ "fight_mode": true }),
-        );
+        let thing = Thing {
+            kind: Kind::BotManagement,
+            name: "example.org".to_owned(),
+            state: json!({ "fight_mode": true }),
+        };
         let undeletable = Error::Undeletable {
-            kind: BOT_MANAGEMENT.to_owned(),
+            kind: Kind::BotManagement,
             name: "example.org".to_owned(),
         };
         let deleted = Things::delete(&zone(), &(), &thing).await;

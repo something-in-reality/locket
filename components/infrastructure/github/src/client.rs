@@ -5,8 +5,9 @@ use http::header::{HeaderName, HeaderValue};
 use http::{Method, StatusCode, header};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use url::Url;
 
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::wire;
 
 /// GitHub's REST API.
@@ -41,6 +42,20 @@ fn next(link: &str) -> Option<String> {
     })
 }
 
+/// Returns the URL of the API's `path` with `query`. Each segment of `path` is one segment of the
+/// URL, with any `/`, `?` or `%` in it percent-encoded.
+pub(crate) fn url(path: &[&str], query: &[(&str, &str)]) -> Url {
+    let mut url = Url::parse(API).expect("GitHub's API is a URL");
+    (url.path_segments_mut())
+        .expect("GitHub's API is a URL with a path")
+        .pop_if_empty()
+        .extend(path);
+    if !query.is_empty() {
+        url.query_pairs_mut().extend_pairs(query);
+    }
+    url
+}
+
 impl Client {
     /// Creates a client that authenticates with the token `token`.
     pub(crate) fn new(token: String) -> Client {
@@ -51,12 +66,7 @@ impl Client {
         Client { api }
     }
 
-    /// Returns the URL of `route` of the API.
-    fn url(route: &str) -> String {
-        format!("{API}{route}")
-    }
-
-    /// Sends `method` to `route` with `body` as JSON, and returns the decoded response, or `null`
+    /// Sends `method` to `url` with `body` as JSON, and returns the decoded response, or `null`
     /// if the response has no body.
     ///
     /// # Errors
@@ -65,30 +75,27 @@ impl Client {
     pub(crate) async fn call<T: DeserializeOwned>(
         &self,
         method: Method,
-        route: &str,
+        url: &Url,
         body: Option<&Value>,
     ) -> Result<T> {
         let body = body.map_or_else(Bytes::new, infrastructure::http::json);
-        Ok(self.api.call(method, &Client::url(route), body).await?)
+        Ok(self.api.call(method, url.as_str(), body).await?)
     }
 
-    /// Returns the object at `route`, or `None` if it does not exist on GitHub.
-    pub(crate) async fn find<T: DeserializeOwned>(&self, route: &str) -> Result<Option<T>> {
-        Ok(self.api.find(&Client::url(route)).await?)
+    /// Returns the object at `url`, or `None` if it does not exist on GitHub.
+    pub(crate) async fn find<T: DeserializeOwned>(&self, url: &Url) -> Result<Option<T>> {
+        Ok(self.api.find(url.as_str()).await?)
     }
 
-    /// Deletes the object at `route`. Succeeds if it does not exist.
-    pub(crate) async fn remove(&self, route: &str) -> Result<()> {
-        Ok(self.api.remove(&Client::url(route)).await?)
+    /// Deletes the object at `url`. Succeeds if it does not exist.
+    pub(crate) async fn remove(&self, url: &Url) -> Result<()> {
+        Ok(self.api.remove(url.as_str()).await?)
     }
 
-    /// Returns every object of the list at `route`, page by page, following each page's `Link`
+    /// Returns every object of the list at `url`, page by page, following each page's `Link`
     /// header.
-    pub(crate) async fn list<T: DeserializeOwned>(&self, route: &str) -> Result<Vec<T>> {
-        let mut url = url::Url::parse(&Client::url(route)).map_err(|source| Error::Route {
-            route: route.to_owned(),
-            source,
-        })?;
+    pub(crate) async fn list<T: DeserializeOwned>(&self, url: &Url) -> Result<Vec<T>> {
+        let mut url = url.clone();
         url.query_pairs_mut().append_pair("per_page", PER_PAGE);
         let mut page = Some(url.to_string());
         let mut items = Vec::new();
@@ -102,18 +109,29 @@ impl Client {
         Ok(items)
     }
 
-    /// Changes the visibility of the repository at `route` to `visibility`. If the repository
+    /// Changes the visibility of the repository at `url` to `visibility`. If the repository
     /// already has that visibility, the change counts as applied.
-    pub(crate) async fn visibility(&self, route: &str, visibility: &Value) -> Result<()> {
+    pub(crate) async fn visibility(&self, url: &Url, visibility: &Value) -> Result<()> {
         let body = infrastructure::http::json(&serde_json::json!({ "visibility": visibility }));
-        let answer = self
-            .api
-            .send(Method::PATCH, &Client::url(route), body)
-            .await?;
+        let answer = self.api.send(Method::PATCH, url.as_str(), body).await?;
         if answer.status == StatusCode::UNPROCESSABLE_ENTITY && wire::unchanged(&answer.body) {
             return Ok(());
         }
         answer.success(wire::reason)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::url;
+
+    #[test]
+    fn a_name_is_one_segment_of_the_path() {
+        let url = url(&["repos", "example", "../site?x"], &[("role", "admin")]);
+        assert_eq!(
+            url.as_str(),
+            "https://api.github.com/repos/example/..%2Fsite%3Fx?role=admin"
+        );
     }
 }

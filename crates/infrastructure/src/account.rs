@@ -1,55 +1,49 @@
-//! An account kept in the state its settings configure. Each thing they configure is a
-//! [`Resource`] with a kind, a name and a JSON state, and a provider's [`Kind`](crate::Kind) for
-//! those things plans them.
+//! An account kept in the state its settings configure. Each thing they configure is a [`Thing`]
+//! of the provider's own kind, with a name and a JSON state, and a provider's
+//! [`Kind`](crate::Kind) for those things plans them.
 //!
-//! An existing state is compared in the form the settings use ([`as_configured`], [`read`]): an
-//! object by the fields they configure, a field missing from the vendor's response as configured,
-//! and a number by its value.
+//! An existing state is compared in the form the settings use ([`as_configured`],
+//! [`Thing::as_configured`]): an object by the fields they configure, a field missing from the
+//! vendor's response as configured, and a number by its value. A change sends the fields that
+//! differ ([`changed`]).
 
-use locket::schema::Transient;
+use std::fmt;
+
 use locket::schema::provider::Resource;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
-/// A thing whose state is not JSON.
-#[derive(Debug, thiserror::Error)]
-#[error("state of {kind} `{name}` is not valid JSON")]
-pub struct InvalidState {
-    /// The thing's kind.
-    pub kind: String,
+/// A thing an account's settings configure: its kind, its name in the account, and its state,
+/// the JSON of the fields the settings configure, with the vendor's names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Thing<K> {
+    /// The thing's kind, whose display is its kind in a plan.
+    pub kind: K,
     /// The thing's name.
     pub name: String,
-    /// Why the state does not parse.
-    #[source]
-    pub source: serde_json::Error,
+    /// The thing's state.
+    pub state: Value,
 }
 
-impl Transient for InvalidState {
-    /// Returns `false`: the same state is refused again.
-    fn is_transient(&self) -> bool {
-        false
+impl<K: fmt::Display + Clone> Thing<K> {
+    /// Returns the thing as a plan shows it: its kind, its name, and its state as compact JSON.
+    pub fn resource(&self) -> Resource {
+        Resource {
+            kind: self.kind.to_string(),
+            name: self.name.clone(),
+            state: self.state.to_string(),
+        }
     }
-}
 
-/// Returns the thing with kind `kind`, name `name` and state `value`.
-pub fn resource(kind: &str, name: &str, value: &Value) -> Resource {
-    Resource {
-        kind: kind.to_owned(),
-        name: name.to_owned(),
-        state: value.to_string(),
+    /// Returns the thing, as it exists, in the form used by `configured`, the configured thing of
+    /// the same name ([`as_configured`]).
+    #[must_use]
+    pub fn as_configured(&self, configured: &Thing<K>) -> Thing<K> {
+        Thing {
+            kind: self.kind.clone(),
+            name: self.name.clone(),
+            state: as_configured(&self.state, &configured.state),
+        }
     }
-}
-
-/// Returns the state of `resource`.
-///
-/// # Errors
-///
-/// [`InvalidState`] if its state is not valid JSON.
-pub fn state(resource: &Resource) -> Result<Value, InvalidState> {
-    serde_json::from_str(&resource.state).map_err(|source| InvalidState {
-        kind: resource.kind.clone(),
-        name: resource.name.clone(),
-        source,
-    })
 }
 
 /// Returns `existing` in the form used by `configured`.
@@ -92,27 +86,35 @@ pub fn as_configured(existing: &Value, configured: &Value) -> Value {
     }
 }
 
-/// Returns the existing thing `existing` in the form used by `configured`, the configured thing
-/// of the same name ([`as_configured`]), with its state serialized as compact JSON with fields
-/// in order. If either state is not valid JSON, returns `existing` unchanged.
-pub fn read(existing: &Resource, configured: &Resource) -> Resource {
-    match (state(existing), state(configured)) {
-        (Ok(existing_state), Ok(configured_state)) => resource(
-            &existing.kind,
-            &existing.name,
-            &as_configured(&existing_state, &configured_state),
-        ),
-        _ => existing.clone(),
-    }
+/// Returns the fields of `to` that differ from those of `from`: each field of `to` that `from`
+/// lacks or has with another value. Returns no fields if `to` is not an object.
+pub fn changed(from: &Value, to: &Value) -> Map<String, Value> {
+    let Value::Object(to) = to else {
+        return Map::new();
+    };
+    to.iter()
+        .filter(|(field, value)| from.get(*field) != Some(*value))
+        .map(|(field, value)| (field.clone(), value.clone()))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
+    use std::fmt;
 
     use serde_json::json;
 
-    use super::{InvalidState, as_configured, read, resource, state};
+    use super::{Thing, as_configured, changed};
+
+    /// The kind of the tests' things.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Setting;
+
+    impl fmt::Display for Setting {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("setting")
+        }
+    }
 
     #[test]
     fn an_object_is_read_by_the_fields_the_settings_configure() {
@@ -156,23 +158,23 @@ mod tests {
 
     #[test]
     fn a_thing_is_read_in_the_form_of_the_configured_thing() {
-        let existing = resource(
-            "setting",
-            "ssl",
-            &json!({ "value": "full", "editable": true }),
-        );
-        let configured = resource("setting", "ssl", &json!({ "value": "strict" }));
-        let read = read(&existing, &configured);
-        assert_eq!(
-            read,
-            resource("setting", "ssl", &json!({ "value": "full" }))
-        );
+        let thing = |state| Thing {
+            kind: Setting,
+            name: "ssl".to_owned(),
+            state,
+        };
+        let existing = thing(json!({ "value": "full", "editable": true }));
+        let configured = thing(json!({ "value": "strict" }));
+        let read = existing.as_configured(&configured);
+        assert_eq!(read, thing(json!({ "value": "full" })));
+        assert_eq!(read.resource().kind, "setting");
     }
 
     #[test]
-    fn a_state_that_is_not_json_is_invalid() {
-        let mut thing = resource("setting", "ssl", &json!("full"));
-        thing.state = "{".to_owned();
-        assert_matches!(state(&thing), Err(InvalidState { .. }));
+    fn a_change_sends_only_the_fields_that_differ() {
+        let from = json!({ "blog": "012.dev", "description": "old" });
+        let to = json!({ "blog": "012.dev", "description": "new", "name": "Acme" });
+        let fields = json!({ "description": "new", "name": "Acme" });
+        assert_eq!(serde_json::Value::Object(changed(&from, &to)), fields);
     }
 }

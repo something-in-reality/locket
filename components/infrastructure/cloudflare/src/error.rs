@@ -4,6 +4,8 @@
 use locket::schema::Transient;
 use locket::schema::provider::dns::Kind;
 
+use crate::account;
+
 /// Why the provider refused a zone's records or settings, or Cloudflare's response to them. A
 /// request returns it as a `locket:kernel/types` error ([`Transient`]).
 #[derive(Debug, thiserror::Error)]
@@ -33,21 +35,11 @@ pub(crate) enum Error {
         /// The zone's name.
         zone: String,
     },
-    /// The settings configure a thing that the zone does not have.
-    #[error("zone `{zone}` has no {kind} `{name}`")]
-    Absent {
-        /// The zone's name.
-        zone: String,
-        /// The thing's kind.
-        kind: String,
-        /// The thing's name.
-        name: String,
-    },
     /// A change deletes a thing that exists as long as the zone does.
     #[error("{kind} `{name}` exists as long as the zone and cannot be deleted")]
     Undeletable {
         /// The thing's kind.
-        kind: String,
+        kind: account::Kind,
         /// The thing's name.
         name: String,
     },

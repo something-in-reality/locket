@@ -8,21 +8,9 @@ pub(crate) enum Error {
     /// A request to GitHub failed.
     #[error("request to GitHub failed")]
     Http(#[from] infrastructure::http::Error),
-    /// A route of GitHub's API is not a valid URL.
-    #[error("invalid route `{route}`")]
-    Route {
-        /// The route.
-        route: String,
-        /// Why it is not a URL.
-        #[source]
-        source: url::ParseError,
-    },
     /// An owner's settings do not parse.
     #[error(transparent)]
     Settings(#[from] infrastructure::InvalidSettings),
-    /// A thing's state is not JSON.
-    #[error(transparent)]
-    State(#[from] infrastructure::account::InvalidState),
     /// GitHub has no owner with the login.
     #[error("no GitHub owner `{0}`")]
     NoOwner(String),
@@ -61,8 +49,6 @@ impl Transient for Error {
         match self {
             Error::Http(error) => error.is_transient(),
             Error::Settings(_)
-            | Error::State(_)
-            | Error::Route { .. }
             | Error::NoOwner(_)
             | Error::Foreign { .. }
             | Error::User(_)
