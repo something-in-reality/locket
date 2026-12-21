@@ -304,8 +304,7 @@ exactly what the newest signed declaration specifies.
   replaced when what it is created from changes: its source, world, settings, grants or memory.
   It is replaced only once its replacement is running. An instance that traps is restarted with
   backoff, and its in-flight requests are answered `retry`. On a host, an instance that does not
-  yield is preempted every ten milliseconds; the simulation's single-threaded runtime lets it
-  continue.
+  yield is preempted every ten milliseconds; a simulation's ordered kernel lets it continue.
 - The set of running instances is a diff: the instances the declaration lists against the
   instances running, as changes to start, replace, cancel or stop.
 - Each kernel has one iroh endpoint, keyed by its host. A request is one QUIC stream carrying the
@@ -583,12 +582,13 @@ peer. A type that postcard decodes needs none.
 | `tests/guests/*` | The components the tests run, built by `tests/guests/build` | `locket` |
 
 - A crate's interface is what its `lib.rs` exports. If a caller needs more, the interface is wrong.
-  An item that is public only for a test is a defect. The kernel's builder's `proc`, `clock`, `seed`
-  and `sockets` are not: they are how the simulation gives a kernel its programs, clock, randomness
-  and network. Nor is a crate's `fuzz` module, which exists only under `cfg(fuzzing)`, as
-  cargo-fuzz builds it, and exposes a private decoder to its fuzz target. The simulation reads the
-  file in which a kernel stores its declarations, and assembles the operator's kernel from public
-  items as the command does.
+  An item that is public only for a test is a defect. The kernel's builder's `proc`, `clock`, `seed`,
+  `sockets` and `ordered`, and `Database::with_disk`, are not: they are how the simulation gives a
+  kernel its programs, clock, randomness, network and scheduling, and a host its disk. Nor is a
+  crate's `fuzz` module, which exists only under `cfg(fuzzing)`, as cargo-fuzz builds it, and
+  exposes a private decoder to its fuzz target. The simulation reads the file in which a kernel
+  stores its declarations, and assembles the operator's kernel from public items as the command
+  does.
 - When a crate needs something from the rest of the system, it defines a trait of its own, and
   `kernel` implements it. `kernel` contains no component logic. The one exception: a native
   component implements `kernel::Native`, and its program registers it by name, as a tower
