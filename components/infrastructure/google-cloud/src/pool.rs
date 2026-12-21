@@ -16,8 +16,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use aws_lc_rs::digest;
+use bytes::Bytes;
 use http::Method;
 use infrastructure::Found;
+use infrastructure::http::json;
 use locket::schema::provider::Resource;
 use locket::schema::provider::bucket::Bucket;
 use serde_json::{Value, json};
@@ -241,7 +243,7 @@ async fn add_provider(
         let url = format!("{}:undelete", provider_url(project, id));
         let client = project.client();
         client
-            .operate::<Longrunning>(Method::POST, &url, None)
+            .operate::<Longrunning>(Method::POST, &url, Bytes::new())
             .await?;
         return patch_provider(project, id, provider).await;
     }
@@ -252,7 +254,7 @@ async fn add_provider(
     let body = provider_body(provider);
     let client = project.client();
     client
-        .operate::<Longrunning>(Method::POST, &url, Some(&body))
+        .operate::<Longrunning>(Method::POST, &url, json(&body))
         .await
 }
 
@@ -265,7 +267,7 @@ async fn patch_provider(project: &Project, id: &str, provider: &Provider) -> Res
     let body = provider_body(provider);
     let client = project.client();
     client
-        .operate::<Longrunning>(Method::PATCH, &url, Some(&body))
+        .operate::<Longrunning>(Method::PATCH, &url, json(&body))
         .await
 }
 
@@ -344,7 +346,7 @@ pub(crate) async fn create(project: &Project, deleted: &Deleted, pool: &Pool) ->
         let url = format!("{}:undelete", pool_url(project));
         let client = project.client();
         client
-            .operate::<Longrunning>(Method::POST, &url, None)
+            .operate::<Longrunning>(Method::POST, &url, Bytes::new())
             .await?;
         let (providers, deleted) = providers(project).await?;
         let undeleted = Pool {
@@ -365,7 +367,7 @@ pub(crate) async fn create(project: &Project, deleted: &Deleted, pool: &Pool) ->
     let body = json!({ "description": project.locket().owner() });
     let client = project.client();
     client
-        .operate::<Longrunning>(Method::POST, &url, Some(&body))
+        .operate::<Longrunning>(Method::POST, &url, json(&body))
         .await?;
     for (id, provider) in &pool.providers {
         add_provider(project, deleted, id, provider).await?;
@@ -416,7 +418,7 @@ async fn set_policy(project: &Project, bucket: &str, policy: &Value) -> Result<(
     let url = format!("{STORAGE}b/{bucket}/iam");
     let _: Value = project
         .client()
-        .call(Method::PUT, &url, Some(policy))
+        .call(Method::PUT, &url, json(policy))
         .await?;
     Ok(())
 }

@@ -7,7 +7,7 @@ use std::marker::PhantomData;
 
 use infrastructure::http::{Answer, Reason};
 use serde::de::{self, DeserializeOwned, IgnoredAny};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// A service account's key, in the JSON format Google writes.
 #[derive(Deserialize)]
@@ -346,7 +346,7 @@ pub(crate) struct Firewall {
 }
 
 /// The traffic of one protocol that a firewall rule admits.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Allowed {
     #[serde(rename = "IPProtocol")]
     pub(crate) protocol: String,
@@ -370,4 +370,138 @@ pub(crate) struct Bucket {
     pub(crate) storage_class: String,
     #[serde(default)]
     pub(crate) labels: BTreeMap<String, String>,
+}
+
+/// The body that creates a network in auto mode, which creates a subnet in each region.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NewNetwork {
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) auto_create_subnetworks: bool,
+    pub(crate) mtu: u16,
+}
+
+/// The body that reserves a static external address of the premium tier.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NewAddress {
+    pub(crate) name: String,
+    pub(crate) description: String,
+    /// `EXTERNAL`.
+    pub(crate) address_type: &'static str,
+    /// `PREMIUM`.
+    pub(crate) network_tier: &'static str,
+}
+
+/// The body that creates a Cloud Storage bucket whose objects are accessible only through IAM.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NewBucket {
+    pub(crate) name: String,
+    pub(crate) location: String,
+    /// The default storage class, or Cloud Storage's default if `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) storage_class: Option<String>,
+    pub(crate) labels: BTreeMap<&'static str, String>,
+    pub(crate) iam_configuration: IamConfiguration,
+    /// How long deleted objects are kept, or Cloud Storage's default if `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) soft_delete_policy: Option<SoftDeletePolicy>,
+}
+
+/// A bucket's access: uniform, through IAM alone, and never public.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct IamConfiguration {
+    pub(crate) uniform_bucket_level_access: Enabled,
+    /// `enforced`.
+    pub(crate) public_access_prevention: &'static str,
+}
+
+/// Whether a feature is enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub(crate) struct Enabled {
+    pub(crate) enabled: bool,
+}
+
+/// How long a bucket keeps its deleted objects.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SoftDeletePolicy {
+    /// The seconds, as a decimal string.
+    pub(crate) retention_duration_seconds: String,
+}
+
+/// The body of a firewall rule that admits traffic to the instances of its target tags.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NewFirewall {
+    pub(crate) name: String,
+    pub(crate) description: String,
+    /// The path of its network below the project.
+    pub(crate) network: String,
+    /// `INGRESS`.
+    pub(crate) direction: &'static str,
+    pub(crate) source_ranges: Vec<&'static str>,
+    pub(crate) target_tags: Vec<String>,
+    pub(crate) allowed: Vec<Allowed>,
+}
+
+/// The body that creates a resource policy that is a snapshot schedule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NewPolicy {
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) snapshot_schedule_policy: SchedulePolicy,
+}
+
+/// The body that changes a snapshot schedule's cycle and retention.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Reschedule {
+    pub(crate) snapshot_schedule_policy: SchedulePolicy,
+}
+
+/// A snapshot schedule: when it takes snapshots, how long it keeps each, and the labels of each.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SchedulePolicy {
+    pub(crate) schedule: Every,
+    pub(crate) retention_policy: RetentionPolicy,
+    /// The labels of each snapshot, unchanged if `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) snapshot_properties: Option<SnapshotProperties>,
+}
+
+/// When a snapshot schedule takes snapshots: every given number of days or of hours, from a
+/// start time in UTC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub(crate) enum Every {
+    DailySchedule {
+        days_in_cycle: u32,
+        start_time: &'static str,
+    },
+    HourlySchedule {
+        hours_in_cycle: u32,
+        start_time: &'static str,
+    },
+}
+
+/// How long a snapshot schedule keeps each snapshot, and what becomes of them once their disk is
+/// deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RetentionPolicy {
+    pub(crate) max_retention_days: u32,
+    /// `APPLY_RETENTION_POLICY`.
+    pub(crate) on_source_disk_delete: &'static str,
+}
+
+/// The labels of each snapshot a schedule takes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct SnapshotProperties {
+    pub(crate) labels: BTreeMap<&'static str, String>,
 }

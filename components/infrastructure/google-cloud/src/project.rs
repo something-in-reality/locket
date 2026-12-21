@@ -4,7 +4,9 @@
 //! resources, [`machine::steps`] computes the steps that create or change the machine, and
 //! [`Project::take`] performs each step.
 
+use bytes::Bytes;
 use http::Method;
+use infrastructure::http::json;
 use infrastructure::{Found, Kind};
 use locket::schema;
 use locket::schema::provider::Resource;
@@ -125,31 +127,25 @@ impl Project {
         })
     }
 
-    /// Imports the archive `object` in the bucket `bucket` as the image `name`, labelled
-    /// `labels`. If `architecture` is given, the image is bootable on that architecture.
+    /// Imports the archive `object` in the bucket `bucket` as the image `name`, labelled with the
+    /// locket's id and bootable on `architecture` with UEFI and gVNIC.
     async fn import(
         &self,
         name: &str,
         bucket: &str,
         object: &str,
-        labels: serde_json::Value,
-        architecture: Option<&str>,
+        architecture: &str,
     ) -> Result<()> {
-        let mut image = json!({
+        let image = json!({
             "name": name,
-            "labels": labels,
+            "labels": { LOCKET: self.locket.label() },
             "rawDisk": { "source": format!("https://storage.googleapis.com/{bucket}/{object}") },
+            "architecture": architecture,
+            "guestOsFeatures": [{ "type": "UEFI_COMPATIBLE" }, { "type": "GVNIC" }],
         });
-        if let Some(architecture) = architecture {
-            image["architecture"] = json!(architecture);
-            image["guestOsFeatures"] = json!([{ "type": "UEFI_COMPATIBLE" }, { "type": "GVNIC" }]);
-        }
-        self.client
-            .operate::<Operation>(
-                Method::POST,
-                &self.client.compute("global/images"),
-                Some(&image),
-            )
+        let images = self.client.compute("global/images");
+        (self.client)
+            .operate::<Operation>(Method::POST, &images, json(&image))
             .await
     }
 
@@ -235,13 +231,13 @@ impl Project {
             Step::MakeNetwork(body) => {
                 let networks = compute("global/networks");
                 client
-                    .operate::<Operation>(Method::POST, &networks, Some(body))
+                    .operate::<Operation>(Method::POST, &networks, json(body))
                     .await
             }
-            Step::Reserve { region, body } => {
+            Step::Reserve { region, address } => {
                 let addresses = compute(&format!("regions/{region}/addresses"));
                 client
-                    .operate::<Operation>(Method::POST, &addresses, Some(body))
+                    .operate::<Operation>(Method::POST, &addresses, json(address))
                     .await
             }
             Step::Release { region, name } => {
@@ -250,7 +246,7 @@ impl Project {
             }
             Step::MakeBucket(body) => {
                 let buckets = format!("{STORAGE}b?project={}", client.project());
-                let _: IgnoredAny = client.call(Method::POST, &buckets, Some(body)).await?;
+                let _: IgnoredAny = client.call(Method::POST, &buckets, json(body)).await?;
                 Ok(())
             }
             Step::ImportBoot {
@@ -276,9 +272,7 @@ impl Project {
                 stamp.finish().map_err(Error::Archive)?;
                 staged.write_at(disk.size(), &[]).await?;
                 staged.finish().await?;
-                let labels = json!({ LOCKET: self.locket.label() });
-                self.import(name, bucket, BOOT, labels, Some(architecture))
-                    .await
+                self.import(name, bucket, BOOT, architecture).await
             }
             Step::Insert {
                 name,
@@ -298,12 +292,14 @@ impl Project {
                     machine::insert(machine, &self.locket, client.project(), boot, &address);
                 let instances = compute(&format!("zones/{zone}/instances"));
                 client
-                    .operate::<Operation>(Method::POST, &instances, Some(&instance))
+                    .operate::<Operation>(Method::POST, &instances, json(&instance))
                     .await
             }
             Step::Stop { zone, name } => {
                 let stop = compute(&format!("zones/{zone}/instances/{name}/stop"));
-                client.operate::<Operation>(Method::POST, &stop, None).await
+                client
+                    .operate::<Operation>(Method::POST, &stop, Bytes::new())
+                    .await
             }
             Step::SetMachineType {
                 zone,
@@ -314,13 +310,13 @@ impl Project {
                 let machine_type = format!("zones/{zone}/machineTypes/{machine_type}");
                 let body = json!({ "machineType": machine_type });
                 client
-                    .operate::<Operation>(Method::POST, &set, Some(&body))
+                    .operate::<Operation>(Method::POST, &set, json(&body))
                     .await
             }
             Step::Start { zone, name } => {
                 let start = compute(&format!("zones/{zone}/instances/{name}/start"));
                 client
-                    .operate::<Operation>(Method::POST, &start, None)
+                    .operate::<Operation>(Method::POST, &start, Bytes::new())
                     .await
             }
             Step::DeleteInstance { zone, name } => {
@@ -331,49 +327,55 @@ impl Project {
                 let resize = compute(&format!("zones/{zone}/disks/{name}/resize"));
                 let size = json!({ "sizeGb": gib.to_string() });
                 client
-                    .operate::<Operation>(Method::POST, &resize, Some(&size))
+                    .operate::<Operation>(Method::POST, &resize, json(&size))
                     .await
             }
-            Step::MakeRule(body) => {
+            Step::MakeRule(rule) => {
                 let firewalls = compute("global/firewalls");
                 client
-                    .operate::<Operation>(Method::POST, &firewalls, Some(body))
+                    .operate::<Operation>(Method::POST, &firewalls, json(rule))
                     .await
             }
-            Step::ChangeRule { name, body } => {
+            Step::ChangeRule { name, rule: body } => {
                 let rule = compute(&format!("global/firewalls/{name}"));
                 client
-                    .operate::<Operation>(Method::PATCH, &rule, Some(body))
+                    .operate::<Operation>(Method::PATCH, &rule, json(body))
                     .await
             }
             Step::DeleteRule(name) => {
                 let rule = compute(&format!("global/firewalls/{name}"));
                 client.delete(&rule).await
             }
-            Step::MakeSchedule { region, body } => {
+            Step::MakeSchedule {
+                region,
+                policy: body,
+            } => {
                 let policies = compute(&format!("regions/{region}/resourcePolicies"));
                 client
-                    .operate::<Operation>(Method::POST, &policies, Some(body))
+                    .operate::<Operation>(Method::POST, &policies, json(body))
                     .await
             }
-            Step::ChangeSchedule { policy, body } => {
+            Step::ChangeSchedule {
+                policy,
+                schedule: body,
+            } => {
                 let policy = compute(policy);
                 client
-                    .operate::<Operation>(Method::PATCH, &policy, Some(body))
+                    .operate::<Operation>(Method::PATCH, &policy, json(body))
                     .await
             }
             Step::Attach { zone, disk, policy } => {
                 let attach = compute(&format!("zones/{zone}/disks/{disk}/addResourcePolicies"));
                 let policies = json!({ "resourcePolicies": [policy] });
                 client
-                    .operate::<Operation>(Method::POST, &attach, Some(&policies))
+                    .operate::<Operation>(Method::POST, &attach, json(&policies))
                     .await
             }
             Step::Detach { zone, disk, policy } => {
                 let detach = compute(&format!("zones/{zone}/disks/{disk}/removeResourcePolicies"));
                 let policies = json!({ "resourcePolicies": [policy] });
                 client
-                    .operate::<Operation>(Method::POST, &detach, Some(&policies))
+                    .operate::<Operation>(Method::POST, &detach, json(&policies))
                     .await
             }
             Step::DeleteSchedule(policy) => client.delete(&compute(policy)).await,
@@ -547,7 +549,7 @@ impl Kind for Buckets {
             Stores::Bucket(stored) => {
                 let url = format!("{STORAGE}b?project={}", project.client.project());
                 let body = bucket::insert(stored, &project.locket);
-                let _: IgnoredAny = project.client.call(Method::POST, &url, Some(&body)).await?;
+                let _: IgnoredAny = project.client.call(Method::POST, &url, json(&body)).await?;
             }
             Stores::Pool(pool) => pool::create(project, deleted, pool).await?,
             Stores::Binding(binding) => pool::bind(project, binding).await?,
@@ -574,7 +576,7 @@ impl Kind for Buckets {
                 let class = json!({ "storageClass": to.class });
                 let _: IgnoredAny = project
                     .client
-                    .call(Method::PATCH, &url, Some(&class))
+                    .call(Method::PATCH, &url, json(&class))
                     .await?;
             }
             Stores::Pool(to) => {

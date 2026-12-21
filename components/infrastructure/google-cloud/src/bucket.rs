@@ -8,15 +8,17 @@
 //! labelled with the locket's id; a staging bucket, which is also labelled with a host, is not one
 //! of the locket's buckets.
 
+use std::collections::BTreeMap;
+
 use infrastructure::Found;
 use locket::schema::provider::Resource;
 use locket::schema::provider::bucket::{Bucket, BucketAccess, KIND, Writer};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::account::Buckets;
 use crate::error::{Error, Result};
-use crate::machine::{HOST, LOCKET, Locket};
-use crate::wire;
+use crate::machine::{self, HOST, LOCKET, Locket};
+use crate::wire::{self, NewBucket};
 
 /// The storage class of a bucket if the project's settings do not configure one.
 const STANDARD: &str = "STANDARD";
@@ -147,17 +149,15 @@ pub(crate) fn access(
 
 /// Returns the request body that creates `bucket` in `locket`. The bucket is labelled with the
 /// locket's id, and its objects are accessible only through IAM.
-pub(crate) fn insert(bucket: &Stored, locket: &Locket) -> Value {
-    json!({
-        "name": bucket.name,
-        "location": bucket.location,
-        "storageClass": bucket.class,
-        "labels": { LOCKET: locket.label() },
-        "iamConfiguration": {
-            "uniformBucketLevelAccess": { "enabled": true },
-            "publicAccessPrevention": "enforced",
-        },
-    })
+pub(crate) fn insert(bucket: &Stored, locket: &Locket) -> NewBucket {
+    NewBucket {
+        name: bucket.name.clone(),
+        location: bucket.location.clone(),
+        storage_class: Some(bucket.class.clone()),
+        labels: BTreeMap::from([(LOCKET, locket.label())]),
+        iam_configuration: machine::private(),
+        soft_delete_policy: None,
+    }
 }
 
 #[cfg(test)]

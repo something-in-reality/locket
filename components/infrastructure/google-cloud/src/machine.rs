@@ -41,7 +41,11 @@ use serde_json::{Value, json};
 
 use crate::error::{Error, Result};
 use crate::settings::{Schedule, Settings, Zone};
-use crate::wire::{Address, Bucket, Disk, Firewall, Image, Instance, Network, ResourcePolicy};
+use crate::wire::{
+    Address, Allowed, Bucket, Disk, Enabled, Every, Firewall, IamConfiguration, Image, Instance,
+    Network, NewAddress, NewBucket, NewFirewall, NewNetwork, NewPolicy, Reschedule, ResourcePolicy,
+    RetentionPolicy, SchedulePolicy, SnapshotProperties, SoftDeletePolicy,
+};
 
 /// A machine with its settings parsed: one the locket configures, or one the project has.
 #[derive(Debug, Clone, PartialEq)]
@@ -231,14 +235,14 @@ pub(crate) struct Listed {
 /// One request or upload that brings a host's machine toward its declared state.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Step {
-    /// Creates the locket's network with this body ([`auto_network`]).
-    MakeNetwork(Value),
-    /// Reserves the host's external address in `region` with this body ([`reservation`]).
-    Reserve { region: String, body: Value },
+    /// Creates the locket's network ([`auto_network`]).
+    MakeNetwork(NewNetwork),
+    /// Reserves the host's external address in `region` ([`reservation`]).
+    Reserve { region: String, address: NewAddress },
     /// Releases the external address `name` in `region`.
     Release { region: String, name: String },
-    /// Creates the host's staging bucket with this body ([`staging_bucket`]).
-    MakeBucket(Value),
+    /// Creates the host's staging bucket ([`staging_bucket`]).
+    MakeBucket(NewBucket),
     /// Uploads the image sent with the request to `bucket`, and imports it as the boot image
     /// `name` for `architecture`.
     ImportBoot {
@@ -267,17 +271,20 @@ pub(crate) enum Step {
     DeleteInstance { zone: Zone, name: String },
     /// Grows the disk `name` in `zone` to `gib` GiB.
     Resize { zone: Zone, name: String, gib: u64 },
-    /// Creates the firewall rule with this body ([`firewall`]).
-    MakeRule(Value),
-    /// Changes the firewall rule `name` to this body ([`firewall`]).
-    ChangeRule { name: String, body: Value },
+    /// Creates the firewall rule ([`firewall`]).
+    MakeRule(NewFirewall),
+    /// Changes the firewall rule `name` to `rule` ([`firewall`]).
+    ChangeRule { name: String, rule: NewFirewall },
     /// Deletes the firewall rule `name`.
     DeleteRule(String),
-    /// Creates the snapshot schedule with this body in `region` ([`schedule`]).
-    MakeSchedule { region: String, body: Value },
-    /// Changes the snapshot schedule at `policy`, its path below the project, with this body
+    /// Creates the snapshot schedule `policy` in `region` ([`schedule`]).
+    MakeSchedule { region: String, policy: NewPolicy },
+    /// Changes the snapshot schedule at `policy`, its path below the project, to `schedule`
     /// ([`reschedule`]).
-    ChangeSchedule { policy: String, body: Value },
+    ChangeSchedule {
+        policy: String,
+        schedule: Reschedule,
+    },
     /// Attaches the snapshot schedule at `policy` to the disk `disk` in `zone`.
     Attach {
         zone: Zone,
@@ -309,17 +316,25 @@ pub(crate) fn staging(project: &str, locket: &str, host: &str) -> String {
 /// Returns the request body that creates the staging bucket `name` of `host` in `region`, in
 /// `locket`. The bucket is labelled with the locket's id and the host, its objects are
 /// accessible only through IAM, and deleted objects are not retained.
-pub(crate) fn staging_bucket(locket: &Locket, host: &str, name: &str, region: &str) -> Value {
-    json!({
-        "name": name,
-        "location": region,
-        "labels": { LOCKET: locket.label(), HOST: host },
-        "iamConfiguration": {
-            "uniformBucketLevelAccess": { "enabled": true },
-            "publicAccessPrevention": "enforced",
-        },
-        "softDeletePolicy": { "retentionDurationSeconds": "0" },
-    })
+pub(crate) fn staging_bucket(locket: &Locket, host: &str, name: &str, region: &str) -> NewBucket {
+    NewBucket {
+        name: name.to_owned(),
+        location: region.to_owned(),
+        storage_class: None,
+        labels: BTreeMap::from([(LOCKET, locket.label()), (HOST, host.to_owned())]),
+        iam_configuration: private(),
+        soft_delete_policy: Some(SoftDeletePolicy {
+            retention_duration_seconds: "0".to_owned(),
+        }),
+    }
+}
+
+/// Returns the access of a bucket whose objects are accessible only through IAM.
+pub(crate) fn private() -> IamConfiguration {
+    IamConfiguration {
+        uniform_bucket_level_access: Enabled { enabled: true },
+        public_access_prevention: "enforced",
+    }
 }
 
 /// Returns `import`, the import of a boot image for `architecture`, preceded by the deletion of
@@ -439,7 +454,7 @@ pub(crate) fn steps(change: Changed<'_>, listed: &Listed, locket: &Locket) -> Re
         if !regions.contains(&region) {
             steps.push(Step::Reserve {
                 region: region.to_owned(),
-                body: reservation(locket, host),
+                address: reservation(locket, host),
             });
         }
         if !staged {
@@ -499,11 +514,11 @@ pub(crate) fn steps(change: Changed<'_>, listed: &Listed, locket: &Locket) -> Re
     }
     let ports = configured.map(|configured| sorted(&configured.ports));
     match (rule, opened) {
-        (None, Some(body)) => steps.push(Step::MakeRule(body)),
-        (Some(rule), Some(body)) if Some(admitted(Some(rule))) != ports => {
+        (None, Some(rule)) => steps.push(Step::MakeRule(rule)),
+        (Some(existing), Some(rule)) if Some(admitted(Some(existing))) != ports => {
             steps.push(Step::ChangeRule {
                 name: name.clone(),
-                body,
+                rule,
             });
         }
         _ => {}
@@ -515,11 +530,11 @@ pub(crate) fn steps(change: Changed<'_>, listed: &Listed, locket: &Locket) -> Re
             Some(existing) if existing_schedule(existing) == Some(snapshots) => {}
             Some(_) => steps.push(Step::ChangeSchedule {
                 policy: policy.clone(),
-                body: reschedule(snapshots),
+                schedule: reschedule(snapshots),
             }),
             None => steps.push(Step::MakeSchedule {
                 region: to.zone.region().to_owned(),
-                body: schedule(locket, host, snapshots),
+                policy: schedule(locket, host, snapshots),
             }),
         }
         if !existing.is_some_and(|existing| disk.is_some_and(|disk| attached(disk, existing))) {
@@ -553,13 +568,13 @@ pub(crate) fn network(locket: &str) -> String {
 
 /// Returns the request body that creates the network of `locket`: in auto mode, which creates a
 /// subnet in each region, with an MTU of [`MTU`], and the locket's owner text as its description.
-pub(crate) fn auto_network(locket: &Locket) -> Value {
-    json!({
-        "name": locket.name,
-        "description": locket.owner(),
-        "autoCreateSubnetworks": true,
-        "mtu": MTU,
-    })
+pub(crate) fn auto_network(locket: &Locket) -> NewNetwork {
+    NewNetwork {
+        name: locket.name.clone(),
+        description: locket.owner(),
+        auto_create_subnetworks: true,
+        mtu: MTU,
+    }
 }
 
 /// Returns the name of the image that `host`'s boot disk is created from:
@@ -655,27 +670,25 @@ fn admitted(firewall: Option<&Firewall>) -> Ports {
 
 /// Returns the request body of the firewall rule on the locket's network that admits the ports of
 /// `machine` from any address, or `None` if the machine has no ports.
-pub(crate) fn firewall(machine: &Machine, locket: &Locket) -> Option<Value> {
+pub(crate) fn firewall(machine: &Machine, locket: &Locket) -> Option<NewFirewall> {
     let ports = sorted(&machine.ports);
-    let allowed: Vec<Value> = [("tcp", &ports.tcp), ("udp", &ports.udp)]
+    let allowed: Vec<Allowed> = [("tcp", &ports.tcp), ("udp", &ports.udp)]
         .into_iter()
         .filter(|(_, ports)| !ports.is_empty())
-        .map(|(protocol, ports)| {
-            let ports: Vec<String> = ports.iter().map(u16::to_string).collect();
-            json!({ "IPProtocol": protocol, "ports": ports })
+        .map(|(protocol, ports)| Allowed {
+            protocol: protocol.to_owned(),
+            ports: ports.iter().map(u16::to_string).collect(),
         })
         .collect();
     let name = instance(&locket.name, &machine.host);
-    (!allowed.is_empty()).then(|| {
-        json!({
-            "name": name,
-            "description": locket.owner(),
-            "network": network(&locket.name),
-            "direction": "INGRESS",
-            "sourceRanges": ["0.0.0.0/0"],
-            "targetTags": [name],
-            "allowed": allowed,
-        })
+    (!allowed.is_empty()).then(|| NewFirewall {
+        name: name.clone(),
+        description: locket.owner(),
+        network: network(&locket.name),
+        direction: "INGRESS",
+        source_ranges: vec!["0.0.0.0/0"],
+        target_tags: vec![name],
+        allowed,
     })
 }
 
@@ -688,13 +701,13 @@ pub(crate) fn attached(disk: &Disk, policy: &ResourcePolicy) -> bool {
 }
 
 /// Returns the request body that reserves the external address of `host` in `locket`.
-pub(crate) fn reservation(locket: &Locket, host: &str) -> Value {
-    json!({
-        "name": instance(&locket.name, host),
-        "description": locket.owner(),
-        "addressType": "EXTERNAL",
-        "networkTier": "PREMIUM",
-    })
+pub(crate) fn reservation(locket: &Locket, host: &str) -> NewAddress {
+    NewAddress {
+        name: instance(&locket.name, host),
+        description: locket.owner(),
+        address_type: "EXTERNAL",
+        network_tier: "PREMIUM",
+    }
 }
 
 /// Returns the path of the snapshot schedule of `host` in the region of `zone`, in the locket
@@ -707,38 +720,50 @@ pub(crate) fn policy(locket: &str, host: &str, zone: &Zone) -> String {
     )
 }
 
-/// Returns the cycle and retention of `schedule` in the format of a resource policy's
-/// `snapshotSchedulePolicy`. The cycle is daily for a schedule of one day, and hourly otherwise.
-fn cycle(schedule: Schedule) -> Value {
+/// Returns the cycle and retention of `schedule` as a resource policy's
+/// `snapshotSchedulePolicy`, without labels. The cycle is daily for a schedule of one day, and
+/// hourly otherwise.
+fn cycle(schedule: Schedule) -> SchedulePolicy {
     let cycle = match schedule.hours() {
-        24 => json!({ "dailySchedule": { "daysInCycle": 1, "startTime": START } }),
-        hours => json!({ "hourlySchedule": { "hoursInCycle": hours, "startTime": START } }),
-    };
-    json!({
-        "schedule": cycle,
-        "retentionPolicy": {
-            "maxRetentionDays": schedule.days(),
-            "onSourceDiskDelete": "APPLY_RETENTION_POLICY",
+        24 => Every::DailySchedule {
+            days_in_cycle: 1,
+            start_time: START,
         },
-    })
+        hours => Every::HourlySchedule {
+            hours_in_cycle: hours,
+            start_time: START,
+        },
+    };
+    SchedulePolicy {
+        schedule: cycle,
+        retention_policy: RetentionPolicy {
+            max_retention_days: schedule.days(),
+            on_source_disk_delete: "APPLY_RETENTION_POLICY",
+        },
+        snapshot_properties: None,
+    }
 }
 
 /// Returns the request body that creates the snapshot schedule `schedule` of `host` in `locket`.
 /// Its description is the locket's owner text, and its snapshots are labelled with the locket's
 /// id and the host.
-pub(crate) fn schedule(locket: &Locket, host: &str, schedule: Schedule) -> Value {
-    let mut policy = cycle(schedule);
-    policy["snapshotProperties"] = json!({ "labels": { LOCKET: locket.label(), HOST: host } });
-    json!({
-        "name": instance(&locket.name, host),
-        "description": locket.owner(),
-        "snapshotSchedulePolicy": policy,
-    })
+pub(crate) fn schedule(locket: &Locket, host: &str, schedule: Schedule) -> NewPolicy {
+    let labels = BTreeMap::from([(LOCKET, locket.label()), (HOST, host.to_owned())]);
+    NewPolicy {
+        name: instance(&locket.name, host),
+        description: locket.owner(),
+        snapshot_schedule_policy: SchedulePolicy {
+            snapshot_properties: Some(SnapshotProperties { labels }),
+            ..cycle(schedule)
+        },
+    }
 }
 
 /// Returns the request body that changes a snapshot schedule's cycle and retention to `schedule`.
-pub(crate) fn reschedule(schedule: Schedule) -> Value {
-    json!({ "snapshotSchedulePolicy": cycle(schedule) })
+pub(crate) fn reschedule(schedule: Schedule) -> Reschedule {
+    Reschedule {
+        snapshot_schedule_policy: cycle(schedule),
+    }
 }
 
 /// Returns the schedule configured in `policy`, if its cycle is a whole number of hours that
@@ -1179,6 +1204,11 @@ mod tests {
         serde_json::from_value(value).expect("a listed object")
     }
 
+    /// Returns the JSON of the request body `body`.
+    fn value(body: impl serde::Serialize) -> Value {
+        serde_json::to_value(body).expect("a request body is JSON")
+    }
+
     /// Returns the zone `zone`.
     fn zone(zone: &str) -> Zone {
         zone.parse().expect("a zone")
@@ -1202,7 +1232,7 @@ mod tests {
         let path = policy(&locket.name, FORGE, &settings.zone);
         let policies: Vec<ResourcePolicy> = (settings.snapshots.into_iter())
             .map(|snapshots| {
-                let mut policy = schedule(&locket, FORGE, snapshots);
+                let mut policy = value(schedule(&locket, FORGE, snapshots));
                 policy["region"] = json!(format!("{LINK}/regions/{region}"));
                 policy["selfLink"] = json!(format!("{LINK}/{path}"));
                 wire(policy)
@@ -1211,7 +1241,7 @@ mod tests {
         let attached: Vec<&str> = (policies.iter())
             .map(|policy| policy.self_link.as_str())
             .collect();
-        let mut address = reservation(&locket, FORGE);
+        let mut address = value(reservation(&locket, FORGE));
         address["address"] = json!("203.0.113.7");
         address["region"] = json!(format!("{LINK}/regions/{region}"));
         let machine_type = format!("{LINK}/zones/{zone}/machineTypes/{}", settings.machine_type);
@@ -1234,7 +1264,9 @@ mod tests {
                 "labels": labels,
                 "disks": [boot],
             }))],
-            firewalls: firewall(machine, &locket).map(wire).into_iter().collect(),
+            firewalls: (firewall(machine, &locket).into_iter())
+                .map(|rule| wire(value(rule)))
+                .collect(),
             addresses: vec![wire(address)],
             disks: vec![wire(json!({
                 "name": NAME,
@@ -1242,7 +1274,7 @@ mod tests {
                 "resourcePolicies": attached,
             }))],
             policies,
-            networks: vec![wire(auto_network(&locket))],
+            networks: vec![wire(value(auto_network(&locket)))],
             images: Vec::new(),
             buckets: Vec::new(),
         }
@@ -1314,7 +1346,7 @@ mod tests {
         vec![
             Step::MakeSchedule {
                 region: "us-central1".to_owned(),
-                body: schedule(&locket(), FORGE, snapshots),
+                policy: schedule(&locket(), FORGE, snapshots),
             },
             Step::Attach {
                 zone: self::zone(zone),
@@ -1335,7 +1367,7 @@ mod tests {
             Step::MakeNetwork(auto_network(&locket)),
             Step::Reserve {
                 region: "us-central1".to_owned(),
-                body: reservation(&locket, FORGE),
+                address: reservation(&locket, FORGE),
             },
         ];
         let rule = Step::MakeRule(firewall(&machine, &locket).expect("a port"));
@@ -1357,7 +1389,7 @@ mod tests {
         listed.disks.clear();
         listed.policies.clear();
         listed.firewalls.clear();
-        let mut staging = staging_bucket(&locket, FORGE, STAGING, "us-central1");
+        let mut staging = value(staging_bucket(&locket, FORGE, STAGING, "us-central1"));
         staging["storageClass"] = json!("STANDARD");
         listed.buckets.push(wire(staging));
         listed.images.push(labelled(BOOT, READY));
@@ -1385,7 +1417,7 @@ mod tests {
         let mut imaged = created(&machine);
         imaged.images.push(labelled(BOOT, READY));
         let mut bucketed = created(&machine);
-        let mut staging = staging_bucket(&locket, FORGE, STAGING, "us-central1");
+        let mut staging = value(staging_bucket(&locket, FORGE, STAGING, "us-central1"));
         staging["storageClass"] = json!("STANDARD");
         bucketed.buckets.push(wire(staging));
         let unstage = Step::Unstage {
@@ -1512,7 +1544,7 @@ mod tests {
             },
             Step::Reserve {
                 region: "europe-west1".to_owned(),
-                body: reservation(&locket, FORGE),
+                address: reservation(&locket, FORGE),
             },
         ];
         let mut created_in = instance_created(&moved, vec![import_boot()], &[BOOT]);
@@ -1534,7 +1566,7 @@ mod tests {
         assert_eq!(remains(&listed, &locket()), []);
         listed.instances.clear();
         listed.disks.clear();
-        let mut staging = staging_bucket(&locket(), FORGE, STAGING, "us-central1");
+        let mut staging = value(staging_bucket(&locket(), FORGE, STAGING, "us-central1"));
         staging["storageClass"] = json!("STANDARD");
         listed.buckets.push(wire(staging));
         listed.images.push(labelled(BOOT, READY));
@@ -1570,7 +1602,7 @@ mod tests {
     #[test]
     fn a_bucket_of_a_hosts_services_is_no_staging_bucket() {
         let mut listed = created(&forge(PLAIN));
-        let mut bucket = staging_bucket(&locket(), FORGE, STAGING, "us-central1");
+        let mut bucket = value(staging_bucket(&locket(), FORGE, STAGING, "us-central1"));
         bucket["labels"] = json!({ LOCKET: locket().label() });
         bucket["storageClass"] = json!("STANDARD");
         listed.buckets.push(wire(bucket));

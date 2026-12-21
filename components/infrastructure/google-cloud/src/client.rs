@@ -12,7 +12,6 @@ use http::{HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use infrastructure::http::Answer;
 use locket::schema::Transient as _;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
 
 use crate::auth;
 use crate::error::{Error, Result};
@@ -198,7 +197,7 @@ impl Client {
         Ok(api)
     }
 
-    /// Sends `method` to `url` with `body` as JSON, and returns the parsed response.
+    /// Sends `method` to `url` with `body`, JSON or empty, and returns the parsed response.
     ///
     /// # Errors
     ///
@@ -208,9 +207,8 @@ impl Client {
         &self,
         method: Method,
         url: &str,
-        body: Option<&Value>,
+        body: Bytes,
     ) -> Result<T> {
-        let body = body.map_or_else(Bytes::new, infrastructure::http::json);
         Ok(self.api().await?.call(method, url, body).await?)
     }
 
@@ -230,7 +228,7 @@ impl Client {
         &self,
         method: Method,
         url: &str,
-        body: Option<&Value>,
+        body: Bytes,
     ) -> Result<()> {
         self.finish::<O>(self.call(method, url, body).await?).await
     }
@@ -265,7 +263,7 @@ impl Client {
                 locket::sleep(wait).await;
             }
             let (method, url) = operation.poll();
-            match self.call(method, &url, None).await {
+            match self.call(method, &url, Bytes::new()).await {
                 Ok(polled) => operation = polled,
                 Err(error) if !error.is_transient() => return Err(error),
                 Err(_) if O::WAITS => locket::sleep(wait).await,
@@ -293,7 +291,7 @@ impl Client {
             if let Some(token) = &token {
                 next.query_pairs_mut().append_pair("pageToken", token);
             }
-            let page: Page<I> = self.call(Method::GET, next.as_str(), None).await?;
+            let page: Page<I> = self.call(Method::GET, next.as_str(), Bytes::new()).await?;
             items.extend(page.items.into_items());
             token = page.next_page_token.filter(|token| !token.is_empty());
             if token.is_none() {
