@@ -2,9 +2,12 @@
 //! addresses, networks, firewall rules, images and operations; and Cloud Storage's buckets.
 
 use std::collections::BTreeMap;
+use std::fmt;
+use std::marker::PhantomData;
 
 use infrastructure::http::{Answer, Reason};
-use serde::Deserialize;
+use serde::de::{self, DeserializeOwned, IgnoredAny};
+use serde::{Deserialize, Deserializer};
 
 /// A service account's key, in the JSON format Google writes.
 #[derive(Deserialize)]
@@ -91,6 +94,78 @@ pub(crate) fn reason(answer: &Answer) -> Option<Reason> {
     })
 }
 
+/// A page of one of Google's lists: its items, and the token of the next page if another
+/// follows. The items of a workload identity pool's providers are named for them.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Page<I> {
+    #[serde(default, alias = "workloadIdentityPoolProviders")]
+    pub(crate) items: I,
+    pub(crate) next_page_token: Option<String>,
+}
+
+/// The items of a page of a list: a list, or the lists of the scopes of an aggregated list.
+pub(crate) trait Items: Default + DeserializeOwned {
+    /// An item.
+    type Item;
+
+    /// Returns the items, in order.
+    fn into_items(self) -> Vec<Self::Item>;
+}
+
+impl<T: DeserializeOwned> Items for Vec<T> {
+    type Item = T;
+
+    fn into_items(self) -> Vec<T> {
+        self
+    }
+}
+
+/// The items of a page of an aggregated list of Compute Engine, by scope: a zone or a region.
+pub(crate) type Aggregated<T> = BTreeMap<String, Scope<T>>;
+
+impl<T: DeserializeOwned> Items for Aggregated<T> {
+    type Item = T;
+
+    fn into_items(self) -> Vec<T> {
+        self.into_values().flat_map(|scope| scope.0).collect()
+    }
+}
+
+/// The items of one scope of an aggregated list: the list its object names for the collection,
+/// beside a `warning` where the scope has none.
+#[derive(Debug)]
+pub(crate) struct Scope<T>(Vec<T>);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Scope<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Scope<T>, D::Error> {
+        /// Reads the fields of a scope's object.
+        struct Fields<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> de::Visitor<'de> for Fields<T> {
+            type Value = Scope<T>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("the object of a scope of an aggregated list")
+            }
+
+            fn visit_map<A: de::MapAccess<'de>>(self, mut fields: A) -> Result<Scope<T>, A::Error> {
+                let mut items = Vec::new();
+                while let Some(field) = fields.next_key::<String>()? {
+                    if field == "warning" {
+                        fields.next_value::<IgnoredAny>()?;
+                    } else {
+                        items.extend(fields.next_value::<Vec<T>>()?);
+                    }
+                }
+                Ok(Scope(items))
+            }
+        }
+
+        deserializer.deserialize_map(Fields(PhantomData))
+    }
+}
+
 /// A Compute Engine operation.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -113,31 +188,6 @@ pub(crate) struct OperationError {
     pub(crate) message: String,
 }
 
-impl Operation {
-    /// The status of a finished operation.
-    pub(crate) const DONE: &'static str = "DONE";
-
-    /// Returns a message listing the errors reported by the finished operation, each as
-    /// `<code>: <message>`, or `None` if there are none.
-    pub(crate) fn failure(&self) -> Option<String> {
-        let errors = &self.error.as_ref()?.errors;
-        let errors: Vec<String> = errors
-            .iter()
-            .map(|error| format!("{}: {}", error.code, error.message))
-            .collect();
-        (!errors.is_empty()).then(|| errors.join("; "))
-    }
-}
-
-/// A page of a list of a workload identity pool's providers, each as Google returns it.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Providers {
-    #[serde(default)]
-    pub(crate) workload_identity_pool_providers: Vec<serde_json::Value>,
-    pub(crate) next_page_token: Option<String>,
-}
-
 /// An operation of Workload Identity Federation's API, a `google.longrunning.Operation`.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Longrunning {
@@ -151,22 +201,6 @@ pub(crate) struct Longrunning {
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Status {
     pub(crate) message: String,
-}
-
-/// A page of a list of Compute Engine instances in every zone, grouped by zone.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct AggregatedInstances {
-    #[serde(default)]
-    pub(crate) items: BTreeMap<String, ScopedInstances>,
-    pub(crate) next_page_token: Option<String>,
-}
-
-/// The instances of one zone.
-#[derive(Debug, Deserialize)]
-pub(crate) struct ScopedInstances {
-    #[serde(default)]
-    pub(crate) instances: Vec<Instance>,
 }
 
 /// A Compute Engine instance.
@@ -219,22 +253,6 @@ pub(crate) struct AccessConfig {
     pub(crate) external_ipv6: Option<String>,
 }
 
-/// A page of a list of Compute Engine disks in every zone, grouped by zone.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct AggregatedDisks {
-    #[serde(default)]
-    pub(crate) items: BTreeMap<String, ScopedDisks>,
-    pub(crate) next_page_token: Option<String>,
-}
-
-/// The disks of one zone.
-#[derive(Debug, Deserialize)]
-pub(crate) struct ScopedDisks {
-    #[serde(default)]
-    pub(crate) disks: Vec<Disk>,
-}
-
 /// A Compute Engine disk, with only the fields needed to read its attached resource policies.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -245,23 +263,6 @@ pub(crate) struct Disk {
     /// The links of the resource policies attached to it.
     #[serde(default)]
     pub(crate) resource_policies: Vec<String>,
-}
-
-/// A page of a list of Compute Engine resource policies in every region, grouped by region.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct AggregatedPolicies {
-    #[serde(default)]
-    pub(crate) items: BTreeMap<String, ScopedPolicies>,
-    pub(crate) next_page_token: Option<String>,
-}
-
-/// The resource policies of one region.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ScopedPolicies {
-    #[serde(default)]
-    pub(crate) resource_policies: Vec<ResourcePolicy>,
 }
 
 /// A Compute Engine resource policy, with only the fields needed to read its snapshot schedule.
@@ -313,22 +314,6 @@ pub(crate) struct Retention {
     pub(crate) max_retention_days: Option<i64>,
 }
 
-/// A page of a list of Compute Engine addresses in every region, grouped by region.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct AggregatedAddresses {
-    #[serde(default)]
-    pub(crate) items: BTreeMap<String, ScopedAddresses>,
-    pub(crate) next_page_token: Option<String>,
-}
-
-/// The addresses of one region.
-#[derive(Debug, Deserialize)]
-pub(crate) struct ScopedAddresses {
-    #[serde(default)]
-    pub(crate) addresses: Vec<Address>,
-}
-
 /// A reserved address.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct Address {
@@ -340,15 +325,6 @@ pub(crate) struct Address {
     pub(crate) region: Option<String>,
 }
 
-/// A page of a list of Compute Engine images.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Images {
-    #[serde(default)]
-    pub(crate) items: Vec<Image>,
-    pub(crate) next_page_token: Option<String>,
-}
-
 /// A Compute Engine image.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct Image {
@@ -358,15 +334,6 @@ pub(crate) struct Image {
     pub(crate) architecture: Option<String>,
     #[serde(default)]
     pub(crate) labels: BTreeMap<String, String>,
-}
-
-/// A page of a list of Compute Engine firewall rules.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Firewalls {
-    #[serde(default)]
-    pub(crate) items: Vec<Firewall>,
-    pub(crate) next_page_token: Option<String>,
 }
 
 /// A Compute Engine firewall rule, with only the fields needed to read what it admits.
@@ -387,29 +354,11 @@ pub(crate) struct Allowed {
     pub(crate) ports: Vec<String>,
 }
 
-/// A page of a list of Compute Engine networks.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Networks {
-    #[serde(default)]
-    pub(crate) items: Vec<Network>,
-    pub(crate) next_page_token: Option<String>,
-}
-
 /// A Compute Engine network, with only the fields needed to read its owner.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct Network {
     pub(crate) name: String,
     pub(crate) description: Option<String>,
-}
-
-/// A page of a list of Cloud Storage buckets.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Buckets {
-    #[serde(default)]
-    pub(crate) items: Vec<Bucket>,
-    pub(crate) next_page_token: Option<String>,
 }
 
 /// A Cloud Storage bucket.

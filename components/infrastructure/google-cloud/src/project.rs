@@ -21,7 +21,7 @@ use crate::error::{Error, Result};
 use crate::image::Image;
 use crate::machine::{Changed, Compared, LOCKET, Locket, Machine, Step};
 use crate::pool::{self, Binding, Pool};
-use crate::wire::Key;
+use crate::wire::{Aggregated, Key, Operation};
 use crate::{bucket, machine, wire};
 
 /// The size of an upload's chunk.
@@ -52,7 +52,7 @@ impl Staged {
         self.archive.write(bytes).map_err(Error::Archive)?;
         self.written += bytes.len() as u64;
         while self.archive.pending() > CHUNK {
-            self.upload.put(self.archive.take(CHUNK), false).await?;
+            self.upload.put(self.archive.take(CHUNK)).await?;
         }
         Ok(())
     }
@@ -68,9 +68,9 @@ impl Staged {
     }
 
     /// Ends the archive, and uploads its rest.
-    async fn finish(mut self) -> Result<()> {
+    async fn finish(self) -> Result<()> {
         let rest = self.archive.finish().map_err(Error::Archive)?;
-        self.upload.put(rest, true).await
+        self.upload.finish(rest).await
     }
 }
 
@@ -145,7 +145,7 @@ impl Project {
             image["guestOsFeatures"] = json!([{ "type": "UEFI_COMPATIBLE" }, { "type": "GVNIC" }]);
         }
         self.client
-            .operate(
+            .operate::<Operation>(
                 Method::POST,
                 &self.client.compute("global/images"),
                 Some(&image),
@@ -159,18 +159,38 @@ impl Project {
         self.client.delete(&url).await
     }
 
+    /// Returns the project's Cloud Storage buckets.
+    async fn buckets(&self) -> Result<Vec<wire::Bucket>> {
+        let url = format!("{STORAGE}b?project={}", self.client.project());
+        self.client.list::<Vec<_>>(&url).await
+    }
+
     /// Returns the project's resources that make up the locket's machines.
     async fn listed(&self) -> Result<machine::Listed> {
+        let client = &self.client;
         Ok(machine::Listed {
             project: self.client.project().to_owned(),
-            instances: self.client.instances().await?,
-            firewalls: self.client.firewalls().await?,
-            addresses: self.client.addresses().await?,
-            disks: self.client.disks().await?,
-            policies: self.client.policies().await?,
-            networks: self.client.networks().await?,
-            images: self.client.images().await?,
-            buckets: self.client.buckets().await?,
+            instances: client
+                .list::<Aggregated<_>>(&client.aggregated("instances"))
+                .await?,
+            firewalls: client
+                .list::<Vec<_>>(&client.compute("global/firewalls"))
+                .await?,
+            addresses: client
+                .list::<Aggregated<_>>(&client.aggregated("addresses"))
+                .await?,
+            disks: client
+                .list::<Aggregated<_>>(&client.aggregated("disks"))
+                .await?,
+            policies: (client.list::<Aggregated<_>>(&client.aggregated("resourcePolicies")))
+                .await?,
+            networks: client
+                .list::<Vec<_>>(&client.compute("global/networks"))
+                .await?,
+            images: client
+                .list::<Vec<_>>(&client.compute("global/images"))
+                .await?,
+            buckets: self.buckets().await?,
         })
     }
 
@@ -214,11 +234,15 @@ impl Project {
         match step {
             Step::MakeNetwork(body) => {
                 let networks = compute("global/networks");
-                client.operate(Method::POST, &networks, Some(body)).await
+                client
+                    .operate::<Operation>(Method::POST, &networks, Some(body))
+                    .await
             }
             Step::Reserve { region, body } => {
                 let addresses = compute(&format!("regions/{region}/addresses"));
-                client.operate(Method::POST, &addresses, Some(body)).await
+                client
+                    .operate::<Operation>(Method::POST, &addresses, Some(body))
+                    .await
             }
             Step::Release { region, name } => {
                 let address = compute(&format!("regions/{region}/addresses/{name}"));
@@ -274,12 +298,12 @@ impl Project {
                     machine::insert(machine, &self.locket, client.project(), boot, &address);
                 let instances = compute(&format!("zones/{zone}/instances"));
                 client
-                    .operate(Method::POST, &instances, Some(&instance))
+                    .operate::<Operation>(Method::POST, &instances, Some(&instance))
                     .await
             }
             Step::Stop { zone, name } => {
                 let stop = compute(&format!("zones/{zone}/instances/{name}/stop"));
-                client.operate(Method::POST, &stop, None).await
+                client.operate::<Operation>(Method::POST, &stop, None).await
             }
             Step::SetMachineType {
                 zone,
@@ -289,11 +313,15 @@ impl Project {
                 let set = compute(&format!("zones/{zone}/instances/{name}/setMachineType"));
                 let machine_type = format!("zones/{zone}/machineTypes/{machine_type}");
                 let body = json!({ "machineType": machine_type });
-                client.operate(Method::POST, &set, Some(&body)).await
+                client
+                    .operate::<Operation>(Method::POST, &set, Some(&body))
+                    .await
             }
             Step::Start { zone, name } => {
                 let start = compute(&format!("zones/{zone}/instances/{name}/start"));
-                client.operate(Method::POST, &start, None).await
+                client
+                    .operate::<Operation>(Method::POST, &start, None)
+                    .await
             }
             Step::DeleteInstance { zone, name } => {
                 let instance = compute(&format!("zones/{zone}/instances/{name}"));
@@ -302,15 +330,21 @@ impl Project {
             Step::Resize { zone, name, gib } => {
                 let resize = compute(&format!("zones/{zone}/disks/{name}/resize"));
                 let size = json!({ "sizeGb": gib.to_string() });
-                client.operate(Method::POST, &resize, Some(&size)).await
+                client
+                    .operate::<Operation>(Method::POST, &resize, Some(&size))
+                    .await
             }
             Step::MakeRule(body) => {
                 let firewalls = compute("global/firewalls");
-                client.operate(Method::POST, &firewalls, Some(body)).await
+                client
+                    .operate::<Operation>(Method::POST, &firewalls, Some(body))
+                    .await
             }
             Step::ChangeRule { name, body } => {
                 let rule = compute(&format!("global/firewalls/{name}"));
-                client.operate(Method::PATCH, &rule, Some(body)).await
+                client
+                    .operate::<Operation>(Method::PATCH, &rule, Some(body))
+                    .await
             }
             Step::DeleteRule(name) => {
                 let rule = compute(&format!("global/firewalls/{name}"));
@@ -318,21 +352,29 @@ impl Project {
             }
             Step::MakeSchedule { region, body } => {
                 let policies = compute(&format!("regions/{region}/resourcePolicies"));
-                client.operate(Method::POST, &policies, Some(body)).await
+                client
+                    .operate::<Operation>(Method::POST, &policies, Some(body))
+                    .await
             }
             Step::ChangeSchedule { policy, body } => {
                 let policy = compute(policy);
-                client.operate(Method::PATCH, &policy, Some(body)).await
+                client
+                    .operate::<Operation>(Method::PATCH, &policy, Some(body))
+                    .await
             }
             Step::Attach { zone, disk, policy } => {
                 let attach = compute(&format!("zones/{zone}/disks/{disk}/addResourcePolicies"));
                 let policies = json!({ "resourcePolicies": [policy] });
-                client.operate(Method::POST, &attach, Some(&policies)).await
+                client
+                    .operate::<Operation>(Method::POST, &attach, Some(&policies))
+                    .await
             }
             Step::Detach { zone, disk, policy } => {
                 let detach = compute(&format!("zones/{zone}/disks/{disk}/removeResourcePolicies"));
                 let policies = json!({ "resourcePolicies": [policy] });
-                client.operate(Method::POST, &detach, Some(&policies)).await
+                client
+                    .operate::<Operation>(Method::POST, &detach, Some(&policies))
+                    .await
             }
             Step::DeleteSchedule(policy) => client.delete(&compute(policy)).await,
             Step::Unstage { bucket } => {
@@ -481,7 +523,7 @@ impl Kind for Buckets {
         project: &Project,
         configured: &[Stores],
     ) -> schema::Result<(Vec<Found<Stores>>, pool::Deleted)> {
-        let buckets = project.client.buckets().await?;
+        let buckets = project.buckets().await?;
         let buckets = (buckets.iter()).map(|listed| bucket::found(listed, &project.locket));
         let (pool, deleted) = pool::listed(project).await?;
         let bound = configured.iter().filter_map(|stores| match stores {

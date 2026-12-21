@@ -3,11 +3,12 @@
 
 use std::cell::RefCell;
 use std::fmt;
+use std::rc::Rc;
 use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBuilder};
 use bytes::Bytes;
-use http::{HeaderValue, Method, StatusCode, Uri, header};
+use http::{HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use infrastructure::http::Answer;
 use locket::schema::Transient as _;
 use serde::de::DeserializeOwned;
@@ -15,7 +16,7 @@ use serde_json::Value;
 
 use crate::auth;
 use crate::error::{Error, Result};
-use crate::wire::{self, AggregatedInstances, Instance, Key, Operation, Token};
+use crate::wire::{self, Items, Key, Longrunning, Operation, Page, Token};
 
 /// Compute Engine's API.
 const COMPUTE: &str = "https://compute.googleapis.com/compute/v1/";
@@ -26,20 +27,103 @@ pub(crate) const STORAGE: &str = "https://storage.googleapis.com/storage/v1/";
 /// Cloud Storage's upload API.
 const UPLOAD: &str = "https://storage.googleapis.com/upload/storage/v1/";
 
-/// The polls of a Compute Engine operation, each a `wait` that Compute Engine answers within two
-/// minutes: thirty, so an operation is waited for about an hour. A poll that fails transiently
-/// is sent again after a wait of one second, doubled up to eight; the operation runs on
-/// meanwhile.
-const POLLS: ExponentialBuilder = ExponentialBuilder::new()
-    .with_min_delay(Duration::from_secs(1))
-    .with_max_delay(Duration::from_secs(8))
-    .with_max_times(30);
+/// Workload Identity Federation's API.
+pub(crate) const IAM: &str = "https://iam.googleapis.com/v1/";
+
+/// A long-running operation of one of Google's APIs, which [`Client::finish`] polls until it
+/// finishes.
+pub(crate) trait Running: DeserializeOwned {
+    /// The waits of its polls, which end the wait for it once they end: before each poll where a
+    /// poll answers at once ([`Running::WAITS`]), and before a poll that failed transiently is
+    /// sent again. The operation runs on meanwhile.
+    const POLLS: ExponentialBuilder;
+
+    /// Whether a poll answers only once the operation finishes, or after a deadline the API
+    /// sets.
+    const WAITS: bool;
+
+    /// Returns whether it has finished.
+    fn finished(&self) -> bool;
+
+    /// Returns the method and URL of the request that polls it, whose answer is the operation.
+    fn poll(&self) -> (Method, String);
+
+    /// Returns its name, its URL or its name in its API.
+    fn name(&self) -> &str;
+
+    /// Returns a message of the errors it finished with, or `None` if it finished without.
+    fn failure(&self) -> Option<String>;
+}
+
+impl Running for Operation {
+    /// Thirty polls, each a `wait` that Compute Engine answers within two minutes, so an
+    /// operation is waited for about an hour; a poll that fails transiently is sent again after
+    /// one second, doubled up to eight.
+    const POLLS: ExponentialBuilder = ExponentialBuilder::new()
+        .with_min_delay(Duration::from_secs(1))
+        .with_max_delay(Duration::from_secs(8))
+        .with_max_times(30);
+
+    const WAITS: bool = true;
+
+    fn finished(&self) -> bool {
+        self.status == "DONE"
+    }
+
+    fn poll(&self) -> (Method, String) {
+        let path = (self.self_link.split_once("/compute/v1/")).map_or("", |(_, path)| path);
+        (Method::POST, format!("{COMPUTE}{path}/wait"))
+    }
+
+    fn name(&self) -> &str {
+        &self.self_link
+    }
+
+    /// Returns each error of the finished operation as `<code>: <message>`.
+    fn failure(&self) -> Option<String> {
+        let errors = &self.error.as_ref()?.errors;
+        let errors: Vec<String> = errors
+            .iter()
+            .map(|error| format!("{}: {}", error.code, error.message))
+            .collect();
+        (!errors.is_empty()).then(|| errors.join("; "))
+    }
+}
+
+impl Running for Longrunning {
+    /// A poll every two seconds, ninety times.
+    const POLLS: ExponentialBuilder = ExponentialBuilder::new()
+        .with_min_delay(Duration::from_secs(2))
+        .with_max_delay(Duration::from_secs(2))
+        .with_factor(1.0)
+        .with_max_times(90);
+
+    const WAITS: bool = false;
+
+    fn finished(&self) -> bool {
+        self.done
+    }
+
+    fn poll(&self) -> (Method, String) {
+        (Method::GET, format!("{IAM}{}", self.name))
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn failure(&self) -> Option<String> {
+        self.error.as_ref().map(|status| status.message.clone())
+    }
+}
 
 /// A client of the project's APIs, authenticated as the service account.
 pub(crate) struct Client {
     project: String,
     key: Key,
-    token: RefCell<Option<auth::Access>>,
+    /// The service account's access token while it may be used, with the client of Google's
+    /// APIs that sends it.
+    api: RefCell<Option<(auth::Access, Rc<infrastructure::http::Client>)>>,
 }
 
 impl fmt::Debug for Client {
@@ -56,7 +140,7 @@ impl Client {
         Client {
             project,
             key,
-            token: RefCell::default(),
+            api: RefCell::default(),
         }
     }
 
@@ -70,17 +154,23 @@ impl Client {
         format!("{COMPUTE}projects/{}/{path}", self.project)
     }
 
-    /// Returns the service account's access token. The token is obtained on the first call, and
-    /// reused until shortly before it expires ([`auth::Access::at`]), when another replaces it.
-    async fn token(&self) -> Result<String> {
+    /// Returns the URL of the project's aggregated list of `collection` in Compute Engine's API,
+    /// which lists what it can of a scope that fails.
+    pub(crate) fn aggregated(&self, collection: &str) -> String {
+        self.compute(&format!(
+            "aggregated/{collection}?returnPartialSuccess=true"
+        ))
+    }
+
+    /// Returns the client of Google's APIs that sends the service account's access token. The
+    /// token is obtained on the first call, and the client reused until shortly before the token
+    /// expires ([`auth::Access::at`]), when another replaces both.
+    async fn api(&self) -> Result<Rc<infrastructure::http::Client>> {
         let now = u64::try_from(wasip3::clocks::system_clock::now().seconds).unwrap_or(0);
-        let cached = self
-            .token
-            .borrow()
-            .as_ref()
-            .and_then(|access| access.at(now).map(str::to_owned));
-        if let Some(token) = cached {
-            return Ok(token);
+        if let Some((access, api)) = self.api.borrow().as_ref()
+            && access.at(now).is_some()
+        {
+            return Ok(Rc::clone(api));
         }
         let assertion = auth::assertion(&self.key, now)?;
         let form = url::form_urlencoded::Serializer::new(String::new())
@@ -100,16 +190,12 @@ impl Client {
             .await?
             .success(wire::reason)?
             .json()?;
-        let access = token.access_token.clone();
-        *self.token.borrow_mut() = Some(auth::Access::new(token, now));
-        Ok(access)
-    }
-
-    /// Returns a client of Google's APIs that authenticates with the service account's access
-    /// token ([`Client::token`]).
-    async fn api(&self) -> Result<infrastructure::http::Client> {
-        let token = self.token().await?;
-        Ok(infrastructure::http::Client::new(token, wire::reason))
+        let api = Rc::new(infrastructure::http::Client::new(
+            token.access_token.clone(),
+            wire::reason,
+        ));
+        *self.api.borrow_mut() = Some((auth::Access::new(token, now), Rc::clone(&api)));
+        Ok(api)
     }
 
     /// Sends `method` to `url` with `body` as JSON, and returns the parsed response.
@@ -138,18 +224,15 @@ impl Client {
         Ok(self.api().await?.remove(url).await?)
     }
 
-    /// Sends `method` to `url` with `body`, and waits for the resulting operation to finish.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Operation`] with the errors reported by the finished operation.
-    pub(crate) async fn operate(
+    /// Sends `method` to `url` with `body`, and waits for the resulting operation to finish
+    /// ([`Client::finish`]).
+    pub(crate) async fn operate<O: Running>(
         &self,
         method: Method,
         url: &str,
         body: Option<&Value>,
     ) -> Result<()> {
-        self.done(self.call(method, url, body).await?).await
+        self.finish::<O>(self.call(method, url, body).await?).await
     }
 
     /// Deletes the Compute Engine object at `url` and waits for the operation to finish. Succeeds
@@ -161,32 +244,32 @@ impl Client {
         if answer.status == StatusCode::NOT_FOUND {
             return Ok(());
         }
-        self.done(answer.success(wire::reason)?.json()?).await
+        self.finish::<Operation>(answer.success(wire::reason)?.json()?)
+            .await
     }
 
-    /// Waits for `operation` to finish, using Compute Engine's `wait` method, for at most
-    /// [`POLLS`]. A poll that fails transiently is sent again after the wait [`POLLS`] gives.
+    /// Waits for `operation` to finish, polling it after each wait of [`Running::POLLS`] where a
+    /// poll answers at once, and sending again a poll that fails transiently.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Operation`] with the errors reported by the finished operation, the error
-    /// of a poll that fails for good, and [`Error::Unfinished`] once [`POLLS`] ends with the
-    /// operation running.
-    async fn done(&self, mut operation: Operation) -> Result<()> {
-        let mut polls = POLLS.build();
-        while operation.status != Operation::DONE {
-            let path = operation
-                .self_link
-                .split_once("/compute/v1/")
-                .map_or("", |(_, path)| path);
-            let wait = format!("{COMPUTE}{path}/wait");
-            let after = polls
-                .next()
-                .ok_or_else(|| Error::Unfinished(operation.self_link.clone()))?;
-            match self.call(Method::POST, &wait, None).await {
+    /// of a poll that fails for good, and [`Error::Unfinished`] once [`Running::POLLS`] ends with
+    /// the operation running.
+    pub(crate) async fn finish<O: Running>(&self, mut operation: O) -> Result<()> {
+        let mut polls = O::POLLS.build();
+        while !operation.finished() {
+            let wait =
+                (polls.next()).ok_or_else(|| Error::Unfinished(operation.name().to_owned()))?;
+            if !O::WAITS {
+                locket::sleep(wait).await;
+            }
+            let (method, url) = operation.poll();
+            match self.call(method, &url, None).await {
                 Ok(polled) => operation = polled,
-                Err(error) if error.is_transient() => locket::sleep(after).await,
-                Err(error) => return Err(error),
+                Err(error) if !error.is_transient() => return Err(error),
+                Err(_) if O::WAITS => locket::sleep(wait).await,
+                Err(_) => {}
             }
         }
         operation
@@ -194,13 +277,12 @@ impl Client {
             .map_or(Ok(()), |failure| Err(Error::Operation(failure)))
     }
 
-    /// Returns every object in the list at `url`, reading it page by page. `page` extracts the
-    /// items and the next page token from each page.
-    pub(crate) async fn pages<P: DeserializeOwned, T>(
-        &self,
-        url: &str,
-        page: impl Fn(P) -> (Vec<T>, Option<String>),
-    ) -> Result<Vec<T>> {
+    /// Returns every item of the list at `url`, reading it page by page.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Url`] if `url` is not a URL, and the errors of [`Client::call`].
+    pub(crate) async fn list<I: Items>(&self, url: &str) -> Result<Vec<I::Item>> {
         let mut items = Vec::new();
         let mut token: Option<String> = None;
         loop {
@@ -211,105 +293,13 @@ impl Client {
             if let Some(token) = &token {
                 next.query_pairs_mut().append_pair("pageToken", token);
             }
-            let (listed, after) = page(self.call(Method::GET, next.as_str(), None).await?);
-            items.extend(listed);
-            token = after.filter(|token| !token.is_empty());
+            let page: Page<I> = self.call(Method::GET, next.as_str(), None).await?;
+            items.extend(page.items.into_items());
+            token = page.next_page_token.filter(|token| !token.is_empty());
             if token.is_none() {
                 return Ok(items);
             }
         }
-    }
-
-    /// Returns the project's instances in every zone.
-    pub(crate) async fn instances(&self) -> Result<Vec<Instance>> {
-        let url = self.compute("aggregated/instances?returnPartialSuccess=true");
-        self.pages(&url, |page: AggregatedInstances| {
-            let instances = page
-                .items
-                .into_values()
-                .flat_map(|scope| scope.instances)
-                .collect();
-            (instances, page.next_page_token)
-        })
-        .await
-    }
-
-    /// Returns the project's reserved addresses in every region.
-    pub(crate) async fn addresses(&self) -> Result<Vec<wire::Address>> {
-        let url = self.compute("aggregated/addresses?returnPartialSuccess=true");
-        self.pages(&url, |page: wire::AggregatedAddresses| {
-            let addresses = page
-                .items
-                .into_values()
-                .flat_map(|scope| scope.addresses)
-                .collect();
-            (addresses, page.next_page_token)
-        })
-        .await
-    }
-
-    /// Returns the project's disks in every zone.
-    pub(crate) async fn disks(&self) -> Result<Vec<wire::Disk>> {
-        let url = self.compute("aggregated/disks?returnPartialSuccess=true");
-        self.pages(&url, |page: wire::AggregatedDisks| {
-            let disks = page
-                .items
-                .into_values()
-                .flat_map(|scope| scope.disks)
-                .collect();
-            (disks, page.next_page_token)
-        })
-        .await
-    }
-
-    /// Returns the project's resource policies in every region.
-    pub(crate) async fn policies(&self) -> Result<Vec<wire::ResourcePolicy>> {
-        let url = self.compute("aggregated/resourcePolicies?returnPartialSuccess=true");
-        self.pages(&url, |page: wire::AggregatedPolicies| {
-            let policies = page
-                .items
-                .into_values()
-                .flat_map(|scope| scope.resource_policies)
-                .collect();
-            (policies, page.next_page_token)
-        })
-        .await
-    }
-
-    /// Returns the project's images.
-    pub(crate) async fn images(&self) -> Result<Vec<wire::Image>> {
-        let url = self.compute("global/images");
-        self.pages(&url, |page: wire::Images| {
-            (page.items, page.next_page_token)
-        })
-        .await
-    }
-
-    /// Returns the project's firewall rules.
-    pub(crate) async fn firewalls(&self) -> Result<Vec<wire::Firewall>> {
-        let url = self.compute("global/firewalls");
-        self.pages(&url, |page: wire::Firewalls| {
-            (page.items, page.next_page_token)
-        })
-        .await
-    }
-
-    /// Returns the project's networks.
-    pub(crate) async fn networks(&self) -> Result<Vec<wire::Network>> {
-        let url = self.compute("global/networks");
-        self.pages(&url, |page: wire::Networks| {
-            (page.items, page.next_page_token)
-        })
-        .await
-    }
-
-    /// Returns the project's buckets.
-    pub(crate) async fn buckets(&self) -> Result<Vec<wire::Bucket>> {
-        let url = format!("{STORAGE}b?project={}", self.project);
-        self.pages(&url, |page: wire::Buckets| {
-            (page.items, page.next_page_token)
-        })
-        .await
     }
 
     /// Begins a resumable upload of the object `object`, of `media_type`, to the bucket `bucket`.
@@ -328,24 +318,16 @@ impl Client {
         url.query_pairs_mut()
             .append_pair("uploadType", "resumable")
             .append_pair("name", object);
-        let mut request = infrastructure::http::request(
-            Method::POST,
-            url.as_str(),
-            &self.token().await?,
-            Bytes::new(),
-        )?;
         let media_type = HeaderValue::from_str(media_type).map_err(|source| {
             infrastructure::http::Error::Invalid {
                 uri: url.to_string(),
                 source: source.into(),
             }
         })?;
-        request
-            .headers_mut()
-            .insert("x-upload-content-type", media_type);
-        let answer = infrastructure::http::send(request, wire::reason)
-            .await?
-            .success(wire::reason)?;
+        let api = (*self.api().await?).clone();
+        let api = api.header(HeaderName::from_static("x-upload-content-type"), media_type);
+        let answer =
+            (api.send(Method::POST, url.as_str(), Bytes::new()).await?).success(wire::reason)?;
         let location = answer.headers.get(header::LOCATION).ok_or(None);
         let session = location
             .and_then(|location| Uri::try_from(location.as_bytes()).map_err(Some))
@@ -375,13 +357,28 @@ impl Upload {
     /// The size of which every chunk of an upload, except the last, must be a multiple.
     pub(crate) const QUANTUM: usize = 256 << 10;
 
-    /// Sends the upload's next `bytes`, which must not be empty. Unless `last` is set, their
-    /// length must be a multiple of [`Upload::QUANTUM`]; if `last` is set, they end the upload.
+    /// Sends the upload's next `bytes`, which must not be empty, and whose length must be a
+    /// multiple of [`Upload::QUANTUM`].
     ///
     /// # Errors
     ///
     /// Returns [`Error::Partial`] if Cloud Storage stores only part of the bytes.
-    pub(crate) async fn put(&mut self, bytes: Vec<u8>, last: bool) -> Result<()> {
+    pub(crate) async fn put(&mut self, bytes: Vec<u8>) -> Result<()> {
+        self.sent(bytes, false).await
+    }
+
+    /// Sends the upload's last `bytes`, which must not be empty, and ends it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Partial`] if Cloud Storage stores only part of the bytes.
+    pub(crate) async fn finish(mut self, bytes: Vec<u8>) -> Result<()> {
+        self.sent(bytes, true).await
+    }
+
+    /// Sends the upload's next `bytes`, the last if `last` is set ([`Upload::put`],
+    /// [`Upload::finish`]).
+    async fn sent(&mut self, bytes: Vec<u8>, last: bool) -> Result<()> {
         let end = self.sent + bytes.len() as u64;
         let total = if last { end.to_string() } else { "*".into() };
         let range = format!("bytes {}-{}/{total}", self.sent, end - 1);

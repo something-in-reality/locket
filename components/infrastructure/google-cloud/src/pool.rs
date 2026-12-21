@@ -14,11 +14,8 @@
 //! undeleted.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
 use aws_lc_rs::digest;
-use backon::{BackoffBuilder as _, ConstantBuilder};
-
 use http::Method;
 use infrastructure::Found;
 use locket::schema::provider::Resource;
@@ -26,11 +23,11 @@ use locket::schema::provider::bucket::Bucket;
 use serde_json::{Value, json};
 
 use crate::bucket::Stored;
-use crate::client::STORAGE;
+use crate::client::{IAM, STORAGE};
 use crate::error::{Error, Result};
 use crate::machine::Locket;
 use crate::project::Project;
-use crate::wire::{Longrunning, Providers};
+use crate::wire::Longrunning;
 
 /// The kind of the pool, as a plan names it.
 const POOL: &str = "pool";
@@ -40,9 +37,6 @@ const BINDING: &str = "binding";
 
 /// The role a writer has on its bucket.
 const ROLE: &str = "roles/storage.objectAdmin";
-
-/// Workload Identity Federation's API.
-const IAM: &str = "https://iam.googleapis.com/v1/";
 
 /// The maximum number of characters in a pool's id.
 const LONGEST: usize = 32;
@@ -222,10 +216,7 @@ fn listed_provider(listed: &Value) -> Option<(String, Provider)> {
 /// reading their list page by page.
 async fn providers(project: &Project) -> Result<(BTreeMap<String, Provider>, BTreeSet<String>)> {
     let url = format!("{}/providers?showDeleted=true", pool_url(project));
-    let listed = project.client().pages(&url, |page: Providers| {
-        (page.workload_identity_pool_providers, page.next_page_token)
-    });
-    let listed = listed.await?;
+    let listed: Vec<Value> = project.client().list::<Vec<_>>(&url).await?;
     let (deleted, providers): (Vec<&Value>, Vec<&Value>) = listed
         .iter()
         .partition(|provider| provider["state"] == "DELETED");
@@ -248,8 +239,10 @@ async fn add_provider(
 ) -> Result<()> {
     if deleted.providers.contains(id) {
         let url = format!("{}:undelete", provider_url(project, id));
-        let operation = project.client().call(Method::POST, &url, None).await?;
-        done(project, operation).await?;
+        let client = project.client();
+        client
+            .operate::<Longrunning>(Method::POST, &url, None)
+            .await?;
         return patch_provider(project, id, provider).await;
     }
     let url = format!(
@@ -257,11 +250,10 @@ async fn add_provider(
         pool_url(project)
     );
     let body = provider_body(provider);
-    let operation = project
-        .client()
-        .call(Method::POST, &url, Some(&body))
-        .await?;
-    done(project, operation).await
+    let client = project.client();
+    client
+        .operate::<Longrunning>(Method::POST, &url, Some(&body))
+        .await
 }
 
 /// Gives the provider `id` of the pool of `project` the configuration of `provider`.
@@ -271,38 +263,10 @@ async fn patch_provider(project: &Project, id: &str, provider: &Provider) -> Res
         provider_url(project, id)
     );
     let body = provider_body(provider);
-    let operation = project
-        .client()
-        .call(Method::PATCH, &url, Some(&body))
-        .await?;
-    done(project, operation).await
-}
-
-/// The waits between two polls of an operation of Workload Identity Federation's API: two
-/// seconds, ninety times. An operation that has not finished then is [`Error::Unfinished`].
-const POLLS: ConstantBuilder = ConstantBuilder::new()
-    .with_delay(Duration::from_secs(2))
-    .with_max_times(90);
-
-/// Waits for `operation`, an operation of Workload Identity Federation's API, to finish.
-///
-/// # Errors
-///
-/// Returns [`Error::Operation`] with the error reported by the finished operation, and
-/// [`Error::Unfinished`] if it has not finished after [`POLLS`].
-async fn done(project: &Project, mut operation: Longrunning) -> Result<()> {
-    let mut polls = POLLS.build();
-    while !operation.done {
-        let wait = polls
-            .next()
-            .ok_or_else(|| Error::Unfinished(operation.name.clone()))?;
-        locket::sleep(wait).await;
-        let url = format!("{IAM}{}", operation.name);
-        operation = project.client().call(Method::GET, &url, None).await?;
-    }
-    operation
-        .error
-        .map_or(Ok(()), |status| Err(Error::Operation(status.message)))
+    let client = project.client();
+    client
+        .operate::<Longrunning>(Method::PATCH, &url, Some(&body))
+        .await
 }
 
 /// What the listing found deleted, which Google keeps for 30 days and restores only by
@@ -378,8 +342,10 @@ pub(crate) async fn listed(project: &Project) -> Result<(Option<Found<Pool>>, De
 pub(crate) async fn create(project: &Project, deleted: &Deleted, pool: &Pool) -> Result<()> {
     if deleted.pool {
         let url = format!("{}:undelete", pool_url(project));
-        let operation = project.client().call(Method::POST, &url, None).await?;
-        done(project, operation).await?;
+        let client = project.client();
+        client
+            .operate::<Longrunning>(Method::POST, &url, None)
+            .await?;
         let (providers, deleted) = providers(project).await?;
         let undeleted = Pool {
             id: pool.id.clone(),
@@ -397,11 +363,10 @@ pub(crate) async fn create(project: &Project, deleted: &Deleted, pool: &Pool) ->
         pool.id
     );
     let body = json!({ "description": project.locket().owner() });
-    let operation = project
-        .client()
-        .call(Method::POST, &url, Some(&body))
+    let client = project.client();
+    client
+        .operate::<Longrunning>(Method::POST, &url, Some(&body))
         .await?;
-    done(project, operation).await?;
     for (id, provider) in &pool.providers {
         add_provider(project, deleted, id, provider).await?;
     }
