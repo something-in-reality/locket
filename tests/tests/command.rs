@@ -16,7 +16,7 @@ use schema::nix::{StorePath, Switch};
 use schema::test::{CLOUD, GUEST, HOSTNAME, LAPTOP};
 use schema::{Event as _, Hostname, Name};
 use serde_json::{Value, json};
-use tests::vendors::{OWNER, PROJECT};
+use tests::vendors::{OWNER, PROJECT, Vendor as _};
 use tests::{
     Exit, HOSTS, Op, Refusal, Sim, VM, Verb, app, deploy, each_seed, expect, guested, installed,
     kernel, locket,

@@ -33,7 +33,7 @@ use wasmtime_wasi::HostWallClock as _;
 use crate::acme::{ACME, Directory};
 use crate::hosts::Hosts;
 use crate::tasks::Tasks;
-use crate::vendors::{Cloudflare, Failures, Github, Google};
+use crate::vendors::{Cloudflare, Failures, Github, Google, Vendor as _};
 
 /// The address that a name served by a stand-in resolves to if the test configures none. It is
 /// in TEST-NET-1 (RFC 5737) and is not a local address. The internet's services listen on it, as
@@ -381,12 +381,12 @@ impl Internet {
             Vendor::Cloudflare => {
                 let mut cloudflare = vendors.cloudflare.lock();
                 let answer = cloudflare.answer(request, now);
-                Some(delivered(answer, request, &mut cloudflare.failures))
+                Some(delivered(answer, request, cloudflare.failures_mut()))
             }
             Vendor::Github => {
                 let mut github = vendors.github.lock();
                 let answer = github.answer(request, now);
-                Some(delivered(answer, request, &mut github.failures))
+                Some(delivered(answer, request, github.failures_mut()))
             }
             Vendor::Google => {
                 let mut google = vendors.google.lock();
@@ -406,7 +406,7 @@ impl Internet {
                         hosts.joined(&host, crate::vendors::credential(esp));
                     }
                 }
-                Some(delivered(answer, request, &mut google.failures))
+                Some(delivered(answer, request, google.failures_mut()))
             }
         }
     }

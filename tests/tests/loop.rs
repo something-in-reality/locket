@@ -19,7 +19,7 @@ use schema::{Hostname, Name, OPERATOR, Placement, Site, TopicName};
 use tests::acme::First;
 use tests::guests::prover::Check;
 use tests::guests::prover::bindings::verify::prover::prover::Proof;
-use tests::vendors::{Failing, PROJECT};
+use tests::vendors::{Failing, PROJECT, Vendor as _};
 use tests::{
     EPOCH, Exit, Fault, Op, PLAIN, Reached, Sim, Workload, app, deploy, each_seed, installed,
     locket,

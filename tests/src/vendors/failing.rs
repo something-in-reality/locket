@@ -75,7 +75,7 @@ impl Refusal {
 /// that is refused for certain and before one whose answer is lost for certain, the end of the
 /// rate limit's window, and what it did.
 #[derive(Debug)]
-pub(crate) struct Failures {
+pub struct Failures {
     failing: Failing,
     random: StdRng,
     before: Option<u32>,

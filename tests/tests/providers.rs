@@ -5,11 +5,12 @@ use std::assert_matches;
 
 use http::Method;
 use manifest::{Bucket, Locket};
+use parking_lot::MutexGuard;
 use schema::provider::{Account, bucket};
 use schema::test::{CLOUD, GUEST};
 use schema::{Hostname, Name, Placement, Site};
 use serde_json::{Value, json};
-use tests::vendors::{Failed, Failing, OWNER, PROJECT, ZONE};
+use tests::vendors::{Failing, OWNER, PROJECT, Vendor, ZONE};
 use tests::{Builder, Exit, Sim, Verb, deploy, each_seed, locket, machine};
 
 /// The provider of the project [`PROJECT`].
@@ -165,90 +166,6 @@ fn a_project_with_no_bucket_is_asked_nothing_of_resource_manager() {
     });
 }
 
-/// A vendor's stand-in, as a test of its failures uses it.
-struct Vendor {
-    /// Sets how the vendor fails.
-    fail: fn(&Sim, Failing),
-    /// Returns each request that the vendor applied and that is not a read.
-    writes: fn(&Sim) -> Vec<(Method, String)>,
-    /// Returns what the vendor's failures did.
-    failed: fn(&Sim) -> Failed,
-    /// Returns each thing the account has, by its kind and name, in order, once for each such
-    /// thing.
-    things: fn(&Sim) -> Vec<String>,
-}
-
-/// Cloudflare's stand-in.
-const CLOUDFLARE: Vendor = Vendor {
-    fail: |sim, failing| sim.cloudflare().fail(failing),
-    writes: |sim| sim.cloudflare().writes(),
-    failed: |sim| sim.cloudflare().failed(),
-    things: |sim| {
-        let cloudflare = sim.cloudflare();
-        let records = cloudflare.records.iter().map(|record| {
-            let (kind, name, content) = (&record["type"], &record["name"], &record["content"]);
-            format!("record {kind} {name} {content}")
-        });
-        let settings = cloudflare.settings.keys().map(|id| format!("setting {id}"));
-        let mut things: Vec<String> = records.chain(settings).collect();
-        things.sort();
-        things
-    },
-};
-
-/// GitHub's stand-in.
-const GITHUB: Vendor = Vendor {
-    fail: |sim, failing| sim.github().fail(failing),
-    writes: |sim| sim.github().writes(),
-    failed: |sim| sim.github().failed(),
-    things: |sim| {
-        let github = sim.github();
-        let named = |kind: &str, names: &mut dyn Iterator<Item = &String>| {
-            names
-                .map(|name| format!("{kind} {name}"))
-                .collect::<Vec<_>>()
-        };
-        let mut things = named("repository", &mut github.repositories.keys());
-        things.extend(named("member", &mut github.members.keys()));
-        things.extend(named("invitation", &mut github.invitations.keys()));
-        things.sort();
-        things
-    },
-};
-
-/// Google's stand-in. Its things include each upload in progress, and exclude the objects that
-/// hosts write: those of a bucket that exists and is not a staging bucket, labelled with a host.
-const GOOGLE_CLOUD: Vendor = Vendor {
-    fail: |sim, failing| sim.google().fail(failing),
-    writes: |sim| sim.google().writes(),
-    failed: |sim| sim.google().failed(),
-    things: |sim| {
-        let google = sim.google();
-        let compute = google.compute.iter().flat_map(|(collection, resources)| {
-            resources
-                .keys()
-                .map(move |name| format!("{collection} {name}"))
-        });
-        let buckets = google.buckets.keys().map(|name| format!("bucket {name}"));
-        let staging = |bucket: &String| {
-            let labels = google.buckets.get(bucket).map(|bucket| &bucket["labels"]);
-            labels.is_none_or(|labels| labels.get("locket-host").is_some())
-        };
-        let objects = google.objects.keys();
-        let objects = objects.filter(|(bucket, _)| staging(bucket));
-        let objects = objects.map(|(bucket, name)| format!("object {bucket}/{name}"));
-        let uploads = google.uploads.values();
-        let uploads = uploads.map(|(bucket, name, _)| format!("upload {bucket}/{name}"));
-        let pools = google.pools.keys().map(|id| format!("pool {id}"));
-        let providers = google.providers.keys();
-        let providers = providers.map(|(pool, id)| format!("provider {pool}/{id}"));
-        let things = compute.chain(buckets).chain(objects).chain(uploads);
-        let mut things: Vec<String> = things.chain(pools).chain(providers).collect();
-        things.sort();
-        things
-    },
-};
-
 /// Returns the lines of a plan of `sim`'s locket that change something.
 async fn planned(sim: &Sim) -> Vec<String> {
     let diff = sim.run(Verb::Diff { locket: None }).await;
@@ -284,18 +201,22 @@ fn within(writes: &[(Method, String)], planned: &[(Method, String)]) -> bool {
 /// leaves the account with the same things as the other deploy, so that nothing it staged is
 /// left behind, and leaves nothing to plan, and that the vendor refused a request, paged a
 /// listing and, where `operated`, answered a poll of a running operation.
-async fn converges_through(vendor: &Vendor, operated: bool, start: impl AsyncFn() -> Sim) {
+async fn converges_through<V: Vendor>(
+    vendor: impl Fn(&Sim) -> MutexGuard<'_, V>,
+    operated: bool,
+    start: impl AsyncFn() -> Sim,
+) {
     let calm = start().await;
     calm.deploy().await;
-    let written = (vendor.writes)(&calm);
-    let had = (vendor.things)(&calm);
+    let written = vendor(&calm).writes();
+    let had = vendor(&calm).things();
     drop(calm);
     let sim = start().await;
-    (vendor.fail)(&sim, Failing::drawn(sim.seed()));
+    vendor(&sim).fail(Failing::drawn(sim.seed()));
     sim.deploy().await;
-    let writes = (vendor.writes)(&sim);
+    let writes = vendor(&sim).writes();
     assert!(within(&writes, &written), "{writes:?} beyond {written:?}");
-    let has = (vendor.things)(&sim);
+    let has = vendor(&sim).things();
     let (left, missing) = (beyond(&has, &had), beyond(&had, &has));
     assert_eq!(
         (left, missing),
@@ -303,7 +224,7 @@ async fn converges_through(vendor: &Vendor, operated: bool, start: impl AsyncFn(
         "left behind, and missing"
     );
     assert_eq!(planned(&sim).await, Vec::<String>::new());
-    let failed = (vendor.failed)(&sim);
+    let failed = vendor(&sim).failed();
     let polled = !operated || failed.running > 0;
     assert!(
         failed.refused > 0 && failed.paged > 0 && polled,
@@ -314,7 +235,7 @@ async fn converges_through(vendor: &Vendor, operated: bool, start: impl AsyncFn(
 #[test]
 fn a_deploy_through_cloudflares_failures_converges_and_writes_only_its_plan() {
     each_seed(async || {
-        converges_through(&CLOUDFLARE, false, async || {
+        converges_through(Sim::cloudflare, false, async || {
             let sim = accounts(locket()).undeclared().start().await;
             for (at, name) in ["a", "b", "c"].into_iter().enumerate() {
                 let name = format!("{name}.example.org");
@@ -330,7 +251,7 @@ fn a_deploy_through_cloudflares_failures_converges_and_writes_only_its_plan() {
 #[test]
 fn a_deploy_through_githubs_failures_converges_and_writes_only_its_plan() {
     each_seed(async || {
-        converges_through(&GITHUB, false, async || {
+        converges_through(Sim::github, false, async || {
             let sim = accounts(locket()).undeclared().start().await;
             for login in ["bob", "carol"] {
                 let member = "member".to_owned();
@@ -347,7 +268,7 @@ fn a_deploy_through_githubs_failures_converges_and_writes_only_its_plan() {
 #[test]
 fn a_deploy_through_googles_failures_converges_and_writes_only_its_plan() {
     each_seed(async || {
-        converges_through(&GOOGLE_CLOUD, true, async || {
+        converges_through(Sim::google, true, async || {
             let bucket = |name: &str| Bucket {
                 vendor: GOOGLE.clone(),
                 account: PROJECT.to_owned(),
@@ -381,29 +302,33 @@ fn a_deploy_through_googles_failures_converges_and_writes_only_its_plan() {
 /// has the same things as after the other deploy, and nothing to plan. An upload in progress is
 /// not compared: Cloud Storage keeps a resumable upload until it expires a week later, and no
 /// client can cancel one whose session it never learned.
-async fn converges_after_lost_answers(vendor: &Vendor, start: impl AsyncFn() -> Sim) {
+async fn converges_after_lost_answers<V: Vendor>(
+    vendor: impl Fn(&Sim) -> MutexGuard<'_, V>,
+    start: impl AsyncFn() -> Sim,
+) {
     let things = |sim: &Sim| -> Vec<String> {
-        let things = (vendor.things)(sim).into_iter();
+        let things = vendor(sim).things().into_iter();
         things
             .filter(|thing| !thing.starts_with("upload "))
             .collect()
     };
     let calm = start().await;
     calm.deploy().await;
-    let (written, had) = ((vendor.writes)(&calm), things(&calm));
+    let written = vendor(&calm).writes();
+    let had = things(&calm);
     drop(calm);
     let sim = start().await;
     let losing = Failing {
         lost: 20,
         ..Failing::default()
     };
-    (vendor.fail)(&sim, losing);
+    vendor(&sim).fail(losing);
     let lost = sim.run(deploy()).await;
-    let writes = (vendor.writes)(&sim);
+    let writes = vendor(&sim).writes();
     assert!(within(&writes, &written), "{writes:?} beyond {written:?}");
-    let failed = (vendor.failed)(&sim);
+    let failed = vendor(&sim).failed();
     assert!(failed.lost > 0, "{failed:?}: {lost:?}");
-    (vendor.fail)(&sim, Failing::default());
+    vendor(&sim).fail(Failing::default());
     sim.deploy().await;
     let has = things(&sim);
     let (left, missing) = (beyond(&has, &had), beyond(&had, &has));
@@ -418,7 +343,7 @@ async fn converges_after_lost_answers(vendor: &Vendor, start: impl AsyncFn() -> 
 #[test]
 fn a_deploy_through_cloudflares_lost_answers_makes_each_change_once_and_converges() {
     each_seed(async || {
-        converges_after_lost_answers(&CLOUDFLARE, async || {
+        converges_after_lost_answers(Sim::cloudflare, async || {
             accounts(locket()).undeclared().start().await
         })
         .await;
@@ -428,7 +353,7 @@ fn a_deploy_through_cloudflares_lost_answers_makes_each_change_once_and_converge
 #[test]
 fn a_deploy_through_githubs_lost_answers_makes_each_change_once_and_converges() {
     each_seed(async || {
-        converges_after_lost_answers(&GITHUB, async || {
+        converges_after_lost_answers(Sim::github, async || {
             let sim = accounts(locket()).undeclared().start().await;
             sim.github().add("old", false);
             sim
@@ -440,7 +365,7 @@ fn a_deploy_through_githubs_lost_answers_makes_each_change_once_and_converges() 
 #[test]
 fn a_deploy_through_googles_lost_answers_makes_each_change_once_and_converges() {
     each_seed(async || {
-        converges_after_lost_answers(&GOOGLE_CLOUD, async || {
+        converges_after_lost_answers(Sim::google, async || {
             let backup = Bucket {
                 vendor: GOOGLE.clone(),
                 account: PROJECT.to_owned(),

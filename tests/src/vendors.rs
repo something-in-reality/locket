@@ -13,8 +13,8 @@ use http::{HeaderValue, Method, StatusCode, header};
 use schema::Name;
 use serde_json::{Value, json};
 
-pub use failing::{Failed, Failing};
-pub(crate) use failing::{Failures, Refusal};
+pub(crate) use failing::Refusal;
+pub use failing::{Failed, Failing, Failures};
 
 mod failing;
 mod google;
@@ -149,6 +149,137 @@ fn numbered(request: &http::Request<Bytes>, name: &str) -> Option<usize> {
         .and_then(|(_, value)| value.parse().ok())
 }
 
+/// A vendor's stand-in: the account it serves over the vendor's API, the requests it records,
+/// and how it fails, which a test sets ([`Failing`]).
+pub trait Vendor {
+    /// Returns the stand-in's failures.
+    fn failures(&self) -> &Failures;
+
+    /// Returns the stand-in's failures, to change how it fails.
+    fn failures_mut(&mut self) -> &mut Failures;
+
+    /// Returns each request the stand-in recorded, as its method and path.
+    fn requests(&self) -> &[(Method, String)];
+
+    /// Returns each thing the account has, as its kind and name, in order, once for each such
+    /// thing.
+    fn things(&self) -> Vec<String>;
+
+    /// Fails as `failing` configures from now on.
+    fn fail(&mut self, failing: Failing) {
+        self.failures_mut().set(failing);
+    }
+
+    /// Returns what the stand-in's failures did.
+    fn failed(&self) -> Failed {
+        self.failures().failed()
+    }
+
+    /// Returns each recorded request that is not a read.
+    fn writes(&self) -> Vec<(Method, String)> {
+        let requests = self.requests().iter();
+        let writes = requests.filter(|(method, _)| method != Method::GET);
+        writes.cloned().collect()
+    }
+}
+
+impl Vendor for Cloudflare {
+    fn failures(&self) -> &Failures {
+        &self.failures
+    }
+
+    fn failures_mut(&mut self) -> &mut Failures {
+        &mut self.failures
+    }
+
+    fn requests(&self) -> &[(Method, String)] {
+        &self.requests
+    }
+
+    /// Returns each record, as its type, name and content, and each setting of the zone.
+    fn things(&self) -> Vec<String> {
+        let records = self.records.iter().map(|record| {
+            let (kind, name, content) = (&record["type"], &record["name"], &record["content"]);
+            format!("record {kind} {name} {content}")
+        });
+        let settings = self.settings.keys().map(|id| format!("setting {id}"));
+        let mut things: Vec<String> = records.chain(settings).collect();
+        things.sort();
+        things
+    }
+}
+
+impl Vendor for Github {
+    fn failures(&self) -> &Failures {
+        &self.failures
+    }
+
+    fn failures_mut(&mut self) -> &mut Failures {
+        &mut self.failures
+    }
+
+    fn requests(&self) -> &[(Method, String)] {
+        &self.requests
+    }
+
+    /// Returns each repository, member and invitation.
+    fn things(&self) -> Vec<String> {
+        let named = |kind: &str, names: &mut dyn Iterator<Item = &String>| {
+            names
+                .map(|name| format!("{kind} {name}"))
+                .collect::<Vec<_>>()
+        };
+        let mut things = named("repository", &mut self.repositories.keys());
+        things.extend(named("member", &mut self.members.keys()));
+        things.extend(named("invitation", &mut self.invitations.keys()));
+        things.sort();
+        things
+    }
+}
+
+impl Vendor for Google {
+    fn failures(&self) -> &Failures {
+        &self.failures
+    }
+
+    fn failures_mut(&mut self) -> &mut Failures {
+        &mut self.failures
+    }
+
+    /// Returns each request to Compute Engine's API.
+    fn requests(&self) -> &[(Method, String)] {
+        &self.requests
+    }
+
+    /// Returns Compute Engine's resources, the buckets, each upload in progress, the workload
+    /// identity pools and their providers, and the objects but those that hosts write: those of
+    /// a bucket that exists and is not a staging bucket, labelled with a host.
+    fn things(&self) -> Vec<String> {
+        let compute = self.compute.iter().flat_map(|(collection, resources)| {
+            resources
+                .keys()
+                .map(move |name| format!("{collection} {name}"))
+        });
+        let buckets = self.buckets.keys().map(|name| format!("bucket {name}"));
+        let staging = |bucket: &String| {
+            let labels = self.buckets.get(bucket).map(|bucket| &bucket["labels"]);
+            labels.is_none_or(|labels| labels.get("locket-host").is_some())
+        };
+        let objects = self.objects.keys();
+        let objects = objects.filter(|(bucket, _)| staging(bucket));
+        let objects = objects.map(|(bucket, name)| format!("object {bucket}/{name}"));
+        let uploads = self.uploads.values();
+        let uploads = uploads.map(|(bucket, name, _)| format!("upload {bucket}/{name}"));
+        let pools = self.pools.keys().map(|id| format!("pool {id}"));
+        let providers = self.providers.keys();
+        let providers = providers.map(|(pool, id)| format!("provider {pool}/{id}"));
+        let things = compute.chain(buckets).chain(objects).chain(uploads);
+        let mut things: Vec<String> = things.chain(pools).chain(providers).collect();
+        things.sort();
+        things
+    }
+}
+
 /// A Cloudflare account.
 ///
 /// It contains the zones by id, with [`ZONE`] as `z1`; their records, each with its zone's id;
@@ -195,17 +326,6 @@ impl Cloudflare {
         let id = format!("r{}", self.next);
         let record = json!({ "id": id, "zone_id": "z1", "type": kind, "name": name, "content": content, "ttl": 1, "comment": comment });
         self.records.push(record);
-    }
-
-    /// Fails as `failing` configures from now on.
-    pub fn fail(&mut self, failing: Failing) {
-        self.failures.set(failing);
-    }
-
-    /// Returns what the account's failures did.
-    #[must_use]
-    pub fn failed(&self) -> Failed {
-        self.failures.failed()
     }
 
     /// Responds to `request` at `now`, measured from the Unix epoch, as Cloudflare's API does. A
@@ -403,15 +523,6 @@ impl Cloudflare {
             "bot_management": self.bot_management,
         })
     }
-
-    /// Returns each request that is not a read.
-    pub fn writes(&self) -> Vec<(Method, String)> {
-        self.requests
-            .iter()
-            .filter(|(method, _)| method != Method::GET)
-            .cloned()
-            .collect()
-    }
 }
 
 /// A Google Cloud project.
@@ -532,17 +643,6 @@ pub(crate) fn absent(what: &str) -> http::Response<Bytes> {
 }
 
 impl Google {
-    /// Fails as `failing` configures from now on.
-    pub fn fail(&mut self, failing: Failing) {
-        self.failures.set(failing);
-    }
-
-    /// Returns what the project's failures did.
-    #[must_use]
-    pub fn failed(&self) -> Failed {
-        self.failures.failed()
-    }
-
     /// Returns Compute Engine's response for an operation started in `scope`, which is
     /// `RUNNING` for the polls its failures configure, then `DONE`.
     fn started(&mut self, scope: &str) -> http::Response<Bytes> {
@@ -607,16 +707,6 @@ impl Google {
             "pools": self.pools,
             "providers": providers,
         })
-    }
-
-    /// Returns each request to Compute Engine's API that is not a read.
-    #[must_use]
-    pub fn writes(&self) -> Vec<(Method, String)> {
-        self.requests
-            .iter()
-            .filter(|(method, _)| method != Method::GET)
-            .cloned()
-            .collect()
     }
 
     /// Returns the resource `name` of the collection `collection`, if it exists.
@@ -1094,17 +1184,6 @@ impl Github {
         self.repositories.insert(name.to_owned(), repository);
     }
 
-    /// Fails as `failing` configures from now on.
-    pub fn fail(&mut self, failing: Failing) {
-        self.failures.set(failing);
-    }
-
-    /// Returns what the account's failures did.
-    #[must_use]
-    pub fn failed(&self) -> Failed {
-        self.failures.failed()
-    }
-
     /// Returns the page of `items` that `request` asks for, with a `Link` header that names the
     /// next page if another follows.
     fn listed(&self, request: &http::Request<Bytes>, items: Vec<Value>) -> http::Response<Bytes> {
@@ -1305,15 +1384,6 @@ impl Github {
             "invitations": self.invitations,
             "repositories": self.repositories,
         })
-    }
-
-    /// Returns each request that is not a read.
-    pub fn writes(&self) -> Vec<(Method, String)> {
-        self.requests
-            .iter()
-            .filter(|(method, _)| method != Method::GET)
-            .cloned()
-            .collect()
     }
 }
 
