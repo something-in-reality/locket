@@ -85,7 +85,8 @@ pub enum Verb {
         recover: bool,
         /// Host to log in to
         host: Name,
-        /// Program to run in your shell there, with its arguments [default: the shell itself]
+        /// Program to run there, with its arguments, joined by spaces into one line for your shell, as
+        /// ssh does [default: the shell itself]
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         program: Vec<String>,
     },
