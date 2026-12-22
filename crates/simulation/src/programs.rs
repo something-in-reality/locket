@@ -1,10 +1,10 @@
 //! [`Programs`]: the programs of a machine, run by stand-ins.
 //!
-//! `nix` and `nix-store` are run by [`Nix`](crate::Nix) against the machine's store; the programs
-//! of a switch are run by the machine's [`Machine`](crate::machine::Machine); and `sshd -i` with
-//! a configuration echoes its standard input. A Mac's activation creates its guests, as its
-//! hypervisor's module does ([`Hosts::create_guests`]). Any other program is not found, and an invocation
-//! that a stand-in does not model exits unsuccessfully, as the real program would reject it.
+//! `nix` and `nix-store` are run by [`Nix`](crate::Nix) against the machine's store, and the
+//! programs of a switch by the machine's [`Machine`](crate::machine::Machine). A Mac's activation
+//! creates its guests, as its hypervisor's module does ([`Hosts::create_guests`]). Any other program
+//! is not found, and an invocation that a stand-in does not model exits unsuccessfully, as the real
+//! program would reject it.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -80,8 +80,6 @@ impl Proc for Programs {
             "systemd-bless-boot",
             "journalctl",
             "launchctl",
-            "sshd",
-            "chmod",
         ];
         if !known.contains(&command.program.as_str()) {
             return Err(io::ErrorKind::NotFound.into());
@@ -94,13 +92,8 @@ impl Proc for Programs {
         let owner = Arc::clone(&hosts);
         owner.tasks().spawn(async move {
             let running = async {
-                let mut read = Vec::new();
-                input.read_to_end(&mut read).await?;
-                let ran = if command.program == "sshd" {
-                    sshd_i(&command.arguments, read)
-                } else {
-                    run(&hosts, &machine, &root, &command).await?
-                };
+                input.read_to_end(&mut Vec::new()).await?;
+                let ran = run(&hosts, &machine, &root, &command).await?;
                 let (out, err) =
                     tokio::join!(output.write_all(&ran.stdout), error.write_all(&ran.stderr));
                 out?;
@@ -132,7 +125,6 @@ async fn run(hosts: &Hosts, machine: &Name, root: &Path, command: &Command) -> i
     Ok(match command.program.as_str() {
         "nix" => hosts.nix().nix(machine, root, &words).await?,
         "nix-store" => hosts.nix().nix_store(machine, &words)?,
-        "chmod" => chmod(&words),
         program => {
             let machined = hosts.machine(machine);
             let activations = |ops: Vec<Op>| {
@@ -150,32 +142,4 @@ async fn run(hosts: &Hosts, machine: &Name, root: &Path, command: &Command) -> i
             output
         }
     })
-}
-
-/// Runs `sshd` with `arguments`. The only modelled invocation is `-i -e -f <config>`, which
-/// serves one connection on the standard streams by echoing its input.
-fn sshd_i(arguments: &[String], stdin: Vec<u8>) -> Output {
-    match arguments {
-        [i, e, f, _] if i == "-i" && e == "-e" && f == "-f" => Output::ok(stdin),
-        _ => Output::failed("sshd: an invocation not modelled", 255),
-    }
-}
-
-/// Sets the mode of each path of `words`, `<mode> <path>...`, as `chmod` does: the paths are a
-/// kernel's state directory's, so on the machine running the simulation.
-fn chmod(words: &[&str]) -> Output {
-    use std::os::unix::fs::PermissionsExt as _;
-    let [mode, paths @ ..] = words else {
-        return Output::failed("chmod: missing operand", 1);
-    };
-    let Ok(mode) = u32::from_str_radix(mode, 8) else {
-        return Output::failed(&format!("chmod: invalid mode: `{mode}`"), 1);
-    };
-    for path in paths {
-        let permissions = std::fs::Permissions::from_mode(mode);
-        if let Err(error) = std::fs::set_permissions(path, permissions) {
-            return Output::failed(&format!("chmod: {path}: {error}"), 1);
-        }
-    }
-    Output::ok(Vec::new())
 }

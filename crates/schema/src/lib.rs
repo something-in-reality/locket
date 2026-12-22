@@ -6,7 +6,7 @@
 //! request; the database's values and its typed topics ([`database`]); the [`Event`]s of locket's
 //! topics ([`certificate`], [`kernel`], [`nix`]); what the edges serve ([`edge`]); the requests
 //! that native components send each other ([`native`]), and the messages two kernels exchange to
-//! carry them ([`wire`]); the remote shell's request ([`shell`]); a host's sealed files
+//! carry them ([`wire`]); a host's sealed files
 //! ([`secrets`]); and the values of the provider interfaces ([`provider`]).
 //! Each is encoded as postcard on the wire and at rest, and a test next to each
 //! pins its [`schema_hash`].
@@ -61,7 +61,6 @@ pub mod provider;
 mod report;
 pub mod secrets;
 pub mod service;
-pub mod shell;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test;
 mod topic;

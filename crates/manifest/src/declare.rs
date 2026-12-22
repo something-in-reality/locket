@@ -1523,7 +1523,6 @@ mod tests {
             (Name::from_static("nix"), (vec![ARM, EXETER, MAC], false)),
             (Name::from_static("nix-darwin"), (vec![MAC], false)),
             (NIXOS, (vec![ARM, EXETER], false)),
-            (Name::from_static("shell"), (vec![ARM, EXETER, MAC], false)),
         ]);
         assert_eq!(placed, expected);
     }

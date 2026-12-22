@@ -13,7 +13,7 @@ use crate::fixture::Fixture;
 
 /// Each interface that a component on a host calls, as `<caller> <target> <interface>`, with the
 /// topic for an interface of the database.
-const CALLS: [&str; 42] = [
+const CALLS: [&str; 39] = [
     "database database locket:database/peer@3.0.0",
     "edge database locket:database/read@3.0.0 locket.certificate.v4",
     "edge database locket:database/write@3.0.0 locket.certificate.v4",
@@ -55,9 +55,6 @@ const CALLS: [&str; 42] = [
     "nixos kernel locket:key/token@1.0.0",
     "nixos kernel wasi:filesystem/preopens@0.3.2",
     "nixos nix locket:nix/cache@4.1.0",
-    "shell kernel locket:kernel/programs@3.0.0",
-    "shell kernel locket:key/derive@1.0.0",
-    "shell kernel wasi:filesystem/preopens@0.3.2",
 ];
 
 #[test]

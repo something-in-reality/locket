@@ -5,7 +5,7 @@
 //! `nix-store`), its directories and the key file, the operator's kernel with its network and
 //! clock, and the [`Terminal`]. [`Machine::this`] returns the machine this process runs on.
 //!
-//! `status`, `logs` and `ssh` connect to the locket that this machine is a host of, using the
+//! `status` and `logs` connect to the locket that this machine is a host of, using the
 //! host file installed by its system. Every other command runs in a locket's files: in the
 //! working directory, or the nearest ancestor directory that contains them. `-C` sets the files'
 //! directory, and every command then reads those files. This is how to reach a locket from a
@@ -36,7 +36,6 @@ mod plan;
 mod release;
 mod run;
 mod simulated;
-mod ssh;
 mod watch;
 
 pub use crate::error::{Refusal, report};
@@ -101,15 +100,6 @@ pub enum Verb {
         #[arg(long)]
         long: bool,
     },
-    /// Connect to a host
-    Ssh {
-        /// Host to connect to: `[USER@][LOCKET/]HOST`
-        #[arg(value_name = "HOST")]
-        target: Target,
-        /// Command to run [default: a login shell]
-        #[arg(last = true)]
-        command: Vec<String>,
-    },
     /// Create a locket or an app
     #[command(args_conflicts_with_subcommands = true)]
     New {
@@ -150,16 +140,6 @@ pub enum Verb {
         #[arg(short, long)]
         follow: bool,
     },
-}
-
-impl Verb {
-    /// Returns whether an interrupt ends the command, with [`Exit::Interrupted`]. A shell on a
-    /// host does not end: its session sends each interrupt to the remote command, and the command
-    /// exits with that command's status.
-    #[must_use]
-    pub fn interruptible(&self) -> bool {
-        !matches!(self, Verb::Ssh { .. })
-    }
 }
 
 /// What `locket new` starts besides a locket.
@@ -243,7 +223,6 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
             };
             watch::logs(machine, &within, host.locket.as_ref(), &query, out).await
         }
-        Verb::Ssh { target, command } => ssh::ssh(machine, &within, &target, &command).await,
         Verb::New { name, app: None } => new::locket(machine, &within, name).await,
         Verb::New {
             app: Some(NewApp::App { name }),
@@ -303,43 +282,6 @@ impl fmt::Display for HostRef {
     }
 }
 
-/// A shell's host as named on the command line: `[USER@][LOCKET/]HOST`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Target {
-    /// The user the shell runs as, or `None` for the user running the command.
-    pub user: Option<String>,
-    /// The host.
-    pub host: HostRef,
-}
-
-/// An error parsing a [`Target`].
-#[derive(Debug, thiserror::Error)]
-pub enum InvalidTarget {
-    /// The target has an `@` with no user before it.
-    #[error("missing user before `@`")]
-    User,
-    /// The host is not `[LOCKET/]HOST`.
-    #[error(transparent)]
-    Host(#[from] identity::Error),
-}
-
-impl std::str::FromStr for Target {
-    type Err = InvalidTarget;
-
-    /// Parses `[USER@][LOCKET/]HOST`.
-    fn from_str(text: &str) -> Result<Target, InvalidTarget> {
-        let (user, host) = match text.split_once('@') {
-            Some(("", _)) => return Err(InvalidTarget::User),
-            Some((user, host)) => (Some(user.to_owned()), host),
-            None => (None, text),
-        };
-        Ok(Target {
-            user,
-            host: host.parse()?,
-        })
-    }
-}
-
 /// How a command ended, as reported by its exit code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
@@ -353,8 +295,6 @@ pub enum Exit {
     Unfinished,
     /// An interrupt ended the command; the hosts continue.
     Interrupted,
-    /// A shell on a host ended with the remote command's exit status.
-    Remote(u8),
 }
 
 impl From<Exit> for u8 {
@@ -365,7 +305,6 @@ impl From<Exit> for u8 {
             Exit::Usage => 2,
             Exit::Unfinished => 75,
             Exit::Interrupted => 130,
-            Exit::Remote(status) => status,
         }
     }
 }
@@ -395,9 +334,7 @@ mod tests {
 
     use schema::test::{CLOUD, LOCKET};
 
-    use clap::Parser as _;
-
-    use super::{Arguments, Exit, HostRef, InvalidTarget, Target};
+    use super::{Exit, HostRef};
 
     #[test]
     fn exit_codes_are_0_1_2_75_130() {
@@ -409,22 +346,6 @@ mod tests {
             Exit::Interrupted,
         ];
         assert_eq!(exits.map(u8::from), [0, 1, 2, 75, 130]);
-    }
-
-    #[test]
-    fn an_interrupt_ends_every_command_but_a_shell_whose_remote_command_receives_it() {
-        let interruptible = |line: &str| {
-            let words = std::iter::once("locket").chain(line.split(' '));
-            let arguments = Arguments::try_parse_from(words).expect("a command line");
-            arguments.verb.interruptible()
-        };
-        let lines = [
-            "ssh cloud -- sleep 60",
-            "deploy --yes",
-            "status --watch",
-            "logs cloud --follow",
-        ];
-        assert_eq!(lines.map(interruptible), [false, true, true, true]);
     }
 
     #[test]
@@ -443,22 +364,5 @@ mod tests {
             "Test/cloud".parse::<HostRef>(),
             Err(identity::Error::Value { .. })
         );
-    }
-
-    #[test]
-    fn a_target_is_an_optional_user_and_a_host() {
-        let host = HostRef {
-            locket: Some(LOCKET),
-            host: CLOUD,
-        };
-        let named = Target {
-            user: Some("alice".to_owned()),
-            host: host.clone(),
-        };
-        let alone = Target { user: None, host };
-        assert_eq!("alice@test/cloud".parse::<Target>().ok(), Some(named));
-        assert_eq!("test/cloud".parse::<Target>().ok(), Some(alone));
-        assert_matches!("@cloud".parse::<Target>(), Err(InvalidTarget::User));
-        assert_matches!("alice@Cloud".parse::<Target>(), Err(InvalidTarget::Host(_)));
     }
 }

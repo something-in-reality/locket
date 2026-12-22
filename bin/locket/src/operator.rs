@@ -69,7 +69,7 @@ const OBSERVED: &str = "observed";
 pub(crate) struct Within {
     /// The directory passed with `-C`, as typed. `deploy` and `diff` read the locket's files
     /// from it (otherwise from the working directory), or from the nearest directory above
-    /// that contains them. `status`, `logs` and `ssh` read the files from it if it is given,
+    /// that contains them. `status` and `logs` read the files from it if it is given,
     /// otherwise this machine's host file, as the host's system installs it.
     named: Option<PathBuf>,
     /// The working directory, which a relative `named` is resolved against.
@@ -128,7 +128,7 @@ impl Within {
         Directory::read(&directory, lockets, locket)
     }
 
-    /// Returns the address `status`, `logs` and `ssh` use to reach the locket `locket`: from the
+    /// Returns the address `status` and `logs` use to reach the locket `locket`: from the
     /// locket's files if `-C` is given, otherwise from `machine`'s host file.
     ///
     /// # Errors

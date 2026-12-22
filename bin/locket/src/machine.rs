@@ -55,8 +55,6 @@ pub struct Machine {
     pub working: PathBuf,
     /// The path of the key file.
     pub key: Result<PathBuf, Unset>,
-    /// The user a shell is opened as if the target names no user.
-    pub user: Result<String, Unset>,
     /// Runs the machine's programs, such as `nix` and `nix-store`.
     pub proc: Arc<dyn Proc>,
     /// The directory that the machine's paths are under: store paths printed by nix, and the
@@ -103,9 +101,6 @@ pub enum Unset {
     /// Neither `$LOCKET_KEY_FILE` nor the home directory is known.
     #[error("cannot locate the key: `$LOCKET_KEY_FILE` is not set and there is no home directory")]
     Key,
-    /// `$USER` is not set.
-    #[error("no user given and `$USER` is not set")]
-    User,
     /// Neither `$XDG_STATE_HOME` nor the home directory is known.
     #[error(
         "cannot locate the state directory: `$XDG_STATE_HOME` is not set and there is no home directory"
@@ -118,7 +113,7 @@ pub enum Unset {
 
 impl Machine {
     /// Returns the machine this process runs on: the working directory, `$LOCKET_KEY_FILE` or
-    /// `~/.config/locket/key`, `$USER`, `/`, `$XDG_STATE_HOME` or `~/.local/state`, the release
+    /// `~/.config/locket/key`, `/`, `$XDG_STATE_HOME` or `~/.local/state`, the release
     /// named by `LOCKET_COMPONENTS`, the system's programs, a kernel on iroh, and standard input,
     /// output and error. A part that the environment does not configure is [`Unset`].
     #[must_use]
@@ -126,7 +121,6 @@ impl Machine {
         Machine {
             working: PathBuf::from("."),
             key: key(),
-            user: std::env::var("USER").map_err(|_| Unset::User),
             proc: Arc::new(kernel::SystemProc),
             root: PathBuf::from("/"),
             state: state(),
@@ -195,7 +189,6 @@ impl std::fmt::Debug for Machine {
         f.debug_struct("Machine")
             .field("working", &self.working)
             .field("key", &self.key)
-            .field("user", &self.user)
             .field("root", &self.root)
             .field("state", &self.state)
             .field("release", &self.release)

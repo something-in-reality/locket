@@ -1091,24 +1091,24 @@ mod tests {
 
     #[test]
     fn a_hosts_exporter_of_an_interface_is_its_one_component_that_exports_it() {
-        let shell = &interface::shell::SHELL;
+        let greeter = &Interface::from_static("test:greeter/greeter@1.0.0");
         let mut declaration = declaration();
         let site = declaration
             .components
             .get_mut(&SITE)
             .expect("the app `site`");
-        site.instance.world.exports.push(shell.clone());
+        site.instance.world.exports.push(greeter.clone());
         let components = &declaration.components;
-        assert_matches!(exporter(components, &CLOUD, shell), Ok(name) if *name == SITE);
+        assert_matches!(exporter(components, &CLOUD, greeter), Ok(name) if *name == SITE);
         assert_matches!(
-            exporter(components, &LAPTOP, shell),
+            exporter(components, &LAPTOP, greeter),
             Err(Unexported::Absent { host, .. }) if host == LAPTOP
         );
         let blog = Name::from_static("blog");
         let other = declaration.components[&SITE].clone();
         declaration.components.insert(blog.clone(), other);
         assert_matches!(
-            exporter(&declaration.components, &CLOUD, shell),
+            exporter(&declaration.components, &CLOUD, greeter),
             Err(Unexported::Several { host, exporters, .. })
                 if host == CLOUD && exporters == [blog, SITE]
         );

@@ -11,9 +11,6 @@ use simulation::Hosts;
 
 use crate::{Kernels, Machine, OperatorKernel, Release, Terminal};
 
-/// The user the command runs as.
-const USER: &str = "operator";
-
 /// The machine that the command runs on in a simulation: one of its hosts, or a machine beside
 /// them. Its programs, and the network and the clock of its kernels, are the simulation's.
 #[derive(Debug, Clone)]
@@ -36,7 +33,6 @@ impl Simulated {
         Machine {
             working: self.root.clone(),
             key: Ok(self.key.clone()),
-            user: Ok(USER.to_owned()),
             proc: Arc::new(self.hosts.programs(&self.machine, &self.root)),
             root: self.root.clone(),
             state: Ok(self.root.join("state").join(state)),

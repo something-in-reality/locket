@@ -53,7 +53,7 @@ component is written against).
 | `bin/locket/` | The `locket` command |
 | `bin/locketd/` | `locketd`, the program each host runs |
 | `crates/kernel/` | The kernel that `locketd` runs |
-| `crates/database/`, `crates/shell/` | The components that run as native code in the kernel |
+| `crates/database/` | The component that runs as native code in the kernel |
 | `crates/locket/`, `crates/schema/`, `crates/identity/` | The component API; the shared types; the key |
 | `crates/manifest/` | The locket's files as types, and the declaration derived from them |
 | `crates/net/` | Connections between hosts |

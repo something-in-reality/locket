@@ -14,13 +14,12 @@ signed, logged or sent are in the crate `schema`; components are written against
 | Area | Its job | Stands in for | Why locket does it |
 |---|---|---|---|
 | kernel (`locketd`) | Runs the components the declaration places on its host; links each import to an export, here or on another host | systemd units and a service mesh | One runtime that gives a component only its world, and admits each call by one rule: what the declaration connects its caller for |
-| key (`identity`) | Derives every identity, credential, certificate key and sealed secret from one secret, by name | a CA, SSH host keys, a secrets manager's master key | Nothing is generated on a host, so any host is recreated from the key alone |
+| key (`identity`) | Derives every identity, credential, certificate key and sealed secret from one secret, by name | a CA, a secrets manager's master key | Nothing is generated on a host, so any host is recreated from the key alone |
 | files (`manifest`) | Computes the declaration from `locket.nix`: nix checks its shape, a pure function its meaning | Terraform's configuration, Kubernetes manifests | One description of the whole locket, refused before anything changes |
 | database | Topics of keyed events with bodies of any size, on one primary and its followers | etcd, Postgres, S3, NATS JetStream | All state is a fold of one log whose events carry their author, and each component reaches the topics it is connected for |
 | edge | The door: TLS and ACME in, HTTP out, and a CONNECT and SOCKS5 proxy for each unit of host software the declaration lists | nginx or Caddy, certbot, an egress proxy | The only component with sockets, so every byte to the internet passes one place; certificate keys derive from the key |
 | system | `nix` builds; `nixos` and `nix-darwin` fetch and switch, `nixos` with rollback, and place the host's sealed files | Colmena, deploy-rs, a binary cache, sops-nix, agenix | Building and switching follow the signed declaration and are recorded as events; secrets are sealed under the key and delivered with the declaration |
 | infrastructure | `plan` and `apply` for one vendor's accounts: machines, records, buckets, and the accounts themselves | Terraform's providers | One plan for the whole locket, consented before it applies, changing only what it created and what the locket configures of each account |
-| shell | OpenSSH's `sshd -i` per session, over iroh | sshd on an open port, Tailscale SSH | No open port and no `known_hosts`: both keys derive from the key |
 | apps | Yours: `wasi:http/handler`, or any interface | containers | A component written against WASI 0.3 runs unchanged, connected by the same rule as locket's own |
 | command (`locket`) | Evaluates, plans, asks, signs, hands the declaration to each host, and follows it | kubectl, `terraform apply`, `nixos-rebuild` | One deploy of everything under one key, with one exit code |
 
@@ -44,7 +43,7 @@ design.
 5. **One door.** Only `edge` has sockets. Every byte between the locket's components and the
    internet passes through it, in both directions, and it can lead to any machine of the locket.
    The kernels' own iroh endpoints, which carry requests between hosts, are the one other way out.
-6. **Delegate.** Nix builds and switches. OpenSSH serves shells. The hypervisor runs guests.
+6. **Delegate.** Nix builds and switches. The hypervisor runs guests.
    Standard protocols carry everything: ACME, PROXY v2, HTTP CONNECT, SOCKS5. Locket owns only
    what no existing tool does.
 7. **Observe, decide, act.** A decision is a pure function of what was observed, with typed
@@ -275,7 +274,7 @@ same style.
   kernel itself, `database` (fjall, `object_store`) is the one native component. Callers
   cannot tell the difference.
 - A component connected for any program of its host, or for the host's files, can do anything the
-  host can, as the kernel's user, root. In the release those are the system components and `shell`.
+  host can, as the kernel's user, root. In the release those are the system components.
   The plan warns of each component a deploy newly connects so.
 
 ## The kernel
@@ -299,14 +298,14 @@ exactly what the newest signed declaration specifies.
   simulation gives the kernel its own `Network`, which listens, connects and resolves, and over
   which the kernel serves it. `identity` derives every key from a seed with BLAKE3's `derive_key`,
   signs with ed25519 (each endpoint, the envelope, a nix cache) and RustCrypto's `p256` (tokens,
-  certificate keys, sshd's host key), and encrypts with `aes-siv`. The host has one clock, and
+  certificate keys), and encrypts with `aes-siv`. The host has one clock, and
   `wasi:clocks`, the database's timestamps and token times all read it.
 - `locket:key` answers `token(audience)` with a token signed by the key derived for the
   caller, issued by the locket's relay. A component has a private key
   only where a format it writes needs one: `derive(purpose)` returns the key derived for the caller
-  and a typed purpose, a nix cache's signing key, a unit's token at the edge's proxy, or the host
-  key of the host's sshd. It answers `open(name)` with the item the declaration seals to the caller
-  at its site, opened with the site's seed. Each key derives from the caller's seed, which its
+  and a typed purpose, a nix cache's signing key, or a unit's token at the edge's
+  proxy. It answers `open(name)` with the item the declaration seals to the caller at its site,
+  opened with the site's seed. Each key derives from the caller's seed, which its
   site's seed derives for its name (`Seed::component`), where a host's seed is the locket's child by
   the host's name and the operator's site's the child `operator`.
 - A component's source is native, the release (installed with the package), or a store path its
@@ -518,9 +517,9 @@ declaration lists for them there; only the command itself, through its kernel's 
 `kernel`, is the operator. Only the command reads the key and decrypts account tokens. Each
 subcommand decrypts only what it uses.
 
-The subcommands are `deploy`, `diff`, `status`, `logs`, `ssh`, `new`, `seal` and `key`.
+The subcommands are `deploy`, `diff`, `status`, `logs`, `new`, `seal` and `key`.
 The exit code is 0 when converged, 1 on failure, 2 for a usage error, 75 when unfinished and 130
-when interrupted; `ssh` exits with the remote command's status.
+when interrupted.
 
 - The declaration is computed before the operator's kernel starts, so an error at that stage
   changes nothing; the buckets' access and the serial are added once the providers and the
@@ -579,8 +578,8 @@ when interrupted; `ssh` exits with the remote command's status.
 
 ```
 bin/locket  bin/locketd  bin/launcher
-crates/{identity, schema, locket, net, kernel, database, manifest, simulation, infrastructure, system, ssh}
-components/edge  components/shell
+crates/{identity, schema, locket, net, kernel, database, manifest, simulation, infrastructure, system}
+components/edge
 components/system/{nix, nixos, nix-darwin}
 components/infrastructure/{cloudflare, github, google-cloud}
 tests  tests/guests/*  fuzz/  nix/
@@ -605,13 +604,12 @@ peer. A type that postcard decodes needs none.
 | `crates/net` | An iroh endpoint from a key; messages and their streams; an in-memory network | `identity`, `schema` |
 | `crates/kernel` | The kernel: wasmtime, linking, admission by connections, and native components registered by name | `identity`, `schema`, `net` |
 | `crates/database` | The database, a native component: events, bodies, a primary and its followers | `schema`, `net`, `kernel` |
-| `crates/ssh` | The remote shell's client: SSH over a session that `shell` opens | `identity` |
 | `crates/manifest` | Nix's output as types, and the declaration computed from it | `identity`, `schema` |
 | `crates/simulation` | A locket in one process: its kernels, with a typed stand-in for each system outside it | `identity`, `schema`, `net`, `kernel`, `database`, `manifest` |
 | `crates/infrastructure`, `crates/system` | Code shared by the infrastructure components; code shared by the system components | `locket` |
-| `components/edge`, `components/shell` | One WebAssembly component each: `world.wit`, `component.toml`, `src/lib.rs` | `locket` |
+| `components/edge` | One WebAssembly component: `world.wit`, `component.toml`, `src/lib.rs` | `locket` |
 | `components/infrastructure/*`, `components/system/*` | The components of an area | `locket`, and the area's crate |
-| `bin/locket` | The command, package `cli` | `identity`, `schema`, `net`, `database`, `ssh`, `kernel`, `manifest`, `simulation` |
+| `bin/locket` | The command, package `cli` | `identity`, `schema`, `net`, `database`, `kernel`, `manifest`, `simulation` |
 | `bin/locketd` | `locketd`, a `main` over `kernel` that registers `database` | `identity`, `schema`, `net`, `kernel`, `database` |
 | `tests` | The tests that involve more than one component, over `simulation` and the command | Any |
 | `tests/guests/*` | The components the tests run, built by `tests/guests/build` | `locket` |
