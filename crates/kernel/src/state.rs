@@ -9,8 +9,7 @@ use std::task::{Context, Poll};
 
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
-use schema::declaration::{Instance, World};
-use schema::edge::EDGE;
+use schema::declaration::{Instance, Source};
 use schema::interface::filesystem::PREOPENS;
 use schema::interface::sockets::{IP_NAME_LOOKUP, TYPES};
 use schema::{Interface, Name};
@@ -98,7 +97,7 @@ impl State {
             wasi.preopened_dir(directory, STATE, FsPerms::ReadWrite)
                 .context("failed to open the state directory")?;
         }
-        if networked(name, &instance.world) {
+        if networked(instance) {
             wasi.inherit_network();
             wasi.allow_tcp(true);
             wasi.allow_ip_name_lookup(true);
@@ -182,7 +181,7 @@ pub(crate) fn linker(
         .map(|component| &component.instance)
         .ok_or_else(|| format_err!("no component `{name}`"))?;
     if let Some(network) = &inner.network
-        && networked(name, &declared.world)
+        && networked(declared)
     {
         linker.allow_shadowing(true);
         for interface in [TYPES, IP_NAME_LOOKUP] {
@@ -209,12 +208,11 @@ pub(crate) fn linker(
     Ok(linker)
 }
 
-/// Returns whether the component `name` of the world `world` has the host's network: `edge`,
-/// through which every other component reaches the internet and is reached, and a component that is
-/// `root`. For any other, `wasi:sockets` is linked, because WASI's own worlds import it, and opens
-/// nothing.
-fn networked(name: &Name, world: &World) -> bool {
-    *name == EDGE || world.is_root()
+/// Returns whether the instances created from `instance` may open sockets: those of locket's own
+/// components may, and an app's may not. For an app, `wasi:sockets` is linked, because WASI's own
+/// worlds import it, and opens nothing.
+fn networked(instance: &Instance) -> bool {
+    instance.source == Source::Release
 }
 
 /// Returns the randomness seed of a new instance of the component `name` on the kernel `inner`,

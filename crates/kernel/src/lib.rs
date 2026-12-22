@@ -45,8 +45,8 @@
 //! at a time. An import not listed in its world is rejected. The kernel implements `wasi:cli`,
 //! `wasi:clocks`, `wasi:random`, `wasi:config`, `locket:key`, and `wasi:filesystem` for the
 //! component's own directory, `/state`. `wasi:sockets` is linked too, because WASI's own worlds
-//! import it, and opens nothing but for `edge` and a component that is `root`, which have the
-//! host's network, for TCP and names ([`Builder::network`]). Any other interface is linked to the
+//! import it: locket's own components may open sockets, for TCP and names, and an app may not
+//! ([`Builder::network`]). Any other interface is linked to the
 //! one component that exports it, using only the importer's types; a component that imports an
 //! interface it exports reaches its own instance on the host that each request's first value names.
 //! `wasi:http` is carried, not sent: `locket:kernel/apps`, which a kernel serves to the components
@@ -332,7 +332,7 @@ pub struct Builder {
     /// component's WASI randomness. Taken from the operating system's randomness if none is
     /// given.
     seed: [u8; 32],
-    /// What defines `wasi:sockets` for a component that has the network ([`Builder::network`]).
+    /// What defines `wasi:sockets` for locket's own components ([`Builder::network`]).
     network: Option<Box<Network>>,
     /// What each [`Read`] of a component is passed to ([`Builder::reads`]).
     reads: Option<read::Reads>,
@@ -413,7 +413,7 @@ impl Builder {
     }
 
     /// Has `network` define functions of `wasi:sockets` in place of wasmtime-wasi's, which use the
-    /// host's network. It is given the linker of each component that has the network, with each of
+    /// host's network. It is given the linker of each of locket's own components, with each of
     /// the two interfaces, and may define some of the interface's functions. Where it
     /// defines a resource, a component that calls a function of it which `network` leaves out does
     /// not link.

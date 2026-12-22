@@ -211,7 +211,7 @@ pub(crate) struct Inner {
     /// Locked while a declaration is compared with the applied one, stored and applied.
     declaring: Mutex<()>,
     slots: Mutex<BTreeMap<Name, Placed>>,
-    /// What defines `wasi:sockets` for a component that has the network, or `None` for
+    /// What defines `wasi:sockets` for locket's own components, or `None` for
     /// wasmtime-wasi, over the host's network.
     pub(crate) network: Option<Box<Network>>,
     /// What each [`Read`](crate::Read) of a component is passed to

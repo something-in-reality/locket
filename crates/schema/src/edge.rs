@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::declaration::{Declaration, Forward, Tls};
 use crate::{Hostname, Name, ParseError};
 
-/// The component of locket's that faces the internet, and the only one with sockets.
+/// The component of locket's that faces the internet.
 pub const EDGE: Name = Name::from_static("edge");
 
 /// The port of the edge's redirect to HTTPS, which no hostname may be served on.

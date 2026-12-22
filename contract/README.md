@@ -35,7 +35,8 @@ What a component reaches is its own by construction: its directory, its derived 
 tokens that name it, itself on another host, and its topics, which its `component.toml` declares and
 `database` holds it to. Apps share by exporting an interface, never through a topic. Topics named
 `locket.*` are for locket's own components. `wasi:http` reaches any site through `edge`, and no local
-address. `wasi:sockets` links, and opens nothing but for `edge` and a component that is `root`.
+address. Locket's own components may open sockets, an app may not: for it `wasi:sockets` links, and opens
+nothing.
 
 A component that imports `programs/unsafe` runs any program of its host as `root`, so it can do anything the
 host can. It has the host's whole disk at `/` for that reason, and no other component has. Nothing

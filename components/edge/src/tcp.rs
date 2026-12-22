@@ -3,7 +3,7 @@
 //! can be returned. A [`Duplex`] is the same over any pair of streams, such as a connection that
 //! another component carries.
 //!
-//! The kernel gives sockets to `edge` and to a component that is `root`, and refuses every other.
+//! The kernel gives sockets to locket's own components, of which `edge` is one, and to no app.
 
 use std::fmt;
 use std::future::Future;
