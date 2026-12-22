@@ -50,8 +50,12 @@ struct Model {
 /// What a test does to the store.
 #[derive(Debug, Clone)]
 enum Transition {
-    /// Appends `puts` once `elapsed` milliseconds pass.
-    Append { elapsed: u64, puts: Vec<Put<Body>> },
+    /// Appends `puts` to `topic` once `elapsed` milliseconds pass.
+    Append {
+        elapsed: u64,
+        topic: TopicName,
+        puts: Vec<Put<Body>>,
+    },
     /// Applies the topics' retention once `elapsed` milliseconds pass.
     Retain { elapsed: u64 },
     /// Closes the store and opens it again from its directory, as a restart does.
@@ -87,10 +91,10 @@ impl Model {
         self.events.insert(self.offset, event);
     }
 
-    /// Appends `puts` at the model's time, unless a condition does not hold.
-    fn append(&mut self, puts: &[Put<Body>]) -> Appended {
+    /// Appends `puts` to `topic` at the model's time, unless a condition does not hold.
+    fn append(&mut self, topic: &TopicName, puts: &[Put<Body>]) -> Appended {
         for (index, put) in puts.iter().enumerate() {
-            let newest = self.valued(&put.topic, put.key.as_deref());
+            let newest = self.valued(topic, put.key.as_deref());
             if put
                 .expected
                 .is_some_and(|expected| expected != Expected::of(newest))
@@ -102,7 +106,7 @@ impl Model {
         let first = self.offset.next();
         for put in puts {
             let event = Event {
-                topic: put.topic.clone(),
+                topic: topic.clone(),
                 key: put.key.clone(),
                 value: put.value.clone(),
                 time: self.time,
@@ -157,41 +161,47 @@ impl ReferenceStateMachine for Model {
     fn transitions(state: &Model) -> BoxedStrategy<Transition> {
         let model = state.clone();
         let last = u64::from(state.offset) + 1;
-        let put = (
-            0..2_usize,
-            0..3_usize,
-            any::<Option<u8>>(),
-            0..4_u8,
-            0..=last,
-        );
-        let put = put.prop_map(move |(topic, key, value, condition, offset)| {
+        let put = (0..3_usize, any::<Option<u8>>(), 0..4_u8, 0..=last);
+        let puts = (0..2_usize, proptest::collection::vec(put, 1..4));
+        let puts = puts.prop_map(move |(topic, puts)| {
             let topic = [COMPACTED, PERIOD][topic].clone();
-            let key = KEYS[key];
-            let expected = match condition {
-                0 => None,
-                1 => Some(Expected::Absent),
-                2 => Some(Expected::of(model.valued(&topic, key))),
-                _ => Some(Expected::Newest(Offset::from(offset))),
+            let put = |(key, value, condition, offset): (usize, Option<u8>, u8, u64)| {
+                let key = KEYS[key];
+                let expected = match condition {
+                    0 => None,
+                    1 => Some(Expected::Absent),
+                    2 => Some(Expected::of(model.valued(&topic, key))),
+                    _ => Some(Expected::Newest(Offset::from(offset))),
+                };
+                Put {
+                    key: key.map(str::to_owned),
+                    value: value.map(|value| vec![value]),
+                    body: None,
+                    expected,
+                }
             };
-            Put {
-                topic,
-                key: key.map(str::to_owned),
-                value: value.map(|value| vec![value]),
-                body: None,
-                expected,
-            }
+            let puts = puts.into_iter().map(put).collect();
+            (topic, puts)
         });
-        let append = (0..40_000_u64, proptest::collection::vec(put, 1..4));
-        let append = append.prop_map(|(elapsed, puts)| Transition::Append { elapsed, puts });
+        let append = (0..40_000_u64, puts);
+        let append = append.prop_map(|(elapsed, (topic, puts))| Transition::Append {
+            elapsed,
+            topic,
+            puts,
+        });
         let retain = (0..90_000_u64).prop_map(|elapsed| Transition::Retain { elapsed });
         prop_oneof![3 => append, 1 => retain, 1 => Just(Transition::Reopen)].boxed()
     }
 
     fn apply(mut state: Model, transition: &Transition) -> Model {
         match transition {
-            Transition::Append { elapsed, puts } => {
+            Transition::Append {
+                elapsed,
+                topic,
+                puts,
+            } => {
                 state.time += elapsed;
-                state.answer = Some(state.append(puts));
+                state.answer = Some(state.append(topic, puts));
             }
             Transition::Retain { elapsed } => {
                 state.time += elapsed;
@@ -226,10 +236,11 @@ impl StateMachineTest for Modelled {
     fn apply(tested: Tested, model: &Model, transition: Transition) -> Tested {
         let operator = Principal::Operator;
         match transition {
-            Transition::Append { puts, .. } => {
-                let answer = tested
-                    .store
-                    .append(Epoch(1), &operator, model.time, &puts, &topics());
+            Transition::Append { topic, puts, .. } => {
+                let answer =
+                    tested
+                        .store
+                        .append(Epoch(1), &operator, model.time, &topic, &puts, &topics());
                 assert_eq!(Some(answer.expect("appended")), model.answer);
             }
             Transition::Retain { .. } => {

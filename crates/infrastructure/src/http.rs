@@ -108,7 +108,7 @@ pub struct Reason {
 /// # Errors
 ///
 /// Returns [`Error::Refused`] once the waits would total more than [`RESENT`] or [`RESENDS`]
-/// ends, [`Error::Denied`] if the component has no grant for the request's host,
+/// ends, [`Error::Denied`] if the component is not connected for the request's host,
 /// [`Error::Invalid`] if `wasi:http` cannot carry the request, and [`Error::Unanswered`] if the
 /// host does not respond.
 async fn send(
@@ -180,7 +180,7 @@ async fn sent(mut request: Request<Bytes>) -> Result<Answer, Error> {
 }
 
 /// Returns the error for a request to `host` that `wasi:http` did not send, or whose response
-/// did not arrive complete: [`Error::Denied`] if the component has no grant for the host, and
+/// did not arrive complete: [`Error::Denied`] if the component is not connected for the host, and
 /// [`Error::Unanswered`] otherwise.
 fn unsent(host: &str, source: ErrorCode) -> Error {
     let host = host.to_owned();
@@ -309,7 +309,7 @@ impl Client {
     /// # Errors
     ///
     /// Returns [`Error::Invalid`] if the request is not a valid HTTP request, [`Error::Denied`]
-    /// if the component has no grant for its host, [`Error::Unanswered`] if the host does not
+    /// if the component is not connected for its host, [`Error::Unanswered`] if the host does not
     /// respond, and [`Error::Refused`] if it refuses the request after it was sent again for a
     /// minute.
     pub async fn send(&self, method: Method, url: &str, body: Bytes) -> Result<Answer, Error> {

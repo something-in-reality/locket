@@ -34,7 +34,7 @@
 //! |---|---|
 //! | NixOS host | A `Credential<Host>`, as the systemd credential `locket`: the file [`Credential::PATH`] on its ESP, written by its provider or installed by the person who sets up the machine |
 //! | Mac | A `Credential<Host>` at [`Credential::DARWIN_PATH`] |
-//! | Component | Nothing: the host's kernel derives the component's seed and signs, derives and opens with it for the component, through `locket:kernel/identity` |
+//! | Component | Nothing: the host's kernel derives the component's seed and signs, derives and opens with it for the component, through `locket:key` |
 //!
 //! # Examples
 //!
@@ -76,7 +76,7 @@ pub use iroh_base::{EndpointId, RelayUrl, SecretKey, Signature};
 pub use level::{Component, Host, Level, Locket, Parent, Root};
 pub use name::Name;
 pub use sealed::Sealed;
-pub use seed::{Purpose, Seed};
+pub use seed::{Kind, NIX_CACHE, SSH_HOST, Seed, egress};
 pub use token::{Claims, issuer, jwk, token};
 
 /// The release version, which is the workspace version.

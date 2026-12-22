@@ -1,18 +1,18 @@
 //! `cloudflare`: publishes the locket's DNS records in a Cloudflare zone, and keeps each zone the
 //! locket configures in the state its settings configure.
 //!
-//! The component exports `locket:infrastructure/dns` and `locket:infrastructure/account`. Its account is a
-//! zone, `accounts.cloudflare.<zone>`, looked up by name; locket never creates or deletes a
-//! zone. The component calls Cloudflare's API through `wasi:http/client`, which is granted the
-//! hosts listed in `component.toml`. It authenticates with the setting [`TOKEN`], an API token
-//! with Zone Read and DNS Write on each zone the locket names, and Zone Settings Write and Bot
-//! Management Write on a zone whose settings configure either.
+//! The component exports `locket:infrastructure/dns` and `locket:infrastructure/account`. Its
+//! account is a zone, `accounts.cloudflare.<zone>`, looked up by name; locket never creates or
+//! deletes a zone. The component calls Cloudflare's API through `wasi:http/client`, which is
+//! connected for the hosts listed in `component.toml`. It authenticates with the setting [`TOKEN`],
+//! an API token with Zone Read and DNS Write on each zone the locket names, and Zone Settings Write
+//! and Bot Management Write on a zone whose settings configure either.
 //!
 //! A DNS record belongs to a zone if its name equals the zone's name or ends with it. Its TTL is
 //! automatic and Cloudflare does not proxy it. Each record the provider creates has the locket's
-//! [mark](infrastructure::owner), derived from the setting `locket-id`, as its comment. A plan manages
-//! the records whose comment is the mark, alone or followed by a host's name. A declared record is
-//! rejected if a record without the mark already has the same type and name.
+//! [mark](infrastructure::owner), derived from the setting `locket-id`, as its comment. A plan
+//! manages the records whose comment is the mark, alone or followed by a host's name. A declared
+//! record is rejected if a record without the mark already has the same type and name.
 //!
 //! A zone's settings configure the zone's own settings and its bot management.
 

@@ -3,10 +3,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use identity::{Purpose, Root, Seed};
+use identity::{NIX_CACHE, Root, Seed};
 use p256::pkcs8::{EncodePrivateKey as _, LineEnding};
 use schema::certificate::Certificate;
-use schema::declaration::{self, Declaration, Item, Mode, Platform};
+use schema::connection::{self, Connections, Names};
+use schema::declaration::{self, Declaration, Item, Platform};
 use schema::edge::{self, Table};
 use schema::interface::{self, nix::CACHE};
 use schema::nix::Switch;
@@ -19,11 +20,12 @@ use schema::{
 };
 use zeroize::Zeroizing;
 
+use crate::connect::{connections, covers, exported, exporter};
 use crate::files::filed;
 use crate::secrets::{self, Note, Placed};
 use crate::{
-    Account, Class, Definition, Error, Evaluation, Locket, Manifest, Need, Place, Printed, Refusal,
-    Role, Runs, SecretFile, Vendored, accounts,
+    Account, Class, Connect, Definition, Error, Evaluation, Import, Locket, Manifest, Need, Place,
+    Printed, Role, Runs, SecretFile, Unconnectable, Vendored, accounts,
 };
 
 /// The declaration without the buckets' access, with the machines and buckets each vendor must
@@ -95,14 +97,14 @@ fn platforms(locket: &Locket) -> BTreeSet<Platform> {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Settled`] for a setting that the kernel provides, and the errors of
-/// [`Definition::grants`].
+/// Returns [`Error::Settled`] for a setting that the kernel provides, and
+/// [`Error::Unconnectable`] for a component that cannot be connected for what it uses.
 pub fn command(
     locket: &Locket,
     release: &BTreeMap<Name, Definition>,
     tokens: &BTreeMap<Name, String>,
 ) -> Result<BTreeMap<Name, declaration::Component>, Error> {
-    let mut command = BTreeMap::new();
+    let mut command = native::components(&[], &[]);
     for (name, definition) in release {
         if !commands(locket, name, definition) {
             continue;
@@ -115,7 +117,43 @@ pub fn command(
         let component = component(name, definition, source, (Vec::new(), true), values)?;
         command.insert(name.clone(), component);
     }
+    connect(&mut command, used(release))?;
+    command.retain(|name, _| release.contains_key(name));
     Ok(command)
+}
+
+/// A component's definition, and what it is to be connected to by its imports.
+type Listed<'a> = (&'a Definition, Vec<(&'a Import, Connect)>);
+
+/// Returns each component of `release` with what its `component.toml` says it uses.
+fn used(release: &BTreeMap<Name, Definition>) -> impl Iterator<Item = (&Name, Listed<'_>)> {
+    release.iter().map(|(name, definition)| {
+        let uses = definition.component.connect.iter();
+        let uses = uses.map(|(import, names)| (import, Connect::Names(names.clone())));
+        (name, (definition, uses.collect()))
+    })
+}
+
+/// Connects each component of `components` that `listed` contains as it says, among `components`.
+///
+/// # Errors
+///
+/// Returns [`Error::Unconnectable`] for a component that cannot be so connected.
+fn connect<'a>(
+    components: &mut BTreeMap<Name, declaration::Component>,
+    listed: impl Iterator<Item = (&'a Name, Listed<'a>)>,
+) -> Result<(), Error> {
+    let listed = listed.filter(|(name, _)| components.contains_key(*name));
+    let connected = listed.map(|(name, (definition, listed))| {
+        Ok((name, connections(components, name, definition, listed)?))
+    });
+    let mut connected = connected.collect::<Result<BTreeMap<_, _>, Error>>()?;
+    for (name, component) in components {
+        if let Some(connections) = connected.remove(name) {
+            component.instance.connections = connections;
+        }
+    }
+    Ok(())
 }
 
 /// Returns whether the component `name` of the release, defined by `definition`, runs in the
@@ -179,23 +217,23 @@ impl Manifest<'_> {
     /// no sealed file. A component of the release runs on each host that its `runs` places it on,
     /// and at the operator's site if the command runs it ([`command`]). An app runs from its
     /// build's output where the locket's file places it. Each native component runs on every host
-    /// and at the operator's site. A host's `locket.serve` is its [`serve`](declaration::Host::serve),
-    /// which the edges serve. The key of each served hostname's certificate is sealed to its
-    /// holders, and the ACME account's to the orderer, as items of `edge` (`certify`).
+    /// and at the operator's site. A host's `locket.serve` is its
+    /// [`serve`](declaration::Host::serve), which the edges serve. The key of each served
+    /// hostname's certificate is sealed to its holders, and the ACME account's to the orderer, as
+    /// items of `edge` (`certify`).
     ///
     /// # Errors
     ///
     /// Returns [`Error::ReservedHost`] for a host named [`OPERATOR`], [`Error::Databases`] unless
     /// exactly one host has the role `database`, [`Error::Unbuildable`] for a host whose platform
     /// has no builder, [`Error::Reserved`] for an app with the name of a component of locket,
-    /// [`Error::Runs`] for an app whose `component.toml` sets `runs`, [`Error::Refused`] for an
-    /// app granted `unsafe`, `sockets` or a write to one of locket's topics, or importing one of
-    /// locket's interfaces but the database and identity, the errors of [`Definition::grants`],
-    /// the errors of `networks` for the served hostnames,
-    /// [`Error::Served`] for hostnames that form no port table ([`Table::of`]),
+    /// [`Error::Runs`] for an app whose `component.toml` sets `runs`, [`Error::Unconnected`] for an
+    /// app that uses more than the locket's file connects it for, [`Error::Unconnectable`] for a
+    /// component that cannot be connected as the files say, the errors of `networks` for the served
+    /// hostnames, [`Error::Served`] for hostnames that form no port table ([`Table::of`]),
     /// [`Error::DefinedTwice`] for a topic defined twice, [`Error::Settled`] for a setting that
     /// locket provides, the errors of [`secrets`](Manifest::secrets), of `hosts` and of `buckets`,
-    /// and the errors of `routed`.
+    /// and the errors of `checked`.
     pub fn declare(
         &self,
         root: &Seed<Root>,
@@ -248,7 +286,7 @@ impl Manifest<'_> {
             let component = component(name, definition, source, placed, values)?;
             components.insert(name.clone(), component);
         }
-        let natives = native::components(&[]);
+        let natives = native::components(&[], &[]);
         for (name, app) in &locket.apps {
             if release.contains_key(name) || natives.contains_key(name) {
                 return Err(Error::Reserved(name.clone()));
@@ -260,12 +298,7 @@ impl Manifest<'_> {
             if definition.component.runs != Runs::Placed {
                 return Err(Error::Runs(name.clone()));
             }
-            if let Some(grant) = refusal(definition) {
-                return Err(Error::Refused {
-                    component: name.clone(),
-                    grant,
-                });
-            }
+            covers(name, definition, &app.connect)?;
             produce(&definition.component.topics)?;
             let source = declaration::Source::Store(flake.built.clone());
             let values = definition.component.settings.clone();
@@ -275,7 +308,18 @@ impl Manifest<'_> {
             components.insert(name.clone(), component);
         }
         let every: Vec<Name> = locket.hosts.keys().cloned().collect();
-        components.extend(native::components(&every));
+        let serving = components.iter().filter(|(name, component)| {
+            let world = &component.instance.world;
+            locket.apps.contains_key(*name) && world.exports(&interface::http::HANDLER)
+        });
+        let serving: Vec<Name> = serving.map(|(name, _)| name.clone()).collect();
+        components.extend(native::components(&every, &serving));
+        let listed = locket.apps.iter().filter_map(|(name, app)| {
+            let connect = app.connect.iter();
+            let connect = connect.map(|(import, connect)| (import, connect.clone()));
+            Some((name, (&apps.get(name)?.definition, connect.collect())))
+        });
+        connect(&mut components, used(release).chain(listed))?;
         let providers = Providers {
             locket,
             release,
@@ -314,7 +358,7 @@ impl Manifest<'_> {
         };
         let table = Table::of(&declaration)?;
         certify(&mut declaration, &table, &seed, (release, &placements));
-        routed(&declaration)?;
+        checked(&declaration)?;
         notes.sort();
         Ok(Declared {
             declaration,
@@ -331,11 +375,11 @@ impl Manifest<'_> {
 
 /// Returns the secret of the key with which the command signs each store object it adds to a
 /// builder's store through `locket:nix/copy`: the key that `kernel`, the command, derives at the
-/// operator's site for [`Purpose::NixCache`]. The declaration names its public half
+/// operator's site for [`NIX_CACHE`]. The declaration names its public half
 /// (`Declaration::operator_key`).
 pub fn copier(seed: &Seed<identity::Locket>) -> Zeroizing<[u8; 32]> {
     let site = seed.child(&OPERATOR);
-    site.component(&native::KERNEL).derive(Purpose::NixCache)
+    site.component(&native::KERNEL).named_ed25519_key(NIX_CACHE)
 }
 
 /// Returns the hostnames that the modules of the hosts `evaluations` describes serve on a port.
@@ -359,7 +403,7 @@ pub(crate) fn served<'a>(
 
 /// Returns the key of the cache of the builder `host`: the public half of the key that the one
 /// component of `components` exporting `locket:nix/cache` on `host` derives for
-/// [`Purpose::NixCache`], named `<locket>-<host>`.
+/// [`NIX_CACHE`], named `<locket>-<host>`.
 ///
 /// # Errors
 ///
@@ -376,7 +420,8 @@ fn cache_key(
             host: host.clone(),
             source: Box::new(source),
         })?;
-    let secret = seed.child(host).component(name).derive(Purpose::NixCache);
+    let nix = seed.child(host).component(name);
+    let secret = nix.named_ed25519_key(NIX_CACHE);
     Ok(CacheKey::of(format!("{}-{host}", locket.name), &secret))
 }
 
@@ -635,8 +680,8 @@ fn buckets(
     Ok((buckets, writers, paths))
 }
 
-/// Returns the component of `release` that `placements` places on `host` whose grant writes
-/// `topic`, or `None` unless exactly one does. The one that writes `locket.switch`, the topic of
+/// Returns the component of `release` that `placements` places on `host` and that writes `topic`,
+/// or `None` unless exactly one does. The one that writes `locket.switch`, the topic of
 /// [`Switch`], activates the host and places its sealed files (`nixos` on NixOS, `nix-darwin` on
 /// a Mac); the one that writes `locket.certificate`, the topic of [`Certificate`], holds the
 /// host's certificates' keys (`edge`).
@@ -651,7 +696,7 @@ pub(crate) fn placer<'a>(
             let placed = placements
                 .get(*name)
                 .is_some_and(|hosts| hosts.contains(host));
-            placed && definition.component.grants.uses(topic, Mode::Write)
+            placed && definition.component.writes(topic)
         })
         .map(|(name, _)| name)
         .collect();
@@ -670,7 +715,7 @@ impl Declared {
     /// Returns the declaration with `accessed`, the access that the buckets' providers returned
     /// for each bucket's writer, and each host's sealed files sealed under the root key `root`.
     /// The locket's bucket becomes the declaration's [`bucket`](Declaration::bucket), with the
-    /// audience of each of its writers' hosts, and its authorities `database`'s `http` grant
+    /// audience of each of its writers' hosts, and `database` is connected for its authorities
     /// ([`declaration::Bucket::authorities`]). Every other bucket becomes files of its host,
     /// placed by its writer in the directory the host's evaluation names: `url`, `environment`
     /// with one `KEY=value` line per variable, each file the vendor names, and the token file
@@ -680,7 +725,8 @@ impl Declared {
     /// # Errors
     ///
     /// Returns [`Error::UnknownBucket`] for an access to a bucket that
-    /// [`buckets`](Declared::buckets) does not list, or for a writer it does not list.
+    /// [`buckets`](Declared::buckets) does not list, or for a writer it does not list, and
+    /// [`Error::Unconnectable`] if no component reaches the internet for the locket's bucket.
     ///
     /// # Panics
     ///
@@ -745,9 +791,10 @@ impl Declared {
             secrets.tokens.insert(token, access.audience.clone());
         }
         if let Some(bucket) = &declaration.bucket {
+            let connections = bucketed(&declaration.components, bucket)?;
             let database = declaration.components.get_mut(&native::DATABASE);
             let database = database.expect("every declaration lists `database`");
-            database.instance.grants.http = bucket.authorities();
+            database.instance.connections = connections;
         }
         for (host, Placed { component, secrets }) in placed {
             let value = Zeroizing::new(schema::encode(&secrets));
@@ -766,51 +813,45 @@ fn seal(component: &mut declaration::Component, item: String, host: Name, sealed
     hosts.insert(host, sealed);
 }
 
-/// The interfaces of locket that an app may import, besides those the kernel serves under a
-/// grant: the database, and the identity of its caller.
-const OPEN: [Interface; 2] = [interface::database::DATABASE, interface::kernel::IDENTITY];
-
-/// Returns what the files refuse the app that `definition` defines: the grants `unsafe` and
-/// `sockets`, which no app has; an import of `wasi:http/handler`, which the kernel links for no
-/// component; an import of one of locket's interfaces but [`OPEN`]'s, which release components
-/// export to each other and to the operator; an export of any of locket's interfaces, whose
-/// requests are the release's and the operator's; and a grant to write one of locket's topics,
-/// which only locket's components and the operator write.
-fn refusal(definition: &Definition) -> Option<Refusal> {
-    let grants = &definition.component.grants;
-    if grants.r#unsafe {
-        return Some(Refusal::Unsafe);
-    }
-    if grants.sockets {
-        return Some(Refusal::Sockets);
-    }
-    let imports = &definition.world.imports;
-    if (imports.iter()).any(|import| import.eq_ignore_version(&interface::http::HANDLER)) {
-        return Some(Refusal::Handler);
-    }
-    let internal = |import: &&Interface| {
-        import.namespace() == "locket" && !OPEN.iter().any(|open| open.eq_ignore_version(import))
-    };
-    if let Some(import) = imports.iter().find(internal) {
-        return Some(Refusal::Import(import.clone()));
-    }
-    let lockets = |export: &&Interface| export.namespace() == "locket";
-    if let Some(export) = definition.world.exports.iter().find(lockets) {
-        return Some(Refusal::Export(export.clone()));
-    }
-    let lockets = |(topic, how): (&TopicName, &Mode)| {
-        (*how == Mode::Write && topic.namespace() == "locket").then(|| topic.clone())
-    };
-    grants.topics.iter().find_map(lockets).map(Refusal::Write)
-}
-
-/// Returns the component `name`, defined by `definition`, run from `source` on the hosts of
-/// `placed` and, if it says so, at the operator's site, with the settings `values` and no item.
+/// Returns the connections of `database` in `components` with `wasi:http/client`, for the
+/// authorities of `bucket`, where it keeps bodies.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Settled`] for a setting that the kernel provides, and the errors of
-/// [`Definition::grants`].
+/// Returns [`Error::Unconnectable`] if no one component exports `wasi:http/client`.
+fn bucketed(
+    components: &BTreeMap<Name, declaration::Component>,
+    bucket: &declaration::Bucket,
+) -> Result<Connections, Error> {
+    let connections = components[&native::DATABASE].instance.connections.clone();
+    let authorities = bucket.authorities();
+    if authorities.is_empty() {
+        return Ok(connections);
+    }
+    let client = &interface::http::CLIENT;
+    let exporter = exporter(components, client);
+    let exported = exporter.and_then(|name| Some((name, exported(&components[name], client)?)));
+    let (exporter, client) = exported.ok_or_else(|| Error::Unconnectable {
+        component: native::DATABASE,
+        import: "http/client".parse().expect("an interface"),
+        reason: Unconnectable::Unexported,
+    })?;
+    let names = authorities.iter().map(|authority| {
+        Names::only(&connection::authority(authority)).expect("an authority is a name")
+    });
+    Ok(connections.with(client.clone(), exporter.clone(), names))
+}
+
+/// Returns the component `name`, defined by `definition`, run from `source` on the hosts of
+/// `placed` and, if it says so, at the operator's site, with the settings `values`, no item and no
+/// connection.
+///
+/// # Errors
+///
+/// Returns [`Error::Settled`] for a setting that the kernel provides, [`Error::Handler`] if the
+/// world imports `wasi:http/handler`, and [`Error::Unlisted`] for an import that `component.toml`
+/// does not list, but for one of WASI's: a language's own library imports those a component may
+/// never call.
 fn component(
     name: &Name,
     definition: &Definition,
@@ -824,13 +865,26 @@ fn component(
             setting: setting.clone(),
         });
     }
-    let grants = definition.grants(name)?;
+    let imports = &definition.world.imports;
+    if (imports.iter()).any(|import| import.eq_ignore_version(&interface::http::HANDLER)) {
+        return Err(Error::Handler(name.clone()));
+    }
+    let listed = |interface: &Interface| {
+        let connect = &definition.component.connect;
+        interface.namespace() == "wasi" || connect.keys().any(|import| import.is(interface))
+    };
+    if let Some(interface) = imports.iter().find(|interface| !listed(interface)) {
+        return Err(Error::Unlisted {
+            component: name.clone(),
+            interface: interface.clone(),
+        });
+    }
     Ok(declaration::Component {
         instance: declaration::Instance {
             source,
             world: definition.world.clone(),
             settings: values,
-            grants,
+            connections: Connections::default(),
             memory: Some(definition.component.memory),
         },
         hosts,
@@ -898,10 +952,10 @@ fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Resu
 }
 
 /// Seals the key of the certificate of each hostname of `table` to each of its
-/// [`holders`](edge::holders), as the item [`edge::certificate_key`], and the ACME account's key
-/// to the [`orderer`](edge::orderer), as the item [`edge::ACCOUNT_KEY`]. Each is sealed to the host's
-/// [`placer`] of `locket.certificate` among `release` as `placements` places it, and a host with
-/// no such component is sealed no key. Each key is derived from the locket's key by its name,
+/// [`holders`](edge::holders), as the item [`edge::certificate_key`], and the ACME account's key to
+/// the [`orderer`](edge::orderer), as the item [`edge::ACCOUNT_KEY`]. Each is sealed to the host's
+/// [`placer`] of `locket.certificate` among `release` as `placements` places it, and a host with no
+/// such component is sealed no key. Each key is derived from the locket's key by its name,
 /// `certificate <hostname>` or `acme`, and is encoded as PKCS #8 in PEM.
 fn certify(
     declaration: &mut Declaration,
@@ -935,17 +989,15 @@ fn certify(
     }
 }
 
-/// Checks that each component of `declaration` is placed, routed and granted in a way the kernel
-/// can apply. A WebAssembly component's import of a package's interface is routed to the single
-/// component that exports it. The kernel serves every other `wasi:` interface, and a native
-/// component may have no exporter to send to.
+/// Checks that each component of `declaration` runs on hosts that the declaration contains, and is
+/// connected to the database for topics that it contains.
 ///
 /// # Errors
 ///
-/// [`Error::UnknownHost`] for a component on a host that the declaration does not contain,
-/// [`Error::Unrouted`] for an import that is not exported by exactly one component, and
-/// [`Error::UnknownTopic`] for a grant of a topic that the declaration does not contain.
-fn routed(declaration: &Declaration) -> Result<(), Error> {
+/// [`Error::UnknownHost`] for a component on a host that the declaration does not contain, and
+/// [`Error::UnknownTopic`] for a connection that lists a topic that it does not contain. One for
+/// topics with a prefix lists none.
+fn checked(declaration: &Declaration) -> Result<(), Error> {
     for (name, component) in &declaration.components {
         if let Some(host) =
             (component.hosts.iter()).find(|host| !declaration.hosts.contains_key(*host))
@@ -955,26 +1007,18 @@ fn routed(declaration: &Declaration) -> Result<(), Error> {
                 host: host.clone(),
             });
         }
-        let routed = |interface: &&Interface| {
-            interface.namespace() == "wasi"
-                || declaration::route(&declaration.components, name, interface).is_some()
+        let connections = &component.instance.connections;
+        let database = [interface::database::READ, interface::database::WRITE];
+        let listed =
+            (database.iter()).flat_map(|interface| connections.names(interface, &native::DATABASE));
+        let unknown = |topic: &&str| {
+            let topics = &mut declaration.topics.keys();
+            !topics.any(|known| known.as_str() == *topic)
         };
-        let instance = &component.instance;
-        if instance.source != declaration::Source::Native
-            && let Some(interface) = instance.world.imports.iter().find(|i| !routed(i))
-        {
-            return Err(Error::Unrouted {
-                component: name.clone(),
-                interface: interface.clone(),
-            });
-        }
-        let grants = &instance.grants;
-        if let Some(topic) =
-            (grants.topics.keys()).find(|topic| !declaration.topics.contains_key(*topic))
-        {
+        if let Some(topic) = listed.filter_map(Names::one).find(unknown) {
             return Err(Error::UnknownTopic {
                 component: name.clone(),
-                topic: topic.clone(),
+                topic: topic.to_owned(),
             });
         }
     }
@@ -988,9 +1032,11 @@ mod tests {
 
     use identity::Credential;
     use p256::pkcs8::DecodePrivateKey as _;
-    use schema::declaration::{self, Declaration, Envelope, Item, Mode, Platform, World};
+    use schema::connection::{Connections, Names};
+    use schema::declaration::{self, Declaration, Item, Platform, World};
     use schema::edge::{self, ACCOUNT_KEY, Conflict, Table, certificate_key};
     use schema::interface;
+    use schema::interface::database::{READ, WRITE};
     use schema::kernel::Status;
     use schema::provider::bucket::{self, BucketAccess};
     use schema::provider::dns::Kind;
@@ -1001,6 +1047,7 @@ mod tests {
     use proptest::collection::{btree_set, vec};
     use proptest::prelude::*;
     use proptest::sample::select;
+    use serde_json::json;
 
     use crate::fixture::*;
     use crate::*;
@@ -1160,105 +1207,166 @@ mod tests {
         assert_matches!(fixture.declare(), Err(Error::Served(conflict)) if conflict == redirect);
     }
 
-    #[test]
-    fn an_app_granted_unsafe_is_refused() {
+    /// Returns the fixture whose app imports `imports` and says with `uses`, the text of
+    /// `[connect]`, which names it calls them with; and which the locket's file connects to
+    /// `connect`, as nix prints `apps.site.connect`.
+    fn using(imports: &[Interface], uses: &str, connect: serde_json::Value) -> Fixture {
         let mut fixture = Fixture::new();
         let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
-        flake.definition.component.grants.r#unsafe = true;
-        assert_matches!(
-            fixture.declare(),
-            Err(Error::Refused { component, grant: Refusal::Unsafe }) if component == SITE
-        );
+        flake.definition.world.imports.extend_from_slice(imports);
+        let component = format!("memory = \"1 MiB\"\n[connect]\n{uses}");
+        flake.definition.component = component.parse().expect("a `component.toml`");
+        let app = fixture.locket().apps.get_mut(&SITE).expect("the app");
+        app.connect = serde_json::from_value(connect).expect("the app's connections");
+        fixture
+    }
+
+    /// Returns the component of `fixture` that cannot be connected, and why.
+    fn unconnectable(fixture: &Fixture) -> (Name, Unconnectable) {
+        match fixture.declare() {
+            Err(Error::Unconnectable {
+                component, reason, ..
+            }) => (component, reason),
+            declared => panic!("{declared:?}"),
+        }
     }
 
     #[test]
-    fn an_app_granted_sockets_is_refused() {
-        let mut fixture = Fixture::new();
-        let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
-        flake.definition.component.grants.sockets = true;
-        assert_matches!(
-            fixture.declare(),
-            Err(Error::Refused { component, grant: Refusal::Sockets }) if component == SITE
+    fn an_app_gets_what_the_lockets_file_lists_and_no_more() {
+        let topic = "\"database/read\" = [\"locket.switch.v4\"]\n";
+        let listed = json!({ "database/read": ["locket.switch.*"] });
+        let declared = using(
+            &[READ, WRITE],
+            &format!("{topic}\"database/write\" = []\n"),
+            listed,
         );
+        let connections = &declared.declaration().components[&SITE]
+            .instance
+            .connections;
+        let names = "locket.switch.*".parse::<Names>().expect("names");
+        let expected = Connections::default().with(READ, native::DATABASE, [names]);
+        assert_eq!(*connections, expected);
     }
 
     #[test]
-    fn an_app_that_imports_wasi_http_handler_is_refused() {
-        let mut fixture = Fixture::new();
-        let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
-        flake
-            .definition
-            .world
-            .imports
-            .push(interface::http::HANDLER);
-        let refused = fixture.declare().expect_err("refused");
-        assert_matches!(
-            &refused,
-            Error::Refused { component, grant: Refusal::Handler } if *component == SITE
+    fn an_app_that_uses_more_than_the_file_lists_is_refused_with_the_lines_to_add() {
+        let uses = "\"database/read\" = [\"locket.switch.v4\", \"locket.build.v3\"]\n\
+                    \"kernel/programs\" = [\"nix\"]\n";
+        let imports = [READ, interface::kernel::PROGRAMS];
+        let listed = json!({ "locket:database/read": ["locket.build.v3"] });
+        let refused = using(&imports, uses, listed).declare();
+        let refused = refused.expect_err("refused");
+        assert_eq!(
+            refused.to_string(),
+            "app `site` uses `database/read` for `locket.switch.v4` and `kernel/programs` for \
+             `nix`, which the locket does not connect it for"
         );
-        let help = "send requests through `wasi:http/client`";
+        let help = "add `apps.site.connect.\"locket:database/read\" = [ \"locket.build.v3\" \
+                    \"locket.switch.v4\" ];` and `apps.site.connect.\"kernel/programs\" = [ \
+                    \"nix\" ];` to the locket's file";
         assert_eq!(refused.help().as_deref(), Some(help));
     }
 
     #[test]
-    fn an_app_imports_none_of_lockets_interfaces_but_the_database_and_identity() {
-        let internal = [
-            interface::nix::COPY,
-            interface::nix::CACHE,
-            interface::edge::EDGE,
-            interface::shell::SHELL,
-            interface::kernel::APPS,
-            interface::kernel::HOST,
-            interface::kernel::PROC,
-            interface::database::PEER,
+    fn an_app_reaches_the_host_only_if_the_file_says_so() {
+        let imports = [interface::kernel::PROGRAMS, interface::filesystem::PREOPENS];
+        let uses = "\"kernel/programs\" = [\"nix\"]\n\"filesystem/preopens\" = [\"/\"]\n";
+        let refused = using(&imports, uses, json!({})).declare();
+        assert_matches!(
+            refused,
+            Err(Error::Unconnected { app, missing }) if app == SITE && missing.len() == 2
+        );
+        let listed = json!({ "kernel/programs": ["nix"], "filesystem/preopens": ["/"] });
+        assert_matches!(using(&imports, uses, listed).declare(), Ok(_));
+    }
+
+    #[test]
+    fn a_connection_lists_names_that_a_call_has() {
+        let imports = [
+            interface::http::CLIENT,
+            interface::filesystem::PREOPENS,
+            interface::sockets::TYPES,
+            interface::key::DERIVE,
         ];
-        for import in internal {
-            let mut fixture = Fixture::new();
+        let connected = |connect| {
+            let mut fixture = using(&imports, "\"key/derive\" = []\n", connect);
             let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
-            flake.definition.world.imports.push(import.clone());
-            let refused = Refusal::Import(import.clone());
-            assert_matches!(
-                fixture.declare(),
-                Err(Error::Refused { component, grant }) if component == SITE && grant == refused,
-                "{import}"
-            );
+            (flake.definition.nameless).insert(interface::sockets::TYPES);
+            fixture
+        };
+        for (import, name) in [
+            ("http/client", "api.example.*"),
+            ("http/client", "https://api.example.org/"),
+            ("http/client", "api.example.org:443"),
+            ("http/client", "API.example.org"),
+            ("filesystem/preopens", "/etc"),
+            ("filesystem/preopens", "/s*"),
+            ("sockets/types", "example.org"),
+            ("sockets/types", "example.*"),
+        ] {
+            let names = name.parse().expect("names");
+            let refused = unconnectable(&connected(json!({ import: [name] })));
+            assert_eq!(refused, (SITE, Unconnectable::Name(names)), "{import}");
         }
-        let mut fixture = Fixture::new();
-        let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
-        let open = [interface::database::DATABASE, interface::kernel::IDENTITY];
-        (flake.definition.world.imports).extend(open);
-        assert_matches!(fixture.declare(), Ok(_));
+        let nameless = unconnectable(&connected(json!({ "key/derive": [] })));
+        assert_eq!(nameless, (SITE, Unconnectable::Nameless));
+        let absent = unconnectable(&connected(json!({ "key/open": ["*"] })));
+        assert_eq!(absent, (SITE, Unconnectable::Unimported));
+        let every = json!({
+            "http/client": ["api.example.org:8443", "*"],
+            "filesystem/preopens": ["/", "/state"],
+            "sockets/types": ["*"],
+            "key/derive": ["backup/*", "session"],
+        });
+        assert_matches!(connected(every).declare(), Ok(_));
     }
 
     #[test]
-    fn an_app_exports_none_of_lockets_interfaces() {
-        let mut fixture = Fixture::new();
-        let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
-        let shell = interface::shell::SHELL;
-        flake.definition.world.exports.push(shell.clone());
-        assert_matches!(
-            fixture.declare(),
-            Err(Error::Refused { component, grant: Refusal::Export(export) })
-                if component == SITE && export == shell
-        );
+    fn an_app_answers_for_a_component_of_lockets_only_where_the_file_names_it() {
+        let derive = interface::key::DERIVE;
+        let recorded = Name::from_static("recorded");
+        let connected = |connect: serde_json::Value| {
+            let uses = "\"key/derive\" = [\"session\"]\n";
+            let mut fixture = using(std::slice::from_ref(&derive), uses, connect);
+            let app = App {
+                hosts: vec![EXETER],
+                hostnames: Vec::new(),
+                connect: BTreeMap::new(),
+            };
+            fixture.locket().apps.insert(recorded.clone(), app);
+            let mut flake = fixture.apps[&SITE].clone();
+            flake.definition.world = World {
+                imports: Vec::new(),
+                exports: vec![derive.clone()],
+            };
+            fixture.apps.insert(recorded.clone(), flake);
+            fixture
+        };
+        let target = |connect| {
+            let declaration = connected(connect).declaration();
+            let connections = &declaration.components[&SITE].instance.connections;
+            connections.target(&derive).cloned()
+        };
+        assert_eq!(target(json!({ "key/derive": ["*"] })), Some(native::KERNEL));
+        let named = json!({ "key/derive": { "recorded": ["session"] } });
+        assert_eq!(target(named), Some(recorded.clone()));
+        for named in [
+            json!({ "site": ["*"] }),
+            json!({ "absent": ["*"] }),
+            json!({}),
+        ] {
+            let refused = unconnectable(&connected(json!({ "key/derive": named })));
+            assert_eq!(refused, (SITE, Unconnectable::Component));
+        }
     }
 
     #[test]
-    fn an_app_granted_to_write_a_topic_of_lockets_is_refused() {
-        let mut fixture = Fixture::new();
-        let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
-        let topics = &mut flake.definition.component.grants.topics;
-        topics.insert(Envelope::TOPIC, Mode::Read);
-        assert_matches!(fixture.declare(), Ok(_));
-        let mut fixture = Fixture::new();
-        let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
-        let topics = &mut flake.definition.component.grants.topics;
-        topics.insert(Envelope::TOPIC, Mode::Write);
-        assert_matches!(
-            fixture.declare(),
-            Err(Error::Refused { component, grant: Refusal::Write(topic) })
-                if component == SITE && topic == Envelope::TOPIC
-        );
+    fn a_component_that_imports_wasi_http_handler_is_refused() {
+        let refused = using(&[interface::http::HANDLER], "", json!({})).declare();
+        let refused = refused.expect_err("refused");
+        assert_matches!(&refused, Error::Handler(component) if *component == SITE);
+        let help = "send requests through `wasi:http/client`";
+        assert_eq!(refused.help().as_deref(), Some(help));
     }
 
     #[test]
@@ -1348,16 +1456,21 @@ mod tests {
     }
 
     #[test]
-    fn an_import_is_routed_to_one_exporter() {
+    fn an_import_is_listed_and_answered_by_one_exporter() {
         let mut fixture = Fixture::new();
         let interface = Interface::from_static("test:absent/absent@1.0.0");
         let nixos = fixture.release.get_mut(&NIXOS).expect("nixos");
         nixos.world.imports.push(interface.clone());
+        let unlisted = fixture.declare();
         assert_matches!(
-            fixture.declare(),
-            Err(Error::Unrouted { component, interface: unrouted })
-                if component == NIXOS && unrouted == interface
+            unlisted,
+            Err(Error::Unlisted { component, interface: unlisted })
+                if component == NIXOS && unlisted == interface
         );
+        let nixos = fixture.release.get_mut(&NIXOS).expect("nixos");
+        let import = "absent/absent".parse().expect("an interface");
+        nixos.component.connect.insert(import, vec![Names::ALL]);
+        assert_eq!(unconnectable(&fixture), (NIXOS, Unconnectable::Unexported));
     }
 
     #[test]
@@ -1372,23 +1485,24 @@ mod tests {
     }
 
     #[test]
-    fn a_granted_topic_is_a_defined_topic() {
+    fn a_topic_a_component_is_connected_for_is_a_defined_topic() {
         let mut fixture = Fixture::new();
         let topic = TopicName::from_static("locket.absent.v1");
         let nixos = fixture.release.get_mut(&NIXOS).expect("nixos");
-        let granted = &mut nixos.component.grants.topics;
-        granted.insert(topic.clone(), Mode::Read);
+        let read = "database/read".parse().expect("an interface");
+        let read = nixos.component.connect.get_mut(&read).expect("it reads");
+        read.push(Names::only(topic.as_str()).expect("a name"));
         assert_matches!(
             fixture.declare(),
             Err(Error::UnknownTopic { component, topic: unknown })
-                if component == NIXOS && unknown == topic
+                if component == NIXOS && unknown == topic.as_str()
         );
     }
 
     #[test]
     fn native_components_run_on_every_host_and_at_the_operators_site() {
         let declaration = Fixture::new().declaration();
-        for name in native::components(&[]).keys() {
+        for name in native::components(&[], &[]).keys() {
             let component = &declaration.components[name];
             assert_eq!(component.hosts, [ARM, EXETER, MAC]);
             assert!(component.operator, "`{name}`");
@@ -1494,7 +1608,7 @@ mod tests {
         let (placer, secrets) = placed(&fixture, &declaration, &EXETER);
         assert_eq!(placer, NIXOS);
         let file = |path: &str, value: &str| (path.to_owned(), value.as_bytes().to_vec());
-        let password = fixture.seed(&EXETER).secret("backup-password");
+        let password = fixture.seed(&EXETER).password("backup-password");
         let expected = Secrets {
             files: BTreeMap::from([
                 file("alice/token", "alice/token-value"),
@@ -1631,12 +1745,12 @@ mod tests {
             url: "gs://acme-fixture-bodies".to_owned(),
             audiences: BTreeMap::from([audience(&ARM), audience(&EXETER)]),
         };
-        let granted = &declaration.components[&native::DATABASE]
+        let connections = &declaration.components[&native::DATABASE]
             .instance
-            .grants
-            .http;
-        let granted: Vec<String> = granted.iter().map(ToString::to_string).collect();
-        assert_eq!(granted, ["storage.googleapis.com", "sts.googleapis.com"]);
+            .connections;
+        let reached = connections.names(&interface::http::CLIENT, &EDGE);
+        let reached: Vec<String> = reached.iter().map(ToString::to_string).collect();
+        assert_eq!(reached, ["storage.googleapis.com", "sts.googleapis.com"]);
         assert_eq!(
             (declaration.bucket, declaration.replicas),
             (Some(bucket), vec![ARM])
@@ -1649,6 +1763,7 @@ mod tests {
         let deployer = Name::from_static("deployer");
         let definition = Definition {
             world: World::default(),
+            nameless: BTreeSet::new(),
             component: "memory = \"1 MiB\"\nruns = [\"command\"]\n"
                 .parse()
                 .expect("its file"),
@@ -1687,7 +1802,7 @@ mod tests {
             .filter(|(_, component)| component.operator)
             .map(|(name, _)| name)
             .collect();
-        let natives = native::components(&[]);
+        let natives = native::components(&[], &[]);
         let mut expected: Vec<&Name> = run.keys().chain(natives.keys()).collect();
         expected.sort();
         assert_eq!(operators, expected);
@@ -1695,8 +1810,8 @@ mod tests {
             let declared = &declaration.components[name];
             let (declared, run) = (&declared.instance, &component.instance);
             assert_eq!(
-                (&declared.world, &declared.grants),
-                (&run.world, &run.grants)
+                (&declared.world, &declared.connections),
+                (&run.world, &run.connections)
             );
             assert!(
                 !declared.settings.contains_key(schema::setting::TOKEN),

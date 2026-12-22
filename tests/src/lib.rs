@@ -77,8 +77,8 @@ pub use client::{Held, Tcp, client_hello, leaf};
 pub use expect_test::expect;
 pub use faults::{Acknowledged, Fault, Faults, Ledger, Reached};
 pub use fixture::{
-    HOSTS, PLAIN, PROBE, RUNS, VM, deploy, diff, granted, guested, hand, installed, kernel, newer,
-    placed, probed, switch, with_apps,
+    HOSTS, PLAIN, PROBE, RUNS, VERIFIES, VM, deploy, diff, guested, hand, installed, kernel, newer,
+    placed, probed, probing, switch, with_apps,
 };
 pub use history::History;
 pub use host::Host;
@@ -336,9 +336,10 @@ impl Builder {
 
     /// Declares the app flake `source`, of the form `github:<owner>/<repo>`, which `flake.lock`
     /// locks as the input `<repo>`. The flake builds the kernel guest `guest`, its `world.wit` is
-    /// the guest's, and its `component.toml` contains the text `component`.
+    /// the guest's, and its `component.toml` contains the text `component`. The locket's file
+    /// connects the app `<repo>`, if it places one, for what `component` says it uses.
     ///
-    /// A guest is one of `tests/guests`: `probe`, which tries each import governed by a grant;
+    /// A guest is one of `tests/guests`: `probe`, which calls each import that a connection limits;
     /// `prover`, which streams; `verifier`, whose world imports `prover`; `run`, a `wasi:cli/run`
     /// of `/state`; `web`, a `wasi:http/handler`; or `broken`, bytes in `prover`'s world that are
     /// not a component. The
@@ -426,7 +427,11 @@ impl Builder {
             &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("locket"),
             &files,
         );
-        let flake = Flake::new(files.clone(), self.locket.clone());
+        let mut configured = self.locket;
+        for app in &self.apps {
+            connect(&mut configured, app);
+        }
+        let flake = Flake::new(files.clone(), configured.clone());
         let site = App {
             source: SITE.to_owned(),
             guest: "web".to_owned(),
@@ -445,7 +450,6 @@ impl Builder {
         for (host, edit) in self.evaluations {
             flake.evaluate(&host, edit);
         }
-        let configured = self.locket;
         let locket = configured.name.clone();
         let mac =
             (configured.hosts.iter()).find(|(_, host)| host.platform == Platform::Aarch64Darwin);
@@ -554,6 +558,25 @@ fn world(guest: &str) -> String {
 /// their worlds use beside locket's.
 fn guests() -> PathBuf {
     workspace().join("tests/guests")
+}
+
+/// Connects the app of `locket` that the flake of `app` is the input of, if there is one, for what
+/// the flake's `component.toml` says it uses.
+///
+/// # Panics
+///
+/// Panics if the `component.toml` does not parse.
+fn connect(locket: &mut Locket, app: &App) {
+    let input = app.source.rsplit('/').next().unwrap_or(&app.source);
+    let (Some(placed), Some(text)) = (locket.apps.get_mut(input), &app.component) else {
+        return;
+    };
+    let component = text.parse::<manifest::Component>();
+    let uses = component.expect("a `component.toml`").connect.into_iter();
+    let used = uses.filter(|(_, names)| !names.is_empty());
+    placed.connect = used
+        .map(|(import, names)| (import, manifest::Connect::Names(names)))
+        .collect();
 }
 
 /// Declares `app` to `flake`. Its source is a directory under `directory` that
@@ -849,13 +872,12 @@ impl Client {
     pub async fn publish(&self, declare: &Declare) -> Result<Offset, database::Error> {
         let body = Bytes::from(declare.body.clone());
         let put = Put {
-            topic: Envelope::TOPIC,
             key: None,
             value: Some(schema::encode(&declare.envelope)),
             body: Some(futures::StreamExt::boxed(futures::stream::iter([Ok(body)]))),
             expected: None,
         };
-        let appended = self.database.append(vec![put]).await?;
+        let appended = self.database.append(&Envelope::TOPIC, vec![put]).await?;
         appended.map_err(|conflict| schema::database::Error::Conflict(conflict).into())
     }
 }

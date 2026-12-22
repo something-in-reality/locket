@@ -1,5 +1,5 @@
 memory = "64 MiB"
 runs = ["account"]
 
-[grants]
-http = ["api.cloudflare.com"]
+[connect]
+"http/client" = ["api.cloudflare.com"]

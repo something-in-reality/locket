@@ -1,7 +1,7 @@
 //! The types that locket signs, logs and sends.
 //!
-//! This crate defines the [`Declaration`] and the routes derived from it, between the
-//! [`Interface`]s that components import and export ([`interface`]);
+//! This crate defines the [`Declaration`](declaration::Declaration) and the connections it lists
+//! ([`connection`]), between the [`Interface`]s that components import and export ([`interface`]);
 //! the [`TopicName`]s of the database and the [`Retention`] of each; the [`Principal`] of a
 //! request; the database's values and its typed topics ([`database`]); the [`Event`]s of locket's
 //! topics ([`certificate`], [`kernel`], [`nix`]); what the edges serve ([`edge`]); the requests
@@ -30,8 +30,7 @@ pub use identity::{self, Name};
 pub use interface::Interface;
 pub use report::Report;
 pub use topic::{Retention, TopicName};
-
-use declaration::Declaration;
+pub use user::UserName;
 
 /// Returns the name and [`schema_hash`] of each type, one per line, for a test to pin.
 #[cfg(test)]
@@ -58,7 +57,6 @@ pub mod interface;
 pub mod kernel;
 pub mod native;
 pub mod nix;
-pub mod proposal;
 pub mod provider;
 mod report;
 pub mod secrets;
@@ -67,6 +65,7 @@ pub mod shell;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test;
 mod topic;
+mod user;
 pub mod wire;
 
 /// A call to one function of an interface, and the type of its response.
@@ -156,7 +155,7 @@ pub mod setting {
     /// configures a relay.
     pub const RELAY: &str = "relay";
     /// The path on the host of the component's directory `/state`, at which the programs it runs
-    /// read its files. Set only on a host, for a component with the grant `state`.
+    /// read its files. Set only on a host, for a component connected for that directory.
     pub const STATE: &str = "state";
     /// A provider's vendor token, which the command opens from the vendor's sealed `token.secret`
     /// and sets only for the providers its own kernel runs.
@@ -257,7 +256,8 @@ pub enum Error {
     #[error("{0}")]
     #[cfg_attr(feature = "wasmtime", component(name = "retry"))]
     Retry(String),
-    /// The request is rejected permanently: no route allows it, or its handler rejects it.
+    /// The request is rejected permanently: the caller is not connected for it, or its handler
+    /// rejects it.
     #[error("{0}")]
     #[cfg_attr(feature = "wasmtime", component(name = "reject"))]
     Reject(String),
@@ -398,8 +398,8 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// An event of one of locket's topics, and the type of its key.
 ///
-/// The value of an event in the database is its postcard encoding. A topic's name includes its major
-/// version, so an event with a changed shape is published on a new topic. A test next to each
+/// The value of an event in the database is its postcard encoding. A topic's name includes its
+/// major version, so an event with a changed shape is published on a new topic. A test next to each
 /// event pins its [`schema_hash`].
 pub trait Event: Serialize + DeserializeOwned + Schema {
     /// The topic, by name and major version, such as `locket.build.v3`.
@@ -411,14 +411,6 @@ pub trait Event: Serialize + DeserializeOwned + Schema {
 
     /// Returns the event's key.
     fn key(&self) -> Self::Key;
-
-    /// Returns whether `declaration` allows a component on `host` to write `key`. For locket's
-    /// own topics, the database appends a component's put only if this returns `true`. By default any
-    /// host may write, and only the grant of the topic decides.
-    fn writes(declaration: &Declaration, host: &Name, key: &Self::Key) -> bool {
-        let _ = (declaration, host, key);
-        true
-    }
 }
 
 /// Returns the postcard encoding of `value`.

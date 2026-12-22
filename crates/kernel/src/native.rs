@@ -4,11 +4,11 @@
 //!
 //! The kernel creates each native component as it starts, from the [`Handle`] through which the
 //! component reaches the kernel: the declarations the kernel applies, requests to its own instance
-//! on another host, the kernel's clock, its tokens, and requests to the internet through its route
-//! to `edge`, within its `http` grant. A native component links each import its routes bind
-//! ([`Native::add_to_linker`]), whose functions find the principal of the calling instance with
-//! [`State::principal`], and handles each admitted request whose target is its name
-//! ([`Native::handle`]).
+//! on another host, the kernel's clock, its tokens, and requests to the internet through `edge`, to
+//! the authorities it is connected for. A native component links each import it answers
+//! ([`Native::add_to_linker`]), whose functions ask [`State::admits`] whether the calling instance
+//! is connected for the call and find its principal with [`State::principal`], and handles each
+//! admitted request whose target is its name ([`Native::handle`]).
 
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -33,7 +33,7 @@ use crate::state::State;
 use crate::web::{HttpRequest, HttpResponse};
 
 /// A native component: code that the kernel runs in its own process, which serves the instances
-/// whose imports are routed to it and handles the requests sent to it.
+/// whose imports it answers and handles the requests sent to it.
 ///
 /// The kernel creates it as it starts, before it admits any request, and calls
 /// [`close`](Native::close) once, when it stops.
@@ -171,14 +171,14 @@ impl Handle {
     }
 
     /// Sends `request` to the internet as this component, as a WebAssembly component's
-    /// `wasi:http/client` sends it: to the component its route binds the import to, `edge`, on
-    /// this kernel, if the component's `http` grant admits it. Returns the response.
+    /// `wasi:http/client` sends it: to the component the import is connected to, `edge`, on this
+    /// kernel, if the connection is for the request's authority. Returns the response.
     ///
     /// # Errors
     ///
-    /// Returns `edge`'s error, [`HttpRequestDenied`] if the grant does not admit the request,
-    /// [`DestinationNotFound`] if no route binds the import, and [`DestinationUnavailable`] if
-    /// the kernel has stopped.
+    /// Returns `edge`'s error, [`HttpRequestDenied`] if the component is not connected for the
+    /// request, [`DestinationNotFound`] if `edge` does not run here, and
+    /// [`DestinationUnavailable`] if the kernel has stopped.
     ///
     /// [`HttpRequestDenied`]: wasmtime_wasi_http::Error::HttpRequestDenied
     /// [`DestinationNotFound`]: wasmtime_wasi_http::Error::DestinationNotFound
@@ -203,7 +203,8 @@ mod tests {
     use std::collections::BTreeMap;
 
     use parking_lot::Mutex;
-    use schema::declaration::{Component, Envelope, Grants, Instance, Source, World};
+    use schema::connection::{Connections, Names};
+    use schema::declaration::{Component, Envelope, Instance, Source, World};
     use schema::kernel::State as Shown;
     use schema::test::{CLOUD, GUEST, LOCKET, declaration, root};
 
@@ -284,7 +285,7 @@ mod tests {
     }
 
     /// Returns [`Echo`] as the declaration lists it: native on `hosts`, importing what it
-    /// exports, so that it reaches its own instance on another host.
+    /// exports, connected to itself, so that it reaches its own instance on another host.
     fn native(hosts: &[Name]) -> Component {
         Component {
             instance: Instance {
@@ -294,7 +295,7 @@ mod tests {
                     exports: vec![ECHO],
                 },
                 settings: BTreeMap::new(),
-                grants: Grants::default(),
+                connections: Connections::default().with(ECHO, echo(), [Names::ALL]),
                 memory: None,
             },
             hosts: hosts.to_vec(),
@@ -305,7 +306,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn an_import_routed_to_a_native_component_is_linked_by_it() {
+    async fn an_import_connected_to_a_native_component_is_linked_by_it() {
         let exporter = native(&[]);
         let caller = Component {
             instance: Instance {
@@ -340,15 +341,17 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_native_components_request_to_the_internet_is_denied_outside_its_http_grant() {
-        use http::uri::Authority;
+    async fn a_native_components_request_to_the_internet_is_denied_but_to_an_authority_it_is_connected_for()
+     {
         use http_body_util::{BodyExt as _, Empty};
         use schema::interface::http::CLIENT;
         use wasmtime_wasi_http::Error as HttpError;
 
         let mut fetcher = native(&[]);
         fetcher.instance.world.imports.push(CLIENT);
-        fetcher.instance.grants.http = vec![Authority::from_static("example.org")];
+        let edge = Name::from_static("edge");
+        let names = "example.org".parse::<Names>().expect("names");
+        fetcher.instance.connections = Connections::default().with(CLIENT, edge, [names]);
         let directory = tempfile::tempdir().expect("a directory");
         let components = BTreeMap::from([(echo(), fetcher)]);
         let kernel = crate::fixture::operator(directory.path(), None, components)
@@ -367,10 +370,10 @@ mod tests {
             matches!(denied, Some(HttpError::HttpRequestDenied)),
             "{denied:?}"
         );
-        let unrouted = fetched("https://example.org/").await;
+        let absent = fetched("https://example.org/").await;
         assert!(
-            matches!(unrouted, Some(HttpError::DestinationNotFound)),
-            "{unrouted:?}"
+            matches!(absent, Some(HttpError::DestinationNotFound)),
+            "{absent:?}"
         );
     }
 

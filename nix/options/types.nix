@@ -35,6 +35,9 @@ in
   # A DNS name.
   hostname = word "([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?[.])*[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?" "hostname";
 
+  # The names an interface may be called with: each a name, or a prefix then `*`.
+  names = types.listOf (word "[^*]+[*]?|[*]" "name, or a prefix then `*`");
+
   # A user's name, as `useradd` accepts it.
   user = word "[a-z_][a-z0-9_-]{0,31}" "user name";
 

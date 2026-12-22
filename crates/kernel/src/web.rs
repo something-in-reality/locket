@@ -2,9 +2,10 @@
 //! components of its own host, sends a request to the exported `wasi:http/handler` of the app it
 //! names ([`add_to_linker`]), on any host: the request crosses kernels as a [`Message`], its head
 //! the message's values and its body the message's stream. A request of a component's imported
-//! `wasi:http/client` ([`Client`]), or of a native component ([`Handle::fetch`]), is admitted by
-//! the sender's `http` grant ([`grants`]) and handled by the target of its route on the same
-//! kernel, `edge`, which reaches the internet. The kernel sends nothing to the internet itself.
+//! `wasi:http/client` ([`Client`]), or of a native component ([`Handle::fetch`]), is admitted if
+//! the import is connected for the request's authority ([`name`]), and handled by the component it
+//! is connected to on the same kernel, `edge`, which reaches the internet. The kernel sends nothing
+//! to the internet itself.
 //!
 //! [`Handle::fetch`]: crate::Handle::fetch
 
@@ -14,12 +15,13 @@ use std::sync::Weak;
 use bytes::Bytes;
 use futures::StreamExt as _;
 use futures::stream::BoxStream;
-use http::uri::{Authority, Scheme};
+use http::uri::Scheme;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
 use http_body_util::{BodyExt, Full, StreamBody};
-use schema::Name;
+use schema::connection;
 use schema::interface::kernel::APPS;
 use schema::wire::{HttpRequestHead, HttpResponseHead};
+use schema::{Name, native};
 use wasmtime::component::{Accessor, Linker, Resource};
 use wasmtime_wasi_http::p3::bindings::http::types::{ErrorCode, Request, Response};
 use wasmtime_wasi_http::{Error, RequestOptions, WasiBody, WasiHttpHooks, WasiHttpView};
@@ -240,24 +242,19 @@ pub(crate) struct Apps {
     pub(crate) inner: Weak<Inner>,
 }
 
-/// Returns whether `granted`, the authorities listed in an `http` grant, allow a request to
-/// `uri`: its scheme must be `https`, and its host and port must match one of the authorities,
-/// with port 443 used for either side that specifies no port.
-pub(crate) fn grants(granted: &[Authority], uri: &Uri) -> bool {
-    let port = |authority: &Authority| authority.port_u16().unwrap_or(443);
-    let Some(requested) = uri.authority() else {
-        return false;
-    };
-    uri.scheme() == Some(&Scheme::HTTPS)
-        && granted.iter().any(|granted| {
-            granted.host().eq_ignore_ascii_case(requested.host())
-                && port(granted) == port(requested)
-        })
+/// Returns the name of a request to `uri`, which a connection of `wasi:http/client` limits: its
+/// [`authority`](connection::authority). A request over any scheme but `https` has none, and no
+/// connection admits it.
+pub(crate) fn name(uri: &Uri) -> Option<String> {
+    let encrypted = uri.scheme() == Some(&Scheme::HTTPS);
+    uri.authority()
+        .filter(|_| encrypted)
+        .map(connection::authority)
 }
 
 /// The hooks of a component's imported `wasi:http/client`. Each request is sent as the component
-/// ([`Inner::fetch`]): to its route's target on this kernel, `edge`, if its `http` grant admits it
-/// ([`grants`]).
+/// ([`Inner::fetch`]): to the component the import is connected to on this kernel, `edge`, if the
+/// connection is for the request's authority.
 pub(crate) struct Client {
     pub(crate) inner: Weak<Inner>,
     /// The importing component.
@@ -286,8 +283,9 @@ impl WasiHttpHooks for Client {
 }
 
 /// Defines `locket:kernel/apps` in `linker`. Its `handle` takes the request out of the caller's
-/// table, sends it to the app it names ([`Inner::app`]), and puts the app's response in the table;
-/// a request the kernel cannot deliver is answered with the error of [`unreachable`].
+/// table, sends it to the app it names ([`Inner::app`]), and puts the app's response in the table.
+/// A request to an app the caller is not connected for is denied, and one the kernel cannot deliver
+/// is answered with the error of [`unreachable`].
 ///
 /// # Errors
 ///
@@ -314,7 +312,14 @@ pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> 
                     Ok(request) => request,
                     Err(code) => return Ok((Err(code),)),
                 };
-                let inner = accessor.with(|mut store| store.get().apps.inner.clone());
+                let (admitted, inner) = accessor.with(|mut store| {
+                    let state = store.get();
+                    let admitted = state.admits(&APPS, &native::KERNEL, Some(&app));
+                    (admitted, state.apps.inner.clone())
+                });
+                if admitted.is_err() {
+                    return Ok((Err(ErrorCode::HttpRequestDenied),));
+                }
                 let delivered = async {
                     let app: Name = app.parse()?;
                     let inner = inner.upgrade().ok_or(Refused::Stopped)?;
@@ -339,11 +344,10 @@ pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> 
 
 #[cfg(test)]
 mod tests {
-    use http::uri::Authority;
     use http::{HeaderMap, HeaderName, HeaderValue, Uri};
     use schema::wire::HttpRequestHead;
 
-    use super::{grants, header_map, request_of};
+    use super::{header_map, name, request_of};
 
     /// Returns `count` header fields of distinct names.
     fn fields(count: usize) -> Vec<(String, Vec<u8>)> {
@@ -376,29 +380,25 @@ mod tests {
     }
 
     #[test]
-    fn an_http_grant_reaches_its_authority_over_https_alone() {
-        let granted = [
-            Authority::from_static("api.github.com"),
-            Authority::from_static("registry.example.org:8443"),
-            Authority::from_static("[::1]:9000"),
-        ];
+    fn a_request_is_named_by_its_authority_and_has_no_name_but_over_https() {
         let table = [
-            ("https://api.github.com/orgs", true),
-            ("https://API.GitHub.com/orgs", true),
-            ("https://api.github.com:443/orgs", true),
-            ("https://registry.example.org:8443/v2/", true),
-            ("https://[::1]:9000/", true),
-            ("http://api.github.com/orgs", false),
-            ("http://api.github.com:443/orgs", false),
-            ("https://api.github.com:8443/orgs", false),
-            ("https://registry.example.org/v2/", false),
-            ("http://registry.example.org:8443/v2/", false),
-            ("https://[::1]/", false),
-            ("https://api.cloudflare.com/client/v4/", false),
+            ("https://api.github.com/orgs", Some("api.github.com")),
+            ("https://API.GitHub.com/orgs", Some("api.github.com")),
+            ("https://api.github.com:443/orgs", Some("api.github.com")),
+            (
+                "https://api.github.com:8443/orgs",
+                Some("api.github.com:8443"),
+            ),
+            ("https://user@api.github.com/orgs", Some("api.github.com")),
+            ("https://[::1]:9000/", Some("[::1]:9000")),
+            ("https://[::1]/", Some("[::1]")),
+            ("http://api.github.com/orgs", None),
+            ("http://api.github.com:443/orgs", None),
+            ("/orgs", None),
         ];
         for (uri, expected) in table {
             let uri: Uri = uri.parse().expect("a URI");
-            assert_eq!(grants(&granted, &uri), expected, "{uri}");
+            assert_eq!(name(&uri).as_deref(), expected, "{uri}");
         }
     }
 }

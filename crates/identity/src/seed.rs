@@ -22,15 +22,14 @@ use crate::sealed::Sealed;
 ///
 /// - the seeds of the next level, one for each [`Name`] ([`Seed::child`]);
 /// - one ed25519 endpoint key ([`Seed::endpoint_key`]), whose public half is [`Seed::id`];
-/// - one P-256 key that signs its principal's tokens ([`Seed::p256_key`]), and one P-256 key for
-///   each name ([`Seed::named_p256_key`]);
+/// - one P-256 key that signs its principal's tokens ([`Seed::p256_key`]);
 /// - one AES-256-SIV key ([`Seed::seal`], [`Seed::open`]);
-/// - at a host, the seed of each of its components ([`Seed::component`]), and one secret for
-///   each name ([`Seed::secret`]).
+/// - a secret of each [`Kind`] for each name ([`Seed::derive`]);
+/// - at a host, the seed of each of its components ([`Seed::component`]).
 ///
 /// Each key is derived under a context specific to the seed's level, so the same bytes at two
-/// levels give distinct keys. Derivation is one-way: a seed cannot be computed from its children
-/// or its keys.
+/// levels give distinct keys, except that a password depends on the bytes and its name alone.
+/// Derivation is one-way: a seed cannot be computed from its children or its keys.
 ///
 /// A seed implements neither `Clone` nor `Serialize`. Its bytes leave the crate only in a
 /// [`Credential`](crate::Credential), a new root seed file ([`Seed::create_new`]), or the root's
@@ -168,7 +167,8 @@ impl<L: Level> Seed<L> {
     /// [`Seed::p256_key`], from the context of the seed's level, the seed, the length of `name` as
     /// 8 bytes little-endian, `name`, and a round byte. The round byte counts up from 0, and the
     /// first output that is a valid scalar of the curve, nonzero and below its order, is the key.
-    /// No name derives the key that signs the principal's tokens.
+    /// No name derives the key that signs the principal's tokens. [`SSH_HOST`] has a context of its
+    /// own, without the name.
     ///
     /// # Examples
     ///
@@ -186,55 +186,108 @@ impl<L: Level> Seed<L> {
     /// ```
     #[must_use]
     pub fn named_p256_key(&self, name: &str) -> p256::ecdsa::SigningKey {
+        if name == SSH_HOST {
+            return self.p256(SSH_HOST_KEY, &[]);
+        }
         let length = (name.len() as u64).to_le_bytes();
         self.p256(NAMED_P256_KEY, &[&length, name.as_bytes()])
     }
 
-    /// Returns the secret of the seed's key for `purpose`: for [`Purpose::NixCache`], the 32
-    /// bytes of an ed25519 key's secret; for [`Purpose::Egress`], the 32 bytes of a unit's
-    /// token; and for [`Purpose::SshHost`], the 32 bytes of a P-256 key's secret scalar.
+    /// Returns the secret of the seed's ed25519 key named `name`, its 32 bytes.
     ///
-    /// The secret is derived under a context specific to the purpose from the context of the
-    /// seed's level and the seed, so it differs for each purpose, seed and level, and is none of
-    /// the seed's other keys. A P-256 key is derived as [`Seed::p256_key`] derives one: the first
-    /// derivation, counting a round byte up from 0, that is a scalar of the curve.
+    /// The secret is derived under a dedicated context from the context of the seed's level, the
+    /// seed and `name`. [`NIX_CACHE`] has a context of its own, without the name.
     ///
     /// # Examples
     ///
     /// ```
-    /// use identity::{Purpose, Root, Seed};
+    /// use identity::{NIX_CACHE, Root, Seed};
     ///
     /// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
     /// let nix = host.component(&"nix".parse()?);
-    /// assert_eq!(*nix.derive(Purpose::NixCache), *nix.derive(Purpose::NixCache));
-    /// assert_ne!(*nix.derive(Purpose::NixCache), *host.derive(Purpose::NixCache));
-    /// let unit = |name: &str| Ok::<_, identity::Error>(Purpose::Egress(name.parse()?));
-    /// assert_ne!(*nix.derive(unit("stalwart")?), *nix.derive(unit("rustic")?));
-    /// let shell = host.component(&"shell".parse()?);
-    /// let scalar = shell.derive(Purpose::SshHost);
-    /// assert!(p256::ecdsa::SigningKey::from_slice(scalar.as_slice()).is_ok());
+    /// assert_eq!(*nix.named_ed25519_key(NIX_CACHE), *nix.named_ed25519_key(NIX_CACHE));
+    /// assert_ne!(*nix.named_ed25519_key(NIX_CACHE), *nix.named_ed25519_key("another"));
+    /// assert_ne!(*nix.named_ed25519_key(NIX_CACHE), *host.named_ed25519_key(NIX_CACHE));
     /// # Ok::<(), identity::Error>(())
     /// ```
     #[must_use]
-    pub fn derive(&self, purpose: Purpose) -> Zeroizing<[u8; 32]> {
+    pub fn named_ed25519_key(&self, name: &str) -> Zeroizing<[u8; 32]> {
         let level = L::ENDPOINT_KEY.as_bytes();
-        match purpose {
-            Purpose::NixCache => derive(NIX_CACHE_KEY, &[level, self.bytes.as_slice()]),
-            Purpose::Egress(unit) => {
-                let length = (unit.as_str().len() as u64).to_le_bytes();
-                let material = [
-                    level,
-                    self.bytes.as_slice(),
-                    &length,
-                    unit.as_str().as_bytes(),
-                ];
+        if name == NIX_CACHE {
+            return derive(NIX_CACHE_KEY, &[level, self.bytes.as_slice()]);
+        }
+        derive(
+            NAMED_ED25519_KEY,
+            &[level, self.bytes.as_slice(), name.as_bytes()],
+        )
+    }
+
+    /// Returns the seed's password named `name`, a secret that no person chooses: 32 bytes as 64
+    /// lowercase hexadecimal digits, with no newline.
+    ///
+    /// The bytes are BLAKE3 `derive_key` under a dedicated context of the seed's 32 bytes followed
+    /// by the name, so each host derives its own password of each name, and the root's key derives
+    /// it again from the names of the locket and the host alone. The name [`egress`] gives a unit
+    /// has a context of its own. The text is written into a string reserved up front, which never
+    /// grows and is zeroized on drop.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Root, Seed};
+    ///
+    /// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
+    /// let host = locket.child(&"dev-3".parse()?);
+    /// let password = host.password("rustic-password");
+    /// assert_eq!(password.len(), 64);
+    /// assert_eq!(*password, *locket.child(&"dev-3".parse()?).password("rustic-password"));
+    /// assert_ne!(*password, *locket.child(&"dev-4".parse()?).password("rustic-password"));
+    /// # Ok::<(), identity::Error>(())
+    /// ```
+    #[must_use]
+    pub fn password(&self, name: &str) -> Zeroizing<String> {
+        use std::fmt::Write as _;
+
+        let bytes: Zeroizing<[u8; 32]> = match name.strip_prefix(EGRESS) {
+            Some(unit) => {
+                let length = (unit.len() as u64).to_le_bytes();
+                let level = L::ENDPOINT_KEY.as_bytes();
+                let material = [level, self.bytes.as_slice(), &length, unit.as_bytes()];
                 derive(EGRESS_TOKEN, &material)
             }
-            Purpose::SshHost => {
-                let key = self.p256(SSH_HOST_KEY, &[]);
-                Zeroizing::new(key.to_bytes().into())
-            }
+            None => self.derived(PASSWORD, name),
+        };
+        let mut text = Zeroizing::new(String::with_capacity(2 * bytes.len()));
+        for byte in bytes.iter() {
+            write!(text, "{byte:02x}").expect("a string accepts every write");
         }
+        text
+    }
+
+    /// Returns the bytes of the seed's secret `name` of `kind`: [`Seed::named_ed25519_key`]'s, the
+    /// secret scalar of [`Seed::named_p256_key`]'s, or the text of [`Seed::password`]'s. Two names
+    /// or two kinds give unrelated secrets.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Kind, Root, SSH_HOST, Seed};
+    ///
+    /// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
+    /// let shell = host.component(&"shell".parse()?);
+    /// let scalar = shell.derive(SSH_HOST, Kind::P256);
+    /// let key = p256::ecdsa::SigningKey::from_slice(&scalar).expect("a scalar");
+    /// assert_eq!(key, shell.named_p256_key(SSH_HOST));
+    /// assert_ne!(scalar, shell.derive(SSH_HOST, Kind::Ed25519));
+    /// # Ok::<(), identity::Error>(())
+    /// ```
+    #[must_use]
+    pub fn derive(&self, name: &str, kind: Kind) -> Zeroizing<Vec<u8>> {
+        Zeroizing::new(match kind {
+            Kind::Ed25519 => self.named_ed25519_key(name).to_vec(),
+            Kind::P256 => self.named_p256_key(name).to_bytes().to_vec(),
+            Kind::Password => self.password(name).as_bytes().to_vec(),
+        })
     }
 
     /// Returns the P-256 key whose secret scalar is the first valid scalar of the curve derived
@@ -357,32 +410,49 @@ const P256_KEY: &str = "locket 2026-12-11 p256 key";
 /// The context of a seed's named P-256 keys. The level's context is also part of the input.
 const NAMED_P256_KEY: &str = "locket 2026-12-12 named p256 key";
 
-/// The context of a seed's key that signs a nix binary cache. The level's context is also part of
-/// the input.
+/// The context of a seed's named ed25519 keys. The level's context is also part of the input.
+const NAMED_ED25519_KEY: &str = "locket 2026-12-22 named ed25519 key";
+
+/// The context of a seed's ed25519 key [`NIX_CACHE`]. The level's context is also part of the
+/// input.
 const NIX_CACHE_KEY: &str = "locket 2026-12-19 nix cache key";
 
-/// The context of a seed's token for a unit of its host's software at the edge's proxy. The
-/// level's context and the unit's name are also part of the input.
+/// The context of a seed's password for a unit ([`egress`]). The level's context and the unit's
+/// name are also part of the input.
 const EGRESS_TOKEN: &str = "locket 2026-12-20 egress token";
 
-/// The context of a seed's host key for the host's sshd. The level's context and a round byte are
-/// also part of the input.
+/// The context of a seed's P-256 key [`SSH_HOST`]. The level's context and a round byte are also
+/// part of the input.
 const SSH_HOST_KEY: &str = "locket 2026-12-20 ssh host key";
 
-/// The context of a host's secret, which the host's seed derives from the secret's name.
-const SECRET: &str = "locket 2026-12-20 host secret";
+/// The context of a seed's passwords, but for a unit's.
+const PASSWORD: &str = "locket 2026-12-20 host secret";
 
-/// What a key that a seed derives for its principal is for ([`Seed::derive`]). Each purpose
-/// derives a different key.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Purpose {
-    /// Signing the narinfo of a nix binary cache, with an ed25519 key.
-    NixCache,
-    /// The token with which the unit of this name, of the host's software, authenticates to the
-    /// edge's proxy for host software.
-    Egress(Name),
-    /// The host key of the host's sshd, a P-256 key.
-    SshHost,
+/// The name of the ed25519 key with which a component signs the narinfo of a nix binary cache.
+pub const NIX_CACHE: &str = "nix-cache";
+
+/// The name of the P-256 key that is the host key of a host's sshd.
+pub const SSH_HOST: &str = "ssh-host";
+
+/// What the name of a unit's password begins with ([`egress`]).
+const EGRESS: &str = "egress/";
+
+/// Returns the name of the password with which the unit `unit` of a host's software authenticates
+/// to the edge's proxy: `egress/<unit>`.
+#[must_use]
+pub fn egress(unit: &Name) -> String {
+    format!("{EGRESS}{unit}")
+}
+
+/// What a secret that a seed derives by a name is ([`Seed::derive`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    /// An ed25519 key's secret, 32 bytes.
+    Ed25519,
+    /// A P-256 key's secret scalar, 32 bytes.
+    P256,
+    /// A password: 64 lowercase hexadecimal digits.
+    Password,
 }
 
 impl Seed<Locket> {
@@ -427,39 +497,6 @@ impl Seed<Host> {
     #[must_use]
     pub fn component(&self, name: &Name) -> Seed<Component> {
         Seed::new(self.derived(COMPONENT, name.as_str()))
-    }
-
-    /// Returns the host's secret named `name`, a secret that no person chooses: 32 bytes as 64
-    /// lowercase hexadecimal digits, with no newline.
-    ///
-    /// The bytes are BLAKE3 `derive_key` under a dedicated context of the host seed's 32 bytes
-    /// followed by the name, so each host derives its own secret of each name, and the key derives
-    /// it again from the names of the locket and the host alone. The text is written into a
-    /// string reserved up front, which never grows and is zeroized on drop.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Root, Seed};
-    ///
-    /// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
-    /// let host = locket.child(&"dev-3".parse()?);
-    /// let password = host.secret("rustic-password");
-    /// assert_eq!(password.len(), 64);
-    /// assert_eq!(*password, *locket.child(&"dev-3".parse()?).secret("rustic-password"));
-    /// assert_ne!(*password, *locket.child(&"dev-4".parse()?).secret("rustic-password"));
-    /// # Ok::<(), identity::Error>(())
-    /// ```
-    #[must_use]
-    pub fn secret(&self, name: &str) -> Zeroizing<String> {
-        use std::fmt::Write as _;
-
-        let bytes = self.derived(SECRET, name);
-        let mut text = Zeroizing::new(String::with_capacity(2 * bytes.len()));
-        for byte in bytes.iter() {
-            write!(text, "{byte:02x}").expect("a string accepts every write");
-        }
-        text
     }
 }
 
@@ -850,29 +887,49 @@ mod tests {
         );
     }
 
-    // The keys, derived from the known-answer root, pin each purpose's context and the encoding of
+    // The secrets, derived from the known-answer root, pin each name's context and the encoding of
     // its material, so that no change can re-key a builder's cache, a unit's token or a host's
     // sshd.
     #[test]
-    fn each_purpose_derives_its_known_key() {
+    fn each_name_with_its_own_context_derives_its_known_secret() {
         let host = fixture::known_root()
             .child(&name("dev"))
             .child(&name("dev-3"));
-        let derived = |component: &str, purpose| {
-            hex::encode(*host.component(&name(component)).derive(purpose))
+        let derived = |component: &str, named: &str, kind| {
+            host.component(&name(component))
+                .derive(named, kind)
+                .to_vec()
         };
         assert_eq!(
-            [
-                derived("nix", Purpose::NixCache),
-                derived("edge", Purpose::Egress(name("stalwart"))),
-                derived("shell", Purpose::SshHost),
-            ],
-            [
-                "c840d30e2e696798bb81350ba7bc101a05d4200104476ab90991be59af8cce08",
-                "46fd3d3eb45f8632a0f0241ff3101b80d0939eafe5ac98b2579159aee6a9a556",
-                "c26b36d5cb46a57fd57dc696ad124f7e7575ac630f7b2cf805ff2faebfaf61f6",
-            ]
+            hex::encode(derived("nix", NIX_CACHE, Kind::Ed25519)),
+            "c840d30e2e696798bb81350ba7bc101a05d4200104476ab90991be59af8cce08"
         );
+        assert_eq!(
+            derived("edge", &egress(&name("stalwart")), Kind::Password),
+            b"46fd3d3eb45f8632a0f0241ff3101b80d0939eafe5ac98b2579159aee6a9a556"
+        );
+        assert_eq!(
+            hex::encode(derived("shell", SSH_HOST, Kind::P256)),
+            "c26b36d5cb46a57fd57dc696ad124f7e7575ac630f7b2cf805ff2faebfaf61f6"
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn two_names_and_two_kinds_give_unrelated_secrets(
+            seed in any::<[u8; 32]>(), one in "[a-z/-]{0,12}", two in "[a-z/-]{0,12}",
+        ) {
+            prop_assume!(one != two);
+            let component = fixture::seed::<Component>(seed);
+            let mut distinct = BTreeSet::new();
+            for named in [one.as_str(), two.as_str(), NIX_CACHE, SSH_HOST] {
+                for kind in [Kind::Ed25519, Kind::P256, Kind::Password] {
+                    distinct.insert(component.derive(named, kind).to_vec());
+                }
+            }
+            let named = BTreeSet::from([one.as_str(), two.as_str(), NIX_CACHE, SSH_HOST]);
+            prop_assert_eq!(distinct.len(), 3 * named.len());
+        }
     }
 
     /// Returns the public half of `key` as the `x` and `y` of its JWK.
@@ -914,25 +971,24 @@ mod tests {
         );
     }
 
-    // The secret was computed with `b3sum --derive-key` from the known-answer root, through the
-    // locket's and the host's seeds. It pins the secret's context, the encoding of its name and
-    // its text, so that no change can alter a secret a host already uses, such as a backup's
-    // password.
+    // The password was computed with `b3sum --derive-key` from the known-answer root, through the
+    // locket's and the host's seeds. It pins the password's context, the encoding of its name and
+    // its text, so that no change can alter a password a host already uses, such as a backup's.
     #[test]
-    fn a_hosts_secret_derives_its_known_text() {
+    fn a_hosts_password_derives_its_known_text() {
         let host = fixture::known_root()
             .child(&name("dev"))
             .child(&name("dev-3"));
         assert_eq!(
-            *host.secret("rustic-password"),
+            *host.password("rustic-password"),
             "d834e20c0409147aa93e3334a2e2a7305a8b654f2f3f7c20f6e05aea5e5c8993"
         );
     }
 
     #[test]
-    fn each_host_derives_its_own_secret_of_each_name() {
+    fn each_host_derives_its_own_password_of_each_name() {
         let locket = fixture::known_root().child(&name("dev"));
-        let secret = |host: &str, named: &str| locket.child(&name(host)).secret(named);
+        let secret = |host: &str, named: &str| locket.child(&name(host)).password(named);
         let secrets = [
             secret("dev-3", "rustic-password"),
             secret("dev-4", "rustic-password"),

@@ -15,16 +15,16 @@
 //! locket's bucket or on its own disk. Each follower follows the primary from the offset of its
 //! last event, stores the events at their offsets, and fetches each body it lacks by its hash. An
 //! empty primary begins only once no follower holds an event, and a follower becomes the primary
-//! when a declaration names it. Every other host's instance, and the operator's, forwards each operation
-//! to the primary. Every message between two instances is a request from `database` on one host
-//! to `database` on the other, on `locket:database/peer`, which the kernel delivers
+//! when a declaration names it. Every other host's instance, and the operator's, forwards each
+//! operation to the primary. Every message between two instances is a request from `database` on
+//! one host to `database` on the other, on `locket:database/peer`, which the kernel delivers
 //! ([`Handle::send`], [`kernel::Native::handle`]). The instance applies the declaration its kernel
 //! admits requests by ([`Handle::declarations`]).
 //!
 //! # Operations
 //!
 //! A [`Client`] is the database as one principal accesses it, through the operations of
-//! [`schema::database::Database`]: `append`, admitted by the primary by the author's grants;
+//! [`schema::database::Database`]: `append`, admitted by the primary by the author's connections;
 //! `subscribe`, served by the primary, so it holds every acknowledged append; and `read`, of a
 //! body named by an event the author may read, verified as it is read. The database serves
 //! `locket:database` to a component through a client of the component's principal: linked into
@@ -361,7 +361,8 @@ mod tests {
         let offset = appended
             .expect("the primary begins within a minute")
             .expect("appended");
-        let newest = lines.newest().await.expect("read");
+        let read = Topic::<Diagnostic, Client>::from(database.client(Principal::Operator));
+        let newest = read.newest().await.expect("read");
         assert_eq!(
             newest.map(|record| (record.offset, record.value)),
             Some((offset, Some(line)))
@@ -373,11 +374,14 @@ mod tests {
             lost: 0,
         });
         let appended = client
-            .append(vec![put.body(body())])
+            .append(&Diagnostic::TOPIC, vec![put.body(body())])
             .await
             .expect("appended");
         let bodied = appended.expect("no conflict");
-        let read = client.read(&Hash::of(b"body")).await.expect("named");
+        let read = client
+            .read(&Diagnostic::TOPIC, &Hash::of(b"body"))
+            .await
+            .expect("named");
         let read: Vec<Bytes> = read.map(|chunk| chunk.expect("whole")).collect().await;
         assert_eq!(read.concat(), b"body");
         let mut items = client
@@ -408,7 +412,8 @@ mod tests {
         chunks.unbounded_send(first).expect("the body is read");
         let put = Put::publish(&line("with a body")).body(body.boxed());
         let client = database.client(Principal::Operator);
-        let appending = tokio::spawn(async move { client.append(vec![put]).await });
+        let appending =
+            tokio::spawn(async move { client.append(&Diagnostic::TOPIC, vec![put]).await });
         tokio::time::sleep(Duration::from_secs(1)).await;
         let mut demoted = declaration();
         demoted.serial += 1;
@@ -440,7 +445,8 @@ mod tests {
             .declare(signed(&declaration()))
             .expect("the declaration applies");
         let client = database.client(Principal::Operator);
-        let append = |text: &str| client.append(vec![Put::publish(&line(text))]);
+        let topic = Diagnostic::TOPIC;
+        let append = |text: &str| client.append(&topic, vec![Put::publish(&line(text))]);
         let before = append("before").await.expect("appended");
         let member = database.shared.member().expect("the primary");
         member.store.poisoned.store(true, SeqCst);
@@ -478,7 +484,7 @@ mod tests {
                 version: version.to_owned(),
                 ..schema::test::status(&declaration(), &LAPTOP)
             };
-            let appended = client.append(vec![Put::set(&status)]).await;
+            let appended = client.append(&Status::TOPIC, vec![Put::set(&status)]).await;
             appended.expect("appended").expect("no conflict")
         };
         append("1").await;
@@ -542,7 +548,9 @@ mod tests {
         }
         let append = async |text: &str| {
             let client = primary.client(Principal::Operator);
-            let appended = client.append(vec![Put::publish(&line(text))]).await;
+            let appended = client
+                .append(&Diagnostic::TOPIC, vec![Put::publish(&line(text))])
+                .await;
             appended.expect("appended").expect("no conflict")
         };
         let before = append("before the move").await;
@@ -585,7 +593,7 @@ mod tests {
         });
         let client = database.client(kernel);
         let subscribing = tokio::spawn(async move {
-            let topic = Diagnostic::TOPIC;
+            let topic = Status::TOPIC;
             client.subscribe(&topic, None, Start::All).await.map(drop)
         });
         tokio::time::sleep(Duration::from_secs(10)).await;
@@ -618,10 +626,12 @@ mod tests {
             .expect("the declaration applies");
         let client = database.client(Principal::Operator);
         let put = || Put::publish(&line("a line"));
-        let appended = client.append(vec![put()]).await;
+        let appended = client.append(&Diagnostic::TOPIC, vec![put()]).await;
         assert!(matches!(appended, Ok(Ok(_))), "{appended:?}");
         let body = futures::stream::iter([Ok(Bytes::from_static(b"body"))]).boxed();
-        let appended = client.append(vec![put().body(body)]).await;
+        let appended = client
+            .append(&Diagnostic::TOPIC, vec![put().body(body)])
+            .await;
         assert!(
             matches!(&appended, Err(error @ Error::Store(_)) if !schema::Transient::is_transient(error)),
             "{appended:?}"
@@ -640,15 +650,16 @@ mod tests {
                 .declare(declared.clone())
                 .expect("the declaration applies");
         }
-        let lines = Topic::<Diagnostic, Client>::from(primary.client(Principal::Operator));
+        let statuses = Topic::<Status, Client>::from(primary.client(Principal::Operator));
+        let status = schema::test::status(&declaration(), &CLOUD);
         for _ in 0..10 {
-            lines.publish(&line("a line")).await.expect("appended");
+            statuses.set(&status).await.expect("appended");
         }
         let reader = Principal::Component(schema::Placement {
             component: native::KERNEL,
             site: Site::Host(GUEST),
         });
-        let topic = Diagnostic::TOPIC;
+        let topic = Status::TOPIC;
         let reading = remote.client(reader);
         let subscribed = reading.subscribe(&topic, None, Start::All).await;
         let mut items = subscribed.expect("admitted");
@@ -764,7 +775,10 @@ mod tests {
         let body = futures::stream::iter([Ok(Bytes::from_static(b"body"))]).boxed();
         let put = Put::publish(&line("with a body")).body(body);
         let client = primary.client(Principal::Operator);
-        let appended = client.append(vec![put]).await.expect("appended");
+        let appended = client
+            .append(&Diagnostic::TOPIC, vec![put])
+            .await
+            .expect("appended");
         appended.expect("no conflict");
         tokio::time::sleep(Duration::from_secs(60)).await;
         assert_eq!(filling.full.load(SeqCst), 0, "the disk refused two writes");

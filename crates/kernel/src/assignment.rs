@@ -1,4 +1,4 @@
-//! [`Assignment`]: what a kernel runs, and where each import of those components is delivered.
+//! [`Assignment`]: what a kernel runs, and where a call to each component is delivered.
 //!
 //! A kernel has two inputs: its assignment, and its membership, the declaration it applies, which
 //! decides who it admits and which hosts are the database's members. A host derives both from
@@ -9,25 +9,16 @@
 
 use std::collections::BTreeMap;
 
-use schema::declaration::{self, Component, Declaration};
+use schema::declaration::{Component, Declaration};
 use schema::{Interface, Name, native};
 
-/// The components a kernel runs, and the target of each of their imports.
+/// The components a kernel runs, and where each component it reaches runs.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Assignment {
     /// The components the kernel runs, by name.
     pub(crate) components: BTreeMap<Name, Component>,
-    /// The target of each import that a route binds, by component and interface.
-    routes: BTreeMap<Name, BTreeMap<Interface, Route>>,
-}
-
-/// The target of an import: the component that serves it, and where.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Route {
-    /// The component that serves the import.
-    pub(crate) target: Name,
-    /// Where the target runs.
-    pub(crate) at: At,
+    /// Where a call to each component is delivered, by the component's name.
+    at: BTreeMap<Name, At>,
 }
 
 /// Where a request to a component is delivered.
@@ -43,86 +34,60 @@ pub(crate) enum At {
 
 impl Assignment {
     /// Returns the assignment of the host `host` under `declaration`: each component the
-    /// declaration places on the host, and each of their imports routed among all the
-    /// declaration's components, delivered on the host the declaration chooses
-    /// ([`Declaration::host`]).
+    /// declaration places on the host, with a call to any of the declaration's components delivered
+    /// on the host the declaration chooses ([`Declaration::host`]).
     pub(crate) fn of(declaration: &Declaration, host: &Name) -> Assignment {
         let placed = declaration.components.iter();
-        let components = placed
-            .filter(|(_, component)| component.runs_on(host))
-            .map(|(name, component)| (name.clone(), component.clone()))
-            .collect();
-        Assignment::routed(components, &declaration.components, |target| {
+        let placed = placed.filter(|(_, component)| component.runs_on(host));
+        let components = placed.map(|(name, component)| (name.clone(), component.clone()));
+        let at = declaration.components.keys().map(|target| {
             let chosen = declaration.host(target, Some(host));
-            match chosen.filter(|chosen| declaration.hosts.contains_key(*chosen)) {
+            let at = match chosen.filter(|chosen| declaration.hosts.contains_key(*chosen)) {
                 Some(chosen) if chosen == host => At::Here,
                 Some(chosen) => At::Host(chosen.clone()),
                 None => At::Nowhere,
-            }
-        })
+            };
+            (target.clone(), at)
+        });
+        Assignment {
+            components: components.collect(),
+            at: at.collect(),
+        }
     }
 
     /// Returns the assignment of the operator's kernel: `components`, the kernel's own component,
-    /// and each native component for which `registered` returns true, with each import routed
-    /// among them and delivered on this kernel.
+    /// and each native component for which `registered` returns true, with a call to any of them
+    /// delivered on this kernel.
     pub(crate) fn new(
         mut components: BTreeMap<Name, Component>,
         registered: impl Fn(&Name) -> bool,
     ) -> Assignment {
-        let natives = native::components(&[]).into_iter();
+        let natives = native::components(&[], &[]).into_iter();
         let assigned = natives.filter(|(name, _)| *name == native::KERNEL || registered(name));
         for (name, component) in assigned {
             components.entry(name).or_insert(component);
         }
-        let reachable = components.clone();
-        Assignment::routed(components, &reachable, |_| At::Here)
-    }
-
-    /// Returns the assignment of `components`, with each of their imports routed among
-    /// `reachable` and delivered where `at` places the target.
-    fn routed(
-        components: BTreeMap<Name, Component>,
-        reachable: &BTreeMap<Name, Component>,
-        at: impl Fn(&Name) -> At,
-    ) -> Assignment {
-        let mut routes: BTreeMap<Name, BTreeMap<Interface, Route>> = BTreeMap::new();
-        for (name, component) in &components {
-            for interface in &component.instance.world.imports {
-                let Some(target) = declaration::route(reachable, name, interface) else {
-                    continue;
-                };
-                let route = Route {
-                    target: target.clone(),
-                    at: at(target),
-                };
-                let routed = routes.entry(name.clone()).or_default();
-                routed.insert(interface.clone(), route);
-            }
+        let at = components.keys().map(|name| (name.clone(), At::Here));
+        Assignment {
+            at: at.collect(),
+            components,
         }
-        Assignment { components, routes }
     }
 
-    /// Returns the target of the import `interface` of the component `component`, if a route
-    /// binds it.
-    pub(crate) fn route(&self, component: &Name, interface: &Interface) -> Option<&Route> {
-        self.routes.get(component)?.get(interface)
-    }
-
-    /// Returns the target of the import of the component `component` that `export`, an interface
-    /// the kernel serves at its own version, serves ([`Interface::serves`]): an import of that
-    /// version or an earlier compatible one, if a route binds it.
-    pub(crate) fn served(&self, component: &Name, export: &Interface) -> Option<&Route> {
-        let imports = &self.components.get(component)?.instance.world.imports;
-        (imports.iter())
-            .filter(|import| export.serves(import))
-            .find_map(|import| self.route(component, import))
+    /// Returns the component that answers the import `interface` of the component `component`, and
+    /// where, or `None` unless the import is connected to one component alone.
+    pub(crate) fn target(&self, component: &Name, interface: &Interface) -> Option<(&Name, &At)> {
+        let instance = &self.components.get(component)?.instance;
+        let target = instance.connections.target(interface)?;
+        Some((target, self.at.get(target).unwrap_or(&At::Nowhere)))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use schema::connection::{Connections, Names};
     use schema::declaration::{Instance, Source, World};
-    use schema::interface::database::DATABASE;
+    use schema::interface::database::READ;
     use schema::test::{CLOUD, GUEST, SITE, declaration};
 
     use super::*;
@@ -130,14 +95,14 @@ mod tests {
     /// The interface `callee` exports and `caller` imports.
     const CALL: Interface = Interface::from_static("test:call/call@1.0.0");
 
-    /// Returns a WebAssembly component from the release with `world`, on `hosts`.
-    fn component(world: World, hosts: &[Name]) -> Component {
+    /// Returns a WebAssembly component from the release with `world` and `connections`, on `hosts`.
+    fn component(world: World, connections: Connections, hosts: &[Name]) -> Component {
         Component {
             instance: Instance {
                 source: Source::Release,
                 world,
                 settings: BTreeMap::new(),
-                grants: Default::default(),
+                connections,
                 memory: Some(1 << 20),
             },
             hosts: hosts.to_vec(),
@@ -147,13 +112,20 @@ mod tests {
         }
     }
 
-    /// Returns `caller`, which imports [`CALL`] and `locket:database`, on `hosts`.
+    /// Returns `caller`, which imports [`CALL`], connected to `callee`, and `locket:database/read`,
+    /// connected to the database, on `hosts`.
     fn caller(hosts: &[Name]) -> (Name, Component) {
         let world = World {
-            imports: vec![CALL, DATABASE],
+            imports: vec![CALL, READ],
             exports: Vec::new(),
         };
-        (Name::from_static("caller"), component(world, hosts))
+        let connections = Connections::default()
+            .with(CALL, Name::from_static("callee"), [Names::ALL])
+            .with(READ, native::DATABASE, [Names::ALL]);
+        (
+            Name::from_static("caller"),
+            component(world, connections, hosts),
+        )
     }
 
     /// Returns `callee`, which exports [`CALL`], on `hosts`.
@@ -162,7 +134,10 @@ mod tests {
             imports: Vec::new(),
             exports: vec![CALL],
         };
-        (Name::from_static("callee"), component(world, hosts))
+        (
+            Name::from_static("callee"),
+            component(world, Connections::default(), hosts),
+        )
     }
 
     /// Returns the canonical declaration with `caller` on every host but the laptop, and
@@ -179,9 +154,11 @@ mod tests {
     /// [`CALL`].
     fn delivered(declaration: &Declaration, host: &Name) -> At {
         let assignment = Assignment::of(declaration, host);
-        let route = assignment.route(&caller(&[]).0, &CALL).expect("a route");
-        assert_eq!(route.target.as_str(), "callee");
-        route.at.clone()
+        let (target, at) = assignment
+            .target(&caller(&[]).0, &CALL)
+            .expect("one component");
+        assert_eq!(target.as_str(), "callee");
+        at.clone()
     }
 
     #[test]
@@ -217,25 +194,6 @@ mod tests {
     }
 
     #[test]
-    fn an_import_the_kernel_serves_at_a_later_compatible_version_is_found_by_that_version() {
-        let mut declaration = calling(&[CLOUD]);
-        let callee = callee(&[]).0;
-        let exporter = declaration.components.get_mut(&callee).expect("the callee");
-        let later = Interface::from_static("test:call/call@1.2.0");
-        exporter.instance.world.exports = vec![later.clone()];
-        let assignment = Assignment::of(&declaration, &CLOUD);
-        let caller = caller(&[]).0;
-        let served = |export| {
-            assignment
-                .served(&caller, export)
-                .map(|route| &route.target)
-        };
-        assert_eq!(served(&later), Some(&callee));
-        let incompatible = Interface::from_static("test:call/call@2.0.0");
-        assert_eq!(served(&incompatible), None);
-    }
-
-    #[test]
     fn the_operator_runs_its_components_its_own_and_each_registered_native_with_each_import_here() {
         let components = BTreeMap::from([caller(&[]), callee(&[])]);
         let assignment = Assignment::new(components, |name| *name == native::DATABASE);
@@ -248,12 +206,10 @@ mod tests {
         ];
         expected.sort_unstable();
         assert_eq!(names, expected);
-        let called = assignment.route(&caller(&[]).0, &CALL).expect("a route");
-        assert_eq!((called.target.as_str(), &called.at), ("callee", &At::Here));
-        let stored = assignment
-            .route(&caller(&[]).0, &DATABASE)
-            .expect("a route");
-        assert_eq!((&stored.target, &stored.at), (&native::DATABASE, &At::Here));
+        let target = |interface: &Interface| assignment.target(&names[1], interface);
+        assert_eq!(target(&CALL), Some((&names[0], &At::Here)));
+        assert_eq!(target(&READ), Some((&native::DATABASE, &At::Here)));
+        assert_eq!(target(&schema::interface::database::WRITE), None);
     }
 
     #[test]

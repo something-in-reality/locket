@@ -1,9 +1,8 @@
 //! A failed service of a host's own system, as an event.
 //!
 //! systemd writes a structured record to the journal each time a unit fails, with the message id
-//! [`MESSAGE`] and the process id 1. The component `nixos` follows those records and writes each
-//! as a [`Failure`]. It carries the record's cursor, so after a restart the component continues
-//! from the newest failure it has written: none is missed and none is written twice.
+//! [`MESSAGE`]. The component `nixos` reads those records and publishes the newest of each unit as
+//! a [`Failure`], with the record's cursor, after which it reads on.
 
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
@@ -23,7 +22,9 @@ pub struct Failure {
     pub unit: String,
     /// systemd's word for why, such as `exit-code`, `timeout` or `oom-kill`.
     pub result: String,
-    /// The last lines the unit wrote.
+    /// How many times it has failed since the failure before this one.
+    pub times: u32,
+    /// The last lines that this run of the unit wrote.
     pub lines: String,
     /// The record's place in the host's journal.
     pub cursor: String,
@@ -33,7 +34,7 @@ impl Event for Failure {
     const TOPIC: TopicName = TopicName::from_static("locket.failure.v1");
     type Key = String;
 
-    /// Returns `<host>/<unit>`: a topic keyed by host has the writer's host before the `/`.
+    /// Returns `<host>/<unit>`.
     fn key(&self) -> String {
         format!("{}/{}", self.host, self.unit)
     }
@@ -48,7 +49,7 @@ mod tests {
     #[test]
     fn schemas() {
         expect![[r#"
-            Failure 3be91aa0580e6525
+            Failure 8a55148a86e1fd6e
         "#]]
         .assert_eq(&schemas!(Failure));
     }
@@ -59,6 +60,7 @@ mod tests {
             host: Name::from_static("vm"),
             unit: "postgresql.service".to_owned(),
             result: "exit-code".to_owned(),
+            times: 1,
             lines: String::new(),
             cursor: "s=1;i=2".to_owned(),
         };

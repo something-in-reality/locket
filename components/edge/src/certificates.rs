@@ -72,7 +72,7 @@ impl Key {
     }
 
     /// Returns the key of `name` that the item [`item`] holds on this host, opened through
-    /// `locket:kernel/identity`, or `None` if this host holds no such item.
+    /// `locket:key`, or `None` if this host holds no such item.
     ///
     /// # Errors
     ///
@@ -80,7 +80,7 @@ impl Key {
     /// that is not UTF-8 or no key ([`Key::from_pem`]).
     pub(crate) async fn of(name: &Hostname) -> Result<Option<Key>, Unkeyed> {
         let item = edge::certificate_key(name);
-        let opened = locket::identity::open(item.clone()).await;
+        let opened = locket::key::open::open(item.clone()).await;
         let Some(opened) = opened.map_err(|error| Unkeyed::Unopened(item, error))? else {
             return Ok(None);
         };

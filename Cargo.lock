@@ -3214,6 +3214,7 @@ name = "manifest"
 version = "2.0.0"
 dependencies = [
  "bytesize",
+ "http",
  "identity",
  "p256",
  "proptest",
@@ -3568,6 +3569,7 @@ dependencies = [
 name = "nixos"
 version = "2.0.0"
 dependencies = [
+ "futures",
  "locket",
  "serde",
  "serde_json",

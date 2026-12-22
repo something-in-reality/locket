@@ -21,8 +21,8 @@ use crate::error::failed;
 use crate::log::{nix, output};
 use crate::{Error, Result};
 
-/// The directory of the caches, which a component granted `unsafe` writes; the host's module
-/// creates it.
+/// The directory of the caches, which a component connected for the host's files writes; the host's
+/// module creates it.
 pub const CACHES: &str = "/var/cache/locket/nix";
 
 /// The file that tells nix that a directory is a binary cache, and of which store.
@@ -43,8 +43,8 @@ impl Cache {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Locket`] if the component is not granted `unsafe`, or a file of the cache
-    /// cannot be removed or written.
+    /// Returns [`Error::Locket`] if the component is not connected for the host's files, or a file
+    /// of the cache cannot be removed or written.
     pub async fn create(name: &str) -> Result<Cache> {
         let caches = directory(CACHES).await?;
         removed(&caches, name, &format!("{CACHES}/{name}")).await?;

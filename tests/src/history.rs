@@ -129,7 +129,6 @@ async fn append(
         let expected = Expected::of(known.get(key).copied());
         let value = format!("{index}-{count}").into_bytes();
         let put = Put {
-            topic: topic.clone(),
             key: Some(key.to_owned()),
             value: Some(value.clone()),
             body: None,
@@ -149,7 +148,7 @@ async fn append(
         };
         let appended = {
             let _in_flight = counts.append();
-            database.append(vec![put]).await
+            database.append(&topic, vec![put]).await
         };
         if appended.is_err() {
             counts.reach(Reached::AppendFailed);

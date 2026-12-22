@@ -1,7 +1,7 @@
 //! The values the database stores, accepts and yields: a [`Record`] at an [`Offset`], with an
 //! optional [`Body`] named by its [`Hash`](struct@Hash); a [`Put`], conditional on the value its
-//! key is [`Expected`] to have, and the [`Conflict`] of a put whose condition does not hold; and an [`Item`] of a subscription from a
-//! [`Start`], which a [`Table`] folds.
+//! key is [`Expected`] to have, and the [`Conflict`] of a put whose condition does not hold; and an
+//! [`Item`] of a subscription from a [`Start`], which a [`Table`] folds.
 //!
 //! [`Database`] is the database's operations, `append`, `subscribe` and `read`, as seen by one
 //! principal: the crate `database` implements it in a kernel, and the crate `locket` through
@@ -12,11 +12,12 @@
 //! An event of one of locket's topics is written with [`Put::set`], [`Put::publish`] and
 //! [`Put::delete`], and read back as its type with [`Record::decode`].
 //!
-//! [`Append`], [`Subscribe`] and [`Read`] are the requests of `locket:database/database`, as a
-//! kernel sends them to `database` in a message. The body of each put that has one is a stream of
-//! the message, in the order of the puts. The response to [`Subscribe`] has one stream, whose
-//! frames are the subscription's items, each [`Item`] as postcard, ending with the subscription's
-//! error if it ends with one; the response to [`Read`] has one stream, the body's bytes.
+//! [`Subscribe`] and [`Read`] are the requests of `locket:database/read`, and [`Append`] that of
+//! `locket:database/write`, as a kernel sends them to `database` in a message. The body of each put
+//! that has one is a stream of the message, in the order of the puts. The response to [`Subscribe`]
+//! has one stream, whose frames are the subscription's items, each [`Item`] as postcard, ending
+//! with the subscription's error if it ends with one; the response to [`Read`] has one stream, the
+//! body's bytes.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -34,7 +35,8 @@ mod topic;
 
 pub use topic::{Followed, Subscription, Topic};
 
-include!(concat!(env!("OUT_DIR"), "/database/database.rs"));
+include!(concat!(env!("OUT_DIR"), "/database/read.rs"));
+include!(concat!(env!("OUT_DIR"), "/database/write.rs"));
 
 /// The maximum size of an event's value, in bytes: 1 MiB.
 pub const VALUE: usize = 1 << 20;
@@ -46,7 +48,7 @@ pub const KEY: usize = 1 << 10;
 pub const BATCH: usize = 256;
 
 /// The database's operations, as seen by one principal: every append is authored by that
-/// principal, and every read is admitted by the principal's grants.
+/// principal, and every operation is admitted by the principal's connections.
 ///
 /// An append returns once and classifies its failure. A subscription waits for the database and
 /// resumes on its own while one primary serves it; reading a key's newest event folds the topic
@@ -67,11 +69,13 @@ pub trait Database {
     /// A body's bytes as this side of the database carries them, written into a put or read.
     type Contents;
 
-    /// Appends all of `batch` or none of it, at consecutive offsets, and returns the offset of the
-    /// first; otherwise returns the conflict of the first put whose condition does not hold.
+    /// Appends all of `puts` to `topic` or none of them, at consecutive offsets, and returns the
+    /// offset of the first; otherwise returns the conflict of the first put whose condition does
+    /// not hold.
     fn append(
         &self,
-        batch: Vec<Put<Self::Contents>>,
+        topic: &TopicName,
+        puts: Vec<Put<Self::Contents>>,
     ) -> impl Future<Output = Result<Result<Offset, Conflict>, Self::Error>>;
 
     /// Subscribes to `topic`, or only to its key `key`, from `start`, and returns the items once
@@ -83,8 +87,13 @@ pub trait Database {
         start: Start,
     ) -> impl Future<Output = Result<Self::Items, Self::Error>>;
 
-    /// Returns the body whose hash is `hash`, verified against it as it is read.
-    fn read(&self, hash: &Hash) -> impl Future<Output = Result<Self::Contents, Self::Error>>;
+    /// Returns the body whose hash is `hash`, which an event of `topic` names, verified against
+    /// the hash as it is read.
+    fn read(
+        &self,
+        topic: &TopicName,
+        hash: &Hash,
+    ) -> impl Future<Output = Result<Self::Contents, Self::Error>>;
 
     /// Reports `error` for an event of `topic` at or before `bookmark` whose value is not of the
     /// topic's type, and which a [`Table`] folded as no value.
@@ -286,12 +295,10 @@ impl<V> Record<V> {
     }
 }
 
-/// One event to append, with a body of type `B`: the bytes a caller writes, or the [`Body`] that
-/// names them once they are stored.
+/// One event to append to a topic, with a body of type `B`: the bytes a caller writes, or the
+/// [`Body`] that names them once they are stored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Put<B = Body> {
-    /// The topic to append to.
-    pub topic: TopicName,
     /// The key of the event, or `None` for an event without one.
     pub key: Option<String>,
     /// The value, or `None` to remove the key.
@@ -326,7 +333,6 @@ impl<B> Put<B> {
         E::Key: fmt::Display,
     {
         Put {
-            topic: E::TOPIC,
             key: Some(event.key().to_string()),
             value: Some(crate::encode(event)),
             body: None,
@@ -337,7 +343,6 @@ impl<B> Put<B> {
     /// Returns the put of `event` on the topic of `E`, whose events have no key.
     pub fn publish<E: crate::Event<Key = ()>>(event: &E) -> Put<B> {
         Put {
-            topic: E::TOPIC,
             key: None,
             value: Some(crate::encode(event)),
             body: None,
@@ -351,7 +356,6 @@ impl<B> Put<B> {
         E::Key: fmt::Display,
     {
         Put {
-            topic: E::TOPIC,
             key: Some(key.to_string()),
             value: None,
             body: None,
@@ -380,7 +384,6 @@ impl<B> Put<B> {
     /// Returns the put with its body, if it has one, replaced by `f` of it.
     pub fn map_body<C>(self, f: impl FnOnce(B) -> C) -> Put<C> {
         Put {
-            topic: self.topic,
             key: self.key,
             value: self.value,
             body: self.body.map(f),
@@ -617,7 +620,7 @@ mod tests {
     fn schemas() {
         expect![[r#"
             Record ff2569093e377a25
-            Put 98b60248a1ff6136
+            Put 8a24c1e1c46935ed
             Offset c10094b6072d260a
             Hash dd4363a16c5b5741
             Body 9475fc3b96060951
@@ -625,9 +628,9 @@ mod tests {
             Conflict c41715d7ecd23734
             Start 6c10467ae7591d8e
             Item ec3b534adc2b8c95
-            Append 621e0c188e824124
+            Append 249d6dc1bbf5ca60
             Subscribe f2550ca15b9bcd6b
-            Read 4ee3c36702bed291
+            Read d4d0cdb719ad1807
         "#]]
         .assert_eq(&schemas!(
             Record, Put, Offset, Hash, Body, Expected, Conflict, Start, Item, Append, Subscribe,

@@ -1,7 +1,7 @@
 package locket:kernel@3.0.0;
 
 /// The types every interface that one component exports to another shares, and how a program
-/// that `proc` ran ended.
+/// that `programs` ran ended.
 interface types {
     /// Why a request has no response.
     variant error {
@@ -17,7 +17,7 @@ interface types {
     /// resolves `ok` is a reset.
     type contents = tuple<stream<u8>, future<result<_, error>>>;
 
-    /// How a program that `proc` ran ended.
+    /// How a program that `programs` ran ended.
     variant exit {
         /// It exited with this status.
         exited(u8),
@@ -27,61 +27,14 @@ interface types {
     }
 }
 
-/// The calling component's identity to what is outside the locket. The kernel signs the
-/// component's tokens with a key of the component on its host, a function of the locket's key and
-/// the component's principal, whose private half no component holds. A component holds a key of
-/// its own only where a format it writes needs a signature the kernel does not make: `derive`
-/// returns it, by its purpose. The items the declaration seals to the component on its host, the
-/// kernel opens: `open` returns each by its name.
-interface identity {
-    use types.{error};
-
-    /// Returns an OIDC ID token (RFC 7519, ES256), valid an hour: its issuer the locket's relay,
-    /// `https://<relay>`, its subject the component's principal, its audience `audience`, which
-    /// may be any. A locket that states no relay issues no token.
-    token: async func(audience: string) -> result<string, error>;
-
-    /// What a key that `derive` returns is for. Each purpose derives a different key.
-    variant purpose {
-        /// Signing the narinfo of a nix binary cache: an ed25519 key, as nix's
-        /// `nix key generate-secret` makes one.
-        nix-cache,
-
-        /// The token with which the unit of this name, of the host's software, authenticates to
-        /// the edge's proxy for host software.
-        egress(string),
-
-        /// The host key of the host's sshd: the 32 bytes of a P-256 key's secret scalar.
-        ssh-host,
-    }
-
-    /// Returns the component's secret key for `purpose`, a function of its principal's seed and
-    /// the purpose: the 32 bytes of an ed25519 key's secret for `nix-cache`, of a token for
-    /// `egress`, and of a P-256 key's secret scalar for `ssh-host`. The command derives the same
-    /// keys, so the declaration names the public half of a `nix-cache` key, and the command's
-    /// SSH client accepts the public half of an `ssh-host` key.
-    ///
-    /// `reject` for a unit whose name is not a DNS label.
-    derive: async func(purpose: purpose) -> result<list<u8>, error>;
-
-    /// Returns the item `name` sealed to the component on this host, opened: `none` if the
-    /// declaration seals no item of that name to it here.
-    ///
-    /// `retry` while the kernel has no declaration, and `reject` for an item that does not open
-    /// under the host's seed.
-    open: async func(name: string) -> result<option<list<u8>>, error>;
-}
-
-/// Runs any program of the host, as the kernel's user. Served by every kernel to a component
-/// granted `unsafe`.
-interface proc {
+/// The host's programs, each run as the kernel's user. What a program does is the host's to limit,
+/// not the kernel's: a component connected for any program can do what that user can. Served by
+/// every kernel.
+interface programs {
     use types.{error, exit};
 
-    /// A program to run, and how.
+    /// How a program runs.
     record command {
-        /// A program, found on the host's path.
-        program: string,
-
         /// Its arguments, after its name.
         arguments: list<string>,
 
@@ -92,8 +45,9 @@ interface proc {
         directory: option<string>,
     }
 
-    /// Runs `command`, fed `stdin`: its standard output, its standard error, and how it ended.
-    run: async func(command: command, stdin: stream<u8>)
+    /// Runs `program`, found on the host's path, as `command` says, fed `stdin`: its standard
+    /// output, its standard error, and how it ended.
+    run: async func(program: string, command: command, stdin: stream<u8>)
         -> result<tuple<stream<u8>, stream<u8>, future<exit>>, error>;
 }
 

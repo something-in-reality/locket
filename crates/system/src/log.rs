@@ -9,8 +9,8 @@
 use std::collections::VecDeque;
 use std::fmt;
 
+use locket::Command;
 use locket::Process;
-use locket::proc::Command;
 use serde::Deserialize;
 use wit_bindgen::{FutureReader, StreamReader, StreamResult};
 
@@ -22,7 +22,7 @@ use locket::schema::nix::{Exited, LINES, tail};
 const PREFIX: &str = "@nix ";
 
 /// The directory to which a switch's units and jobs write their output, one file each, which a
-/// component granted `unsafe` reads; the host's module creates it.
+/// component connected for the host's files reads; the host's module creates it.
 pub const LOGS: &str = "/var/log/locket";
 
 /// An event in nix's log.
@@ -178,8 +178,8 @@ pub async fn output(command: Command) -> Result<Vec<u8>> {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Locket`] if the component is not granted `unsafe`, or the file cannot be
-/// read.
+/// Returns [`Error::Locket`] if the component is not connected for the host's files, or the file
+/// cannot be read.
 pub async fn last(name: &str) -> Result<String> {
     let written = locket::filesystem::read(LOGS, name).await?;
     let written = String::from_utf8_lossy(written.as_deref().unwrap_or_default());

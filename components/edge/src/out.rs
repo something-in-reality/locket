@@ -1,10 +1,10 @@
 //! The way out: a request to the internet, sent over TLS to an address that is not local, and a
 //! connection to such an address for the host software's proxy.
 //!
-//! The kernel links each component's `wasi:http/client` to [`send`], having admitted the request
-//! by the caller's `http` grant. The edge resolves the request's host, refuses every [`local`](edge::local)
-//! address, verifies the host's certificate against webpki's roots and the setting [`ROOTS`], and
-//! speaks HTTP/1.1.
+//! The kernel links each component's `wasi:http/client` to [`send`], having admitted the request by
+//! the caller's connection. The edge resolves the request's host, refuses every
+//! [`local`](edge::local) address, verifies the host's certificate against webpki's roots and the
+//! setting [`ROOTS`], and speaks HTTP/1.1.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, OnceLock};
@@ -51,9 +51,9 @@ pub(crate) async fn send(request: types::Request) -> Result<types::Response, Err
     http_into_wasi_response(response)
 }
 
-/// Sends `request` over TLS to its authority, which must name `https` and an address that is
-/// not [`local`](edge::local), and returns the response, whose body is read as it arrives. Connecting, TLS
-/// included, takes at most the request's connect timeout, `CONNECT` where it sets none, and the
+/// Sends `request` over TLS to its authority, which must name `https` and an address that is not
+/// [`local`](edge::local), and returns the response, whose body is read as it arrives. Connecting,
+/// TLS included, takes at most the request's connect timeout, `CONNECT` where it sets none, and the
 /// response's head arrives within its first-byte timeout, `FIRST_BYTE` where it sets none.
 ///
 /// # Errors

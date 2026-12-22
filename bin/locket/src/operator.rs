@@ -347,7 +347,7 @@ impl<'a> Operator<'a> {
     /// so it can reach the database's members, and then reads the newest event in the database.
     /// A database that does not respond, for example because too few of its hosts have a
     /// declaration to start it, is recorded as such. `kernel` then declares the running
-    /// declaration, which it uses to route the command's later requests. Returns `None` if no
+    /// declaration, which it uses to deliver the command's later requests. Returns `None` if no
     /// declaration is stored, which is the case on the locket's first deploy.
     ///
     /// # Errors
@@ -449,7 +449,7 @@ pub(crate) async fn published(local: &Local) -> std::result::Result<Published, d
         });
     };
     let read = async {
-        let contents = database.read(&body.hash).await?;
+        let contents = database.read(&Envelope::TOPIC, &body.hash).await?;
         let chunks: Vec<Bytes> = contents
             .try_collect()
             .await
@@ -474,16 +474,16 @@ pub(crate) async fn publish(
     signed: &Signed,
     expected: Expected,
 ) -> std::result::Result<std::result::Result<(), Conflict>, database::Error> {
-    let database = local.database();
+    let (database, topic) = (local.database(), Envelope::TOPIC);
     let appended = || {
         let body = Bytes::from(signed.body.clone());
-        database.append(vec![Put {
-            topic: Envelope::TOPIC,
+        let put = Put {
             key: None,
             value: Some(schema::encode(&signed.envelope)),
             body: Some(stream::iter([Ok(body)]).boxed()),
             expected: Some(expected),
-        }])
+        };
+        database.append(&topic, vec![put])
     };
     let appended = retried(REACH, database::Error::is_transient, appended).await?;
     Ok(appended.map(drop))
@@ -558,7 +558,7 @@ pub(crate) fn after(
     Ok(Some(Expected::of(published.after)))
 }
 
-/// Declares `running` to `kernel`, which uses it to route the command's requests.
+/// Declares `running` to `kernel`, which uses it to deliver the command's requests.
 ///
 /// # Errors
 ///

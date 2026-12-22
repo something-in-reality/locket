@@ -30,9 +30,9 @@ futures.workspace = true
 blake3.workspace = true
 # A period a topic keeps, as `30 days`.
 jiff.workspace = true
-# `Topic` through its `Display` and `FromStr`, and a grant's words in `component.toml`.
+# `Topic` through its `Display` and `FromStr`.
 serde_with.workspace = true
-# The authorities an `http` grant reaches.
+# The authorities a connection for `wasi:http/client` names.
 http.workspace = true
 # Whether an export serves an import of an earlier version of its interface.
 semver.workspace = true

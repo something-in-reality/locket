@@ -1,7 +1,7 @@
 //! [`Plan`]: the changes a deploy will make, shown to the person before consent, and the
 //! providers' changes it applies after consent.
 //!
-//! A plan contains the declaration's changes from the one the hosts run, every grant, each
+//! A plan contains the declaration's changes from the one the hosts run, every connection, each
 //! provider's plan for the resources the files configure in its accounts, each zone asked only
 //! after the declaration is sent ([`Late`]), with what the person consents to it changing, and
 //! each store path a builder will build. The plan's [`Display`](fmt::Display) output is what the
@@ -18,10 +18,12 @@ use identity::{Root, Seed};
 use kernel::{Kernel, Message};
 use manifest::{Account, Note};
 use schema::Request;
-use schema::declaration::{
-    Built, Component, Declaration, Forward, Grants, Host, Mode, Platform, Source,
-};
+use schema::connection::{Connections, Names, ROOT};
+use schema::declaration::{Built, Component, Declaration, Forward, Host, Platform, Source};
+use schema::interface::filesystem::PREOPENS;
 use schema::interface::infrastructure::{ACCOUNT, BUCKET, MACHINE};
+use schema::interface::kernel::PROGRAMS;
+use schema::native::KERNEL;
 use schema::provider::{self, Change, Resources, Update, bucket, dns, machine};
 use schema::{Interface, Name, Retention};
 use serde::Serialize;
@@ -468,17 +470,17 @@ impl Plan {
 }
 
 impl fmt::Display for Plan {
-    /// Writes the plan, one item per line: the notes from the files, a warning for each
-    /// component newly granted `unsafe`, the declaration's changes and every grant, each
-    /// provider's changes or its error, each late zone with what it may create or update, and
-    /// each store path a builder will build.
+    /// Writes the plan, one item per line: the notes from the files, a warning for each component
+    /// newly connected for its hosts' programs or files, the declaration's changes and every
+    /// connection, each provider's changes or its error, each late zone with what it may create or
+    /// update, and each store path a builder will build.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut lines: Vec<Line> = self
             .notes
             .iter()
             .map(|note| Line::warning(note.to_string()))
             .collect();
-        lines.extend(unsafe_granted(self.running.as_ref(), &self.declaration));
+        lines.extend(unconfined(self.running.as_ref(), &self.declaration));
         lines.extend(changes(self.running.as_ref(), &self.declaration));
         lines.extend(self.unlisted.iter().map(|(asked, error)| {
             Line::error(format!("failed to list machines in {asked}: {error}"))
@@ -611,10 +613,10 @@ fn builds(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line>
         .collect()
 }
 
-/// Returns the changes from `running`, the declaration the hosts run (if any), to `declaration`,
-/// as one diff of their [`parts`]: each part added, with its text; removed; or changed, with the
-/// fields that differ, or its new text if it has none. Every grant is shown; the other unchanged
-/// parts are counted by kind. Serials are not compared.
+/// Returns the changes from `running`, the declaration the hosts run (if any), to `declaration`, as
+/// one diff of their [`parts`]: each part added, with its text; removed; or changed, with the
+/// fields that differ, or its new text if it has none. Every connection is shown; the other
+/// unchanged parts are counted by kind. Serials are not compared.
 fn changes(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line> {
     let (old, new) = (running.map(parts).unwrap_or_default(), parts(declaration));
     let keys: BTreeSet<&(Kind, String)> = old.keys().chain(new.keys()).collect();
@@ -639,7 +641,7 @@ fn changes(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line
                 };
                 Line::change(Mark::Change, format!("{label}: {text}"))
             }
-            (_, Some(same)) if *kind == Kind::Grants => {
+            (_, Some(same)) if *kind == Kind::Connections => {
                 Line::change(Mark::Same, format!("{label}: {}", same.text))
             }
             _ => {
@@ -658,18 +660,21 @@ fn changes(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line
     lines
 }
 
-/// Returns a warning for each component that `declaration` grants `unsafe` and `running`, the
-/// declaration the hosts run (if any), does not.
-fn unsafe_granted(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line> {
-    let granted = |name: &Name| {
-        let component = running.and_then(|running| running.components.get(name));
-        component.is_some_and(|component| component.instance.grants.r#unsafe)
+/// Returns a warning for each component that `declaration` connects to its hosts' programs or to
+/// all their files, and that `running`, the declaration the hosts run (if any), does not.
+fn unconfined(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line> {
+    let reaches = |component: &Component| {
+        let connections = &component.instance.connections;
+        let directories = connections.names(&PREOPENS, &KERNEL);
+        !connections.names(&PROGRAMS, &KERNEL).is_empty()
+            || directories.iter().any(|names| names.contain(ROOT))
     };
+    let running = |name: &Name| running.and_then(|running| running.components.get(name));
     (declaration.components.iter())
-        .filter(|(name, component)| component.instance.grants.r#unsafe && !granted(name))
+        .filter(|(name, component)| reaches(component) && !running(name).is_some_and(reaches))
         .map(|(name, _)| {
             Line::warning(format!(
-                "`{name}` is granted `unsafe`: it can do anything its hosts can"
+                "`{name}` reaches its hosts' programs or files: it can do anything its hosts can"
             ))
         })
         .collect()
@@ -684,7 +689,7 @@ enum Kind {
     /// The hosts of a role, or where bodies are kept.
     Role,
     Hostname,
-    Grants,
+    Connections,
 }
 
 impl Kind {
@@ -697,7 +702,7 @@ impl Kind {
             Kind::Topic => Some("topic"),
             Kind::Role => None,
             Kind::Hostname => Some("hostname"),
-            Kind::Grants => Some("grants"),
+            Kind::Connections => Some("connections"),
         }
     }
 }
@@ -722,7 +727,7 @@ impl Part {
 
 /// Returns each part of `declaration` that a plan shows, by kind and name: each host, component
 /// and topic; the hosts of each role that has any, and where bodies are kept; each hostname a
-/// host serves, named with its host; and the grants of each WebAssembly component.
+/// host serves, named with its host; and the connections of each WebAssembly component.
 fn parts(declaration: &Declaration) -> BTreeMap<(Kind, String), Part> {
     let mut parts = BTreeMap::new();
     for (name, host) in &declaration.hosts {
@@ -746,8 +751,8 @@ fn parts(declaration: &Declaration) -> BTreeMap<(Kind, String), Part> {
         };
         parts.insert((Kind::Component, name.to_string()), part);
         if component.instance.source != Source::Native {
-            let grants = Part::text(reached(&component.instance.grants));
-            parts.insert((Kind::Grants, name.to_string()), grants);
+            let connections = Part::text(connected(&component.instance.connections));
+            parts.insert((Kind::Connections, name.to_string()), connections);
         }
     }
     for (topic, kept) in &declaration.topics {
@@ -831,39 +836,24 @@ fn retention(retention: &Retention) -> String {
     }
 }
 
-/// Returns `grants` as a list of each kind of grant and its values, or `none` if it is empty.
-fn reached(grants: &Grants) -> String {
-    let mode = |mode: &Mode| match mode {
-        Mode::Read => "read",
-        Mode::Write => "write",
-    };
-    let listed = |items: Vec<String>| items.join(", ");
-    let mut parts = Vec::new();
-    if grants.r#unsafe {
-        parts.push("unsafe".to_owned());
+/// Returns `connections` as a list of each interface, the component that answers it, and the names
+/// it may be called with unless that is every name, or `none` if there is no connection.
+fn connected(connections: &Connections) -> String {
+    let connections = connections.0.iter().flat_map(|(interface, targets)| {
+        targets.iter().map(move |(target, names)| {
+            let answered = format!("{} of {target}", interface.unversioned());
+            if names.contains(&Names::ALL) {
+                return answered;
+            }
+            let names = names.iter().map(ToString::to_string);
+            format!("{answered} for {}", names.collect::<Vec<_>>().join(", "))
+        })
+    });
+    let connections: Vec<String> = connections.collect();
+    if connections.is_empty() {
+        return "none".to_owned();
     }
-    if grants.state {
-        parts.push("state".to_owned());
-    }
-    if grants.sockets {
-        parts.push("sockets".to_owned());
-    }
-    if !grants.http.is_empty() {
-        let authorities = grants.http.iter().map(ToString::to_string);
-        parts.push(format!("http {}", listed(authorities.collect())));
-    }
-    if !grants.topics.is_empty() {
-        let topics = grants
-            .topics
-            .iter()
-            .map(|(topic, how)| format!("{topic} {}", mode(how)));
-        parts.push(format!("topics {}", listed(topics.collect())));
-    }
-    if parts.is_empty() {
-        "none".to_owned()
-    } else {
-        parts.join("; ")
-    }
+    connections.join("; ")
 }
 
 #[cfg(test)]
@@ -873,36 +863,56 @@ mod tests {
 
     use manifest::Account;
     use schema::Name;
-    use schema::declaration::{Builder, Grants, Platform};
+    use schema::connection::{Connections, Names};
+    use schema::declaration::{Builder, Platform};
+    use schema::interface::database::WRITE;
+    use schema::interface::filesystem::PREOPENS;
+    use schema::interface::kernel::PROGRAMS;
+    use schema::interface::sockets::TYPES;
     use schema::kernel::Status;
+    use schema::native::{DATABASE, KERNEL};
     use schema::provider::{Change, Resource, Update};
     use schema::test::{CLOUD, GUEST, LAPTOP, SITE, cache_key};
 
-    use super::{Late, addresses, changes, reached, unsafe_granted};
+    use super::{Late, addresses, changes, connected, unconfined};
     use crate::deploy::Observed;
     use crate::line::{Line, Mark};
 
     #[test]
-    fn a_plan_that_grants_unsafe_warns() {
+    fn a_plan_that_connects_a_component_to_its_host_warns() {
         let running = schema::test::declaration();
-        let mut declaration = running.clone();
-        let site = declaration.components.get_mut(&SITE).expect("site");
-        site.instance.grants.r#unsafe = true;
-        let warned = Line::warning("`site` is granted `unsafe`: it can do anything its hosts can");
-        assert_eq!(unsafe_granted(Some(&running), &declaration), [warned]);
-        assert_eq!(unsafe_granted(Some(&declaration), &declaration), Vec::new());
+        let warned =
+            "`site` reaches its hosts' programs or files: it can do anything its hosts can";
+        for (interface, name, warns) in [
+            (PROGRAMS, "nix", true),
+            (PREOPENS, "/", true),
+            (PREOPENS, "/state", false),
+            (TYPES, "*", false),
+        ] {
+            let mut declaration = running.clone();
+            let site = declaration.components.get_mut(&SITE).expect("site");
+            let names = name.parse::<Names>().expect("names");
+            site.instance.connections = Connections::default().with(interface, KERNEL, [names]);
+            let warnings = if warns {
+                vec![Line::warning(warned)]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(unconfined(Some(&running), &declaration), warnings, "{name}");
+            assert_eq!(unconfined(Some(&declaration), &declaration), Vec::new());
+        }
     }
 
     #[test]
-    fn a_plan_shows_unsafe_before_every_other_grant() {
-        let grants = Grants {
-            r#unsafe: true,
-            state: true,
-            http: vec!["api.github.com".parse().expect("an authority")],
-            ..Grants::default()
-        };
-        let shown = "unsafe; state; http api.github.com";
-        assert_eq!(reached(&grants), shown);
+    fn a_plan_shows_each_interface_its_component_and_its_names() {
+        let names = |names: &str| names.parse::<Names>().expect("names");
+        let connections = Connections::default()
+            .with(PROGRAMS, KERNEL, [Names::ALL])
+            .with(WRITE, DATABASE, [names("notes.*"), names("tags.v1")]);
+        let shown = "locket:database/write of database for notes.*, tags.v1; \
+                     locket:kernel/programs of kernel";
+        assert_eq!(connected(&connections), shown);
+        assert_eq!(connected(&Connections::default()), "none");
     }
 
     #[test]

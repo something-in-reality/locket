@@ -1,5 +1,5 @@
 memory = "64 MiB"
 runs = ["account"]
 
-[grants]
-http = ["api.github.com"]
+[connect]
+"http/client" = ["api.github.com"]

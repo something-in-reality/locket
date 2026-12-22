@@ -9,11 +9,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use identity::{Purpose, Root, Seed};
+use identity::{NIX_CACHE, Root, Seed};
 
+use crate::connection::Connections;
 use crate::declaration::{
-    Builder, Built, Component, Declaration, Forward, Grants, Host, Instance, Platform, Source, Tls,
-    World,
+    Builder, Built, Component, Declaration, Forward, Host, Instance, Platform, Source, Tls, World,
 };
 use crate::interface::http::HANDLER as HTTP_HANDLER;
 use crate::kernel::{State, Status};
@@ -89,7 +89,10 @@ pub fn path(name: &str) -> StorePath {
 pub fn cache_key(host: &Name) -> CacheKey {
     let nix = Name::from_static("nix");
     let seed = root(0).child(&LOCKET).child(host).component(&nix);
-    CacheKey::of(format!("{LOCKET}-{host}"), &seed.derive(Purpose::NixCache))
+    CacheKey::of(
+        format!("{LOCKET}-{host}"),
+        &seed.named_ed25519_key(NIX_CACHE),
+    )
 }
 
 /// Returns the key with which the command of the canonical locket signs what it copies to a
@@ -97,7 +100,8 @@ pub fn cache_key(host: &Name) -> CacheKey {
 #[must_use]
 pub fn operator_key() -> CacheKey {
     let seed = root(0).child(&LOCKET).child(&crate::OPERATOR);
-    let secret = seed.component(&native::KERNEL).derive(Purpose::NixCache);
+    let kernel = seed.component(&native::KERNEL);
+    let secret = kernel.named_ed25519_key(NIX_CACHE);
     CacheKey::of(format!("{LOCKET}-{}", crate::OPERATOR), &secret)
 }
 
@@ -146,7 +150,7 @@ pub fn declaration() -> Declaration {
                 exports: vec![HTTP_HANDLER],
             },
             settings: BTreeMap::new(),
-            grants: Grants::default(),
+            connections: Connections::default(),
             memory: Some(MEMORY),
         },
         hosts: vec![CLOUD],
@@ -155,7 +159,7 @@ pub fn declaration() -> Declaration {
         sealed: BTreeMap::new(),
     };
     components.insert(SITE, site);
-    components.extend(native::components(&every));
+    components.extend(native::components(&every, &[SITE]));
     Declaration {
         locket: LOCKET,
         serial: 1,

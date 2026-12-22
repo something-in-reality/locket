@@ -99,7 +99,7 @@ pub(crate) enum Refusal {
         /// The path.
         path: StorePath,
     },
-    /// The key that `locket:kernel/identity` derived is not an ed25519 key's 32 bytes.
+    /// The key that `locket:key` derived is not an ed25519 key's 32 bytes.
     #[error("the derived key is not an ed25519 key")]
     Keyless,
     /// The program writing a NAR ended without its result.

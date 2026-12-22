@@ -79,8 +79,10 @@ pub(crate) async fn handle(
             let (append, streams) = peer::value::<Forwarded<Append>>(message)?;
             spoken(&speaker, &append.author)?;
             let member = primary()?;
-            let batch = bodies(append.request.batch, streams)?;
-            Ok(appending(member, append.author, batch, serial))
+            let Append { topic, puts } = append.request;
+            let topic = topic.parse()?;
+            let batch = bodies(puts, streams)?;
+            Ok(appending(member, append.author, topic, batch, serial))
         }
         Subscribe::FUNCTION => {
             let (subscribe, _) = peer::value::<Forwarded<Subscribe>>(message)?;
@@ -94,16 +96,20 @@ pub(crate) async fn handle(
             let (read, _) = peer::value::<Forwarded<Read>>(message)?;
             spoken(&speaker, &read.author)?;
             let member = primary()?;
-            let hash = read.request.hash;
-            Ok(streamed(member.read(read.author, hash).await, serial))
+            let Read { topic, hash } = read.request;
+            let topic: TopicName = topic.parse()?;
+            Ok(streamed(
+                member.read(read.author, &topic, hash).await,
+                serial,
+            ))
         }
         function => Err(refused(&format!("`database` has no function `{function}`"))),
     }
 }
 
-/// Handles `message`, the values of the request `function` of `locket:database/database`, as an
-/// operation of `client`: an [`Append`], whose bodies are the message's streams in order, a
-/// [`Subscribe`] or a [`Read`].
+/// Handles `message`, the values of the request `function` of `locket:database/read` or
+/// `locket:database/write`, as an operation of `client`: an [`Append`], whose bodies are the
+/// message's streams in order, a [`Subscribe`] or a [`Read`].
 ///
 /// # Errors
 ///
@@ -116,8 +122,9 @@ pub(crate) async fn operation(
     let Message { value, streams } = message;
     match function {
         Append::FUNCTION => {
-            let Append { batch } = schema::decode(&value)?;
-            let appended = client.append(bodies(batch, streams)?).await?;
+            let Append { topic, puts } = schema::decode(&value)?;
+            let topic: TopicName = topic.parse()?;
+            let appended = client.append(&topic, bodies(puts, streams)?).await?;
             Ok(Message::from(schema::encode(&appended)))
         }
         Subscribe::FUNCTION => {
@@ -134,8 +141,9 @@ pub(crate) async fn operation(
             })
         }
         Read::FUNCTION => {
-            let Read { hash } = schema::decode(&value)?;
-            let contents = client.read(&hash).await?;
+            let Read { topic, hash } = schema::decode(&value)?;
+            let topic: TopicName = topic.parse()?;
+            let contents = client.read(&topic, &hash).await?;
             Ok(Message {
                 value: schema::encode(&()),
                 streams: vec![contents],
@@ -215,17 +223,18 @@ fn streamed(contents: Result<Contents>, serial: u64) -> Message {
     }
 }
 
-/// Returns the response of the append of `batch` by `author` that `member` performs: a stream
-/// that carries [`Appending::Stored`] as each part of its bodies is stored, then its answer,
+/// Returns the response of the append of `batch` to `topic` by `author` that `member` performs: a
+/// stream that carries [`Appending::Stored`] as each part of its bodies is stored, then its answer,
 /// refused by the declaration of `serial`.
 fn appending(
     member: Arc<Member>,
     author: Principal,
+    topic: TopicName,
     batch: Vec<Put<Contents>>,
     serial: u64,
 ) -> Message {
     let (stored, storing) = watch::channel(());
-    let appended = async move { member.append(author, batch, &stored).await }.boxed();
+    let appended = async move { member.append(author, &topic, batch, &stored).await }.boxed();
     let frames = futures::stream::unfold(Some((appended, storing)), move |appending| async move {
         let (mut appended, mut storing) = appending?;
         tokio::select! {

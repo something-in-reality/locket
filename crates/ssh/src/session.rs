@@ -505,7 +505,7 @@ impl AsyncRead for Threaded {
 mod tests {
     use std::assert_matches;
 
-    use identity::{Locket, Name, Purpose, Root, Seed};
+    use identity::{Locket, Name, Root, SSH_HOST, Seed};
     use russh::server::{self, Auth, ChannelOpenHandle, VerifiedPublicKey};
     use russh::{ChannelId, Sig};
     use ssh_key::PrivateKey;
@@ -532,11 +532,8 @@ mod tests {
 
     /// Returns the host key that [`SHELL`] on `host` derives, as the host's sshd reads it.
     fn host_key(locket: &Seed<Locket>, host: &Name) -> PrivateKey {
-        let scalar = locket
-            .child(host)
-            .component(&SHELL)
-            .derive(Purpose::SshHost);
-        let key = p256::ecdsa::SigningKey::from_slice(scalar.as_slice()).expect("a scalar");
+        let shell = locket.child(host).component(&SHELL);
+        let key = shell.named_p256_key(SSH_HOST);
         let point = key.verifying_key().to_sec1_point(false);
         let Ok(EcdsaPublicKey::NistP256(public)) =
             EcdsaPublicKey::from_sec1_bytes(point.as_bytes())

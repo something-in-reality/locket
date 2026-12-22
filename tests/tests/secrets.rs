@@ -17,7 +17,7 @@ use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET};
 use schema::{Hostname, Name};
 use tests::guests::probe::Open;
 use tests::vendors::PROJECT;
-use tests::{Builder, Exit, KeyAction, PLAIN, Sim, VM, Verb, app, each_seed, guested, locket};
+use tests::{Builder, Exit, KeyAction, Sim, VM, Verb, app, each_seed, guested, locket, probing};
 
 /// The component that places a NixOS host's sealed files.
 const NIXOS: Name = Name::from_static("nixos");
@@ -41,8 +41,8 @@ const TOKEN: &str = "buckets/backups/token";
 /// The project number of the Google stand-in's project, which IAM uses to name it.
 const NUMBER: &str = "123456789";
 
-/// Returns a builder of the canonical locket in which `cloud` reads the module secret `resend-key`, sealed
-/// as `re_1`, and alice's `token`, sealed as `alice_1`.
+/// Returns a builder of the canonical locket in which `cloud` reads the module secret `resend-key`,
+/// sealed as `re_1`, and alice's `token`, sealed as `alice_1`.
 fn secrets() -> Builder {
     Sim::builder(locket())
         .write(RESEND_KEY, "re_1")
@@ -412,12 +412,13 @@ fn open() -> Open {
 #[test]
 fn an_item_sealed_by_a_declaration_alone_opens_only_for_its_component_on_its_host() {
     each_seed(async || {
-        let mut probing = locket();
-        probing.apps.insert(PROBE, app([CLOUD, GUEST], []));
-        probing.apps.insert(OTHER, app([CLOUD], []));
-        let sim = Sim::builder(probing)
-            .app("github:test/probe", "probe", PLAIN)
-            .app("github:test/other", "probe", PLAIN)
+        let mut placed = locket();
+        placed.apps.insert(PROBE, app([CLOUD, GUEST], []));
+        placed.apps.insert(OTHER, app([CLOUD], []));
+        let opens = probing(&format!("\"key/open\" = [\"{ITEM}\"]"));
+        let sim = Sim::builder(placed)
+            .app("github:test/probe", "probe", &opens)
+            .app("github:test/other", "probe", &opens)
             .start()
             .await;
         let cloud = schema::test::root(sim.seed()).child(&LOCKET).child(&CLOUD);

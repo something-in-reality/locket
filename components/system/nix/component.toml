@@ -1,6 +1,11 @@
 memory = "64 MiB"
 runs = ["builder"]
 
-[grants]
-unsafe = true
-topics = { "locket.build.v3" = "write" }
+[connect]
+"database/read" = ["locket.build.v3"]
+"database/write" = ["locket.build.v3"]
+"filesystem/preopens" = ["/"]
+"kernel/host" = ["*"]
+"kernel/programs" = ["*"]
+"key/derive" = ["nix-cache"]
+"nix/peer" = ["*"]

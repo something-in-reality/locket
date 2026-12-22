@@ -1,6 +1,7 @@
 //! Linking: each function of an interface a component imports is defined, using only the
-//! component's type, as a host function that sends the request to the target of the import's
-//! route ([`Routed`]). On the export side, the named function is called in the exporter's store.
+//! component's type, as a host function that sends the request to the component the import is
+//! connected to ([`Connected`]). On the export side, the named function is called in the exporter's
+//! store.
 //!
 //! A request is sent as a [`Message`](crate::Message): its values encoded as postcard
 //! ([`codec`]), and a `BoxStream` for each `stream<u8>` among them, which also carries the
@@ -16,7 +17,7 @@ use wasmtime::component::types::{ComponentFunc, ComponentItem, Type};
 use wasmtime::component::{Accessor, Component, Func, Linker, Val};
 use wasmtime::{Engine, bail, format_err};
 
-use crate::inner::Routed;
+use crate::inner::Connected;
 use crate::{Message, codec, pipe};
 
 /// Defines in `linker` each function of `interface`, which `component` imports, as a host
@@ -31,7 +32,7 @@ pub(crate) fn link<T: Send + 'static>(
     linker: &mut Linker<T>,
     component: &Component,
     interface: &Interface,
-    target: Routed,
+    target: Connected,
 ) -> wasmtime::Result<()> {
     let engine = component.engine();
     let ty = component.component_type();
@@ -123,7 +124,7 @@ fn answers(func: &ComponentFunc) -> wasmtime::Result<()> {
 /// Returns an error, which traps the importer, if a value does not match its type.
 async fn request<T: Send + 'static>(
     accessor: &Accessor<T>,
-    target: &Routed,
+    target: &Connected,
     function: &str,
     ty: &ComponentFunc,
     params: &[Val],

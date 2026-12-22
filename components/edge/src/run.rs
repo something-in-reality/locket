@@ -334,7 +334,7 @@ impl Orders {
         if self.account.is_none() {
             let directory = locket::setting::<String>(acme::DIRECTORY)
                 .map_err(|error| Unordered::Setting(acme::DIRECTORY, error))?;
-            let opened = locket::identity::open(edge::ACCOUNT_KEY.to_owned()).await;
+            let opened = locket::key::open::open(edge::ACCOUNT_KEY.to_owned()).await;
             let opened = opened.map_err(|error| Unordered::Item(edge::ACCOUNT_KEY, error))?;
             let pem = opened.ok_or(Unordered::Unsealed(edge::ACCOUNT_KEY))?;
             self.account = Some(acme::account(&directory, &pem).await?);

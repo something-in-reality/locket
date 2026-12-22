@@ -1,4 +1,4 @@
-//! The native components: their names, their worlds, their grants, and the requests they send
+//! The native components: their names, their worlds, their connections, and the requests they send
 //! each other across hosts.
 //!
 //! A native component is code linked into the kernel, declared like any other component with
@@ -7,9 +7,11 @@
 
 use std::collections::BTreeMap;
 
-use crate::declaration::{Component, Envelope, Grants, Instance, Mode, Source, World};
+use crate::connection::{Connections, Names};
+use crate::declaration::{Component, Envelope, Instance, Source, World};
+use crate::interface::{database, http};
 use crate::kernel::{Diagnostic, Status};
-use crate::{Event, Interface, Name};
+use crate::{Event, Interface, Name, TopicName};
 
 /// The kernel, on every host.
 pub const KERNEL: Name = Name::from_static("kernel");
@@ -19,18 +21,23 @@ pub const KERNEL: Name = Name::from_static("kernel");
 pub const DATABASE: Name = Name::from_static("database");
 
 /// Returns each native component by name, as a declaration lists it: on `hosts` and at the
-/// operator's site, with its world and grants.
+/// operator's site, with its world and connections.
 ///
-/// The kernel reads [`Envelope::TOPIC`] and publishes [`Status::TOPIC`] and
-/// [`Diagnostic::TOPIC`].
+/// The kernel reads [`Envelope::TOPIC`] and [`Status::TOPIC`], publishes [`Status::TOPIC`] and
+/// [`Diagnostic::TOPIC`], and sends requests to the `wasi:http/handler` of each of `apps`. Each
+/// instance of the database calls the others through `locket:database/peer`.
+///
+/// # Panics
+///
+/// Panics if a topic of locket's own is not a name, which no topic is.
 #[must_use]
-pub fn components(hosts: &[Name]) -> BTreeMap<Name, Component> {
-    let component = |world: World, grants: Grants| Component {
+pub fn components(hosts: &[Name], apps: &[Name]) -> BTreeMap<Name, Component> {
+    let component = |world: World, connections: Connections| Component {
         instance: Instance {
             source: Source::Native,
             world,
             settings: BTreeMap::new(),
-            grants,
+            connections,
             memory: None,
         },
         hosts: hosts.to_vec(),
@@ -38,18 +45,21 @@ pub fn components(hosts: &[Name]) -> BTreeMap<Name, Component> {
         hostnames: Vec::new(),
         sealed: BTreeMap::new(),
     };
-    let topics = BTreeMap::from([
-        (Envelope::TOPIC, Mode::Read),
-        (Status::TOPIC, Mode::Write),
-        (Diagnostic::TOPIC, Mode::Write),
-    ]);
-    let grants = Grants {
-        topics,
-        ..Grants::default()
+    let named = |topics: [TopicName; 2]| {
+        topics.map(|topic| Names::only(topic.as_str()).expect("a topic is a name"))
     };
+    let read = named([Envelope::TOPIC, Status::TOPIC]);
+    let written = named([Status::TOPIC, Diagnostic::TOPIC]);
+    let mut kernels = Connections::default()
+        .with(database::READ, DATABASE, read)
+        .with(database::WRITE, DATABASE, written);
+    for app in apps {
+        kernels = kernels.with(http::HANDLER, app.clone(), [Names::ALL]);
+    }
+    let peers = Connections::default().with(database::PEER, DATABASE, [Names::ALL]);
     BTreeMap::from([
-        (KERNEL, component(kernel(), grants)),
-        (DATABASE, component(database(), Grants::default())),
+        (KERNEL, component(kernel(), kernels)),
+        (DATABASE, component(database(), peers)),
     ])
 }
 

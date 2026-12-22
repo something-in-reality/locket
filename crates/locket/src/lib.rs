@@ -9,8 +9,8 @@
 //! The types that a component signs, logs or sends are defined in [`schema`], which this crate
 //! re-exports.
 //!
-//! [`database`], [`proc`], [`identity`], [`types`] and [`config`] are the wit-bindgen bindings
-//! of `locket:database/database`, `locket:kernel/proc`, `locket:kernel/identity`,
+//! [`database`], [`programs`], [`key`], [`types`] and [`config`] are the wit-bindgen bindings
+//! of `locket:database`, `locket:kernel/programs`, `locket:key`,
 //! `locket:kernel/types` and `wasi:config/store`. A component's own bindings refer to them with
 //! wit-bindgen's `with` option, so its exports use their types.
 //!
@@ -26,14 +26,14 @@
 //! subscribes to it from its `wasi:cli/run`. Each event is stored as its postcard encoding, and
 //! may carry a body of any size, whose bytes are [`Contents`], written through a [`Writer`].
 //!
-//! A [`Process`] is a program on the host, started through `locket:kernel/proc`;
+//! A [`Process`] is a program on the host, started through `locket:kernel/programs`;
 //! [`Process::output`] runs one to its end.
 //!
 //! [`retry`] runs a round of a component's work again after each transient failure, with
 //! `backon`'s exponential backoff on `wasi:clocks` ([`sleep`]).
 //!
-//! [`filesystem`] opens a directory below the component's preopened directories: `/state`, with
-//! the grant `state`, and `/`, with the grant `unsafe`.
+//! [`filesystem`] opens a directory below the component's preopened directories: `/state`
+//! and `/`, each if the component is connected for it.
 //!
 //! Each operation of this crate fails with its [`Error`], which classifies itself as transient
 //! ([`schema::Transient`]), so that `?` converts it to the WIT's [`schema::Error`] in an export.
@@ -66,9 +66,12 @@ mod bindings {
             package locket:guest;
 
             world guest {
-                import locket:database/database@2.0.0;
-                import locket:kernel/proc@3.0.0;
-                import locket:kernel/identity@3.0.0;
+                import locket:database/read@3.0.0;
+                import locket:database/write@3.0.0;
+                import locket:kernel/programs@3.0.0;
+                import locket:key/derive@1.0.0;
+                import locket:key/open@1.0.0;
+                import locket:key/token@1.0.0;
                 import locket:kernel/host@3.0.0;
                 import wasi:config/store@0.2.0-rc.1;
             }
@@ -83,8 +86,9 @@ mod bindings {
     });
 }
 
-pub use bindings::locket::database::database;
-pub use bindings::locket::kernel::{host, identity, proc};
+pub use bindings::locket::database;
+pub use bindings::locket::kernel::{host, programs};
+pub use bindings::locket::key;
 
 /// `locket:kernel/types`, which a component's bindings take with wit-bindgen's `with`: its `error`
 /// is [`schema::Error`] itself, so an export returns a [`schema::Result`] and `?` converts what it
@@ -183,14 +187,27 @@ where
     value.map(parse).transpose()
 }
 
-impl proc::Command {
+/// A program to run, and how ([`Process::start`]).
+#[derive(Debug, Clone)]
+pub struct Command {
+    /// The program, found on the host's path.
+    pub program: String,
+    /// Its arguments, after its name.
+    pub arguments: Vec<String>,
+    /// Its environment, each a variable's name and value.
+    pub environment: Vec<(String, String)>,
+    /// The directory it runs in, or `None` for the kernel's own.
+    pub directory: Option<String>,
+}
+
+impl Command {
     /// Returns a command that runs `program` with `arguments`, in the kernel's directory and
     /// environment.
     pub fn new(
         program: impl Into<String>,
         arguments: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
-        proc::Command {
+        Command {
             program: program.into(),
             arguments: arguments.into_iter().map(Into::into).collect(),
             environment: Vec::new(),
@@ -203,7 +220,7 @@ impl proc::Command {
 /// writes, from which a failure reports its last lines ([`tail`]).
 const KEPT: usize = 64 * 1024;
 
-/// A program on the host, started through `locket:kernel/proc`: its standard error, and how it
+/// A program on the host, started through `locket:kernel/programs`: its standard error, and how it
 /// ended. [`Process::start`] returns its standard output beside it.
 pub struct Process {
     /// The program.
@@ -228,10 +245,10 @@ impl Process {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Request`] if the program does not start, as `locket:kernel/proc` answers:
-    /// `retry` if it cannot start now.
+    /// Returns [`Error::Request`] if the program does not start, as `locket:kernel/programs`
+    /// answers: `retry` if it cannot start now.
     pub async fn start(
-        command: proc::Command,
+        command: Command,
         stdin: Option<StreamReader<u8>>,
     ) -> Result<(Process, StreamReader<u8>)> {
         let stdin = stdin.unwrap_or_else(|| {
@@ -239,8 +256,18 @@ impl Process {
             drop(input);
             stdin
         });
-        let program = command.program.clone();
-        let (stdout, stderr, status) = proc::run(command, stdin).await?;
+        let Command {
+            program,
+            arguments,
+            environment,
+            directory,
+        } = command;
+        let command = programs::Command {
+            arguments,
+            environment,
+            directory,
+        };
+        let (stdout, stderr, status) = programs::run(program.clone(), command, stdin).await?;
         let process = Process {
             program,
             stderr,
@@ -255,7 +282,7 @@ impl Process {
     /// # Errors
     ///
     /// Returns the errors of [`Process::start`] and [`Process::wait`].
-    pub async fn output(command: proc::Command) -> Result<Vec<u8>> {
+    pub async fn output(command: Command) -> Result<Vec<u8>> {
         let (process, stdout) = Process::start(command, None).await?;
         let (stdout, waited) = futures::join!(stdout.collect(), process.wait());
         waited?;

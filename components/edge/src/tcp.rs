@@ -3,7 +3,7 @@
 //! can be returned. A [`Duplex`] is the same over any pair of streams, such as a connection that
 //! another component carries.
 //!
-//! Only a component with the `sockets` grant opens a socket; the kernel refuses every other.
+//! Only a component connected for `wasi:sockets` opens a socket; the kernel refuses every other.
 
 use std::fmt;
 use std::future::Future;
@@ -40,7 +40,7 @@ impl Listener {
     /// # Errors
     ///
     /// Returns the [`ErrorCode`] of `wasi:sockets` if the component cannot listen on the address:
-    /// its grant does not name the port, or another socket is bound to it.
+    /// it is not connected for sockets, or another socket is bound to it.
     pub(crate) fn bind(address: SocketAddr) -> Result<Listener, ErrorCode> {
         let address = socket_address(address);
         let listen = || -> Result<StreamReader<TcpSocket>, ErrorCode> {

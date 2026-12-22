@@ -1,0 +1,51 @@
+/// The keys. Each component has one key on each host, a child of the host's by the component's
+/// name, and each secret here is derived from it or sealed to it. The kernel holds the key, and
+/// gives the component no more than the secrets it asks for.
+///
+/// Each interface is one permission, so a world says which of the three its component uses, and
+/// each function takes the name its import is limited by first.
+package locket:key@1.0.0;
+
+/// Secrets that no person chooses, derived from the component's key.
+interface derive {
+    use locket:kernel/types@3.0.0.{error};
+
+    /// What a secret is.
+    enum kind {
+        /// An ed25519 key's secret: its 32 bytes, as nix's `nix key generate-secret` makes one.
+        ed25519,
+
+        /// A P-256 key's secret scalar: its 32 bytes.
+        p256,
+
+        /// A password: 64 lowercase hexadecimal digits.
+        password,
+    }
+
+    /// Returns the secret `name` of `kind`, the same at every call. The secrets of two components,
+    /// two hosts, two names or two kinds are unrelated. The command derives the same secrets, so
+    /// the declaration can name the public half of a key.
+    derive: async func(name: string, kind: kind) -> result<list<u8>, error>;
+}
+
+/// The items the declaration seals to the component on this host.
+interface open {
+    use locket:kernel/types@3.0.0.{error};
+
+    /// Returns the item `name`, opened: `none` if the declaration seals no item of that name to the
+    /// component here.
+    ///
+    /// `retry` while the kernel has no declaration, and `reject` for an item that does not open
+    /// under the host's key.
+    open: async func(name: string) -> result<option<list<u8>>, error>;
+}
+
+/// The component's identity to what is outside the locket.
+interface token {
+    use locket:kernel/types@3.0.0.{error};
+
+    /// Returns an OIDC ID token (RFC 7519, ES256) for `audience`, valid an hour: its issuer the
+    /// locket's relay, `https://<relay>`, and its subject the component's principal. A locket that
+    /// states no relay issues no token.
+    token: async func(audience: string) -> result<string, error>;
+}

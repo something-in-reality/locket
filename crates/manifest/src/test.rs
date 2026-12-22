@@ -83,7 +83,7 @@ pub fn guest(options: serde_json::Value) -> Guest {
     serde_json::from_value(options).expect("a guest's options")
 }
 
-/// Returns an app on `hosts` that serves `hostnames`.
+/// Returns an app on `hosts` that serves `hostnames`, connected to nothing.
 #[must_use]
 pub fn app(
     hosts: impl IntoIterator<Item = Name>,
@@ -92,5 +92,6 @@ pub fn app(
     App {
         hosts: hosts.into_iter().collect(),
         hostnames: hostnames.into_iter().collect(),
+        connect: BTreeMap::new(),
     }
 }

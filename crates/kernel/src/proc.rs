@@ -1,6 +1,5 @@
-//! [`Proc`]: the host's programs, and `locket:kernel/proc`, through which a component granted
-//! `unsafe` runs any of them. A component that imports it without the grant does not link
-//! ([`Ungranted`]).
+//! [`Proc`]: the host's programs, and `locket:kernel/programs`, through which a component runs
+//! those it is connected for.
 //!
 //! A program runs with the environment specified by the command and the kernel's `PATH`. Its
 //! standard input is read from the component's stream, and its standard output, standard error
@@ -18,18 +17,31 @@ use bytes::Bytes;
 use futures::future::{BoxFuture, Fuse, FusedFuture as _};
 use futures::stream::BoxStream;
 use futures::{FutureExt as _, StreamExt as _, TryStreamExt as _, stream};
+use schema::interface::kernel::PROGRAMS;
 use schema::kernel::Exit;
 use schema::nix::{LINES, tail};
-use schema::{Error, Transient};
+use schema::{Error, Transient, native};
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader};
 use tokio_util::io::ReaderStream;
 use wasmtime::AsContextMut;
 use wasmtime::component::{Accessor, FutureReader, HasData, Linker, StreamReader};
 
-use crate::bindings::proc::Command;
 use crate::pipe::WriteConsumer;
 use crate::state::State;
 use crate::{bindings, pipe};
+
+/// A program to run, and how.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Command {
+    /// The program, found on the host's path.
+    pub program: String,
+    /// Its arguments, after its name.
+    pub arguments: Vec<String>,
+    /// Its environment, each a variable's name and value.
+    pub environment: Vec<(String, String)>,
+    /// The directory it runs in, or `None` for the kernel's own.
+    pub directory: Option<String>,
+}
 
 /// Runs the host's programs.
 pub trait Proc: Send + Sync + 'static {
@@ -289,38 +301,50 @@ fn exit(status: std::process::ExitStatus) -> io::Result<Exit> {
 /// The return type of `run`.
 type Ran = Result<(StreamReader<u8>, StreamReader<u8>, FutureReader<Exit>), Error>;
 
-/// The error of linking a component that imports `locket:kernel/proc` without the grant
-/// `unsafe`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("`locket:kernel/proc` requires the grant `unsafe`")]
-pub(crate) struct Ungranted;
-
-/// Defines `locket:kernel/proc` in `linker`, backed by the host's programs in each importer's
-/// [`State`]. Only the linker of a component granted `unsafe` defines it.
+/// Defines `locket:kernel/programs` in `linker`, backed by the programs of each importer's
+/// [`State`], for those it is connected for ([`State::admits`]).
 ///
 /// # Errors
 ///
-/// Returns wasmtime's error if `linker` already defines the interface.
+/// Returns wasmtime's error if the interface is already defined.
 pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> {
-    bindings::proc::add_to_linker::<State, Programs>(linker, |state: &mut State| &state.proc)
+    bindings::programs::add_to_linker::<State, Programs>(linker, |state: &mut State| state)
 }
 
-/// `locket:kernel/proc` as linked by bindgen, backed by the host's programs.
+/// `locket:kernel/programs` as linked by bindgen, backed by the host's programs.
 struct Programs;
 
 impl HasData for Programs {
-    type Data<'a> = &'a Arc<dyn Proc>;
+    type Data<'a> = &'a mut State;
 }
 
-impl bindings::proc::Host for &Arc<dyn Proc> {}
+impl bindings::programs::Host for &mut State {}
 
-impl<T> bindings::proc::HostWithStore<T> for Programs {
+impl<T> bindings::programs::HostWithStore<T> for Programs {
     async fn run(
         accessor: &Accessor<T, Self>,
-        command: Command,
-        stdin: StreamReader<u8>,
+        program: String,
+        command: bindings::programs::Command,
+        mut stdin: StreamReader<u8>,
     ) -> wasmtime::Result<Ran> {
-        let proc = accessor.with(|mut access| Arc::clone(access.get()));
+        let proc = accessor.with(|mut access| {
+            let state = access.get();
+            let admitted = state.admits(&PROGRAMS, &native::KERNEL, Some(&program));
+            admitted.map(|()| Arc::clone(&state.proc))
+        });
+        let proc = match proc {
+            Ok(proc) => proc,
+            Err(refused) => {
+                stdin.close_with(accessor)?;
+                return Ok(Err(refused));
+            }
+        };
+        let command = Command {
+            program,
+            arguments: command.arguments,
+            environment: command.environment,
+            directory: command.directory,
+        };
         run(accessor, &*proc, command, stdin)
     }
 }

@@ -2,15 +2,21 @@ package locket:kernel-component;
 
 /// The kernel, native on every host: it reads the declarations and publishes its host's status and
 /// its components' diagnostics through `locket:database`, takes a declaration through
-/// `locket:kernel/host`, serves each component its identity and each component
-/// granted `unsafe` the host's programs, and sends each request a component of its host makes
-/// through `locket:kernel/apps` to the app's `wasi:http/handler`.
+/// `locket:kernel/host`, answers each component's calls for its keys, its directory and the host's
+/// programs, files and network, and sends each request a component of its host makes through
+/// `locket:kernel/apps` to the app's `wasi:http/handler`.
 world kernel {
-    import locket:database/database@2.0.0;
+    import locket:database/read@3.0.0;
+    import locket:database/write@3.0.0;
     import wasi:http/handler@0.3.2;
 
     export locket:kernel/host@3.0.0;
-    export locket:kernel/identity@3.0.0;
-    export locket:kernel/proc@3.0.0;
+    export locket:key/derive@1.0.0;
+    export locket:key/open@1.0.0;
+    export locket:key/token@1.0.0;
+    export locket:kernel/programs@3.0.0;
     export locket:kernel/apps@3.0.0;
+    export wasi:filesystem/preopens@0.3.2;
+    export wasi:sockets/types@0.3.2;
+    export wasi:sockets/ip-name-lookup@0.3.2;
 }

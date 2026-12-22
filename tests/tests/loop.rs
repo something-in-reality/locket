@@ -21,8 +21,8 @@ use tests::guests::prover::Check;
 use tests::guests::prover::bindings::verify::prover::prover::Proof;
 use tests::vendors::{Failing, PROJECT, Vendor as _};
 use tests::{
-    EPOCH, Exit, Fault, Op, PLAIN, Reached, Sim, Workload, app, deploy, each_seed, installed,
-    locket,
+    EPOCH, Exit, Fault, Op, PLAIN, Reached, Sim, VERIFIES, Workload, app, deploy, each_seed,
+    installed, locket,
 };
 
 #[test]
@@ -69,7 +69,7 @@ fn a_request_answers_the_same_on_this_host_or_another() {
             .insert(Name::from_static("client"), app([GUEST], []));
         let sim = Sim::builder(locket)
             .app("github:test/prover", "prover", PLAIN)
-            .app("github:test/client", "verifier", PLAIN)
+            .app("github:test/client", "verifier", VERIFIES)
             .start()
             .await;
         let placed = |component: &str, host| Placement {
@@ -271,8 +271,8 @@ fn hosts_whose_clocks_disagree_by_minutes_deploy_renew_certificates_and_refresh_
     });
 }
 
-/// The changes a run of [`a_locket_converges_once_healed_whatever_changes_were_deployed_under_faults`]
-/// draws.
+/// The changes a run of
+/// [`a_locket_converges_once_healed_whatever_changes_were_deployed_under_faults`] draws.
 const CHANGES: usize = 10;
 
 /// The longest a person waits for a deploy of a change before interrupting it: longer than a

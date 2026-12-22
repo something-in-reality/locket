@@ -7,7 +7,7 @@
 //! The component's run writes sshd's files into its directory, `/state`, which sshd reads at the
 //! path on the host that the kernel gives as the setting `state`:
 //!
-//! - the host key, the P-256 key that `locket:kernel/identity` derives for `ssh-host`, in PKCS #8;
+//! - the host key, the P-256 key that `locket:key` derives for `ssh-host`, in PKCS #8;
 //! - `authorized_keys`, the operator's key, which is the locket's id, for every user;
 //! - `sshd_config`, which admits each user, and root, by that key alone, and opens each session
 //!   through PAM where sshd has it.
@@ -20,9 +20,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bindings::exports::locket::shell::shell::Guest as Shell;
 use bindings::exports::wasi::cli::run::Guest as Run;
+use locket::Command;
 use locket::Process;
-use locket::identity::{self, Purpose};
-use locket::proc::Command;
+use locket::key::derive::{Kind, derive};
+use locket::schema::identity::SSH_HOST;
 use locket::schema::identity::{Id, Locket};
 use locket::schema::{Error, Result, setting};
 use locket::types::Error as Refusal;
@@ -83,7 +84,7 @@ impl Shell for Component {
 /// every user search the directory and read the authorized key. The directory is closed to other
 /// users while the files are written, since a file is created readable by every user.
 async fn write() -> Result<()> {
-    let key = host_key(&identity::derive(Purpose::SshHost).await?)?;
+    let key = host_key(&derive(SSH_HOST.to_owned(), Kind::P256).await?)?;
     let locket: String = locket::setting(setting::LOCKET_ID)?;
     let directory: String = locket::setting(setting::STATE)?;
     let authorized = authorized_keys(&locket)?;
@@ -213,8 +214,8 @@ mod bindings {
             "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
             "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
             "locket:kernel/types@3.0.0": ::locket::types,
-            "locket:kernel/identity@3.0.0": ::locket::identity,
-            "locket:kernel/proc@3.0.0": ::locket::proc,
+            "locket:key/derive@1.0.0": ::locket::key::derive,
+            "locket:kernel/programs@3.0.0": ::locket::programs,
             "wasi:cli/run@0.3.2": generate,
             "locket:shell/shell@2.0.0": generate,
         },

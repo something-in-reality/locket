@@ -17,13 +17,19 @@
 //! Each round first places the host's sealed files, and their token files are kept fresh beside
 //! the rounds ([`system::secrets`]).
 //!
+//! Beside the rounds, it publishes the failures of the host's units ([`failures`]).
+//!
 //! Its setting `CONFIRM_TIMEOUT` is the confirm timeout.
 
 mod command;
+mod failures;
 mod layout;
 mod switch;
 
+use std::pin::pin;
+
 use bindings::exports::wasi::cli::run;
+use futures::future::select;
 use locket::schema::nix::{STORE, Stage, StorePath, SwitchError};
 use locket::schema::{Report, Transient as _};
 use locket::{Process, setting};
@@ -53,7 +59,8 @@ impl run::Guest for Component {
                 period: setting(CONFIRM_TIMEOUT)?,
             })
         };
-        host::run("nixos", platform).await;
+        let switching = pin!(host::run("nixos", platform));
+        select(switching, pin!(failures::publishing())).await;
         Err(())
     }
 }
@@ -249,10 +256,13 @@ mod bindings {
         world: "locket:nixos-component/nixos",
         with: {
             "locket:kernel/types@3.0.0": ::locket::types,
-            "locket:database/database@2.0.0": ::locket::database,
+            "locket:database/types@3.0.0": ::locket::database::types,
+            "locket:database/read@3.0.0": ::locket::database::read,
+            "locket:database/write@3.0.0": ::locket::database::write,
             "locket:kernel/host@3.0.0": ::locket::host,
-            "locket:kernel/identity@3.0.0": ::locket::identity,
-            "locket:kernel/proc@3.0.0": ::locket::proc,
+            "locket:key/open@1.0.0": ::locket::key::open,
+            "locket:key/token@1.0.0": ::locket::key::token,
+            "locket:kernel/programs@3.0.0": ::locket::programs,
             "locket:nix/cache@4.1.0": ::system::store::nix::cache,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,

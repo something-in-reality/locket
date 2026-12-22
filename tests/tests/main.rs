@@ -3,10 +3,11 @@
 
 mod build;
 mod command;
+mod connections;
 mod database;
 mod diff;
 mod edge;
-mod grants;
+mod failures;
 mod kernel;
 mod r#loop;
 mod providers;

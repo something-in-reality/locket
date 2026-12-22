@@ -1,5 +1,5 @@
-//! A component cannot reach anything outside its world: each import the kernel serves reaches
-//! only what the component's grant names.
+//! A component reaches nothing that it is not connected for: each import admits the calls whose
+//! names its connection lists, and no other.
 
 use std::assert_matches;
 use std::collections::BTreeMap;
@@ -9,24 +9,27 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::Method;
-use identity::{Purpose, Seed};
+use identity::{SSH_HOST, Seed};
 use manifest::Locket;
 use p256::ecdsa::Signature;
 use p256::ecdsa::signature::Verifier as _;
 use p256::pkcs8::DecodePrivateKey as _;
-use schema::declaration::{Declaration, Grants};
-use schema::kernel::{Ended, State};
+use schema::connection::{Connections, Names, ROOT};
+use schema::declaration::Declaration;
+use schema::interface::{filesystem, kernel};
+use schema::kernel::Diagnostic;
+use schema::native::KERNEL;
 use schema::test::GUEST;
-use schema::{Hostname, Name, Placement, Principal};
+use schema::{Event as _, Hostname, Name, Placement, Principal};
 use serde_json::json;
 use tests::guests::probe::bindings::wasi::filesystem::types::ErrorCode as FilesystemError;
 use tests::guests::probe::bindings::wasi::http::types::ErrorCode as HttpError;
 use tests::guests::probe::bindings::wasi::sockets::ip_name_lookup::ErrorCode as LookupError;
 use tests::guests::probe::bindings::wasi::sockets::types::ErrorCode as SocketError;
 use tests::guests::probe::{Bind, Connect, Directories, Fetch, ReadFile, Resolve, Token, Write};
-use tests::{Sim, each_seed, granted, hand, locket, placed, probed};
+use tests::{Sim, each_seed, hand, locket, placed, probed, probing};
 
-/// The component that runs sshd, which is granted `unsafe`.
+/// The component that runs sshd, a program of its host.
 const SHELL: Name = Name::from_static("shell");
 
 /// The file in which `shell` writes sshd's host key, in its directory.
@@ -44,19 +47,17 @@ const AUDIENCE: &str = "https://sts.example.org";
 /// The hostname of the relay a locket configures to issue its tokens.
 const RELAY: Hostname = Hostname::from_static("relay.example.org");
 
-/// Starts the canonical locket with the app `probe` on `guest`, with `grants` as the lines of
-/// its `[grants]` table.
-async fn started(grants: &str) -> (Sim, Placement) {
-    probed(locket(), GUEST, &granted(grants)).await
+/// Starts the canonical locket with the app `probe` on `guest`, with `connect` as the lines of its
+/// `[connect]` table.
+async fn started(connect: &str) -> (Sim, Placement) {
+    probed(locket(), GUEST, &probing(connect)).await
 }
 
-/// Returns the grants of `component` in `declaration`.
-fn grants<'a>(declaration: &'a mut Declaration, component: &Name) -> &'a mut Grants {
+/// Returns the connections of `component` in `declaration`.
+fn connections<'a>(declaration: &'a mut Declaration, component: &Name) -> &'a mut Connections {
     let component = declaration.components.get_mut(component);
-    &mut component
-        .expect("the component is declared")
-        .instance
-        .grants
+    let component = component.expect("the component is declared");
+    &mut component.instance.connections
 }
 
 /// Returns the probe's `write` of `written` as the file `path`.
@@ -70,7 +71,7 @@ fn write(path: &str) -> Write {
 #[test]
 fn a_filesystem_import_sees_only_the_components_own_directory() {
     each_seed(async || {
-        let (sim, probe) = started("state = true").await;
+        let (sim, probe) = started("\"filesystem/preopens\" = [\"/state\"]").await;
         let operator = sim.operator();
         let given = operator.call(&probe, Directories).await;
         assert_eq!(given, Ok(vec!["/state".to_owned()]));
@@ -87,9 +88,8 @@ fn a_filesystem_import_sees_only_the_components_own_directory() {
     });
 }
 
-// An app cannot be granted `unsafe`, so the probe is granted it by a declaration of its own.
 #[test]
-fn an_app_granted_unsafe_by_a_declaration_alone_reads_any_host_path() {
+fn an_app_connected_for_the_hosts_files_reads_any_path() {
     each_seed(async || {
         let (sim, probe) = started("").await;
         let guest = sim.host(&GUEST);
@@ -98,7 +98,10 @@ fn an_app_granted_unsafe_by_a_declaration_alone_reads_any_host_path() {
         std::fs::write(etc.join("hostname"), "guest").expect("the host's file is written");
         let component = &probe.component;
         hand(&sim, &GUEST, |declaration| {
-            grants(declaration, component).r#unsafe = true
+            let root = Names::only(ROOT).expect("a name");
+            let connections = connections(declaration, component);
+            let connected = std::mem::take(connections);
+            *connections = connected.with(filesystem::PREOPENS, KERNEL, [root]);
         })
         .await;
         let operator = sim.operator();
@@ -114,30 +117,37 @@ fn an_app_granted_unsafe_by_a_declaration_alone_reads_any_host_path() {
     });
 }
 
-// The files refuse a component that imports `locket:kernel/proc` without `unsafe`, so `shell` is
-// stripped of the grant by a declaration of its own.
 #[test]
-fn a_component_stripped_of_unsafe_by_a_declaration_alone_cannot_link_proc() {
+fn a_component_not_connected_for_a_program_does_not_run_it() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let shell = placed(SHELL.as_str(), GUEST);
         hand(&sim, &GUEST, |declaration| {
-            grants(declaration, &SHELL).r#unsafe = false
+            let programs = connections(declaration, &SHELL);
+            programs.0.remove(&kernel::PROGRAMS);
         })
         .await;
-        let failed = sim.state(&shell, |state| matches!(state, State::Replacing(Some(_))));
-        let unlinked = Ended::Link("`locket:kernel/proc` requires the grant `unsafe`".to_owned());
-        assert_eq!(failed.await, State::Replacing(Some(unlinked)));
+        let refused = format!(
+            "permission denied to component:shell@guest: `{}` is not connected to `kernel`",
+            kernel::PROGRAMS
+        );
+        let reported = async || {
+            let mut diagnostics = sim.records(&Diagnostic::TOPIC).await.into_iter();
+            diagnostics.find_map(|record| {
+                let line: Diagnostic = schema::decode(&record.value?).ok()?;
+                (line.component == SHELL && line.line.contains(&refused)).then_some(())
+            })
+        };
+        sim.until(reported).await;
     });
 }
 
-/// The `[grants]` line that grants the probe GitHub's API.
+/// The `[connect]` line that connects the probe for GitHub's API.
 fn github() -> String {
-    format!("http = [\"{GITHUB}\"]")
+    format!("\"http/client\" = [\"{GITHUB}\"]")
 }
 
 #[test]
-fn an_http_request_reaches_only_granted_hosts() {
+fn an_http_request_reaches_only_the_hosts_it_is_connected_for() {
     each_seed(async || {
         let (sim, probe) = started(&github()).await;
         let started = (
@@ -171,7 +181,7 @@ fn sent_to(sim: &Sim, host: &str) -> Vec<SocketAddr> {
 }
 
 #[test]
-fn an_http_request_reaches_no_local_address_its_granted_name_resolves_to() {
+fn an_http_request_reaches_no_local_address_its_name_resolves_to() {
     each_seed(async || {
         let (sim, probe) = started(&github()).await;
         let started = sim.github().requests.clone();
@@ -209,7 +219,7 @@ fn an_http_request_is_sent_to_the_address_its_host_was_checked_at() {
 }
 
 #[test]
-fn an_http_request_reaches_its_granted_authority_over_https_alone() {
+fn an_http_request_reaches_its_authority_over_https_alone() {
     each_seed(async || {
         let (sim, probe) = started(&github()).await;
         let started = sim.github().requests.clone();
@@ -227,9 +237,9 @@ fn an_http_request_reaches_its_granted_authority_over_https_alone() {
 }
 
 #[test]
-fn an_http_grant_of_a_local_address_reaches_nothing() {
+fn an_http_connection_for_a_local_address_reaches_nothing() {
     each_seed(async || {
-        let (sim, probe) = started("http = [\"127.0.0.1:8443\"]").await;
+        let (sim, probe) = started("\"http/client\" = [\"127.0.0.1:8443\"]").await;
         let fetch = Fetch {
             url: "https://127.0.0.1:8443/".to_owned(),
         };
@@ -240,7 +250,7 @@ fn an_http_grant_of_a_local_address_reaches_nothing() {
 }
 
 #[test]
-fn a_component_without_the_sockets_grant_opens_no_socket() {
+fn a_component_not_connected_for_the_network_opens_no_socket() {
     each_seed(async || {
         let (sim, probe) = started("").await;
         let operator = sim.operator();
@@ -265,13 +275,14 @@ fn a_component_without_the_sockets_grant_opens_no_socket() {
 }
 
 #[test]
-fn a_token_carries_the_callers_principal_for_any_audience() {
+fn a_token_carries_the_callers_principal_for_each_audience_it_is_connected_for() {
     each_seed(async || {
         let relayed = Locket {
             relay: Some(RELAY),
             ..locket()
         };
-        let (sim, probe) = probed(relayed, GUEST, &granted("")).await;
+        let audiences = "\"key/token\" = [\"https://sts.example.org\", \"https://other.*\"]";
+        let (sim, probe) = probed(relayed, GUEST, &probing(audiences)).await;
         let operator = sim.operator();
         let key = seed(&sim, &probe).p256_key();
         let guest = sim.host(&GUEST);
@@ -312,18 +323,25 @@ fn a_token_carries_the_callers_principal_for_any_audience() {
             let verified = key.verifying_key().verify(signed.as_bytes(), &signature);
             verified.expect("the key derived for the caller signs its token");
         }
+        let token = Token {
+            audience: "https://third.example.org".to_owned(),
+        };
+        let refused = operator.call(&probe, token).await;
+        let named = "is not connected to `kernel` for `https://third.example.org`";
+        assert_matches!(refused, Err(schema::Error::Reject(refused)) if refused.contains(named));
     });
 }
 
 #[test]
 fn a_locket_that_states_no_relay_issues_no_token() {
     each_seed(async || {
-        let (sim, probe) = started("").await;
+        let (sim, probe) = started("\"key/token\" = [\"*\"]").await;
         let token = Token {
             audience: AUDIENCE.to_owned(),
         };
         let refused = sim.operator().call(&probe, token).await;
-        assert_matches!(refused, Err(schema::Error::Reject(_)));
+        let unissued = |refused: &str| !refused.contains("permission denied");
+        assert_matches!(refused, Err(schema::Error::Reject(refused)) if unissued(&refused));
     });
 }
 
@@ -347,7 +365,7 @@ fn the_shells_host_key_is_the_one_the_client_expects() {
             .await;
         let written = String::from_utf8(written).expect("PEM");
         let written = p256::SecretKey::from_pkcs8_pem(&written).expect("a P-256 key");
-        let derived = seed(&sim, &shell).derive(Purpose::SshHost);
-        assert_eq!(written.to_bytes().as_slice(), derived.as_slice());
+        let derived = seed(&sim, &shell).named_p256_key(SSH_HOST);
+        assert_eq!(written.to_bytes(), derived.to_bytes());
     });
 }

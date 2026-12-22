@@ -1,4 +1,7 @@
-package locket:kernel@4.0.0;
+/// The kernel keeps the major version of 2.0.0: a deploy hands the declaration that installs the
+/// next kernel to the one that runs, through `host`, which answers no other. `host` and `apps`
+/// stay as the root has them.
+package locket:kernel@3.0.0;
 
 /// The types the interfaces of the locket share.
 interface types {
@@ -10,13 +13,17 @@ interface types {
         reject(string),
     }
 
-    /// Who makes a call.
+    /// Who makes a call, as the kernel of its host vouches.
     variant caller {
-        /// A person, or a program with a key of its own that a person has declared.
-        person(string),
-        /// The system of a host, by the host.
-        host(string),
         component(component),
+        user(user),
+    }
+
+    /// A user on a host, such as `alice@laptop`: whatever runs as that user there. `root` is the
+    /// host's own system.
+    record user {
+        user: string,
+        host: string,
     }
 
     /// A component on a host.
@@ -44,9 +51,26 @@ interface programs {
         arguments: list<string>,
         environment: list<tuple<string, string>>,
         directory: option<string>,
+        /// The terminal it runs on, which is then its input, its output and its errors.
+        screen: option<screen>,
     }
 
-    /// Runs `program`, an absolute path, with `stdin`; returns its output, its errors and how it
+    /// How large a terminal is, in characters.
+    record size {
+        columns: u16,
+        rows: u16,
+    }
+
+    /// A terminal for a program to run on.
+    record screen {
+        /// What it understands, as `TERM` names it.
+        kind: string,
+        size: size,
+        /// Each size it takes from then on.
+        sizes: stream<size>,
+    }
+
+    /// Runs `program`, found on the host's path, with `stdin`; returns its output, its errors and how it
     /// ends. Dropping the streams ends it.
     run: async func(program: string, command: command, stdin: stream<u8>)
         -> result<tuple<stream<u8>, stream<u8>, future<exit>>, error>;

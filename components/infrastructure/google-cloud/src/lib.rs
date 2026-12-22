@@ -1,13 +1,12 @@
 //! `google-cloud`: creates machines and buckets in a Google Cloud project.
 //!
 //! It exports `locket:infrastructure/machine` and `locket:infrastructure/bucket`. Its account is a
-//! project, `accounts.google-cloud.<project>`, whose settings name the location where buckets
-//! are created (`Settings`). It calls Google's APIs through `wasi:http/client`, granted the hosts
+//! project, `accounts.google-cloud.<project>`, whose settings name the location where buckets are
+//! created (`Settings`). It calls Google's APIs through `wasi:http/client`, connected for the hosts
 //! listed in `component.toml`, as the service account whose JSON key is stored in the setting
-//! [`TOKEN`]; the service account needs Compute Admin and Storage Admin in each project. It
-//! obtains the service account's access token for each request. A machine is created from the
-//! provision of the request that creates it: its image, as the request's stream, and its host's
-//! credential.
+//! [`TOKEN`]; the service account needs Compute Admin and Storage Admin in each project. It obtains
+//! the service account's access token for each request. A machine is created from the provision of
+//! the request that creates it: its image, as the request's stream, and its host's credential.
 //!
 //! A machine is a Compute Engine instance, `<locket>-<host>`, on the locket's network,
 //! `<locket>`, in auto mode with an MTU of 1500, created before the locket's first machine and

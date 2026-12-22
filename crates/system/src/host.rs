@@ -23,8 +23,8 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use locket::Command;
 use locket::Declared;
-use locket::proc::Command;
 use locket::schema::nix::narinfo::CacheKey;
 use locket::schema::nix::{Stage, StorePath, Switch};
 use locket::schema::{Name, Report, Transient as _};
@@ -405,8 +405,8 @@ impl Switches {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Locket`] if the database cannot respond, or the component has no grant to
-    /// read `locket.switch.v4`.
+    /// Returns [`Error::Locket`] if the database cannot respond, or the component is not connected
+    /// to read `locket.switch.v4`.
     async fn read(host: &Name) -> Result<Switches> {
         Ok(Switches {
             host: host.clone(),
@@ -427,7 +427,7 @@ impl Switches {
     /// # Errors
     ///
     /// Returns [`Error::Locket`] if the database cannot accept it because no member answers,
-    /// or the component has no grant to write `locket.switch.v4`.
+    /// or the component is not connected to write `locket.switch.v4`.
     async fn publish(&mut self, target: &Target, stage: Stage) -> Result<()> {
         let switch = Switch {
             host: self.host.clone(),

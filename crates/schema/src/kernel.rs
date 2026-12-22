@@ -12,7 +12,6 @@ use std::net::IpAddr;
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
-use crate::declaration::Declaration;
 use crate::{Event, Name, TopicName};
 
 include!(concat!(env!("OUT_DIR"), "/kernel/host.rs"));
@@ -53,8 +52,8 @@ impl From<&State> for host::State {
     }
 }
 
-/// How a program that `locket:kernel/proc` ran ended: the `exit` of `locket:kernel/proc`, which
-/// every binding of the WIT takes as this type.
+/// How a program that `locket:kernel/programs` ran ended: the `exit` of `locket:kernel/programs`,
+/// which every binding of the WIT takes as this type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Schema)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 #[cfg_attr(
@@ -117,11 +116,6 @@ impl Event for Status {
 
     fn key(&self) -> Name {
         self.host.clone()
-    }
-
-    /// Returns whether `host` is the host named by `key`: a host may only write its own status.
-    fn writes(_: &Declaration, host: &Name, key: &Name) -> bool {
-        host == key
     }
 }
 

@@ -20,6 +20,7 @@ use schema::Name;
 use serde::de::DeserializeOwned;
 
 mod component;
+mod connect;
 #[cfg(test)]
 mod connections;
 mod declare;
@@ -38,14 +39,16 @@ mod secrets;
 pub mod test;
 
 pub use component::{Class, Component, Definition, Place, Runs};
+pub use connect::{Connect, Import, Missing, Unconnectable};
 pub use declare::{Declared, apps, command, copier};
-pub use error::{Error, Need, Refusal};
+pub use error::{Error, Need};
 pub use evaluated::{Bucket, Evaluation, Flake, Input, Printed, Record, Sealed, System};
 pub use files::{Account, Files, accounts};
 pub use host_file::HostFile;
 pub use locket::{App, BucketOptions, Guest, Host, Locket, Part, Provided, Role, Vendored};
 pub use records::{Addressed, Pending};
-pub use secret::{SecretFile, SecretName, UserName};
+pub use schema::UserName;
+pub use secret::{SecretFile, SecretName};
 pub use secrets::{Note, Secret, Source};
 
 /// The locket `locket` of `files`, with its hosts as nix printed them (`printed`), its apps as nix
@@ -118,7 +121,8 @@ mod tests {
 
     #[test]
     fn invalid_toml_is_refused_at_its_line() {
-        let refused = "memory = \"64 MiB\"\n[grants\nstate = true\n".parse::<Component>();
+        let refused =
+            "memory = \"64 MiB\"\n[connect\n\"kernel/host\" = [\"*\"]\n".parse::<Component>();
         assert_matches!(refused, Err(Error::Syntax { line: 2, .. }));
     }
 }

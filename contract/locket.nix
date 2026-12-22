@@ -3,25 +3,15 @@
   name = "home";
   relay = "relay.example.org";
 
-  # Who may ask for what. The locket's own key signs declarations, and is nobody's here.
-  people.alice = {
-    key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f alice";
-    hosts = [ "*" ];
-    connect."database/read" = [ "*" ];
-    connect."database/write" = [ "*" ];
-  };
-  people.claude = {
-    key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/ claude";
-    hosts = [ "vm" ];
-    connect."database/read" = [ "*" ];
-    connect."database/write" = [ "locket.proposal.*" ];
-  };
-
-  # The machines. One a person installs has no `machine`.
+  # The machines. One a person installs has no `machine`. A user is connected as a component is:
+  # the host vouches for what runs as the user, so a user has no key.
   hosts.laptop = {
     platform = "aarch64-darwin";
     modules = [ "base" ];
-    users = [ "alice" ];
+    users.alice.connect = {
+      "terminal" = [ "alice@*" ];
+      "database/read" = [ "*" ];
+    };
   };
   hosts.vm = {
     platform = "aarch64-linux";
@@ -31,34 +21,30 @@
       disk = "100GiB";
     };
     modules = [ "base" ];
-    users = [ "alice" ];
+    users.alice.connect = {
+      "terminal" = [ "alice@*" ];
+      "database/read" = [ "*" ];
+    };
   };
   hosts.cloud = {
     platform = "aarch64-linux";
     machine.google-cloud = {
       account = "acme";
-      type = "c4a-standard-1";
+      zone = "australia-southeast1-b";
+      machine-type = "c4a-standard-1";
       disk = "50GiB";
     };
     modules = [ "base" ];
+    users.alice = { };
   };
 
-  # What runs where. The database's first host orders the events, and each other keeps a copy.
-  components.database = {
-    hosts = [
-      "cloud"
-      "vm"
-    ];
-    files.google-cloud = {
-      account = "acme";
-      bucket = "files";
-    };
-  };
-  components.builder = {
-    hosts = [ "laptop" ];
-    settings.platforms = "aarch64-darwin aarch64-linux";
-  };
+  # What runs where. The components that every host runs are not listed: the one that switches its
+  # system, and `terminal`.
+  components.database.hosts = [ "cloud" ];
   components.edge.hosts = [ "cloud" ];
+  components.builder.hosts = [ "laptop" ];
+  components.cloudflare.hosts = [ "laptop" ];
+  components.google-cloud.hosts = [ "laptop" ];
 
   # An app is a component from a flake input of its name.
   components.notes = {

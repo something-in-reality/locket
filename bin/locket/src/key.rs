@@ -132,7 +132,10 @@ pub(crate) async fn secret(
         None => within.opened(machine, None).await?.locket.name,
     };
     let root = read(machine)?;
-    let secret = root.child(&locket).child(&host.host).secret(name.as_str());
+    let secret = root
+        .child(&locket)
+        .child(&host.host)
+        .password(name.as_str());
     writeln!(out, "{}", *secret)?;
     out.flush()?;
     Ok(Exit::Converged)

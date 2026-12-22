@@ -2,19 +2,20 @@ package locket:nix-darwin-component;
 
 /// Switches a Mac to the declaration: its `run` follows its kernel's declarations through
 /// `locket:kernel/host`, subscribes to the host's switches on `locket.switch.v4` through
-/// `locket:database`, and publishes each switch there;
-/// fetches what the Mac holds through `locket:kernel/proc` and the builder's `locket:nix/cache`, sets
-/// the profile and starts and observes the activation's launchd job through `locket:kernel/proc`, and
-/// reads the job's output. For each declaration it follows, it first opens the Mac's sealed
-/// files through `locket:kernel/identity` and writes them to `/run/secrets`; it keeps their token
-/// files fresh.
+/// `locket:database`, and publishes each switch there; fetches what the Mac holds through
+/// `locket:kernel/programs` and the builder's `locket:nix/cache`, sets the profile and starts and
+/// observes the activation's launchd job through `locket:kernel/programs`, and reads the job's
+/// output. For each declaration it follows, it first opens the Mac's sealed files through
+/// `locket:key` and writes them to `/run/secrets`; it keeps their token files fresh.
 world nix-darwin {
     import wasi:filesystem/preopens@0.3.2;
     import wasi:config/store@0.2.0-rc.1;
-    import locket:database/database@2.0.0;
+    import locket:database/read@3.0.0;
+    import locket:database/write@3.0.0;
     import locket:kernel/host@3.0.0;
-    import locket:kernel/identity@3.0.0;
-    import locket:kernel/proc@3.0.0;
+    import locket:key/open@1.0.0;
+    import locket:key/token@1.0.0;
+    import locket:kernel/programs@3.0.0;
     import locket:nix/cache@4.1.0;
 
     export wasi:cli/run@0.3.2;

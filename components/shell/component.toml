@@ -1,6 +1,7 @@
 memory = "32 MiB"
 runs = ["nixos", "darwin"]
 
-[grants]
-unsafe = true
-state = true
+[connect]
+"filesystem/preopens" = ["/", "/state"]
+"kernel/programs" = ["*"]
+"key/derive" = ["ssh-host"]

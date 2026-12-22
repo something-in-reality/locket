@@ -1,14 +1,15 @@
 //! The units of this host's software that reach the internet through the proxy
 //! ([`proxy`](crate::proxy)), as the declaration lists them for the host: each unit's token,
-//! derived through `locket:kernel/identity` by the unit's name and written to `egress/<unit>` in
+//! derived through `locket:key` by the unit's name and written to `egress/<unit>` in
 //! the component's state directory, where the unit reads it; the unit a client authenticates as;
 //! and whether the host lists a destination for the unit.
 
 use std::collections::BTreeMap;
 
 use aws_lc_rs::constant_time::verify_slices_are_equal;
-use locket::identity::{self, Purpose};
+use locket::key::derive::{Kind, derive};
 use locket::schema::edge::Destination;
+use locket::schema::identity::egress;
 use locket::schema::{Name, Result};
 
 use crate::proxy::Credentials;
@@ -27,12 +28,12 @@ impl Tokens {
     ///
     /// # Errors
     ///
-    /// Returns the error of `locket:kernel/identity`.
+    /// Returns the error of `locket:key`.
     pub(crate) async fn derive(units: impl IntoIterator<Item = &Name>) -> Result<Tokens> {
         let mut tokens = BTreeMap::new();
         for unit in units {
-            let token = identity::derive(Purpose::Egress(unit.to_string())).await?;
-            tokens.insert(unit.clone(), hex::encode(token));
+            let token = derive(egress(unit), Kind::Password).await?;
+            tokens.insert(unit.clone(), String::from_utf8_lossy(&token).into_owned());
         }
         Ok(Tokens(tokens))
     }

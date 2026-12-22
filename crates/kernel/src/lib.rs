@@ -1,28 +1,26 @@
 //! The kernel: the only native program on a host, and a library used by the command.
 //!
-//! A kernel delivers a request from a principal to the export that a route binds. A request is a
-//! call of one function of an interface: its values, and a `BoxStream` for each stream among
-//! them ([`Message`]). It is handled by an instance's export on this kernel, by a native
-//! component, or by another kernel reached through the kernel's [`net::Endpoint`]. Every request
-//! is admitted in one place, by the declaration. A request from a component is admitted if the
-//! declaration assigns the component and routes its import to the target
-//! ([`Declaration::admits`]). A request from the locket's key is the operator's, the command's,
-//! if its sender is `kernel`, and is admitted; any other sender there is a component at the
-//! operator's site, admitted like any component. The kernel's endpoint accepts connections only
-//! from members: a host listed in the declaration, or the operator's kernel, which is the only
-//! member of a kernel that has no declaration.
-//! The response to a request is the `ok` value of its function's `result<_, error>`, and the
-//! `error` value is the request's error.
+//! A kernel delivers a request from a principal to the component it is connected to. A request is a
+//! call of one function of an interface: its values, and a `BoxStream` for each stream among them
+//! ([`Message`]). It is handled by an instance's export on this kernel, by a native component, or
+//! by another kernel reached through the kernel's [`net::Endpoint`]. Every request is admitted by
+//! one rule, the declaration's. A request from a component is admitted if the declaration places
+//! the component and connects it to the target for the name that is the request's first value
+//! ([`Declaration::admits`]). A request from the locket's key is the operator's, the command's, if
+//! its sender is `kernel`, and is admitted; any other sender there is a component at the operator's
+//! site, admitted like any component. The kernel's endpoint accepts connections only from members:
+//! a host listed in the declaration, or the operator's kernel, which is the only member of a kernel
+//! that has no declaration. The response to a request is the `ok` value of its function's
+//! `result<_, error>`, and the `error` value is the request's error.
 //!
 //! A native component is code in the program that runs the kernel, registered by name
-//! ([`Builder::native`], [`Native`]): an import that the declaration routes to it is linked by
+//! ([`Builder::native`], [`Native`]): an import that the declaration connects to it is linked by
 //! it, and a request whose target is its name is handled by it. The kernel knows no native
-//! component but itself: `locketd`, the command and the tests register `database`. The kernel
-//! also answers its own interface, `locket:kernel/host`, which receives declarations and returns
-//! the ones it has stored, and reaches the database through its own route, as any component does.
-//! `unsafe` is the grant of the host, as `sockets` is the grant of the network: an instance with it
-//! runs any of the host's programs ([`Proc`]) and reads and writes the host's whole filesystem, at
-//! `/`.
+//! component but itself: `locketd`, the command and the tests register `database`. The kernel also
+//! answers its own interface, `locket:kernel/host`, which receives declarations and returns the
+//! ones it has stored, and reaches the database through its own connections, as any component does.
+//! An instance runs the host's programs it is connected for ([`Proc`]), and one connected for the
+//! directory `/` reads and writes the host's whole filesystem.
 //!
 //! A kernel has two inputs: what it runs, and its membership. Its membership is the newest signed
 //! declaration it applies, whether passed to it directly or published on the topic of
@@ -42,34 +40,34 @@
 //! A WebAssembly component is read from the file named by its [`Source`], under the kernel's
 //! release ([`Builder::release`]) or the host's root ([`Directories::root`]), and linked one import
 //! at a time. An import not listed in its world is rejected. The kernel implements `wasi:cli`,
-//! `wasi:clocks`, `wasi:random`, `wasi:filesystem` and `wasi:config` within the component's
-//! grants. `wasi:sockets` is a grant, which only `edge` has: an instance with it reaches the
-//! host's network through wasmtime-wasi, or the kernel's [`Network`] where it was given one, and
-//! every other instance is refused every socket. `locket:kernel/identity` is the kernel's, as is `locket:kernel/proc`, which only an
-//! instance granted `unsafe` links. An interface routed to a registered native
-//! component is linked by it ([`Native::add_to_linker`]). Any other interface is linked to the
-//! target of its route ([`route`]), using only the component's types; a component
-//! that imports an interface it exports reaches its own instance on the host that each request's
-//! first value names. `wasi:http` is carried, not sent: `locket:kernel/apps`, which a kernel
-//! serves to the components of its own host, reaches the `wasi:http/handler` of the app it names,
-//! and an imported `wasi:http/client`, within the component's `http` grant, reaches the exporter
-//! of `wasi:http/client` on its kernel, `edge`.
-//! The kernel has no HTTP client and no TLS.
+//! `wasi:clocks`, `wasi:random` and `wasi:config` for every component. Every other interface it
+//! implements, and every one that another component answers, is refused unless the declaration
+//! connects the component for the call ([`Connections`](schema::connection::Connections)). It
+//! implements `wasi:filesystem`, for the directories a component is connected for; `wasi:sockets`,
+//! over the host's network through wasmtime-wasi, or the kernel's [`Network`] where it was given
+//! one; `locket:key`; and `locket:kernel/programs`. An interface that a registered native component
+//! exports is linked by it ([`Native::add_to_linker`]). Any other interface is linked to the
+//! component it is connected to, using only the importer's types; a component that imports an
+//! interface it exports reaches its own instance on the host that each request's first value names.
+//! `wasi:http` is carried, not sent: `locket:kernel/apps`, which a kernel serves to the components
+//! of its own host, reaches the `wasi:http/handler` of the app it names, and an imported
+//! `wasi:http/client` reaches the component it is connected to on its kernel, `edge`. The kernel
+//! has no HTTP client and no TLS.
 //!
 //! # Instances
 //!
 //! A component runs as one long-lived instance, which handles its requests concurrently, with its
 //! memory limited by the declaration. A guest that computes without awaiting yields its worker to
 //! the runtime at each of wasmtime's epochs, so no instance occupies a worker indefinitely. An
-//! export of `wasi:cli/run` is called once the instance starts. A trap ends the instance, as does
-//! a panic of the kernel's own code while it runs: its requests in flight fail with
+//! export of `wasi:cli/run` is called once the instance starts. A trap ends the instance, as does a
+//! panic of the kernel's own code while it runs: its requests in flight fail with
 //! [`Error::Retry`](schema::Error::Retry), and a new instance starts after a wait that doubles with
 //! each consecutive trap, up to one minute. Each instance draws randomness of its own. When what a
-//! component's instances are created from changes (its source, world, settings, grants or memory),
-//! the component is replaced once its replacement is running: the new instance loads alongside the
-//! old one, which handles every request until then but one for an interface that only the new
-//! world exports, which is refused for now. A failed load is retried with the same backoff as a
-//! trap.
+//! component's instances are created from changes (its source, world, settings, connections or
+//! memory), the component is replaced once its replacement is running: the new instance loads
+//! alongside the old one, which handles every request until then but one for an interface that only
+//! the new world exports, which is refused for now. A failed load is retried with the same backoff
+//! as a trap.
 //!
 //! # Examples
 //!
@@ -102,7 +100,6 @@
 //! ```
 //!
 //! [`Declaration::admits`]: schema::declaration::Declaration::admits
-//! [`route`]: schema::declaration::route
 //! [`Source`]: schema::declaration::Source
 
 use std::collections::BTreeMap;
@@ -144,11 +141,10 @@ mod state;
 mod web;
 mod wire;
 
-pub use bindings::proc::Command;
 pub use bindings::types;
 pub use native::{Handle, Native};
 pub use net::Message;
-pub use proc::{Proc, Process, SystemProc};
+pub use proc::{Command, Proc, Process, SystemProc};
 pub use read::Read;
 pub use sockets::{Connection, Listener, Network};
 pub use state::State;
@@ -171,8 +167,8 @@ pub enum Error {
 /// The directories where a kernel stores its files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Directories {
-    /// The directory that a component granted `unsafe` sees at `/`, and that store paths are
-    /// relative to: `/` on a host.
+    /// The directory that a component connected for the host's files sees at `/`, and that store
+    /// paths are relative to: `/` on a host.
     pub root: PathBuf,
     /// The directory containing each component's `/state`, by component name. The kernel's own
     /// files, including its declaration, are under `kernel`'s directory.
@@ -184,8 +180,8 @@ pub struct Directories {
 #[derive(Clone)]
 pub struct Kernel {
     inner: Arc<Inner>,
-    /// The kernel's own tasks: handling its endpoint's arrivals and its work with the database. They
-    /// are aborted once the last clone is dropped.
+    /// The kernel's own tasks: handling its endpoint's arrivals and its work with the database.
+    /// They are aborted once the last clone is dropped.
     _tasks: Arc<[AbortOnDropHandle<()>]>,
 }
 
@@ -270,8 +266,8 @@ impl Kernel {
     /// # Errors
     ///
     /// Returns the function's `error`. Returns [`schema::Error::Retry`] if the kernel has no
-    /// declaration or the target is unreachable, and [`schema::Error::Reject`] if no route admits
-    /// the request or the response does not match its type.
+    /// declaration or the target is unreachable, and [`schema::Error::Reject`] if the declaration
+    /// does not connect the caller for the request or the response does not match its type.
     pub async fn request<R: Request>(
         &self,
         sender: &Name,
@@ -315,7 +311,7 @@ pub struct Builder {
     /// component's WASI randomness. Taken from the operating system's randomness if none is
     /// given.
     seed: [u8; 32],
-    /// The network that serves `wasi:sockets` to an instance with the `sockets` grant, or `None`
+    /// The network that serves `wasi:sockets` to an instance connected for it, or `None`
     /// for the host's.
     network: Option<Arc<dyn Network>>,
     /// What each [`Read`] of a component is passed to ([`Builder::reads`]).
@@ -372,7 +368,7 @@ impl Builder {
         }
     }
 
-    /// Runs the host's programs, for each component granted `unsafe`, through `proc`.
+    /// Runs the host's programs, for each component connected for them, through `proc`.
     pub fn proc(self, proc: impl Proc) -> Builder {
         Builder {
             proc: Arc::new(proc),
@@ -402,7 +398,7 @@ impl Builder {
         }
     }
 
-    /// Serves `wasi:sockets` to an instance with the `sockets` grant over `network` instead of
+    /// Serves `wasi:sockets` to an instance connected for it over `network` instead of
     /// the host's network, which wasmtime-wasi serves.
     pub fn network(self, network: impl Network) -> Builder {
         Builder {
@@ -434,7 +430,7 @@ impl Builder {
     }
 
     /// Registers the native component `name`, which `new` creates as the kernel starts, from the
-    /// handle through which it reaches the kernel: each import that the declaration routes to
+    /// handle through which it reaches the kernel: each import that the declaration connects to
     /// `name` is linked by it, and each request whose target is `name` is handled by it.
     pub fn native<N: Native>(
         mut self,
@@ -460,12 +456,12 @@ impl Builder {
         engine::create().map_err(Error::Engine)?;
         let (inner, diagnostics) = Inner::start(self).await?;
         let weak = Arc::downgrade(&inner);
-        let routed = own::database(&inner);
+        let database = own::database(&inner);
         let mut tasks = vec![
             tokio::spawn(wire::accept(weak.clone(), inner.endpoint.clone())),
             tokio::spawn(own::read(
                 weak.clone(),
-                routed.clone(),
+                database.clone(),
                 inner.watch_stored(),
             )),
         ];
@@ -474,9 +470,9 @@ impl Builder {
             tasks.push(tokio::spawn(own::publish_status(
                 weak.clone(),
                 inner.changed.clone(),
-                routed.clone(),
+                database.clone(),
             )));
-            let published = own::publish_diagnostics(weak, diagnostics, routed);
+            let published = own::publish_diagnostics(weak, diagnostics, database);
             tasks.push(tokio::spawn(published));
         }
         Ok(Kernel {
