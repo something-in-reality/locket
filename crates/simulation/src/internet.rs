@@ -33,7 +33,7 @@ use wasmtime_wasi::HostWallClock as _;
 use crate::acme::{ACME, Directory};
 use crate::hosts::Hosts;
 use crate::tasks::Tasks;
-use crate::vendors::{Cloudflare, Failures, Github, Google, Vendor as _};
+use crate::vendors::{Cloudflare, Failures, Github, Google, Read, Vendor as _, read};
 
 /// The address that a name served by a stand-in resolves to if no other is configured. It is
 /// in TEST-NET-1 (RFC 5737) and is not a local address. The internet's services listen on it, as
@@ -112,6 +112,26 @@ impl Vendors {
             }),
             acme: Arc::new(acme),
         }
+    }
+
+    /// Returns the vendors' stand-ins, whose accounts contain what `reads` read of them, in order,
+    /// and accept each vendor's token in `tokens`, with the ACME directory `acme`; and each URI,
+    /// without its query, whose response the stand-ins do not model.
+    #[must_use]
+    pub fn observed(
+        acme: Directory,
+        tokens: &BTreeMap<Name, String>,
+        reads: &[Read],
+    ) -> (Vendors, BTreeSet<String>) {
+        let ((cloudflare, github, google), unmodelled) = read::entered(tokens, reads);
+        let vendors = Vendors {
+            dns: Mutex::default(),
+            cloudflare: Mutex::new(cloudflare),
+            google: Mutex::new(google),
+            github: Mutex::new(github),
+            acme: Arc::new(acme),
+        };
+        (vendors, unmodelled)
     }
 
     /// Returns the addresses `name` resolves to on the internet: those configured for it

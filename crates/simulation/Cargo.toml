@@ -59,7 +59,8 @@ fatfs.workspace = true
 # The archive a provider stages a credential's volume in.
 flate2.workspace = true
 tar.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
+# `test-util` pauses the clock of the runtime a simulation runs on.
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "test-util", "time"] }
 # The timer that a stopped machine drops.
 tokio-util = { workspace = true, features = ["rt"] }
 

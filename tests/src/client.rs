@@ -1,5 +1,5 @@
 //! A client on the internet, and the software of a host: connections on the simulation's network
-//! ([`Tcp`]), TLS that trusts the ACME directory's CA ([`Trusted`]), and a held port ([`Held`]).
+//! ([`Tcp`]), and a held port ([`Held`]).
 
 use std::fmt;
 use std::io;
@@ -7,19 +7,14 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use http_body_util::{BodyExt as _, Full};
-use hyper_util::rt::TokioIo;
-use rustls::client::WebPkiServerVerifier;
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use http_body_util::Full;
+use rustls::client::danger::ServerCertVerifier;
 use rustls::pki_types::pem::PemObject as _;
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{DigitallySignedStruct, RootCertStore, SignatureScheme};
-use simulation::acme::{Any, client, provider};
+use rustls::pki_types::{CertificateDer, ServerName};
+use simulation::acme::{Any, client};
+use simulation::client::{Trusted, exchange};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio_rustls::TlsConnector;
-use tokio_util::task::AbortOnDropHandle;
-
-use crate::EPOCH;
 
 /// Returns the first certificate of the PEM `chain`.
 ///
@@ -31,27 +26,6 @@ pub fn leaf(chain: &str) -> CertificateDer<'static> {
     first
         .expect("a chain holds a certificate")
         .expect("a chain is PEM")
-}
-
-/// Sends `request` over `io` using HTTP/1.1 and returns the response. The connection is served
-/// until the response is read.
-async fn exchange<T>(
-    io: T,
-    request: http::Request<Full<Bytes>>,
-) -> io::Result<http::Response<Bytes>>
-where
-    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
-    let handshake = hyper::client::conn::http1::handshake(TokioIo::new(io)).await;
-    let (mut sender, connection) = handshake.map_err(io::Error::other)?;
-    let _serving = AbortOnDropHandle::new(tokio::spawn(connection));
-    let response = sender
-        .send_request(request)
-        .await
-        .map_err(io::Error::other)?;
-    let (parts, body) = response.into_parts();
-    let body = body.collect().await.map_err(io::Error::other)?.to_bytes();
-    Ok(http::Response::from_parts(parts, body))
 }
 
 /// Returns the ClientHello a client sends for `name`.
@@ -68,61 +42,6 @@ pub fn client_hello(name: &str) -> Vec<u8> {
         .write_tls(&mut hello)
         .expect("the ClientHello is written");
     hello
-}
-
-/// A verifier that trusts the stand-in's CA at the time a simulation begins, [`EPOCH`].
-#[derive(Debug)]
-pub(crate) struct Trusted(Arc<WebPkiServerVerifier>);
-
-impl Trusted {
-    /// Creates a verifier that trusts `ca`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if rustls does not accept `ca` as a root.
-    pub(crate) fn new(ca: &CertificateDer<'static>) -> Trusted {
-        let mut roots = RootCertStore::empty();
-        roots.add(ca.clone()).expect("the CA is a root");
-        let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider());
-        Trusted(verifier.build().expect("a verifier"))
-    }
-}
-
-impl ServerCertVerifier for Trusted {
-    fn verify_server_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        intermediates: &[CertificateDer<'_>],
-        server_name: &ServerName<'_>,
-        ocsp_response: &[u8],
-        _: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        let at = UnixTime::since_unix_epoch(EPOCH);
-        self.0
-            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, at)
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        self.0.verify_tls12_signature(message, cert, dss)
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        self.0.verify_tls13_signature(message, cert, dss)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.0.supported_verify_schemes()
-    }
 }
 
 /// A port of a host's loopback address that a test holds ([`Sim::hold`]), until it is dropped.

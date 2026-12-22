@@ -27,7 +27,7 @@ use aws_lc_rs::digest::{SHA256, digest};
 use manifest::{Locket, Printed, System};
 use parking_lot::Mutex;
 use schema::Name;
-use schema::declaration::Platform;
+use schema::declaration::{Built, Declaration, Platform};
 use schema::nix::StorePath;
 use schema::nix::narinfo::{CacheKey, Hash, NarInfo};
 use serde_json::json;
@@ -150,6 +150,37 @@ impl Nix {
     /// knows.
     pub fn instantiate(&self, system: &System) {
         instantiate(&mut self.state.lock(), system);
+    }
+
+    /// Puts in each store what the hosts have once they run `declaration`: each host's system and
+    /// apps, and on the builder of each platform the derivations it builds, with their outputs.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of a file that cannot be written.
+    pub fn declared(&self, declaration: &Declaration) -> io::Result<()> {
+        let state = &mut *self.state.lock();
+        for host in declaration.hosts.keys() {
+            let outputs = |built: &Built| [built.path.clone(), built.derivation.path.clone()];
+            let held = declaration.holds(host).map(|built| built.path.clone());
+            let builds = declaration.builds(host).flat_map(outputs);
+            for built in declaration.holds(host) {
+                let system = declaration.hosts[host].system.as_ref() == Some(built);
+                let content = match system {
+                    true => Content::System,
+                    false => Content::App(self.files.component(&built.path)),
+                };
+                state.contents.insert(built.path.clone(), content);
+                let derivation = &built.derivation.path;
+                state
+                    .contents
+                    .insert(derivation.clone(), Content::Derivation);
+                state.outputs.insert(derivation.clone(), built.path.clone());
+            }
+            let paths: Vec<StorePath> = held.chain(builds).collect();
+            add(state, host, paths)?;
+        }
+        Ok(())
     }
 
     /// Records each derivation of `printed`, the output of `#locket`, and the files of each app.
@@ -298,10 +329,12 @@ impl Nix {
         state.roots.remove(machine);
     }
 
-    /// Returns the system of the image that the machine of `host` is created from, and puts it
-    /// in the machine's store, which is realised once the host starts ([`Nix::root`]).
-    pub(crate) fn image(&self, host: &Name) -> StorePath {
-        let system = path(&format!("system-{host}-0"));
+    /// Returns `system`, or the system of the image that the machine of `host` is created from if
+    /// it is `None`, and puts it in the machine's store, which is realised once the host starts
+    /// ([`Nix::root`]).
+    pub(crate) fn booted(&self, host: &Name, system: Option<&StorePath>) -> StorePath {
+        let image = || path(&format!("system-{host}-0"));
+        let system = system.cloned().unwrap_or_else(image);
         let mut state = self.state.lock();
         state.contents.insert(system.clone(), Content::System);
         let store = state.stores.entry(host.clone()).or_default();

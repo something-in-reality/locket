@@ -16,9 +16,11 @@ use serde_json::{Value, json};
 
 pub(crate) use failing::Refusal;
 pub use failing::{Failed, Failing, Failures};
+pub use read::Read;
 
 mod failing;
 mod google;
+pub(crate) mod read;
 
 /// The name of the zone in the Cloudflare account.
 pub const ZONE: &str = "example.org";
@@ -422,10 +424,20 @@ impl Cloudflare {
         Some(answer(StatusCode::BAD_REQUEST, &refused))
     }
 
+    /// Returns an id that no record has.
+    fn unused(&mut self) -> String {
+        loop {
+            self.next += 1;
+            let id = format!("r{}", self.next);
+            if self.records.iter().all(|record| record["id"] != *id) {
+                return id;
+            }
+        }
+    }
+
     /// Adds a record to [`ZONE`] with the comment `comment`.
     pub fn add(&mut self, kind: &str, name: &str, content: &str, comment: Option<&str>) {
-        self.next += 1;
-        let id = format!("r{}", self.next);
+        let id = self.unused();
         let record = json!({ "id": id, "zone_id": "z1", "type": kind, "name": name, "content": content, "ttl": 1, "comment": comment });
         self.records.push(record);
     }
@@ -568,9 +580,8 @@ impl Cloudflare {
                 if let Some(refused) = self.refused(zone, None, &written) {
                     return refused;
                 }
-                self.next += 1;
                 let mut record = written.clone();
-                record["id"] = json!(format!("r{}", self.next));
+                record["id"] = json!(self.unused());
                 record["zone_id"] = json!(zone);
                 self.records.push(record.clone());
                 ok(record)

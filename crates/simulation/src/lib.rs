@@ -9,13 +9,14 @@
 //! its own loopback, and the internet's services answer at [`SERVICES`] over TLS from the ACME
 //! directory's CA. A name resolves as the records that the locket's providers wrote give it.
 //!
-//! A simulation runs on tokio's clock ([`Paused`]). On a runtime of one thread whose clock is
+//! A simulation runs on tokio's clock ([`Paused`]). On the runtime of [`run()`], whose clock is
 //! paused and whose randomness is drawn from a seed, it is a function of its [`Parts`]: each key
 //! derives from [`Parts::root`], and the vendors' failures and each component's randomness from
 //! [`Parts::seed`].
 
 pub mod acme;
 mod bodies;
+pub mod client;
 mod clock;
 mod error;
 mod hosts;
@@ -24,16 +25,18 @@ pub mod machine;
 mod nix;
 mod programs;
 mod release;
+mod runtime;
 mod tasks;
 pub mod vendors;
 
 pub use bodies::Bodies;
 pub use clock::Paused;
 pub use error::{Error, Result};
-pub use hosts::{Applied, Endpoints, Hosts, Parts};
+pub use hosts::{Applied, Endpoints, Hosts, Installed, Parts};
 pub use internet::{Dns, Net, Reach, SERVICES, Vendors};
 pub use machine::Machine;
 pub use nix::{Files, Nix};
 pub use programs::Programs;
-pub use release::{components, release};
+pub use release::{components, connect, release};
+pub use runtime::run;
 pub use tasks::Tasks;

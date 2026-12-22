@@ -2,22 +2,28 @@
 //! started, lost and recreated, and the operator's kernels beside them.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{IpAddr, Ipv4Addr};
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use bytes::Bytes;
 use database::Database;
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
+use http_body_util::Full;
 use identity::{Credential, EndpointId, RelayUrl, Root, SecretKey, Seed};
 use kernel::{Directories, Kernel};
 use parking_lot::Mutex;
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
+use rustls::pki_types::ServerName;
 use schema::declaration::{Component, Declaration, Platform};
 use schema::nix::StorePath;
 use schema::{Name, native};
+use tokio_rustls::TlsConnector;
+use wasmtime_wasi::HostWallClock as _;
 
 use crate::bodies::Bodies;
 use crate::clock::Paused;
@@ -27,6 +33,7 @@ use crate::machine::Machine;
 use crate::nix::Nix;
 use crate::programs::Programs;
 use crate::tasks::Tasks;
+use crate::{acme, client};
 
 /// The directories every host's image contains, which the release's components read and write.
 const IMAGE: [&str; 7] = [
@@ -94,6 +101,7 @@ pub struct Hosts {
     clock: Paused,
     skew: Duration,
     nix: Nix,
+    installed: BTreeMap<Name, Installed>,
     internet: Internet,
     machines: Mutex<BTreeMap<Name, Machine>>,
     /// The store in which each host's `database` keeps bodies, in place of its disk.
@@ -112,6 +120,17 @@ impl std::fmt::Debug for Hosts {
             .field("running", &self.running.lock().keys().collect::<Vec<_>>())
             .finish_non_exhaustive()
     }
+}
+
+/// A machine that exists when a simulation begins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Installed {
+    /// Its platform.
+    pub platform: Platform,
+    /// The system it runs and boots.
+    pub system: Option<StorePath>,
+    /// Its IP addresses, if they are known.
+    pub addresses: BTreeSet<IpAddr>,
 }
 
 /// The parts that a simulation's hosts are created from.
@@ -135,6 +154,9 @@ pub struct Parts {
     pub skew: Duration,
     /// The nix that every host and the command run.
     pub nix: Nix,
+    /// The machines that exist when the simulation begins, by host. Any other host's machine is
+    /// created from its image, for the platform the files give the host.
+    pub installed: BTreeMap<Name, Installed>,
     /// The vendors and the ACME directory.
     pub vendors: Arc<Vendors>,
     /// The network that serves `wasi:sockets`.
@@ -194,6 +216,7 @@ impl Hosts {
             clock: parts.clock,
             skew: parts.skew,
             nix: parts.nix,
+            installed: parts.installed,
             internet: Internet {
                 vendors: parts.vendors,
                 hosts: me.clone(),
@@ -263,13 +286,18 @@ impl Hosts {
     }
 
     /// Returns the machine of `host`. The machine is created on first use, running the system of
-    /// its image.
+    /// its image if it is not one of [`Parts::installed`].
     #[must_use]
     pub fn machine(&self, host: &Name) -> Machine {
         let mut machines = self.machines.lock();
         let machine = machines.entry(host.clone()).or_insert_with(|| {
-            let (system, root) = (self.nix.image(host), self.directories(host).root);
-            let platform = self.nix.locket().hosts.get(host).map(|host| host.platform);
+            let installed = self.installed.get(host);
+            let system = installed.and_then(|machine| machine.system.as_ref());
+            let (system, root) = (self.nix.booted(host, system), self.directories(host).root);
+            let configured = || self.nix.locket().hosts.get(host).map(|host| host.platform);
+            let platform = installed
+                .map(|machine| machine.platform)
+                .or_else(configured);
             let nixos = platform != Some(Platform::Aarch64Darwin);
             Machine::new(
                 host.clone(),
@@ -410,12 +438,16 @@ impl Hosts {
 
     /// Returns the IP addresses of the machine of `host`. For a machine created by a vendor's
     /// stand-in, this is the address the stand-in lists for it. For a machine installed by a
-    /// person, it is the address in [`INSTALLED`] whose low 17 bits are taken from the first bytes
+    /// person, they are those of [`Parts::installed`], or the address in [`INSTALLED`] whose low 17 bits are taken from the first bytes
     /// of the endpoint id derived from the host's credential.
     #[must_use]
     pub fn addresses(&self, host: &Name) -> BTreeSet<IpAddr> {
         let instance = format!("{}-{host}", self.locket);
         let listed = self.internet.vendors.google.lock().address(&instance);
+        let installed = self.installed.get(host).map(|machine| &machine.addresses);
+        if let (None, Some(known)) = (listed, installed.filter(|known| !known.is_empty())) {
+            return known.clone();
+        }
         let address = listed.unwrap_or_else(|| {
             let id = EndpointId::from(self.credential(host).seed().id());
             let [a, b, c, ..] = *id.as_bytes();
@@ -433,6 +465,35 @@ impl Hosts {
             place: place.to_owned(),
             vendors: Arc::clone(&self.internet.vendors),
         }
+    }
+
+    /// Sends `request` over HTTPS as a client on the internet at `place` ([`Net::place`]), and
+    /// returns the response: resolves the name in the request's URI, connects to the first of its
+    /// addresses at which something listens, and trusts the ACME directory's CA at the current
+    /// time.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the name does not resolve, nothing listens at its addresses, the
+    /// certificate is not one the CA issued for the name, or the connection fails.
+    pub async fn fetch(
+        &self,
+        place: &str,
+        request: http::Request<Bytes>,
+    ) -> io::Result<http::Response<Bytes>> {
+        let uri = request.uri();
+        let name = uri.host().unwrap_or_default().to_owned();
+        let port = uri.port_u16().unwrap_or(443);
+        let addresses = self.vendors().resolve(&name)?.into_iter();
+        let mut connected =
+            addresses.map(|address| self.net().connect(place, SocketAddr::new(address, port)));
+        let refused = || Err(io::ErrorKind::ConnectionRefused.into());
+        let connection = connected.find(Result::is_ok).unwrap_or_else(refused)?;
+        let trusted = client::Trusted::new(&self.vendors().acme.ca(), self.clock.now());
+        let connector = TlsConnector::from(Arc::new(acme::client(Arc::new(trusted), b"http/1.1")));
+        let server = ServerName::try_from(name).map_err(io::Error::other)?;
+        let io = tokio::io::join(connection.received, connection.sent);
+        client::exchange(connector.connect(server, io).await?, request.map(Full::new)).await
     }
 
     /// Returns the credential of `host`, derived from the root key, with the locket's relay, as

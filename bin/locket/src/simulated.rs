@@ -11,9 +11,6 @@ use simulation::Hosts;
 
 use crate::{Kernels, Machine, OperatorKernel, Release, Terminal};
 
-/// The name of the key file in the root of the machine.
-const KEY: &str = "key";
-
 /// The user the command runs as.
 const USER: &str = "operator";
 
@@ -25,8 +22,10 @@ pub struct Simulated {
     pub hosts: Arc<Hosts>,
     /// The machine's name.
     pub machine: Name,
-    /// The machine's root, which contains the key file, `key`.
+    /// The machine's root.
     pub root: PathBuf,
+    /// The path of the key file, which may be outside the root.
+    pub key: PathBuf,
 }
 
 impl Simulated {
@@ -36,7 +35,7 @@ impl Simulated {
     pub fn machine(&self, state: &str, terminal: Arc<dyn Terminal>) -> Machine {
         Machine {
             working: self.root.clone(),
-            key: Ok(self.root.join(KEY)),
+            key: Ok(self.key.clone()),
             user: Ok(USER.to_owned()),
             proc: Arc::new(self.hosts.programs(&self.machine, &self.root)),
             root: self.root.clone(),

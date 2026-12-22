@@ -68,6 +68,7 @@ use schema::nix::{Attempt, Build, Switch};
 use schema::{Event, Hostname, Name, Placement, Principal, Site, TopicName};
 use schema::{Request, native};
 use simulation::acme::{Directory, First};
+use simulation::client::Trusted;
 use simulation::vendors::{Cloudflare, Github, Google};
 use simulation::{Endpoints, Hosts, Paused};
 
@@ -86,7 +87,6 @@ pub use simulation::machine::{FAILURE, Machine, Op};
 pub use simulation::{Dns, Nix, SERVICES, acme, machine, vendors};
 pub use workload::{Change, Workload};
 
-use crate::client::Trusted;
 use crate::faults::{Appender, Counts};
 use crate::flake::Flake;
 use crate::terminal::Terminal;
@@ -269,13 +269,7 @@ pub fn in_real_time(test: impl AsyncFn()) {
 ///
 /// Panics if the runtime cannot be built.
 fn run<T>(seed: u64, run: impl Future<Output = T>) -> T {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .start_paused(true)
-        .rng_seed(tokio::runtime::RngSeed::from_bytes(&seed.to_le_bytes()))
-        .build()
-        .expect("the runtime is built")
-        .block_on(run)
+    simulation::run(seed, run).expect("the runtime is built")
 }
 
 /// Returns the directory of the workspace.
@@ -485,6 +479,7 @@ impl Builder {
             clock: Paused::new(EPOCH),
             skew: if skewed { SKEW } else { Duration::ZERO },
             nix,
+            installed: BTreeMap::new(),
             vendors: Arc::clone(&vendors),
             net,
         });
@@ -494,6 +489,7 @@ impl Builder {
             on: Simulated {
                 hosts: Arc::clone(&hosts),
                 machine,
+                key: root.join(KEY),
                 root,
             },
             files,
@@ -1166,6 +1162,22 @@ impl Sim {
         self.command.seal(&directory, path, contents).await;
     }
 
+    /// Puts the build of the app `app` of the running declaration, the guest `web`, in the store of
+    /// the machine the command runs on, as `nix build` there does.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the declaration has no app `app`, or the build cannot be written.
+    pub fn built(&self, app: &Name) {
+        let declaration = self.declaration();
+        let built = declaration.components[app].built().expect("an app");
+        let path = built.path.as_str().trim_start_matches('/');
+        let build = self.command.on.root.join(path);
+        std::fs::create_dir_all(&build).expect("the build's directory");
+        let copied = std::fs::copy(guest_wasm("web"), build.join(schema::declaration::WASM));
+        copied.expect("the build is written");
+    }
+
     /// Locks the input `input` of the locket's flake to the flake `source` in `flake.lock`, as
     /// `nix flake update` does when the input moves.
     pub fn lock(&self, input: &str, source: &str) {
@@ -1350,7 +1362,7 @@ impl Sim {
 
     /// Returns a verifier for certificates issued by the ACME directory's CA.
     fn trusted(&self) -> Arc<Trusted> {
-        Arc::new(Trusted::new(&self.vendors.acme.ca()))
+        Arc::new(Trusted::new(&self.vendors.acme.ca(), EPOCH))
     }
 
     /// Sends the running declaration ([`Sim::declaration`]) to the operator's kernel if it has an
