@@ -26,10 +26,8 @@ seconds=${2:-60}
 
 # The tests that run the schedule of faults, `tests::Faults`.
 schedule='test(=database::every_acknowledged_append_is_stored_once_in_order)
-  | test(=database::a_promoted_follower_loses_only_the_events_after_its_offset)
   | test(=r#loop::a_run_replays_identically_from_its_seed)
-  | test(=database::conditional_appends_from_three_sites_form_one_history_under_faults)
-  | test(=database::a_promotion_under_faults_leaves_each_following_follower_a_prefix_of_its_primary)'
+  | test(=database::conditional_appends_from_three_sites_form_one_history_under_faults)'
 seeds=1000
 chunk=25
 

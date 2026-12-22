@@ -71,9 +71,9 @@ async fn publish() -> Result<()> {
     let topic = Topic::<Failure>::new();
     let published = topic.follow().await?;
     let newest = (published.table().iter())
-        .filter_map(|(_, event)| Some((event.offset, event.value.as_ref()?)))
+        .filter_map(|(_, event)| Some((event.position, event.value.as_ref()?)))
         .filter(|(_, failure)| failure.host == host)
-        .max_by_key(|(offset, _)| *offset);
+        .max_by_key(|(position, _)| *position);
     let cursor = newest.map(|(_, failure)| failure.cursor.as_str());
     let read = Process::output(records(cursor)).await?;
     for Failed { record, times } in failed(&String::from_utf8_lossy(&read)) {

@@ -5,7 +5,7 @@
 //! `nix-store`), its directories and the key file, the operator's kernel with its network and
 //! clock, and the [`Terminal`]. [`Machine::this`] returns the machine this process runs on.
 //!
-//! `status` and `logs` connect to the locket that this machine is a host of, using the
+//! `status` connects to the locket that this machine is a host of, using the
 //! host file installed by its system. Every other command runs in a locket's files: in the
 //! working directory, or the nearest ancestor directory that contains them. `-C` sets the files'
 //! directory, and every command then reads those files. This is how to reach a locket from a
@@ -45,12 +45,11 @@ pub use crate::machine::{
 };
 pub use crate::release::Release;
 pub use crate::simulated::Simulated;
-pub use crate::watch::Moment;
 
 use crate::deploy::{Consent, deploy};
 use crate::diff::{Options, diff};
 use crate::operator::{Address, Operator, Within};
-use crate::watch::{Query, Shown, status};
+use crate::watch::{Shown, status};
 
 /// Deploy and manage the machines of a locket
 #[derive(Debug, Parser)]
@@ -132,22 +131,6 @@ pub enum Verb {
         #[command(subcommand)]
         action: KeyAction,
     },
-    /// Print the standard error of a host's components
-    Logs {
-        /// Host to read from
-        host: Name,
-        /// Component to read from [default: all]
-        component: Option<Name>,
-        /// Print lines since TIME, an RFC 3339 timestamp or a span such as 1h
-        #[arg(long, value_name = "TIME")]
-        since: Option<Moment>,
-        /// Print lines until TIME, an RFC 3339 timestamp or a span such as 1h
-        #[arg(long, value_name = "TIME")]
-        until: Option<Moment>,
-        /// Keep printing new lines as they arrive
-        #[arg(short, long)]
-        follow: bool,
-    },
 }
 
 /// What `locket new` starts besides a locket.
@@ -206,22 +189,6 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
         Verb::Status { watch, long } => {
             let shown = Shown { long, watch };
             status(machine, &within, shown, out).await
-        }
-        Verb::Logs {
-            host,
-            component,
-            since,
-            until,
-            follow,
-        } => {
-            let query = Query {
-                host,
-                component,
-                since,
-                until,
-                follow,
-            };
-            watch::logs(machine, &within, &query, out).await
         }
         Verb::Run {
             recover,

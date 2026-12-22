@@ -378,7 +378,7 @@ fn the_plan_shows_every_connection_and_each_providers_changes() {
             + host laptop: aarch64-darwin
             + component builder: on guest, laptop
             + component cloudflare: at the operator's site
-            + component database: on cloud, guest, laptop and at the operator's site
+            + component database: on cloud
             + component edge: on cloud, guest, laptop and at the operator's site
             + component google-cloud: at the operator's site
             + component kernel: on cloud, guest, laptop and at the operator's site
@@ -386,19 +386,17 @@ fn the_plan_shows_every_connection_and_each_providers_changes() {
             + component nixos: on cloud, guest
             + component site: on cloud
             + topic locket.build.v1: kept 30 days
-            + topic locket.certificate.v4: kept 90 days
-            + topic locket.declaration.v8: kept forever
-            + topic locket.diagnostic.v3: kept 30 days
+            + topic locket.certificate.v1: kept 90 days
+            + topic locket.declaration.v1: kept forever
             + topic locket.failure.v1: kept 30 days
-            + topic locket.status.v5: compacted to the newest event per key
+            + topic locket.status.v1: compacted to the newest event per key
             + topic locket.switch.v1: kept forever
-            + bodies: each member's disk
             + builders: guest (aarch64-linux), laptop (aarch64-darwin)
             + database: cloud
             + edges: cloud
             + connections builder: locket:database/read of database for locket.build.v1; locket:database/write of database for locket.build.v1; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/derive of kernel for nix-cache; locket:nix/peer of builder; wasi:filesystem/preopens of kernel for /
             + connections cloudflare: wasi:http/client of edge for api.cloudflare.com
-            + connections edge: locket:database/read of database for locket.certificate.v4; locket:database/write of database for locket.certificate.v4; locket:edge/edge of edge; locket:kernel/apps of kernel; locket:kernel/host of kernel; locket:key/derive of kernel for egress/*; locket:key/open of kernel for account-key, key:*; wasi:filesystem/preopens of kernel for /state; wasi:sockets/ip-name-lookup of kernel; wasi:sockets/types of kernel
+            + connections edge: locket:database/read of database for locket.certificate.v1; locket:database/write of database for locket.certificate.v1; locket:edge/edge of edge; locket:kernel/apps of kernel; locket:kernel/host of kernel; locket:key/derive of kernel for egress/*; locket:key/open of kernel for account-key, key:*; wasi:filesystem/preopens of kernel for /state; wasi:sockets/ip-name-lookup of kernel; wasi:sockets/types of kernel
             + connections google-cloud: wasi:http/client of edge for cloudresourcemanager.googleapis.com, compute.googleapis.com, iam.googleapis.com, oauth2.googleapis.com, storage.googleapis.com
             + connections nix-darwin: locket:database/read of database for locket.switch.v1; locket:database/write of database for locket.switch.v1; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/open of kernel for secrets; locket:key/token of kernel; locket:nix/cache of builder; wasi:filesystem/preopens of kernel for /
             + connections nixos: locket:database/read of database for locket.failure.v1, locket.switch.v1; locket:database/write of database for locket.failure.v1, locket.switch.v1; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/open of kernel for secrets; locket:key/token of kernel; locket:nix/cache of builder; wasi:filesystem/preopens of kernel for /

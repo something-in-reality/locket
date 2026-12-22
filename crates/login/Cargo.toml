@@ -15,7 +15,6 @@ workspace = true
 schema.workspace = true
 # The kernel that runs it as a native component, and the host's programs.
 kernel.workspace = true
-wasmtime.workspace = true
 bytes.workspace = true
 futures.workspace = true
 thiserror.workspace = true

@@ -4,15 +4,15 @@ use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 use futures::future::{Either, select};
-use locket::schema::database::{Offset, Start, Subscription, Topic};
+use locket::schema::database::{self, Database as _, Position, Put};
 use locket::schema::thing::{At, Key, Stage, Thing};
-use locket::schema::{Error, Result};
-use locket::{Database, sleep};
+use locket::schema::{Error, Event as _, Result};
+use locket::{Database, Topic, sleep};
 
 /// What a maker needs of the world besides the declarations: its events, and time.
 pub(crate) trait World {
     /// Returns the newest event of `maker` and of each of its things, waiting for the database.
-    async fn read(&self, maker: &Key) -> Result<Vec<(Offset, Thing)>>;
+    async fn read(&self, maker: &Key) -> Result<Vec<(Position, Thing)>>;
 
     /// Publishes `thing` as the newest event of `key`, or its removal, caused by the event at
     /// `cause`, and returns its place.
@@ -20,8 +20,8 @@ pub(crate) trait World {
         &self,
         key: &Key,
         thing: Option<&Thing>,
-        cause: Option<Offset>,
-    ) -> Result<Offset>;
+        cause: Option<Position>,
+    ) -> Result<Position>;
 
     /// Waits `time`.
     async fn sleep(&self, time: Duration);
@@ -32,27 +32,25 @@ pub(crate) trait World {
 pub(crate) struct Locket;
 
 impl World for Locket {
-    async fn read(&self, maker: &Key) -> Result<Vec<(Offset, Thing)>> {
-        let topic = Topic::<Thing, Database>::new();
-        let mut newest: Subscription<Thing, _> = topic.subscribe(Start::Newest).await?;
-        let events = newest.stored().await?.into_iter();
-        let events = events.filter_map(|event| {
-            let event = event.decode::<Thing>().ok()?;
-            Some((event.offset, event.value?))
-        });
-        let own = |(_, thing): &(Offset, Thing)| {
+    async fn read(&self, maker: &Key) -> Result<Vec<(Position, Thing)>> {
+        let followed = Topic::<Thing>::new().follow().await?;
+        let events = followed.table().iter();
+        let events = events.filter_map(|(_, event)| Some((event.position, event.value.clone()?)));
+        let own = |(_, thing): &(Position, Thing)| {
             (&thing.key.host, &thing.key.maker) == (&maker.host, &maker.maker)
         };
         Ok(events.filter(own).collect())
     }
 
-    /// `locket:database/write` does not carry a cause yet, so `cause` is dropped here.
-    async fn append(&self, key: &Key, thing: Option<&Thing>, _: Option<Offset>) -> Result<Offset> {
-        let topic = Topic::<Thing, Database>::new();
-        match thing {
-            Some(thing) => topic.set(thing).await,
-            None => topic.delete(key).await,
-        }
+    async fn append(
+        &self,
+        key: &Key,
+        thing: Option<&Thing>,
+        cause: Option<Position>,
+    ) -> Result<Position> {
+        let put = thing.map_or_else(|| Put::delete::<Thing>(key), Put::set);
+        let appended = Database.append(&Thing::TOPIC, vec![put], cause).await?;
+        appended.map_err(|conflict| database::Error::Conflict(conflict).into())
     }
 
     async fn sleep(&self, time: Duration) {
@@ -69,7 +67,7 @@ pub(crate) enum Cause {
     /// The maker's own newest event of this key when the event is sent.
     Own(Key),
     /// The event at this place.
-    Event(Offset),
+    Event(Position),
 }
 
 /// An event that is not sent yet.
@@ -90,7 +88,7 @@ pub(crate) struct Journal<'w, W> {
     /// The maker's own key.
     maker: Key,
     newest: BTreeMap<Key, Thing>,
-    sent: BTreeMap<Key, Offset>,
+    sent: BTreeMap<Key, Position>,
     unsent: VecDeque<Unsent>,
     /// Whether the events that the database held when the maker started have been read.
     read: bool,
@@ -228,8 +226,8 @@ impl<'w, W: World> Journal<'w, W> {
     /// Reads what is not read, and sends what is not sent.
     async fn exchange(&mut self) -> Result<()> {
         if !self.read {
-            for (offset, thing) in self.world.read(&self.maker).await? {
-                self.sent.entry(thing.key.clone()).or_insert(offset);
+            for (position, thing) in self.world.read(&self.maker).await? {
+                self.sent.entry(thing.key.clone()).or_insert(position);
                 self.newest.entry(thing.key.clone()).or_insert(thing);
             }
             self.read = true;
@@ -237,11 +235,11 @@ impl<'w, W: World> Journal<'w, W> {
         while let Some(event) = self.unsent.front() {
             let cause = event.cause.as_ref().and_then(|cause| match cause {
                 Cause::Own(key) => self.sent.get(key).copied(),
-                Cause::Event(offset) => Some(*offset),
+                Cause::Event(position) => Some(*position),
             });
             let thing = event.thing.as_ref();
             match self.world.append(&event.key, thing, cause).await {
-                Ok(offset) => drop(self.sent.insert(event.key.clone(), offset)),
+                Ok(position) => drop(self.sent.insert(event.key.clone(), position)),
                 Err(error @ Error::Retry(_)) => return Err(error),
                 Err(Error::Reject(reason)) => {
                     eprintln!("the event of `{}` was refused: {reason}", event.key);

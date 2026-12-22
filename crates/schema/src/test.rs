@@ -146,14 +146,12 @@ pub fn declaration() -> Declaration {
         sealed: BTreeMap::new(),
     };
     components.insert(SITE, site);
-    components.extend(native::components(&every, &[SITE]));
+    components.extend(native::components(&every, Some(&CLOUD), &[SITE]));
     Declaration {
         locket: LOCKET,
         serial: 1,
         hosts,
         database: CLOUD,
-        replicas: Vec::new(),
-        bucket: None,
         builder: builder(),
         edges: vec![CLOUD],
         accounts: BTreeMap::new(),

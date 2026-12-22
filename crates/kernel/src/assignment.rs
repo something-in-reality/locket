@@ -1,11 +1,8 @@
 //! [`Assignment`]: what a kernel runs, and where a call to each component is delivered.
 //!
-//! A kernel has two inputs: its assignment, and its membership, the declaration it applies, which
-//! decides who it admits and which hosts are the database's members. A host derives both from
-//! the declaration it applies ([`Assignment::of`]). The operator's kernel is given the
-//! components the command places on the operator, to which it adds its own and each native
-//! component registered with it ([`Assignment::new`]), and its membership is the running
-//! declaration.
+//! A host derives both from the declaration it applies ([`Assignment::of`]). The operator's kernel is
+//! given the components it runs, to which it adds its own ([`Assignment::new`]), and delivers a call
+//! to any other on the host the declaration it applies places that on ([`Assignment::under`]).
 
 use std::collections::BTreeMap;
 
@@ -55,21 +52,35 @@ impl Assignment {
         }
     }
 
-    /// Returns the assignment of the operator's kernel: `components`, the kernel's own component,
-    /// and each native component for which `registered` returns true, with a call to any of them
-    /// delivered on this kernel.
-    pub(crate) fn new(
-        mut components: BTreeMap<Name, Component>,
-        registered: impl Fn(&Name) -> bool,
-    ) -> Assignment {
-        let natives = native::components(&[], &[]).into_iter();
-        let assigned = natives.filter(|(name, _)| *name == native::KERNEL || registered(name));
-        for (name, component) in assigned {
-            components.entry(name).or_insert(component);
-        }
+    /// Returns the assignment of the operator's kernel before it applies a declaration: `components`
+    /// and the kernel's own component, with a call to any of them delivered on this kernel.
+    pub(crate) fn new(mut components: BTreeMap<Name, Component>) -> Assignment {
+        let own = native::components(&[], None, &[]).remove(&native::KERNEL);
+        components
+            .entry(native::KERNEL)
+            .or_insert(own.expect("the kernel is a native component"));
         let at = components.keys().map(|name| (name.clone(), At::Here));
         Assignment {
             at: at.collect(),
+            components,
+        }
+    }
+
+    /// Returns the assignment of the operator's kernel under `declaration`: the same components,
+    /// with a call to any other of the declaration's delivered on the host it chooses.
+    pub(crate) fn under(&self, declaration: &Declaration) -> Assignment {
+        let components = self.components.clone();
+        let at = declaration.components.keys().map(|target| {
+            let at = match declaration.host(target, None) {
+                _ if components.contains_key(target) => At::Here,
+                Some(host) => At::Host(host.clone()),
+                None => At::Nowhere,
+            };
+            (target.clone(), at)
+        });
+        let here = components.keys().map(|name| (name.clone(), At::Here));
+        Assignment {
+            at: at.chain(here).collect(),
             components,
         }
     }
@@ -194,28 +205,20 @@ mod tests {
     }
 
     #[test]
-    fn the_operator_runs_its_components_its_own_and_each_registered_native_with_each_import_here() {
+    fn the_operator_runs_its_components_and_its_own_and_reaches_each_other_on_its_host() {
         let components = BTreeMap::from([caller(&[]), callee(&[])]);
-        let assignment = Assignment::new(components, |name| *name == native::DATABASE);
+        let assignment = Assignment::new(components);
         let names: Vec<_> = assignment.components.keys().cloned().collect();
-        let mut expected = vec![
-            callee(&[]).0,
-            caller(&[]).0,
-            native::KERNEL,
-            native::DATABASE,
-        ];
+        let mut expected = vec![callee(&[]).0, caller(&[]).0, native::KERNEL];
         expected.sort_unstable();
         assert_eq!(names, expected);
-        let target = |interface: &Interface| assignment.target(&names[1], interface);
-        assert_eq!(target(&CALL), Some((&names[0], &At::Here)));
-        assert_eq!(target(&READ), Some((&native::DATABASE, &At::Here)));
-        assert_eq!(target(&schema::interface::database::WRITE), None);
-    }
-
-    #[test]
-    fn the_operator_runs_no_native_that_is_not_registered() {
-        let assignment = Assignment::new(BTreeMap::new(), |_| false);
-        let names: Vec<_> = assignment.components.keys().collect();
-        assert_eq!(names, [&native::KERNEL]);
+        let declared = assignment.under(&calling(&[CLOUD]));
+        assert_eq!(declared.components, assignment.components);
+        for (assignment, database) in [(assignment, At::Nowhere), (declared, At::Host(CLOUD))] {
+            let target = |interface: &Interface| assignment.target(&caller(&[]).0, interface);
+            assert_eq!(target(&CALL), Some((&callee(&[]).0, &At::Here)));
+            assert_eq!(target(&READ), Some((&native::DATABASE, &database)));
+            assert_eq!(target(&schema::interface::database::WRITE), None);
+        }
     }
 }

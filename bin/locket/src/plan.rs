@@ -546,7 +546,7 @@ enum Kind {
     Component,
     Account,
     Topic,
-    /// The hosts that a part of the locket runs on, or where bodies are kept.
+    /// The hosts that a part of the locket runs on.
     Place,
     Hostname,
     Connections,
@@ -587,9 +587,8 @@ impl Part {
 }
 
 /// Returns each part of `declaration` that a plan shows, by kind and name: each host, component,
-/// account of a vendor and topic; the hosts of the database, the builders and the edges, and where
-/// bodies are kept; each hostname a
-/// host serves, named with its host; and the connections of each WebAssembly component.
+/// account of a vendor and topic; the hosts of the database, the builder and the edges; each hostname
+/// a host serves, named with its host; and the connections of each WebAssembly component.
 fn parts(declaration: &Declaration) -> BTreeMap<(Kind, String), Part> {
     let mut parts = BTreeMap::new();
     for (name, host) in &declaration.hosts {
@@ -635,7 +634,6 @@ fn parts(declaration: &Declaration) -> BTreeMap<(Kind, String), Part> {
     let named = |hosts: &[Name]| hosts.iter().map(ToString::to_string).collect::<Vec<_>>();
     let places = [
         ("database", vec![declaration.database.to_string()]),
-        ("replicas", named(&declaration.replicas)),
         ("builder", vec![declaration.builder.host.to_string()]),
         ("edges", named(&declaration.edges)),
     ];
@@ -645,12 +643,6 @@ fn parts(declaration: &Declaration) -> BTreeMap<(Kind, String), Part> {
             Part::text(hosts.join(", ")),
         );
     }
-    let bucket = declaration.bucket.as_ref();
-    let bodies = bucket.map_or("each member's disk", |bucket| bucket.url.as_str());
-    parts.insert(
-        (Kind::Place, "bodies".to_owned()),
-        Part::text(bodies.to_owned()),
-    );
     parts
 }
 

@@ -18,16 +18,15 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow, bail};
 use bytes::Bytes;
 use cli::Release;
-use database::{Client, Database};
 use futures::{StreamExt as _, stream};
 use identity::{Credential, Names, RelayUrl, Root, Seed};
-use kernel::{Directories, Kernel};
+use kernel::{Database, Directories, Kernel};
 use manifest::{Files, HostFile, Manifest, Printed};
-use schema::database::{Database as _, Item, Put, Start, Topic};
+use schema::database::{Database as _, Put, Start, Topic};
 use schema::declaration::Envelope;
 use schema::kernel::Declare;
 use schema::nix::{Stage, Switch};
-use schema::{Caller, Event as _, Transient as _, native};
+use schema::{Event as _, native};
 use tokio::time::{Instant, sleep};
 
 /// The operator's directory: the key, the relay, and the state of the operator's kernel, which
@@ -91,17 +90,17 @@ async fn declare(serial: u64, printed: &Path) -> Result<()> {
     })
     .await
     .map_err(|error| anyhow!(error).context("the machine did not accept the declaration"))?;
-    let database = client(&kernel)?;
-    retried(database::Error::is_transient, async || {
+    let database = kernel.database(&native::KERNEL);
+    retried(schema::Error::is_transient, async || {
         let body = Bytes::from(declare.body.clone());
         let put = Put {
             key: None,
             value: Some(schema::encode(&declare.envelope)),
-            body: Some(stream::iter([Ok(body)]).boxed()),
+            file: Some(stream::iter([Ok(body)]).boxed()),
             expected: None,
         };
         database
-            .append(&Envelope::TOPIC, vec![put])
+            .append(&Envelope::TOPIC, vec![put], None)
             .await
             .map(|_| ())
     })
@@ -115,22 +114,22 @@ async fn declare(serial: u64, printed: &Path) -> Result<()> {
 async fn follow(serial: u64) -> Result<()> {
     let kernel = operator(&root()?).await?;
     let host = machine()?.host;
-    let switches = Topic::<Switch, Client>::from(client(&kernel)?);
-    let mut switches = switches.subscribe_key(&host, Start::All).await?;
-    while let Some(item) = switches.next().await {
-        let Item::Event(event) = item? else { continue };
-        let Some(switch) = event.decode::<Switch>()?.value else {
-            continue;
-        };
-        if switch.serial == serial {
-            println!("{:?}", switch.stage);
-            if matches!(switch.stage, Stage::Done(_)) {
-                kernel.stop().await;
-                return Ok(());
+    let database = kernel.database(&native::KERNEL);
+    let mut switches = Topic::<Switch, Database>::from(database).pages(Start::All);
+    loop {
+        for event in switches.next().await?.events {
+            let Some(switch) = event.decode::<Switch>()?.value else {
+                continue;
+            };
+            if switch.host == host && switch.serial == serial {
+                println!("{:?}", switch.stage);
+                if matches!(switch.stage, Stage::Done(_)) {
+                    kernel.stop().await;
+                    return Ok(());
+                }
             }
         }
     }
-    bail!("the subscription ended before the switch")
 }
 
 /// Returns the machine's host file.
@@ -143,7 +142,7 @@ fn root() -> Result<Seed<Root>> {
     Ok(Seed::read(Path::new(DIRECTORY).join("key"))?)
 }
 
-/// Starts the operator's kernel, as the command starts it, with no component but `database`.
+/// Starts the operator's kernel, as the command starts it, with no component.
 async fn operator(root: &Seed<Root>) -> Result<Kernel> {
     let directory = Path::new(DIRECTORY);
     let relay: RelayUrl = std::fs::read_to_string(directory.join("relay"))?.parse()?;
@@ -158,15 +157,7 @@ async fn operator(root: &Seed<Root>) -> Result<Kernel> {
         state: directory.join("state"),
     };
     let kernel = Kernel::operator(locket, seed, Some(relay), [], endpoint, directories);
-    let kernel = kernel.native(native::DATABASE, Database::new);
     Ok(kernel.start().await?)
-}
-
-/// Returns the database as the operator accesses it from `kernel`.
-fn client(kernel: &Kernel) -> Result<Client> {
-    let database = kernel.native::<Database>(&native::DATABASE);
-    let database = database.context("the operator's kernel has no database")?;
-    Ok(database.client(Caller::Operator))
 }
 
 /// Returns the result of `attempt`, made again each second for [`WITHIN`] while its error is

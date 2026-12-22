@@ -397,12 +397,12 @@ struct Switches {
 }
 
 impl Switches {
-    /// Subscribes to the switches of `host`, and folds their current state.
+    /// Follows the switches of `host` from their current state.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Locket`] if the database cannot respond, or the component is not connected
-    /// to read `locket.switch.v1`.
+    /// Returns [`Error::Locket`] if the database refuses to be read, or the component is not
+    /// connected to read `locket.switch.v1`.
     async fn read(host: &Name) -> Result<Switches> {
         Ok(Switches {
             host: host.clone(),
@@ -422,8 +422,8 @@ impl Switches {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Locket`] if the database cannot accept it because no member answers,
-    /// or the component is not connected to write `locket.switch.v1`.
+    /// Returns [`Error::Locket`] if the database does not answer, or the component is not connected
+    /// to write `locket.switch.v1`.
     async fn publish(&mut self, target: &Target, stage: Stage) -> Result<()> {
         let switch = Switch {
             host: self.host.clone(),
@@ -434,7 +434,7 @@ impl Switches {
         let expected = self.followed.table().expected(self.host.as_str());
         let appended = Topic::<Switch>::new().update(&switch, expected).await?;
         match appended {
-            Ok(offset) => self.followed.reach(offset).await?,
+            Ok(position) => self.followed.reach(position).await?,
             Err(_) => *self = Switches::read(&self.host).await?,
         }
         Ok(())

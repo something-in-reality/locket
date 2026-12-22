@@ -1,5 +1,5 @@
 //! The certificates of the locket's hostnames: the keys sealed to this host, the chains of
-//! `locket.certificate.v4`, when the orderer orders each one, and the files a host's modules read.
+//! `locket.certificate.v1`, when the orderer orders each one, and the files a host's modules read.
 //!
 //! The command derives each hostname's key from the locket's key and seals it, as the item
 //! [`item`] of the hostname, to every edge and to the host whose modules serve it. A chain is

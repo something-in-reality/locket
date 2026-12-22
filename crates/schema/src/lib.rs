@@ -501,14 +501,12 @@ mod tests {
             build in any::<nix::Build>(),
             switch in any::<nix::Switch>(),
             status in any::<kernel::Status>(),
-            diagnostic in any::<kernel::Diagnostic>(),
             certificate in any::<certificate::Certificate>(),
         ) {
             round_trips(&envelope)?;
             round_trips(&build)?;
             round_trips(&switch)?;
             round_trips(&status)?;
-            round_trips(&diagnostic)?;
             round_trips(&certificate)?;
         }
     }

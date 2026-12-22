@@ -2,24 +2,22 @@
 //! declaration, computed from its kernel's status, its switch, the builds and what its makers have
 //! made. `status`
 //! shows it once or on every change. A deploy's [`follow`] shows each change until every host
-//! has finished. `logs` prints the lines a host's components wrote to standard error.
+//! has finished.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::Result;
-use database::Client;
-use futures::StreamExt as _;
 use jiff::{SignedDuration, Timestamp};
-use schema::database::{Database as _, Followed, Item, Record, Start, Topic};
+use kernel::Database;
+use schema::Name;
+use schema::database::{Followed, Record, Topic};
 use schema::declaration::{Built, Declaration};
-use schema::kernel::{Diagnostic, State, Status};
+use schema::kernel::{State, Status};
 use schema::nix::{Build, BuildError, Stage, StorePath, Switch, SwitchError};
 use schema::service::Failure;
 use schema::thing::{self, Thing};
-use schema::{Name, ParseError};
 use tokio::time::Instant;
 
 use crate::Refusal;
@@ -348,16 +346,15 @@ pub(crate) fn made(thing: &Thing) -> Option<Line> {
 /// thing it makes.
 #[derive(Debug)]
 pub(crate) struct Tables {
-    statuses: Followed<Status, Client>,
-    switches: Followed<Switch, Client>,
-    builds: Followed<Build, Client>,
-    things: Followed<Thing, Client>,
+    statuses: Followed<Status, Database>,
+    switches: Followed<Switch, Database>,
+    builds: Followed<Build, Database>,
+    things: Followed<Thing, Database>,
 }
 
 impl Tables {
-    /// Subscribes to the topics of `database` and folds each up to its first bookmark, which
-    /// gives the tables at the topics' current state.
-    pub(crate) async fn read(database: &Client) -> Result<Tables, database::Error> {
+    /// Returns the tables of `database` at the topics' current state.
+    pub(crate) async fn read(database: &Database) -> schema::Result<Tables> {
         let topics = (
             Topic::from(database.clone()),
             Topic::from(database.clone()),
@@ -444,8 +441,7 @@ impl Tables {
         })
     }
 
-    /// Returns once a table is folded up to its subscription's next bookmark, or `false` if a
-    /// subscription has ended. A table whose fold is interrupted keeps the items it has read.
+    /// Returns once a table has changed, or `false` if the database refuses one. Cancel safe.
     async fn changed(&mut self) -> bool {
         tokio::select! {
             biased;
@@ -699,150 +695,16 @@ async fn published(operator: &Operator<'_>) -> Result<(Local, Declaration)> {
     Ok((local, running.declaration))
 }
 
-/// A time given to `--since` or `--until`: a timestamp, or a span before now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Moment {
-    /// An RFC 3339 timestamp.
-    At(Timestamp),
-    /// A span before now, such as `1h` or `30m`.
-    Ago(SignedDuration),
-}
-
-impl Moment {
-    /// Returns the time this moment refers to, given the current time `now`.
-    fn at(self, now: Timestamp) -> Timestamp {
-        match self {
-            Moment::At(time) => time,
-            Moment::Ago(span) => now.saturating_sub(span).unwrap_or(Timestamp::MIN),
-        }
-    }
-}
-
-impl FromStr for Moment {
-    type Err = ParseError;
-
-    /// Parses an RFC 3339 timestamp, or a positive span before now in hours, minutes and seconds.
-    fn from_str(text: &str) -> Result<Moment, ParseError> {
-        if let Ok(time) = text.parse() {
-            return Ok(Moment::At(time));
-        }
-        match text.parse::<SignedDuration>() {
-            Ok(span) if span.is_positive() => Ok(Moment::Ago(span)),
-            _ => Err(ParseError::new(
-                "time: an RFC 3339 timestamp or a span such as `1h`",
-                text,
-            )),
-        }
-    }
-}
-
-/// The lines `logs` prints: a host's lines, from one component or every component, between two
-/// times.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Query {
-    /// The host.
-    pub(crate) host: Name,
-    /// The component; every component if `None`.
-    pub(crate) component: Option<Name>,
-    /// The earliest line's time.
-    pub(crate) since: Option<Moment>,
-    /// The latest line's time.
-    pub(crate) until: Option<Moment>,
-    /// Whether to keep printing lines as the database appends them, until interrupted.
-    pub(crate) follow: bool,
-}
-
-impl Query {
-    /// Returns whether the query selects the line `diagnostic`, published by the kernel of
-    /// `host` and appended to the database at `time`, given the current time `now`.
-    fn selects(
-        &self,
-        host: &Name,
-        diagnostic: &Diagnostic,
-        time: Timestamp,
-        now: Timestamp,
-    ) -> bool {
-        *host == self.host
-            && (self.component.as_ref()).is_none_or(|component| *component == diagnostic.component)
-            && self.since.is_none_or(|since| time >= since.at(now))
-            && self.until.is_none_or(|until| time <= until.at(now))
-    }
-}
-
-/// Returns the line for `event` of `locket.diagnostic.v3` if `query` selects it, given the current
-/// time `now`. The line contains its time to the second, its component, the count of the
-/// component's lines dropped before it (if any), and the text. The event's host is its author's.
-fn line(query: &Query, event: &Record, now: Timestamp) -> Option<String> {
-    let host = event.author.placement()?.site.host()?;
-    let diagnostic = schema::decode::<Diagnostic>(event.value.as_deref()?).ok()?;
-    let millisecond = i64::try_from(event.time).ok()?;
-    let time = Timestamp::from_millisecond(millisecond).ok()?;
-    let Diagnostic {
-        component,
-        line,
-        lost,
-        ..
-    } = &diagnostic;
-    let selected = query.selects(host, &diagnostic, time, now);
-    selected.then(|| match lost {
-        0 => format!("{time:.0} {component}: {line}"),
-        lost => format!("{time:.0} {component}: ({lost} lines dropped) {line}"),
-    })
-}
-
-/// Writes to `out` each line selected by `query` from the database of the locket that `within`
-/// finds from `machine`. With [`Query::follow`], then writes each new line as the database
-/// appends it, until interrupted.
-///
-/// # Errors
-///
-/// As [`status`].
-pub(crate) async fn logs(
-    machine: &Machine,
-    within: &Within,
-    query: &Query,
-    out: &mut (dyn Write + Send),
-) -> Result<Exit> {
-    use schema::Event as _;
-    let root = key::read(machine)?;
-    let address = within.address(machine).await?;
-    let operator = Operator::new(&root, address, machine);
-    let (local, _) = published(&operator).await?;
-    let database = local.database();
-    let now = || Timestamp::try_from(local.kernel.now()).unwrap_or(Timestamp::UNIX_EPOCH);
-    let (started, mut live) = (now(), false);
-    let events = database
-        .subscribe(&Diagnostic::TOPIC, None, Start::All)
-        .await;
-    let mut events = events.map_err(Refusal::Unreachable)?;
-    while let Some(item) = events.next().await {
-        match item.map_err(Refusal::Unreachable)? {
-            Item::Event(event) => {
-                let now = if live { now() } else { started };
-                if let Some(line) = line(query, &event, now) {
-                    writeln!(out, "{line}")?;
-                }
-            }
-            Item::Bookmark(_) if !query.follow => break,
-            Item::Bookmark(_) => live = true,
-        }
-    }
-    Ok(Exit::Converged)
-}
-
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
     use std::collections::{BTreeMap, BTreeSet};
     use std::time::Duration;
 
-    use jiff::{SignedDuration, Timestamp};
-    use schema::ParseError;
-    use schema::kernel::{Diagnostic, State, Status};
+    use schema::kernel::{State, Status};
     use schema::nix::{Build, BuildError, Stage, Switch, SwitchError};
-    use schema::test::{CLOUD, GUEST, SITE};
+    use schema::test::{CLOUD, GUEST};
 
-    use super::{Following, Moment, Phase, QUIET, Query, verdict};
+    use super::{Following, Phase, QUIET, verdict};
     use crate::Exit;
     use crate::line::Line;
 
@@ -980,42 +842,5 @@ mod tests {
             Phase::Runs,
         ];
         assert_eq!(phases, expected);
-    }
-
-    #[test]
-    fn a_moment_is_a_timestamp_or_a_positive_span_before_now() {
-        let since: Timestamp = "2026-12-01T00:00:00Z".parse().expect("a timestamp");
-        let at = "2026-12-01T00:00:00Z".parse::<Moment>();
-        assert_eq!(at.ok(), Some(Moment::At(since)));
-        let ago = "1h 30m".parse::<Moment>();
-        assert_eq!(ago.ok(), Some(Moment::Ago(SignedDuration::from_mins(90))));
-        for refused in ["", "yesterday", "0s", "-1h", "2026-12-01"] {
-            let parsed = refused.parse::<Moment>();
-            assert_matches!(parsed, Err(ParseError { .. }), "{refused}");
-        }
-    }
-
-    #[test]
-    fn logs_select_a_hosts_lines_between_two_times() {
-        let since: Timestamp = "2026-12-01T00:00:00Z".parse().expect("a timestamp");
-        let hour = SignedDuration::from_hours(1);
-        let (until, now) = (since + hour, since + hour * 2);
-        let query = Query {
-            host: GUEST,
-            component: None,
-            since: Some(Moment::At(since)),
-            until: Some(Moment::Ago(hour)),
-            follow: false,
-        };
-        let line = Diagnostic {
-            component: SITE,
-            line: "listening".into(),
-            lost: 0,
-        };
-        let second = SignedDuration::from_secs(1);
-        let times = [since - second, since, until, until + second];
-        let selected = times.map(|time| query.selects(&GUEST, &line, time, now));
-        assert_eq!(selected, [false, true, true, false]);
-        assert!(!query.selects(&CLOUD, &line, since, now));
     }
 }

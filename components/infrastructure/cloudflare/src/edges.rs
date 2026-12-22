@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::time::Duration;
 
-use locket::schema::database::Offset;
+use locket::schema::database::Position;
 use locket::schema::edge::local;
 use locket::schema::kernel::Status;
 use locket::schema::{Error, Name, Result};
@@ -46,7 +46,7 @@ impl Edges {
 
     /// Waits until an edge has other addresses than were last read, and returns the place of the
     /// status that says so.
-    pub(crate) async fn changed(&self) -> Offset {
+    pub(crate) async fn changed(&self) -> Position {
         loop {
             match self.follow().await {
                 Ok(changed) => return changed,
@@ -56,13 +56,13 @@ impl Edges {
         }
     }
 
-    async fn follow(&self) -> Result<Offset> {
+    async fn follow(&self) -> Result<Position> {
         let mut statuses = Topic::<Status>::new().follow().await?;
         loop {
             let moved = self.0.borrow().iter().find_map(|(edge, known)| {
                 let status = statuses.table().get(edge.as_str())?;
                 let moved = public(status.value.as_ref()?) != *known;
-                moved.then_some(status.offset)
+                moved.then_some(status.position)
             });
             if let Some(moved) = moved {
                 return Ok(moved);

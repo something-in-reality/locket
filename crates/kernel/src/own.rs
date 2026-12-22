@@ -1,32 +1,27 @@
 //! The native component `kernel`: the requests it handles, [`Declare`] and [`Declared`], and its
 //! own work with the database. It stores each newer declaration published on the topic of
 //! [`Envelope`], and on a host it publishes the kernel's status, including its endpoint's
-//! addresses, on the topic of [`Status`], and its components' diagnostics on the topic of
-//! [`Diagnostic`]. It reaches the database as any component does, through its connections
-//! ([`database`]).
+//! addresses, on the topic of [`Status`]. It reaches the database as any component does, through
+//! its connections ([`Database`]).
 
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use backon::BackoffBuilder as _;
 use bytes::Bytes;
-use futures::stream::BoxStream;
 use futures::{StreamExt as _, TryStreamExt as _};
-use schema::database::{
-    Append, Conflict, Database as _, Followed, Hash, Item, Offset, Put, Read, Record, Start,
-    Subscribe, Table, Topic,
-};
+use schema::database::{Database as _, Followed, Position, Record, Start, Table, Topic};
 use schema::declaration::{Envelope, Signed};
-use schema::kernel::{Declare, Declared, Diagnostic, Status, host};
-use schema::{Error, Event as _, Name, Request, Result, TopicName, native};
-use tokio::sync::{Notify, mpsc, watch};
+use schema::kernel::{Declare, Declared, Status, host};
+use schema::{Event as _, Name, Request, Result, native};
+use tokio::sync::{Notify, watch};
 use tokio::time::MissedTickBehavior;
 
-use crate::Message;
-use crate::inner::{Connected, Inner, Stored};
+use crate::inner::{Inner, Stored};
 use crate::instance::WAITS;
 use crate::refused::Refused;
 use crate::wire::Head;
+use crate::{Database, Message};
 
 /// The interval at which a host's kernel publishes its status while nothing changes.
 const STATUS: Duration = Duration::from_secs(60);
@@ -72,161 +67,65 @@ pub(crate) async fn handle(inner: &Inner, request: &Head, message: Message) -> R
     }
 }
 
-/// Returns the database as the kernel `inner` reaches it: each operation a request of
-/// `locket:database/read` or `locket:database/write` through the connections of its own
-/// component, `kernel`, which the kernel admits as it admits any component's.
-pub(crate) fn database(inner: &Inner) -> Connected {
-    inner.connected(&native::KERNEL, &Subscribe::INTERFACE)
-}
-
-impl Connected {
-    /// Sends `request` to the target of its interface and returns the response.
-    async fn request<R: Request>(&self, request: Message<R>) -> Result<Message<R::Response>> {
-        let request = request.map(|value| schema::encode(&value));
-        let response = self.to(R::INTERFACE).call(R::FUNCTION, request).await?;
-        Ok(response.try_map(|value| schema::decode(&value))?)
-    }
-}
-
-/// Returns the one stream of `response`.
-///
-/// # Errors
-///
-/// Returns [`Error::Retry`] if it has none, as the database's instances do for the same answer:
-/// a request sent again may be answered with its stream.
-fn stream<T>(response: Message<T>) -> Result<BoxStream<'static, Result<Bytes>>> {
-    let unstreamed = || Error::Retry("the database answered no stream".into());
-    response.streams.into_iter().next().ok_or_else(unstreamed)
-}
-
-impl schema::database::Database for Connected {
-    type Error = Error;
-    type Items = BoxStream<'static, Result<Item>>;
-    type Contents = BoxStream<'static, Result<Bytes>>;
-
-    async fn append(
-        &self,
-        topic: &TopicName,
-        puts: Vec<Put<Self::Contents>>,
-    ) -> Result<std::result::Result<Offset, Conflict>> {
-        let mut streams = Vec::new();
-        let puts = (puts.into_iter())
-            .map(|put| put.map_body(|body| streams.push(body)))
-            .collect();
-        let request = Message {
-            value: Append {
-                topic: topic.to_string(),
-                puts,
-            },
-            streams,
-        };
-        Ok(self.request(request).await?.value)
-    }
-
-    async fn subscribe(
-        &self,
-        topic: &TopicName,
-        key: Option<&str>,
-        start: Start,
-    ) -> Result<Self::Items> {
-        let request = Subscribe {
-            topic: topic.to_string(),
-            key: key.map(str::to_owned),
-            start,
-        };
-        let response = self.request(Message::from(request)).await?;
-        Ok(net::unframed(stream(response)?))
-    }
-
-    async fn read(&self, topic: &TopicName, hash: &Hash) -> Result<Self::Contents> {
-        let request = Read {
-            topic: topic.to_string(),
-            hash: *hash,
-        };
-        stream(self.request(Message::from(request)).await?)
-    }
-
-    fn undecodable(topic: &TopicName, bookmark: Offset, error: &postcard::Error) {
-        tracing::warn!("an event of `{topic}` at or before {bookmark} is not its type: {error}");
-    }
-
-    fn is_transient(error: &Error) -> bool {
-        error.is_transient()
-    }
-}
-
 /// Stores in `inner` each newer declaration published on the topic of [`Envelope`], as read from
-/// `database`, as the kernel reaches it: first the newest, then each one as it is published.
-/// Subscribes again, with backoff, if the database refuses or ends the subscription or fails to
-/// read a declaration's body, so the newest declaration is read again; a wait ends early once the
-/// kernel stores another declaration, as reported by `stored`. Returns once the kernel is dropped.
+/// `database`, as the kernel reaches it: first the newest, then each one as it is published. Where
+/// the database refuses the kernel or does not return a declaration's file, it reads the newest one
+/// again after a wait. It does so at once where the kernel stores another declaration, as reported
+/// by `stored`, which may place the database on another host. Returns once the kernel is dropped.
 pub(crate) async fn read(
     inner: Weak<Inner>,
-    database: Connected,
+    database: Database,
     mut stored: watch::Receiver<Stored>,
 ) {
-    let published = Topic::<Envelope, Connected>::from(database.clone());
     let mut waits = WAITS.build();
     loop {
-        let subscribed = tokio::select! {
+        let failed = async {
+            let error = follow(&inner, &database).await;
+            tracing::debug!("failed to read the published declaration: {error}");
+            let wait = waits.next().expect("the waits are without end");
+            tokio::time::sleep(wait).await;
+        };
+        let changed = tokio::select! {
             biased;
-            changed = stored.changed() => match changed {
-                Ok(()) => continue,
-                Err(_) => return,
-            },
-            subscribed = published.subscribe(Start::Newest) => subscribed,
+            changed = stored.changed() => changed,
+            () = failed => continue,
         };
-        let mut newest = match subscribed {
-            Ok(newest) => Some(newest),
-            Err(error) => {
-                tracing::debug!("failed to read the declaration: {error}");
-                None
-            }
-        };
-        while let Some(newest) = &mut newest {
-            let item = tokio::select! {
-                biased;
-                changed = stored.changed() => match changed {
-                    Ok(()) => continue,
-                    Err(_) => return,
-                },
-                item = newest.next() => item,
-            };
-            match item {
-                Some(Ok(Item::Event(event))) => match apply(&inner, &database, event).await {
-                    Ok(()) => waits = WAITS.build(),
-                    Err(error) => {
-                        tracing::debug!("failed to read the published declaration: {error}");
-                        break;
-                    }
-                },
-                Some(Ok(Item::Bookmark(_))) => {}
-                Some(Err(error)) => tracing::debug!("failed to read the declaration: {error}"),
-                None => break,
-            }
+        if changed.is_err() {
+            return;
         }
-        let wait = waits.next().expect("the waits are without end");
-        tokio::select! {
-            biased;
-            () = tokio::time::sleep(wait) => {}
-            changed = stored.changed() => if changed.is_err() {
-                return;
-            },
+        waits = WAITS.build();
+    }
+}
+
+/// Stores in `inner` each newer declaration published in `database`, until it fails to read one,
+/// and returns why.
+async fn follow(inner: &Weak<Inner>, database: &Database) -> schema::Error {
+    let mut published = Topic::<Envelope, _>::from(database.clone()).pages(Start::Newest);
+    loop {
+        let page = match published.next().await {
+            Ok(page) => page,
+            Err(error) => return error,
+        };
+        for event in page.events {
+            if let Err(error) = apply(inner, database, event).await {
+                return error;
+            }
         }
     }
 }
 
-/// Stores in `inner` the declaration in `event`: its envelope, and its body as read from
-/// `database`. Reads no body for an event without both, for a serial the kernel already stores or
-/// has passed, or for an envelope that the locket's key did not sign.
+/// Stores in `inner` the declaration in `event`: its envelope, and its body, the event's file, as
+/// read from `database`. Reads no file for an event without both, for a serial the kernel already
+/// stores or has passed, or for an envelope that the locket's key did not sign.
 ///
 /// # Errors
 ///
-/// Returns the database's error if it fails to read the body, which leaves the declaration to be
+/// Returns the database's error if it fails to read the file, which leaves the declaration to be
 /// read again.
-async fn apply(inner: &Weak<Inner>, database: &Connected, event: Record) -> Result<()> {
+async fn apply(inner: &Weak<Inner>, database: &Database, event: Record) -> Result<()> {
+    let position = event.position;
     let envelope = event.value.as_deref().map(schema::decode::<Envelope>);
-    let (Some(Ok(envelope)), Some(body)) = (envelope, event.body) else {
+    let (Some(Ok(envelope)), Some(_)) = (envelope, event.file) else {
         return Ok(());
     };
     let checked =
@@ -241,7 +140,8 @@ async fn apply(inner: &Weak<Inner>, database: &Connected, event: Record) -> Resu
         tracing::debug!("the published declaration is not signed by the locket's key: {error}");
         return Ok(());
     }
-    let body = contents(database, &body.hash).await?;
+    let body = database.file(&Envelope::TOPIC, position).await?;
+    let body = body.try_collect::<Vec<Bytes>>().await?.concat();
     if let Some(inner) = inner.upgrade()
         && let Err(error) = inner.declare(Signed { envelope, body })
     {
@@ -250,24 +150,14 @@ async fn apply(inner: &Weak<Inner>, database: &Connected, event: Record) -> Resu
     Ok(())
 }
 
-/// Returns the body of a published declaration whose hash is `hash`, read whole from `database`.
-async fn contents(database: &Connected, hash: &Hash) -> Result<Vec<u8>> {
-    let chunks: Vec<Bytes> = database
-        .read(&Envelope::TOPIC, hash)
-        .await?
-        .try_collect()
-        .await?;
-    Ok(chunks.concat())
-}
-
 /// Publishes the status of `inner` on the topic of [`Status`], as the kernel, whenever the
 /// database's latest status for the host differs from the kernel's current status. It checks at
 /// start, at each change to what the kernel runs (signaled through `changed`), at each change to
 /// the endpoint's addresses or to the state of a native component, and at each later event for the
-/// host in the database, which it reads by subscribing to the host's key. While publishing fails,
+/// host in the database, whose key it follows. While publishing fails,
 /// it retries with backoff. It also publishes every [`STATUS`]. Returns once the kernel stops or is
 /// dropped.
-pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, database: Connected) {
+pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, database: Database) {
     let Some((mut readdressed, mut natives)) = inner.upgrade().map(|inner| {
         let readdressed = inner.endpoint.watch_addresses();
         let natives = inner.natives.values().map(|native| {
@@ -286,9 +176,9 @@ pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, dat
     let Some(host) = running(&inner).map(|status| status.host) else {
         return;
     };
-    let statuses = Topic::<Status, Connected>::from(database);
-    let mut logged: Option<Followed<Status, Connected>> = None;
-    let mut published: Option<(Offset, Status)> = None;
+    let statuses = Topic::<Status, Database>::from(database);
+    let mut logged: Option<Followed<Status, Database>> = None;
+    let mut published: Option<(Position, Status)> = None;
     let mut every = tokio::time::interval_at(tokio::time::Instant::now() + STATUS, STATUS);
     every.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut due = true;
@@ -301,8 +191,8 @@ pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, dat
         let table = logged.as_ref().map(Followed::table);
         if due || !holds(table, published.as_ref(), &status) {
             match statuses.set(&status).await {
-                Ok(offset) => {
-                    published = Some((offset, status));
+                Ok(position) => {
+                    published = Some((position, status));
                     due = false;
                     waits = WAITS.build();
                 }
@@ -323,7 +213,7 @@ pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, dat
             () = changed.notified() => {}
             Some(_) = readdressed.next() => {}
             Some(()) = natives.next() => {}
-            folded = follow(&statuses, &host, &mut logged) => if let Err(error) = folded {
+            folded = fold(&statuses, &host, &mut logged) => if let Err(error) = folded {
                 tracing::debug!("failed to read status: {error}");
                 let wait = waits.next().expect("the waits are without end");
                 tokio::time::sleep(wait).await;
@@ -341,13 +231,12 @@ fn running(inner: &Weak<Inner>) -> Option<Status> {
     Some(inner.status())
 }
 
-/// Folds `host`'s statuses on `statuses` into `logged` up to the next bookmark. If `logged` is
-/// `None`, starts from the topic's current state. Cancel safe: a subscription dropped before it
-/// is folded is created again.
-async fn follow(
-    statuses: &Topic<Status, Connected>,
+/// Folds the next of `host`'s statuses on `statuses` into `logged`, or, if that is `None`, its
+/// newest one. Cancel safe.
+async fn fold(
+    statuses: &Topic<Status, Database>,
     host: &Name,
-    logged: &mut Option<Followed<Status, Connected>>,
+    logged: &mut Option<Followed<Status, Database>>,
 ) -> Result<()> {
     match logged {
         Some(logged) => logged.changed().await,
@@ -359,105 +248,81 @@ async fn follow(
 }
 
 /// Returns whether the database's newest status for `status`'s host equals `status`. The latest is
-/// the newer, by offset, of the host's event folded in `logged` and the status `published`
+/// the newer, by position, of the host's event folded in `logged` and the status `published`
 /// appended.
 fn holds(
     logged: Option<&Table<Status>>,
-    published: Option<&(Offset, Status)>,
+    published: Option<&(Position, Status)>,
     status: &Status,
 ) -> bool {
     let folded = (logged.and_then(|logged| logged.get(status.host.as_str())))
-        .and_then(|event| Some((event.offset, event.value.as_ref()?)));
-    let appended = published.map(|(offset, status)| (*offset, status));
+        .and_then(|event| Some((event.position, event.value.as_ref()?)));
+    let appended = published.map(|(position, status)| (*position, status));
     let newest = folded
         .into_iter()
         .chain(appended)
-        .max_by_key(|(offset, _)| *offset);
+        .max_by_key(|(position, _)| *position);
     newest.is_some_and(|(_, newest)| newest == status)
-}
-
-/// Publishes each diagnostic received from `lines` on the topic of [`Diagnostic`], as the kernel
-/// `inner`. A diagnostic that fails to publish is lost with the lines lost before it, and the
-/// component's next diagnostic counts them ([`Inner::lose`]).
-pub(crate) async fn publish_diagnostics(
-    inner: Weak<Inner>,
-    mut lines: mpsc::Receiver<Diagnostic>,
-    database: Connected,
-) {
-    let diagnostics = Topic::<Diagnostic, Connected>::from(database);
-    while let Some(diagnostic) = lines.recv().await {
-        if let Err(error) = diagnostics.publish(&diagnostic).await {
-            tracing::debug!("failed to publish a diagnostic: {error}");
-            if let Some(inner) = inner.upgrade() {
-                inner.lose(&diagnostic.component, diagnostic.lost + 1);
-            }
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
+    use futures::future::BoxFuture;
+    use identity::{Locket, Seed};
+    use schema::Error;
+    use schema::database::{File, Hash, Next, Page, Put, ReadFile};
     use schema::test::{CLOUD, LOCKET, declaration, root};
 
     use super::*;
 
     /// A database that has published `published` as the newest declaration, and fails the first
-    /// read of its body, as it does while the body's bucket does not answer.
+    /// read of its file, as one whose host stops does.
     struct Published {
         published: Signed,
-        /// The number of reads of the body so far.
-        reads: Arc<std::sync::atomic::AtomicUsize>,
+        /// The number of reads of the file so far.
+        reads: Arc<AtomicUsize>,
     }
 
     impl crate::Native for Published {
-        fn add_to_linker(
-            &self,
-            _: &mut wasmtime::component::Linker<crate::State>,
-        ) -> wasmtime::Result<()> {
-            Ok(())
-        }
-
         fn handle(
             &self,
             _: schema::Caller,
             _: &schema::Interface,
             function: &str,
             _: Message,
-        ) -> futures::future::BoxFuture<'static, Result<Message>> {
-            use std::sync::atomic::Ordering;
-
+        ) -> BoxFuture<'static, Result<Message>> {
             let Signed { envelope, body } = self.published.clone();
-            let streamed = |stream| Message {
-                value: schema::encode(&()),
-                streams: vec![stream],
-            };
             let answered = match function {
-                Subscribe::FUNCTION => {
+                Next::FUNCTION => {
                     let event = Record {
-                        topic: Envelope::TOPIC,
-                        offset: Offset::from(1),
+                        position: Position::from(1),
                         key: None,
                         value: Some(schema::encode(&envelope)),
-                        body: Some(schema::database::Body {
+                        file: Some(File {
                             hash: Hash::of(&body),
-                            size: u64::try_from(body.len()).expect("a body's size fits a u64"),
+                            size: u64::try_from(body.len()).expect("a file's size fits a u64"),
                         }),
-                        author: schema::Caller::Operator,
+                        by: schema::Caller::Operator,
                         time: 0,
+                        cause: None,
                     };
-                    let items = [Item::Event(event), Item::Bookmark(Offset::from(1))];
-                    let items = futures::stream::iter(items).chain(futures::stream::pending());
-                    Ok(streamed(net::framed(items)))
+                    let page = Page {
+                        events: vec![event],
+                        next: Position::from(1),
+                        last: true,
+                    };
+                    Ok(Message::from(schema::encode(&page)))
                 }
-                Read::FUNCTION if self.reads.fetch_add(1, Ordering::SeqCst) == 0 => {
-                    Err(Error::Retry("the bucket does not answer".to_owned()))
+                ReadFile::FUNCTION if self.reads.fetch_add(1, SeqCst) == 0 => {
+                    Err(Error::Retry("the database closed".to_owned()))
                 }
-                Read::FUNCTION => {
-                    let bytes = futures::stream::iter([Ok(Bytes::from(body))]);
-                    Ok(streamed(bytes.boxed()))
-                }
+                ReadFile::FUNCTION => Ok(Message {
+                    value: schema::encode(&()),
+                    streams: vec![futures::stream::iter([Ok(Bytes::from(body))]).boxed()],
+                }),
                 _ => Err(Error::Reject(format!("no function `{function}`"))),
             };
             Box::pin(std::future::ready(answered))
@@ -467,19 +332,20 @@ mod tests {
             watch::Sender::new(schema::kernel::State::Running).subscribe()
         }
 
-        fn close(&self) -> futures::future::BoxFuture<'static, ()> {
+        fn close(&self) -> BoxFuture<'static, ()> {
             Box::pin(std::future::ready(()))
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_published_declaration_whose_body_fails_to_read_is_read_again() {
-        let locket = root(0).child(&LOCKET);
+    /// Runs a kernel for a minute with the canonical declaration, and with a newer one that
+    /// `signer` signed published in its database. Returns the serial it then applies, and the
+    /// number of times it read the published declaration's file.
+    async fn published(signer: &Seed<Locket>) -> (Option<u64>, usize) {
         let mut newer = declaration();
         newer.serial += 1;
         let reads = Arc::default();
         let database = Published {
-            published: Envelope::seal(&newer, &locket),
+            published: Envelope::seal(&newer, signer),
             reads: Arc::clone(&reads),
         };
         let directory = tempfile::tempdir().expect("a directory");
@@ -490,12 +356,23 @@ mod tests {
             .await
             .expect("the kernel starts");
         kernel
-            .declare(Envelope::seal(&declaration(), &locket))
+            .declare(Envelope::seal(&declaration(), &root(0).child(&LOCKET)))
             .expect("the declaration applies");
         tokio::time::sleep(Duration::from_secs(60)).await;
         let applied = kernel.declaration().map(|declaration| declaration.serial);
-        assert_eq!(applied, Some(newer.serial));
-        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 2);
+        (applied, reads.load(SeqCst))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_published_declaration_whose_file_fails_to_read_is_read_again() {
+        let applied = published(&root(0).child(&LOCKET)).await;
+        assert_eq!(applied, (Some(declaration().serial + 1), 2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_file_of_a_declaration_that_the_lockets_key_did_not_sign_is_not_read() {
+        let applied = published(&root(1).child(&LOCKET)).await;
+        assert_eq!(applied, (Some(declaration().serial), 0));
     }
 
     #[tokio::test(start_paused = true)]
@@ -509,18 +386,11 @@ mod tests {
         kernel
             .declare(Envelope::seal(&declaration(), &root(0).child(&LOCKET)))
             .expect("the declaration applies");
-        let database = database(&kernel.inner);
-        let line = Diagnostic {
-            component: native::KERNEL,
-            line: "a line".to_owned(),
-            lost: 0,
-        };
-        let puts = vec![Put::publish(&line)];
-        let appended = database.append(&Diagnostic::TOPIC, puts).await;
+        let database = kernel.database(&native::KERNEL);
+        let puts = vec![Put::set(&kernel.inner.status())];
+        let appended = database.append(&Status::TOPIC, puts, None).await;
         assert_matches!(appended, Err(Error::Retry(_)));
-        let subscribed = database
-            .subscribe(&Envelope::TOPIC, None, Start::Newest)
-            .await;
-        assert_matches!(subscribed.err(), Some(Error::Retry(_)));
+        let read = database.file(&Envelope::TOPIC, Position::from(1)).await;
+        assert_matches!(read.err(), Some(Error::Retry(_)));
     }
 }

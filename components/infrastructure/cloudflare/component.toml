@@ -2,7 +2,7 @@ memory = "64 MiB"
 runs = ["account"]
 
 [connect]
-"database/read" = ["locket.status.v5", "locket.thing.v1"]
+"database/read" = ["locket.status.v1", "locket.thing.v1"]
 "database/write" = ["locket.thing.v1"]
 "http/client" = ["api.cloudflare.com"]
 "kernel/host" = ["*"]

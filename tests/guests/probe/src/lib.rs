@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use ::locket::sockets;
 use ::locket::types::Error;
 use bindings::{exports, locket, wasi, wit_future, wit_stream};
-use exports::test::probe::probe::{Body, Guest};
+use exports::test::probe::probe::{Contents as Sent, Guest};
 use locket::key;
 use wasi::clocks::system_clock::{self, Instant};
 use wasi::config::store as config;
@@ -205,8 +205,11 @@ impl Guest for Probe {
         Ok(resolved.map(|addresses| addresses.into_iter().map(text).collect()))
     }
 
-    async fn write_stderr(lines: Vec<String>) -> Result<(), Error> {
-        for line in lines {
+    async fn print(output: Vec<String>, error: Vec<String>) -> Result<(), Error> {
+        for line in output {
+            println!("{line}");
+        }
+        for line in error {
             eprintln!("{line}");
         }
         Ok(())
@@ -233,14 +236,14 @@ impl Guest for Probe {
         topic: String,
         key: String,
         value: Vec<u8>,
-        body: Option<Body>,
+        file: Option<Sent>,
     ) -> Result<Result<u64, Error>, Error> {
         use ::locket::schema::database::{Database as _, Put};
         use ::locket::{Contents, Database};
 
         let topic = topic.parse()?;
-        let (contents, write) = match body {
-            Some(Body { bytes, finished }) => {
+        let (contents, write) = match file {
+            Some(Sent { bytes, finished }) => {
                 let (contents, mut writer) = Contents::writer();
                 let write = async move {
                     if writer.write(bytes).await.is_ok() && finished {
@@ -254,7 +257,7 @@ impl Guest for Probe {
         let put = Put {
             key: Some(key),
             value: Some(value),
-            body: contents,
+            file: contents,
             expected: None,
         };
         let write = async move {
@@ -262,38 +265,38 @@ impl Guest for Probe {
                 write.await;
             }
         };
-        let (appended, ()) = futures::join!(Database.append(&topic, vec![put]), write);
+        let (appended, ()) = futures::join!(Database.append(&topic, vec![put], None), write);
         let conflicted = |_| Error::Reject("an unconditional append conflicted".to_owned());
         Ok(appended.and_then(|appended| appended.map(u64::from).map_err(conflicted)))
     }
 
-    async fn read(topic: String, hash: Vec<u8>) -> Result<Result<Vec<u8>, Error>, Error> {
+    async fn file(topic: String, position: u64) -> Result<Result<Vec<u8>, Error>, Error> {
         use ::locket::Database;
-        use ::locket::schema::database::{Database as _, Hash};
+        use ::locket::schema::database::Database as _;
 
         let topic = topic.parse()?;
-        let hash = <[u8; 32]>::try_from(hash)
-            .map_err(|_| Error::Reject("a hash is 32 bytes".to_owned()))?;
-        let read = async { Database.read(&topic, &Hash(hash)).await?.collect().await };
+        let read = async {
+            Database
+                .file(&topic, position.into())
+                .await?
+                .collect()
+                .await
+        };
         Ok(read.await.map_err(Error::from))
     }
 
-    async fn fold(offset: u64) -> Result<Vec<(String, u64, Vec<u8>)>, Error> {
+    async fn fold(position: u64) -> Result<Vec<(String, u64, Vec<u8>)>, Error> {
         use ::locket::Topic;
         use ::locket::schema;
         use ::locket::schema::certificate::Certificate;
-        use ::locket::schema::database::{Start, Table};
 
-        let certificates = Topic::<Certificate>::new();
-        let mut newest = certificates.subscribe(Start::Newest).await?;
-        let mut table = Table::default();
-        let reached = newest.reach(&mut table, offset.into()).await;
-        reached?;
-        let rows = table.iter().filter_map(|(key, event)| {
+        let mut certificates = Topic::<Certificate>::new().follow().await?;
+        certificates.reach(position.into()).await?;
+        let rows = certificates.table().iter().filter_map(|(key, event)| {
             let value = event.value.as_ref().map(schema::encode);
             Some((
                 key?.to_owned(),
-                event.offset.into(),
+                event.position.into(),
                 value.unwrap_or_default(),
             ))
         });

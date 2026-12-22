@@ -10,7 +10,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use anyhow::{Context as _, Result};
 use atomic_write_file::AtomicWriteFile;
 use atomic_write_file::unix::OpenOptionsExt as _;
-use database::Client;
+use kernel::Database;
 use schema::certificate::Certificate;
 use schema::database::Topic;
 use schema::declaration::{Declaration, Signed};
@@ -141,8 +141,8 @@ pub(crate) fn derivations(declaration: &Declaration) -> BTreeSet<StorePath> {
 /// # Errors
 ///
 /// Returns [`Refusal::Unreachable`] if the database does not respond.
-pub(crate) async fn certificates(database: &Client) -> Result<BTreeSet<Hostname>, Refusal> {
-    let certificates = Topic::<Certificate, Client>::from(database.clone());
+pub(crate) async fn certificates(database: &Database) -> Result<BTreeSet<Hostname>, Refusal> {
+    let certificates = Topic::<Certificate, Database>::from(database.clone());
     let table = reached(certificates.follow()).await;
     let table = table.map_err(Refusal::Unreachable)?;
     let named = table.table().iter();

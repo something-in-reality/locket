@@ -10,67 +10,70 @@ use std::collections::BTreeMap;
 use crate::connection::{Connections, Names};
 use crate::declaration::{Component, Envelope, Instance, Source, World};
 use crate::interface::{self, database, http};
-use crate::kernel::{Diagnostic, Status};
+use crate::kernel::Status;
 use crate::{Event, Interface, Name, TopicName};
 
 /// The kernel, on every host.
 pub const KERNEL: Name = Name::from_static("kernel");
 
-/// The database, on every host: its primary on the host the declaration names, and a client of the
-/// primary on any other.
+/// The database, on its one host, which every other calls.
 pub const DATABASE: Name = Name::from_static("database");
 
 /// The way into a host, on every host: it runs the host's own login.
 pub const LOGIN: Name = Name::from_static("login");
 
 /// Returns each native component by name, as a declaration lists it, with its world and
-/// connections: on `hosts`, and at the operator's site but for [`LOGIN`].
+/// connections: `kernel` on `hosts` and at the operator's site, `login` on `hosts`, and `database` on
+/// the host `database`.
 ///
-/// The kernel reads [`Envelope::TOPIC`] and [`Status::TOPIC`], publishes [`Status::TOPIC`] and
-/// [`Diagnostic::TOPIC`], and sends requests to the `wasi:http/handler` of each of `apps`. Each
-/// instance of the database calls the others through `locket:database/peer`. The login runs any
-/// program of its host.
+/// The kernel reads [`Envelope::TOPIC`] and [`Status::TOPIC`], publishes [`Status::TOPIC`], and
+/// sends requests to the `wasi:http/handler` of each of `apps`. The login runs any program of its
+/// host.
 ///
 /// # Panics
 ///
 /// Panics if a topic of locket's own is not a name, which no topic is.
 #[must_use]
-pub fn components(hosts: &[Name], apps: &[Name]) -> BTreeMap<Name, Component> {
-    let component = |world: World, connections: Connections| Component {
+pub fn components(
+    hosts: &[Name],
+    database: Option<&Name>,
+    apps: &[Name],
+) -> BTreeMap<Name, Component> {
+    let native = |world: World| Component {
         instance: Instance {
             source: Source::Native,
             world,
             settings: BTreeMap::new(),
-            connections,
+            connections: Connections::default(),
             memory: None,
         },
-        hosts: hosts.to_vec(),
-        operator: true,
+        hosts: Vec::new(),
+        operator: false,
         hostnames: Vec::new(),
         sealed: BTreeMap::new(),
     };
-    let named = |topics: [TopicName; 2]| {
-        topics.map(|topic| Names::only(topic.as_str()).expect("a topic is a name"))
-    };
-    let read = named([Envelope::TOPIC, Status::TOPIC]);
-    let written = named([Status::TOPIC, Diagnostic::TOPIC]);
-    let mut kernels = Connections::default()
-        .with(database::READ, DATABASE, read)
-        .with(database::WRITE, DATABASE, written);
+    let named = |topic: TopicName| Names::only(topic.as_str()).expect("a topic is a name");
+    let mut kernels = native(kernel());
+    let mut connections = Connections::default()
+        .with(
+            database::READ,
+            DATABASE,
+            [Envelope::TOPIC, Status::TOPIC].map(named),
+        )
+        .with(database::WRITE, DATABASE, [named(Status::TOPIC)]);
     for app in apps {
-        kernels = kernels.with(http::HANDLER, app.clone(), [Names::ALL]);
+        connections = connections.with(http::HANDLER, app.clone(), [Names::ALL]);
     }
-    let peers = Connections::default().with(database::PEER, DATABASE, [Names::ALL]);
-    let host = Connections::default().with(interface::kernel::PROGRAMS, KERNEL, [Names::ALL]);
-    let login = Component {
-        operator: false,
-        ..component(login(), host)
-    };
-    BTreeMap::from([
-        (KERNEL, component(kernel(), kernels)),
-        (DATABASE, component(database(), peers)),
-        (LOGIN, login),
-    ])
+    kernels.instance.connections = connections;
+    kernels.hosts = hosts.to_vec();
+    kernels.operator = true;
+    let mut logins = native(login());
+    logins.instance.connections =
+        Connections::default().with(interface::kernel::PROGRAMS, KERNEL, [Names::ALL]);
+    logins.hosts = hosts.to_vec();
+    let mut databases = native(self::database());
+    databases.hosts = database.cloned().into_iter().collect();
+    BTreeMap::from([(KERNEL, kernels), (DATABASE, databases), (LOGIN, logins)])
 }
 
 include!(concat!(env!("OUT_DIR"), "/native.rs"));

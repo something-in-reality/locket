@@ -449,12 +449,12 @@ impl Task {
     }
 
     /// Reports the component's state as `state`: waiting for its file, or restarting. A restart
-    /// is also recorded as a diagnostic: `what`, followed by why the instance ended.
+    /// is also a line of the component's output: `what`, followed by why the instance ended.
     fn ended(&self, what: &str, state: kernel::State) {
         if let kernel::State::Restarting(ended) = &state
             && let Some(inner) = self.inner.upgrade()
         {
-            inner.diagnostic(&self.name, &format!("{what}: {ended}"));
+            (inner.output)(&self.name, &format!("{what}: {ended}"));
         }
         self.shown.set(state);
     }

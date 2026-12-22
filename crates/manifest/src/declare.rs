@@ -78,7 +78,7 @@ pub fn command(
     release: &BTreeMap<Name, Definition>,
     tokens: &BTreeMap<Name, String>,
 ) -> Result<BTreeMap<Name, declaration::Component>, Error> {
-    let mut command = native::components(&[], &[]);
+    let mut command = native::components(&[], None, &[]);
     for (name, definition) in release {
         if !commands(definition) {
             continue;
@@ -232,7 +232,7 @@ impl Manifest<'_> {
         let mut placed = secrets::placed(&secrets, opened, &seed);
         networks(locket, &evaluations)?;
         let placements = placements(locket, release);
-        let (mut components, topics) = self.components(&placements)?;
+        let (mut components, topics) = self.components(&placements, &database)?;
         let defined = apps.iter().map(|(name, flake)| (name, &flake.definition));
         connect(&mut components, release.iter().chain(defined))?;
         let providers = Providers {
@@ -251,9 +251,7 @@ impl Manifest<'_> {
             locket: locket.name.clone(),
             serial: 0,
             hosts,
-            database: database.clone(),
-            replicas: Vec::new(),
-            bucket: None,
+            database,
             builder: declaration::Builder {
                 host: builder.clone(),
                 key: builder_key(&seed, locket, &components, builder)?,
@@ -302,15 +300,20 @@ impl Manifest<'_> {
     }
 
     /// Returns each component the declaration lists, not yet connected, with the components of
-    /// the release placed as `placements` says; and each topic, with its retention.
+    /// the release placed as `placements` says and the database on `database`; and each topic, with
+    /// its retention.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Reserved`], [`Error::Runs`], [`Error::DefinedTwice`] and the errors of
     /// `component`.
-    fn components(&self, placements: &BTreeMap<Name, Vec<Name>>) -> Result<Components, Error> {
+    fn components(
+        &self,
+        placements: &BTreeMap<Name, Vec<Name>>,
+        database: &Name,
+    ) -> Result<Components, Error> {
         let locket = &self.files.locket;
-        let natives = native::components(&[], &[]);
+        let natives = native::components(&[], None, &[]);
         let mut topics: BTreeMap<TopicName, Retention> = schema::retention().into_iter().collect();
         let mut components = BTreeMap::new();
         let mut serving = Vec::new();
@@ -348,7 +351,7 @@ impl Manifest<'_> {
             components.insert(name.clone(), component);
         }
         let every: Vec<Name> = locket.hosts.keys().cloned().collect();
-        components.extend(native::components(&every, &serving));
+        components.extend(native::components(&every, Some(database), &serving));
         Ok((components, topics))
     }
 }
@@ -691,10 +694,10 @@ fn buckets(
         writers.insert(subject.clone(), writer);
         let issuer = relay.clone().ok_or_else(|| Error::Unissued(host.clone()));
         buckets.entry(account).or_default().push(bucket::Bucket {
-            host: Some(bucket::BucketHost {
+            host: bucket::BucketHost {
                 name: host.to_string(),
                 directory: options.directory.clone(),
-            }),
+            },
             name: name.clone(),
             writers: vec![bucket::Writer {
                 subject,
@@ -773,7 +776,7 @@ impl Declared {
             let Writer { host, component } = writer;
             let path = self.paths.get(&(host.clone(), access.name.clone()));
             let directory = path.ok_or_else(unknown)?;
-            if access.host.as_deref() != Some(host.as_str()) {
+            if access.host != host.as_str() {
                 return Err(unknown());
             }
             let secrets = &mut placed
@@ -1196,13 +1199,13 @@ mod tests {
     fn an_app_is_connected_for_the_names_its_component_toml_lists() {
         let imports = [READ, WRITE, interface::http::CLIENT];
         let lines = "[connect]\n\"database/read\" = [\"locket.switch.*\"]\n\
-                     \"database/write\" = [\"locket.build.v3\"]\n\
+                     \"database/write\" = [\"locket.build.v1\"]\n\
                      \"http/client\" = [\"api.example.org\"]\n";
         let declared = importing(&imports, lines).declaration();
         let names = |names: &str| [names.parse::<Names>().expect("names")];
         let expected = Connections::default()
             .with(READ, native::DATABASE, names("locket.switch.*"))
-            .with(WRITE, native::DATABASE, names("locket.build.v3"))
+            .with(WRITE, native::DATABASE, names("locket.build.v1"))
             .with(interface::http::CLIENT, EDGE, names("api.example.org"));
         assert_eq!(declared.components[&SITE].instance.connections, expected);
     }
@@ -1413,7 +1416,7 @@ mod tests {
     #[test]
     fn native_components_run_on_every_host_and_at_the_operators_site() {
         let declaration = Fixture::new().declaration();
-        for name in native::components(&[], &[]).keys() {
+        for name in native::components(&[], None, &[]).keys() {
             let component = &declaration.components[name];
             assert_eq!(component.hosts, [ARM, EXETER, MAC]);
             assert!(component.operator, "`{name}`");
@@ -1509,7 +1512,7 @@ mod tests {
         let declared = declared.expect("the fixture's declaration");
         let audience = "https://iam.googleapis.com/fixture";
         let access = BucketAccess {
-            host: Some(EXETER.to_string()),
+            host: EXETER.to_string(),
             name: "backup".to_owned(),
             writer: format!("component:{NIXOS}@exeter"),
             url: "gs://acme-fixture-exeter-backup".to_owned(),
@@ -1603,7 +1606,7 @@ mod tests {
         let fixture = Fixture::new();
         let declared = fixture.declare().expect("the fixture's declaration");
         let access = BucketAccess {
-            host: Some(EXETER.to_string()),
+            host: EXETER.to_string(),
             name: "elsewhere".to_owned(),
             writer: format!("component:{NIXOS}@exeter"),
             url: "gs://elsewhere".to_owned(),
@@ -1613,7 +1616,7 @@ mod tests {
         };
         assert_matches!(
             declared.declaration(&fixture.root, &[access]),
-            Err(Error::UnknownBucket { host: Some(host), bucket }) if host == "exeter" && bucket == "elsewhere"
+            Err(Error::UnknownBucket { host, bucket }) if host == "exeter" && bucket == "elsewhere"
         );
     }
 
@@ -1670,7 +1673,7 @@ mod tests {
             .filter(|(_, component)| component.operator)
             .map(|(name, _)| name)
             .collect();
-        let natives = native::components(&[], &[]);
+        let natives = native::components(&[], None, &[]);
         let mut expected: Vec<&Name> = run.keys().chain(natives.keys()).collect();
         expected.sort();
         assert_eq!(operators, expected);

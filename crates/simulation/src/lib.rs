@@ -15,7 +15,6 @@
 //! [`Parts::seed`].
 
 pub mod acme;
-mod bodies;
 pub mod client;
 mod clock;
 mod error;
@@ -31,10 +30,9 @@ mod serve;
 mod tasks;
 pub mod vendors;
 
-pub use bodies::Bodies;
 pub use clock::Paused;
 pub use error::{Error, Result};
-pub use hosts::{Applied, Endpoints, Hosts, Installed, Parts};
+pub use hosts::{Applied, Endpoints, Hosts, Installed, Line, Parts};
 pub use internet::{Dns, Net, Reach, SERVICES, Vendors};
 pub use machine::Machine;
 pub use nix::{Boot, Files, Nix};

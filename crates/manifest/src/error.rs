@@ -180,8 +180,8 @@ pub enum Error {
     /// not configure.
     #[error("unknown bucket `{bucket}` in the access returned by its provider")]
     UnknownBucket {
-        /// The host the access names, if any.
-        host: Option<String>,
+        /// The host the access names.
+        host: String,
         /// The bucket the access names.
         bucket: String,
     },

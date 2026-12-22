@@ -53,17 +53,16 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use cli::Simulated;
-use database::{Database, Log};
 use futures::future::BoxFuture;
 use futures::{FutureExt as _, StreamExt as _};
 use identity::{Credential, EndpointId, Names, RelayUrl, Root, SecretKey, Seed};
-use kernel::{Directories, Kernel, Message};
+use kernel::{Database, Directories, Kernel, Message};
 use manifest::{Evaluation, Locket, SecretFile};
 use parking_lot::{Mutex, MutexGuard};
 use schema::certificate::Certificate;
-use schema::database::{Database as _, Offset, Put, Record, Start, Subscription, Topic};
+use schema::database::{Database as _, Pages, Position, Put, Record, Start, Topic};
 use schema::declaration::{Built, Declaration, Envelope, Platform, Signed};
-use schema::kernel::{Declare, Diagnostic, State, Status};
+use schema::kernel::{Declare, State, Status};
 use schema::nix::{Attempt, Build, Switch};
 use schema::{Caller, Event, Hostname, Name, Placement, Site, TopicName, UserName};
 use schema::{Request, native};
@@ -84,7 +83,7 @@ pub use history::History;
 pub use host::Host;
 pub use invariants::Invariant;
 pub use simulation::machine::{FAILURE, Machine, Op};
-pub use simulation::{Dns, Nix, SERVICES, acme, machine, vendors};
+pub use simulation::{Dns, Line, Nix, SERVICES, acme, machine, vendors};
 pub use workload::{Change, Workload};
 
 use crate::faults::{Appender, Counts};
@@ -505,9 +504,8 @@ impl Builder {
                 .write(&format!("accounts/{vendor}/token.secret"), token)
                 .await;
         }
-        let (operator, database) = command
-            .kernel(&locket, configured.relay_url(), &tokens)
-            .await;
+        let operator = command.kernel(&locket, configured.relay_url(), &tokens);
+        let operator = operator.await;
         let sim = Sim {
             seed,
             root: schema::test::root(seed),
@@ -517,7 +515,6 @@ impl Builder {
             flake,
             command,
             operator,
-            database,
             vendors,
             counts: Arc::default(),
             directory: Arc::new(directory),
@@ -668,7 +665,7 @@ impl Command {
         locket: &Name,
         relay: Option<RelayUrl>,
         tokens: &BTreeMap<Name, String>,
-    ) -> (Kernel, Database) {
+    ) -> Kernel {
         let hosts = &self.on.hosts;
         let release = cli::Release {
             components: hosts.release().to_owned(),
@@ -690,12 +687,8 @@ impl Command {
             directories,
         };
         let builder = cli::Kernels::bind(&self.on, kernel).await;
-        let builder = builder.expect("the endpoint binds");
-        let builder = builder.native(native::DATABASE, Database::new);
-        let kernel = builder.start().await.expect("the operator's kernel starts");
-        let database = kernel.native::<Database>(&native::DATABASE);
-        let database = database.expect("the kernel runs the database").clone();
-        (kernel, database)
+        let kernel = builder.expect("the endpoint binds").start().await;
+        kernel.expect("the operator's kernel starts")
     }
 }
 
@@ -758,8 +751,6 @@ pub struct Sim {
     command: Command,
     /// The operator's kernel, which sends the simulation's requests.
     operator: Kernel,
-    /// The database the operator's kernel runs, through which the simulation reads.
-    database: Database,
     vendors: Arc<simulation::Vendors>,
     /// The appends in flight of the simulation's ledgers, and the rare states its faults reached.
     counts: Arc<Counts>,
@@ -788,8 +779,6 @@ pub struct Client {
     kernel: Kernel,
     /// The component on its kernel that it sends as.
     sender: Name,
-    /// The database as the component accesses it from its kernel.
-    database: database::Client,
 }
 
 impl Client {
@@ -830,31 +819,32 @@ impl Client {
 
     /// Returns the database as the client's component accesses it from its kernel.
     #[must_use]
-    pub fn database(&self) -> database::Client {
-        self.database.clone()
+    pub fn database(&self) -> Database {
+        self.kernel.database(&self.sender)
     }
 
     /// Returns the topic of `E` as the client's component accesses it from its kernel.
     #[must_use]
-    pub fn topic<E>(&self) -> Topic<E, database::Client> {
+    pub fn topic<E>(&self) -> Topic<E, Database> {
         Topic::from(self.database())
     }
 
-    /// Publishes the declaration that `declare` hands over on `locket.declaration.v8`: its
-    /// envelope as the event's value, and its body. Returns the event's offset.
+    /// Publishes the declaration that `declare` hands over on `locket.declaration.v1`: its
+    /// envelope as the event's value, and its body as the event's file. Returns the event's position.
     ///
     /// # Errors
     ///
     /// Returns the database's error.
-    pub async fn publish(&self, declare: &Declare) -> Result<Offset, database::Error> {
+    pub async fn publish(&self, declare: &Declare) -> schema::Result<Position> {
         let body = Bytes::from(declare.body.clone());
         let put = Put {
             key: None,
             value: Some(schema::encode(&declare.envelope)),
-            body: Some(futures::StreamExt::boxed(futures::stream::iter([Ok(body)]))),
+            file: Some(futures::StreamExt::boxed(futures::stream::iter([Ok(body)]))),
             expected: None,
         };
-        let appended = self.database.append(&Envelope::TOPIC, vec![put]).await?;
+        let database = self.database();
+        let appended = database.append(&Envelope::TOPIC, vec![put], None).await?;
         appended.map_err(|conflict| schema::database::Error::Conflict(conflict).into())
     }
 }
@@ -946,7 +936,6 @@ impl Sim {
             flake: self.flake.clone(),
             command: self.command.clone(),
             operator: self.operator.clone(),
-            database: self.database.clone(),
             vendors: Arc::clone(&self.vendors),
             counts: Arc::clone(&self.counts),
             directory: Arc::clone(&self.directory),
@@ -954,12 +943,12 @@ impl Sim {
     }
 
     /// Checks each [`Invariant`]. The rules read from the database are checked only if the
-    /// operator reads its topics within [`READ`], as it does unless the test left the primary
-    /// stopped or cut off.
-    /// [`Invariant::ActivatedOnce`] attributes each activation by the time of the primary's switch
-    /// events, read on the primary's clock, so it is checked where each primary of a declaration
-    /// seen applied has the same skew: always unless the hosts' clocks are skewed, and otherwise
-    /// where one host was the primary.
+    /// operator reads its topics within [`READ`], as it does unless the test left the database's
+    /// host stopped or cut off.
+    /// [`Invariant::ActivatedOnce`] attributes each activation by the time of the switch events,
+    /// read on the clock of the database's host, so it is checked where each host that a declaration
+    /// seen applied puts the database on has the same skew: always unless the hosts' clocks are
+    /// skewed, and otherwise where the database did not move.
     ///
     /// # Panics
     ///
@@ -968,20 +957,19 @@ impl Sim {
         self.observe();
         let applied = self.hosts.applied();
         let mut breaches = invariants::backwards(&applied);
+        let release = simulation::components(self.hosts.release());
+        let release = release.expect("the release is read");
+        breaches.extend(invariants::panicked(self.hosts.lines(), &release));
         let read = async {
-            let diagnostics = self.read(&Diagnostic::TOPIC).await?;
             let switches = self.read(&Switch::TOPIC).await?;
             let certificates = self.read(&Certificate::TOPIC).await?;
-            Some((diagnostics, switches, certificates))
+            Some((switches, certificates))
         };
         match read.await {
-            Some((diagnostics, switches, certificates)) => {
-                let release = simulation::components(self.hosts.release());
-                let release = release.expect("the release is read");
-                breaches.extend(invariants::panicked(&diagnostics, &release));
+            Some((switches, certificates)) => {
                 let activations = self.hosts.activations();
-                let primaries = invariants::primaries(&applied).into_iter();
-                let skews: BTreeSet<i64> = primaries.map(|host| self.hosts.skew(&host)).collect();
+                let databases = invariants::databases(&applied).into_iter();
+                let skews: BTreeSet<i64> = databases.map(|host| self.hosts.skew(&host)).collect();
                 match Vec::from_iter(skews).as_slice() {
                     skews @ ([] | [_]) => {
                         let skew = skews.first().copied().unwrap_or_default();
@@ -989,20 +977,18 @@ impl Sim {
                         breaches.extend(twice);
                     }
                     _ => eprintln!(
-                        "note: the primaries' clocks are skewed apart, so `{:?}`, which compares \
-                         the primary's times with the simulation's, is not checked",
+                        "note: the database moved to a host whose clock is skewed otherwise, so \
+                         `{:?}`, which compares its times with the simulation's, is not checked",
                         Invariant::ActivatedOnce
                     ),
                 }
                 breaches.extend(invariants::authors(&certificates));
             }
             None => eprintln!(
-                "note: the database does not answer, so only `{:?}` is checked",
-                Invariant::SerialsRise
+                "note: the database does not answer, so only `{:?}` and `{:?}` are checked",
+                Invariant::SerialsRise,
+                Invariant::Unpanicked
             ),
-        }
-        if let Some(declaration) = self.running() {
-            breaches.extend(self.forks(&declaration));
         }
         let breaches: Vec<String> = (breaches.iter())
             .map(|breach| format!("{:?}: {breach}", breach.invariant()))
@@ -1012,47 +998,6 @@ impl Sim {
             "the simulation breaks its invariants:\n{}\n{self:?}",
             breaches.join("\n")
         );
-    }
-
-    /// Returns a breach of [`Invariant::Prefix`] for each follower of `declaration` that follows
-    /// its primary and whose log is not a prefix of the primary's. It reads the followers' logs
-    /// before the primary's, and checks nothing while the primary runs no primary's member.
-    fn forks(&self, declaration: &Declaration) -> Vec<invariants::Breach> {
-        let primary = &declaration.database;
-        let following = (declaration.replicas.iter()).filter(|host| {
-            let applied = self
-                .hosts
-                .kernel(host)
-                .and_then(|kernel| kernel.declaration());
-            applied.is_some_and(|applied| applied.database == *primary)
-        });
-        let followers = self.logs(following);
-        let logs = self.logs([primary]);
-        match logs.get(primary).filter(|log| !log.follower) {
-            Some(log) => invariants::forks(&followers, (primary, log)),
-            None => {
-                eprintln!(
-                    "note: `{primary}` runs no primary, so `{:?}` is not checked",
-                    Invariant::Prefix
-                );
-                Vec::new()
-            }
-        }
-    }
-
-    /// Returns the log of each running host of `hosts` whose database is a member, read in the
-    /// order of `hosts`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if a member's store fails to read.
-    fn logs<'a>(&self, hosts: impl IntoIterator<Item = &'a Name>) -> BTreeMap<Name, Log> {
-        let logs = hosts.into_iter().filter_map(|host| {
-            let log = self.hosts.database(host)?.log();
-            let log = log.unwrap_or_else(|error| panic!("the store of `{host}` fails: {error}"));
-            Some((host.clone(), log?))
-        });
-        logs.collect()
     }
 
     /// Records the declaration that each running kernel applies.
@@ -1071,13 +1016,7 @@ impl Sim {
     /// Returns each record of `topic` as the operator reads them, or `None` if the database
     /// does not answer within [`READ`].
     async fn read(&self, topic: &TopicName) -> Option<Vec<Record>> {
-        self.introduce();
-        let database = self.database.client(Caller::Operator);
-        let read = async {
-            let subscription =
-                Subscription::<(), database::Client>::new(&database, topic, None, Start::All);
-            subscription.await?.stored().await
-        };
+        let read = self.held(topic, Start::All);
         tokio::time::timeout(READ, read).await.ok()?.ok()
     }
 
@@ -1306,7 +1245,6 @@ impl Sim {
         Client {
             kernel: self.operator.clone(),
             sender: native::KERNEL,
-            database: self.database.client(Caller::Operator),
         }
     }
 
@@ -1319,23 +1257,17 @@ impl Sim {
     /// Panics if the host's kernel is not running.
     #[must_use]
     pub fn component(&self, placement: &Placement) -> Client {
-        let Site::Host(host) = &placement.site else {
-            self.introduce();
-            return Client {
-                kernel: self.operator.clone(),
-                sender: placement.component.clone(),
-                database: self.database.client(Caller::Component(placement.clone())),
-            };
-        };
-        let kernel = self.hosts.kernel(host);
-        let database = self.hosts.database(host);
-        let (Some(kernel), Some(database)) = (kernel, database) else {
-            panic!("`{host}`'s kernel does not run");
+        let kernel = match &placement.site {
+            Site::Host(host) => (self.hosts.kernel(host))
+                .unwrap_or_else(|| panic!("`{host}`'s kernel does not run")),
+            Site::Operator => {
+                self.introduce();
+                self.operator.clone()
+            }
         };
         Client {
             kernel,
             sender: placement.component.clone(),
-            database: database.client(Caller::Component(placement.clone())),
         }
     }
 
@@ -1417,24 +1349,22 @@ impl Sim {
         }
     }
 
-    /// Returns each event that the operator's subscription to `topic` from `start` yields before
-    /// its first bookmark, that is, the topic's current contents.
+    /// Returns what `topic` holds from `start`, as the operator reads it.
+    async fn held(&self, topic: &TopicName, start: Start) -> schema::Result<Vec<Record>> {
+        let database = self.operator().database();
+        Pages::new(database, topic.clone(), None, start)
+            .held()
+            .await
+    }
+
+    /// Returns what `topic` holds from `start`, as [`Sim::held`] does.
     ///
     /// # Panics
     ///
     /// Panics if the database refuses the operator, or if [`WAIT`] passes first.
     async fn stored(&self, topic: &TopicName, start: Start) -> Vec<Record> {
-        self.introduce();
-        let database = self.database.client(Caller::Operator);
-        let read = async {
-            let subscription =
-                Subscription::<(), database::Client>::new(&database, topic, None, start);
-            subscription.await?.stored().await
-        };
-        let read = tokio::time::timeout(WAIT, read).await;
-        let read = read.unwrap_or_else(|_| {
-            panic!("the database sent no bookmark within {WAIT:?}\n{self:?}");
-        });
+        let read = tokio::time::timeout(WAIT, self.held(topic, start)).await;
+        let read = read.unwrap_or_else(|_| panic!("no database answers within {WAIT:?}\n{self:?}"));
         read.expect("the database admits the operator")
     }
 
@@ -1442,8 +1372,8 @@ impl Sim {
     ///
     /// # Panics
     ///
-    /// Panics if the database refuses the operator or holds no bookmark within [`WAIT`], or if
-    /// an event of the topic is not an `E`.
+    /// Panics if the database refuses the operator or does not answer within [`WAIT`], or if an
+    /// event of the topic is not an `E`.
     pub async fn table<E>(&self) -> BTreeMap<E::Key, E>
     where
         E: Event,
@@ -1517,15 +1447,14 @@ impl Sim {
         .await;
     }
 
-    /// Starts appending a line from `site` every 100 ms, and records each acknowledged append. The
-    /// operator's site, [`schema::OPERATOR`], appends from the operator's kernel. A host appends as
-    /// its kernel, while it runs, so the appends of a host that is not the primary are forwarded
-    /// to the primary.
+    /// Starts appending to `topic` from `site` every 100 ms, and records each acknowledged append. The
+    /// operator's site, [`schema::OPERATOR`], appends as the operator, and a host as its component
+    /// `component`, which writes `topic`, while its kernel runs.
     #[must_use]
-    pub fn ledger(&self, site: &Name) -> Ledger {
+    pub fn ledger(&self, topic: &TopicName, site: &Name, component: &Name) -> Ledger {
         self.introduce();
-        let (author, database) = self.appender(site, &native::KERNEL);
-        Ledger::new(author, database, Arc::clone(&self.counts))
+        let appender = self.appender(site, component);
+        Ledger::new(topic.clone(), appender, Arc::clone(&self.counts))
     }
 
     /// Returns the author that appends from `site` and the database it appends through, which it
@@ -1534,7 +1463,7 @@ impl Sim {
     /// through its kernel while it runs.
     fn appender(&self, site: &Name, component: &Name) -> Appender {
         if *site == schema::OPERATOR {
-            let database = self.database.clone();
+            let database = self.operator.database(&native::KERNEL);
             return (Caller::Operator, Box::new(move || Some(database.clone())));
         }
         let author = Caller::Component(Placement {
@@ -1542,22 +1471,24 @@ impl Sim {
             site: Site::Host(site.clone()),
         });
         let (hosts, host) = (Arc::clone(&self.hosts), site.clone());
-        (author, Box::new(move || hosts.database(&host)))
+        let component = component.clone();
+        let database = move || Some(hosts.kernel(&host)?.database(&component));
+        (author, Box::new(database))
     }
 
-    /// Asserts that the database stores each line that `ledger` appended and the database
+    /// Asserts that `topic` holds each number that `ledger` appended to it and the database
     /// acknowledged exactly once, in order. Stops `ledger`.
     ///
     /// # Panics
     ///
-    /// Panics if a line is missing, appears twice, or is out of order.
-    pub async fn assert_ledger(&self, ledger: Ledger) {
+    /// Panics if a number is missing, appears twice, or is out of order.
+    pub async fn assert_ledger(&self, topic: &TopicName, ledger: Ledger) {
         let acknowledged = ledger.stop();
-        let records = self.records(&Diagnostic::TOPIC).await;
+        let records = self.records(topic).await;
         assert_eq!(
             acknowledged.found(&records),
             acknowledged.counts,
-            "every acknowledged line is stored once, in order"
+            "every acknowledged append is stored once, in order"
         );
     }
 
@@ -1590,7 +1521,7 @@ impl Sim {
     }
 
     /// Stops `history`, then asserts that the events of its topic are one history of its
-    /// appends: each acknowledged append is stored once, at its offset; no refused append is
+    /// appends: each acknowledged append is stored once, at its position; no refused append is
     /// stored, and no other append twice; an append acknowledged before another was called is
     /// stored before it; and each event's condition matches its key's previous event.
     ///
@@ -1629,7 +1560,12 @@ impl Sim {
         .await
     }
 
-    /// Returns each record of `topic`, in order, with its offset, key, author and time, as the
+    /// Returns every line that the hosts' kernels have output, in order.
+    pub fn lines(&self) -> Vec<Line> {
+        self.hosts.lines()
+    }
+
+    /// Returns each record of `topic`, in order, with its position, key, writer and time, as the
     /// operator reads them.
     pub async fn records(&self, topic: &TopicName) -> Vec<Record> {
         self.stored(topic, Start::All).await
@@ -1672,18 +1608,9 @@ impl Sim {
         kernel
             .declare(self.sign(&self.declaration()))
             .expect("the stranger holds the declaration");
-        let database = kernel.native::<Database>(&native::DATABASE);
-        let database = database.expect("the kernel runs the database").clone();
-        let sender = native::KERNEL;
-        let caller = Caller::Component(Placement {
-            component: sender.clone(),
-            site: Site::Host(host),
-        });
-        let database = database.client(caller);
         Client {
             kernel,
-            sender,
-            database,
+            sender: native::KERNEL,
         }
     }
 

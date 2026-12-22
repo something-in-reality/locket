@@ -20,7 +20,7 @@ pub enum Refusal {
     /// The database does not respond, and no other source shows what is running, or a declaration
     /// is being published.
     #[error("the database is unreachable")]
-    Unreachable(#[source] database::Error),
+    Unreachable(#[source] schema::Error),
     /// Neither any host nor the operator's kernel has a declaration.
     #[error("no declaration has been published")]
     Undeclared,

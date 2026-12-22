@@ -1,4 +1,4 @@
-package locket:infrastructure@4.0.0;
+package locket:infrastructure@3.0.0;
 
 /// The values of the package's interfaces. A component that exports one of them reuses the types
 /// `schema` generates from this interface, through the `with` option of its bindings.
@@ -120,7 +120,7 @@ interface types {
         internal: option<string>,
     }
 
-    // `bucket`: a bucket a host's services or the database write, and what they write it with.
+    // `bucket`: a bucket a host's services write, and what they write it with.
 
     /// The host whose services write a bucket, and where it places the bucket's files.
     record bucket-host {
@@ -140,18 +140,16 @@ interface types {
         key: string,
     }
 
-    /// A bucket a host's module configures, `locket.buckets.<name>`, or the locket's own,
-    /// `bucket`.
+    /// A bucket a host's module configures, `locket.buckets.<name>`.
     record bucket {
-        /// The host whose services write it, or none for the locket's bucket, which has no files.
-        host: option<bucket-host>,
+        /// The host whose services write it.
+        host: bucket-host,
 
-        /// Its name on the host, or in the locket.
+        /// Its name on the host.
         name: string,
 
-        /// Its writers: for a bucket of the host's services, the component that places the host's
-        /// sealed files, `component:nixos@<host>` or `component:nix-darwin@<host>`; for the
-        /// locket's bucket, `component:database@<host>` for each host of the database.
+        /// Its writers: the component that places the host's sealed files,
+        /// `component:nixos@<host>` or `component:nix-darwin@<host>`.
         writers: list<writer>,
 
         /// The issuer of the writers' tokens, an HTTPS URL.
@@ -160,10 +158,10 @@ interface types {
 
     /// What one writer of a bucket needs to write it, through its vendor's token exchange.
     record bucket-access {
-        /// The host whose services write the bucket, or none for the locket's bucket.
-        host: option<string>,
+        /// The host whose services write the bucket.
+        host: string,
 
-        /// The bucket's name on the host, or in the locket.
+        /// The bucket's name on the host.
         name: string,
 
         /// The writer, as its tokens' subject.
@@ -178,8 +176,7 @@ interface types {
         /// The vendor's own environment variables of its SDKs: `GOOGLE_APPLICATION_CREDENTIALS`.
         environment: list<tuple<string, string>>,
 
-        /// The files the environment names, by name in the bucket's directory; none for the
-        /// locket's bucket.
+        /// The files the environment names, by name in the bucket's directory.
         files: list<tuple<string, string>>,
     }
 }

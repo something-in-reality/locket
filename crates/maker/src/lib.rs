@@ -81,7 +81,7 @@ mod tests;
 use std::collections::BTreeMap;
 
 use locket::Declared;
-use locket::schema::database::Offset;
+use locket::schema::database::Position;
 use locket::schema::{Name, Result};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -144,7 +144,7 @@ pub trait Maker {
     /// longer the newest, such as a host's address or a build, and returns the newer one's place. It
     /// ends a wait for the next look, and is the cause of what is then made. It may be dropped and
     /// called again at any time. The default never ends.
-    async fn changed(&self) -> Offset {
+    async fn changed(&self) -> Position {
         std::future::pending().await
     }
 

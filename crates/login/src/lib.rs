@@ -49,7 +49,6 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::watch;
 use tokio_util::io::{ReaderStream, StreamReader};
 use tokio_util::task::AbortOnDropHandle;
-use wasmtime::component::Linker;
 
 mod system;
 
@@ -203,11 +202,6 @@ impl Login {
 }
 
 impl Native for Login {
-    /// Defines nothing: a component is no user, so none logs in.
-    fn add_to_linker(&self, _: &mut Linker<kernel::State>) -> wasmtime::Result<()> {
-        Ok(())
-    }
-
     fn handle(
         &self,
         from: Caller,

@@ -11,14 +11,13 @@ use futures::stream;
 use kernel::Message;
 use manifest::Locket;
 use schema::certificate::Certificate;
-use schema::database::{Hash, Start, Table};
 use schema::declaration::{Declaration, Envelope, Platform};
-use schema::kernel::{Declare, Declared, Diagnostic, Ended, State, Status};
+use schema::kernel::{Declare, Declared, Ended, State, Status};
 use schema::native::{self, KERNEL};
 use schema::nix::{Serve, Stage, Switch};
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE};
 use schema::{Caller, Event as _, Hostname, Name, Placement, Site};
-use tests::guests::probe::{Fold, WriteStderr};
+use tests::guests::probe::{Fold, Print};
 use tests::guests::prover::bindings::verify::prover::prover::{Proof, Workload};
 use tests::guests::prover::{Check, Prove};
 use tests::{
@@ -93,15 +92,11 @@ fn forged(sim: &Sim, edit: impl FnOnce(&mut Declaration)) -> Declare {
     Envelope::seal(&declaration, &other).into()
 }
 
-/// Returns each diagnostic in the database, with the host whose kernel published it.
-async fn diagnostics(sim: &Sim) -> Vec<(Name, Diagnostic)> {
-    let records = sim.records(&Diagnostic::TOPIC).await.into_iter();
-    let decoded = records.map(|record| record.decode::<Diagnostic>().expect("a diagnostic"));
-    let lines = decoded.filter_map(|record| {
-        let host = record.author.placement()?.site.host()?.clone();
-        Some((host, record.value?))
-    });
-    lines.collect()
+/// Returns each line that the kernel of `host` has output of `component`, in order.
+fn lines(sim: &Sim, host: &Name, component: &Name) -> Vec<String> {
+    let lines = sim.lines().into_iter();
+    let written = lines.filter(|line| line.host == *host && line.component == *component);
+    written.map(|line| line.line).collect()
 }
 
 /// Starts the canonical locket with the app `prover` on `guest`, and with each of `apps`, given
@@ -246,7 +241,7 @@ fn only_the_command_is_the_operator() {
             assert_matches!(refused, Err(schema::Error::Reject(_)));
         }
         let records = sim.records(&Envelope::TOPIC).await;
-        let authors: Vec<Caller> = records.into_iter().map(|record| record.author).collect();
+        let authors: Vec<Caller> = records.into_iter().map(|record| record.by).collect();
         assert_eq!(authors, [Caller::Operator]);
     });
 }
@@ -469,7 +464,7 @@ fn a_host_applies_a_newer_serial_published_in_the_database() {
 
 // Each host has a minute to read the forged declaration, then applies the newer one.
 #[test]
-fn the_body_of_a_published_declaration_is_read_only_once_its_signature_verifies() {
+fn a_host_passes_over_a_published_declaration_that_the_lockets_key_did_not_sign() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let serial = sim.declaration().serial;
@@ -483,9 +478,6 @@ fn the_body_of_a_published_declaration_is_read_only_once_its_signature_verifies(
             sim.until(async || (host.serial() == Some(serial + 2)).then_some(()))
                 .await;
         }
-        let primary = sim.host(&CLOUD);
-        assert_eq!(primary.reads(&Hash::of(&forge.body)), 0);
-        assert_ne!(primary.reads(&Hash::of(&newer.body)), 0);
     });
 }
 
@@ -623,7 +615,7 @@ fn the_kernels_status_is_authored_by_the_kernel_through_its_route() {
         let records = sim.records(&Status::TOPIC).await;
         let authors: BTreeSet<(Option<String>, Caller)> = records
             .into_iter()
-            .map(|record| (record.key, record.author))
+            .map(|record| (record.key, record.by))
             .collect();
         let kernels = HOSTS.map(|host| (Some(host.to_string()), Caller::Component(kernel(host))));
         assert_eq!(authors, kernels.into());
@@ -631,56 +623,48 @@ fn the_kernels_status_is_authored_by_the_kernel_through_its_route() {
 }
 
 #[test]
-fn a_line_on_standard_error_is_a_diagnostic() {
+fn a_component_that_ends_says_why_in_its_hosts_output_and_its_status() {
     each_seed(async || {
-        let (sim, prover) = started(&[]).await;
-        let _trapped = sim.operator().call(&prover, check(b"")).await;
-        let line = Diagnostic {
-            component: prover.component,
-            line: TRAPPED.to_owned(),
-            lost: 0,
+        let sim = running().await;
+        exits(&sim, "trap");
+        sim.host(&GUEST).reboot().await;
+        let run = placed(RUN, GUEST);
+        let state = sim.state(&run, |state| matches!(state, State::Restarting(_)));
+        let State::Restarting(ended) = state.await else {
+            unreachable!("the state is `restarting`")
         };
-        let published = (GUEST, line);
-        sim.until(async || diagnostics(&sim).await.contains(&published).then_some(()))
-            .await;
+        assert_matches!(ended, Ended::Trap(_));
+        let lines = lines(&sim, &GUEST, &run.component);
+        let panicked = lines.iter().any(|line| line.contains("the run traps"));
+        assert!(panicked, "{lines:?}");
+        assert!(
+            lines.contains(&format!("instance ended: {ended}")),
+            "{lines:?}"
+        );
     });
 }
 
 #[test]
-fn lines_written_faster_than_the_database_takes_them_are_dropped_and_counted_in_the_next_diagnostic()
- {
+fn a_kernel_outputs_every_line_of_a_components_output_in_order_and_no_event() {
     each_seed(async || {
         let (sim, probe) = probed(locket(), GUEST, &probing("")).await;
-        let operator = sim.operator();
-        let written = 1024;
-        let flood = WriteStderr {
-            lines: (0..written).map(|line| line.to_string()).collect(),
+        let numbers = |from: u32| -> Vec<String> {
+            let numbers = from..from + 1024;
+            numbers.map(|number| format!("printed {number}")).collect()
         };
-        assert_eq!(operator.call(&probe, flood).await, Ok(()));
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        let last = WriteStderr {
-            lines: vec!["last".to_owned()],
+        let print = Print {
+            output: numbers(0),
+            error: numbers(1024),
         };
-        assert_eq!(operator.call(&probe, last).await, Ok(()));
-        let lines = sim
-            .until(async || {
-                let lines = diagnostics(&sim).await.into_iter();
-                let probes = lines
-                    .filter(|(host, line)| *host == GUEST && line.component == probe.component);
-                let written = probes
-                    .map(|(_, line)| line)
-                    .filter(|line| line.line == "last" || line.line.parse::<u64>().is_ok());
-                let lines: Vec<Diagnostic> = written.collect();
-                lines
-                    .iter()
-                    .any(|line| line.line == "last")
-                    .then_some(lines)
-            })
-            .await;
-        let lost: u64 = lines.iter().map(|line| line.lost).sum();
-        assert!(lost > 0, "a flood of {written} lines loses some");
-        let taken = u64::try_from(lines.len()).expect("a count");
-        assert_eq!(taken + lost, written + 1);
+        assert_eq!(sim.operator().call(&probe, print).await, Ok(()));
+        let printed = [numbers(0), numbers(1024)].concat();
+        assert_eq!(lines(&sim, &GUEST, &probe.component), printed);
+        for topic in sim.declaration().topics.into_keys() {
+            let records = sim.records(&topic).await.into_iter();
+            let mut values = records.filter_map(|record| record.value);
+            let holds = |value: &Vec<u8>| value.windows(8).any(|bytes| bytes == b"printed ");
+            assert!(!values.any(|value| holds(&value)), "{topic}");
+        }
     });
 }
 
@@ -785,15 +769,13 @@ fn a_component_folds_a_topic_as_the_kernel_does() {
         let at = certificates.set(&replaced).await.expect("appended");
         let removed: Hostname = "b.example.org".parse().expect("a hostname");
         let newest = certificates.delete(&removed).await.expect("appended");
-        let mut table = Table::<Certificate>::default();
-        let native = certificates.subscribe(Start::Newest).await;
-        let mut native = native.expect("admitted");
-        native.reach(&mut table, newest).await.expect("admitted");
-        let rows = table.iter().filter_map(|(key, event)| {
+        let mut native = certificates.follow().await.expect("admitted");
+        native.reach(newest).await.expect("admitted");
+        let rows = native.table().iter().filter_map(|(key, event)| {
             let value = event.value.as_ref().map(schema::encode);
             Some((
                 key?.to_owned(),
-                u64::from(event.offset),
+                u64::from(event.position),
                 value.unwrap_or_default(),
             ))
         });
@@ -807,7 +789,7 @@ fn a_component_folds_a_topic_as_the_kernel_does() {
         assert_eq!(row("a.example.org"), Some(&newest_a));
         assert!(row("b.example.org").is_none_or(|(_, _, value)| value.is_empty()));
         let fold = Fold {
-            offset: newest.into(),
+            position: newest.into(),
         };
         let folded = sim.operator().call(&probe, fold).await;
         assert_eq!(folded, Ok(rows));

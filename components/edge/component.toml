@@ -12,8 +12,8 @@ proxy = "7840"
 relay-access = "7841"
 
 [connect]
-"database/read" = ["locket.certificate.v4"]
-"database/write" = ["locket.certificate.v4"]
+"database/read" = ["locket.certificate.v1"]
+"database/write" = ["locket.certificate.v1"]
 "kernel/apps" = ["*"]
 "sockets/ip-name-lookup" = ["*"]
 "sockets/types" = ["*"]

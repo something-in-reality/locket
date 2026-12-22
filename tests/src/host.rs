@@ -7,14 +7,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kernel::{Directories, Kernel};
-use object_store::memory::InMemory;
-use schema::Name;
-use schema::database::Hash;
 use schema::declaration::Declaration;
+use schema::{Name, native};
 use simulation::{Hosts, Machine};
 
 /// A host of a simulation. A test can stop, start, reboot and lose its kernel, read and write its
-/// disk and bodies, and read the kernel's status.
+/// disk, and read the kernel's status.
 #[derive(Debug, Clone)]
 pub struct Host {
     hosts: Arc<Hosts>,
@@ -52,8 +50,8 @@ impl Host {
         reboot.expect("the host starts again");
     }
 
-    /// Stops the host, empties its directories and its stores, and starts it again as a new
-    /// machine waiting for a declaration.
+    /// Stops the host, empties its directories, and starts it again as a new machine waiting for a
+    /// declaration.
     ///
     /// # Panics
     ///
@@ -141,18 +139,6 @@ impl Host {
         }
     }
 
-    /// Returns the store in which the host's `database` keeps bodies, as stored on its disk.
-    #[must_use]
-    pub fn bodies(&self) -> InMemory {
-        self.hosts.store(&self.name).store()
-    }
-
-    /// Returns the number of times the host's `database` read the body `hash` from its store.
-    #[must_use]
-    pub fn reads(&self, hash: &Hash) -> usize {
-        self.hosts.store(&self.name).reads(hash)
-    }
-
     /// Returns the serial of the declaration the host's kernel applies, or `None` if it has none.
     ///
     /// # Panics
@@ -176,8 +162,8 @@ impl Host {
         kept.map(|declaration| (*declaration).clone())
     }
 
-    /// Returns the time of the host's wall clock, which its kernel, its components and, on the
-    /// primary, the database read: the simulation's, skewed in a skewed simulation.
+    /// Returns the time of the host's wall clock, which its kernel, its components and, on its
+    /// host, the database read: the simulation's, skewed in a skewed simulation.
     #[must_use]
     pub fn now(&self) -> Duration {
         let clock = self.hosts.clock().skewed(self.hosts.skew(&self.name));

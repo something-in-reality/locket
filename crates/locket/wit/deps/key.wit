@@ -4,7 +4,7 @@
 ///
 /// Each interface is one permission, so a world says which of the three its component uses, and
 /// each function takes the name its import is limited by first.
-package locket:key@1.0.0;
+package locket:key@3.0.0;
 
 /// Secrets that no person chooses, derived from the component's key.
 interface derive {

@@ -21,9 +21,8 @@ use proxy_header::{ParseConfig, ProxyHeader};
 use schema::certificate::Certificate;
 use schema::declaration::{Forward, Tls};
 use schema::edge::Destination;
-use schema::kernel::Diagnostic;
 use schema::test::{CLOUD, GUEST, HOSTNAME, SITE};
-use schema::{Event as _, Hostname, Name};
+use schema::{Hostname, Name};
 use tests::acme::First;
 use tests::{Sim, Tcp, client_hello, each_seed, installed, leaf, locket};
 
@@ -156,10 +155,7 @@ fn a_certificate_is_ordered_once_per_name_by_the_edge() {
             std::slice::from_ref(&certificate.chain)
         );
         let records = sim.records(&<Certificate as schema::Event>::TOPIC).await;
-        let authors: Vec<String> = records
-            .iter()
-            .map(|record| record.author.to_string())
-            .collect();
+        let authors: Vec<String> = records.iter().map(|record| record.by.to_string()).collect();
         assert_eq!(authors, ["component:edge@cloud"]);
     });
 }
@@ -171,9 +167,8 @@ fn a_name_whose_records_a_deploy_writes_late_is_ordered_once_it_resolves_and_no_
         // deploy writes its records once the hosts have the declaration.
         let sim = Sim::new(locket()).await;
         certified(&sim, &HOSTNAME).await;
-        let records = sim.records(&Diagnostic::TOPIC).await.into_iter();
-        let lines = records.filter_map(|record| record.decode::<Diagnostic>().ok()?.value);
-        let failed: Vec<String> = (lines.map(|diagnostic| diagnostic.line))
+        let lines = sim.lines().into_iter().map(|line| line.line);
+        let failed: Vec<String> = lines
             .filter(|line| line.starts_with("failed to order"))
             .collect();
         assert_eq!(failed, Vec::<String>::new());
@@ -456,11 +451,9 @@ fn the_proxy_listens_once_another_program_frees_its_port() {
         guest.start().await;
         let refused = format!("failed to listen on port {PROXY}");
         sim.until(async || {
-            let lines = sim.records(&Diagnostic::TOPIC).await.into_iter();
-            let mut lines = lines.filter_map(|record| record.decode::<Diagnostic>().ok()?.value);
-            lines
-                .any(|line| line.line.starts_with(&refused))
-                .then_some(())
+            let mut lines = sim.lines().into_iter();
+            let said = lines.any(|line| line.line.starts_with(&refused));
+            said.then_some(())
         })
         .await;
         drop(held);

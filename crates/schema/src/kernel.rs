@@ -4,7 +4,7 @@
 //! handles [`Declare`], which hands it a declaration's envelope and body and is answered with its
 //! [`host::Status`], and [`Declared`], which requests the declarations it keeps. It publishes
 //! [`Status`], which lists what it runs and the addresses of its endpoint, on each change and on a
-//! timer, and [`Diagnostic`], one for each line that its components write to standard error.
+//! timer.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -111,7 +111,7 @@ pub struct Status {
 }
 
 impl Event for Status {
-    const TOPIC: TopicName = TopicName::from_static("locket.status.v5");
+    const TOPIC: TopicName = TopicName::from_static("locket.status.v1");
     type Key = Name;
 
     fn key(&self) -> Name {
@@ -185,27 +185,6 @@ pub enum Ended {
     Trap(String),
 }
 
-/// A line that a component wrote to standard error. The kernel of the component's host publishes
-/// it, so the line's host is the host that authored the event.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
-pub struct Diagnostic {
-    /// The component, on the host that authored the event.
-    pub component: Name,
-    /// The line, without a line ending.
-    pub line: String,
-    /// The number of lines from the component that the kernel dropped since its last diagnostic:
-    /// the lines written while the kernel's buffer was full.
-    pub lost: u64,
-}
-
-impl Event for Diagnostic {
-    const TOPIC: TopicName = TopicName::from_static("locket.diagnostic.v3");
-    type Key = ();
-
-    fn key(&self) {}
-}
-
 #[cfg(test)]
 mod tests {
     use expect_test::expect;
@@ -219,8 +198,7 @@ mod tests {
             Declared c897ad208232ccfc
             Status 0a15dc566e0c9bae
             State a7cc398a7e1257cb
-            Diagnostic 484dfb3775eb8f8d
         "#]]
-        .assert_eq(&schemas!(Declare, Declared, Status, State, Diagnostic));
+        .assert_eq(&schemas!(Declare, Declared, Status, State));
     }
 }

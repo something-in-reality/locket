@@ -8,7 +8,7 @@ Read `locket.nix` first, then `wit/`.
 | [`locket.nix`](locket.nix) | A whole locket: every word a person writes. `nix/options` checks it |
 | [`wit/kernel.wit`](wit/kernel.wit) | The types every interface shares, and the host's programs |
 | [`wit/deps/login.wit`](wit/deps/login.wit) | Getting into a machine: a shell, or a program run as a user |
-| [`wit/deps/database.wit`](wit/deps/database.wit) | Reading and writing events |
+| [`database.wit`](../crates/locket/wit/deps/database.wit) | Reading and writing events |
 | [`builder.wit`](../crates/locket/wit/deps/builder.wit) | Copying a build from the builder, and derivations to it |
 | [`key.wit`](../crates/locket/wit/deps/key.wit) | Derived secrets, sealed secrets, and tokens |
 | [`connection.rs`](../crates/schema/src/connection.rs) | Who may call what: the one rule |
@@ -119,7 +119,9 @@ So facts go through the database, and bytes move by a call.
 
 The database runs on one host, which keeps its events and files on its own disk. It has no replica and no
 bucket. Its host's backup, taken every hour, is the second copy, and restoring it on another host is how
-the database moves.
+the database moves. The backup copies the directory while the database writes to it: the events are one
+file that only grows, or is replaced whole, so a copy of it opens with every event it had when the copy
+began.
 
 A line that a program writes to its log is not a fact. It stays on its host: a component's goes to
 `locketd`'s own output, and a NixOS service's to the journal, which `locket run` reads. A failure is a

@@ -1,32 +1,32 @@
-//! The database: a total order of events, stored on one host, with bodies named by their hash. Each
-//! event is stamped with its author and the database's time, is read through a single subscription,
-//! and is kept according to its topic's retention; a body is read through an event that names it,
-//! verified against its hash.
+//! The database: one sequence of events in topics, on one host, each with a file or none. Each
+//! event is stamped with who wrote it and the database's time, is read in pages, and is kept as its
+//! topic says; a file is read by its event, and verified against its hash.
 
 use std::assert_matches;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use database::Contents;
 use futures::StreamExt as _;
-use manifest::Locket;
+use futures::stream::BoxStream;
+use kernel::Database;
+use manifest::{Locket, Role};
 use parking_lot::Mutex;
 use schema::certificate::Certificate;
 use schema::database::{
-    Body, Conflict, Database as _, Expected, Hash, Item, Offset, Put, Record, Start, Subscription,
-    Table,
+    Conflict, Database as _, Expected, File, Hash, Pages, Position, Put, Record, Start, Table,
 };
 use schema::declaration::Envelope;
 use schema::interface::database::{READ, WRITE};
-use schema::kernel::{Diagnostic, Ended, State, Status};
-use schema::native::{self, KERNEL};
+use schema::kernel::{Status, host as reported};
+use schema::native;
 use schema::nix::{Build, BuildError, Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, HOSTNAME};
-use schema::{Event as _, Interface, Name, OPERATOR, Placement, Site, TopicName};
+use schema::{Caller, Error, Event as _, Interface, Name, OPERATOR, Placement, Site, TopicName};
 use tests::guests::probe::bindings::test::probe::probe as guest;
-use tests::guests::probe::{Append, Read};
-use tests::{Reached, Sim, each_seed, kernel, locket, placed, probing, with_apps};
+use tests::guests::probe::{Append, File as ReadFile};
+use tests::{Reached, Sim, app, each_seed, host, kernel, locket, placed, probing, with_apps};
+use tokio::time::Instant;
 use tokio_util::task::AbortOnDropHandle;
 
 /// A topic used by the tests. The operator uses every topic, and an app that is connected for this
@@ -40,8 +40,11 @@ const PRODUCES: &str = "\n[topics.\"test.notes.v1\"]\nretention = \"forever\"\n"
 /// A second topic like [`NOTES`].
 const OTHER: TopicName = TopicName::from_static("test.other.v1");
 
-/// The time the database takes to begin once its host has a declaration.
+/// The time the database takes to open once its host has a declaration.
 const BEGUN: Duration = Duration::from_secs(30);
+
+/// How long a read waits for an event before its page is empty.
+const WAITS: Duration = Duration::from_secs(60);
 
 /// The number of appends sent while a fold is resumed, one every [`BETWEEN`].
 const APPENDS: u64 = 8;
@@ -56,6 +59,18 @@ const READS: &[&str] = &["read"];
 /// The interfaces of `locket:database` of an app that reads and writes [`NOTES`].
 const WRITES: &[&str] = &["read", "write"];
 
+/// The app of [`writing`].
+const WRITER: Name = Name::from_static("writer");
+
+/// A file's bytes.
+const OLD: &[u8] = b"content";
+
+/// Another file's bytes, as many as [`OLD`].
+const NEW: &[u8] = b"changed";
+
+/// The bytes of a put's file, as the kernel sends them.
+type Contents = BoxStream<'static, schema::Result<Bytes>>;
+
 /// Returns the `component.toml` of a probe connected for [`NOTES`] with each of `interfaces`, and
 /// declaring `produced`, the TOML of its `topics` table, if not empty.
 fn noting(interfaces: &[&str], produced: &str) -> String {
@@ -64,13 +79,24 @@ fn noting(interfaces: &[&str], produced: &str) -> String {
     probing(&(connect.collect::<String>() + produced))
 }
 
-/// Returns a diagnostic line from the kernel.
-fn line(text: &str) -> Diagnostic {
-    Diagnostic {
-        component: KERNEL,
-        line: text.to_owned(),
-        lost: 0,
+/// Returns a locket of `cloud`, the database's host, and `guest`, which builds.
+fn paired() -> Locket {
+    Locket {
+        hosts: BTreeMap::from([GUEST, CLOUD].map(|name| (name, host(Platform::Aarch64Linux)))),
+        apps: BTreeMap::new(),
+        ..locket()
     }
+}
+
+/// Starts [`paired`] with the app [`WRITER`] on `guest`, which declares, reads and writes
+/// [`NOTES`].
+async fn writing() -> Sim {
+    let mut locket = paired();
+    locket.apps.insert(WRITER, app(GUEST, []));
+    Sim::builder(locket)
+        .app("github:test/writer", "probe", &noting(WRITES, PRODUCES))
+        .start()
+        .await
 }
 
 /// Returns a put of `value` as the newest value of `key` on [`NOTES`].
@@ -78,14 +104,28 @@ fn note(key: &str, value: Option<Vec<u8>>) -> Put<Contents> {
     Put {
         key: Some(key.to_owned()),
         value,
-        body: None,
+        file: None,
         expected: None,
     }
 }
 
-/// Returns the contents `bytes`, as a client of the database writes them.
-fn contents(bytes: &[u8]) -> Contents {
-    futures::stream::iter([Ok(Bytes::copy_from_slice(bytes))]).boxed()
+/// Appends `puts` to [`NOTES`] through `database`, and returns the position of the first.
+async fn append(database: &Database, puts: Vec<Put<Contents>>) -> Position {
+    let appended = database.append(&NOTES, puts, None).await;
+    appended.expect("appended").expect("no conflict")
+}
+
+/// Returns the pages of [`NOTES`] from `start`, read through `database`.
+fn pages(database: &Database, start: Start) -> Pages<Database> {
+    Pages::new(database.clone(), NOTES, None, start)
+}
+
+/// Folds `pages` into `table` until it is at `position`.
+async fn reach(pages: &mut Pages<Database>, table: &mut Table<u8>, position: Position) {
+    while table.position() < position {
+        let page = pages.next().await.expect("the database admits the reader");
+        table.fold(page, |position, error| panic!("at {position}: {error}"));
+    }
 }
 
 /// Returns each key of [`NOTES`] with its value, in the database's order.
@@ -94,80 +134,61 @@ async fn notes(sim: &Sim) -> Vec<(Option<String>, Option<Vec<u8>>)> {
     records.map(|record| (record.key, record.value)).collect()
 }
 
+/// Returns the certificate of [`HOSTNAME`] whose chain is `chain`.
+fn certificate(chain: &str) -> Certificate {
+    Certificate {
+        name: HOSTNAME,
+        chain: chain.to_owned(),
+    }
+}
+
 #[test]
 fn every_acknowledged_append_is_stored_once_in_order() {
     each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        let ledgers = [OPERATOR, GUEST].map(|site| sim.ledger(&site));
+        let sim = writing().await;
+        let ledgers = [OPERATOR, GUEST].map(|site| sim.ledger(&NOTES, &site, &WRITER));
         let faults = sim.faults(&[OPERATOR, GUEST, CLOUD]);
         tokio::time::sleep(Duration::from_secs(60)).await;
         faults.end().await;
         for ledger in ledgers {
-            sim.assert_ledger(ledger).await;
+            sim.assert_ledger(&NOTES, ledger).await;
         }
-        sim.count(&[Reached::PrimaryStoppedMidAppend, Reached::AppendFailed]);
+        sim.count(&[Reached::DatabaseStoppedMidAppend, Reached::AppendFailed]);
     });
 }
 
 #[test]
 fn conditional_appends_from_two_sites_form_one_history_under_faults() {
     each_seed(async || {
-        let writes = noting(WRITES, PRODUCES);
-        let sim = Sim::builder(with_apps(locket(), &[("writer", GUEST)]))
-            .app("github:test/writer", "probe", &writes)
-            .start()
-            .await;
-        let sites = [OPERATOR, GUEST];
-        let history = sim.history(&NOTES, &sites, &Name::from_static("writer"));
+        let sim = writing().await;
+        let history = sim.history(&NOTES, &[OPERATOR, GUEST], &WRITER);
         let faults = sim.faults(&[OPERATOR, GUEST, CLOUD]);
         tokio::time::sleep(Duration::from_secs(60)).await;
         faults.end().await;
         sim.assert_history(history).await;
-        sim.count(&[Reached::PrimaryStoppedMidAppend, Reached::AppendFailed]);
+        sim.count(&[Reached::DatabaseStoppedMidAppend, Reached::AppendFailed]);
     });
 }
 
 #[test]
-fn a_write_on_another_host_is_appended_by_the_databases_host() {
+fn a_topic_read_page_by_page_misses_and_repeats_no_event_while_hosts_stop() {
     each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        let lines = sim.component(&kernel(GUEST)).topic::<Diagnostic>();
-        let forwarded = line("forwarded");
-        let offset = lines.publish(&forwarded).await.expect("acknowledged");
-        let mut stored = sim.records(&Diagnostic::TOPIC).await.into_iter();
-        let stored = stored
-            .find(|record| record.offset == offset)
-            .expect("stored");
-        let stored = stored.decode::<Diagnostic>().expect("a line");
-        let author = schema::Caller::Component(kernel(GUEST));
-        assert_eq!((stored.author, stored.value), (author, Some(forwarded)));
-    });
-}
-
-#[test]
-fn a_subscription_resumes_after_the_database_stops_without_repeating() {
-    each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        let ledger = sim.ledger(&OPERATOR);
-        let log = sim.operator().database();
-        let mut items = (log.subscribe(&Diagnostic::TOPIC, None, Start::All))
-            .await
-            .expect("the operator reads every topic");
+        let sim = writing().await;
+        let ledger = sim.ledger(&NOTES, &OPERATOR, &WRITER);
+        let mut pages = pages(&sim.operator().database(), Start::All);
         let read: Arc<Mutex<Vec<Record>>> = Arc::default();
         let reading = Arc::clone(&read);
         let _reader = AbortOnDropHandle::new(tokio::spawn(async move {
-            while let Some(item) = items.next().await {
-                match item.expect("the subscription resumes on its own") {
-                    Item::Event(record) => reading.lock().push(record),
-                    Item::Bookmark(_) => {}
-                }
+            loop {
+                let page = pages.next().await.expect("the read is repeated on its own");
+                reading.lock().extend(page.events);
             }
         }));
-        for lost in [CLOUD, GUEST, CLOUD] {
+        for stopped in [CLOUD, GUEST, CLOUD] {
             tokio::time::sleep(Duration::from_secs(5)).await;
-            sim.host(&lost).stop().await;
+            sim.host(&stopped).stop().await;
             tokio::time::sleep(Duration::from_secs(15)).await;
-            sim.host(&lost).start().await;
+            sim.host(&stopped).start().await;
             tokio::time::sleep(Duration::from_secs(15)).await;
         }
         let acknowledged = ledger.stop();
@@ -175,17 +196,69 @@ fn a_subscription_resumes_after_the_database_stops_without_repeating() {
             !acknowledged.counts.is_empty(),
             "the database acknowledged appends"
         );
-        let counts = |read: &[Record]| acknowledged.found(read);
+        let found = || acknowledged.found(&read.lock());
         let all = acknowledged.counts.len();
-        sim.until(async || (counts(&read.lock()).len() == all).then_some(()))
+        sim.until(async || (found().len() == all).then_some(()))
             .await;
+        assert_eq!(found(), acknowledged.counts);
         let read = read.lock().clone();
-        let offsets: Vec<Offset> = read.iter().map(|record| record.offset).collect();
         assert!(
-            offsets.windows(2).all(|two| two[0] < two[1]),
-            "no item is repeated"
+            read.windows(2).all(|two| two[0].position < two[1].position),
+            "no event is repeated"
         );
-        assert_eq!(counts(&read), acknowledged.counts);
+    });
+}
+
+#[test]
+fn a_database_whose_disk_is_lost_begins_again_and_its_readers_with_it() {
+    each_seed(async || {
+        let sim = Sim::new(paired()).await;
+        let certificates = sim.operator().topic::<Certificate>();
+        let set = certificates.set(&certificate("lost")).await;
+        set.expect("appended");
+        let mut followed = certificates.follow().await.expect("the operator reads");
+        assert_eq!(followed.table().iter().count(), 1);
+        sim.host(&CLOUD).lose().await;
+        sim.deploy().await;
+        while followed.table().iter().count() > 0 {
+            followed.changed().await.expect("the operator reads");
+        }
+        let set = certificates.set(&certificate("new")).await;
+        followed
+            .reach(set.expect("appended"))
+            .await
+            .expect("the operator reads");
+        assert_eq!(followed.table().iter().count(), 1);
+        sim.settled().await;
+    });
+}
+
+#[test]
+fn a_database_that_does_not_open_says_why_in_its_state() {
+    each_seed(async || {
+        let sim = Sim::new(paired()).await;
+        let cloud = sim.host(&CLOUD);
+        cloud.stop().await;
+        let database = cloud.directories().state.join(native::DATABASE.as_str());
+        let events = std::fs::read(database.join("events")).expect("the events");
+        let mut damaged = events.clone();
+        damaged[events.len() / 2] ^= 0xff;
+        std::fs::write(database.join("events"), damaged).expect("written");
+        cloud.start().await;
+        // No status is read from the database: the host's kernel is asked for its own.
+        let failed = async || {
+            let same = sim.edited(|_| {});
+            let status = sim.operator().call(&kernel(CLOUD), same).await.ok()?;
+            let mut components = status.components.into_iter();
+            components.find_map(|(name, state)| match state {
+                reported::State::Failed(why) if name == native::DATABASE.as_str() => Some(why),
+                _ => None,
+            })
+        };
+        let why = sim.until(failed).await;
+        assert!(why.contains("damaged at byte"), "{why}");
+        std::fs::write(database.join("events"), events).expect("written");
+        sim.settled().await;
     });
 }
 
@@ -193,62 +266,41 @@ fn a_subscription_resumes_after_the_database_stops_without_repeating() {
 fn a_read_sees_every_acknowledged_append() {
     each_seed(async || {
         let sim = Sim::builder(with_apps(locket(), &[("near", CLOUD), ("far", GUEST)]))
-            .app("github:test/near", "probe", &noting(&[], PRODUCES))
+            .app("github:test/near", "probe", &noting(WRITES, PRODUCES))
             .app("github:test/far", "probe", &noting(WRITES, ""))
             .start()
             .await;
         let (near, far) = (placed("near", CLOUD), placed("far", GUEST));
         for (value, (a, b)) in [(1, (&far, &near)), (2, (&near, &far))] {
             let writer = sim.component(a).database();
-            let put = note("a", Some(vec![value]));
-            let appended = writer.append(&NOTES, vec![put]).await;
-            let appended = appended.expect("acknowledged");
-            let offset = appended.expect("no conflict");
+            let appended = append(&writer, vec![note("a", Some(vec![value]))]).await;
             let reader = sim.component(b).database();
-            let items = Subscription::new(&reader, &NOTES, Some("a"), Start::Newest).await;
-            let mut table = Table::<u8>::default();
-            let changed = items.expect("admitted").changed(&mut table).await;
-            changed.expect("the database answers");
-            let newest = table.get("a").map(|record| (record.offset, record.value));
-            assert_eq!(newest, Some((offset, Some(value))));
+            let page = reader.next(&NOTES, Some("a"), Start::Newest).await;
+            let events = page.expect("the database answers").events.into_iter();
+            let newest: Vec<_> = events.map(|event| (event.position, event.value)).collect();
+            assert_eq!(newest, [(appended, Some(vec![value]))]);
         }
     });
 }
 
 #[test]
-fn a_conflict_names_the_keys_newest_offset() {
+fn a_conflict_names_the_keys_newest_position() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let log = sim.operator().database();
+        let database = sim.operator().database();
         let put = || note("a", Some(vec![1]));
-        let append = async |put| log.append(&NOTES, vec![put]).await.expect("appended");
-        let read = append(put()).await.expect("no conflict");
-        let newer = append(put()).await.expect("no conflict");
-        let stale = append(put().expected(Expected::Newest(read))).await;
+        let read = append(&database, vec![put()]).await;
+        let newer = append(&database, vec![put()]).await;
+        let stale = put().expected(Expected::Newest(read));
+        let stale = database.append(&NOTES, vec![stale], None).await;
         let conflict = Conflict {
             index: 0,
             newest: Some(newer),
         };
-        assert_eq!(stale, Err(conflict));
-        let created = append(note("b", Some(vec![1])).expected(Expected::Absent)).await;
-        assert_matches!(created, Ok(_), "a key with no value is expected absent");
-    });
-}
-
-#[test]
-fn a_subscription_after_an_offset_begins_with_the_events_after_it() {
-    each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        let log = sim.operator().database();
-        let append = async |put| log.append(&NOTES, vec![put]).await.expect("appended");
-        let first = append(note("a", Some(vec![1]))).await.expect("no conflict");
-        let second = append(note("b", Some(vec![2]))).await.expect("no conflict");
-        let items = log.subscribe(&NOTES, None, Start::After(first)).await;
-        let mut items = items.expect("admitted");
-        let item = items.next().await.expect("an item").expect("admitted");
-        assert_matches!(item, Item::Event(record) if record.offset == second);
-        let item = items.next().await.expect("an item").expect("admitted");
-        assert_matches!(item, Item::Bookmark(_));
+        assert_eq!(stale, Ok(Err(conflict)));
+        // A key with no value is expected absent.
+        let created = note("b", Some(vec![1])).expected(Expected::Absent);
+        append(&database, vec![created]).await;
     });
 }
 
@@ -256,48 +308,43 @@ fn a_subscription_after_an_offset_begins_with_the_events_after_it() {
 fn a_batch_is_appended_whole_or_not_at_all() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let log = sim.operator().database();
+        let database = sim.operator().database();
         let b = || note("b", Some(vec![1]));
-        let appended = log.append(&NOTES, vec![b()]).await.expect("appended");
-        appended.expect("no conflict");
+        append(&database, vec![b()]).await;
         let before = sim.records(&NOTES).await;
-        let batch = log
-            .append(
-                &NOTES,
-                vec![note("a", Some(vec![1])), b().expected(Expected::Absent)],
-            )
-            .await;
-        assert_matches!(batch, Ok(Err(Conflict { index: 1, .. })));
+        let batch = vec![note("a", Some(vec![1])), b().expected(Expected::Absent)];
+        let appended = database.append(&NOTES, batch, None).await;
+        assert_matches!(appended, Ok(Err(Conflict { index: 1, .. })));
         assert_eq!(sim.records(&NOTES).await, before);
     });
 }
 
-/// Returns whether `error` is that `author` is not connected to the database for a call of
+/// Returns whether `error` is that `caller` is not connected to the database for a call of
 /// `interface`.
-fn withheld(error: &database::Error, author: &schema::Caller, interface: &Interface) -> bool {
+fn withheld(error: &Error, caller: &Placement, interface: &Interface) -> bool {
+    let caller = Caller::Component(caller.clone());
     let unconnected = format!("`{interface}` is not connected to `database`");
-    matches!(
-        error,
-        database::Error::Refused(database::Refused::Denied { author: denied, refused })
-            if denied == author && refused.to_string().starts_with(&unconnected)
-    )
+    let Error::Reject(reason) = error else {
+        return false;
+    };
+    reason.contains(&caller.to_string()) && reason.contains(&unconnected)
 }
 
 #[test]
 fn a_topic_is_read_and_written_only_as_connected() {
     each_seed(async || {
-        let apps = ["owner", "reader", "writer", "neither"].map(|app| (app, CLOUD));
+        let apps = ["reader", "writer", "both", "neither"].map(|name| (name, CLOUD));
         let sim = Sim::builder(with_apps(locket(), &apps))
             .app("github:test/reader", "probe", &noting(READS, ""))
-            .app("github:test/writer", "probe", &noting(&["write"], ""))
-            .app("github:test/owner", "probe", &noting(&[], PRODUCES))
+            .app("github:test/writer", "probe", &noting(&["write"], PRODUCES))
+            .app("github:test/both", "probe", &noting(WRITES, ""))
             .app("github:test/neither", "probe", &probing(""))
             .start()
             .await;
         for (name, reads, writes) in [
             ("reader", true, false),
             ("writer", false, true),
-            ("owner", true, true),
+            ("both", true, true),
             ("neither", false, false),
         ] {
             let probe = placed(name, CLOUD);
@@ -305,7 +352,7 @@ fn a_topic_is_read_and_written_only_as_connected() {
                 topic: NOTES.to_string(),
                 key: name.to_owned(),
                 value: vec![1],
-                body: None,
+                file: None,
             };
             let appended = sim.operator().call(&probe, append).await;
             assert_eq!(
@@ -313,18 +360,18 @@ fn a_topic_is_read_and_written_only_as_connected() {
                 writes,
                 "{name}: {appended:?}"
             );
-            let author = schema::Caller::Component(probe.clone());
-            let log = sim.component(&probe).database();
-            match log.append(&NOTES, vec![note("a", Some(vec![1]))]).await {
+            let database = sim.component(&probe).database();
+            let put = note("a", Some(vec![1]));
+            match database.append(&NOTES, vec![put], None).await {
                 Ok(_) => assert!(writes, "{name} wrote"),
-                Err(error) if withheld(&error, &author, &WRITE) => {
+                Err(error) if withheld(&error, &probe, &WRITE) => {
                     assert!(!writes, "{name} did not write");
                 }
                 Err(error) => panic!("{name}: {error}"),
             }
-            match log.subscribe(&NOTES, None, Start::Newest).await {
+            match database.next(&NOTES, None, Start::Newest).await {
                 Ok(_) => assert!(reads, "{name} read"),
-                Err(error) if withheld(&error, &author, &READ) => {
+                Err(error) if withheld(&error, &probe, &READ) => {
                     assert!(!reads, "{name} did not read");
                 }
                 Err(error) => panic!("{name}: {error}"),
@@ -334,95 +381,75 @@ fn a_topic_is_read_and_written_only_as_connected() {
 }
 
 #[test]
-fn a_keys_newest_event_is_its_value_and_a_removal_unbinds_it() {
+fn a_keys_newest_event_is_its_value_until_it_is_removed() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let log = sim.operator().database();
+        let database = sim.operator().database();
         let (one, two) = (note("a", Some(vec![1])), note("a", Some(vec![2])));
-        let appended = log.append(&NOTES, vec![one, two]).await.expect("appended");
-        appended.expect("no conflict");
+        append(&database, vec![one, two]).await;
         let newest = async || {
-            let items = Subscription::new(&log, &NOTES, Some("a"), Start::Newest).await;
-            let mut items = items.expect("admitted");
-            let mut table = Table::<u8>::default();
-            items.changed(&mut table).await.expect("admitted");
-            table.get("a").map(|record| record.value)
+            let page = database.next(&NOTES, Some("a"), Start::Newest).await;
+            let events = page.expect("the database answers").events.into_iter();
+            events.map(|event| event.value).collect::<Vec<_>>()
         };
-        assert_eq!(newest().await, Some(Some(2)));
-        let removed = log
-            .append(&NOTES, vec![note("a", None)])
-            .await
-            .expect("appended");
-        removed.expect("no conflict");
-        assert_eq!(newest().await, None);
-        let values: Vec<_> = notes(&sim)
-            .await
-            .into_iter()
-            .map(|(_, value)| value)
-            .collect();
+        assert_eq!(newest().await, [Some(vec![2])]);
+        append(&database, vec![note("a", None)]).await;
+        assert_eq!(newest().await, []);
+        let values = notes(&sim).await.into_iter().map(|(_, value)| value);
+        let values: Vec<_> = values.collect();
         assert_eq!(values, [Some(vec![1]), Some(vec![2]), None]);
     });
 }
 
 #[test]
-fn an_event_with_no_key_has_none() {
+fn positions_rise_across_topics() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let line = line("a line");
-        let diagnostics = sim.operator().topic::<Diagnostic>();
-        let offset = diagnostics.publish(&line).await.expect("appended");
-        let newest = diagnostics.newest().await.expect("the database answers");
-        let newest = newest.map(|record| (record.offset, record.key, record.value));
-        assert_eq!(newest, Some((offset, None, Some(line))));
-    });
-}
-
-#[test]
-fn offsets_are_one_sequence_across_topics() {
-    each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        let log = sim.operator().database();
+        let database = sim.operator().database();
         let append = async |topic: &TopicName| {
-            let appended = log.append(topic, vec![note("a", Some(vec![1]))]).await;
+            let put = note("a", Some(vec![1]));
+            let appended = database.append(topic, vec![put], None).await;
             appended.expect("appended").expect("no conflict")
         };
         let first = append(&NOTES).await;
-        append(&OTHER).await;
-        append(&NOTES).await;
-        let offsets = async |topic: &TopicName| {
+        let other = append(&OTHER).await;
+        let second = append(&NOTES).await;
+        assert!(first < other && other < second);
+        let positions = async |topic: &TopicName| {
             let records = sim.records(topic).await.into_iter();
-            records.map(|record| record.offset).collect::<Vec<_>>()
+            records.map(|record| record.position).collect::<Vec<_>>()
         };
-        assert_eq!(offsets(&NOTES).await, [first, first.next().next()]);
-        assert_eq!(offsets(&OTHER).await, [first.next()]);
+        assert_eq!(positions(&NOTES).await, [first, second]);
+        assert_eq!(positions(&OTHER).await, [other]);
     });
 }
 
 #[test]
-fn each_event_is_stamped_with_its_author_and_the_databases_time() {
+fn an_event_says_who_wrote_it_when_and_what_caused_it() {
     each_seed(async || {
-        let writes = noting(WRITES, PRODUCES);
-        let sim = Sim::builder(with_apps(locket(), &[("writer", CLOUD)]))
-            .app("github:test/writer", "probe", &writes)
-            .start()
-            .await;
-        let writer = placed("writer", CLOUD);
-        let log = sim.component(&writer).database();
-        let primary = sim.host(&CLOUD);
-        let before = primary.now().as_millis();
-        let appended = log.append(&NOTES, vec![note("a", Some(vec![1]))]).await;
-        appended.expect("appended").expect("no conflict");
-        let after = primary.now().as_millis();
+        let sim = writing().await;
+        let writer = placed(WRITER.as_str(), GUEST);
+        let database = sim.component(&writer).database();
+        let clock = sim.host(&CLOUD);
+        let before = clock.now().as_millis();
+        let cause = append(&database, vec![note("a", Some(vec![1]))]).await;
+        let after = clock.now().as_millis();
         tokio::time::sleep(Duration::from_secs(60)).await;
-        let appended = log
-            .append(&NOTES, vec![note("a", Some(vec![1]))])
-            .await
-            .expect("appended");
-        appended.expect("no conflict");
+        let keyless = Put {
+            key: None,
+            ..note("a", Some(vec![2]))
+        };
+        let appended = database.append(&NOTES, vec![keyless], Some(cause)).await;
+        assert_matches!(appended, Ok(Ok(_)));
         let records = sim.records(&NOTES).await;
-        let authors: Vec<_> = records.iter().map(|record| record.author.clone()).collect();
-        let author = schema::Caller::Component(writer);
-        assert_eq!(authors, [author.clone(), author]);
+        let writer = Caller::Component(writer);
+        let said = |record: &Record| (record.key.clone(), record.by.clone(), record.cause);
+        let said: Vec<_> = records.iter().map(said).collect();
+        let expected = [
+            (Some("a".to_owned()), writer.clone(), None),
+            (None, writer, Some(cause)),
+        ];
+        assert_eq!(said, expected);
         let (first, second) = (records[0].time, records[1].time);
         assert!((before..=after).contains(&u128::from(first)), "{first}");
         assert!(
@@ -433,93 +460,51 @@ fn each_event_is_stamped_with_its_author_and_the_databases_time() {
 }
 
 #[test]
-fn a_subscription_yields_the_stored_events_then_a_bookmark_then_each_batch() {
+fn a_read_after_the_last_event_waits_for_one_for_at_most_a_minute() {
     each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        let log = sim.operator().database();
-        let put = || note("a", Some(vec![1]));
-        let appended = log.append(&NOTES, vec![put(), put()]).await;
-        let appended = appended.expect("appended").expect("no conflict");
-        let items = log.subscribe(&NOTES, None, Start::All).await;
-        let mut items = items.expect("admitted");
-        let mut offset = async || match items.next().await.expect("an item").expect("admitted") {
-            Item::Event(record) => Ok(record.offset),
-            Item::Bookmark(offset) => Err(offset >= appended.next()),
-        };
-        let first = [offset().await, offset().await, offset().await];
-        assert_eq!(first, [Ok(appended), Ok(appended.next()), Err(true)]);
-        let appended = log.append(&NOTES, vec![put()]).await;
-        let appended = appended.expect("appended").expect("no conflict");
-        assert_eq!([offset().await, offset().await], [Ok(appended), Err(true)]);
+        let sim = writing().await;
+        let reader = placed(WRITER.as_str(), GUEST);
+        let mut pages = pages(&sim.component(&reader).database(), Start::All);
+        let empty = pages.next().await.expect("the database answers");
+        assert!(empty.events.is_empty() && empty.last);
+        let started = Instant::now();
+        let waited = pages.next().await.expect("the database answers");
+        assert!(waited.events.is_empty() && waited.last);
+        let waited = started.elapsed();
+        assert!((WAITS..WAITS + BEGUN).contains(&waited), "{waited:?}");
+        let database = sim.operator().database();
+        let (page, appended) = tokio::join!(pages.next(), async {
+            tokio::time::sleep(WAITS / 2).await;
+            let puts = vec![note("a", Some(vec![1])), note("b", Some(vec![2]))];
+            append(&database, puts).await
+        });
+        let events = page.expect("the database answers").events.into_iter();
+        let positions: Vec<Position> = events.map(|event| event.position).collect();
+        assert_eq!(positions, [appended, appended.next()]);
+        let waited = started.elapsed();
+        assert!(waited < 2 * WAITS, "the event is read as it is appended");
     });
 }
 
 #[test]
-fn a_subscription_yields_a_backlog_of_many_pages_in_order_then_a_bookmark() {
+fn a_topic_of_many_pages_is_read_in_order() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let log = sim.operator().database();
+        let database = sim.operator().database();
         let mut appended = Vec::new();
         for _ in 0..4 {
             let batch = (0..200).map(|_| note("a", Some(vec![1]))).collect();
-            let first = log.append(&NOTES, batch).await.expect("appended");
-            let first = u64::from(first.expect("no conflict"));
-            appended.extend((first..first + 200).map(Offset::from));
+            let first = u64::from(append(&database, batch).await);
+            appended.extend((first..first + 200).map(Position::from));
         }
-        let mut items = (log.subscribe(&NOTES, None, Start::All).await).expect("admitted");
-        let mut read = Vec::new();
-        let bookmark = loop {
-            match items.next().await.expect("an item").expect("admitted") {
-                Item::Event(record) => read.push(record.offset),
-                Item::Bookmark(bookmark) => break bookmark,
-            }
-        };
+        let records = sim.records(&NOTES).await.into_iter();
+        let read: Vec<Position> = records.map(|record| record.position).collect();
         assert_eq!(read, appended);
-        assert!(
-            bookmark >= appended[799],
-            "the bookmark follows the backlog"
-        );
     });
 }
 
 #[test]
-fn a_backlog_read_while_its_key_is_rewritten_folds_to_the_value_at_the_first_bookmark() {
-    each_seed(async || {
-        let compacted = format!("\n[topics.\"{NOTES}\"]\ncompact = true\n");
-        let sim = Sim::builder(with_apps(locket(), &[("reader", CLOUD)]))
-            .app("github:test/reader", "probe", &noting(READS, &compacted))
-            .start()
-            .await;
-        let log = sim.operator().database();
-        let appended = async |batch: Vec<Put<Contents>>| {
-            let appended = log.append(&NOTES, batch).await.expect("appended");
-            appended.expect("no conflict")
-        };
-        for batch in 0..8 {
-            let puts = (0..256).map(|put| note(&format!("{batch}.{put}"), Some(vec![0; 1024])));
-            appended(puts.collect()).await;
-        }
-        appended(vec![note("rewritten", Some(vec![1]))]).await;
-        let mut items = (log.subscribe(&NOTES, None, Start::All).await).expect("admitted");
-        let first = items.next().await.expect("an item").expect("admitted");
-        assert_matches!(first, Item::Event(_));
-        appended(vec![note("rewritten", Some(vec![2]))]).await;
-        let mut rewritten = None;
-        loop {
-            match items.next().await.expect("an item").expect("admitted") {
-                Item::Event(record) if record.key.as_deref() == Some("rewritten") => {
-                    rewritten = record.value;
-                }
-                Item::Event(_) => {}
-                Item::Bookmark(_) => break,
-            }
-        }
-        assert_eq!(rewritten, Some(vec![1]));
-    });
-}
-
-#[test]
-fn a_fold_resumed_after_any_offset_equals_the_fold_from_the_start() {
+fn a_fold_resumed_after_any_position_equals_the_fold_from_the_start() {
     each_seed(async || {
         for keep in [
             "retention = \"forever\"",
@@ -531,31 +516,27 @@ fn a_fold_resumed_after_any_offset_equals_the_fold_from_the_start() {
                 .app("github:test/reader", "probe", &reads)
                 .start()
                 .await;
-            let log = sim.operator().database();
+            let database = sim.operator().database();
             let reading = sim.component(&placed("reader", GUEST)).database();
-            let resumed = Subscription::new(&reading, &NOTES, None, Start::Newest).await;
-            let mut resumed = resumed.expect("admitted");
+            let mut resumed = pages(&reading, Start::Newest);
             let (mut folded, mut newest) = (Table::<u8>::default(), None);
-            for append in 0..=APPENDS {
-                if append == sim.seed() % APPENDS {
+            for count in 0..=APPENDS {
+                if count == sim.seed() % APPENDS {
                     if let Some(newest) = newest {
-                        resumed.reach(&mut folded, newest).await.expect("admitted");
+                        reach(&mut resumed, &mut folded, newest).await;
                     }
                     sim.partition(&GUEST, &CLOUD);
                 }
-                let key = ["a", "b", "c"][usize::try_from(append % 3).expect("small")];
-                let value = (append % 4 != 3).then(|| vec![u8::try_from(append).expect("small")]);
-                let appended = log.append(&NOTES, vec![note(key, value)]).await;
-                newest = Some(appended.expect("appended").expect("no conflict"));
+                let key = ["a", "b", "c"][usize::try_from(count % 3).expect("small")];
+                let value = (count % 4 != 3).then(|| vec![u8::try_from(count).expect("small")]);
+                newest = Some(append(&database, vec![note(key, value)]).await);
                 tokio::time::sleep(BETWEEN).await;
             }
             sim.heal(&GUEST, &CLOUD);
             let newest = newest.expect("appended");
-            resumed.reach(&mut folded, newest).await.expect("admitted");
+            reach(&mut resumed, &mut folded, newest).await;
             let mut whole = Table::<u8>::default();
-            let fresh = Subscription::new(&log, &NOTES, None, Start::Newest).await;
-            let mut fresh = fresh.expect("admitted");
-            fresh.reach(&mut whole, newest).await.expect("admitted");
+            reach(&mut pages(&database, Start::Newest), &mut whole, newest).await;
             let rows = |table: &Table<u8>| -> Vec<_> {
                 let rows = table.iter();
                 rows.map(|(key, record)| (key.map(str::to_owned), record.clone()))
@@ -567,7 +548,7 @@ fn a_fold_resumed_after_any_offset_equals_the_fold_from_the_start() {
 }
 
 #[test]
-fn a_subscription_ends_rejected_once_its_connection_is_withdrawn() {
+fn a_waiting_read_is_refused_once_its_connection_is_withdrawn() {
     each_seed(async || {
         let reads = noting(READS, PRODUCES);
         let sim = Sim::builder(with_apps(locket(), &[("reader", CLOUD)]))
@@ -576,34 +557,18 @@ fn a_subscription_ends_rejected_once_its_connection_is_withdrawn() {
             .start()
             .await;
         let reader = placed("reader", CLOUD);
-        let items = sim.component(&reader).database();
-        let items = items.subscribe(&NOTES, None, Start::All).await;
-        let mut items = items.expect("admitted");
-        assert_matches!(items.next().await, Some(Ok(Item::Bookmark(_))));
+        let mut pages = pages(&sim.component(&reader).database(), Start::All);
+        assert_matches!(pages.next().await, Ok(page) if page.last);
         sim.lock("reader", "github:test/unread");
-        sim.deploy().await;
-        let author = schema::Caller::Component(reader);
-        assert_matches!(
-            items.next().await,
-            Some(Err(error)) if withheld(&error, &author, &READ)
-        );
-        assert_matches!(items.next().await, None);
-    });
-}
-
-#[test]
-fn an_append_is_folded_once_the_table_reaches_its_offset() {
-    each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        let log = sim.operator().database();
-        let notes = Subscription::new(&log, &NOTES, None, Start::Newest).await;
-        let mut notes = notes.expect("admitted");
-        let mut table = Table::<u8>::default();
-        let appended = log.append(&NOTES, vec![note("a", Some(vec![7]))]).await;
-        let appended = appended.expect("appended").expect("no conflict");
-        notes.reach(&mut table, appended).await.expect("admitted");
-        let folded = table.get("a").map(|record| (record.offset, record.value));
-        assert_eq!(folded, Some((appended, Some(7))));
+        let refused = async {
+            loop {
+                if let Err(error) = pages.next().await {
+                    return error;
+                }
+            }
+        };
+        let (_, refused) = tokio::join!(sim.deploy(), refused);
+        assert!(withheld(&refused, &reader, &READ), "{refused}");
     });
 }
 
@@ -615,12 +580,10 @@ fn a_period_topic_drops_events_older_than_its_period_and_removes_their_keys() {
             .app("github:test/notes", "probe", &produces)
             .start()
             .await;
-        let log = sim.operator().database();
-        let old = log.append(&NOTES, vec![note("old", Some(vec![1]))]).await;
-        old.expect("appended").expect("no conflict");
+        let database = sim.operator().database();
+        append(&database, vec![note("old", Some(vec![1]))]).await;
         tokio::time::sleep(Duration::from_secs(200)).await;
-        let new = log.append(&NOTES, vec![note("new", Some(vec![1]))]).await;
-        new.expect("appended").expect("no conflict");
+        append(&database, vec![note("new", Some(vec![1]))]).await;
         tokio::time::sleep(Duration::from_secs(220)).await;
         let kept = [
             (Some("new".to_owned()), Some(vec![1])),
@@ -655,7 +618,7 @@ fn a_forever_topic_keeps_every_event() {
 #[test]
 fn the_database_answers_once_the_first_declaration_exists() {
     each_seed(async || {
-        let sim = Sim::builder(locket()).undeclared().start().await;
+        let sim = Sim::builder(paired()).undeclared().start().await;
         let status = sim.component(&kernel(GUEST)).topic::<Status>();
         let unanswered = tokio::time::timeout(BEGUN, status.get(&GUEST)).await;
         assert!(unanswered.is_err(), "no database answers within {BEGUN:?}");
@@ -665,7 +628,7 @@ fn the_database_answers_once_the_first_declaration_exists() {
 }
 
 #[test]
-fn a_stranger_reaches_no_member() {
+fn a_stranger_is_not_answered() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let member = sim.component(&kernel(GUEST)).topic::<Status>();
@@ -676,74 +639,47 @@ fn a_stranger_reaches_no_member() {
             tokio::time::timeout(BEGUN, member.get(&guest)),
             tokio::time::timeout(BEGUN, stranger.get(&guest)),
         );
-        assert_matches!(member, Ok(Ok(Some(_))), "a member is answered");
+        assert_matches!(member, Ok(Ok(Some(_))), "a host is answered");
         assert!(
             stranger.is_err(),
-            "no member answers a stranger within {BEGUN:?}"
+            "the database does not answer a stranger within {BEGUN:?}"
         );
     });
 }
 
-/// Returns `put`, which has no body, as a client appends it.
-fn sent(put: &Put<()>) -> Put<Contents> {
-    put.clone().map_body(|()| contents(b""))
+/// Appends `put`, which has no file, to `topic` as the component `by`.
+async fn write(sim: &Sim, by: &Placement, topic: &TopicName, put: &Put<()>) -> schema::Result<()> {
+    let put = put.clone().map_file(|()| futures::stream::empty().boxed());
+    let database = sim.component(by).database();
+    let appended = database.append(topic, vec![put], None).await?;
+    appended.expect("a put without a condition has no conflict");
+    Ok(())
 }
 
-/// Asserts that the database appends `put` to `topic` with `author` as its author.
-async fn written(sim: &Sim, author: &Placement, topic: &TopicName, put: Put<()>) {
-    let appended = sim
-        .component(author)
-        .database()
-        .append(topic, vec![sent(&put)])
-        .await;
-    assert_matches!(appended, Ok(Ok(_)), "{author:?} writes `{:?}`", put.key);
-}
-
-/// Asserts that the database refuses `put` to `topic` from `author`, which is connected to write
-/// the topic, because the topic does not take the key from its host, or it has no host.
-async fn denied(sim: &Sim, author: &Placement, topic: &TopicName, put: Put<()>) {
-    let caller = schema::Caller::Component(author.clone());
-    match sim
-        .component(author)
-        .database()
-        .append(topic, vec![sent(&put)])
-        .await
-    {
-        Err(database::Error::Refused(database::Refused::Untaken {
-            author: denied,
-            topic: named,
-        })) => {
-            assert_eq!((&denied, &named), (&caller, topic));
-        }
-        appended => panic!("{caller} wrote `{:?}`: {appended:?}", put.key),
-    }
-}
-
-/// Asserts that the database refuses `put` to `topic` from `author`, which is not connected to
-/// write the topic.
-async fn unconnected(sim: &Sim, author: &Placement, topic: &TopicName, put: Put<()>) {
-    let caller = schema::Caller::Component(author.clone());
-    let database = sim.component(author).database();
-    match database.append(topic, vec![sent(&put)]).await {
-        Err(error) if withheld(&error, &caller, &WRITE) => {}
-        appended => panic!("{caller} wrote `{:?}`: {appended:?}", put.key),
-    }
+/// Returns whether `written` is refused because `topic` does not take the event from `by`, which is
+/// connected to write it.
+fn untaken(written: &schema::Result<()>, by: &Placement, topic: &TopicName) -> bool {
+    let by = Caller::Component(by.clone());
+    let refused = format!("`{topic}` does not take this event from {by}");
+    matches!(written, Err(Error::Reject(reason)) if reason.contains(&refused))
 }
 
 #[test]
-fn a_hosts_component_cannot_write_another_hosts_status() {
+fn a_hosts_component_writes_its_own_hosts_status_alone() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let guest = kernel(GUEST);
         let declaration = sim.declaration();
         let status = |host: &Name| Put::set(&schema::test::status(&declaration, host));
-        denied(&sim, &guest, &Status::TOPIC, status(&CLOUD)).await;
-        written(&sim, &guest, &Status::TOPIC, status(&GUEST)).await;
+        let refused = write(&sim, &guest, &Status::TOPIC, &status(&CLOUD)).await;
+        assert!(untaken(&refused, &guest, &Status::TOPIC), "{refused:?}");
+        let written = write(&sim, &guest, &Status::TOPIC, &status(&GUEST)).await;
+        assert_eq!(written, Ok(()));
     });
 }
 
 #[test]
-fn a_hosts_component_cannot_write_another_hosts_switch() {
+fn a_hosts_component_writes_its_own_hosts_switch_alone() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let guest = placed("nixos", GUEST);
@@ -756,8 +692,10 @@ fn a_hosts_component_cannot_write_another_hosts_switch() {
                 stage: Stage::Done(Err(SwitchError::Unconfirmed)),
             })
         };
-        denied(&sim, &guest, &Switch::TOPIC, switch(CLOUD)).await;
-        written(&sim, &guest, &Switch::TOPIC, switch(GUEST)).await;
+        let refused = write(&sim, &guest, &Switch::TOPIC, &switch(CLOUD)).await;
+        assert!(untaken(&refused, &guest, &Switch::TOPIC), "{refused:?}");
+        let written = write(&sim, &guest, &Switch::TOPIC, &switch(GUEST)).await;
+        assert_eq!(written, Ok(()));
     });
 }
 
@@ -765,7 +703,7 @@ fn a_hosts_component_cannot_write_another_hosts_switch() {
 fn a_build_and_a_certificate_are_written_by_the_component_connected_for_each_alone() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let (edge, builder) = (placed("edge", CLOUD), placed("builder", GUEST));
+        let (edge, nix) = (placed("edge", CLOUD), placed("builder", GUEST));
         let declaration = sim.declaration();
         let system = declaration.hosts[&CLOUD].system.as_ref().expect("a system");
         let build = Put::set(&Build {
@@ -773,38 +711,32 @@ fn a_build_and_a_certificate_are_written_by_the_component_connected_for_each_alo
             serial: declaration.serial,
             outcome: Err(BuildError::Rejected(String::from("failed"))),
         });
-        let certificate = Put::set(&Certificate {
-            name: HOSTNAME,
-            chain: String::from("-----BEGIN CERTIFICATE-----"),
-        });
-        unconnected(&sim, &edge, &Build::TOPIC, build.clone()).await;
-        written(&sim, &builder, &Build::TOPIC, build).await;
-        unconnected(&sim, &builder, &Certificate::TOPIC, certificate.clone()).await;
-        written(&sim, &edge, &Certificate::TOPIC, certificate).await;
+        let certificate = Put::set(&certificate("-----BEGIN CERTIFICATE-----"));
+        for (topic, put, writer, other) in [
+            (Build::TOPIC, build, &nix, &edge),
+            (Certificate::TOPIC, certificate, &edge, &nix),
+        ] {
+            let refused = write(&sim, other, &topic, &put).await;
+            let refused = refused.expect_err("the other is not connected for the topic");
+            assert!(withheld(&refused, other, &WRITE), "{refused}");
+            assert_eq!(write(&sim, writer, &topic, &put).await, Ok(()));
+        }
     });
-}
-
-/// Returns `edge` at the operator's site, which the command runs.
-fn operators_edge() -> Placement {
-    Placement {
-        component: Name::from_static("edge"),
-        site: Site::Operator,
-    }
 }
 
 #[test]
 fn a_component_at_the_operators_site_reads_as_it_is_connected() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let edge = sim.component(&operators_edge()).database();
-        let read = edge.subscribe(&Certificate::TOPIC, None, Start::All).await;
+        let edge = Placement {
+            component: Name::from_static("edge"),
+            site: Site::Operator,
+        };
+        let database = sim.component(&edge).database();
+        let read = database.next(&Certificate::TOPIC, None, Start::All).await;
         assert_matches!(read, Ok(_));
-        let author = schema::Caller::Component(operators_edge());
-        let refused = edge.subscribe(&Switch::TOPIC, None, Start::All).await;
-        assert_matches!(
-            refused,
-            Err(error) if withheld(&error, &author, &READ)
-        );
+        let refused = database.next(&Switch::TOPIC, None, Start::All).await;
+        assert_matches!(refused, Err(error) if withheld(&error, &edge, &READ));
     });
 }
 
@@ -813,24 +745,19 @@ fn a_component_at_the_operators_site_writes_no_hosts_key() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let kernel = Placement {
-            component: KERNEL,
+            component: Name::from_static("edge"),
             site: Site::Operator,
         };
         let status = Put::set(&schema::test::status(&sim.declaration(), &CLOUD));
-        denied(&sim, &kernel, &Status::TOPIC, status).await;
+        let refused = write(&sim, &kernel, &Status::TOPIC, &status).await;
+        assert_matches!(refused, Err(Error::Reject(_)));
     });
 }
 
-/// A body.
-const OLD: &[u8] = b"content";
-
-/// Another body, of the same length as [`OLD`].
-const NEW: &[u8] = b"changed";
-
-/// Starts `locket` with the app `probe` on `host`, which declares, reads and writes [`NOTES`], and
+/// Starts [`locket`] with the app `probe` on `host`, which declares, reads and writes [`NOTES`], and
 /// the app `stranger` beside it, connected for nothing. Returns the simulation and the probe.
-async fn probed(locket: Locket, host: Name) -> (Sim, Placement) {
-    let sim = Sim::builder(with_apps(locket, &[("stranger", host.clone())]))
+async fn probed(host: Name) -> (Sim, Placement) {
+    let sim = Sim::builder(with_apps(locket(), &[("stranger", host.clone())]))
         .probe(&host, &noting(WRITES, PRODUCES))
         .app("github:test/stranger", "probe", &probing(""))
         .start()
@@ -838,112 +765,76 @@ async fn probed(locket: Locket, host: Name) -> (Sim, Placement) {
     (sim, placed("probe", host))
 }
 
-/// Returns the probe's request to append `body` as the body of the note `key`.
-fn attach(key: &str, body: &[u8]) -> Append {
+/// Returns the probe's request to append the note `key` with a file of `bytes`.
+fn attach(key: &str, bytes: &[u8]) -> Append {
     Append {
         topic: NOTES.to_string(),
         key: key.to_owned(),
         value: vec![1],
-        body: Some(guest::Body {
-            bytes: body.to_vec(),
+        file: Some(guest::Contents {
+            bytes: bytes.to_vec(),
             finished: true,
         }),
     }
 }
 
-/// Returns the probe's request to read the body of `bytes`.
-fn read(bytes: &[u8]) -> Read {
-    Read {
+/// Appends the note `key` with a file of `bytes` as the probe `probe`, and returns its position.
+async fn attached(sim: &Sim, probe: &Placement, key: &str, bytes: &[u8]) -> u64 {
+    let appended = sim.operator().call(probe, attach(key, bytes)).await;
+    appended.expect("the probe answers").expect("appended")
+}
+
+/// Returns the file of the note at `position` as `probe` reads it.
+async fn read(sim: &Sim, probe: &Placement, position: u64) -> schema::Result<Vec<u8>> {
+    let read = ReadFile {
         topic: NOTES.to_string(),
-        hash: Hash::of(bytes).0.to_vec(),
-    }
+        position,
+    };
+    let read = sim.operator().call(probe, read).await;
+    read.expect("the probe answers")
 }
 
-/// Returns each body that `host` keeps, by its name in the store: `bodies/<hash>`.
-async fn kept(sim: &Sim, host: &Name) -> Vec<String> {
-    use object_store::ObjectStore as _;
-    let listed = sim.host(host).bodies().list(None);
-    let listed: Vec<_> = listed.collect().await;
-    let listed = listed
-        .into_iter()
-        .map(|meta| meta.expect("listed").location.to_string());
-    listed.filter(|name| name.starts_with("bodies/")).collect()
-}
-
-/// Returns whether `host` keeps the body of `bytes`.
-async fn keeps(sim: &Sim, host: &Name, bytes: &[u8]) -> bool {
-    let name = format!("bodies/{}", Hash::of(bytes));
-    kept(sim, host).await.contains(&name)
+/// Returns whether `host` keeps the file of `bytes`.
+fn keeps(sim: &Sim, host: &Name, bytes: &[u8]) -> bool {
+    let files = sim.host(host).state("database/files");
+    files.contains_key(std::path::Path::new(&Hash::of(bytes).to_string()))
 }
 
 #[test]
-fn an_event_names_its_body_by_hash_and_size() {
+fn an_event_says_the_hash_and_size_of_its_file_which_its_position_reads() {
     each_seed(async || {
-        let (sim, probe) = probed(locket(), CLOUD).await;
-        let appended = sim.operator().call(&probe, attach("a", OLD)).await;
-        assert_matches!(appended, Ok(Ok(_)));
-        let body = Body {
+        let (sim, probe) = probed(CLOUD).await;
+        let position = attached(&sim, &probe, "a", OLD).await;
+        let file = File {
             hash: Hash::of(OLD),
             size: u64::try_from(OLD.len()).expect("small"),
         };
         let records = sim.records(&NOTES).await.into_iter();
-        let records: Vec<_> = records
-            .map(|record| (record.key, record.author, record.body))
-            .collect();
-        let author = schema::Caller::Component(probe.clone());
-        assert_eq!(records, [(Some("a".to_owned()), author, Some(body))]);
-        assert_eq!(
-            sim.operator().call(&probe, read(OLD)).await,
-            Ok(Ok(OLD.to_vec()))
-        );
+        let files: Vec<_> = records.map(|event| (event.position, event.file)).collect();
+        assert_eq!(files, [(position.into(), Some(file))]);
+        assert_eq!(read(&sim, &probe, position).await, Ok(OLD.to_vec()));
     });
 }
 
 #[test]
-fn a_body_is_verified_against_its_hash_as_it_is_read() {
+fn a_file_is_verified_against_its_hash_as_it_is_read() {
     each_seed(async || {
-        use object_store::ObjectStoreExt as _;
-        let (sim, probe) = probed(locket(), CLOUD).await;
-        let appended = sim.operator().call(&probe, attach("a", OLD)).await;
-        assert_matches!(appended, Ok(Ok(_)));
-        assert!(keeps(&sim, &CLOUD, OLD).await, "cloud keeps the body");
-        let path = object_store::path::Path::from(format!("bodies/{}", Hash::of(OLD)));
-        let corrupted = sim
-            .host(&CLOUD)
-            .bodies()
-            .put(&path, NEW.to_vec().into())
-            .await;
-        corrupted.expect("the disk is written");
-        assert_matches!(sim.operator().call(&probe, read(OLD)).await, Ok(Err(_)));
+        let (sim, probe) = probed(CLOUD).await;
+        let position = attached(&sim, &probe, "a", OLD).await;
+        let files = sim.host(&CLOUD).directories().state.join("database/files");
+        let path = files.join(Hash::of(OLD).to_string());
+        std::fs::write(path, NEW).expect("the disk is written");
+        let read = read(&sim, &probe, position).await;
+        assert_matches!(read, Err(Error::Reject(reason)) if reason.contains("damaged"));
     });
 }
 
 #[test]
-fn a_body_damaged_while_the_database_was_stopped_is_refused() {
+fn an_unfinished_file_appends_nothing() {
     each_seed(async || {
-        use object_store::ObjectStoreExt as _;
-        let (sim, probe) = probed(locket(), CLOUD).await;
-        let appended = sim.operator().call(&probe, attach("a", OLD)).await;
-        assert_matches!(appended, Ok(Ok(_)));
-        let cloud = sim.host(&CLOUD);
-        cloud.stop().await;
-        let path = object_store::path::Path::from(format!("bodies/{}", Hash::of(OLD)));
-        let kept = cloud.bodies().get(&path).await.expect("the body");
-        let mut body = kept.bytes().await.expect("its bytes").to_vec();
-        body[0] ^= 0xff;
-        let written = cloud.bodies().put(&path, body.into()).await;
-        written.expect("the body is written");
-        cloud.start().await;
-        assert_matches!(sim.operator().call(&probe, read(OLD)).await, Ok(Err(_)));
-    });
-}
-
-#[test]
-fn an_unfinished_body_appends_nothing() {
-    each_seed(async || {
-        let (sim, probe) = probed(locket(), CLOUD).await;
+        let (sim, probe) = probed(CLOUD).await;
         let unfinished = Append {
-            body: Some(guest::Body {
+            file: Some(guest::Contents {
                 bytes: OLD.to_vec(),
                 finished: false,
             }),
@@ -955,69 +846,51 @@ fn an_unfinished_body_appends_nothing() {
 }
 
 #[test]
-fn a_body_appends_however_long_its_transfer_takes_while_its_bytes_keep_flowing() {
+fn a_file_appends_however_long_its_transfer_takes_while_its_bytes_keep_flowing() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let chunks = futures::stream::iter(0..9_u8).then(async |chunk| {
             tokio::time::sleep(Duration::from_secs(10)).await;
             Ok(Bytes::from(vec![chunk]))
         });
-        let put = Put {
-            body: Some(chunks.boxed()),
-            ..note("a", Some(vec![1]))
-        };
-        let appended = sim.operator().database().append(&NOTES, vec![put]).await;
-        assert_matches!(appended, Ok(Ok(_)), "a body sent over 90 seconds appends");
+        let put = note("a", Some(vec![1])).file(chunks.boxed());
+        append(&sim.operator().database(), vec![put]).await;
     });
 }
 
 #[test]
-fn a_body_is_read_only_through_an_event_its_reader_may_read() {
+fn a_file_is_read_only_through_an_event_its_reader_may_read() {
     each_seed(async || {
-        let (sim, probe) = probed(locket(), CLOUD).await;
-        let appended = sim.operator().call(&probe, attach("a", OLD)).await;
-        assert_matches!(appended, Ok(Ok(_)));
+        let (sim, probe) = probed(CLOUD).await;
+        let position = attached(&sim, &probe, "a", OLD).await;
         let stranger = placed("stranger", CLOUD);
-        assert_matches!(sim.operator().call(&stranger, read(OLD)).await, Ok(Err(_)));
-        let unnamed = sim.operator().call(&probe, read(NEW)).await;
-        assert_matches!(unnamed, Ok(Err(_)));
+        assert_matches!(read(&sim, &stranger, position).await, Err(_));
+        let fileless = append(&sim.operator().database(), vec![note("b", Some(vec![1]))]);
+        let fileless = read(&sim, &probe, fileless.await.into()).await;
+        assert_matches!(fileless, Err(Error::Reject(_)));
         let operator = sim.operator().database();
-        let read = operator
-            .read(&NOTES, &Hash::of(OLD))
-            .await
-            .expect("the operator reads every topic");
+        let other = operator.file(&OTHER, position.into()).await;
+        assert!(other.is_err(), "the event is of another topic");
+        let read = operator.file(&NOTES, position.into()).await;
+        let read = read.expect("the operator reads every topic");
         let bytes: Vec<Bytes> = read.map(|chunk| chunk.expect("whole")).collect().await;
         assert_eq!(bytes.concat(), OLD);
     });
 }
 
 #[test]
-fn a_host_without_the_database_keeps_no_body() {
+fn a_file_is_kept_once_on_the_databases_host_alone() {
     each_seed(async || {
-        let (sim, probe) = probed(locket(), GUEST).await;
-        let appended = sim.operator().call(&probe, attach("a", OLD)).await;
-        assert_matches!(appended, Ok(Ok(_)));
-        let kept = (
-            keeps(&sim, &CLOUD, OLD).await,
-            keeps(&sim, &GUEST, OLD).await,
-        );
-        assert_eq!(kept, (true, false));
-        assert_eq!(
-            sim.operator().call(&probe, read(OLD)).await,
-            Ok(Ok(OLD.to_vec()))
-        );
-    });
-}
-
-#[test]
-fn a_body_named_twice_is_kept_once() {
-    each_seed(async || {
-        let (sim, probe) = probed(locket(), CLOUD).await;
-        let before = kept(&sim, &CLOUD).await.len();
+        let (sim, probe) = probed(GUEST).await;
+        let count = || sim.host(&CLOUD).state("database/files").len();
+        let before = count();
+        let mut last = 0;
         for key in ["a", "b"] {
-            let appended = sim.operator().call(&probe, attach(key, OLD)).await;
-            assert_matches!(appended, Ok(Ok(_)));
+            last = attached(&sim, &probe, key, OLD).await;
         }
-        assert_eq!(kept(&sim, &CLOUD).await.len(), before + 1);
+        assert_eq!(count(), before + 1);
+        let kept = [CLOUD, GUEST].map(|host| keeps(&sim, &host, OLD));
+        assert_eq!(kept, [true, false]);
+        assert_eq!(read(&sim, &probe, last).await, Ok(OLD.to_vec()));
     });
 }

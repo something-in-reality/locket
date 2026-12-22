@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use futures::{FutureExt as _, StreamExt as _, stream};
 use locket::Declared;
-use locket::schema::database::Offset;
+use locket::schema::database::Position;
 use locket::schema::declaration::{Declaration, Envelope};
 use locket::schema::test::{LAPTOP, LOCKET, declaration, root};
 use locket::schema::thing::{Key, Stage, Thing};
@@ -66,7 +66,7 @@ struct Toy {
     /// Each place and name that a declaration has wanted.
     ever: RefCell<Vec<(String, String)>>,
     /// The event that empties the account once the maker waits.
-    emptied: Cell<Option<Offset>>,
+    emptied: Cell<Option<Position>>,
 }
 
 /// An event of the log.
@@ -147,7 +147,7 @@ impl Toy {
 }
 
 impl World for Toy {
-    async fn read(&self, maker: &Key) -> Result<Vec<(Offset, Thing)>> {
+    async fn read(&self, maker: &Key) -> Result<Vec<(Position, Thing)>> {
         assert_eq!((&maker.host, &maker.maker), (&LAPTOP, &Toy::NAME));
         let read = || {
             let newest = self.newest().into_iter();
@@ -158,7 +158,7 @@ impl World for Toy {
                     .iter()
                     .rposition(|written| written.key == key);
                 let place = place.expect("an event") as u64 + 1;
-                (Offset::from(place), thing)
+                (Position::from(place), thing)
             }))
         };
         Ok(self.ask(read).await?.collect())
@@ -168,8 +168,8 @@ impl World for Toy {
         &self,
         key: &Key,
         thing: Option<&Thing>,
-        cause: Option<Offset>,
-    ) -> Result<Offset> {
+        cause: Option<Position>,
+    ) -> Result<Position> {
         let written = Written {
             key: key.clone(),
             thing: thing.cloned(),
@@ -177,7 +177,7 @@ impl World for Toy {
         };
         let append = || {
             self.log.borrow_mut().push(written);
-            Ok(Offset::from(self.log.borrow().len() as u64))
+            Ok(Position::from(self.log.borrow().len() as u64))
         };
         self.ask(append).await
     }
@@ -232,7 +232,7 @@ impl Maker for Toy {
         set.chain(deleted).collect()
     }
 
-    async fn changed(&self) -> Offset {
+    async fn changed(&self) -> Position {
         match self.emptied.take() {
             Some(event) => {
                 self.account.borrow_mut().clear();
@@ -563,7 +563,7 @@ fn what_drifts_is_made_again_and_nothing_caused_it() {
 #[test]
 fn what_changes_while_a_maker_waits_is_made_at_once_and_caused_by_the_event() {
     let toy = toy(&[("one", 1)]);
-    toy.emptied.set(Some(Offset::from(77)));
+    toy.emptied.set(Some(Position::from(77)));
     toy.run(1, false);
     let account = toy.account.borrow();
     assert_eq!(account["here"]["one"].state.value, Some(1));

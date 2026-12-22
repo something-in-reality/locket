@@ -119,7 +119,7 @@ impl Workload {
         let locket = sim.nix().locket();
         self.before = Some(locket.clone());
         let possible: Vec<Change> = (Change::ALL.into_iter())
-            .filter(|change| self.possible(&locket, *change))
+            .filter(|change| Workload::possible(&locket, *change))
             .collect();
         let change = possible[self.random.random_range(0..possible.len())];
         self.apply(sim, locket, change).await;
@@ -176,7 +176,7 @@ impl Workload {
     }
 
     /// Returns whether `change` has a host or an app to apply to in `locket`.
-    fn possible(&self, locket: &Locket, change: Change) -> bool {
+    fn possible(locket: &Locket, change: Change) -> bool {
         match change {
             Change::System
             | Change::Placed

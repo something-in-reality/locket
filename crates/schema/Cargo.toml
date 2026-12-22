@@ -25,7 +25,7 @@ serde.workspace = true
 postcard.workspace = true
 postcard-schema.workspace = true
 thiserror.workspace = true
-# A subscription's items, a `Stream`.
+# The page that a fold is reading, a boxed future.
 futures.workspace = true
 blake3.workspace = true
 # A period a topic keeps, as `30 days`.

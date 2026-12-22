@@ -9,7 +9,7 @@ world github {
     import locket:database/read@3.0.0;
     import locket:database/write@3.0.0;
     import locket:kernel/host@3.0.0;
-    import locket:key/open@1.0.0;
+    import locket:key/open@3.0.0;
 
     export wasi:cli/run@0.3.2;
 }

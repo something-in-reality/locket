@@ -17,7 +17,7 @@ signed, logged or sent are in the crate `schema`; components are written against
 | key (`identity`) | Derives every identity, credential, certificate key and sealed secret from one secret, by name | a CA, a secrets manager's master key | Nothing is generated on a host, so any host is recreated from the key alone |
 | files (`manifest`) | Computes the declaration from `locket.nix`: nix checks its shape, a pure function its meaning | Terraform's configuration, Kubernetes manifests | One description of the whole locket, refused before anything changes |
 | login | A shell, or one program, on any host that lists the user who asks | sshd, `authorized_keys` | A user is known by their host as a component is, so a login needs no key |
-| database | Topics of keyed events with bodies of any size, on one primary and its followers | etcd, Postgres, S3, NATS JetStream | All state is a fold of one log whose events carry their author, and each component reaches the topics it is connected for |
+| database | Topics of keyed events, each with a file of any size or none, on one host | etcd, Postgres, S3, NATS JetStream | All state is a fold of one log whose events say who wrote them, and each component reaches the topics it is connected for |
 | edge | The door: TLS and ACME in, HTTP out, and a CONNECT and SOCKS5 proxy for each unit of host software the declaration lists | nginx or Caddy, certbot, an egress proxy | The only component with sockets, so every byte to the internet passes one place; certificate keys derive from the key |
 | system | `builder` builds; `nixos` and `nix-darwin` copy its builds and switch, `nixos` with rollback, and place the host's sealed files | Colmena, deploy-rs, a build server, sops-nix, agenix | Building and switching follow the signed declaration and are recorded as events; secrets are sealed under the key and delivered with the declaration |
 | infrastructure | `plan` and `apply` for one vendor's accounts: machines, records, buckets, and the accounts themselves | Terraform's providers | One plan for the whole locket, consented before it applies, changing only what it created and what the locket configures of each account |
@@ -39,7 +39,7 @@ design.
    request and admit it by its authority; of nix, only which hosts build a platform. A *request* is
    a call to one function of an interface; a caller cannot tell a native component from a
    WebAssembly one, or this host from another.
-4. **One store.** The database stores topics of keyed *events*; an event may carry a *body* of any
+4. **One store.** The database stores topics of keyed *events*; an event may have a *file* of any
    size. All state is a fold of it. Nothing else persists.
 5. **One door.** Only `edge` has sockets. Every byte between the locket's components and the
    internet passes through it, in both directions, and it can lead to any machine of the locket.
@@ -56,7 +56,7 @@ job, delete one. When a case needs a special branch, the model is wrong; find a 
 special case. Derive state instead of storing it. Use the established names of the field; do not
 invent new ones.
 
-The design's nouns are eleven: *key, declaration, host, component, connection, event, body,
+The design's nouns are eleven: *key, declaration, host, component, connection, event, file,
 edge, module, provider, app*. A component runs under the kernel; an app is a component a person
 writes; a provider is a component that manages a vendor's accounts. A module is plain NixOS or
 nix-darwin configuration of a host's own software (Stalwart, the nix daemon, systemd units), which
@@ -186,7 +186,7 @@ A locket is a directory that is also a standard flake.
 
 `schema::Declaration` contains a serial number; each host with its key, platform, system (a store
 path and its derivation), machine, what its modules serve and what its units reach (egress); the
-database's hosts and replicas, its bucket, the builder with the public key of what it builds, and the
+database's host, the builder with the public key of what it builds, and the
 edges; each component with its instance (what each of its instances is created from: its source,
 world, settings, connections and memory), its hosts, whether it runs at the operator's site, its
 hostnames and its items; and each topic with its retention. The components at the operator's site
@@ -237,7 +237,7 @@ same style.
 | `locket:kernel/host` | The kernel of its own host | `*`; it answers the declarations that kernel stores |
 | `locket:kernel/programs` | The kernel | Programs of the host, run as the kernel's user |
 | `locket:key/derive`, `open`, `token` | The kernel | Purposes, items, audiences |
-| `locket:database/read`, `write` | `database` | Topics; reading an event includes reading its body |
+| `locket:database/read`, `write` | `database` | Topics; reading an event includes reading its file |
 | `locket:login/login` | `login`, to users and the locket's key alone | None |
 | Any other interface | The component that exports it | What each of its functions takes first, or `*` |
 
@@ -271,12 +271,12 @@ same style.
   `schema::Error`, which every binding of the WIT takes as the type itself.
 - A component keeps no memory between decisions, but for the wait before `edge` orders a
   certificate again (The edge). A component that acts on events follows a topic
-  from `wasi:cli/run`, or reads it by key, folds what it reads, waits until it has read every offset
+  from `wasi:cli/run`, or reads it by key, folds what it reads, waits until it has read every event
   it appended before it decides again, and records each action as an event. After a restart it folds
   again from each key's newest event.
-- A component is WebAssembly unless the ecosystem's standard solution is native, as `database`'s is
-  (fjall, `object_store`), or it must answer before a host has a declaration, as `login` must. These
-  and the kernel itself are the native components. Callers cannot tell the difference.
+- A component is WebAssembly unless the ecosystem's standard solution is native, or it must answer
+  before a host has a declaration, as `login` must. `database`, `login` and the kernel itself are the
+  native components. Callers cannot tell the difference.
 - A component connected for any program of its host, or for the host's files, can do anything the
   host can, as the kernel's user, root. In the release those are the system components.
   The plan warns of each component a deploy newly connects so.
@@ -292,7 +292,7 @@ declaration specifies.
 
 - A caller is a component on a host or at the operator's site, a user on a host, or the *operator*:
   the command itself. The kernel identifies the caller of every request, and `database` records the
-  caller as the author of every event. A request from the locket's key is the operator's if
+  caller as the writer of every event. A request from the locket's key is the operator's if
   its sender is `kernel`, and otherwise its sender's at the operator's site, written
   `component:<component>@operator`; no host is named `operator`.
 - A host's kernel vouches for its components and for its users. A program of the host calls through
@@ -331,13 +331,15 @@ declaration specifies.
   It is replaced only once its replacement is running. An instance that traps is restarted with
   backoff, and its in-flight requests are answered `retry`. On a host, an instance that does not
   yield is preempted every ten milliseconds; a simulation's ordered kernel lets it continue.
+- What a component writes to its standard output and error, and why an instance of it ended, go to
+  the kernel's own standard error, each line as `<component>: <line>`: on NixOS the journal keeps
+  them, on a Mac `/Library/Logs/locket.log`. A line is not an event. Why a component is not running
+  is in its host's status, which `locket status` shows.
 - The set of running instances is a diff: the instances the declaration lists against the
   instances running, as changes to start, replace, cancel or stop.
 - Each kernel has one iroh endpoint, keyed by its host. A request is one QUIC stream carrying the
   serial of the sender's declaration, the sender, target, interface, function and values, encoded
-  with postcard; each `stream` among the values is a separate QUIC stream. The instances of
-  `database` reach each other this way too, with the requests of `locket:database/peer`: forwarding
-  and replication. A component that imports an interface that it also exports reaches its own
+  with postcard; each `stream` among the values is a separate QUIC stream. A component that imports an interface that it also exports reaches its own
   instance on the host that its request's first value names. The kernel links no component's import
   of `wasi:http/handler`, so the files refuse a component that imports it, as WASI's `middleware`
   world does.
@@ -346,11 +348,10 @@ declaration specifies.
   from members, and each member may hold a bounded number of connections. A component's request,
   a native component's included, is admitted by its connections. The operator's request is always
   admitted, and a declaration by its signature.
-- The kernel is itself a component: it reads `locket.declaration.v8`, serves `locket:kernel/host` (a
+- The kernel is itself a component: it reads `locket.declaration.v1`, serves `locket:kernel/host` (a
   declaration handed over, and the declarations it stores), and, on a host, publishes
-  `locket.status.v5` and its components' standard error as `locket.diagnostic.v3`, through its
-  connection to `database`, admitted like any component's requests. The operator's kernel writes its
-  components' standard error to its own. It knows the other native components only as
+  `locket.status.v1`, through its connection to `database`, admitted like any component's requests.
+  It knows the other native components only as
   `schema::native` lists them, which places `database` and `login` and gives each its world;
   `locketd`, the command and the tests register them by name.
 - The kernel knows nothing of vendors or of what a topic contains, and of nix only which hosts
@@ -362,73 +363,62 @@ declaration specifies.
 
 ## State
 
-**The database** guarantees one total order, that every acknowledged event and body is stored by
-its primary (a body in its bucket, where it has one), and that each follower stores the primary's
-events up to an offset, so that a follower declared the primary loses only the events after it.
+**The database** guarantees one total order, that every acknowledged event and its file are on its
+host's disk, and that a copy of its directory taken while it runs opens with every event acknowledged
+before the copy began.
 
-- An event belongs to a *topic*, at an offset (one sequence from 1; 0 is before every event), with
-  an optional key, an optional body, an author and the database's time. The newest event for a
-  key is the key's value; a removal is also an event.
-- The database has three operations. `append` appends a batch of puts atomically. `subscribe`
-  reads a topic, or one key of it, from every event, from each key's newest value, or after an
-  offset: first the
-  stored events, then a *bookmark*, then each batch followed by its bookmark; the stored events
-  include every append acknowledged before it. `read` streams a body by its BLAKE3 hash, verified
-  as it is read, to an author that may read an event naming it. A table and a key's value are
-  folds over a subscription, computed by the same `Table` type in a kernel and in a component.
+- It is one component on one host, the one with the role `database`, and keeps its events and files on
+  that host's disk. A component of another host reaches it as it reaches any component on another
+  host. The host's backup is the second copy, and restoring that copy on another host before a
+  declaration names the host is how the database moves.
+- An event belongs to a *topic*, at a position after that of every event before it in any topic (0 is
+  before every event), with an optional key, an optional file, who wrote it, the database's time, and
+  the event that caused it where its writer names one. The newest event for a key is the key's value;
+  a removal is also an event.
+- The database has three operations. `append` writes a batch of puts to a topic, all of them or none.
+  `next` returns one page of a topic, or of one key of it: from the first event, from each key's
+  newest value, or after a position, where it waits up to a minute for an event. A page says where the
+  next one begins, so a reader that asks for page after page misses no event and sees none twice, and
+  a page includes every append acknowledged before it was asked for. `file` streams the file of the
+  event at a position, verified against its BLAKE3 hash as it is read. A table and a key's value are
+  folds over the pages, computed by the same `Table` type in a kernel and in a component.
 - A put can be conditional: it specifies the value its key must have, absent or its newest event
-  at an offset. Otherwise the append returns a conflict with the key's newest offset, if it has
+  at a position. Otherwise the append returns a conflict with the key's newest position, if it has
   a value.
-- An append returns once, with its failure classified; its deadline bounds reaching the primary
-  and its answer, not a body's transfer, which takes as long as it keeps progressing: the
-  deadline restarts as each chunk is read and as each 8 MiB part reaches the bucket. A refusal
-  names the serial of the declaration that judged it; a host that has a newer declaration returns
-  `retry` for a refusal for good, and each instance carries whether a failure is transient. A
-  subscription waits for the database and resumes on its own while one primary serves it; once a
-  declaration names another, it ends with `retry`, and a followed topic folds again from the new
-  primary. A caller that needs a deadline sets one.
-- A topic of locket's that is keyed by host takes only a key that is the author's host, or begins
+- An append returns once, with its failure classified, and takes as long as its files do while their
+  bytes keep flowing. A refusal names the serial of the declaration that judged it; a host that has a
+  newer declaration returns `retry` for a refusal for good. A read waits for the database however long
+  it does not answer. A caller that needs a deadline sets one.
+- A database opened from an older copy goes on without the events after it. Each time the database
+  opens, its positions go on from the time in milliseconds, so a position is never given twice, and
+  `next` refuses one that this database never gave: the reader folds the topic again from its start.
+- A topic of locket's that is keyed by host takes only a key that is the writer's host, or begins
   with it and `/`: a host writes its own status and switch. A put's value must be its topic's event
-  type and its key the event's own key; a removal is admitted by its key. The primary refuses any
-  other put, and asks the rule of connections again of each operation, which another host's kernel
-  forwards to it.
-- Each topic has a *retention*: forever, a period, or *compaction* (the newest event per key),
-  where each event deletes the older event of its key as it is written. When an event that is its
-  key's newest value expires, a removal is appended for the key. A body lives while a retained
-  event names it, and a day after.
-- The declaration's one `database` host is the *primary*, and its `replica` hosts are *followers*.
-  The primary orders the events and stores them in fjall; bodies are stored through `object_store`,
-  in the declaration's bucket, which `database` reaches through `edge` like any request to the
-  internet, connected for the bucket's authorities alone, or on each member's
-  disk. A follower follows the primary from the offset of its last event, stores each event at its
-  offset, and fetches each body it lacks by its hash. Every other host's `database`, a follower's
-  included, forwards each operation to the primary. An empty primary begins once every follower
-  answers and none stores an event.
-- Each event is appended under an *epoch*: the serial of the declaration under which its primary
-  began. A declaration names one primary, so the same offset under the same epoch is the same
-  history up to it. Each store keeps the first offset of each epoch, which retention never
-  deletes. A follower whose last offset is after the primary's, or whose epoch at that offset
-  differs from the primary's, does not follow it until another declaration is applied. Recovery is
-  declaring a follower the primary, and a declaration that makes the primary a host that is
-  neither the running primary nor one of its replicas is refused before anything changes.
+  type and its key the event's own key; a removal is admitted by its key. The database refuses any
+  other put.
+- Each topic has a *retention*: forever, a period, or *compaction* (the newest event per key), which
+  the database applies every minute. When an event that is its key's newest value expires, a removal
+  is appended for the key. A file is kept while an event names it, and a day after.
+- The events are one file, which only grows at its end or is replaced whole. That is what makes a copy
+  of a running database open: the copy ends in whole events, but for one that was never acknowledged.
 - An event's value is the postcard encoding of one type from `schema`. A topic is named
-  `<namespace>.<name>.v<major>`, and a changed shape requires a new major version. A test pins the structural hash of
-  each type, along with those of the database's records and of the messages between kernels.
+  `<namespace>.<name>.v<major>`, and a changed shape requires a new major version. A test pins the
+  structural hash of each type, along with those of the database's records and of the messages between
+  kernels.
 
 | Topic | Key | Contents | Retention | Producer |
 |---|---|---|---|---|
-| `locket.declaration.v8` | none | The envelope, with the declaration as its body | Forever | The command |
+| `locket.declaration.v1` | none | The envelope, with the declaration as its file | Forever | The command |
 | `locket.build.v1` | A derivation | A build's serial, and that it is ready or why it failed; its author's host has it | A period | `builder`, `nixos`, `nix-darwin` |
 | `locket.switch.v1` | A host | A switch's serial, stage and outcome | Forever | `nixos`, `nix-darwin` |
-| `locket.status.v5` | A host | What its kernel runs, and its addresses | Compacted | `kernel` |
-| `locket.diagnostic.v3` | none | A line a component wrote to standard error, and the number of lines dropped before it; the host is the author's | A period | `kernel` |
+| `locket.status.v1` | A host | What its kernel runs, and its addresses | Compacted | `kernel` |
 | `locket.failure.v1` | A host and its unit | Why a unit failed, how many times since its last event, the last lines it wrote, and the place of its record in the host's journal | A period | `nixos` |
-| `locket.certificate.v4` | A hostname | Its certificate chain | A certificate's lifetime | `edge` on the first edge |
+| `locket.certificate.v1` | A hostname | Its certificate chain | A certificate's lifetime | `edge` on the first edge |
 
 ## Convergence
 
-A *controller* is a component that subscribes to the database and reconciles toward its fold,
-over a table that includes every event it appended itself. A single rule decides whether work for
+A *controller* is a component that follows a topic and reconciles toward its fold, over a table
+that includes every event it appended itself. A single rule decides whether work for
 a declaration is attempted again, except `edge`'s orders (The edge): `due(serial, attempt,
 present)`, over the attempt the database
 records for that serial and whether its outcome is still present. A failure's always is; a
@@ -528,8 +518,7 @@ as the *owner* of each resource it creates and changes nothing it does not own; 
 provider changes what the account's settings configure. A bucket's access is federated where the
 vendor supports it: the vendor exchanges the token of the component that writes the bucket, issued
 by the locket's relay, and admits that component's key only for its own subject, so no vendor key is
-stored and no writer reaches another's bucket. The `database` of the primary and of each follower
-writes the locket's bucket with its own token.
+stored and no writer reaches another's bucket.
 
 ## The command
 
@@ -540,7 +529,7 @@ declaration lists for them there; only the command itself, through its kernel's 
 `kernel`, is the operator. Only the command reads the key and decrypts account tokens. Each
 subcommand decrypts only what it uses.
 
-The subcommands are `deploy`, `diff`, `status`, `logs`, `run`, `new`, `seal` and `key`.
+The subcommands are `deploy`, `diff`, `status`, `run`, `new`, `seal` and `key`.
 The exit code is 0 when converged, 1 on failure, 2 for a usage error, 75 when unfinished and 130
 when interrupted. `run` ends with the code of the program it ran.
 
@@ -580,9 +569,8 @@ when interrupted. `run` ends with the code of the program it ran.
 - The plan a person consents to is the providers' own, asked again by `deploy`: a provider applies
   only the exact change it plans again from the vendor's answers. A diff computes that plan too, and
   warns where the run's differs, which only a mistake of a stand-in causes.
-- An empty primary begins only once its followers respond, and a Mac creates a guest only when it
-  switches, which needs the database. So a locket's first deploy is refused before anything
-  changes while a guest that is the database's host does not respond. A person
+- A Mac creates a guest only when it switches, which needs the database. So a locket's first deploy is
+  refused before anything changes while a guest that is the database's host does not respond. A person
   creates such a guest first, as any machine no provider creates: its credential goes at
   `/run/secrets/<guest>.cred` on its Mac, and the Mac's next switch creates it.
 - Where the database does not answer, a declaration is sent to each host before it is published: on
@@ -632,23 +620,23 @@ peer. A type that postcard decodes needs none.
 | `crates/locket` | The API components are written against: the WIT, its bindings, typed topics, settings, the declarations, `Process`, the filesystem and `retry` | `schema` |
 | `crates/net` | An iroh endpoint from a key; messages and their streams; an in-memory network | `identity`, `schema` |
 | `crates/kernel` | The kernel: wasmtime, linking, admission by connections, and native components registered by name | `identity`, `schema`, `net` |
-| `crates/database` | The database, a native component: events, bodies, a primary and its followers | `schema`, `net`, `kernel` |
+| `crates/database` | The database, a native component: the events, their files, and what a topic takes | `schema`, `kernel` |
 | `crates/login` | The way into a host, a native component: the system's own login, on a terminal or without one | `schema`, `kernel` |
 | `crates/manifest` | Nix's output as types, and the declaration computed from it | `identity`, `schema` |
 | `crates/simulation` | A locket in one process: its kernels, with a typed stand-in for each system outside it | `identity`, `schema`, `net`, `kernel`, `database`, `login`, `manifest` |
 | `crates/infrastructure`, `crates/system` | Code shared by the infrastructure components; code shared by the system components | `locket` |
 | `components/edge` | One WebAssembly component: `world.wit`, `component.toml`, `src/lib.rs` | `locket` |
 | `components/infrastructure/*`, `components/system/*` | The components of an area | `locket`, and the area's crate |
-| `bin/locket` | The command, package `cli` | `identity`, `schema`, `net`, `database`, `kernel`, `manifest`, `simulation` |
+| `bin/locket` | The command, package `cli` | `identity`, `schema`, `net`, `kernel`, `manifest`, `simulation` |
 | `bin/locketd` | `locketd`, a `main` over `kernel` that registers `database` and `login` | `identity`, `schema`, `net`, `kernel`, `database`, `login` |
 | `tests` | The tests that involve more than one component, over `simulation` and the command | Any |
 | `tests/guests/*` | The components the tests run, built by `tests/guests/build` | `locket` |
 
 - A crate's interface is what its `lib.rs` exports. If a caller needs more, the interface is wrong.
   An item that is public only for a test is a defect. The kernel's builder's `proc`, `clock`, `seed`,
-  `network` and `ordered`, `Database::with_disk` and `Login::with_system`, are not: they are how the
-  simulation gives a kernel its programs, clock, randomness, network and scheduling, and a host its
-  disk and its operating system. Nor is a
+  `network`, `ordered` and `Login::with_system` are not: they are how the
+  simulation gives a kernel its programs, clock, randomness, network and scheduling, and a host
+  its operating system. Nor is a
   crate's `fuzz` module, which exists only under `cfg(fuzzing)`, as cargo-fuzz builds it, and
   exposes a private decoder to its fuzz target. The simulation reads the file in which a kernel
   stores its declarations, and assembles the operator's kernel from public items as the command
@@ -669,11 +657,10 @@ peer. A type that postcard decodes needs none.
   native crate, and `schema`'s build script for request types. Where a native crate's types must
   derive `postcard_schema::Schema` (a request's), it uses `wit-bindgen` instead, with
   `additional_derives_ignore` for the types `Schema` cannot cover (`wasi:sockets`' IPv6 address), as
-  `tests` does. The one exception is `locket:database/peer`, the requests between the instances of
-  `database`, whose types `crates/database` writes.
+  `tests` does.
 - A type belongs in `schema` only if it is signed, logged, or sent between two crates or hosts, or
   if it is part of the database's API used by both kernels and components: the operations, the typed
-  topic and subscription built on them, and their fold. It may also hold a pure function of those
+  topic and pages built on them, and their fold. It may also hold a pure function of those
   types that two crates must agree on, such as `edge::Table`.
 - No code refers to a specific other component by name, except a vendor's provider, which is the
   component of the vendor's name and must export the interface of the request; the command finds

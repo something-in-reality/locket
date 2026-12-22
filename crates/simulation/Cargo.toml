@@ -48,9 +48,6 @@ serde.workspace = true
 serde_json.workspace = true
 # `edge`'s `component.toml`, as the simulation releases it.
 toml.workspace = true
-# Each host's bodies, in memory, counting each read.
-object_store.workspace = true
-async-trait.workspace = true
 # The vendors' failures and the hosts' skews, drawn from the seed.
 rand.workspace = true
 # The clock the kernels read.

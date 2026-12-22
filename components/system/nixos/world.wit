@@ -14,8 +14,8 @@ world nixos {
     import locket:database/read@3.0.0;
     import locket:database/write@3.0.0;
     import locket:kernel/host@3.0.0;
-    import locket:key/open@1.0.0;
-    import locket:key/token@1.0.0;
+    import locket:key/open@3.0.0;
+    import locket:key/token@3.0.0;
     import locket:kernel/programs@3.0.0;
     import locket:builder/store@3.0.0;
 

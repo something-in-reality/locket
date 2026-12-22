@@ -592,8 +592,7 @@ fn failures(shown: &[u8]) -> Vec<Line> {
 /// Returns an error if the database does not respond.
 async fn things(local: &Local) -> Result<Vec<Thing>> {
     let things = Topic::<Thing, _>::from(local.database());
-    let mut things = things.subscribe(Start::All).await?;
-    let events = things.stored().await?.into_iter();
+    let events = things.pages(Start::All).held().await?.into_iter();
     let events = events.filter_map(|event| event.decode::<Thing>().ok()?.value);
     Ok(events.collect())
 }

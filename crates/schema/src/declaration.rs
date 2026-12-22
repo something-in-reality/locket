@@ -1,4 +1,4 @@
-//! `locket.declaration.v8`: the configuration of the whole system, signed by the locket's key.
+//! `locket.declaration.v1`: the configuration of the whole system, signed by the locket's key.
 //!
 //! A [`Declaration`] is the locket's file and the worlds, evaluated and built: every host, every
 //! component, every topic, and what each component may access. The `locket` command publishes it
@@ -19,7 +19,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
-use http::uri::Authority;
 use identity::{Format as _, Id, Locket, Sealed, Seed, Signature};
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
@@ -38,7 +37,7 @@ use crate::{
 /// [`Envelope`] it seals. A change to the declaration's shape is a new format.
 pub const FORMAT: u32 = 1;
 
-/// What every version of locket reads of a declaration, the value of `locket.declaration.v8`
+/// What every version of locket reads of a declaration, the value of `locket.declaration.v1`
 /// whose body is the declaration: its serial, each host's system, the format of the body, the
 /// body's BLAKE3 hash, and the locket's key's signature of them. Its layout never changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
@@ -229,7 +228,7 @@ impl Envelope {
 }
 
 impl Event for Envelope {
-    const TOPIC: TopicName = TopicName::from_static("locket.declaration.v8");
+    const TOPIC: TopicName = TopicName::from_static("locket.declaration.v1");
     type Key = ();
 
     fn key(&self) {}
@@ -245,14 +244,8 @@ pub struct Declaration {
     pub serial: u64,
     /// Each host, by name.
     pub hosts: BTreeMap<Name, Host>,
-    /// The host of the database, its primary: it appends every event.
+    /// The host that runs the database, and keeps its events and files on its own disk.
     pub database: Name,
-    /// The database's followers: each stores every event and body of the primary, and can be
-    /// declared the primary in its place.
-    pub replicas: Vec<Name>,
-    /// The bucket in which the database keeps bodies, or `None` to keep them on the disk of each
-    /// host that stores the database.
-    pub bucket: Option<Bucket>,
     /// The builder, which each other host copies its builds from.
     pub builder: Builder,
     /// The edges, in order: the hosts that the locket's hostnames point to and on which `edge`
@@ -369,33 +362,6 @@ impl FromStr for Tls {
                 text,
             )),
         }
-    }
-}
-
-/// A vendor's bucket in which the database keeps bodies, and how its instances access it: with a
-/// token of each host's `database` for that host's audience, exchanged at the vendor, as returned
-/// by its provider's `access`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct Bucket {
-    /// The bucket in the vendor's URL scheme, such as `gs://acme-home-bodies`.
-    pub url: String,
-    /// The audience of the tokens of each host's `database`, by host, which the vendor's token
-    /// exchange accepts.
-    pub audiences: BTreeMap<Name, String>,
-}
-
-impl Bucket {
-    /// Returns the authorities at which `database` reaches the bucket, which it is connected for:
-    /// for a `gs://` bucket, Cloud Storage, and Google's Security Token Service, which exchanges a
-    /// host's token for access to it. A bucket of any other scheme has none.
-    #[must_use]
-    pub fn authorities(&self) -> Vec<Authority> {
-        if !self.url.starts_with("gs://") {
-            return Vec::new();
-        }
-        ["storage.googleapis.com", "sts.googleapis.com"]
-            .map(Authority::from_static)
-            .into()
     }
 }
 
@@ -544,7 +510,7 @@ pub enum Source {
 }
 
 /// A component's world: the interfaces it imports and exports, each as named in WIT with its
-/// version, such as `wasi:http/handler@0.3.2` or `locket:database/database@2.0.0`.
+/// version, such as `wasi:http/handler@0.3.2` or `locket:database/read@3.0.0`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct World {
     /// The imported interfaces.
@@ -750,7 +716,7 @@ impl Declaration {
 const PERIOD: u64 = 30 * 24 * 60 * 60;
 
 /// The lifetime, in seconds, of a certificate issued by an ACME CA: ninety days.
-/// `locket.certificate.v4` keeps an event for this long.
+/// `locket.certificate.v1` keeps an event for this long.
 const LIFETIME: u64 = 90 * 24 * 60 * 60;
 
 /// One of locket's own topics: its retention, and the puts it takes.
@@ -809,13 +775,12 @@ impl Own {
 
 /// Returns each of locket's own topics. A switch is kept forever, because a host records none after
 /// the one that ended for the newest declaration, however long that declaration runs.
-fn own() -> [Own; 8] {
+fn own() -> [Own; 7] {
     [
         Own::keyless::<Envelope>(Retention::Forever),
         Own::keyed::<nix::Build>(Retention::Period(PERIOD)),
         Own::hosted::<nix::Switch>(Retention::Forever),
         Own::hosted::<crate::kernel::Status>(Retention::Compact),
-        Own::keyless::<crate::kernel::Diagnostic>(Retention::Period(PERIOD)),
         Own::keyed::<crate::certificate::Certificate>(Retention::Period(LIFETIME)),
         Own::keyed::<crate::service::Failure>(Retention::Period(PERIOD)),
         Own::hosted::<crate::thing::Thing>(Retention::Forever),
@@ -823,7 +788,7 @@ fn own() -> [Own; 8] {
 }
 
 /// Returns each of locket's own topics with its retention.
-pub fn retention() -> [(TopicName, Retention); 8] {
+pub fn retention() -> [(TopicName, Retention); 7] {
     own().map(|own| (own.topic, own.retention))
 }
 
@@ -934,7 +899,7 @@ mod tests {
     use crate::Placement;
     use crate::certificate::Certificate;
     use crate::interface::{self, http::HANDLER as HTTP_HANDLER};
-    use crate::kernel::{Diagnostic, Status};
+    use crate::kernel::Status;
     use crate::native::{DATABASE, KERNEL};
     use crate::nix::{Build, Switch};
     use crate::test::{CLOUD, GUEST, LAPTOP, LOCKET, SITE, built};
@@ -1179,22 +1144,6 @@ mod tests {
     }
 
     #[test]
-    fn an_instance_of_the_database_is_called_by_another_alone() {
-        let declaration = declaration();
-        let admits = |component: Name| {
-            let caller = Caller::Component(Placement {
-                component,
-                site: Site::Host(CLOUD),
-            });
-            let peer = &interface::database::PEER;
-            declaration.admits(&caller, &DATABASE, peer, None)
-        };
-        assert_eq!(admits(DATABASE), Ok(()));
-        assert_matches!(admits(KERNEL), Err(Refused::Unconnected { .. }));
-        assert_matches!(admits(SITE), Err(Refused::Unconnected { .. }));
-    }
-
-    #[test]
     fn the_operator_is_admitted_everywhere() {
         let declaration = declaration();
         for (target, component) in &declaration.components {
@@ -1261,7 +1210,7 @@ mod tests {
         Put {
             key: key.map(str::to_owned),
             value,
-            body: None,
+            file: None,
             expected: None,
         }
     }
@@ -1354,34 +1303,31 @@ mod tests {
             (Status::TOPIC, "not a name"),
             (Build::TOPIC, "cloud"),
             (Certificate::TOPIC, "Not a hostname"),
-            (Diagnostic::TOPIC, "cloud"),
-            (Diagnostic::TOPIC, ""),
+            (Envelope::TOPIC, "cloud"),
+            (Envelope::TOPIC, ""),
         ] {
             assert!(
                 !takes(&kernel(&CLOUD), &topic, &put(Some(key), None)),
                 "`{key}` of `{topic}`"
             );
         }
-        assert!(takes(&kernel(&CLOUD), &Diagnostic::TOPIC, &put(None, None)));
+        assert!(takes(&kernel(&CLOUD), &Envelope::TOPIC, &put(None, None)));
     }
 
     #[test]
     fn a_put_whose_value_is_not_its_keys_event_is_written_by_nobody() {
         let declaration = crate::test::declaration();
         let guest = crate::encode(&crate::test::status(&declaration, &GUEST));
-        let line = crate::encode(&Diagnostic {
-            component: SITE,
-            line: String::from("a line"),
-            lost: 0,
-        });
+        let Signed { envelope, .. } = Envelope::seal(&declaration, &canonical());
+        let envelope = crate::encode(&envelope);
         for caller in [kernel(&GUEST), Caller::Operator] {
             let honest = put(Some("guest"), Some(guest.clone()));
             assert!(takes(&caller, &Status::TOPIC, &honest), "{caller}");
             for (topic, refused) in [
                 (Status::TOPIC, put(Some("cloud"), Some(guest.clone()))),
                 (Status::TOPIC, put(Some("guest"), Some(vec![0xff]))),
-                (Status::TOPIC, put(Some("guest"), Some(line.clone()))),
-                (Diagnostic::TOPIC, put(Some("guest"), Some(line.clone()))),
+                (Status::TOPIC, put(Some("guest"), Some(envelope.clone()))),
+                (Envelope::TOPIC, put(Some("guest"), Some(envelope.clone()))),
             ] {
                 assert!(
                     !takes(&caller, &topic, &refused),
@@ -1390,8 +1336,8 @@ mod tests {
                 );
             }
         }
-        let published = put(None, Some(line));
-        assert!(takes(&kernel(&GUEST), &Diagnostic::TOPIC, &published));
+        let published = put(None, Some(envelope));
+        assert!(takes(&Caller::Operator, &Envelope::TOPIC, &published));
     }
 
     #[test]
@@ -1450,8 +1396,6 @@ mod tests {
             serial,
             hosts: BTreeMap::new(),
             database: name("home"),
-            replicas: Vec::new(),
-            bucket: None,
             builder: crate::test::declaration().builder,
             edges: Vec::new(),
             accounts: BTreeMap::new(),

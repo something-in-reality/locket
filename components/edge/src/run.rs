@@ -13,7 +13,7 @@ use futures::channel::mpsc::{self, Receiver, Sender};
 use futures::future::{Either, select};
 use instant_acme::Account;
 use locket::schema::certificate::Certificate;
-use locket::schema::database::Offset;
+use locket::schema::database::Position;
 use locket::schema::declaration::Declaration;
 use locket::schema::edge::{self, HTTP, Table};
 use locket::schema::{Error, Event, Hostname, Name, Report, Result, setting};
@@ -351,11 +351,11 @@ async fn resolves(name: &Hostname) -> bool {
     resolved.is_ok_and(|addresses| !addresses.is_empty())
 }
 
-/// Waits until `followed` has read `appended`, the offset of an event the orderer appended, or
+/// Waits until `followed` has read `appended`, the position of an event the orderer appended, or
 /// reports why it was not appended or read.
-async fn reach<E: Event>(followed: &mut Followed<E>, appended: Result<Offset>) {
+async fn reach<E: Event>(followed: &mut Followed<E>, appended: Result<Position>) {
     let reached = match appended {
-        Ok(offset) => followed.reach(offset).await,
+        Ok(position) => followed.reach(position).await,
         Err(error) => Err(error),
     };
     if let Err(error) = reached {

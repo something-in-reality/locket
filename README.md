@@ -22,8 +22,8 @@ on each host, delivers it from the component that imports the interface to the c
 exports it, on the same host or another, and identifies the caller.
 
 **The database.** Everything that happens is recorded as an *event* in one ordered *database*, on
-one host, the one your files name. An event may carry a *body* of any size, kept on that host's disk
-too. All state is derived from the database.
+one host, the one your files name. An event may have a *file* of any size, kept on that host's disk
+too. All state is derived from the database, and that host's backup is its second copy.
 
 **The key.** You keep one secret. Every host key, every component key and every sealed file is
 derived from it.

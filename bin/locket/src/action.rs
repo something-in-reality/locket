@@ -33,8 +33,8 @@ pub(crate) enum Action {
     Apply(usize, Change),
     /// Signs the declaration.
     Sign,
-    /// Publishes the declaration before it is sent, with the running declaration's primary,
-    /// which reserves its serial.
+    /// Publishes the declaration before it is sent, in the running declaration's database, which
+    /// reserves its serial.
     Reserve,
     /// Declares the declaration to the operator's kernel, which then reaches each host it names.
     Declare,
@@ -111,8 +111,8 @@ pub(crate) enum Signing {
     Running,
     /// It signs the plan's declaration, and publishes it.
     Signed,
-    /// It signs the plan's declaration and publishes it before it is sent, with the running
-    /// declaration's primary, which reserves its serial.
+    /// It signs the plan's declaration and publishes it before it is sent, in the running
+    /// declaration's database, which reserves its serial.
     Reserved,
 }
 

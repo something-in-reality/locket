@@ -1,6 +1,6 @@
 [package]
 name = "database"
-description = "Topics of keyed events with bodies of any size, on one primary and its followers"
+description = "Topics of events, each with a file of any size, on one host's disk"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -10,36 +10,16 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[features]
-# `test-utils`: each member's log as its store holds it, which a simulation checks.
-test-utils = []
-
 [dependencies]
 parking_lot.workspace = true
-# The events and their indexes, on a member's disk.
-fjall.workspace = true
-# The bodies: a member's disk, or the locket's bucket.
-object_store.workspace = true
-# `object_store`'s `CredentialProvider` and `HttpService`.
-async-trait.workspace = true
-http.workspace = true
-# The exchange of the host's token for the bucket's access token: a form, answered in JSON.
-url.workspace = true
-serde_json.workspace = true
-# The names of bodies.
+# The frames of the file of events: each ends at the next 0.
+cobs.workspace = true
+# The names of files, and the check of each frame.
 blake3.workspace = true
-# The topics and what each keeps, the declaration it follows, the callers it stamps, and the
-# typed topics it serves.
+# The topics and what each keeps, the requests, and the declaration.
 schema.workspace = true
-# The message of a request to another host's `database`, which the kernel delivers.
-net.workspace = true
-# The kernel that runs the database as a native component: `locket:database` linked into each
-# importer, the requests delivered to it, and the bucket reached through `edge`.
+# The kernel that runs the database as a native component, and delivers each request to it.
 kernel.workspace = true
-wasmtime.workspace = true
-wasmtime-wasi-http.workspace = true
-http-body.workspace = true
-http-body-util.workspace = true
 serde.workspace = true
 postcard.workspace = true
 bytes.workspace = true
@@ -48,13 +28,12 @@ thiserror.workspace = true
 tracing.workspace = true
 backon.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
-# Tasks aborted when dropped.
+# A task aborted when dropped.
 tokio-util = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
 schema = { workspace = true, features = ["test-utils"] }
 # A lone kernel's credential, on the network in memory.
-identity.workspace = true
 net.workspace = true
 tempfile.workspace = true
 expect-test.workspace = true

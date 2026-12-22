@@ -10,8 +10,8 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
-use schema::database::{Database as _, Expected, Offset, Put, Record};
-use schema::{TopicName, Transient as _};
+use schema::TopicName;
+use schema::database::{Database as _, Expected, Position, Put, Record};
 use tokio::time::Instant;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -26,8 +26,8 @@ const BETWEEN: std::ops::Range<u64> = 50..250;
 /// How an append ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
-    /// The database acknowledged it at the offset.
-    Appended(Offset),
+    /// The database acknowledged it at the position.
+    Appended(Position),
     /// The database refused it: its condition did not hold, or it was refused for good. It is
     /// never stored.
     Refused,
@@ -50,7 +50,7 @@ pub(crate) struct Call {
 }
 
 /// Conditional appends to the keys of one topic from several sites at once. Each site expects
-/// each key's newest offset as it last learned it, from its own acknowledged appends and from each
+/// each key's newest position as it last learned it, from its own acknowledged appends and from each
 /// conflict.
 pub struct History {
     topic: TopicName,
@@ -112,26 +112,25 @@ impl History {
 /// from it.
 async fn append(
     topic: TopicName,
-    (author, database): Appender,
+    (_, database): Appender,
     index: usize,
     mut random: StdRng,
     (calls, counts): (Arc<Mutex<Vec<Call>>>, Arc<Counts>),
 ) {
-    let mut known: BTreeMap<&str, Offset> = BTreeMap::new();
+    let mut known: BTreeMap<&str, Position> = BTreeMap::new();
     for count in 0..u64::MAX {
         let wait = random.random_range(BETWEEN);
         tokio::time::sleep(Duration::from_millis(wait)).await;
         let Some(database) = database() else {
             continue;
         };
-        let database = database.client(author.clone());
         let key = KEYS[random.random_range(0..KEYS.len())];
         let expected = Expected::of(known.get(key).copied());
         let value = format!("{index}-{count}").into_bytes();
         let put = Put {
             key: Some(key.to_owned()),
             value: Some(value.clone()),
-            body: None,
+            file: None,
             expected: Some(expected),
         };
         let call = {
@@ -148,15 +147,15 @@ async fn append(
         };
         let appended = {
             let _in_flight = counts.append();
-            database.append(&topic, vec![put]).await
+            database.append(&topic, vec![put], None).await
         };
         if appended.is_err() {
             counts.reach(Reached::AppendFailed);
         }
         let outcome = match appended {
-            Ok(Ok(offset)) => {
-                known.insert(key, offset);
-                Outcome::Appended(offset)
+            Ok(Ok(position)) => {
+                known.insert(key, position);
+                Outcome::Appended(position)
             }
             Ok(Err(conflict)) => {
                 match conflict.newest {
@@ -175,51 +174,51 @@ async fn append(
 }
 
 /// Returns each way `records`, the events of a history's topic in order, break the history of
-/// `calls`: an acknowledged append not stored once at its offset, a refused append stored, an
+/// `calls`: an acknowledged append not stored once at its position, a refused append stored, an
 /// append stored twice, an event stored at or before one acknowledged before it was called, or an
 /// event whose condition does not match its key's previous event.
 pub(crate) fn breaches(records: &[Record], calls: &[Call]) -> Vec<String> {
     let mut breaches = Vec::new();
-    let mut stored: BTreeMap<&[u8], Vec<Offset>> = BTreeMap::new();
+    let mut stored: BTreeMap<&[u8], Vec<Position>> = BTreeMap::new();
     for record in records {
         let value = record.value.as_deref().unwrap_or_default();
-        stored.entry(value).or_default().push(record.offset);
+        stored.entry(value).or_default().push(record.position);
     }
     let by_value: BTreeMap<&[u8], &Call> = (calls.iter())
         .map(|call| (call.value.as_slice(), call))
         .collect();
     for call in calls {
-        let offsets = stored
+        let positions = stored
             .get(call.value.as_slice())
             .cloned()
             .unwrap_or_default();
         let value = String::from_utf8_lossy(&call.value);
         match call.outcome {
-            Outcome::Appended(offset) if offsets != [offset] => breaches.push(format!(
-                "`{value}` was acknowledged at {offset:?} and is stored at {offsets:?}"
+            Outcome::Appended(position) if positions != [position] => breaches.push(format!(
+                "`{value}` was acknowledged at {position:?} and is stored at {positions:?}"
             )),
-            Outcome::Refused if !offsets.is_empty() => {
+            Outcome::Refused if !positions.is_empty() => {
                 breaches.push(format!(
-                    "`{value}` was refused and is stored at {offsets:?}"
+                    "`{value}` was refused and is stored at {positions:?}"
                 ));
             }
-            Outcome::Unknown if offsets.len() > 1 => {
-                breaches.push(format!("`{value}` is stored at {offsets:?}"));
+            Outcome::Unknown if positions.len() > 1 => {
+                breaches.push(format!("`{value}` is stored at {positions:?}"));
             }
             _ => {}
         }
     }
     let acknowledged = calls.iter().filter_map(|call| match call.outcome {
-        Outcome::Appended(offset) => Some((call.answered?, offset, call)),
+        Outcome::Appended(position) => Some((call.answered?, position, call)),
         _ => None,
     });
-    for (answered, offset, before) in acknowledged {
+    for (answered, position, before) in acknowledged {
         let later = calls.iter().filter(|call| call.called > answered);
         for call in later {
             let at = stored.get(call.value.as_slice()).and_then(|at| at.first());
-            if let Some(at) = at.filter(|at| **at <= offset) {
+            if let Some(at) = at.filter(|at| **at <= position) {
                 breaches.push(format!(
-                    "`{}` is stored at {at:?}, before `{}` at {offset:?}, which was acknowledged \
+                    "`{}` is stored at {at:?}, before `{}` at {position:?}, which was acknowledged \
                      before it was called",
                     String::from_utf8_lossy(&call.value),
                     String::from_utf8_lossy(&before.value),
@@ -227,15 +226,15 @@ pub(crate) fn breaches(records: &[Record], calls: &[Call]) -> Vec<String> {
             }
         }
     }
-    let mut newest: BTreeMap<Option<&str>, Option<Offset>> = BTreeMap::new();
+    let mut newest: BTreeMap<Option<&str>, Option<Position>> = BTreeMap::new();
     for record in records {
         let previous = newest.insert(
             record.key.as_deref(),
-            record.value.is_some().then_some(record.offset),
+            record.value.is_some().then_some(record.position),
         );
         let value = record.value.as_deref().unwrap_or_default();
         let Some(call) = by_value.get(value) else {
-            breaches.push(format!("{:?} is no call's append", record.offset));
+            breaches.push(format!("{:?} is no call's append", record.position));
             continue;
         };
         let previous = previous.flatten();
@@ -245,7 +244,7 @@ pub(crate) fn breaches(records: &[Record], calls: &[Call]) -> Vec<String> {
             breaches.push(format!(
                 "`{}` at {:?} expects {:?} of `{}`, whose previous event is at {previous:?}",
                 String::from_utf8_lossy(&call.value),
-                record.offset,
+                record.position,
                 call.expected,
                 call.key,
             ));

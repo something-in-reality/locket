@@ -15,7 +15,7 @@ use wasmtime_wasi::HostWallClock;
 
 use crate::bindings::key::{derive, open, token};
 use crate::clock::Clock;
-use crate::inner::{Identity, Inner};
+use crate::inner::Inner;
 use crate::refused::Refused;
 use crate::state::State;
 
@@ -32,7 +32,7 @@ pub(crate) struct Signer {
     issuer: Option<String>,
     subject: String,
     /// The kernel's clock, whose wall time is a token's issue time.
-    pub(crate) clock: Clock,
+    clock: Clock,
     /// The kernel, whose declaration and site's seed open an item.
     kernel: Weak<Inner>,
     /// The component's name, under which its items are sealed.
@@ -43,25 +43,15 @@ impl Signer {
     /// Returns the signer of the component `name` on the kernel `inner`, whose tokens are issued
     /// at the kernel's wall time.
     pub(crate) fn of(inner: &Arc<Inner>, name: &Name) -> Signer {
-        Signer::new(&inner.identity, &inner.clock, Arc::downgrade(inner), name)
-    }
-
-    /// Returns the signer of the component `name` on `kernel`, identified by `identity`, whose
-    /// tokens are issued at the wall time of `clock`.
-    pub(crate) fn new(
-        identity: &Identity,
-        clock: &Clock,
-        kernel: Weak<Inner>,
-        name: &Name,
-    ) -> Signer {
+        let identity = &inner.identity;
         let seed = identity.seed().component(name);
         Signer {
             key: Arc::new(seed.p256_key()),
             seed: Arc::new(seed),
             issuer: identity.relay().map(::identity::issuer),
             subject: identity.caller(name).to_string(),
-            clock: clock.clone(),
-            kernel,
+            clock: inner.clock.clone(),
+            kernel: Arc::downgrade(inner),
             component: name.clone(),
         }
     }

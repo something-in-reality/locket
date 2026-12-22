@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use futures::future::{Either, select};
 use futures::{Stream, StreamExt as _};
-use locket::schema::database::Offset;
+use locket::schema::database::Position;
 use locket::schema::setting::{HOST, REHEARSAL};
 use locket::schema::thing::{self, Key, Stage, Thing, Whose};
 use locket::schema::{Error, Name, Result};
@@ -144,7 +144,7 @@ impl<M: Maker, W: World> Following<'_, M, W> {
 
     /// Waits `time`, or until what the maker read has changed: returns the place of the event that
     /// says so.
-    async fn wait(&self, time: Duration) -> Option<Offset> {
+    async fn wait(&self, time: Duration) -> Option<Position> {
         let slept = pin!(self.journal.world().sleep(time));
         match select(slept, pin!(self.maker.changed())).await {
             Either::Left(_) => None,

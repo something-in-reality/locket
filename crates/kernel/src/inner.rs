@@ -4,8 +4,8 @@
 //! A kernel runs the components of its [`Assignment`], each acting as itself at the kernel's site
 //! ([`Identity`]), and admits requests by its membership, the declaration it applies. A host's
 //! kernel derives its assignment from that declaration and its host's name, and its components
-//! act as themselves on the host. The operator's kernel is given its assignment, and its
-//! components act as themselves at the operator's site; its own component, `kernel`, which sends
+//! act as themselves on the host. The operator's kernel is given the components it runs, and they
+//! act as themselves at the operator's site; its own component, `kernel`, which sends
 //! the command's requests, is the operator.
 
 use std::collections::BTreeMap;
@@ -19,10 +19,10 @@ use identity::{Credential, EndpointId, Host, Id, Locket, RelayUrl, Seed};
 use parking_lot::Mutex;
 use schema::declaration::{Declaration, Envelope, Signed, Source, Unopened};
 use schema::interface::http::{CLIENT as HTTP_CLIENT, HANDLER as HTTP_HANDLER};
-use schema::kernel::{Diagnostic, Ended, State, Status};
+use schema::kernel::{Ended, State, Status};
 use schema::native;
 use schema::{Caller, Error, Interface, Name, OPERATOR, Placement, Result, Site, UserName};
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{Notify, watch};
 
 use crate::assignment::{Assignment, At};
 use crate::clock::Clock;
@@ -32,14 +32,10 @@ use crate::read::Reads;
 use crate::refused::{self, Refused};
 use crate::sockets::Network;
 use crate::wire::{self, Head, Sender};
-use crate::{Builder, Directories, Message, Proc, web};
+use crate::{Builder, Directories, Message, Output, Proc, web};
 
 /// A message whose value is the postcard encoding of the tuple of its values.
 type Raw = Message<Vec<u8>>;
-
-/// The maximum number of diagnostics a kernel buffers while publishing them. Any further line is
-/// lost and counted in the component's next diagnostic.
-const DIAGNOSTICS: usize = 256;
 
 /// The identity of a kernel: the site its components act at, and the seeds of their keys. A
 /// host's kernel uses its host's credential; the operator's kernel uses the locket's key, and the
@@ -129,7 +125,7 @@ impl Identity {
     }
 
     /// Returns the kernel's host, whose assignment the kernel derives from each declaration it
-    /// applies, or `None` for the operator's kernel, which is given its assignment.
+    /// applies, or `None` for the operator's kernel, which is given the components it runs.
     pub(crate) fn host(&self) -> Option<&Name> {
         match self {
             Identity::Host(credential) => Some(&credential.names().host),
@@ -184,7 +180,7 @@ pub(crate) struct Inner {
     pub(crate) endpoint: net::Endpoint,
     /// The directory of the release's components, if there is one.
     pub(crate) release: Option<PathBuf>,
-    /// The kernel's single clock, read by its instances, `database` and its tokens.
+    /// The kernel's single clock, read by its instances, its native components and its tokens.
     pub(crate) clock: Clock,
     /// The kernel's seed, from which every random value of the kernel and its components is
     /// derived.
@@ -199,8 +195,7 @@ pub(crate) struct Inner {
     pub(crate) lines: Mutex<BTreeMap<UserName, Arc<net::local::Line>>>,
     /// The host's programs, which `locket:kernel/programs` runs.
     pub(crate) proc: Arc<dyn Proc>,
-    /// The applied declaration, the kernel's membership: who it admits, and which hosts store
-    /// the database's members.
+    /// The applied declaration, the kernel's membership: who it admits.
     applied: watch::Sender<Option<Arc<Declaration>>>,
     /// What the kernel runs, and where a call to each component is delivered.
     assignment: Mutex<Option<Arc<Assignment>>>,
@@ -221,12 +216,8 @@ pub(crate) struct Inner {
     pub(crate) ordered: bool,
     /// Notified at each change to what the kernel runs.
     pub(crate) changed: Arc<Notify>,
-    /// On a host's kernel, receives each line the components write to standard error, and the
-    /// reason each of their instances ends, while it buffers fewer than [`DIAGNOSTICS`]. `None`
-    /// on the operator's kernel, which writes them to this process's standard error.
-    diagnostics: Option<mpsc::Sender<Diagnostic>>,
-    /// For each component, the number of lines lost since its last accepted line.
-    lost: Mutex<BTreeMap<Name, u64>>,
+    /// Takes each line the components write, and why each of their instances ends.
+    pub(crate) output: Output,
     /// Whether the kernel has stopped, after which it runs and delivers nothing.
     stopped: AtomicBool,
 }
@@ -242,15 +233,12 @@ impl fmt::Debug for Inner {
 
 impl Inner {
     /// Starts the kernel configured by `builder`: starts its native components, applies its stored
-    /// declaration, and runs the components that declaration assigns to it. Returns the kernel
-    /// and, on a host, the receiver of its diagnostics.
+    /// declaration, and runs the components that declaration assigns to it.
     ///
     /// # Errors
     ///
     /// Returns an error if the kernel's state directory cannot be created.
-    pub(crate) async fn start(
-        builder: Builder,
-    ) -> std::result::Result<(Arc<Inner>, Option<mpsc::Receiver<Diagnostic>>), crate::Error> {
+    pub(crate) async fn start(builder: Builder) -> std::result::Result<Arc<Inner>, crate::Error> {
         let Builder {
             identity,
             operator,
@@ -262,24 +250,21 @@ impl Inner {
             seed,
             network,
             reads,
+            output,
             ordered,
             natives,
         } = builder;
         let state = &directories.state;
         std::fs::create_dir_all(state.join(native::KERNEL.as_str()))
             .map_err(crate::Error::State)?;
-        let assignment = operator
-            .map(|components| Assignment::new(components, |name| natives.contains_key(name)));
-        let (diagnostics, published) = (identity.host())
-            .map(|_| mpsc::channel(DIAGNOSTICS))
-            .unzip();
+        let assignment = operator.map(Assignment::new);
         let applied = watch::Sender::new(None);
         let inner = Arc::new_cyclic(|me: &Weak<Inner>| {
             let natives = natives.into_iter().map(|(name, new)| {
                 let declarations = applied.subscribe();
                 let state = &directories.state;
                 let host = (&clock, &proc);
-                let kernel = Handle::new(me, &identity, host, state, declarations, &name);
+                let kernel = Handle::new(&identity, host, state, declarations, &name);
                 (name, new(kernel))
             });
             Inner {
@@ -303,8 +288,7 @@ impl Inner {
                 reads,
                 ordered,
                 changed: Arc::default(),
-                diagnostics,
-                lost: Mutex::default(),
+                output,
                 stopped: AtomicBool::new(false),
             }
         });
@@ -315,33 +299,7 @@ impl Inner {
             }
         }
         inner.run(inner.assignment());
-        Ok((inner, published))
-    }
-
-    /// Records `line`, which the component `component` wrote to standard error or which describes
-    /// why its instance ended. On a host's kernel, it is a diagnostic that includes the number of
-    /// the component's lines lost before it; if the kernel already buffers [`DIAGNOSTICS`], the
-    /// line is lost and counted. The operator's kernel writes it to this process's standard error.
-    pub(crate) fn diagnostic(&self, component: &Name, line: &str) {
-        let Some(diagnostics) = &self.diagnostics else {
-            eprintln!("{}/{component}: {line}", self.identity.name());
-            return;
-        };
-        let mut lost = self.lost.lock();
-        let diagnostic = Diagnostic {
-            component: component.clone(),
-            line: line.to_owned(),
-            lost: lost.remove(component).unwrap_or(0),
-        };
-        if let Err(mpsc::error::TrySendError::Full(diagnostic)) = diagnostics.try_send(diagnostic) {
-            lost.insert(component.clone(), diagnostic.lost + 1);
-        }
-    }
-
-    /// Counts `lines` more lines of the component `component` as lost, which its next diagnostic
-    /// reports.
-    pub(crate) fn lose(&self, component: &Name, lines: u64) {
-        *self.lost.lock().entry(component.clone()).or_default() += lines;
+        Ok(inner)
     }
 
     /// Returns the declarations stored in the kernel's state directory, or none if it stores
@@ -460,11 +418,13 @@ impl Inner {
         });
         self.store();
         // The slots match the declaration before any request is admitted by it.
-        if let Some(host) = self.identity.host() {
-            let assignment = Arc::new(Assignment::of(&declaration, host));
-            *self.assignment.lock() = Some(assignment.clone());
-            self.run(Some(assignment));
-        }
+        let assignment = match self.identity.host() {
+            Some(host) => Some(Assignment::of(&declaration, host)),
+            None => (self.assignment()).map(|assignment| assignment.under(&declaration)),
+        };
+        let assignment = assignment.map(Arc::new);
+        self.assignment.lock().clone_from(&assignment);
+        self.run(assignment);
         self.applied.send_replace(Some(declaration));
         Ok(())
     }
@@ -659,8 +619,8 @@ impl Inner {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Retry`] if the kernel has no assignment, and [`Error::Reject`] if the
-    /// import is not connected to one component for the name, or no host runs that component.
+    /// Returns [`Error::Retry`] if the kernel has no assignment, or no declaration to find the
+    /// component's host by, and [`Error::Reject`] if the import is not connected to one component for the name, or no host runs that component.
     pub(crate) fn target(
         &self,
         sender: &Name,
@@ -688,6 +648,7 @@ impl Inner {
         let host = match at {
             At::Here => None,
             At::Host(host) => Some(host.clone()),
+            At::Nowhere if self.declaration().is_none() => return Err(undeclared()),
             At::Nowhere => return Err(Refused::Unplaced(target.clone()).into()),
         };
         Ok((target.clone(), host))
@@ -789,11 +750,7 @@ impl Inner {
     /// Returns the target of the import `interface` of the component `sender` of this kernel: the
     /// component it is connected to, wherever that component runs.
     pub(crate) fn connected(&self, sender: &Name, interface: &Interface) -> Connected {
-        Connected {
-            inner: self.me.clone(),
-            sender: sender.clone(),
-            interface: interface.clone(),
-        }
+        Connected::new(self.me.clone(), sender.clone(), interface.clone())
     }
 
     /// Returns the head of a request from `sender` to `function` of `interface` of `target`,
@@ -878,7 +835,6 @@ impl Inner {
 
 /// The target of an import of a component of this kernel: the component the import is connected to
 /// when a request is sent, on this kernel or another.
-#[derive(Clone)]
 pub(crate) struct Connected {
     inner: Weak<Inner>,
     sender: Name,
@@ -886,11 +842,13 @@ pub(crate) struct Connected {
 }
 
 impl Connected {
-    /// Returns the target of the import `interface` of the same component.
-    pub(crate) fn to(&self, interface: Interface) -> Connected {
+    /// Returns the target of the import `interface` of the component `sender` of the kernel
+    /// `inner`.
+    pub(crate) fn new(inner: Weak<Inner>, sender: Name, interface: Interface) -> Connected {
         Connected {
+            inner,
+            sender,
             interface,
-            ..self.clone()
         }
     }
 
@@ -963,10 +921,10 @@ mod tests {
     use super::*;
     use crate::Kernel;
 
-    /// Starts the operator's kernel of the canonical locket in `directory`, with the native
-    /// components declared and none registered.
+    /// Starts the operator's kernel of the canonical locket in `directory`, which is given the
+    /// native component `database` and registers none.
     async fn operator(directory: &tempfile::TempDir) -> Kernel {
-        let components = native::components(&[], &[]);
+        let components = native::components(&[], None, &[]);
         crate::fixture::operator(directory.path(), None, components)
             .start()
             .await
@@ -1048,23 +1006,5 @@ mod tests {
             .deliver(Caller::Operator, head, Raw::from(Vec::new()))
             .await;
         assert_matches!(answered, Err(Error::Retry(_)));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_diagnostic_that_fails_to_publish_is_counted_as_lost() {
-        let directory = tempfile::tempdir().expect("a directory");
-        let kernel = operator(&directory).await;
-        let (lines, received) = mpsc::channel(1);
-        let line = Diagnostic {
-            component: SITE,
-            line: "a line".to_owned(),
-            lost: 2,
-        };
-        lines.send(line).await.expect("the channel is open");
-        drop(lines);
-        let inner = Arc::downgrade(&kernel.inner);
-        let database = crate::own::database(&kernel.inner);
-        crate::own::publish_diagnostics(inner, received, database).await;
-        assert_eq!(kernel.inner.lost.lock().get(&SITE), Some(&3));
     }
 }

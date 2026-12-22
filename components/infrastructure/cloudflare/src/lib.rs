@@ -329,7 +329,7 @@ mod bindings {
             "locket:database/types@3.0.0": ::locket::database::types,
             "locket:database/read@3.0.0": ::locket::database::read,
             "locket:database/write@3.0.0": ::locket::database::write,
-            "locket:key/open@1.0.0": ::locket::key::open,
+            "locket:key/open@3.0.0": ::locket::key::open,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:http/types@0.3.2": ::wasip3::http::types,

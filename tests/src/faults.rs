@@ -1,6 +1,6 @@
 //! Faults over a simulation: [`Faults`], a schedule drawn from the seed that partitions sites,
-//! stops hosts, and delays and drops messages; [`Ledger`], which appends numbered lines while it
-//! runs and records each one acknowledged; and the rare states the two reach ([`Reached`]),
+//! stops hosts, and delays and drops messages; [`Ledger`], which appends numbers while it runs and
+//! records each one acknowledged; and the rare states the two reach ([`Reached`]),
 //! counted so that a soak can tell its seeds still reach them.
 
 use std::collections::BTreeMap;
@@ -9,21 +9,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use database::Database;
 use identity::EndpointId;
+use kernel::Database;
 use parking_lot::Mutex;
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
-use schema::database::{Record, Topic};
-use schema::kernel::Diagnostic;
-use schema::{Caller, Name, OPERATOR};
+use schema::database::{Database as _, Put, Record};
+use schema::{Caller, Name, OPERATOR, TopicName};
 use simulation::Hosts;
 use tokio_util::task::AbortOnDropHandle;
 
 use crate::workload::Change;
-
-/// The component named by a ledger's lines.
-const LEDGER: &str = "ledger";
 
 /// The environment variable that names the file a run appends its counts of [`Reached`] to.
 const REACHED: &str = "LOCKET_REACHED";
@@ -31,12 +27,12 @@ const REACHED: &str = "LOCKET_REACHED";
 /// A rare state that a schedule of faults or a ledger reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Reached {
-    /// The primary stopped while an append of a ledger was in flight.
-    PrimaryStoppedMidAppend,
+    /// The database's host stopped while an append of a ledger was in flight.
+    DatabaseStoppedMidAppend,
     /// An append of a ledger failed.
     AppendFailed,
     /// A host's switch in place awaited its confirmation, its rollback timer armed, while the
-    /// host was partitioned from the primary.
+    /// host was partitioned from the database's.
     ConfirmationCutOff,
     /// A workload drew a change of this kind.
     Drawn(Change),
@@ -271,8 +267,8 @@ impl Schedule {
                 2 if stopped.is_none() && !hosts.is_empty() => {
                     let host = hosts[random.random_range(0..hosts.len())].clone();
                     let appending = self.counts.appending.load(Ordering::Relaxed) > 0;
-                    if appending && primary(&self.hosts).as_ref() == Some(&host) {
-                        self.counts.reach(Reached::PrimaryStoppedMidAppend);
+                    if appending && database(&self.hosts).as_ref() == Some(&host) {
+                        self.counts.reach(Reached::DatabaseStoppedMidAppend);
                     }
                     self.hosts.stop(&host).await;
                     stopped = Some(host.clone());
@@ -317,22 +313,22 @@ impl Schedule {
     }
 
     /// Returns whether one of `hosts` awaits its switch's confirmation while `partitioned`
-    /// partitions it from the primary.
+    /// partitions it from the database's host.
     fn confirmation_cut_off(&self, hosts: &[Name], partitioned: &[(Name, Name)]) -> bool {
-        let Some(primary) = primary(&self.hosts) else {
+        let Some(database) = database(&self.hosts) else {
             return false;
         };
         let cut = |host: &Name| {
             (partitioned.iter())
-                .any(|(a, b)| (a, b) == (host, &primary) || (a, b) == (&primary, host))
+                .any(|(a, b)| (a, b) == (host, &database) || (a, b) == (&database, host))
         };
         let armed = |host: &Name| self.hosts.machine(host).armed();
         hosts.iter().any(|host| cut(host) && armed(host))
     }
 }
 
-/// Returns the primary that the newest declaration of a running kernel names.
-fn primary(hosts: &Hosts) -> Option<Name> {
+/// Returns the host that the newest declaration of a running kernel puts the database on.
+fn database(hosts: &Hosts) -> Option<Name> {
     let running = hosts.running().into_values();
     let declarations = running.filter_map(|kernel| kernel.declaration());
     let newest = declarations.max_by_key(|declaration| declaration.serial);
@@ -343,8 +339,8 @@ fn primary(hosts: &Hosts) -> Option<Name> {
 /// each append, if any.
 pub(crate) type Appender = (Caller, Box<dyn Fn() -> Option<Database> + Send>);
 
-/// Appends a numbered line from one site every 100 ms while a scenario runs, and records each
-/// acknowledged append.
+/// Appends the numbers from 0 on to a topic from one site, one every 100 ms, while a scenario runs,
+/// and records each acknowledged append.
 pub struct Ledger {
     author: Caller,
     acknowledged: Arc<Mutex<Vec<u64>>>,
@@ -352,32 +348,33 @@ pub struct Ledger {
 }
 
 impl Ledger {
-    /// Starts appending as `author` through the database that `database` returns before each
-    /// append, if any, counting each append in flight and each failed one in `counts`.
+    /// Starts appending to `topic` as `appender`, counting each append in flight and each failed one
+    /// in `counts`.
     pub(crate) fn new(
-        author: Caller,
-        database: impl Fn() -> Option<Database> + Send + 'static,
+        topic: TopicName,
+        (author, database): Appender,
         counts: Arc<Counts>,
     ) -> Ledger {
         let acknowledged: Arc<Mutex<Vec<u64>>> = Arc::default();
         let recorded = Arc::clone(&acknowledged);
-        let appender = author.clone();
         let appending = tokio::spawn(async move {
             for count in 0..u64::MAX {
                 if let Some(database) = database() {
-                    let client = database.client(appender.clone());
-                    let topic = Topic::<Diagnostic, database::Client>::from(client);
-                    let line = Diagnostic {
-                        component: Name::from_static(LEDGER),
-                        line: count.to_string(),
-                        lost: 0,
+                    let put = Put {
+                        key: None,
+                        value: Some(schema::encode(&count)),
+                        file: None,
+                        expected: None,
                     };
                     let appended = {
                         let _in_flight = counts.append();
-                        topic.publish(&line).await
+                        database.append(&topic, vec![put], None).await
                     };
                     match appended {
-                        Ok(_) => recorded.lock().push(count),
+                        Ok(appended) => {
+                            appended.expect("a put without a condition has no conflict");
+                            recorded.lock().push(count);
+                        }
                         Err(_) => counts.reach(Reached::AppendFailed),
                     }
                 }
@@ -391,7 +388,7 @@ impl Ledger {
         }
     }
 
-    /// Stops appending, and returns the lines whose append the database acknowledged.
+    /// Stops appending, and returns the numbers whose append the database acknowledged.
     #[must_use]
     pub fn stop(self) -> Acknowledged {
         Acknowledged {
@@ -410,25 +407,21 @@ impl std::fmt::Debug for Ledger {
     }
 }
 
-/// The lines of a stopped [`Ledger`] that the database acknowledged.
+/// The numbers of a stopped [`Ledger`] that the database acknowledged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Acknowledged {
     author: Caller,
-    /// The count of each acknowledged line, in the order of their appends.
+    /// Each acknowledged number, in the order of their appends.
     pub counts: Vec<u64>,
 }
 
 impl Acknowledged {
-    /// Returns the count of each acknowledged line that `records`, events of
-    /// `locket.diagnostic`, contain, in their order. It equals [`Acknowledged::counts`] where they
-    /// contain each acknowledged line once, in order.
+    /// Returns each acknowledged number that `records`, events of the ledger's topic, contain, in
+    /// their order. It equals [`Acknowledged::counts`] where they contain each once, in order.
     #[must_use]
     pub fn found(&self, records: &[Record]) -> Vec<u64> {
-        let appended = records.iter().filter(|record| record.author == self.author);
-        let lines = appended.filter_map(|record| record.clone().decode::<Diagnostic>().ok()?.value);
-        let counts = lines
-            .filter(|line| line.component.as_str() == LEDGER)
-            .filter_map(|line| line.line.parse().ok());
+        let appended = records.iter().filter(|record| record.by == self.author);
+        let counts = appended.filter_map(|record| schema::decode(record.value.as_deref()?).ok());
         counts.filter(|count| self.counts.contains(count)).collect()
     }
 }

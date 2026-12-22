@@ -93,7 +93,7 @@ mod tests {
     /// [`NAME`], and the user `alice` on the laptop.
     fn connected() -> Declaration {
         let mut declaration = declaration();
-        declaration.components.insert(echo(), native(&[GUEST]));
+        declaration.components.insert(echo(), native(GUEST));
         let name = NAME.parse().expect("names");
         declaration.users = Connections::default().with(ECHO, echo(), [name]);
         let laptop = declaration.hosts.get_mut(&LAPTOP).expect("the laptop");
@@ -109,7 +109,7 @@ mod tests {
     /// Returns the kernel of `host` on `network`, under the declaration [`connected`].
     async fn started(network: &net::Network, directory: &tempfile::TempDir, host: Name) -> Kernel {
         let directory = directory.path().join(host.as_str());
-        let kernel = crate::fixture::host(network, &directory, host).native(echo(), Echo::new);
+        let kernel = crate::fixture::host(network, &directory, host).native(echo(), |_| Echo::default());
         let kernel = kernel.start().await.expect("the kernel starts");
         let signed = Envelope::seal(&connected(), &root(0).child(&LOCKET));
         kernel.declare(signed).expect("the declaration applies");
