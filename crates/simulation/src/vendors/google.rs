@@ -29,21 +29,13 @@ use rustls::pki_types::pem::PemObject as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{
-    Google, NUMBER, PROJECT, Refusal, SERVICE_ACCOUNT_KEY, TOKEN_URI, absent, answer, body, empty,
-    invalid, paged, service_account,
-};
+use super::{Google, Refusal, TOKEN_URI, absent, answer, body, empty, invalid, paged};
 
 /// The grant type of a JWT assertion (RFC 7523 section 2.1).
 const JWT_BEARER: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 
 /// The maximum validity of an assertion in seconds, from its issue time to its expiry.
 const LIFETIME: u64 = 3600;
-
-/// Returns the principal of an access token of the service account.
-pub(super) fn service_account_principal() -> String {
-    format!("serviceAccount:{}", service_account())
-}
 
 /// Returns Google's response to a request that lacks an access token issued by Google for the
 /// principal the API accepts.
@@ -102,6 +94,9 @@ fn ungranted(error: &str, description: &str) -> http::Response<Bytes> {
 /// The role that a bucket's policy grants to a principal to read and write its objects.
 const OBJECT_ADMIN: &str = "roles/storage.objectAdmin";
 
+/// The path of a project's workload identity pools, below the project.
+const POOLS: &str = "locations/global/workloadIdentityPools";
+
 /// The last-modified time the XML API reports for every object, in header format.
 const MODIFIED: &str = "Thu, 01 Jan 2026 00:00:00 GMT";
 
@@ -110,11 +105,6 @@ const LISTED: &str = "2026-01-01T00:00:00.000Z";
 
 /// The header that names a copy's source as a percent-encoded `<bucket>/<object>`.
 const COPY_SOURCE: &str = "x-goog-copy-source";
-
-/// Returns the prefix of the IAM name of each workload identity pool of the project.
-fn pools() -> String {
-    format!("projects/{NUMBER}/locations/global/workloadIdentityPools")
-}
 
 /// Returns the query parameters of `request`, by name.
 fn query(request: &http::Request<Bytes>) -> BTreeMap<String, String> {
@@ -258,6 +248,11 @@ struct Completed {
 }
 
 impl Google {
+    /// Returns the prefix of the IAM name of each workload identity pool of the project.
+    fn pooled(&self) -> String {
+        format!("projects/{}/{POOLS}", self.number)
+    }
+
     /// Responds to a request to the OAuth 2.0 token endpoint at `now`. A JWT bearer grant is
     /// exchanged for an access token of the service account if its assertion is signed with
     /// RS256 by the service account's key, issued by the service account for the endpoint with a
@@ -274,10 +269,10 @@ impl Google {
             return ungranted("unsupported_grant_type", "Invalid grant_type");
         }
         let assertion = form.get("assertion").map_or("", String::as_str);
-        let Some(claims) = signed(assertion) else {
+        let Some(claims) = signed(assertion, &self.account.private_key) else {
             return ungranted("invalid_grant", "Invalid JWT Signature.");
         };
-        if claims["iss"] != service_account().as_str() {
+        if claims["iss"] != self.account.client_email.as_str() {
             return ungranted("invalid_grant", "Invalid email or User ID");
         }
         if claims["aud"] != TOKEN_URI {
@@ -303,8 +298,7 @@ impl Google {
             return ungranted("invalid_grant", description);
         }
         let access = format!("ya29.{}", self.tokens.len());
-        self.tokens
-            .insert(access.clone(), service_account_principal());
+        self.tokens.insert(access.clone(), self.principal());
         answer(
             StatusCode::OK,
             &json!({ "access_token": access, "expires_in": LIFETIME, "token_type": "Bearer" }),
@@ -316,7 +310,8 @@ impl Google {
     /// that is already complete.
     pub(super) fn iam(&mut self, request: &http::Request<Bytes>) -> http::Response<Bytes> {
         let path = request.uri().path().to_owned();
-        let below = format!("/v1/projects/{PROJECT}/locations/global/workloadIdentityPools");
+        let below = format!("/v1/projects/{}/{POOLS}", self.project);
+        let pools = self.pooled();
         let Some(rest) = path.strip_prefix(&below) else {
             return absent(&path);
         };
@@ -356,7 +351,7 @@ impl Google {
                     return conflict(&pool);
                 }
                 let mut created = body(request);
-                created["name"] = json!(format!("{}/{pool}", pools()));
+                created["name"] = json!(format!("{pools}/{pool}"));
                 created["state"] = json!("ACTIVE");
                 self.pools.insert(pool, created.clone());
                 done(&created)
@@ -386,7 +381,7 @@ impl Google {
                 if let Some(refused) = unissued(&created) {
                     return refused;
                 }
-                created["name"] = json!(format!("{}/{pool}/providers/{}", pools(), key.1));
+                created["name"] = json!(format!("{pools}/{pool}/providers/{}", key.1));
                 created["state"] = json!("ACTIVE");
                 self.providers.insert(key, created.clone());
                 done(&created)
@@ -488,7 +483,7 @@ impl Google {
             .collect();
         let field = |name: &str| form.get(name).map_or("", String::as_str);
         let audience = field("audience");
-        let prefix = format!("//iam.googleapis.com/{}/", pools());
+        let prefix = format!("//iam.googleapis.com/{}/", self.pooled());
         let Some((pool, provider)) = audience
             .strip_prefix(&prefix)
             .and_then(|rest| rest.split_once("/providers/"))
@@ -506,7 +501,7 @@ impl Google {
         };
         let principal = format!(
             "principal://iam.googleapis.com/{}/{pool}/subject/{subject}",
-            pools()
+            self.pooled()
         );
         let access = format!("ya29.federated-{}", self.tokens.len());
         self.tokens.insert(access.clone(), principal);
@@ -527,7 +522,7 @@ impl Google {
     /// attribute condition.
     #[must_use]
     pub fn admits(&self, audience: &str, token: &str, now: Duration) -> Option<String> {
-        let prefix = format!("//iam.googleapis.com/{}/", pools());
+        let prefix = format!("//iam.googleapis.com/{}/", self.pooled());
         let (pool, provider) = audience.strip_prefix(&prefix)?.split_once("/providers/")?;
         self.pools.get(pool).filter(|pool| active(pool))?;
         let existing = self
@@ -737,8 +732,8 @@ impl Google {
 }
 
 /// Returns the claims of `assertion` if it is a JWT whose header specifies RS256 and whose
-/// signature is verified by the public key of [`SERVICE_ACCOUNT_KEY`].
-fn signed(assertion: &str) -> Option<Value> {
+/// signature is verified by the public key of `key`, a private key as PKCS #8 in PEM.
+fn signed(assertion: &str, key: &str) -> Option<Value> {
     let mut parts = assertion.split('.');
     let (header, claims, signature) = (parts.next()?, parts.next()?, parts.next()?);
     if parts.next().is_some() {
@@ -749,9 +744,8 @@ fn signed(assertion: &str) -> Option<Value> {
     if read(header)?["alg"] != "RS256" {
         return None;
     }
-    let der = PrivatePkcs8KeyDer::from_pem_slice(SERVICE_ACCOUNT_KEY.as_bytes())
-        .expect("the service account's key is PKCS #8 PEM");
-    let pair = RsaKeyPair::from_pkcs8(der.secret_pkcs8_der()).expect("an RSA key");
+    let der = PrivatePkcs8KeyDer::from_pem_slice(key.as_bytes()).ok()?;
+    let pair = RsaKeyPair::from_pkcs8(der.secret_pkcs8_der()).ok()?;
     let public = UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, pair.public_key().as_ref());
     let signed = format!("{header}.{claims}");
     public

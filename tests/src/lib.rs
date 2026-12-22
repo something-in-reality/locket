@@ -31,76 +31,65 @@
 //! wrote give it ([`Dns`]). A test connects to a name as a client on the internet ([`Sim::https`],
 //! [`Sim::tcp`]) and listens on a host's loopback as its service ([`Sim::backend`]).
 
-pub mod acme;
-mod bodies;
-mod clock;
+mod client;
 mod faults;
 mod fixture;
+mod flake;
 pub mod guests;
 mod history;
-mod hosts;
-mod internet;
+mod host;
 mod invariants;
-pub mod machine;
-mod nix;
-mod programs;
-mod tasks;
 mod terminal;
-pub mod vendors;
 mod workload;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use database::Database;
+use cli::Simulated;
+use database::{Database, Log};
 use futures::future::BoxFuture;
 use futures::{FutureExt as _, StreamExt as _};
-use http_body_util::Full;
-use identity::{Credential, EndpointId, Names, RelayUrl, Root, Seed};
+use identity::{Credential, EndpointId, Names, RelayUrl, Root, SecretKey, Seed};
 use kernel::{Directories, Kernel, Message};
 use manifest::{Evaluation, Locket, SecretFile};
 use parking_lot::{Mutex, MutexGuard};
-use rustls::pki_types::{CertificateDer, ServerName};
 use schema::certificate::Certificate;
 use schema::database::{Database as _, Offset, Put, Record, Start, Subscription, Topic};
-use schema::declaration::{Declaration, Envelope, Platform, Signed};
+use schema::declaration::{Built, Declaration, Envelope, Platform, Signed};
 use schema::kernel::{Declare, Diagnostic, State, Status};
 use schema::nix::{Attempt, Build, Switch};
 use schema::{Event, Hostname, Name, Placement, Principal, Site, TopicName};
 use schema::{Request, native};
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
-use tokio_rustls::TlsConnector;
+use simulation::acme::{Directory, First};
+use simulation::client::Trusted;
+use simulation::vendors::{Cloudflare, Github, Google};
+use simulation::{Endpoints, Hosts, Paused};
 
 pub use cli::{Exit, KeyAction, Refusal, Verb};
+pub use client::{Held, Tcp, client_hello, leaf};
 pub use expect_test::expect;
 pub use faults::{Acknowledged, Fault, Faults, Ledger, Reached};
 pub use fixture::{
-    HOSTS, PLAIN, PROBE, RUNS, VERIFIES, VM, deploy, guested, hand, installed, kernel, placed,
-    probed, probing, switch, with_apps,
+    HOSTS, PLAIN, PROBE, RUNS, VERIFIES, VM, deploy, diff, guested, hand, installed, kernel, newer,
+    placed, probed, probing, switch, with_apps,
 };
 pub use history::History;
-pub use hosts::Host;
-pub use internet::{CLIENT, Dns, SERVICES};
+pub use host::Host;
 pub use invariants::Invariant;
-pub use machine::{FAILURE, Machine, Op};
-pub use nix::Nix;
+pub use simulation::machine::{FAILURE, Machine, Op};
+pub use simulation::{Dns, Nix, SERVICES, acme, machine, vendors};
 pub use workload::{Change, Workload};
 
-use crate::acme::{Directory, First, Trusted};
-use crate::clock::Paused;
 use crate::faults::{Appender, Counts};
-use crate::hosts::{Hosts, Parts};
-use crate::internet::{CLIENTS, Net, Vendors};
-use crate::programs::Programs;
+use crate::flake::Flake;
 use crate::terminal::Terminal;
-use crate::vendors::{Cloudflare, Failures, Github, Google};
 
 /// The canonical locket, and the parts a test builds a locket of.
 pub use manifest::test::{app, guest, host, locket, machine};
@@ -128,11 +117,11 @@ pub const EPOCH: Duration = Duration::from_secs(1_767_225_600);
 /// guest `web`.
 const SITE: &str = "github:example/site";
 
+/// The directory that `nix/gate` builds the release's components into.
+const COMPONENTS: &str = "target/components";
+
 /// The key file, in the root of the machine the command runs on.
 const KEY: &str = "key";
-
-/// The user the command runs as.
-const USER: &str = "operator";
 
 /// The name of the machine the command runs on if the locket declares no Mac.
 const OPERATOR: &str = "operator";
@@ -142,6 +131,13 @@ const STATE: &str = "state";
 
 /// The state directory on the command's machine that `locket seal` runs in.
 const SEAL: &str = "seal";
+
+/// The address of the client on the internet that a test connects from, in TEST-NET-2, apart from
+/// the addresses the Google stand-in reserves in TEST-NET-3.
+pub const CLIENT: IpAddr = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7));
+
+/// The place of the test's client on the network.
+const CLIENTS: &str = "client";
 
 /// The host name of a stranger's machine. The stranger has the locket's key, but no declaration
 /// lists the host.
@@ -273,13 +269,7 @@ pub fn in_real_time(test: impl AsyncFn()) {
 ///
 /// Panics if the runtime cannot be built.
 fn run<T>(seed: u64, run: impl Future<Output = T>) -> T {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .start_paused(true)
-        .rng_seed(tokio::runtime::RngSeed::from_bytes(&seed.to_le_bytes()))
-        .build()
-        .expect("the runtime is built")
-        .block_on(run)
+    simulation::run(seed, run).expect("the runtime is built")
 }
 
 /// Returns the directory of the workspace.
@@ -422,10 +412,12 @@ impl Builder {
     /// declare no locket, a kernel does not start, or the deploy does not converge.
     pub async fn start(self) -> Sim {
         let directory = tempfile::tempdir().expect("a temporary directory");
+        let path = directory.path().canonicalize();
+        let path = path.expect("the temporary directory's path");
         let seed = SEED
             .get()
             .expect("a simulation starts in `each_seed` or `in_real_time`");
-        let root = directory.path().join("command");
+        let root = path.join("command");
         let files = root.join("locket");
         std::fs::create_dir_all(&root).expect("the command's root");
         schema::test::root(seed)
@@ -435,29 +427,28 @@ impl Builder {
             &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("locket"),
             &files,
         );
-        let release = directory.path().join("release");
         let mut configured = self.locket;
         for app in &self.apps {
             connect(&mut configured, app);
         }
-        let nix = Nix::new(files.clone(), configured.clone());
+        let flake = Flake::new(files.clone(), configured.clone());
         let site = App {
             source: SITE.to_owned(),
             guest: "web".to_owned(),
             component: None,
         };
-        flake(directory.path(), &nix, &site);
-        nix::lock(&files, "site", SITE);
+        declare(&path, &flake, &site);
+        flake::lock(&files, "site", SITE);
         for app in &self.apps {
-            flake(directory.path(), &nix, app);
+            declare(&path, &flake, app);
             let input = app.source.rsplit('/').next().unwrap_or(&app.source);
-            nix::lock(&files, input, &app.source);
+            flake::lock(&files, input, &app.source);
         }
         for (input, source) in &self.locks {
-            nix::lock(&files, input, source);
+            flake::lock(&files, input, source);
         }
         for (host, edit) in self.evaluations {
-            nix.evaluate(&host, edit);
+            flake.evaluate(&host, edit);
         }
         let locket = configured.name.clone();
         let mac =
@@ -468,46 +459,43 @@ impl Builder {
             .map(|(name, _)| name.clone())
             .collect();
         let every: Vec<Name> = configured.hosts.keys().cloned().collect();
-        let vendors = Arc::new(Vendors {
-            dns: Mutex::default(),
-            cloudflare: Mutex::new(Cloudflare {
-                failures: Failures::new(seed, "cloudflare"),
-                ..Cloudflare::default()
-            }),
-            google: Mutex::new(Google {
-                failures: Failures::new(seed, "google"),
-                ..Google::default()
-            }),
-            github: Mutex::new(Github {
-                failures: Failures::new(seed, "github"),
-                ..Github::default()
-            }),
-            acme: Arc::new(Directory::new(self.acme, seed)),
-        });
-        let net = Arc::new(Net::default());
+        let acme = Directory::new(self.acme, &schema::test::root(seed), EPOCH);
+        let release = path.join("release");
+        let released = simulation::release(&workspace().join(COMPONENTS), &release, &acme);
+        released.expect("the release is built");
+        let vendors = Arc::new(simulation::Vendors::new(seed, acme));
+        let net = Arc::new(simulation::Net::default());
         net.place(CLIENTS, BTreeSet::from([CLIENT]));
-        net.place(OPERATOR, BTreeSet::from([internet::OPERATOR]));
-        let loopback = self.iroh.then(net::Loopback::default);
-        let hosts = Hosts::new(Parts {
-            directory: directory.path().to_owned(),
+        let network = net::Network::new(seed);
+        let endpoints: Arc<dyn Endpoints> = match self.iroh {
+            true => Arc::new(Iroh(net::Loopback::default())),
+            false => Arc::new(network.clone()),
+        };
+        let skewed = self.skewed || std::env::var_os(SKEWED).is_some();
+        let nix = Nix::new(files.clone(), Arc::new(flake.clone()));
+        let hosts = Hosts::new(simulation::Parts {
+            directory: path,
             root: schema::test::root(seed),
             locket: locket.clone(),
-            network: net::Network::new(seed),
-            loopback,
-            release: release.clone(),
+            endpoints,
+            release,
             seed,
             clock: Paused::new(EPOCH),
-            skewed: self.skewed || std::env::var_os(SKEWED).is_some(),
-            nix: nix.clone(),
+            skew: if skewed { SKEW } else { Duration::ZERO },
+            nix,
+            installed: BTreeMap::new(),
             vendors: Arc::clone(&vendors),
             net,
         });
-        hosts.internet.clone().serve(&hosts.tasks);
-        nix.root(&machine, root.clone());
+        let rooted = hosts.nix().root(&machine, root.clone());
+        rooted.expect("the command's store");
         let command = Command {
-            hosts: Arc::clone(&hosts),
-            machine,
-            root,
+            on: Simulated {
+                hosts: Arc::clone(&hosts),
+                machine,
+                key: root.join(KEY),
+                root,
+            },
             files,
             typed: Arc::default(),
         };
@@ -520,7 +508,6 @@ impl Builder {
                 .write(&format!("accounts/{vendor}/token.secret"), token)
                 .await;
         }
-        released(&release, &vendors.acme.ca_pem());
         let (operator, database) = command
             .kernel(&locket, configured.relay_url(), &tokens)
             .await;
@@ -529,6 +516,8 @@ impl Builder {
             root: schema::test::root(seed),
             locket,
             hosts,
+            network,
+            flake,
             command,
             operator,
             database,
@@ -542,7 +531,8 @@ impl Builder {
             }
         });
         for host in every.iter().filter(|host| !created.contains(*host)) {
-            sim.hosts.start(host).await;
+            let started = sim.hosts.start(host).await;
+            started.expect("the host starts");
         }
         if !self.undeclared {
             sim.deploy().await;
@@ -589,7 +579,7 @@ fn connect(locket: &mut Locket, app: &App) {
         .collect();
 }
 
-/// Declares the flake of `app` to `nix`. Its source is a directory under `directory` that
+/// Declares `app` to `flake`. Its source is a directory under `directory` that
 /// contains the guest's world, the tests' own packages as `deps/`, and the app's
 /// `component.toml`. Its build is the guest's WebAssembly, or, for `broken`, a file of bytes that
 /// are not a component.
@@ -597,12 +587,13 @@ fn connect(locket: &mut Locket, app: &App) {
 /// # Panics
 ///
 /// Panics if a file cannot be written.
-fn flake(directory: &Path, nix: &Nix, app: &App) {
+fn declare(directory: &Path, flake: &Flake, app: &App) {
     let name = app.source.replace([':', '/'], "-");
     let source = directory.join("sources").join(&name);
     std::fs::create_dir_all(&source).expect("the app's source");
     std::fs::write(source.join("world.wit"), world(&app.guest)).expect("the app's world");
-    nix::symlink(&guests().join("wit"), &source.join("deps")).expect("the app's packages");
+    let packages = std::os::unix::fs::symlink(guests().join("wit"), source.join("deps"));
+    packages.expect("the app's packages");
     if let Some(component) = &app.component {
         std::fs::write(source.join(manifest::Component::FILE), component)
             .expect("the app's component.toml");
@@ -617,45 +608,20 @@ fn flake(directory: &Path, nix: &Nix, app: &App) {
         }
         guest => guest_wasm(guest),
     };
-    nix.app(&app.source, source, wasm);
+    flake.app(&app.source, source, wasm);
 }
 
-/// The command as a person runs it, on the simulation's machine `machine`. Its root `root` is the
-/// working directory and contains the key and the locket's files `files`. Each line typed at the
-/// terminal is read once, by the first run that asks for it.
+/// The command as a person runs it, on the machine `on` of the simulation. The machine's root is
+/// the working directory and contains the key and the locket's files `files`. Each line typed at
+/// the terminal is read once, by the first run that asks for it.
 #[derive(Clone)]
 struct Command {
-    hosts: Arc<Hosts>,
-    machine: Name,
-    root: PathBuf,
+    on: Simulated,
     files: PathBuf,
     typed: Arc<Mutex<VecDeque<String>>>,
 }
 
 impl Command {
-    /// Returns the machine the command runs on, with its kernels' state in `state` under its root
-    /// and `terminal` as its terminal. The machine is the locket's Mac if the locket declares one,
-    /// otherwise a Linux machine that is not a host.
-    fn machine(&self, state: &str, terminal: Terminal) -> cli::Machine {
-        cli::Machine {
-            working: self.root.clone(),
-            key: Ok(self.root.join(KEY)),
-            user: Ok(USER.to_owned()),
-            proc: Arc::new(Programs {
-                machine: self.machine.clone(),
-                root: self.root.clone(),
-                hosts: Arc::downgrade(&self.hosts),
-            }),
-            root: self.root.clone(),
-            state: Ok(self.root.join("state").join(state)),
-            release: Ok(cli::Release {
-                components: self.hosts.release.clone(),
-            }),
-            kernels: Arc::new(self.clone()),
-            terminal: Arc::new(terminal),
-        }
-    }
-
     /// Runs `verb` as `locket -C <directory> <verb>`, with its kernels' state in `state` and
     /// `input` as standard input. Returns how it ended and what it printed.
     async fn run(&self, state: &str, directory: &Path, verb: Verb, input: Vec<u8>) -> Shown {
@@ -664,7 +630,7 @@ impl Command {
             input,
             shown: Arc::default(),
         };
-        let machine = self.machine(state, terminal.clone());
+        let machine = self.on.machine(state, Arc::new(terminal.clone()));
         let arguments = cli::Arguments {
             directory: Some(directory.to_owned()),
             verb,
@@ -725,27 +691,28 @@ impl Command {
         relay: Option<RelayUrl>,
         tokens: &BTreeMap<Name, String>,
     ) -> (Kernel, Database) {
-        let configured = self.hosts.nix.locket();
+        let hosts = &self.on.hosts;
+        let configured = hosts.nix().locket();
         let release = cli::Release {
-            components: self.hosts.release.clone(),
+            components: hosts.release().to_owned(),
         };
         let release = release
             .definitions()
             .expect("the release defines its components");
         let components = manifest::command(&configured, &release, tokens).expect("the components");
-        let seed = schema::test::root(self.hosts.seed).child(locket);
+        let key = Seed::<Root>::read(self.on.root.join(KEY)).expect("the key is read");
         let directories = Directories {
-            root: self.root.clone(),
-            state: self.root.join(OPERATOR).join(locket.as_str()),
+            root: self.on.root.clone(),
+            state: self.on.root.join(OPERATOR).join(locket.as_str()),
         };
         let kernel = cli::OperatorKernel {
             locket: locket.clone(),
-            seed,
+            seed: key.child(locket),
             relay,
             components,
             directories,
         };
-        let builder = cli::Kernels::bind(self, kernel).await;
+        let builder = cli::Kernels::bind(&self.on, kernel).await;
         let builder = builder.expect("the endpoint binds");
         let builder = builder.native(native::DATABASE, Database::new);
         let kernel = builder.start().await.expect("the operator's kernel starts");
@@ -755,116 +722,17 @@ impl Command {
     }
 }
 
-impl cli::Kernels for Command {
-    /// Creates the operator's kernel on the command's machine: on the simulation's network, with
-    /// the stand-ins' programs, and on the simulation's clock, seed and internet.
-    fn bind(&self, kernel: cli::OperatorKernel) -> BoxFuture<'_, anyhow::Result<kernel::Builder>> {
-        let programs = Programs {
-            machine: self.machine.clone(),
-            root: self.root.clone(),
-            hosts: Arc::downgrade(&self.hosts),
-        };
-        async move {
-            let cli::OperatorKernel {
-                locket,
-                seed,
-                relay,
-                components,
-                directories,
-            } = kernel;
-            let endpoint = (self.hosts)
-                .endpoint(
-                    seed.endpoint_key(),
-                    EndpointId::from(seed.id()),
-                    BTreeSet::new(),
-                )
-                .await;
-            let builder = Kernel::operator(locket, seed, relay, components, endpoint, directories)
-                .release(&self.hosts.release)
-                .proc(programs)
-                .clock(self.hosts.clock)
-                .seed(self.hosts.seed)
-                .network(self.hosts.reach(OPERATOR))
-                .ordered();
-            anyhow::Ok(builder)
-        }
-        .boxed()
-    }
-}
+/// The kernels' endpoints on iroh over loopback ([`Builder::iroh`]).
+struct Iroh(net::Loopback);
 
-/// Writes the release to `release`: each release component that `nix/gate` builds into
-/// `target/components`, with `edge` ordering certificates from the ACME directory stand-in and
-/// trusting its CA, `ca`, for the internet.
-///
-/// # Panics
-///
-/// Panics if a component is not built.
-fn released(release: &Path, ca: &str) {
-    let built = workspace().join("target/components");
-    std::fs::create_dir_all(release).expect("the release's directory");
-    for name in release_components() {
-        let (from, to) = (built.join(&name), release.join(&name));
-        std::fs::create_dir_all(&to).expect("the component's directory");
-        for file in [schema::declaration::WASM, "world.wit"] {
-            nix::symlink(&from.join(file), &to.join(file))
-                .unwrap_or_else(|error| panic!("`{name}` is not built: {error}"));
-        }
-        let text = std::fs::read_to_string(from.join(manifest::Component::FILE))
-            .unwrap_or_else(|error| panic!("`{name}`'s component.toml: {error}"));
-        let text = if name == "edge" {
-            edged(&text, ca)
-        } else {
-            text
-        };
-        std::fs::write(to.join(manifest::Component::FILE), text).expect("component.toml");
+impl Endpoints for Iroh {
+    fn bind(
+        &self,
+        key: SecretKey,
+        _addresses: BTreeSet<IpAddr>,
+    ) -> BoxFuture<'_, net::Result<net::Endpoint>> {
+        net::Endpoint::builder(key).loopback(&self.0).bind().boxed()
     }
-}
-
-/// Returns the name of each release component, that is, each crate of the tree's `components/`,
-/// alone or in the directory of its area.
-///
-/// # Panics
-///
-/// Panics if a directory of `components/` cannot be read.
-fn release_components() -> Vec<String> {
-    let entries = |directory: &Path| -> Vec<PathBuf> {
-        let entries = std::fs::read_dir(directory)
-            .unwrap_or_else(|error| panic!("`{}` does not read: {error}", directory.display()));
-        entries.flatten().map(|entry| entry.path()).collect()
-    };
-    let crate_of = |path: &PathBuf| path.join("Cargo.toml").is_file();
-    let areas = entries(&workspace().join("components")).into_iter();
-    let crates = areas.flat_map(|path| {
-        if crate_of(&path) {
-            vec![path]
-        } else {
-            entries(&path).into_iter().filter(crate_of).collect()
-        }
-    });
-    let names = crates.map(|path| path.file_name().expect("a crate's name").to_owned());
-    let mut names: Vec<String> = names
-        .map(|name| name.to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    names
-}
-
-/// Returns `text`, the `component.toml` of `edge`, changed to order certificates from the ACME
-/// directory stand-in and to trust `ca` for the internet.
-fn edged(text: &str, ca: &str) -> String {
-    use toml::{Table, Value};
-    let mut table: Table = text.parse().expect("edge's component.toml");
-    let settings = table
-        .entry("settings")
-        .or_insert_with(|| Value::Table(Table::new()));
-    let settings = settings.as_table_mut().expect("a table of settings");
-    for (setting, value) in [
-        ("directory", acme::url("directory")),
-        ("roots", ca.to_owned()),
-    ] {
-        settings.insert(setting.to_owned(), Value::String(value));
-    }
-    toml::to_string(&table).expect("TOML")
 }
 
 /// Copies the directory `from` to `to`.
@@ -905,13 +773,17 @@ pub struct Sim {
     root: Seed<Root>,
     locket: Name,
     hosts: Arc<Hosts>,
+    /// The network in memory between the kernels.
+    network: net::Network,
+    /// The locket's files, as nix evaluates them.
+    flake: Flake,
     /// The command, as a person runs it.
     command: Command,
     /// The operator's kernel, which sends the simulation's requests.
     operator: Kernel,
     /// The database the operator's kernel runs, through which the simulation reads.
     database: Database,
-    vendors: Arc<Vendors>,
+    vendors: Arc<simulation::Vendors>,
     /// The appends in flight of the simulation's ledgers, and the rare states its faults reached.
     counts: Arc<Counts>,
     directory: Arc<tempfile::TempDir>,
@@ -927,7 +799,7 @@ impl fmt::Debug for Sim {
             writeln!(f, "{host}: at serial {serial:?}")?;
             writeln!(f, "  machine: {:?}", self.hosts.machine(&host).state())?;
         }
-        writeln!(f, "builds: {:?}", self.hosts.nix.builds())
+        writeln!(f, "builds: {:?}", self.hosts.nix().builds())
     }
 }
 
@@ -1063,6 +935,8 @@ impl Sim {
             root: schema::test::root(self.seed),
             locket: self.locket.clone(),
             hosts: Arc::clone(&self.hosts),
+            network: self.network.clone(),
+            flake: self.flake.clone(),
             command: self.command.clone(),
             operator: self.operator.clone(),
             database: self.database.clone(),
@@ -1084,9 +958,9 @@ impl Sim {
     ///
     /// Panics with each breach found.
     async fn check(&self) {
-        self.hosts.tasks.reap();
-        self.hosts.observe();
-        let mut breaches = self.hosts.serials.backwards();
+        self.observe();
+        let applied = self.hosts.applied();
+        let mut breaches = invariants::backwards(&applied);
         let read = async {
             let diagnostics = self.read(&Diagnostic::TOPIC).await?;
             let switches = self.read(&Switch::TOPIC).await?;
@@ -1095,9 +969,11 @@ impl Sim {
         };
         match read.await {
             Some((diagnostics, switches, certificates)) => {
-                breaches.extend(invariants::panicked(&diagnostics, &release_components()));
+                let release = simulation::components(self.hosts.release());
+                let release = release.expect("the release is read");
+                breaches.extend(invariants::panicked(&diagnostics, &release));
                 let activations = self.hosts.activations();
-                let primaries = self.hosts.serials.primaries().into_iter();
+                let primaries = invariants::primaries(&applied).into_iter();
                 let skews: BTreeSet<i64> = primaries.map(|host| self.hosts.skew(&host)).collect();
                 match Vec::from_iter(skews).as_slice() {
                     skews @ ([] | [_]) => {
@@ -1143,8 +1019,8 @@ impl Sim {
                 .and_then(|kernel| kernel.declaration());
             applied.is_some_and(|applied| applied.database == *primary)
         });
-        let followers = self.hosts.logs(following);
-        let logs = self.hosts.logs([primary]);
+        let followers = self.logs(following);
+        let logs = self.logs([primary]);
         match logs.get(primary).filter(|log| !log.follower) {
             Some(log) => invariants::forks(&followers, (primary, log)),
             None => {
@@ -1155,6 +1031,34 @@ impl Sim {
                 Vec::new()
             }
         }
+    }
+
+    /// Returns the log of each running host of `hosts` whose database is a member, read in the
+    /// order of `hosts`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a member's store fails to read.
+    fn logs<'a>(&self, hosts: impl IntoIterator<Item = &'a Name>) -> BTreeMap<Name, Log> {
+        let logs = hosts.into_iter().filter_map(|host| {
+            let log = self.hosts.database(host)?.log();
+            let log = log.unwrap_or_else(|error| panic!("the store of `{host}` fails: {error}"));
+            Some((host.clone(), log?))
+        });
+        logs.collect()
+    }
+
+    /// Records the declaration that each running kernel applies.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a stand-in of the simulation panicked or failed.
+    fn observe(&self) {
+        match self.hosts.tasks().reap() {
+            Err(simulation::Error::Task(task)) => std::panic::resume_unwind(task.into_panic()),
+            reaped => reaped.expect("the stand-ins run"),
+        }
+        self.hosts.observe();
     }
 
     /// Returns each record of `topic` as the operator reads them, or `None` if the database
@@ -1186,7 +1090,7 @@ impl Sim {
     fn running(&self) -> Option<Declaration> {
         self.hosts.observe();
         let id = self.root.child(&self.locket).id();
-        let runs = std::fs::read_dir(self.command.root.join(STATE)).into_iter();
+        let runs = std::fs::read_dir(self.command.on.root.join(STATE)).into_iter();
         let kept = runs.flatten().flatten().filter_map(|run| {
             let file = run
                 .path()
@@ -1232,7 +1136,30 @@ impl Sim {
 
     /// Edits the locket's file, as nix evaluates it, as a person edits `locket.nix`.
     pub fn configure(&self, edit: impl FnOnce(&mut Locket)) {
-        self.hosts.nix.configure(edit);
+        self.flake.configure(edit);
+    }
+
+    /// Edits the evaluation of `host`: its hostnames, served hostnames, secrets, buckets, firewall
+    /// and system.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the locket's files do not declare the host `host`.
+    pub fn evaluate(&self, host: &Name, edit: impl FnOnce(&mut Evaluation)) {
+        let system = self.flake.evaluate(host, edit);
+        self.nix().instantiate(&system);
+    }
+
+    /// Changes a module of `host`, so that its next evaluation produces a new system. Returns
+    /// the new system's build.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the locket's files do not declare the host `host`.
+    pub fn change(&self, host: &Name) -> Built {
+        let evaluation = self.flake.change(host);
+        self.nix().instantiate(&evaluation.system);
+        evaluation.built()
     }
 
     /// Writes `contents` to the file `path` in the locket's directory. A `.secret` file is sealed
@@ -1257,10 +1184,26 @@ impl Sim {
         self.command.seal(&directory, path, contents).await;
     }
 
+    /// Puts the build of the app `app` of the running declaration, the guest `web`, in the store of
+    /// the machine the command runs on, as `nix build` there does.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the declaration has no app `app`, or the build cannot be written.
+    pub fn built(&self, app: &Name) {
+        let declaration = self.declaration();
+        let built = declaration.components[app].built().expect("an app");
+        let path = built.path.as_str().trim_start_matches('/');
+        let build = self.command.on.root.join(path);
+        std::fs::create_dir_all(&build).expect("the build's directory");
+        let copied = std::fs::copy(guest_wasm("web"), build.join(schema::declaration::WASM));
+        copied.expect("the build is written");
+    }
+
     /// Locks the input `input` of the locket's flake to the flake `source` in `flake.lock`, as
     /// `nix flake update` does when the input moves.
     pub fn lock(&self, input: &str, source: &str) {
-        nix::lock(&self.command.files, input, source);
+        flake::lock(&self.command.files, input, source);
     }
 
     /// Replaces the WebAssembly of the release's component `component` with bytes that are not a
@@ -1271,7 +1214,7 @@ impl Sim {
     ///
     /// Panics if the file cannot be replaced.
     pub fn break_release(&self, component: &str) {
-        let file = (self.hosts.release.join(component)).join(schema::declaration::WASM);
+        let file = (self.hosts.release().join(component)).join(schema::declaration::WASM);
         let replaced = std::fs::remove_file(&file).and_then(|()| std::fs::write(&file, b"broken"));
         replaced.unwrap_or_else(|error| panic!("failed to replace `{}`: {error}", file.display()));
     }
@@ -1327,12 +1270,12 @@ impl Sim {
 
     /// Partitions `a` from `b`, each a host or the operator's site, [`schema::OPERATOR`].
     pub fn partition(&self, a: &Name, b: &Name) {
-        self.hosts.network.partition(self.id(a), self.id(b));
+        self.network.partition(self.id(a), self.id(b));
     }
 
     /// Heals the partition between `a` and `b`.
     pub fn heal(&self, a: &Name, b: &Name) {
-        self.hosts.network.heal(self.id(a), self.id(b));
+        self.network.heal(self.id(a), self.id(b));
     }
 
     /// Runs a schedule of faults over `sites`, drawn from the seed, until [`Faults::end`]. A site
@@ -1341,8 +1284,8 @@ impl Sim {
     #[must_use]
     pub fn faults(&self, sites: &[Name]) -> Faults {
         let ids = sites.iter().map(|site| (site.clone(), self.id(site)));
-        let (hosts, counts) = (Arc::clone(&self.hosts), Arc::clone(&self.counts));
-        Faults::new(hosts, ids.collect(), self.seed, counts)
+        let on = (Arc::clone(&self.hosts), self.network.clone());
+        Faults::new(on, ids.collect(), self.seed, Arc::clone(&self.counts))
     }
 
     /// Returns the host `host`, accessed as its machine.
@@ -1398,7 +1341,7 @@ impl Sim {
     /// [`EPOCH`] and then advances with tokio's clock.
     #[must_use]
     pub fn now(&self) -> Duration {
-        wasmtime_wasi::HostWallClock::now(&self.hosts.clock)
+        wasmtime_wasi::HostWallClock::now(&self.hosts.clock())
     }
 
     /// Sends `request` to the HTTPS port of the name in its authority, as a client on the
@@ -1429,7 +1372,7 @@ impl Sim {
 
     /// Connects to port `port` of the name `name`, as [`Sim::tcp`] does.
     async fn connected(&self, name: &str, port: u16) -> Tcp {
-        let net = &self.hosts.internet.net;
+        let net = self.hosts.net();
         let connected = self.until(async || {
             let addresses = self.vendors.resolve(name).ok()?.into_iter();
             let mut connected =
@@ -1441,7 +1384,7 @@ impl Sim {
 
     /// Returns a verifier for certificates issued by the ACME directory's CA.
     fn trusted(&self) -> Arc<Trusted> {
-        Arc::new(Trusted::new(&self.vendors.acme.ca()))
+        Arc::new(Trusted::new(&self.vendors.acme.ca(), EPOCH))
     }
 
     /// Sends the running declaration ([`Sim::declaration`]) to the operator's kernel if it has an
@@ -1504,8 +1447,7 @@ impl Sim {
     pub async fn until<T>(&self, mut holds: impl AsyncFnMut() -> Option<T>) -> T {
         let deadline = tokio::time::Instant::now() + WAIT;
         loop {
-            self.hosts.tasks.reap();
-            self.hosts.observe();
+            self.observe();
             if let Some(value) = holds().await {
                 return value;
             }
@@ -1695,12 +1637,9 @@ impl Sim {
         let seed = credential.seed();
         let endpoint = self
             .hosts
-            .endpoint(
-                seed.endpoint_key(),
-                EndpointId::from(seed.id()),
-                BTreeSet::new(),
-            )
-            .await;
+            .endpoint(seed.endpoint_key(), BTreeSet::new())
+            .await
+            .expect("the endpoint binds");
         let directory = self.directory().join("strangers").join(host.as_str());
         let directories = Directories {
             root: directory.join("root"),
@@ -1708,7 +1647,7 @@ impl Sim {
         };
         let kernel = Kernel::host(credential, endpoint, directories)
             .native(native::DATABASE, Database::new)
-            .clock(self.hosts.clock)
+            .clock(self.hosts.clock())
             .seed(self.seed)
             .ordered()
             .start()
@@ -1739,7 +1678,7 @@ impl Sim {
     ///
     /// Panics if nothing listens on the port within [`WAIT`].
     pub async fn loopback(&self, host: &Name, port: u16) -> Tcp {
-        let net = &self.hosts.internet.net;
+        let net = self.hosts.net();
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         let connected = self
             .until(async || net.connect(host.as_str(), address).ok())
@@ -1754,7 +1693,7 @@ impl Sim {
     ///
     /// Panics if the port is taken, or no connection arrives within [`WAIT`].
     pub async fn backend(&self, host: &Name, port: u16) -> Tcp {
-        let net = &self.hosts.internet.net;
+        let net = self.hosts.net();
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         let listener = net.listen(host.as_str(), address);
         let mut listener = listener.expect("the service's port binds");
@@ -1771,7 +1710,7 @@ impl Sim {
     ///
     /// Panics if the port is not free within [`WAIT`].
     pub async fn hold(&self, host: &Name, port: u16) -> Held {
-        let net = &self.hosts.internet.net;
+        let net = self.hosts.net();
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         let listener = self.until(async || net.listen(host.as_str(), address).ok());
         Held {
@@ -1782,7 +1721,7 @@ impl Sim {
     /// Returns nix, which every host and the command run.
     #[must_use]
     pub fn nix(&self) -> &Nix {
-        &self.hosts.nix
+        self.hosts.nix()
     }
 
     /// Returns the Cloudflare account stored by its stand-in.
@@ -1831,138 +1770,4 @@ fn shown(exit: anyhow::Result<Exit>, out: &[u8]) -> Shown {
         Err(error) => panic!("the command failed: {error:#}\n{text}"),
     });
     Shown { exit, text }
-}
-
-/// A port of a host's loopback address that a test holds ([`Sim::hold`]), until it is dropped.
-pub struct Held {
-    _listener: kernel::Listener,
-}
-
-impl fmt::Debug for Held {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Held").finish_non_exhaustive()
-    }
-}
-
-/// A connection on the simulation's network, either from a client to the edge ([`Sim::tcp`])
-/// or from the edge to a module's service ([`Sim::backend`]). It runs over TLS once [`Tcp::tls`]
-/// opens it.
-pub struct Tcp {
-    stream: Box<dyn Stream>,
-    local: SocketAddr,
-    peer: SocketAddr,
-    /// The first certificate the peer presented, if TLS was opened.
-    presented: Option<CertificateDer<'static>>,
-    trusted: Arc<Trusted>,
-}
-
-/// The byte stream of a [`Tcp`]: plain TCP, or TLS over TCP.
-trait Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
-
-impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Stream for T {}
-
-impl fmt::Debug for Tcp {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Tcp")
-            .field("local", &self.local)
-            .field("peer", &self.peer)
-            .field("tls", &self.presented.is_some())
-            .finish_non_exhaustive()
-    }
-}
-
-impl Tcp {
-    /// Returns `connection`, whose TLS trusts the certificates `trusted` verifies.
-    fn new(connection: kernel::Connection, trusted: Arc<Trusted>) -> Tcp {
-        Tcp {
-            stream: Box::new(tokio::io::join(connection.received, connection.sent)),
-            local: connection.local,
-            peer: connection.peer,
-            presented: None,
-            trusted,
-        }
-    }
-
-    /// Returns the address of this end of the connection.
-    #[must_use]
-    pub fn local_addr(&self) -> SocketAddr {
-        self.local
-    }
-
-    /// Returns the address of the other end of the connection.
-    #[must_use]
-    pub fn peer_addr(&self) -> SocketAddr {
-        self.peer
-    }
-
-    /// Opens TLS over the connection as a client for `name`, offering HTTP/1.1 and trusting the
-    /// ACME directory's CA, and returns the TLS connection.
-    ///
-    /// # Errors
-    ///
-    /// Returns the handshake's error if the peer does not present a certificate issued by the CA
-    /// for `name`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `name` is not a DNS name.
-    pub async fn tls(self, name: &str) -> std::io::Result<Tcp> {
-        let verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> =
-            Arc::clone(&self.trusted) as _;
-        let connector = TlsConnector::from(Arc::new(acme::client(verifier, b"http/1.1")));
-        let server = ServerName::try_from(name.to_owned()).expect("a DNS name");
-        let tls = connector.connect(server, self.stream).await?;
-        let presented = tls.get_ref().1.peer_certificates().and_then(<[_]>::first);
-        Ok(Tcp {
-            presented: presented.map(|certificate| certificate.clone().into_owned()),
-            stream: Box::new(tls),
-            ..self
-        })
-    }
-
-    /// Returns the first certificate the peer presented, if TLS is open.
-    #[must_use]
-    pub fn presented(&self) -> Option<&CertificateDer<'static>> {
-        self.presented.as_ref()
-    }
-
-    /// Writes `bytes` to the connection.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the connection fails.
-    pub async fn write(&mut self, bytes: &[u8]) {
-        self.stream
-            .write_all(bytes)
-            .await
-            .expect("the bytes are written");
-        self.stream.flush().await.expect("the bytes are flushed");
-    }
-
-    /// Reads the next `length` bytes of the connection.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the connection fails or ends first.
-    pub async fn read(&mut self, length: usize) -> Vec<u8> {
-        let mut read = vec![0; length];
-        let filled = self.stream.read_exact(&mut read).await;
-        filled.expect("the bytes are read");
-        read
-    }
-
-    /// Sends `request` over the connection as HTTP/1.1, and returns the response.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the peer does not respond.
-    pub async fn request(self, request: http::Request<Bytes>) -> http::Response<Bytes> {
-        let request = request.map(Full::new);
-        let answer = acme::exchange(self.stream, request).await;
-        let (status, headers, body) = answer.expect("an answer");
-        let mut response = http::Response::new(body);
-        *response.status_mut() = status;
-        *response.headers_mut() = headers;
-        response
-    }
 }

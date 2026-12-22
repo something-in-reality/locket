@@ -1,5 +1,5 @@
-//! The stand-in for the ACME directory ([`Directory`]), and the TLS that a client and a CA use to
-//! connect to an edge.
+//! The stand-in for the ACME directory ([`Directory`]), and the TLS with which a CA connects to an
+//! edge.
 //!
 //! No established crate serves ACME in process, so the stand-in implements the RFC 8555
 //! resources for the requests that instant-acme sends. It accepts a POST only if its JWS is
@@ -9,10 +9,10 @@
 //! requests the order's name and nothing else. It validates TLS-ALPN-01 as a CA does: it resolves
 //! the order's name once on the internet, where the locket's names are the records its providers
 //! wrote, and connects to port 443 of each address over the simulation's network, retrying for
-//! [`VALIDATING`]. It issues certificates from a CA whose Ed25519 key is derived
-//! from the simulation's seed, so a chain depends only on the seed and the request, and a client
-//! trusts it at the test locket's time ([`Trusted`]). The same CA issues the certificate of the
-//! internet's services (`Directory::server`), which the edge trusts through its setting `roots`.
+//! [`VALIDATING`]. It issues certificates from a CA whose Ed25519 key is derived from the locket's
+//! root key, so a chain depends only on the key, the time the simulation begins at and the
+//! request. The same CA issues the certificate of the internet's services, which the edge trusts
+//! through its setting `roots`.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -21,41 +21,37 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::EPOCH;
 use aws_lc_rs::digest::{SHA256, digest};
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, Ed25519KeyPair, UnparsedPublicKey};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use http::header::LOCATION;
-use http::{HeaderMap, Method, StatusCode};
-use http_body_util::{BodyExt as _, Full};
-use hyper_util::rt::TokioIo;
+use http::{Method, StatusCode};
+use identity::{Root, Seed};
 use parking_lot::Mutex;
 use rcgen::{
     BasicConstraints, CertificateParams, CertificateSigningRequestParams, CertifiedIssuer, DnType,
     IsCa, KeyPair, KeyUsagePurpose, SanType,
 };
-use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
-use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{
     CertificateDer, CertificateSigningRequestDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName,
     UnixTime,
 };
-use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, ServerConfig, SignatureScheme};
+use rustls::{ClientConfig, DigitallySignedStruct, ServerConfig, SignatureScheme};
 use serde_json::{Value, json};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
-use tokio_util::task::AbortOnDropHandle;
 use x509_parser::extensions::GeneralName;
 
+use crate::error::Error;
 use crate::internet::{INTERNET, Internet, Net};
 use crate::tasks::Tasks;
 
-/// A response's status, headers and body.
-pub type Answer = (StatusCode, HeaderMap, Bytes);
+/// A day.
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The host of the ACME directory stand-in.
 pub const ACME: &str = "acme.example.org";
@@ -66,26 +62,19 @@ pub(crate) const ACME_IDENTIFIER: &str = "1.3.6.1.5.5.7.1.31";
 /// The ALPN protocol of the TLS-ALPN-01 challenge (RFC 8737).
 const ACME_TLS: &[u8] = b"acme-tls/1";
 
-/// Returns the first certificate of the PEM `chain`.
-///
-/// # Panics
-///
-/// Panics if `chain` does not begin with a PEM certificate.
-pub fn leaf(chain: &str) -> CertificateDer<'static> {
-    let first = CertificateDer::pem_slice_iter(chain.as_bytes()).next();
-    first
-        .expect("a chain holds a certificate")
-        .expect("a chain is PEM")
-}
-
 /// Returns rustls's aws-lc-rs provider, which the edge's TLS uses.
-pub(crate) fn provider() -> Arc<CryptoProvider> {
+#[must_use]
+pub fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
 /// Returns a client TLS configuration that offers `alpn` and trusts the certificates `verifier`
 /// accepts.
-pub(crate) fn client(verifier: Arc<dyn ServerCertVerifier>, alpn: &[u8]) -> ClientConfig {
+///
+/// # Panics
+///
+/// Never panics: aws-lc-rs supports rustls's default versions.
+pub fn client(verifier: Arc<dyn ServerCertVerifier>, alpn: &[u8]) -> ClientConfig {
     let mut config = ClientConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
         .expect("aws-lc-rs supports TLS 1.3 and 1.2")
@@ -121,100 +110,17 @@ fn presented<T>(tls: &TlsStream<T>) -> CertificateDer<'static> {
         .into_owned()
 }
 
-/// Sends `request` over `io` using HTTP/1.1 and returns the response. The connection is served
-/// until the response is read.
-pub(crate) async fn exchange<T>(io: T, request: http::Request<Full<Bytes>>) -> io::Result<Answer>
-where
-    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
-{
-    let handshake = hyper::client::conn::http1::handshake(TokioIo::new(io)).await;
-    let (mut sender, connection) = handshake.map_err(io::Error::other)?;
-    let _serving = AbortOnDropHandle::new(tokio::spawn(connection));
-    let response = sender
-        .send_request(request)
-        .await
-        .map_err(io::Error::other)?;
-    let (parts, body) = response.into_parts();
-    let body = body.collect().await.map_err(io::Error::other)?.to_bytes();
-    Ok((parts.status, parts.headers, body))
-}
-
-/// Returns the ClientHello a client sends for `name`.
-///
-/// # Panics
-///
-/// Panics if `name` is not a DNS name.
-pub fn client_hello(name: &str) -> Vec<u8> {
-    let config = Arc::new(client(Arc::new(Any(provider())), b"http/1.1"));
-    let name = ServerName::try_from(name.to_owned()).expect("a DNS name");
-    let mut connection = rustls::ClientConnection::new(config, name).expect("a connection");
-    let mut hello = Vec::new();
-    connection
-        .write_tls(&mut hello)
-        .expect("the ClientHello is written");
-    hello
-}
-
-/// A verifier that trusts the stand-in's CA at the test locket's time, [`EPOCH`].
-#[derive(Debug)]
-pub struct Trusted(Arc<WebPkiServerVerifier>);
-
-impl Trusted {
-    /// Creates a verifier that trusts `ca`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if rustls does not accept `ca` as a root.
-    pub fn new(ca: &CertificateDer<'static>) -> Trusted {
-        let mut roots = RootCertStore::empty();
-        roots.add(ca.clone()).expect("the CA is a root");
-        let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider());
-        Trusted(verifier.build().expect("a verifier"))
-    }
-}
-
-impl ServerCertVerifier for Trusted {
-    fn verify_server_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        intermediates: &[CertificateDer<'_>],
-        server_name: &ServerName<'_>,
-        ocsp_response: &[u8],
-        _: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        let at = UnixTime::since_unix_epoch(EPOCH);
-        self.0
-            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, at)
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        self.0.verify_tls12_signature(message, cert, dss)
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        self.0.verify_tls13_signature(message, cert, dss)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.0.supported_verify_schemes()
-    }
-}
-
 /// A verifier that accepts any certificate and handshake signature, as a CA does when validating
 /// a TLS-ALPN-01 challenge. rustls's signature checks parse the certificate with webpki, which
 /// rejects the critical `acmeIdentifier` extension of a challenge certificate.
 #[derive(Debug)]
-pub(crate) struct Any(Arc<CryptoProvider>);
+pub struct Any(Arc<CryptoProvider>);
+
+impl Default for Any {
+    fn default() -> Any {
+        Any(provider())
+    }
+}
 
 impl ServerCertVerifier for Any {
     fn verify_server_cert(
@@ -254,16 +160,16 @@ impl ServerCertVerifier for Any {
 /// The validity period of the first certificate the stand-in issues for each name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum First {
-    /// From 2025-12-01 to 2026-03-01, the same as every later certificate. Two thirds of the
-    /// period remain at [`EPOCH`].
+    /// The same as every later certificate: ninety days, of which 59 remain when the simulation
+    /// begins.
     Lasting,
-    /// From 2025-11-01 to 2026-01-02. Less than a third of the period remains at [`EPOCH`].
+    /// 62 days, of which one remains when the simulation begins.
     Ending,
 }
 
 /// An order placed with the stand-in.
 #[derive(Debug)]
-pub(crate) struct Order {
+struct Order {
     /// The index of the account that placed the order.
     account: usize,
     name: String,
@@ -277,7 +183,7 @@ pub(crate) struct Order {
 /// The stand-in's state: the accounts' keys as JWKs, the orders, the issued chains, the number of
 /// nonces issued and the ones not yet used.
 #[derive(Debug, Default)]
-pub(crate) struct Inner {
+struct Inner {
     nonces: u64,
     unused: BTreeSet<String>,
     accounts: Vec<Value>,
@@ -326,6 +232,8 @@ pub struct Directory {
     /// The key of the internet's services, whose certificate the CA issues.
     served: KeyPair,
     first: First,
+    /// The time the simulation begins at, since the Unix epoch.
+    epoch: Duration,
     inner: Mutex<Inner>,
 }
 
@@ -342,7 +250,8 @@ impl fmt::Debug for Directory {
 pub const VALIDATING: Duration = Duration::from_secs(10);
 
 /// Returns the URL of `path` at the stand-in.
-pub(crate) fn url(path: &str) -> String {
+#[must_use]
+pub fn url(path: &str) -> String {
     format!("https://{ACME}/{path}")
 }
 
@@ -452,10 +361,10 @@ fn requested(csr: &[u8]) -> Option<BTreeSet<String>> {
 }
 
 /// Returns the Ed25519 key named `name`, so its signature of a certificate depends only on the key
-/// and the certificate. Its seed is the secret of the P-256 key that the root key of `seed`
-/// derives under the name: `acme` for the CA.
-fn ed25519_key(seed: u64, name: &str) -> KeyPair {
-    let secret = schema::test::root(seed).named_p256_key(name).to_bytes();
+/// and the certificate. Its seed is the secret of the P-256 key that `root` derives under the
+/// name: `acme` for the CA.
+fn ed25519_key(root: &Seed<Root>, name: &str) -> KeyPair {
+    let secret = root.named_p256_key(name).to_bytes();
     let pair = Ed25519KeyPair::from_seed_unchecked(&secret[..]).expect("an Ed25519 seed");
     let pkcs8 = pair.to_pkcs8().expect("an Ed25519 key is PKCS #8");
     let pkcs8 = PrivatePkcs8KeyDer::from(pkcs8.as_ref());
@@ -476,12 +385,14 @@ fn thumbprint(jwk: &Value) -> String {
 }
 
 impl Directory {
-    /// Creates the stand-in with a CA key derived from `seed`.
+    /// Creates the stand-in with a CA key derived from `root`, for a simulation that begins
+    /// `epoch` after the Unix epoch.
     ///
     /// # Panics
     ///
-    /// Never panics: the CA's parameters are fixed.
-    pub fn new(first: First, seed: u64) -> Directory {
+    /// Panics if `epoch` is less than a year, or later than the year 9998.
+    #[must_use]
+    pub fn new(first: First, root: &Seed<Root>, epoch: Duration) -> Directory {
         let mut params = CertificateParams::new(Vec::<String>::new()).expect("no names");
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         params
@@ -491,23 +402,25 @@ impl Directory {
             KeyUsagePurpose::KeyCertSign,
             KeyUsagePurpose::DigitalSignature,
         ];
-        params.not_before = rcgen::date_time_ymd(2025, 1, 1);
-        params.not_after = rcgen::date_time_ymd(2027, 1, 1);
-        let ca = CertifiedIssuer::self_signed(params, ed25519_key(seed, "acme")).expect("a CA");
+        valid(&mut params, epoch - 365 * DAY, epoch + 365 * DAY);
+        let ca = CertifiedIssuer::self_signed(params, ed25519_key(root, "acme")).expect("a CA");
         Directory {
             ca,
-            served: ed25519_key(seed, "internet"),
+            served: ed25519_key(root, "internet"),
             first,
+            epoch,
             inner: Mutex::new(Inner::default()),
         }
     }
 
     /// Returns the CA's certificate.
+    #[must_use]
     pub fn ca(&self) -> CertificateDer<'static> {
         self.ca.der().clone()
     }
 
     /// Returns the CA's certificate as PEM.
+    #[must_use]
     pub fn ca_pem(&self) -> String {
         self.ca.pem()
     }
@@ -524,8 +437,7 @@ impl Directory {
             .map(|&name| name.to_owned())
             .collect::<Vec<_>>();
         let mut params = CertificateParams::new(names).expect("DNS names");
-        params.not_before = rcgen::date_time_ymd(2025, 1, 1);
-        params.not_after = rcgen::date_time_ymd(2027, 1, 1);
+        valid(&mut params, self.epoch - 365 * DAY, self.epoch + 365 * DAY);
         let certificate = params
             .signed_by(&self.served, &*self.ca)
             .expect("the CA signs");
@@ -542,6 +454,7 @@ impl Directory {
     }
 
     /// Returns the chains issued, in order.
+    #[must_use]
     pub fn issued(&self) -> Vec<String> {
         self.inner.lock().issued.clone()
     }
@@ -712,28 +625,19 @@ impl Directory {
         let csr = CertificateSigningRequestDer::from(csr);
         let mut request =
             CertificateSigningRequestParams::from_der(&csr).expect("a request verified");
-        let (from, to) = if ending {
-            (
-                rcgen::date_time_ymd(2025, 11, 1),
-                rcgen::date_time_ymd(2026, 1, 2),
-            )
-        } else {
-            (
-                rcgen::date_time_ymd(2025, 12, 1),
-                rcgen::date_time_ymd(2026, 3, 1),
-            )
-        };
-        request.params.not_before = from;
-        request.params.not_after = to;
+        let (before, after) = if ending { (61, 1) } else { (31, 59) };
+        let (from, to) = (self.epoch - before * DAY, self.epoch + after * DAY);
+        valid(&mut request.params, from, to);
         let certificate = request.signed_by(&*self.ca).expect("the CA signs");
         format!("{}{}", certificate.pem(), self.ca.pem())
     }
 
     /// Validates the TLS-ALPN-01 challenge of the order `index` from `internet`, as a CA does: it
     /// resolves the order's name once, and connects to port 443 of each of its addresses,
-    /// retrying for [`VALIDATING`]. A name that resolves to nothing is invalid at once. The challenge is valid once an address presents a certificate whose
-    /// `acmeIdentifier` contains the digest of the key authorization.
-    async fn validate(self: Arc<Self>, index: usize, internet: Internet) {
+    /// retrying for [`VALIDATING`]. A name that resolves to nothing is invalid at once. The
+    /// challenge is valid once an address presents a certificate whose `acmeIdentifier` contains
+    /// the digest of the key authorization.
+    async fn validate(self: Arc<Self>, index: usize, internet: Internet) -> Result<(), Error> {
         let (name, authorization) = {
             let inner = self.inner.lock();
             let order = &inner.orders[index];
@@ -765,7 +669,18 @@ impl Directory {
         } else {
             ("invalid", "invalid", "invalid")
         };
+        Ok(())
     }
+}
+
+/// Makes `params` valid from `from` to `to`, each since the Unix epoch.
+///
+/// # Panics
+///
+/// Panics if either is later than the year 9999.
+fn valid(params: &mut CertificateParams, from: Duration, to: Duration) {
+    let at = |time: Duration| rcgen::date_time_ymd(1970, 1, 1) + time;
+    (params.not_before, params.not_after) = (at(from), at(to));
 }
 
 /// Returns the JSON of `order`, whose index is `index`.
@@ -797,7 +712,7 @@ fn challenge_json(order: &Order, index: usize) -> Value {
 /// `acme-tls/1`, and its certificate names `name` alone and marks its `acmeIdentifier`
 /// critical.
 async fn answered(net: &Net, address: SocketAddr, name: &str) -> io::Result<Vec<u8>> {
-    let tls = tls(net, address, name, ACME_TLS, Arc::new(Any(provider()))).await?;
+    let tls = tls(net, address, name, ACME_TLS, Arc::new(Any::default())).await?;
     if tls.get_ref().1.alpn_protocol() != Some(ACME_TLS) {
         return Err(io::Error::other("acme-tls/1 is not negotiated"));
     }

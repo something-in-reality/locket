@@ -10,8 +10,8 @@ use schema::provider::{Account, bucket};
 use schema::test::{CLOUD, GUEST};
 use schema::{Hostname, Name, Placement, Site};
 use serde_json::{Value, json};
-use tests::vendors::{Failing, OWNER, PROJECT, Vendor, ZONE};
-use tests::{Builder, Exit, Sim, Verb, deploy, each_seed, locket, machine};
+use tests::vendors::{Cloudflare, Failing, OWNER, PROJECT, Vendor, ZONE};
+use tests::{Builder, Exit, Sim, deploy, diff, each_seed, locket, machine};
 
 /// The provider of the project [`PROJECT`].
 static GOOGLE: Name = Name::from_static("google-cloud");
@@ -82,13 +82,17 @@ fn a_plan_after_a_deploy_is_empty_and_nothing_foreign_changes() {
             .await;
         sim.cloudflare()
             .add("A", "www.example.org", "192.0.2.1", None);
-        sim.cloudflare()
-            .settings
-            .insert("ssl".to_owned(), json!("full"));
+        let ssl = ("ssl".to_owned(), json!("full"));
+        let zone = |cloudflare: &mut Cloudflare| {
+            let zone = cloudflare.zone(ZONE).expect("the zone");
+            zone.settings.extend([ssl]);
+        };
+        zone(&mut sim.cloudflare());
         sim.github()
+            .owner()
             .members
             .insert("bob".to_owned(), "member".to_owned());
-        sim.github().add("old", false);
+        sim.github().owner().add("old", false);
         let link = format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}");
         let other = json!({ "name": "other", "zone": format!("{link}/zones/australia-southeast1-b"),
             "machineType": format!("{link}/zones/australia-southeast1-b/machineTypes/e2-small"),
@@ -108,7 +112,7 @@ fn a_plan_after_a_deploy_is_empty_and_nothing_foreign_changes() {
         ] {
             sim.configure(|configured| *configured = locket);
             sim.deploy().await;
-            let diff = sim.run(Verb::Diff { locket: None }).await;
+            let diff = sim.run(diff()).await;
             assert_matches!(diff.exit, Ok(Exit::Converged));
             let marks = ['+', '-', '~', '±'];
             let changes = diff.text.lines().filter(|line| line.starts_with(marks));
@@ -134,7 +138,7 @@ fn what_remains_of_a_machine_whose_instance_is_gone_is_deleted_by_the_next_deplo
         (sim.google().compute.entry("addresses".to_owned()))
             .or_default()
             .insert("test-old".to_owned(), address);
-        let diff = sim.run(Verb::Diff { locket: None }).await;
+        let diff = sim.run(diff()).await;
         let deleted = "- google-cloud acme: machine old remains: address";
         let planned = diff.text.lines().any(|line| line == deleted);
         assert!(planned, "{}", diff.text);
@@ -168,7 +172,7 @@ fn a_project_with_no_bucket_is_asked_nothing_of_resource_manager() {
 
 /// Returns the lines of a plan of `sim`'s locket that change something.
 async fn planned(sim: &Sim) -> Vec<String> {
-    let diff = sim.run(Verb::Diff { locket: None }).await;
+    let diff = sim.run(diff()).await;
     assert_matches!(diff.exit, Ok(Exit::Converged), "{diff:?}");
     let marks = ['+', '-', '~', '±'];
     let changes = diff.text.lines().filter(|line| line.starts_with(marks));
@@ -255,10 +259,13 @@ fn a_deploy_through_githubs_failures_converges_and_writes_only_its_plan() {
             let sim = accounts(locket()).undeclared().start().await;
             for login in ["bob", "carol"] {
                 let member = "member".to_owned();
-                sim.github().members.insert(login.to_owned(), member);
+                sim.github()
+                    .owner()
+                    .members
+                    .insert(login.to_owned(), member);
             }
-            sim.github().add("old", false);
-            sim.github().add("older", true);
+            sim.github().owner().add("old", false);
+            sim.github().owner().add("older", true);
             sim
         })
         .await;
@@ -355,7 +362,7 @@ fn a_deploy_through_githubs_lost_answers_makes_each_change_once_and_converges() 
     each_seed(async || {
         converges_after_lost_answers(Sim::github, async || {
             let sim = accounts(locket()).undeclared().start().await;
-            sim.github().add("old", false);
+            sim.github().owner().add("old", false);
             sim
         })
         .await;

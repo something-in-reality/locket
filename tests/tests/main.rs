@@ -5,6 +5,7 @@ mod build;
 mod command;
 mod connections;
 mod database;
+mod diff;
 mod edge;
 mod failures;
 mod kernel;

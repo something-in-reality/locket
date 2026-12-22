@@ -87,7 +87,7 @@ fn a_build_is_published_building_then_done() {
 fn a_failed_build_is_published_with_what_nix_wrote() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let new = sim.nix().change(&CLOUD);
+        let new = sim.change(&CLOUD);
         let derivation = new.derivation.path.clone();
         sim.nix().fail(&derivation);
         let deployed = sim.run(deploy()).await;
@@ -269,7 +269,7 @@ fn a_host_writes_only_the_nars_it_lacks() {
         let declaration = sim.declaration();
         let site = declaration.components[&SITE].built().expect("an app");
         assert!(sim.nix().holds(&CLOUD, &site.path));
-        let new = sim.nix().change(&CLOUD);
+        let new = sim.change(&CLOUD);
         sim.nix().refer(&new.path, std::slice::from_ref(&site.path));
         let before = sim.nix().written(&CLOUD).len();
         sim.deploy().await;
@@ -282,7 +282,7 @@ fn a_host_writes_only_the_nars_it_lacks() {
 fn a_fetch_whose_copy_fails_is_attempted_again() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let new = sim.nix().change(&CLOUD);
+        let new = sim.change(&CLOUD);
         sim.nix().answer_copies(&CLOUD, false);
         let answered = async {
             tokio::time::sleep(Duration::from_secs(120)).await;
@@ -300,7 +300,7 @@ fn a_narinfo_signed_by_no_trusted_key_ends_the_switch() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let serial = sim.declaration().serial;
-        let new = sim.nix().change(&CLOUD);
+        let new = sim.change(&CLOUD);
         sim.nix().hold();
         let forged = async {
             sim.until(async || (sim.declaration().serial > serial).then_some(()))

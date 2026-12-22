@@ -982,6 +982,7 @@ mod tests {
                 status(&GUEST, "2001:db8::2"),
                 status(&LAPTOP, "198.51.100.3"),
             ]),
+            switches: BTreeMap::new(),
             rejected: false,
         };
         let ip = |address: &str| -> IpAddr { address.parse().expect("an address") };

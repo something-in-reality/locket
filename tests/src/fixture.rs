@@ -10,6 +10,7 @@ use schema::nix::Switch;
 use schema::test::{CLOUD, GUEST, LAPTOP};
 use schema::{Name, Placement, Site, native};
 use serde_json::json;
+use simulation::Boot;
 
 use crate::Sim;
 
@@ -112,7 +113,7 @@ pub async fn hand(sim: &Sim, host: &Name, edit: impl FnOnce(&mut Declaration)) {
 /// Changes a module of `host` and deploys. Returns how the deploy ended and, once it has ended,
 /// `host`'s switch to the signed declaration.
 pub async fn switch(sim: &Sim, host: &Name) -> (Result<Exit, Refusal>, Switch) {
-    sim.nix().change(host);
+    sim.change(host);
     let deployed = sim.run(deploy()).await;
     let switch = sim.ended::<Switch>(host, sim.declaration().serial).await;
     (deployed.exit, switch)
@@ -124,6 +125,26 @@ pub fn kernel(host: Name) -> Placement {
     Placement {
         component: native::KERNEL,
         site: Site::Host(host),
+    }
+}
+
+/// Returns what a system with another Linux kernel than the stand-in's systems boots, so a host
+/// restarts to switch to it.
+#[must_use]
+pub fn newer() -> Boot {
+    Boot {
+        kernel: "/nix/store/c-linux-7.3.7/bzImage".to_owned(),
+        ..Boot::default()
+    }
+}
+
+/// Returns `locket diff`.
+#[must_use]
+pub fn diff() -> Verb {
+    Verb::Diff {
+        locket: None,
+        expect: None,
+        offline: false,
     }
 }
 

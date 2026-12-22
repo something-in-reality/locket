@@ -24,8 +24,8 @@ use schema::edge::Destination;
 use schema::kernel::Diagnostic;
 use schema::test::{CLOUD, GUEST, HOSTNAME, SITE};
 use schema::{Event as _, Hostname, Name};
-use tests::acme::{self, First};
-use tests::{Sim, Tcp, each_seed, installed, locket};
+use tests::acme::First;
+use tests::{Sim, Tcp, client_hello, each_seed, installed, leaf, locket};
 
 /// A module's hostname.
 const MAIL: Hostname = Hostname::from_static("mail.example.org");
@@ -128,7 +128,7 @@ fn an_apps_hostname_is_served_over_https() {
         let certificate = certified(&sim, &HOSTNAME).await;
         let tls = sim.tcp(&HOSTNAME, 443).await.tls(HOSTNAME.as_str()).await;
         let presented = tls.expect("the edge answers TLS").presented().cloned();
-        assert_eq!(presented, Some(acme::leaf(&certificate.chain)));
+        assert_eq!(presented, Some(leaf(&certificate.chain)));
     });
 }
 
@@ -196,7 +196,7 @@ fn a_certificate_with_a_third_left_is_ordered_again() {
                 .ok()?;
             let issued = sim.acme().issued();
             let presented = tls.presented()?;
-            (issued.len() == 2 && *presented == acme::leaf(&issued[1])).then_some(())
+            (issued.len() == 2 && *presented == leaf(&issued[1])).then_some(())
         };
         sim.until(renewed).await;
     });
@@ -283,7 +283,7 @@ fn names_sharing_a_port_are_carried_by_their_client_hello_untouched() {
             served(GUEST, IMAP, 8443, 10993, Tls::Passthrough),
         ];
         let sim = serving(installed(), modules).await;
-        let hello = acme::client_hello(IMAP.as_str());
+        let hello = client_hello(IMAP.as_str());
         let connected = async {
             let mut client = sim.tcp(&IMAP, 8443).await;
             client.write(&hello).await;

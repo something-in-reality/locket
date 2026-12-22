@@ -28,6 +28,7 @@ use crate::assignment::{Assignment, At};
 use crate::clock::Clock;
 use crate::instance::{self, Change, Jobs, Placed, Shown, Slot};
 use crate::native::{Handle, Natives};
+use crate::read::Reads;
 use crate::refused::{self, Refused};
 use crate::sockets::Network;
 use crate::wire::{self, Head};
@@ -203,6 +204,9 @@ pub(crate) struct Inner {
     /// The network that serves `wasi:sockets` to an instance connected for it, or `None` for the
     /// host's, which wasmtime-wasi serves.
     pub(crate) network: Option<Arc<dyn Network>>,
+    /// What each [`Read`](crate::Read) of a component is passed to
+    /// ([`Builder::reads`](crate::Builder::reads)).
+    pub(crate) reads: Option<Reads>,
     /// Whether the kernel's work runs in the order its runtime polls each task
     /// ([`Builder::ordered`](crate::Builder::ordered)).
     pub(crate) ordered: bool,
@@ -248,6 +252,7 @@ impl Inner {
             clock,
             seed,
             network,
+            reads,
             ordered,
             natives,
         } = builder;
@@ -284,6 +289,7 @@ impl Inner {
                 declaring: Mutex::default(),
                 slots: Mutex::default(),
                 network,
+                reads,
                 ordered,
                 changed: Arc::default(),
                 diagnostics,

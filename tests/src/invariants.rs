@@ -3,7 +3,7 @@
 //!
 //! The rules are read from what the simulation recorded: the database's diagnostics, switches and
 //! certificates, as the operator reads them; the activations of each machine; the serial each
-//! running kernel applies, which the simulation samples as it waits ([`Serials`]); and the log
+//! running kernel applies, which the simulation samples as it waits ([`Applied`]); and the log
 //! each running member of the database stores.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,12 +11,11 @@ use std::fmt;
 use std::time::Duration;
 
 use database::Log;
-use parking_lot::Mutex;
 use schema::database::{Offset, Record};
-use schema::declaration::Declaration;
 use schema::kernel::{Diagnostic, State};
 use schema::nix::{StorePath, Switch};
 use schema::{Name, Principal, Site};
+use simulation::Applied;
 
 /// A rule that every simulation keeps, whatever its test does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -124,50 +123,41 @@ impl fmt::Display for Breach {
     }
 }
 
-/// The highest serial each host's kernel has been seen to apply, each time one applied a lower
-/// serial than that, and each host that a declaration seen applied makes the primary.
-#[derive(Debug, Default)]
-pub(crate) struct Serials {
-    highest: Mutex<BTreeMap<Name, u64>>,
-    backwards: Mutex<Vec<Breach>>,
-    primaries: Mutex<BTreeSet<Name>>,
+/// Returns a breach for each time a host's kernel applied a lower serial than one it applied
+/// before, unless it lost its disk in between. `applied` is what each kernel was seen to apply,
+/// in order.
+pub(crate) fn backwards(applied: &BTreeMap<Name, Vec<Applied>>) -> Vec<Breach> {
+    let mut breaches = Vec::new();
+    for (host, applied) in applied {
+        let mut highest = 0;
+        for applied in applied {
+            match applied {
+                Applied::Declaration { serial, .. } => {
+                    if *serial < highest {
+                        breaches.push(Breach::Backwards {
+                            host: host.clone(),
+                            before: highest,
+                            serial: *serial,
+                        });
+                    }
+                    highest = highest.max(*serial);
+                }
+                Applied::Lost => highest = 0,
+            }
+        }
+    }
+    breaches
 }
 
-impl Serials {
-    /// Records that the kernel of `host` applies `declaration`, if it applies one.
-    pub(crate) fn seen(&self, host: &Name, declaration: Option<&Declaration>) {
-        let Some(declaration) = declaration else {
-            return;
-        };
-        let serial = declaration.serial;
-        self.primaries.lock().insert(declaration.database.clone());
-        let mut highest = self.highest.lock();
-        let before = highest.entry(host.clone()).or_insert(serial);
-        if serial < *before {
-            self.backwards.lock().push(Breach::Backwards {
-                host: host.clone(),
-                before: *before,
-                serial,
-            });
-        }
-        *before = (*before).max(serial);
-    }
-
-    /// Forgets the serials of `host`, whose disk was lost: it starts again with no declaration.
-    pub(crate) fn forget(&self, host: &Name) {
-        self.highest.lock().remove(host);
-    }
-
-    /// Returns each time a host applied a lower serial than one it applied before.
-    pub(crate) fn backwards(&self) -> Vec<Breach> {
-        self.backwards.lock().clone()
-    }
-
-    /// Returns each host that a declaration seen applied makes the primary, and so stamps the
-    /// times of the events it appends.
-    pub(crate) fn primaries(&self) -> BTreeSet<Name> {
-        self.primaries.lock().clone()
-    }
+/// Returns each host that a declaration of `applied` makes the primary, and so stamps the times
+/// of the events it appends.
+pub(crate) fn primaries(applied: &BTreeMap<Name, Vec<Applied>>) -> BTreeSet<Name> {
+    let applied = applied.values().flatten();
+    let primaries = applied.filter_map(|applied| match applied {
+        Applied::Declaration { primary, .. } => Some(primary.clone()),
+        Applied::Lost => None,
+    });
+    primaries.collect()
 }
 
 /// Returns a breach for each log of `followers`, the members that the declaration makes
@@ -219,7 +209,7 @@ fn fork(log: &Log, primary: &Log) -> Option<Offset> {
 }
 
 /// Returns a breach for each line of `diagnostics` in which a component of `release` panicked.
-pub(crate) fn panicked(diagnostics: &[Record], release: &[String]) -> Vec<Breach> {
+pub(crate) fn panicked(diagnostics: &[Record], release: &[Name]) -> Vec<Breach> {
     let lines = diagnostics.iter().filter_map(|record| {
         let Principal::Component(author) = &record.author else {
             return None;
@@ -230,10 +220,8 @@ pub(crate) fn panicked(diagnostics: &[Record], release: &[String]) -> Vec<Breach
         let line = record.clone().decode::<Diagnostic>().ok()?.value?;
         Some((host.clone(), line))
     });
-    let panics = lines.filter(|(_, line)| {
-        release.iter().any(|name| name == line.component.as_str())
-            && line.line.contains("panicked at")
-    });
+    let panics = lines
+        .filter(|(_, line)| release.contains(&line.component) && line.line.contains("panicked at"));
     let breaches = panics.map(|(host, line)| Breach::Panicked {
         host,
         component: line.component,
@@ -330,6 +318,24 @@ mod tests {
             author: Principal::Operator,
             time,
         }
+    }
+
+    #[test]
+    fn a_serial_goes_backwards_only_where_the_disk_was_not_lost() {
+        let applied = |serial| Applied::Declaration {
+            serial,
+            primary: GUEST,
+        };
+        let seen = |seen: &[Applied]| BTreeMap::from([(GUEST, seen.to_vec())]);
+        let breach = Breach::Backwards {
+            host: GUEST,
+            before: 3,
+            serial: 2,
+        };
+        let back = seen(&[applied(1), applied(3), applied(2)]);
+        assert_eq!(backwards(&back), [breach]);
+        let lost = seen(&[applied(3), Applied::Lost, applied(1), applied(2)]);
+        assert_eq!(backwards(&lost), []);
     }
 
     #[test]

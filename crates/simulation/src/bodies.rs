@@ -18,19 +18,21 @@ use schema::database::Hash;
 /// A host's store of bodies. It is in memory, so every read and write is ordered with the
 /// simulation's tasks, and it counts each read of each object, a head excepted.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Bodies {
+pub struct Bodies {
     store: InMemory,
     reads: Arc<Mutex<BTreeMap<Path, usize>>>,
 }
 
 impl Bodies {
     /// Returns the objects of the store.
-    pub(crate) fn store(&self) -> InMemory {
+    #[must_use]
+    pub fn store(&self) -> InMemory {
         self.store.clone()
     }
 
     /// Returns the number of times the body `hash`, `bodies/<hash>` in the store, was read.
-    pub(crate) fn reads(&self, hash: &Hash) -> usize {
+    #[must_use]
+    pub fn reads(&self, hash: &Hash) -> usize {
         let path = Path::from(format!("bodies/{hash}"));
         self.reads.lock().get(&path).copied().unwrap_or_default()
     }

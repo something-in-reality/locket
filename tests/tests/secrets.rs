@@ -339,14 +339,14 @@ fn a_writer_removed_and_added_again_has_its_deleted_provider_undeleted() {
             .until(async || Some(states()).filter(|states| states.len() == 2))
             .await;
         assert!(first.values().all(|state| state == "ACTIVE"), "{first:?}");
-        sim.nix().evaluate(&GUEST, |evaluation| {
+        sim.evaluate(&GUEST, |evaluation| {
             evaluation.buckets.remove("backups");
         });
         sim.deploy().await;
         let removed = states();
         let deleted = removed.values().filter(|state| *state == "DELETED").count();
         assert_eq!(deleted, 1, "{removed:?}");
-        sim.nix().evaluate(&GUEST, |evaluation| {
+        sim.evaluate(&GUEST, |evaluation| {
             evaluation.buckets.insert("backups".to_owned(), backups());
         });
         sim.deploy().await;
@@ -375,14 +375,14 @@ fn a_locket_whose_buckets_are_removed_and_added_again_has_its_deleted_pool_undel
             .await;
         assert_eq!(first.0, ["ACTIVE"]);
         for host in [CLOUD, GUEST] {
-            sim.nix().evaluate(&host, |evaluation| {
+            sim.evaluate(&host, |evaluation| {
                 evaluation.buckets.remove("backups");
             });
         }
         sim.deploy().await;
         assert_eq!(states().0, ["DELETED"]);
         for host in [CLOUD, GUEST] {
-            sim.nix().evaluate(&host, |evaluation| {
+            sim.evaluate(&host, |evaluation| {
                 evaluation.buckets.insert("backups".to_owned(), backups());
             });
         }

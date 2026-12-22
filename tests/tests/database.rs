@@ -929,7 +929,7 @@ fn a_forever_topic_keeps_every_event() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         for _ in 0..3 {
-            sim.nix().change(&GUEST);
+            sim.change(&GUEST);
             sim.deploy().await;
         }
         let locket = schema::test::root(sim.seed()).child(&schema::test::LOCKET);

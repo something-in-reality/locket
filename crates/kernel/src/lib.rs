@@ -132,6 +132,7 @@ mod native;
 mod own;
 mod pipe;
 mod proc;
+mod read;
 mod refused;
 mod setting;
 mod signer;
@@ -144,6 +145,7 @@ pub use bindings::types;
 pub use native::{Handle, Native};
 pub use net::Message;
 pub use proc::{Command, Proc, Process, SystemProc};
+pub use read::Read;
 pub use sockets::{Connection, Listener, Network};
 pub use state::State;
 pub use web::{HttpRequest, HttpResponse};
@@ -312,6 +314,8 @@ pub struct Builder {
     /// The network that serves `wasi:sockets` to an instance connected for it, or `None`
     /// for the host's.
     network: Option<Arc<dyn Network>>,
+    /// What each [`Read`] of a component is passed to ([`Builder::reads`]).
+    reads: Option<read::Reads>,
     /// Whether the kernel's work runs in the order its runtime polls each task
     /// ([`Builder::ordered`]).
     ordered: bool,
@@ -349,6 +353,7 @@ impl Builder {
             clock: Clock::new(SystemWall),
             seed: system_seed(),
             network: None,
+            reads: None,
             ordered: false,
             natives: BTreeMap::new(),
         }
@@ -398,6 +403,16 @@ impl Builder {
     pub fn network(self, network: impl Network) -> Builder {
         Builder {
             network: Some(Arc::new(network)),
+            ..self
+        }
+    }
+
+    /// Passes to `seen` what the kernel's components read from the internet: the response to each
+    /// `GET` request that one sends through `wasi:http/client`. Its body is read whole before the
+    /// component receives it.
+    pub fn reads(self, seen: impl Fn(Read) + Send + Sync + 'static) -> Builder {
+        Builder {
+            reads: Some(read::Reads(Arc::new(seen))),
             ..self
         }
     }

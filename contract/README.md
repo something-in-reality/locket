@@ -86,11 +86,14 @@ fact, and is an event.
 
 `locket diff` runs the change in the simulation, from the locket's own files and what was last
 observed of the real one, and prints what it does. With the lines a person expects, the same run is a
-test. The three differ only in their connections: live, an import leads to the real component; in a
-diff or a test, to a stand-in that is held to the same names.
+test. The three run the same command, kernels and components, with the same connections. They differ
+in what lies beyond a kernel: live, the host's clock, programs, network and disk; in a diff or a test,
+stand-ins for them, which `crates/simulation` gives each kernel, and which refuse what the real ones
+refuse.
 
-A connection can lead to a stand-in only if everything outside a component is an import. Today the
-clock, the programs, the network and the database's disk are set in Rust, a kernel at a time.
+What was last observed is one value, kept on the machine: the running declaration, what each host
+reports, and each answer that a vendor gave a provider. `locket diff --offline` runs from it again and
+contacts nothing. A diff says what it assumed because it was not observed.
 
 ## What must not change
 
