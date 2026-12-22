@@ -9,7 +9,7 @@ use tokio::task::LocalSet;
 
 use crate::files::{Files, LAPTOP};
 use crate::guarantees::{Broken, at_any_moment, in_the_end, once_mended, the_first_two};
-use crate::life::{LONG, Life};
+use crate::life::{LONG, Life, telling, told};
 use crate::steps::{self, Step};
 use crate::world::Over;
 
@@ -147,6 +147,9 @@ pub(crate) fn lived(
         *kept.borrow_mut() = Some(Rc::clone(&life));
         story(&life).await
     };
+    if telling() {
+        told(&format!("seed {seed}:"));
+    }
     let tasks = LocalSet::new();
     let run = tasks.run_until(run);
     let run = AssertUnwindSafe(|| match over {
@@ -157,11 +160,11 @@ pub(crate) fn lived(
         }
     });
     let ended = std::panic::catch_unwind(run);
-    let told = kept.borrow().as_ref().map(|life| life.told());
-    let told = told.unwrap_or_default();
-    if std::env::var_os("LOCKET_TELL").is_some() {
-        println!("seed {seed}:\n{told}\n");
+    let life = kept.borrow();
+    if let Some(life) = life.as_ref().filter(|_| telling()) {
+        told(&format!("\n{}\n", life.at_last()));
     }
+    let what = life.as_ref().map(|life| life.told()).unwrap_or_default();
     let why = match ended {
         Ok(ended) => match ended.expect("a runtime") {
             Ok(()) => return Ok(()),
@@ -176,6 +179,6 @@ pub(crate) fn lived(
         }
     };
     Err(format!(
-        "seed {seed} breaks a guarantee: {why}\n\nwhat happened:\n{told}"
+        "seed {seed} breaks a guarantee: {why}\n\nwhat happened:\n{what}"
     ))
 }

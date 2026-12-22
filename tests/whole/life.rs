@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -24,6 +25,30 @@ const LOOKS: Duration = Duration::from_millis(50);
 /// The number of lines of the components that a failure shows.
 const WROTE: usize = 40;
 
+/// The revisions that a host may run.
+#[derive(Debug, Default)]
+struct May {
+    /// Now: the one that it last kept as declared, and each declared to it since.
+    run: BTreeSet<Option<u32>>,
+    /// After its next boot too: each that it ran before, until a boot of the one that it keeps is
+    /// confirmed.
+    boot: BTreeSet<Option<u32>>,
+    /// How often it had booted when it was last seen.
+    boots: u32,
+    /// How many disks it had lost then. On a new one it may run whatever its image has.
+    lost: usize,
+}
+
+/// Returns whether the days are told as they are lived.
+pub(crate) fn telling() -> bool {
+    std::env::var_os("LOCKET_TELL").is_some()
+}
+
+/// Prints `line` past the test harness, which holds back what a test prints until it ends.
+pub(crate) fn told(line: &str) {
+    drop(writeln!(std::io::stderr(), "{line}"));
+}
+
 /// A world and what its owner remembers of it.
 pub(crate) struct Life {
     /// The world.
@@ -32,9 +57,8 @@ pub(crate) struct Life {
     pub(crate) books: RefCell<BTreeMap<String, Book>>,
     /// The files as each deploy found them, in order.
     pub(crate) deployed: RefCell<Vec<Files>>,
-    /// The revisions that each host may run: the one that it last kept as declared, and each
-    /// declared to it since.
-    may_run: RefCell<BTreeMap<String, BTreeSet<Option<u32>>>>,
+    /// The revisions that each host may run.
+    may_run: RefCell<BTreeMap<String, May>>,
     /// What was last seen of each host.
     last: RefCell<BTreeMap<String, String>>,
     /// The first thing that was seen and may not be.
@@ -99,9 +123,7 @@ impl Life {
         lines.sort();
         for (when, what) in lines {
             let passed = (when - since).as_secs_f64();
-            self.told
-                .borrow_mut()
-                .push(format!("    {passed:8.2} s  {what}"));
+            self.say(format!("    {passed:8.2} s  {what}"));
         }
     }
 
@@ -109,19 +131,32 @@ impl Life {
     pub(crate) fn tell(&self, what: impl AsRef<str>) {
         let passed = self.began.elapsed().as_secs();
         let (hours, minutes, seconds) = (passed / 3600, passed / 60 % 60, passed % 60);
-        let line = format!("{hours:02}:{minutes:02}:{seconds:02}  {}", what.as_ref());
+        self.say(format!(
+            "{hours:02}:{minutes:02}:{seconds:02}  {}",
+            what.as_ref()
+        ));
+    }
+
+    /// Remembers `line`, and prints it at once if the day is told, so that a day that never ends is.
+    fn say(&self, line: String) {
+        if telling() {
+            told(&line);
+        }
         self.told.borrow_mut().push(line);
     }
 
-    /// Returns what happened, a line each, then what each host was last seen to be, and the last lines
-    /// that the components wrote.
+    /// Returns what happened, a line each, then [`Life::at_last`].
     pub(crate) fn told(&self) -> String {
+        format!("{}\n\n{}", self.told.borrow().join("\n"), self.at_last())
+    }
+
+    /// Returns what each host was last seen to be, and the last lines that the components wrote.
+    pub(crate) fn at_last(&self) -> String {
         let mut wrote = self.world.log();
         wrote.dedup();
         let lines = wrote.len();
         let last = wrote.split_off(lines.saturating_sub(WROTE));
-        let mut told = self.told.borrow().join("\n");
-        told.push_str("\n\neach host at last:");
+        let mut told = "each host at last:".to_owned();
         for (host, seen) in &*self.last.borrow() {
             told.push_str(&format!("\n{host}: {seen}"));
         }
@@ -144,21 +179,33 @@ impl Life {
                 seen.boots
             );
             self.last.borrow_mut().insert(host.clone(), last);
-            let mut may_run = self.may_run.borrow_mut();
-            let may_run = may_run.entry(host.clone()).or_default();
-            if may_run.is_empty() {
-                may_run.insert(seen.runs);
+            let mut may = self.may_run.borrow_mut();
+            let may = may.entry(host.clone()).or_default();
+            if may.run.is_empty() || seen.lost != may.lost {
+                *may = May {
+                    run: BTreeSet::from([seen.runs]),
+                    lost: seen.lost,
+                    ..May::default()
+                };
+            }
+            if seen.boots != may.boots {
+                may.run.extend(&may.boot);
+                may.boots = seen.boots;
             }
             let declared = seen.declared(&host).map(|host| host.revision);
             if declared.is_some() {
-                may_run.insert(declared);
+                may.run.insert(declared);
             }
-            if !may_run.contains(&seen.runs) {
-                let wrong = format!("`{host}` is {seen:?}, and may run {may_run:?}");
+            if !may.run.contains(&seen.runs) {
+                let wrong = format!("`{host}` is {seen:?}, and may run {:?}", may.run);
                 self.seen_wrong.borrow_mut().get_or_insert(wrong);
             }
             if seen.runs == declared && seen.keeps == declared {
-                *may_run = BTreeSet::from([seen.runs]);
+                may.boot.append(&mut may.run);
+                may.run.insert(seen.runs);
+                if seen.settled {
+                    may.boot.clear();
+                }
             }
         }
     }
@@ -326,7 +373,6 @@ impl Life {
             let lost = book.acknowledged.iter().skip(kept);
             book.lost.extend(lost.map(|(position, _)| *position));
         }
-        self.may_run.borrow_mut().remove(CLOUD);
         true
     }
 
@@ -334,7 +380,6 @@ impl Life {
     /// host, every note so far is lost.
     pub(crate) async fn lose(&self, host: &str) {
         self.world.lose(host).await;
-        self.may_run.borrow_mut().remove(host);
         if host == CLOUD {
             for book in self.books.borrow_mut().values_mut() {
                 let lost = book.acknowledged.iter().map(|(position, _)| *position);
@@ -347,7 +392,6 @@ impl Life {
     /// what to be.
     pub(crate) async fn blank(&self, host: &str) {
         self.world.blank(host).await;
-        self.may_run.borrow_mut().remove(host);
     }
 
     /// Returns all that happened, was written and was logged.

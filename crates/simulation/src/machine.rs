@@ -299,6 +299,20 @@ impl Machine {
         }
     }
 
+    /// Returns whether the machine boots the system that runs until another is installed, whenever its
+    /// power goes: a boot of it was confirmed. A Mac always does.
+    #[must_use]
+    pub fn settled(&self) -> bool {
+        let inner = self.inner.lock();
+        let mut entries = inner.entries.iter().enumerate().rev();
+        let runs = entries.find(|(_, (system, _))| *system == inner.state.current);
+        !inner.nixos
+            || runs.is_some_and(|(entry, (_, mark))| {
+                let confirmed = || inner.root.join(CONFIRMED).exists();
+                *mark == Mark::Good || inner.counted == Some(entry) && confirmed()
+            })
+    }
+
     /// Fails `unit` once, with systemd's word `result`, after it wrote `lines`.
     pub fn fail_unit(&self, unit: &str, result: &str, lines: &str) {
         self.inner.lock().failures.push(UnitFailure {

@@ -104,6 +104,11 @@ pub(crate) struct Seen {
     pub(crate) keeps: Option<u32>,
     /// How often it has booted.
     pub(crate) boots: u32,
+    /// Whether a boot of what it runs was confirmed. If its power goes before, it may start with what it
+    /// ran before that.
+    pub(crate) settled: bool,
+    /// How many disks it has lost, with its machine or without.
+    pub(crate) lost: usize,
 }
 
 impl Seen {
@@ -262,6 +267,11 @@ impl World {
             runs: nix::revision(&state.current),
             keeps: kept.and_then(nix::revision),
             boots: state.boots,
+            settled: self.hosts.machine(&name).settled(),
+            lost: self.hosts.applied().get(&name).map_or(0, |applied| {
+                let lost = applied.iter().filter(|applied| **applied == Applied::Lost);
+                lost.count()
+            }),
         })
     }
 

@@ -15,22 +15,28 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// after a minute.
 const SOON: Duration = Duration::from_secs(2 * 60);
 
-/// Deploys the files from the laptop, which must end with `code`.
+/// What a deploy warns where its change did not run in the command's own simulation.
+const UNSIMULATED: &str = "the simulation did not run this change";
+
+/// Deploys the files from the laptop, which must end with `code`, and have run in the simulation.
 pub(crate) async fn deploys(life: &Life, code: u8) -> Result<(), Broken> {
     let ended = life.deploy(LAPTOP, LONG).await;
-    match ended.as_ref().map(|ended| ended.code) {
-        Some(ended) if ended == code => Ok(()),
-        _ => Err(Broken {
-            guarantee: "a_deploy_ends_as_the_hosts_do",
-            why: match ended {
-                Some(ended) => format!(
-                    "it ends with {}, not {code}:\n{}{}",
-                    ended.code, ended.out, ended.err
-                ),
-                None => format!("it does not end in {LONG:?}"),
-            },
-        }),
-    }
+    let ended = ended.ok_or_else(|| Broken {
+        guarantee: "a_deploy_ends_as_the_hosts_do",
+        why: format!("it does not end in {LONG:?}"),
+    })?;
+    let guarantee = if ended.code != code {
+        "a_deploy_ends_as_the_hosts_do"
+    } else if ended.out.contains(UNSIMULATED) {
+        "a_deploy_first_runs_in_the_simulation"
+    } else {
+        return Ok(());
+    };
+    let (ends, out, err) = (ended.code, ended.out, ended.err);
+    Err(Broken {
+        guarantee,
+        why: format!("it ends with {ends}, not {code}, and says:\n{out}{err}"),
+    })
 }
 
 /// Writes `notes` notes to `app`, which must acknowledge each.
@@ -65,7 +71,7 @@ fn a_deploy_first_shows_what_it_changes() {
         let ended = life.deploy(LAPTOP, LONG).await;
         let out = ended.map(|ended| ended.out).unwrap_or_default();
         // A change that does not run in the command's own simulation is deployed all the same.
-        let warned = out.contains("the simulation did not run this change");
+        let warned = out.contains(UNSIMULATED);
         match out.contains("system-vm-2") && !warned {
             true => Ok(()),
             false => Err(Broken {
@@ -103,6 +109,41 @@ fn a_guest_an_app_and_a_name_come_and_go() {
         life.tell("all of it goes");
         life.world.edit(|files| *files = Files::new()).await;
         deploys(life, 0).await?;
+        in_the_end(life).await?;
+        life.tell("the guest comes back");
+        life.world
+            .edit(|files| _ = files.hosts.insert(SPARE.to_owned(), Host::new()))
+            .await;
+        let diff = life.world.command.diff(LAPTOP).await;
+        let new = |line: &str| line.starts_with("+ ") && line.contains("machine spare");
+        assert!(diff.code == 0, "the diff: {diff:?}");
+        assert!(diff.out.lines().any(new), "the guest is new: {diff:?}");
+        deploys(life, 0).await?;
+        in_the_end(life).await
+    });
+}
+
+#[test]
+fn the_power_goes_again_as_a_host_starts() {
+    live(Files::new(), async |life| {
+        deploys(life, 0).await?;
+        let runs = || life.world.seen(VM).and_then(|seen| seen.runs);
+        assert_eq!(runs(), Some(1));
+        life.tell(
+            "the vm loses its power, and again before anything has confirmed that it started",
+        );
+        for _ in 0..2 {
+            life.world.stop(VM).await;
+            life.world.start(VM).await;
+        }
+        assert_eq!(runs(), Some(0), "it falls back, or this shows nothing");
+        let again = async || (runs() == Some(1)).then_some(());
+        let again = life.until(LONG, again).await;
+        again.ok_or_else(|| Broken {
+            guarantee: "a_host_that_fell_back_goes_on_by_itself",
+            why: format!("the vm is {:?}", life.world.seen(VM)),
+        })?;
+        at_any_moment(life).await?;
         in_the_end(life).await
     });
 }
