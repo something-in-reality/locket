@@ -13,7 +13,6 @@ cargo-fuzz = true
 
 [dependencies]
 bytes = "1"
-cloudflare = { path = "../components/infrastructure/cloudflare" }
 edge = { path = "../components/edge" }
 futures = { version = "0.3", default-features = false, features = ["executor", "std"] }
 identity = { path = "../crates/identity" }
@@ -62,13 +61,6 @@ bench = false
 [[bin]]
 name = "proxy"
 path = "fuzz_targets/proxy.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "record-data"
-path = "fuzz_targets/record_data.rs"
 test = false
 doc = false
 bench = false

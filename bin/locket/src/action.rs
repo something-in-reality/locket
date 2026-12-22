@@ -3,10 +3,10 @@
 //! the [`Report`] of how each ended ([`Outcome`]), which renders each outcome once, as it is
 //! recorded, and decides which hosts are followed as failed and how the deploy ends.
 //!
-//! The order is the design's: the machines, the buckets, the records and the accounts; the
-//! declaration is signed, published where the database answered, and sent to each host; each
-//! late zone; the publish, if it did not happen before; each guest's second sending; and the copy to
-//! the builder, which may be such a guest. A failed action stops only the actions that need it.
+//! The order is the design's: the machines and the buckets; the declaration is signed, published
+//! where the database answered, and sent to each host; the publish, if it did not happen before; each
+//! guest's second sending; and the copy to the builder, which may be such a guest. A failed action
+//! stops only the actions that need it.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -18,7 +18,7 @@ use schema::provider::{self, Change};
 
 use crate::Exit;
 use crate::line::Line;
-use crate::plan::{self, Configured, Late, Plan};
+use crate::plan::{self, Configured, Plan};
 
 /// An action of a deploy.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -40,8 +40,6 @@ pub(crate) enum Action {
     Declare,
     /// Sends the declaration to a host.
     Hand(Name),
-    /// Plans a zone once the hosts have the declaration, and applies what was consented.
-    Late(Late),
     /// Copies to the builder the derivation of each build.
     Copy(Name),
     /// Publishes the declaration, unless the database contains it.
@@ -173,8 +171,6 @@ impl Order {
             .iter()
             .map(|host| Step::new(Action::Hand(host.clone()), created(host)));
         steps.extend(hands);
-        let late = plan.late.iter().map(|late| Action::Late(late.clone()));
-        steps.extend(late.map(|action| Step::new(action, [])));
         if signing != Signing::Reserved {
             steps.push(Step::new(Action::Publish, []));
         }
@@ -229,7 +225,7 @@ impl Outcome {
         let failed = |why| {
             Outcome::Failed(Failure::Unapplied {
                 asked: asked.clone(),
-                change: change.clone(),
+                change: Box::new(change.clone()),
                 why,
             })
         };
@@ -269,16 +265,10 @@ pub(crate) enum Failure {
         /// The account.
         asked: Account,
         /// The change.
-        change: Change,
+        change: Box<Change>,
         /// Why it was not applied.
         why: Unapplied,
     },
-    /// The records of a late zone could not be computed from the addresses known.
-    Records(manifest::Error),
-    /// A late zone's provider returned an error instead of its plan.
-    Unplanned(Account, schema::Error),
-    /// A late zone's plan has changes the person did not consent to, which are refused.
-    Unconsented(Account, Vec<Change>),
     /// The derivations could not be copied to a builder.
     Uncopied(Name, anyhow::Error),
 }
@@ -359,7 +349,6 @@ pub(crate) fn started(action: &Action, serial: u64) -> Option<Line> {
         Action::Hand(host) | Action::Rehand(host) => {
             Line::status("Sending", format!("declaration to {host}"))
         }
-        Action::Late(late) => Line::status("Planning", late.asked.to_string()),
         Action::Copy(builder) => Line::status("Copying", format!("derivations to {builder}")),
         Action::Create(_)
         | Action::Apply(..)
@@ -423,7 +412,7 @@ fn failed(failure: &Failure) -> Vec<Line> {
             "failed to create the machine of {host}: no image or credential for it"
         ))],
         Failure::Unapplied { asked, change, why } => {
-            let verb = match change {
+            let verb = match change.as_ref() {
                 Change::Create(_) => "create",
                 Change::Update(_) => "update",
                 Change::Replace(_) => "replace",
@@ -436,22 +425,6 @@ fn failed(failure: &Failure) -> Vec<Line> {
                 Unapplied::Left(_) => vec![error, again()],
                 Unapplied::Refused(_) => vec![error],
             }
-        }
-        Failure::Records(error) => vec![Line::error(format!(
-            "failed to configure DNS records: {error}"
-        ))],
-        Failure::Unplanned(asked, error) => {
-            vec![Line::error(format!("failed to plan {asked}: {error}"))]
-        }
-        Failure::Unconsented(asked, changes) => {
-            let refused = changes.iter().map(|change| {
-                let resource = change.resource();
-                Line::error(format!(
-                    "refused to change {} {} in {asked}: the change was not approved",
-                    resource.kind, resource.name
-                ))
-            });
-            refused.chain([again()]).collect()
         }
         Failure::Uncopied(builder, error) => vec![Line::error(format!(
             "failed to copy derivations to {builder}: {error:#}"
@@ -472,7 +445,7 @@ mod tests {
     use super::{Action, Decision, Failure, Order, Outcome, Report, Signing, Step, Unanswered};
     use crate::Exit;
     use crate::line::Line;
-    use crate::plan::{Configured, Late, Plan, Planned};
+    use crate::plan::{Configured, Plan, Planned};
 
     /// Returns the account `name` of `vendor`.
     fn account(vendor: &'static str, name: &str) -> Account {
@@ -493,8 +466,7 @@ mod tests {
     }
 
     /// Returns the plan of the canonical declaration, with `guest`'s machine created in Google
-    /// Cloud, a bucket and a record created, a change of the GitHub owner, and the zone
-    /// `example.org` asked late.
+    /// Cloud and a bucket created.
     fn plan() -> Plan {
         let planned = |asked, configured, change| Planned {
             asked,
@@ -502,7 +474,6 @@ mod tests {
             plan: Ok(vec![change]),
         };
         let acme = account("google-cloud", "acme");
-        let zone = account("cloudflare", "example.org");
         Plan {
             notes: Vec::new(),
             running: None,
@@ -518,23 +489,8 @@ mod tests {
                     Configured::Buckets(Vec::new()),
                     created("bucket", "backup"),
                 ),
-                planned(
-                    zone.clone(),
-                    Configured::Records(Vec::new()),
-                    created("record", "www.example.org A"),
-                ),
-                planned(
-                    account("github", "owner"),
-                    Configured::Account,
-                    created("repository", "site"),
-                ),
             ],
-            late: vec![Late {
-                asked: zone,
-                consented: BTreeSet::new(),
-            }],
             unaccessed: Vec::new(),
-            unlisted: Vec::new(),
         }
     }
 
@@ -577,21 +533,18 @@ mod tests {
             Action::Image(Platform::Aarch64Linux),
             Action::Create(GUEST),
             apply(1),
-            apply(2),
-            apply(3),
             Action::Sign,
             Action::Declare,
             Action::Hand(CLOUD),
             Action::Hand(GUEST),
             Action::Hand(LAPTOP),
-            Action::Late(plan.late[0].clone()),
             Action::Publish,
             Action::Rehand(CLOUD),
             Action::Copy(GUEST),
         ];
         assert_eq!(actions, expected);
         let stages: Vec<usize> = order.stages().map(<[Step]>::len).collect();
-        assert_eq!(stages, [1, 1, 1, 1, 1, 1, 1, 3, 1, 1, 1, 1]);
+        assert_eq!(stages, [1, 1, 1, 1, 1, 3, 1, 1, 1]);
     }
 
     #[test]
@@ -694,15 +647,15 @@ mod tests {
 
     #[test]
     fn a_change_the_provider_left_fails_with_help_to_deploy_again() {
-        let zone = account("cloudflare", "example.org");
-        let created = created("record", "www.example.org A");
+        let acme = account("google-cloud", "acme");
+        let created = created("bucket", "backup");
         let reason = "the account changed since the plan was approved".to_owned();
-        let left = Outcome::applied(&zone, &created, Ok(provider::Outcome::Left(reason)));
+        let left = Outcome::applied(&acme, &created, Ok(provider::Outcome::Left(reason)));
         let lines = Report::default().record(Action::Apply(0, created), left);
         let expected = [
             Line::error(
-                "failed to create record www.example.org A in cloudflare example.org: the account \
-                 changed since the plan was approved",
+                "failed to create bucket backup in google-cloud acme: the account changed since the \
+                 plan was approved",
             ),
             Line::help("run `locket deploy` again"),
         ];

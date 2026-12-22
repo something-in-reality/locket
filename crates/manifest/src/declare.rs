@@ -8,10 +8,10 @@ use p256::pkcs8::{EncodePrivateKey as _, LineEnding};
 use schema::certificate::Certificate;
 use schema::connection::{Connections, Names};
 use schema::declaration::{self, Declaration, Item};
+use schema::dns::{Kind, Record};
 use schema::edge::{self, Table};
 use schema::interface::{self, builder::STORE};
 use schema::nix::{PublicKey, SIGNER, Switch};
-use schema::provider::dns::Kind;
 use schema::provider::{bucket, machine};
 use schema::secrets::ITEM;
 use schema::{
@@ -66,9 +66,8 @@ struct Writer {
 }
 
 /// Returns the components that the operator's kernel runs, each at the operator's site. These
-/// are each component of `release` that lists `command`, and each that lists `account` if
-/// `locket` has an account of the vendor it is named after; the declaration lists each
-/// of them there too. A component receives its vendor's token from `tokens` as its setting
+/// are each component of `release` that lists `command`; the declaration lists each of them there
+/// too. A component receives its vendor's token from `tokens` as its setting
 /// `token`, which no declaration contains.
 ///
 /// # Errors
@@ -76,14 +75,12 @@ struct Writer {
 /// Returns [`Error::Settled`] for a setting that the kernel provides, and
 /// [`Error::Unconnectable`] for a component that cannot be connected for what it calls.
 pub fn command(
-    locket: &Locket,
     release: &BTreeMap<Name, Definition>,
     tokens: &BTreeMap<Name, String>,
 ) -> Result<BTreeMap<Name, declaration::Component>, Error> {
-    let accounts = accounts(locket);
     let mut command = native::components(&[], &[]);
     for (name, definition) in release {
-        if !commands(&accounts, name, definition) {
+        if !commands(definition) {
             continue;
         }
         let mut values = definition.component.settings.clone();
@@ -137,12 +134,9 @@ fn users(components: &BTreeMap<Name, declaration::Component>) -> Connections {
     })
 }
 
-/// Returns whether the component `name` of the release, defined by `definition`, runs in the
-/// operator's kernel. It does if it lists `command`, or if it lists `account` and `accounts` has
-/// an account of its vendor.
-fn commands(accounts: &BTreeSet<Account>, name: &Name, definition: &Definition) -> bool {
-    let runs = &definition.component.runs;
-    runs.lists(Place::Command) || (runs.lists(Place::Account) && provides(accounts, name))
+/// Returns whether a component of the release, defined by `definition`, runs in the operator's kernel.
+fn commands(definition: &Definition) -> bool {
+    definition.component.runs.lists(Place::Command)
 }
 
 /// Returns whether the component `name` is the provider of one of `accounts`.
@@ -173,8 +167,8 @@ pub(crate) fn placements(
         .iter()
         .map(|(component, definition)| {
             let runs = &definition.component.runs;
-            let provider = runs.lists(Place::Account) && provides(&accounts, component);
-            let builder = provider || runs.lists(Place::Builder);
+            let maker = runs.lists(Place::Account) && provides(&accounts, component);
+            let builder = maker || runs.lists(Place::Builder);
             let hosts = locket.hosts.iter().filter(|(name, host)| {
                 runs.lists(Place::Class(Class::from(host.platform)))
                     || (builder && locket.builder.as_ref() == Some(name))
@@ -266,11 +260,33 @@ impl Manifest<'_> {
             },
             edges: locket.edge.iter().cloned().collect(),
             users: users(&components),
+            accounts: BTreeMap::new(),
             components,
             topics,
         };
         let table = Table::of(&declaration)?;
         certify(&mut declaration, &table, &seed, (release, &placements));
+        for Account {
+            vendor,
+            name,
+            settings,
+        } in accounts(locket)
+        {
+            let vendor = declaration.accounts.entry(vendor).or_default();
+            vendor.insert(name, settings);
+        }
+        for (file, token) in opened {
+            let SecretFile::Token { vendor } = file else {
+                continue;
+            };
+            let Some(maker) = declaration.components.get_mut(vendor) else {
+                continue;
+            };
+            for host in maker.hosts.clone() {
+                let sealed = Item::seal(&seed.child(&host), vendor, setting::TOKEN, token);
+                seal(maker, setting::TOKEN.to_owned(), host, sealed);
+            }
+        }
         defined_topics(&declaration)?;
         notes.sort();
         Ok(Declared {
@@ -294,16 +310,12 @@ impl Manifest<'_> {
     /// `component`.
     fn components(&self, placements: &BTreeMap<Name, Vec<Name>>) -> Result<Components, Error> {
         let locket = &self.files.locket;
-        let accounts = accounts(locket);
         let natives = native::components(&[], &[]);
         let mut topics: BTreeMap<TopicName, Retention> = schema::retention().into_iter().collect();
         let mut components = BTreeMap::new();
         let mut serving = Vec::new();
         for (name, definition) in self.release {
-            let placed = (
-                placements[name].clone(),
-                commands(&accounts, name, definition),
-            );
+            let placed = (placements[name].clone(), commands(definition));
             if placed == (Vec::new(), false) {
                 continue;
             }
@@ -466,8 +478,7 @@ impl Providers<'_> {
         vendor: &Name,
         account: &str,
     ) -> Result<Account, Error> {
-        let commanded = (self.release.get(vendor))
-            .is_some_and(|definition| commands(&self.accounts, vendor, definition));
+        let commanded = self.release.get(vendor).is_some_and(commands);
         let placed = (self.placements.get(vendor)).is_some_and(|hosts| !hosts.is_empty());
         if !commanded && !placed {
             return Err(Error::Unprovided {
@@ -573,6 +584,9 @@ fn hosts(
             machine,
             serve: evaluation
                 .map(|evaluation| evaluation.serve.clone())
+                .unwrap_or_default(),
+            records: evaluation
+                .map(|evaluation| evaluation.hostnames.clone())
                 .unwrap_or_default(),
             egress: evaluation
                 .map(|evaluation| evaluation.egress.clone())
@@ -873,10 +887,10 @@ fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Resu
             });
         }
     }
-    let mut records = (evaluations.values()).flat_map(|evaluation| evaluation.records());
-    let addressed = records.find(|(name, record)| {
-        matches!(record.kind, Kind::A | Kind::Aaaa) && served.contains(name)
-    });
+    let mut hostnames = (evaluations.values()).flat_map(|evaluation| &evaluation.hostnames);
+    let addressed = |record: &Record| matches!(record.kind, Kind::A | Kind::Aaaa);
+    let addressed =
+        hostnames.find(|(name, records)| served.contains(name) && records.iter().any(addressed));
     match addressed {
         Some((name, _)) => Err(Error::Addressed(name.clone())),
         None => Ok(()),
@@ -958,15 +972,18 @@ mod tests {
     use p256::pkcs8::DecodePrivateKey as _;
     use schema::connection::{Connections, Names, STATE};
     use schema::declaration::{self, Declaration, Item, Platform, World};
+    use schema::dns::{Kind, Record};
     use schema::edge::{self, ACCOUNT_KEY, Conflict, Table, certificate_key};
     use schema::interface;
     use schema::interface::database::{READ, WRITE};
     use schema::kernel::Status;
     use schema::provider::bucket::BucketAccess;
-    use schema::provider::dns::Kind;
     use schema::provider::machine::Ports;
     use schema::secrets::{ITEM, Secrets};
-    use schema::{Event as _, Hostname, Interface, Name, OPERATOR, Retention, TopicName, native};
+    use schema::{
+        Event as _, Hostname, Interface, Name, OPERATOR, Retention, TopicName, native, setting,
+    };
+    use zeroize::Zeroizing;
 
     use proptest::collection::{btree_set, vec};
     use proptest::prelude::*;
@@ -1434,6 +1451,7 @@ mod tests {
             system: None,
             machine: None,
             serve: BTreeMap::new(),
+            records: BTreeMap::new(),
             egress: BTreeMap::new(),
             users: BTreeSet::from(["alice".parse().expect("a user")]),
         };
@@ -1482,7 +1500,7 @@ mod tests {
             .filter_map(|secret| match &secret.source {
                 Source::Sealed(file) => {
                     let value = format!("{}-value", secret.path);
-                    Some((file.clone(), zeroize::Zeroizing::new(value.into_bytes())))
+                    Some((file.clone(), Zeroizing::new(value.into_bytes())))
                 }
                 Source::Derived(_) => None,
             })
@@ -1600,43 +1618,53 @@ mod tests {
     }
 
     #[test]
-    fn the_commands_kernel_runs_each_accounts_provider() {
-        let mut fixture = Fixture::new();
-        let deployer = Name::from_static("deployer");
-        let definition = Definition {
-            world: World::default(),
-            nameless: BTreeSet::new(),
-            component: "memory = \"1 MiB\"\nruns = [\"command\"]\n"
-                .parse()
-                .expect("its file"),
-        };
-        fixture.release.insert(deployer.clone(), definition);
-        let tokens = BTreeMap::from([
-            (CLOUDFLARE, "cloudflare-token".to_owned()),
-            (GOOGLE_CLOUD, "google-token".to_owned()),
-        ]);
-        let run = command(&fixture.files.locket, &fixture.release, &tokens).expect("the command's");
-        let token = |name: &Name| {
-            run[name]
-                .instance
-                .settings
-                .get(schema::setting::TOKEN)
-                .map(String::as_str)
-        };
+    fn the_builder_makes_each_vendors_accounts() {
+        let fixture = Fixture::new();
+        let declaration = fixture.declaration();
+        let cloudflare = &declaration.components[&CLOUDFLARE];
         assert_eq!(
-            run.keys().collect::<Vec<_>>(),
-            [&CLOUDFLARE, &deployer, &EDGE, &GOOGLE_CLOUD]
+            (&cloudflare.hosts, cloudflare.operator),
+            (&vec![ARM], false)
         );
-        assert_eq!(token(&CLOUDFLARE), Some("cloudflare-token"));
-        assert_eq!(token(&GOOGLE_CLOUD), Some("google-token"));
-        assert_eq!(token(&deployer), None);
+        let accounts = &declaration.accounts;
+        assert_eq!(
+            accounts.keys().collect::<Vec<_>>(),
+            [&CLOUDFLARE, &GOOGLE_CLOUD]
+        );
+        assert!(accounts[&CLOUDFLARE].contains_key(HOSTNAME.as_str()));
+        let github = Name::from_static("github");
+        assert!(!declaration.components.contains_key(&github));
+    }
+
+    #[test]
+    fn a_vendors_token_opens_for_its_maker_alone() {
+        let fixture = Fixture::new();
+        let file = SecretFile::Token { vendor: CLOUDFLARE };
+        let opened = BTreeMap::from([(file, Zeroizing::new(b"cloudflare-token".to_vec()))]);
+        let declared = fixture.manifest().declare(&fixture.root, &opened);
+        let declaration = declared.expect("the declaration").declaration;
+        let sealing = (declaration.components.iter())
+            .filter(|(_, component)| component.sealed.contains_key(setting::TOKEN));
+        assert_eq!(
+            sealing.map(|(name, _)| name).collect::<Vec<_>>(),
+            [&CLOUDFLARE]
+        );
+        let sealed = &declaration.components[&CLOUDFLARE].sealed[setting::TOKEN].0;
+        assert_eq!(sealed.keys().collect::<Vec<_>>(), [&ARM]);
+        let token = Item::open(
+            &fixture.seed(&ARM),
+            &CLOUDFLARE,
+            setting::TOKEN,
+            &sealed[&ARM],
+        );
+        assert_eq!(*token.expect("its maker"), b"cloudflare-token");
     }
 
     #[test]
     fn the_declaration_lists_each_component_the_command_runs_at_the_operators_site() {
         let fixture = Fixture::new();
-        let tokens = BTreeMap::from([(CLOUDFLARE, "cloudflare-token".to_owned())]);
-        let run = command(&fixture.files.locket, &fixture.release, &tokens).expect("the command's");
+        let tokens = BTreeMap::from([(GOOGLE_CLOUD, "google-token".to_owned())]);
+        let run = command(&fixture.release, &tokens).expect("the command's");
         let declaration = fixture.declaration();
         let operators: Vec<&Name> = (declaration.components.iter())
             .filter(|(_, component)| component.operator)
@@ -1653,10 +1681,7 @@ mod tests {
                 (&declared.world, &declared.connections),
                 (&run.world, &run.connections)
             );
-            assert!(
-                !declared.settings.contains_key(schema::setting::TOKEN),
-                "`{name}`"
-            );
+            assert!(!declared.settings.contains_key(setting::TOKEN), "`{name}`");
         }
         assert!(!declaration.components[&SITE].operator);
     }

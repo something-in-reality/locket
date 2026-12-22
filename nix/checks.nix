@@ -153,9 +153,8 @@ in
           let
             got = map (file: (configured file).success) [
               { colour = "blue"; }
-              { accounts.github.acme.repository.colour = "blue"; }
-              { accounts.github.acme.repositories.site.colour = "blue"; }
-              { accounts.cloudflare."example.org".bot-management.colour = "blue"; }
+              { accounts.github.acme.colour = "blue"; }
+              { accounts.cloudflare."example.org".colour = "blue"; }
               {
                 hosts.cloud = {
                   platform = "aarch64-linux";
@@ -187,7 +186,7 @@ in
             ];
           in
           {
-            holds = got == lib.replicate 7 false;
+            holds = got == lib.replicate 6 false;
             inherit got;
           };
         "a machine is made by one vendor, and an app has a host" =

@@ -2,14 +2,11 @@
 //! providers' changes it applies after consent.
 //!
 //! A plan contains the declaration's changes from the one the hosts run, every connection, each
-//! provider's plan for the resources the files configure in its accounts, each zone asked only
-//! after the declaration is sent ([`Late`]), with what the person consents to it changing, and
-//! each store path a builder will build. The plan's [`Display`](fmt::Display) output is what the
-//! person reads.
+//! provider's plan for the machines and buckets the files configure in its accounts, and each store
+//! path a builder will build. The plan's [`Display`](fmt::Display) output is what the person reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::net::IpAddr;
 
 use anyhow::Result;
 use bytes::Bytes;
@@ -21,10 +18,10 @@ use schema::Request;
 use schema::connection::{Connections, Names, ROOT};
 use schema::declaration::{Built, Component, Declaration, Forward, Host, Platform, Source};
 use schema::interface::filesystem::PREOPENS;
-use schema::interface::infrastructure::{ACCOUNT, BUCKET, MACHINE};
+use schema::interface::infrastructure::{BUCKET, MACHINE};
 use schema::interface::kernel::PROGRAMS;
 use schema::native::KERNEL;
-use schema::provider::{self, Change, Resources, Update, bucket, dns, machine};
+use schema::provider::{self, Change, Resources, Update, bucket, machine};
 use schema::{Interface, Name, Retention};
 use serde::Serialize;
 
@@ -56,10 +53,6 @@ pub(crate) enum Configured {
     Machines(Vec<machine::Machine>),
     /// Its buckets, through `bucket`.
     Buckets(Vec<bucket::Bucket>),
-    /// A zone's records, through `dns`.
-    Records(Vec<dns::Record>),
-    /// What the account's settings configure, through `account`.
-    Account,
 }
 
 /// An account's plan for the resources configured in it, or the error its provider returned
@@ -112,8 +105,6 @@ impl Providers<'_> {
             let plan = match configured.clone() {
                 Configured::Machines(machines) => self.ask(&asked, &machines.plan(account)).await,
                 Configured::Buckets(buckets) => self.ask(&asked, &buckets.plan(account)).await,
-                Configured::Records(records) => self.ask(&asked, &records.plan(account)).await,
-                Configured::Account => self.ask(&asked, &().plan(account)).await,
             };
             plans.push(Planned {
                 asked,
@@ -189,33 +180,6 @@ impl Providers<'_> {
         (accessed, unaccessed)
     }
 
-    /// Returns the addresses of each host whose machine is listed by one of the accounts in
-    /// `asked`, and each account whose listing failed, with the error.
-    pub(crate) async fn listed<'a>(
-        &self,
-        asked: impl Iterator<Item = &'a Account>,
-    ) -> (BTreeMap<Name, Vec<IpAddr>>, Vec<(Account, schema::Error)>) {
-        let mut addresses = BTreeMap::new();
-        let mut unlisted = Vec::new();
-        for asked in asked {
-            let request = machine::Machines {
-                account: asked.provided(),
-            };
-            match self.ask(asked, &request).await {
-                Ok(machines) => {
-                    let found = machines.into_iter().filter_map(|machine| {
-                        let addresses = machine.external.iter().chain(&machine.internal);
-                        let addresses = addresses.filter_map(|address| address.parse().ok());
-                        Some((machine.host.parse().ok()?, addresses.collect()))
-                    });
-                    addresses.extend(found);
-                }
-                Err(error) => unlisted.push((asked.clone(), error)),
-            }
-        }
-        (addresses, unlisted)
-    }
-
     /// Asks the provider of `planned`'s account to plan again and apply `change`, which creates
     /// no machine, and returns its answer.
     pub(crate) async fn apply(
@@ -234,10 +198,6 @@ impl Providers<'_> {
             Configured::Buckets(buckets) => {
                 self.ask(asked, &buckets.apply(account, consented)).await
             }
-            Configured::Records(records) => {
-                self.ask(asked, &records.apply(account, consented)).await
-            }
-            Configured::Account => self.ask(asked, &().apply(account, consented)).await,
         }
     }
 
@@ -266,50 +226,6 @@ impl Providers<'_> {
     }
 }
 
-/// A zone asked for its plan only after the declaration is sent to the hosts: a zone with a name
-/// that points at an edge whose addresses are not yet known. The person consents to the records
-/// it names, and its plan may create or update those and change nothing else.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Late {
-    /// The account.
-    pub(crate) asked: Account,
-    /// The owner names of the records its plan may create or update.
-    pub(crate) consented: BTreeSet<String>,
-}
-
-impl Late {
-    /// Returns each change of `plan` that the person did not consent to: any but creating or
-    /// updating a record whose owner name, before the space and its type, is in
-    /// [`consented`](Late::consented).
-    #[must_use]
-    pub(crate) fn unconsented<'a>(&self, plan: &'a [Change]) -> Vec<&'a Change> {
-        let named = |name: &str| {
-            let owner = name.split_once(' ').map_or(name, |(owner, _)| owner);
-            self.consented.contains(owner)
-        };
-        let consented = |change: &&Change| match change {
-            Change::Create(resource) | Change::Update(Update { to: resource, .. }) => {
-                named(&resource.name)
-            }
-            Change::Replace(_) | Change::Delete(_) => false,
-        };
-        plan.iter().filter(|change| !consented(change)).collect()
-    }
-}
-
-/// Returns each host's known addresses. Addresses from its machine's provider in `listed` take
-/// precedence over those from its kernel's response to the declaration in `answered`, which take
-/// precedence over those from its kernel's status in `reported`.
-pub(crate) fn addresses(
-    reported: &BTreeMap<Name, Vec<IpAddr>>,
-    answered: &BTreeMap<Name, Vec<IpAddr>>,
-    listed: &BTreeMap<Name, Vec<IpAddr>>,
-) -> BTreeMap<Name, Vec<IpAddr>> {
-    let layers = [reported, answered, listed].into_iter().flatten();
-    let layers = layers.map(|(host, addresses)| (host.clone(), addresses.clone()));
-    layers.collect()
-}
-
 /// The changes a deploy will make, shown to the person before consent.
 #[derive(Debug, Clone)]
 pub(crate) struct Plan {
@@ -319,29 +235,21 @@ pub(crate) struct Plan {
     pub(crate) running: Option<Declaration>,
     /// The new declaration.
     pub(crate) declaration: Declaration,
-    /// Each provider's plan, in the order they are applied: the machines', the buckets', each
-    /// zone's records', then the accounts'.
+    /// Each provider's plan, in the order they are applied: the machines', then the buckets'.
     pub(crate) planned: Vec<Planned>,
-    /// Each zone with a name that points at an edge whose addresses are not yet known, asked
-    /// once the hosts have received the declaration and their addresses are known.
-    pub(crate) late: Vec<Late>,
     /// Each account whose provider returned an error for its buckets' access, with the error.
     pub(crate) unaccessed: Vec<(Account, schema::Error)>,
-    /// Each account whose machines could not be listed, with the error.
-    pub(crate) unlisted: Vec<(Account, schema::Error)>,
 }
 
 impl Plan {
     /// Returns the plan for the files `prepared` and the state `observed`, with the root key
-    /// `root`, asking each provider through `providers`, except each zone that is [`Late`]: one
-    /// with a name that points at an edge whose machine the plan creates or whose addresses are
-    /// not known.
+    /// `root`, asking each provider through `providers`.
     ///
     /// # Errors
     ///
     /// Returns [`Refusal::Manifest`] before any provider is asked if the files do not continue
     /// the database's history ([`Locket::continues`](manifest::Locket::continues)), and if the
-    /// hostnames' records are rejected, or the buckets' access does not complete the declaration.
+    /// buckets' access does not complete the declaration.
     pub(crate) async fn ask(
         providers: Providers<'_>,
         root: &Seed<Root>,
@@ -357,56 +265,19 @@ impl Plan {
         let machines = providers
             .plan(Providers::of(machines, Configured::Machines))
             .await;
-        let (listed, unlisted) = providers
-            .listed(machines.iter().map(|planned| &planned.asked))
-            .await;
-        let addresses = addresses(&observed.addresses(), &BTreeMap::new(), &listed);
-        let unaddressed = (declared.hosts())
-            .filter(|host| addresses.get(*host).is_none_or(Vec::is_empty))
-            .cloned();
-        let awaited: BTreeSet<Name> = creates(&machines).into_keys().chain(unaddressed).collect();
-        let addressed =
-            (prepared.manifest().records(&addresses, &awaited)).map_err(Refusal::Manifest)?;
-        let pending = |zone: &Account| -> Vec<String> {
-            let pending = addressed.pending.iter();
-            let pending = pending
-                .filter(|pending| pending.vendor == zone.vendor && pending.account == zone.name);
-            pending.map(|pending| pending.name.to_string()).collect()
-        };
-        let (late, ready): (Vec<_>, Vec<_>) = (addressed.records.clone())
-            .into_iter()
-            .partition(|(zone, _)| !pending(zone).is_empty());
-        let late = late.into_iter().map(|(asked, records)| {
-            let names = pending(&asked).into_iter();
-            let names = names.chain(records.into_iter().map(|record| record.name));
-            Late {
-                consented: names.collect(),
-                asked,
-            }
-        });
-        let records = providers
-            .plan(Providers::of(ready, Configured::Records))
-            .await;
         let configured = providers.configured(&BUCKET, &declared.buckets);
         let buckets = providers
             .plan(Providers::of(configured, Configured::Buckets))
             .await;
         let (mut declaration, unaccessed) = providers.declaration(root, declared).await?;
         declaration.serial = (observed.declaration()).map_or(1, |running| running.serial + 1);
-        let accounted = accounts(providers.command, providers.accounts, &ACCOUNT);
-        let accounted = accounted
-            .into_iter()
-            .map(|asked| (asked, Configured::Account));
-        let accounts = providers.plan(accounted.collect()).await;
-        let planned = [machines, buckets, records, accounts].into_iter().flatten();
+        let planned = [machines, buckets].into_iter().flatten();
         Ok(Plan {
             notes: declared.notes.clone(),
             running: observed.declaration().cloned(),
             declaration,
             planned: planned.collect(),
-            late: late.collect(),
             unaccessed,
-            unlisted,
         })
     }
 
@@ -441,8 +312,7 @@ impl Plan {
             .is_some_and(|running| same(running, &self.declaration))
     }
 
-    /// Returns whether the plan changes anything: the declaration, or a provider's account now
-    /// or after the declaration is sent.
+    /// Returns whether the plan changes anything: the declaration, or a provider's account.
     #[must_use]
     pub(crate) fn changes(&self) -> bool {
         self.declares()
@@ -450,16 +320,12 @@ impl Plan {
                 .planned
                 .iter()
                 .any(|planned| !planned.changes().is_empty())
-            || (self.late.iter()).any(|late| !late.consented.is_empty())
     }
 
-    /// Returns whether a provider failed to return a plan, a bucket access, or a list of its
-    /// machines.
+    /// Returns whether a provider failed to return a plan or a bucket's access.
     #[must_use]
     pub(crate) fn failed(&self) -> bool {
-        !self.unlisted.is_empty()
-            || !self.unaccessed.is_empty()
-            || self.planned.iter().any(|planned| planned.plan.is_err())
+        !self.unaccessed.is_empty() || self.planned.iter().any(|planned| planned.plan.is_err())
     }
 
     /// Returns the confirmation question for the plan, naming each machine it deletes or
@@ -489,8 +355,7 @@ impl Plan {
 impl fmt::Display for Plan {
     /// Writes the plan, one item per line: the notes from the files, a warning for each component
     /// newly connected for its hosts' programs or files, the declaration's changes and every
-    /// connection, each provider's changes or its error, each late zone with what it may create or
-    /// update, and each store path a builder will build.
+    /// connection, each provider's changes or its error, and each store path a builder will build.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut lines: Vec<Line> = self
             .notes
@@ -499,23 +364,10 @@ impl fmt::Display for Plan {
             .collect();
         lines.extend(unconfined(self.running.as_ref(), &self.declaration));
         lines.extend(changes(self.running.as_ref(), &self.declaration));
-        lines.extend(self.unlisted.iter().map(|(asked, error)| {
-            Line::error(format!("failed to list machines in {asked}: {error}"))
-        }));
         lines.extend(self.unaccessed.iter().map(|(asked, error)| {
             Line::error(format!("failed to get bucket access in {asked}: {error}"))
         }));
         lines.extend(self.planned.iter().flat_map(planned));
-        let late = self.late.iter();
-        lines.extend(late.filter(|late| !late.consented.is_empty()).map(|late| {
-            let names: Vec<&str> = late.consented.iter().map(String::as_str).collect();
-            let text = format!(
-                "{}: {} (planned after the hosts receive the declaration)",
-                late.asked,
-                names.join(", ")
-            );
-            Line::change(Mark::New, text)
-        }));
         lines.extend(builds(self.running.as_ref(), &self.declaration));
         for line in lines {
             writeln!(f, "{line}")?;
@@ -692,6 +544,7 @@ fn unconfined(running: Option<&Declaration>, declaration: &Declaration) -> Vec<L
 enum Kind {
     Host,
     Component,
+    Account,
     Topic,
     /// The hosts that a part of the locket runs on, or where bodies are kept.
     Place,
@@ -706,6 +559,7 @@ impl Kind {
         match self {
             Kind::Host => Some("host"),
             Kind::Component => Some("component"),
+            Kind::Account => Some("account"),
             Kind::Topic => Some("topic"),
             Kind::Place => None,
             Kind::Hostname => Some("hostname"),
@@ -732,9 +586,9 @@ impl Part {
     }
 }
 
-/// Returns each part of `declaration` that a plan shows, by kind and name: each host, component
-/// and topic; the hosts of the database, the builders and the edges, and where bodies are kept; each
-/// hostname a
+/// Returns each part of `declaration` that a plan shows, by kind and name: each host, component,
+/// account of a vendor and topic; the hosts of the database, the builders and the edges, and where
+/// bodies are kept; each hostname a
 /// host serves, named with its host; and the connections of each WebAssembly component.
 fn parts(declaration: &Declaration) -> BTreeMap<(Kind, String), Part> {
     let mut parts = BTreeMap::new();
@@ -761,6 +615,15 @@ fn parts(declaration: &Declaration) -> BTreeMap<(Kind, String), Part> {
         if component.instance.source != Source::Native {
             let connections = Part::text(connected(&component.instance.connections));
             parts.insert((Kind::Connections, name.to_string()), connections);
+        }
+    }
+    for (vendor, accounts) in &declaration.accounts {
+        for (name, settings) in accounts {
+            let part = Part {
+                text: settings.clone(),
+                fields: serde_json::from_str(settings).unwrap_or_default(),
+            };
+            parts.insert((Kind::Account, format!("{vendor} {name}")), part);
         }
     }
     for (topic, kept) in &declaration.topics {
@@ -868,23 +731,18 @@ fn connected(connections: &Connections) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
-    use std::net::IpAddr;
+    use std::collections::BTreeSet;
 
-    use manifest::Account;
     use schema::Name;
     use schema::connection::{Connections, Names};
     use schema::interface::database::WRITE;
     use schema::interface::filesystem::PREOPENS;
     use schema::interface::kernel::PROGRAMS;
     use schema::interface::sockets::TYPES;
-    use schema::kernel::Status;
     use schema::native::{DATABASE, KERNEL};
-    use schema::provider::{Change, Resource, Update};
-    use schema::test::{CLOUD, GUEST, LAPTOP, SITE};
+    use schema::test::{GUEST, LAPTOP, SITE};
 
-    use super::{Late, addresses, changes, connected, unconfined};
-    use crate::deploy::Observed;
+    use super::{changes, connected, unconfined};
     use crate::line::{Line, Mark};
 
     #[test]
@@ -926,8 +784,14 @@ mod tests {
 
     #[test]
     fn the_declarations_diff_names_each_changed_field_and_part() {
-        let running = schema::test::declaration();
+        let account = |settings: &str| {
+            let zone = [("example.org".to_owned(), settings.to_owned())];
+            [(Name::from_static("cloudflare"), zone.into())].into()
+        };
+        let mut running = schema::test::declaration();
+        running.accounts = account(r#"{"bot-management":{},"settings":{"ssl":"full"}}"#);
         let mut declaration = running.clone();
+        declaration.accounts = account(r#"{"bot-management":{},"settings":{"ssl":"strict"}}"#);
         let guest = declaration.hosts.get_mut(&GUEST).expect("guest");
         guest.system = None;
         declaration.builder.host = LAPTOP;
@@ -937,71 +801,9 @@ mod tests {
             .collect();
         let expected = [
             Line::change(Mark::Change, "host guest: system"),
+            Line::change(Mark::Change, "account cloudflare example.org: settings"),
             Line::change(Mark::Change, "builder: laptop"),
         ];
         assert_eq!(changed, expected.iter().collect::<Vec<_>>());
-    }
-
-    #[test]
-    fn a_late_plan_creates_or_updates_only_what_was_consented() {
-        let late = Late {
-            asked: Account {
-                vendor: Name::from_static("cloudflare"),
-                name: "example.org".to_owned(),
-                settings: "{}".to_owned(),
-            },
-            consented: BTreeSet::from(["www.example.org".to_owned()]),
-        };
-        let record = |name: &str| Resource {
-            kind: "record".to_owned(),
-            name: name.to_owned(),
-            state: "192.0.2.1".to_owned(),
-        };
-        let created = Change::Create(record("www.example.org A"));
-        let other = Change::Create(record("mail.example.org A"));
-        let updated = Change::Update(Update {
-            from: record("www.example.org AAAA"),
-            to: record("www.example.org AAAA"),
-        });
-        let deleted = Change::Delete(record("www.example.org A"));
-        let plan = [created, other.clone(), updated, deleted.clone()];
-        assert_eq!(late.unconsented(&plan), [&other, &deleted]);
-    }
-
-    #[test]
-    fn a_hosts_addresses_are_its_providers_listing_over_its_hands_answer_over_its_status() {
-        let declaration = schema::test::declaration();
-        let status = |host: &Name, address: &str| -> (Name, Status) {
-            let address: IpAddr = address.parse().expect("an address");
-            let status = Status {
-                addresses: BTreeSet::from([address]),
-                ..schema::test::status(&declaration, host)
-            };
-            (host.clone(), status)
-        };
-        let observed = Observed {
-            running: None,
-            serials: BTreeMap::new(),
-            statuses: BTreeMap::from([
-                status(&CLOUD, "203.0.113.7"),
-                status(&GUEST, "2001:db8::2"),
-                status(&LAPTOP, "198.51.100.3"),
-            ]),
-            switches: BTreeMap::new(),
-            rejected: false,
-        };
-        let ip = |address: &str| -> IpAddr { address.parse().expect("an address") };
-        let answered = BTreeMap::from([
-            (CLOUD, vec![ip("203.0.113.8")]),
-            (GUEST, vec![ip("2001:db8::3")]),
-        ]);
-        let listed = BTreeMap::from([(CLOUD, vec![ip("203.0.113.9")])]);
-        let expected = BTreeMap::from([
-            (CLOUD, vec![ip("203.0.113.9")]),
-            (GUEST, vec![ip("2001:db8::3")]),
-            (LAPTOP, vec![ip("198.51.100.3")]),
-        ]);
-        let addresses = addresses(&observed.addresses(), &answered, &listed);
-        assert_eq!(addresses, expected);
     }
 }

@@ -11,7 +11,7 @@ use schema::Name;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Cloudflare, Github, Google, Zone, last};
+use super::{Cloudflare, Github, Google, Owner, Zone, last};
 
 /// A vendor's response to a `GET` request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +91,13 @@ impl Cloudflare {
         }
     }
 
+    /// Adds the zone `name`, with nothing in it, unless the account has it.
+    pub(crate) fn open(&mut self, name: &str) {
+        if self.zones.values().all(|zone| zone.name != name) {
+            self.zones.insert(name.to_owned(), Zone::new(name));
+        }
+    }
+
     /// Adds what `body` contains, the API's response for `path`. Returns whether the account
     /// models it.
     fn enter(&mut self, path: &[&str], body: &Value) -> bool {
@@ -136,6 +143,16 @@ impl Github {
             owners: BTreeMap::new(),
             ..Github::default()
         }
+    }
+
+    /// Adds the organization `login`, with nothing in it, unless GitHub has an owner of that login.
+    pub(crate) fn open(&mut self, login: &str) {
+        self.owners
+            .entry(login.to_owned())
+            .or_insert_with(|| Owner {
+                organization: Some(json!({ "login": login })),
+                ..Owner::default()
+            });
     }
 
     /// Adds what `body` contains, the API's response for `path` with the query `query`. Returns

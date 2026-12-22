@@ -17,10 +17,10 @@ interface types {
 
     /// A resource an account holds, as a plan shows it.
     record %resource {
-        /// Its kind, in the vendor's terms: `machine`, `record`, `bucket`, `setting`, `member`.
+        /// Its kind, in the vendor's terms: `machine`, `bucket`.
         kind: string,
 
-        /// Its name in the account, unique within its kind: `forge`, `www.example.org A`, `ssl`.
+        /// Its name in the account, unique within its kind: `forge`.
         name: string,
 
         /// Its state as it exists or is configured, as the vendor writes it: `"strict"`.
@@ -118,51 +118,6 @@ interface types {
 
         /// The internal address the account assigned it, where it has one.
         internal: option<string>,
-    }
-
-    // `dns`: a DNS record.
-
-    /// The type of a DNS record.
-    enum kind {
-        /// `A`.
-        a,
-
-        /// `AAAA`.
-        aaaa,
-
-        /// `CAA`.
-        caa,
-
-        /// `CNAME`.
-        cname,
-
-        /// `MX`.
-        mx,
-
-        /// `NS`.
-        ns,
-
-        /// `SRV`.
-        srv,
-
-        /// `TLSA`.
-        tlsa,
-
-        /// `TXT`.
-        txt,
-    }
-
-    /// A DNS record.
-    record %record {
-        /// The record's owner name, with no trailing dot: `mail.example.com`.
-        name: string,
-
-        /// Its type.
-        kind: kind,
-
-        /// Its data in the type's presentation format (RFC 1035 section 5.1): an `MX` record's
-        /// is `10 mail.example.com`, a `TXT` record's its text.
-        value: string,
     }
 
     // `bucket`: a bucket a host's services or the database write, and what they write it with.
@@ -269,24 +224,6 @@ interface machine {
     machines: async func(account: account) -> result<list<existing>, error>;
 }
 
-/// The DNS records of the locket's hostnames in a zone, which a provider publishes in its account:
-/// plan, then apply each change.
-///
-/// A provider changes only what it created for this locket.
-interface dns {
-    use locket:kernel/types@3.0.0.{error};
-    use types.{account, change, outcome, %record};
-
-    /// Reads what the zone `account` holds and returns the changes that make it hold `records`:
-    /// every record configured, and none the provider created for this locket that is not.
-    /// Returns none where it holds what is configured.
-    plan: async func(account: account, records: list<%record>) -> result<list<change>, error>;
-
-    /// Plans `records` again and makes `consented` where the plan holds it as consented; answers
-    /// `left` where it does not.
-    apply: async func(account: account, records: list<%record>, consented: change) -> result<outcome, error>;
-}
-
 /// The buckets of object storage a provider creates in its account for hosts' services: plan,
 /// then apply each change.
 ///
@@ -305,20 +242,4 @@ interface bucket {
 
     /// Returns what each writer of each of `buckets` needs to write it.
     access: async func(account: account, buckets: list<bucket>) -> result<list<bucket-access>, error>;
-}
-
-/// A vendor's account, kept in the state its settings configure: plan, then apply each change.
-///
-/// The vendor's provider alone reads the settings. It changes nothing they do not configure.
-interface account {
-    use locket:kernel/types@3.0.0.{error};
-    use types.{account, change, outcome};
-
-    /// Reads what `account` holds and returns the changes that make it hold what its settings
-    /// configure. Returns none where it holds what they configure.
-    plan: async func(account: account) -> result<list<change>, error>;
-
-    /// Plans `account` again and makes `consented` where the plan holds it as consented; answers
-    /// `left` where it does not.
-    apply: async func(account: account, consented: change) -> result<outcome, error>;
 }

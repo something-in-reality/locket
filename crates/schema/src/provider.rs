@@ -9,9 +9,8 @@
 //! applied by `locket:infrastructure/machine`'s `create` ([`machine::Create`]), which carries its
 //! [`machine::Provision`]: the host's credential, and as the request's one stream the image the
 //! provider creates the disk from. No other request carries either.
-//! `locket:infrastructure/machine` ([`machine`]), `locket:infrastructure/dns` ([`dns`]),
-//! `locket:infrastructure/bucket` ([`bucket`]) and `locket:infrastructure/account` ([`account`]) each plan
-//! and apply their declared resources, described by [`Resources`]. `locket:infrastructure/machine` also
+//! `locket:infrastructure/machine` ([`machine`]) and `locket:infrastructure/bucket` ([`bucket`]) each
+//! plan and apply their declared resources, described by [`Resources`]. `locket:infrastructure/machine` also
 //! lists the machines it created ([`machine::Machines`]), and `locket:infrastructure/bucket` returns
 //! what a bucket's writers need ([`bucket::Access`]).
 //!
@@ -22,9 +21,8 @@
 //! function from the WIT.
 
 use std::fmt;
-use std::str::FromStr;
 
-use crate::{ParseError, Request};
+use crate::Request;
 
 /// The wit-bindgen types of `locket:infrastructure/types` and `locket:kernel/host`.
 pub(crate) mod bindings {
@@ -58,8 +56,7 @@ pub use bindings::locket::infrastructure::types::{
 };
 
 /// The resources that a provider interface declares for an account, and the requests that plan
-/// and apply them: the machines, the records or the buckets, or `()` for
-/// `locket:infrastructure/account`, whose settings configure the contents of the account.
+/// and apply them: the machines or the buckets.
 pub trait Resources: Clone {
     /// The interface's `plan`: the changes that would bring the account in line with the
     /// declared resources.
@@ -96,26 +93,6 @@ impl Resources for Vec<machine::Machine> {
     }
 }
 
-impl Resources for Vec<dns::Record> {
-    type Plan = dns::Plan;
-    type Apply = dns::Apply;
-
-    fn plan(self, account: Account) -> dns::Plan {
-        dns::Plan {
-            account,
-            records: self,
-        }
-    }
-
-    fn apply(self, account: Account, consented: Change) -> dns::Apply {
-        dns::Apply {
-            account,
-            records: self,
-            consented,
-        }
-    }
-}
-
 impl Resources for Vec<bucket::Bucket> {
     type Plan = bucket::Plan;
     type Apply = bucket::Apply;
@@ -133,19 +110,6 @@ impl Resources for Vec<bucket::Bucket> {
             buckets: self,
             consented,
         }
-    }
-}
-
-impl Resources for () {
-    type Plan = account::Plan;
-    type Apply = account::Apply;
-
-    fn plan(self, account: Account) -> account::Plan {
-        account::Plan { account }
-    }
-
-    fn apply(self, account: Account, consented: Change) -> account::Apply {
-        account::Apply { account, consented }
     }
 }
 
@@ -198,16 +162,6 @@ pub mod machine {
     include!(concat!(env!("OUT_DIR"), "/infrastructure/machine.rs"));
 }
 
-/// `locket:infrastructure/dns`: the DNS records of the locket's hostnames.
-pub mod dns {
-    pub use super::types::{Kind, Record};
-
-    /// The kind of a record in a plan.
-    pub const KIND: &str = "record";
-
-    include!(concat!(env!("OUT_DIR"), "/infrastructure/dns.rs"));
-}
-
 /// `locket:infrastructure/bucket`: the object storage buckets that the services of hosts write to.
 pub mod bucket {
     pub use super::types::{Bucket, BucketAccess, BucketHost, Writer};
@@ -218,69 +172,8 @@ pub mod bucket {
     include!(concat!(env!("OUT_DIR"), "/infrastructure/bucket.rs"));
 }
 
-/// `locket:infrastructure/account`: an account, kept in the state its settings configure.
-pub mod account {
-    include!(concat!(env!("OUT_DIR"), "/infrastructure/account.rs"));
-}
-
-impl dns::Kind {
-    /// Every record type, in the order of the WIT `enum`.
-    pub const ALL: [dns::Kind; 9] = [
-        dns::Kind::A,
-        dns::Kind::Aaaa,
-        dns::Kind::Caa,
-        dns::Kind::Cname,
-        dns::Kind::Mx,
-        dns::Kind::Ns,
-        dns::Kind::Srv,
-        dns::Kind::Tlsa,
-        dns::Kind::Txt,
-    ];
-
-    /// Returns the name of the record type, such as `A`, `AAAA` or `MX`.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            dns::Kind::A => "A",
-            dns::Kind::Aaaa => "AAAA",
-            dns::Kind::Caa => "CAA",
-            dns::Kind::Cname => "CNAME",
-            dns::Kind::Mx => "MX",
-            dns::Kind::Ns => "NS",
-            dns::Kind::Srv => "SRV",
-            dns::Kind::Tlsa => "TLSA",
-            dns::Kind::Txt => "TXT",
-        }
-    }
-}
-
-impl fmt::Display for dns::Kind {
-    /// Writes the name of the record type.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for dns::Kind {
-    type Err = ParseError;
-
-    /// Parses the name of a record type, as returned by [`dns::Kind::as_str`].
-    fn from_str(s: &str) -> Result<dns::Kind, ParseError> {
-        dns::Kind::ALL
-            .into_iter()
-            .find(|kind| kind.as_str() == s)
-            .ok_or_else(|| ParseError::new("record type", s))
-    }
-}
-
-impl fmt::Display for dns::Record {
-    /// Writes the record as a zone file line without the TTL: `example.org MX 10 mail.example.org`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {} {}", self.name, self.kind, self.value)
-    }
-}
-
 impl fmt::Display for Resource {
-    /// Writes the kind, name and state of the resource, such as `setting ssl "strict"`.
+    /// Writes the kind, name and state of the resource, such as `machine cloud c4a-standard-1`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} {} {}", self.kind, self.name, self.state)
     }

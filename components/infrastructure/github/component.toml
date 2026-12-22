@@ -2,4 +2,8 @@ memory = "64 MiB"
 runs = ["account"]
 
 [connect]
+"database/read" = ["locket.thing.v1"]
+"database/write" = ["locket.thing.v1"]
 "http/client" = ["api.github.com"]
+"kernel/host" = ["*"]
+"key/open" = ["token"]

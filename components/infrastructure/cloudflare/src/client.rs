@@ -1,210 +1,132 @@
-//! Cloudflare's API, called with the provider's token.
+//! Cloudflare's API, version 4.
 
-use bytes::Bytes;
-use http::Method;
-use locket::schema::Result;
-use serde::de::{DeserializeOwned, IgnoredAny};
-use serde_json::Value;
-use url::Url;
+use infrastructure::http::{self, Answer, Means, Reason, Write, url};
+use locket::schema::{Error, Result};
+use maker::Permit;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
-use crate::error::Error;
-use crate::wire::{self, DnsRecord, Envelope, Setting, WriteRecord, Zone};
-
-/// Cloudflare's API.
+/// The API.
 const API: &str = "https://api.cloudflare.com/client/v4/";
 
-/// The number of objects requested per page of a list, which is the maximum Cloudflare allows
-/// for a list of zones.
+/// The most zones that one page of a list may have, asked of every list.
 const PER_PAGE: &str = "50";
 
-/// A client for Cloudflare's API, authenticated with the account's token.
-#[derive(Debug)]
-pub(crate) struct Client {
-    api: infrastructure::http::Client,
+/// The code of the error for a record that exists as it is to be created.
+const IDENTICAL: i64 = 81058;
+
+/// A response: its result, and for a list, how many pages it has.
+#[derive(Debug, Deserialize)]
+struct Envelope<T> {
+    result: T,
+    #[serde(default)]
+    result_info: Pages,
 }
 
+/// How many pages a list has.
+#[derive(Debug, Default, Deserialize)]
+struct Pages {
+    #[serde(default)]
+    total_pages: u32,
+}
+
+/// An error response.
+#[derive(Debug, Deserialize)]
+struct Failure {
+    errors: Vec<Message>,
+}
+
+/// One error.
+#[derive(Debug, Deserialize)]
+struct Message {
+    code: i64,
+    message: String,
+}
+
+/// A zone.
+#[derive(Debug, Deserialize)]
+struct Zone {
+    id: String,
+    name: String,
+}
+
+/// Returns the reason in the error response `answer`: `<code>: <message>` of each error.
+fn reason(answer: &Answer) -> Option<Reason> {
+    let errors = serde_json::from_slice::<Failure>(&answer.body).ok()?.errors;
+    let identical = errors.iter().any(|error| error.code == IDENTICAL);
+    let messages = errors
+        .iter()
+        .map(|error| format!("{}: {}", error.code, error.message));
+    let message = messages.collect::<Vec<_>>().join("; ");
+    let means = if identical {
+        Means::Done
+    } else {
+        Means::Failed
+    };
+    (!message.is_empty()).then_some(Reason { message, means })
+}
+
+/// The API, called with the token that the declaration seals to the component.
+#[derive(Debug)]
+pub(crate) struct Client(http::Client);
+
 impl Client {
-    /// Creates a client that authenticates with the API token `token`.
-    pub(crate) fn new(token: String) -> Client {
-        Client {
-            api: infrastructure::http::Client::new(token, wire::reason),
-        }
+    /// Creates a client with the token the declaration has now.
+    pub(crate) async fn open() -> Result<Client> {
+        let token = infrastructure::token().await?;
+        Ok(Client(http::Client::new(token, reason)))
     }
 
-    /// Sends `method` to the API's `path` with `query` and `body`, and returns the decoded
-    /// response.
-    async fn call<T: DeserializeOwned>(
-        &self,
-        method: Method,
-        path: &[&str],
-        query: &[(&str, &str)],
-        body: Bytes,
-    ) -> Result<Envelope<T>> {
-        let url = url(path, query);
-        Ok(self.api.call(method, url.as_str(), body).await?)
-    }
-
-    /// Returns every object of the list at the API's `path`, page by page.
-    async fn pages<T: DeserializeOwned>(&self, path: &[&str]) -> Result<Vec<T>> {
-        let mut items = Vec::new();
-        let mut page = 1u32;
-        loop {
-            let number = page.to_string();
-            let query = [("per_page", PER_PAGE), ("page", number.as_str())];
-            let answer: Envelope<Vec<T>> =
-                self.call(Method::GET, path, &query, Bytes::new()).await?;
-            let empty = answer.result.is_empty();
-            items.extend(answer.result);
-            let pages = answer.result_info.and_then(|info| info.total_pages);
-            if empty || pages.is_none_or(|pages| page >= pages) {
-                return Ok(items);
-            }
-            page += 1;
-        }
-    }
-
-    /// Returns the zone named `name` that the token has access to.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Inaccessible`] if the token has no access to a zone of that name.
-    pub(crate) async fn zone(&self, name: &str) -> Result<Zone> {
-        let query = [("name", name)];
-        let answer: Envelope<Vec<Zone>> = self
-            .call(Method::GET, &["zones"], &query, Bytes::new())
-            .await?;
-        Ok(named(answer.result, name)?)
-    }
-
-    /// Returns the settings of the zone with id `zone`, as listed by Cloudflare.
-    pub(crate) async fn settings(&self, zone: &str) -> Result<Vec<Setting>> {
-        let path = ["zones", zone, "settings"];
-        Ok(self
-            .call(Method::GET, &path, &[], Bytes::new())
-            .await?
-            .result)
-    }
-
-    /// Returns the setting `id` of the zone `zone`, or `None` if the zone has no such setting.
-    pub(crate) async fn setting(&self, zone: &str, id: &str) -> Result<Option<Setting>> {
-        let url = url(&["zones", zone, "settings", id], &[]);
-        let found: Option<Envelope<Setting>> = self.api.find(url.as_str()).await?;
+    /// Returns the object at `path`, or `None` if it does not exist.
+    pub(crate) async fn find<T: DeserializeOwned>(&self, path: &[&str]) -> Result<Option<T>> {
+        let found: Option<Envelope<T>> = self.0.find(url(API, path, &[]).as_str()).await?;
         Ok(found.map(|found| found.result))
     }
 
-    /// Sets the setting `id` of the zone `zone` to `value`.
-    pub(crate) async fn set_setting(&self, zone: &str, id: &str, value: &Value) -> Result<()> {
-        let path = ["zones", zone, "settings", id];
-        let body = infrastructure::http::json(&serde_json::json!({ "value": value }));
-        let _: Envelope<IgnoredAny> = self.call(Method::PATCH, &path, &[], body).await?;
-        Ok(())
-    }
-
-    /// Returns the bot management fields of the zone `zone`, as Cloudflare stores them.
-    pub(crate) async fn bot_management(&self, zone: &str) -> Result<Value> {
-        let path = ["zones", zone, "bot_management"];
-        Ok(self
-            .call(Method::GET, &path, &[], Bytes::new())
-            .await?
-            .result)
-    }
-
-    /// Writes `fields` to the bot management of the zone `zone`.
-    pub(crate) async fn put_bot_management(&self, zone: &str, fields: &Value) -> Result<()> {
-        let path = ["zones", zone, "bot_management"];
-        let body = infrastructure::http::json(fields);
-        let _: Envelope<IgnoredAny> = self.call(Method::PUT, &path, &[], body).await?;
-        Ok(())
-    }
-
-    /// Returns the DNS records of the zone with id `zone`.
-    pub(crate) async fn records(&self, zone: &str) -> Result<Vec<DnsRecord>> {
-        self.pages(&["zones", zone, "dns_records"]).await
-    }
-
-    /// Creates `record` in the zone `zone`.
-    pub(crate) async fn create_record(&self, zone: &str, record: &WriteRecord) -> Result<()> {
-        let path = ["zones", zone, "dns_records"];
-        let body = infrastructure::http::json(record);
-        let _: Envelope<IgnoredAny> = self.call(Method::POST, &path, &[], body).await?;
-        Ok(())
-    }
-
-    /// Changes the record `id` of the zone `zone` to `record`.
-    pub(crate) async fn change_record(
+    /// Returns every object of the list at `path` that `query` selects.
+    pub(crate) async fn list<T: DeserializeOwned>(
         &self,
-        zone: &str,
-        id: &str,
-        record: &WriteRecord,
-    ) -> Result<()> {
-        let path = ["zones", zone, "dns_records", id];
-        let body = infrastructure::http::json(record);
-        let _: Envelope<IgnoredAny> = self.call(Method::PATCH, &path, &[], body).await?;
+        path: &[&str],
+        query: &[(&str, &str)],
+    ) -> Result<Vec<T>> {
+        let mut items = Vec::new();
+        for page in 1u32.. {
+            let number = page.to_string();
+            let paged = [("per_page", PER_PAGE), ("page", number.as_str())];
+            let url = url(API, path, &[query, &paged].concat());
+            let answer: Envelope<Vec<T>> = self.0.read(url.as_str()).await?.json()?;
+            items.extend(answer.result);
+            if page >= answer.result_info.total_pages {
+                break;
+            }
+        }
+        Ok(items)
+    }
+
+    /// Returns the id of the zone `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Reject`] if the token has no access to a zone of that name.
+    pub(crate) async fn zone(&self, name: &str) -> Result<String> {
+        let zones: Vec<Zone> = self.list(&["zones"], &[("name", name)]).await?;
+        let zone = zones
+            .into_iter()
+            .find(|zone| zone.name.eq_ignore_ascii_case(name));
+        let zone = zone
+            .ok_or_else(|| Error::Reject(format!("the token has no access to a zone `{name}`")))?;
+        Ok(zone.id)
+    }
+
+    /// Makes `write` in the zone with the id `zone`.
+    pub(crate) async fn write(&self, permit: &Permit, zone: &str, write: &Write) -> Result<()> {
+        let within = write.path.iter().map(String::as_str);
+        let path: Vec<&str> = ["zones", zone].into_iter().chain(within).collect();
+        let url = url(API, &path, &[]);
+        let body = write.body.as_ref();
+        self.0
+            .write(permit, write.method.clone(), url.as_str(), body)
+            .await?;
         Ok(())
-    }
-
-    /// Deletes the record `id` of the zone `zone`. Succeeds if it does not exist.
-    pub(crate) async fn delete_record(&self, zone: &str, id: &str) -> Result<()> {
-        let url = url(&["zones", zone, "dns_records", id], &[]);
-        Ok(self.api.remove(url.as_str()).await?)
-    }
-}
-
-/// Returns the URL of the API's `path` with `query`. Each segment of `path` is one segment of the
-/// URL, with any `/`, `?` or `%` in it percent-encoded.
-fn url(path: &[&str], query: &[(&str, &str)]) -> Url {
-    let mut url = Url::parse(API).expect("Cloudflare's API is a URL");
-    (url.path_segments_mut())
-        .expect("Cloudflare's API is a URL with a path")
-        .pop_if_empty()
-        .extend(path);
-    if !query.is_empty() {
-        url.query_pairs_mut().extend_pairs(query);
-    }
-    url
-}
-
-/// Returns the zone of `zones` named `name`, ignoring case and a trailing dot.
-///
-/// # Errors
-///
-/// [`Error::Inaccessible`] if no zone of `zones` has that name.
-fn named(zones: Vec<Zone>, name: &str) -> std::result::Result<Zone, Error> {
-    let named = |zone: &Zone| zone.name.trim_end_matches('.').eq_ignore_ascii_case(name);
-    zones
-        .into_iter()
-        .find(named)
-        .ok_or_else(|| Error::Inaccessible {
-            zone: name.to_owned(),
-        })
-}
-
-#[cfg(test)]
-mod tests {
-    use std::assert_matches;
-
-    use super::{named, url};
-    use crate::error::Error;
-    use crate::wire::Zone;
-
-    #[test]
-    fn a_zone_the_token_has_no_access_to_is_refused() {
-        let listed = vec![Zone {
-            id: "023e105f4ecef8ad9ca31a8372d0c353".to_owned(),
-            name: "example.org.uk".to_owned(),
-        }];
-        assert_matches!(
-            named(listed, "example.org"),
-            Err(Error::Inaccessible { zone }) if zone == "example.org"
-        );
-    }
-
-    #[test]
-    fn a_setting_id_is_one_segment_of_the_path() {
-        let url = url(&["zones", "023e", "settings", "../dns_records?page=2"], &[]);
-        assert_eq!(
-            url.as_str(),
-            "https://api.cloudflare.com/client/v4/zones/023e/settings/..%2Fdns_records%3Fpage=2"
-        );
     }
 }

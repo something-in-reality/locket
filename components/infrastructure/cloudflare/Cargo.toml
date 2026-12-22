@@ -1,6 +1,6 @@
 [package]
 name = "cloudflare"
-description = "Publishes the locket's DNS records in a Cloudflare account, and keeps its zones in the state their settings configure"
+description = "Makes the locket's DNS records and what each zone of Cloudflare configures"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -18,18 +18,12 @@ locket.workspace = true
 infrastructure.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-bytes.workspace = true
 http.workspace = true
-idna.workspace = true
-thiserror.workspace = true
-url.workspace = true
 wasip3.workspace = true
 wit-bindgen.workspace = true
+maker.workspace = true
 
 [dev-dependencies]
 # The canonical locket (`schema::test`).
 locket = { workspace = true, features = ["test-utils"] }
-# Properties of a record's data over any data of its type.
 proptest.workspace = true
-# The runtime of the tests of a zone's `Kind`.
-tokio = { workspace = true, features = ["macros", "rt"] }

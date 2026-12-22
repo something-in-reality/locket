@@ -103,8 +103,7 @@ pub enum Place {
     Builder,
     /// The operator's kernel.
     Command,
-    /// The builder's host and the operator's kernel, if the locket configures an account in
-    /// `accounts.<component>`.
+    /// The builder's host, if the locket configures an account in `accounts.<component>`.
     Account,
 }
 

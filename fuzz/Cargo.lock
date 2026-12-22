@@ -429,23 +429,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cloudflare"
-version = "2.0.0"
-dependencies = [
- "bytes",
- "http",
- "idna",
- "infrastructure",
- "locket",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "url",
- "wasip3",
- "wit-bindgen",
-]
-
-[[package]]
 name = "cmac"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1410,7 +1393,6 @@ name = "fuzz"
 version = "0.0.0"
 dependencies = [
  "bytes",
- "cloudflare",
  "edge",
  "futures",
  "identity",

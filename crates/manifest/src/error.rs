@@ -231,14 +231,6 @@ pub enum Error {
         /// The host the files name.
         to: Name,
     },
-    /// A DNS name's records belong to no zone, because no account of a vendor that publishes
-    /// names is a suffix of the name.
-    #[error("no DNS zone for `{0}`")]
-    Unzoned(Hostname),
-    /// A name points at no host with a public address, and at no host whose addresses are
-    /// awaited.
-    #[error("hostname `{0}` points at no host with a public address")]
-    Unaddressed(Hostname),
     /// A component runs on a host that the locket does not declare.
     #[error("`{component}` is placed on unknown host `{host}`")]
     UnknownHost {
@@ -268,9 +260,6 @@ impl Error {
                 "name a host of platform `aarch64-darwin` in `hosts.{guest}.machine.hypervisor.host`"
             )),
             Error::Unrelayed(_) => Some("name a host of a Linux platform as the `edge`".to_owned()),
-            Error::Unzoned(_) => {
-                Some("configure the zone's account in `accounts.<vendor>`".to_owned())
-            }
             Error::Uncreated { guest, mac } => Some(format!(
                 "create `{guest}` first: on `{mac}`, run `locket key credential {guest} \
                  <directory>`, install its `locket.cred` at `/run/secrets/{guest}.cred`, then \

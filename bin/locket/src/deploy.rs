@@ -10,19 +10,19 @@
 //!    built to compute the declaration. An error here changes nothing, because the operator's
 //!    kernel has not started.
 //! 2. [`Observed::read`]: the operator's kernel finds the running declaration from the hosts and
-//!    the database ([`Operator::running`]). It also reads each host's status, which shows the
-//!    addresses of hosts that no provider lists, and whether an attempt at the running
-//!    declaration's serial was rejected. The new declaration gets the serial after the running one.
-//! 3. [`Plan::ask`]: each provider is asked for its plan, except a zone with a name whose edge's
-//!    addresses are not yet known; that zone is asked after the hosts receive the declaration.
-//!    The [`Plan`] is shown.
-//! 4. [`Deploy::run`]: applies the plan, unless a provider returned no plan. It runs the actions of an [`Order`], in which a failed action stops only the actions
-//!    that need it ([`Step::decide`](crate::action::Step::decide)), and records how each ended in
-//!    a [`Report`], which shows each as it ends and decides how the deploy ends.
+//!    the database ([`Operator::running`]). It also reads each host's status, and whether an attempt
+//!    at the running declaration's serial was rejected. The new declaration gets the serial after the
+//!    running one.
+//! 3. [`Plan::ask`]: the provider of the machines and the buckets is asked for its plan, and the
+//!    [`Plan`] is shown.
+//! 4. [`Deploy::run`]: applies the plan, unless a provider returned no plan. It runs the actions of
+//!    an [`Order`], in which a failed action stops only the actions that need it
+//!    ([`Step::decide`](crate::action::Step::decide)), and records how each ended in a [`Report`],
+//!    which shows each as it ends and decides how the deploy ends. The hosts, and the makers on them,
+//!    are followed until each has made what the declaration says.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow};
@@ -30,15 +30,16 @@ use bytes::Bytes;
 use futures::stream::{self, BoxStream, StreamExt as _, TryStreamExt as _};
 use identity::{Root, Seed};
 use kernel::{Kernel, Message};
-use manifest::{Flake, Manifest, Printed, Source};
+use manifest::{Manifest, Printed, SecretFile, Source};
 use schema::declaration::{self, Component, Declaration, Envelope, Platform};
 use schema::interface::builder::DERIVATIONS;
 use schema::kernel::Status;
 use schema::nix::{Add, StorePath, Switch};
-use schema::provider::{Change, machine};
+use schema::provider::machine;
 use schema::{Name, Transient as _, native};
 use tokio::time::Instant;
 use tokio_util::io::ReaderStream;
+use zeroize::Zeroizing;
 
 use crate::action::{self, Action, Decision, Failure, Order, Outcome, Report, Signing, Unanswered};
 use crate::files::Directory;
@@ -46,7 +47,7 @@ use crate::line::{Line, elapsed};
 use crate::nix::Nix;
 use crate::operator::{self, ASK, HANDED, reached, retried};
 use crate::operator::{Local, Running};
-use crate::plan::{self, Configured, Late, Plan, Providers};
+use crate::plan::{self, Plan, Providers};
 use crate::watch::{self, QUIET, Tables};
 use crate::{Address, Exit, Machine, Operator, Refusal, Within, key};
 
@@ -103,7 +104,6 @@ pub(crate) async fn deploy(
         providers,
         running: observed.running.clone(),
         images: BTreeMap::new(),
-        answered: BTreeMap::new(),
     };
     let exit = if deploy.plan.failed() {
         Exit::Failed
@@ -132,8 +132,6 @@ pub(crate) async fn deploy(
 pub(crate) struct Prepared {
     pub(crate) directory: Directory,
     pub(crate) printed: Printed,
-    apps: BTreeMap<Name, Flake>,
-    release: BTreeMap<Name, manifest::Definition>,
     pub(crate) command: BTreeMap<Name, Component>,
     pub(crate) declared: manifest::Declared,
 }
@@ -161,11 +159,10 @@ impl Prepared {
         }
         let release = machine.release.clone()?.definitions()?;
         let tokens = directory.tokens(root)?;
-        let command = manifest::command(&directory.files.locket, &release, &tokens)
-            .map_err(Refusal::Manifest)?;
+        let command = manifest::command(&release, &tokens).map_err(Refusal::Manifest)?;
         let manifest = Manifest::new(&directory.files, &release, &printed, &apps);
         let (secrets, _) = manifest.secrets().map_err(Refusal::Manifest)?;
-        let opened = (secrets.iter())
+        let mut opened = (secrets.iter())
             .filter_map(|secret| match &secret.source {
                 Source::Sealed(file) => Some(
                     directory
@@ -174,22 +171,18 @@ impl Prepared {
                 ),
                 Source::Derived(_) => None,
             })
-            .collect::<Result<_>>()?;
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        opened.extend(tokens.into_iter().map(|(vendor, token)| {
+            let token = Zeroizing::new(token.into_bytes());
+            (SecretFile::Token { vendor }, token)
+        }));
         let declared = manifest.declare(root, &opened).map_err(Refusal::Manifest)?;
         Ok(Prepared {
             directory,
             printed,
-            apps,
-            release,
             command,
             declared,
         })
-    }
-
-    /// Returns the manifest of the files.
-    pub(crate) fn manifest(&self) -> Manifest<'_> {
-        let files = &self.directory.files;
-        Manifest::new(files, &self.release, &self.printed, &self.apps)
     }
 }
 
@@ -207,7 +200,7 @@ pub(crate) struct Observed {
     /// Each host's latest switch in the database.
     pub(crate) switches: BTreeMap<Name, Switch>,
     /// Whether the database records a rejected attempt at the running declaration's serial: a build
-    /// of a store path that a host has, or a host's switch.
+    /// of a store path that a host has, a host's switch, or what a maker makes.
     pub(crate) rejected: bool,
 }
 
@@ -248,13 +241,6 @@ impl Observed {
     pub(crate) fn declaration(&self) -> Option<&Declaration> {
         self.running.as_ref().map(|running| &running.declaration)
     }
-
-    /// Returns each host's addresses from its kernel's status.
-    pub(crate) fn addresses(&self) -> BTreeMap<Name, Vec<IpAddr>> {
-        let reported = (self.statuses.iter())
-            .map(|(host, status)| (host.clone(), status.addresses.iter().copied().collect()));
-        reported.collect()
-    }
 }
 
 /// The state the actions of a deploy act on, and what they learn as they run.
@@ -275,8 +261,6 @@ struct Deploy<'a> {
     running: Option<Running>,
     /// The image file of each platform built so far.
     images: BTreeMap<Platform, PathBuf>,
-    /// Each host that accepted the declaration sent to it, with the addresses in its response.
-    answered: BTreeMap<Name, Vec<IpAddr>>,
 }
 
 impl Deploy<'_> {
@@ -321,17 +305,10 @@ impl Deploy<'_> {
     }
 
     /// Returns the order of the deploy's actions ([`Order::of`]): the declaration is sent to
-    /// each host that is [`behind`] or whose addresses are not known, and sent again to each of
-    /// those that is a guest of a Mac.
+    /// each host that is [`behind`], and sent again to each of those that is a guest of a Mac.
     fn order(&self) -> Order {
         let (moved, observed) = (self.moved(), self.observed);
-        let reported = observed.addresses();
-        let unaddressed = (moved.hosts.keys())
-            .filter(|host| reported.get(*host).is_none_or(Vec::is_empty))
-            .cloned();
-        let handed: BTreeSet<Name> = behind(moved, &observed.serials)
-            .chain(unaddressed)
-            .collect();
+        let handed: BTreeSet<Name> = behind(moved, &observed.serials).collect();
         let locket = &self.prepared.directory.files.locket;
         let guests = (handed.iter())
             .filter(|host| locket.mac(host).is_some())
@@ -387,51 +364,40 @@ impl Deploy<'_> {
         let mut ended = Vec::new();
         for action in actions {
             write(out, action::started(&action, serial))?;
-            let outcomes = self.perform(&action, out).await?;
-            ended.extend(
-                outcomes
-                    .into_iter()
-                    .map(|outcome| (action.clone(), outcome)),
-            );
+            let outcome = self.perform(&action).await?;
+            ended.push((action, outcome));
         }
         Ok(ended)
     }
 
-    /// Performs `action`, and returns how it ended: once, or once for each change of a late
-    /// zone's plan.
+    /// Performs `action`, and returns how it ended.
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`Deploy::publish`], the kernel's if it rejects the declaration,
-    /// and the error of `out`.
-    async fn perform(
-        &mut self,
-        action: &Action,
-        out: &mut (dyn Write + Send),
-    ) -> Result<Vec<Outcome>> {
+    /// Returns the errors of [`Deploy::publish`], and the kernel's if it rejects the declaration.
+    async fn perform(&mut self, action: &Action) -> Result<Outcome> {
         Ok(match action {
-            Action::Image(platform) => vec![self.image(*platform).await],
-            Action::Create(host) => vec![self.create(host).await],
+            Action::Image(platform) => self.image(*platform).await,
+            Action::Create(host) => self.create(host).await,
             Action::Apply(index, change) => {
                 let planned = &self.plan.planned[*index];
                 let answer = self.providers.apply(planned, change).await;
-                vec![Outcome::applied(&planned.asked, change, answer)]
+                Outcome::applied(&planned.asked, change, answer)
             }
             Action::Sign => {
                 self.sign();
-                vec![Outcome::Done]
+                Outcome::Done
             }
-            Action::Reserve | Action::Publish => vec![self.publish().await?],
+            Action::Reserve | Action::Publish => self.publish().await?,
             Action::Declare => {
                 self.declare()?;
-                vec![Outcome::Done]
+                Outcome::Done
             }
             Action::Hand(_) | Action::Rehand(_) => {
-                let handed = self.hand(vec![action.clone()]).await;
-                handed.into_iter().map(|(_, outcome)| outcome).collect()
+                let mut handed = self.hand(vec![action.clone()]).await;
+                handed.pop().expect("a sending ends").1
             }
-            Action::Late(late) => self.late(late, out).await?,
-            Action::Copy(builder) => vec![self.copy(builder).await],
+            Action::Copy(builder) => self.copy(builder).await,
         })
     }
 
@@ -527,54 +493,6 @@ impl Deploy<'_> {
         }
     }
 
-    /// Computes the records of the late zone `late` from every address now known, preferring a
-    /// provider's listing over a host's response to the declaration it was sent, and that over
-    /// its status; asks its provider for its plan of them, once, and writes the plan to `out`;
-    /// refuses each change the person did not consent to, and applies the others. Returns how
-    /// each ended.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of `out`.
-    async fn late(&self, late: &Late, out: &mut (dyn Write + Send)) -> Result<Vec<Outcome>> {
-        let machines = self.plan.machines().map(|planned| &planned.asked);
-        let (listed, _) = self.providers.listed(machines).await;
-        let reported = self.observed.addresses();
-        let addresses = plan::addresses(&reported, &self.answered, &listed);
-        let manifest = self.prepared.manifest();
-        let addressed = match manifest.records(&addresses, &BTreeSet::new()) {
-            Ok(addressed) => addressed,
-            Err(error) => return Ok(vec![Outcome::Failed(Failure::Records(error))]),
-        };
-        let asked = &late.asked;
-        let records = addressed.records.get(asked).cloned().unwrap_or_default();
-        let configured = vec![(asked.clone(), Configured::Records(records))];
-        let planned = self.providers.plan(configured).await.into_iter().next();
-        let planned = planned.expect("a plan of the account asked");
-        let changes = match &planned.plan {
-            Ok(changes) => changes,
-            Err(error) => {
-                let failure = Failure::Unplanned(asked.clone(), error.clone());
-                return Ok(vec![Outcome::Failed(failure)]);
-            }
-        };
-        write(out, plan::planned(&planned))?;
-        let refused: Vec<Change> = late.unconsented(changes).into_iter().cloned().collect();
-        let mut outcomes = Vec::new();
-        if !refused.is_empty() {
-            let failure = Failure::Unconsented(asked.clone(), refused.clone());
-            outcomes.push(Outcome::Failed(failure));
-        }
-        for change in changes.iter().filter(|change| !refused.contains(change)) {
-            let answer = self.providers.apply(&planned, change).await;
-            outcomes.push(Outcome::applied(asked, change, answer));
-        }
-        if outcomes.is_empty() {
-            outcomes.push(Outcome::Done);
-        }
-        Ok(outcomes)
-    }
-
     /// Returns the declaration the hosts are moved to.
     fn current(&self) -> &Running {
         self.running
@@ -610,10 +528,10 @@ impl Deploy<'_> {
         Ok(())
     }
 
-    /// Sends the declaration the hosts are moved to to the host of each of `actions` at once,
-    /// and stores the addresses in each response. A host is given [`QUIET`] to accept it if it
-    /// is sent it again or its machine is being created, and otherwise [`HANDED`]. Returns how
-    /// each ended: done, or unanswered, with how the host can still receive it.
+    /// Sends the declaration the hosts are moved to to the host of each of `actions` at once. A
+    /// host is given [`QUIET`] to accept it if it is sent it again or its machine is being
+    /// created, and otherwise [`HANDED`]. Returns how each ended: done, or unanswered, with how the
+    /// host can still receive it.
     async fn hand(&mut self, actions: Vec<Action>) -> Vec<(Action, Outcome)> {
         let created = self.plan.creates();
         let mut within = BTreeMap::new();
@@ -632,7 +550,7 @@ impl Deploy<'_> {
             let (Action::Hand(host) | Action::Rehand(host)) = &action else {
                 return None;
             };
-            let outcome = if answered.contains_key(host) {
+            let outcome = if answered.contains(host) {
                 Outcome::Done
             } else {
                 Outcome::Unanswered(self.unanswered(host))
@@ -640,7 +558,6 @@ impl Deploy<'_> {
             Some((action, outcome))
         });
         let ended: Vec<(Action, Outcome)> = ended.collect();
-        self.answered.extend(answered);
         ended
     }
 
@@ -841,9 +758,7 @@ mod tests {
                 ..schema::test::declaration()
             },
             planned: Vec::new(),
-            late: Vec::new(),
             unaccessed: Vec::new(),
-            unlisted: Vec::new(),
         }
     }
 
