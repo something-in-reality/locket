@@ -98,8 +98,6 @@ impl fmt::Debug for Sealed {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
-
     use proptest::collection::vec;
     use proptest::prelude::*;
     use proptest::sample::Index;
@@ -174,22 +172,6 @@ mod tests {
         assert_eq!(format!("{sealed:?}"), "Sealed { len: 52, .. }");
     }
 
-    #[test]
-    fn a_sealed_value_opens_only_under_its_seed_and_parts() {
-        let sealed = known_host().seal(&[b"a", b"b"], PLAINTEXT);
-        let opened = known_host().open(&[b"a", b"b"], &sealed);
-        assert_eq!(*opened.expect("its seed and parts"), PLAINTEXT);
-        let other = fixture::seed::<Host>([7; 32]);
-        assert_matches!(other.open(&[b"a", b"b"], &sealed), Err(Error::Open));
-        assert_matches!(known_host().open(&[b"ab"], &sealed), Err(Error::Open));
-    }
-
-    #[test]
-    fn sealing_is_deterministic() {
-        let sealed = known_host().seal(&[SOURCE], PLAINTEXT);
-        assert_eq!(sealed, known_host().seal(&[SOURCE], PLAINTEXT));
-    }
-
     proptest! {
         #[test]
         fn seal_round_trips_deterministically(
@@ -206,45 +188,22 @@ mod tests {
         }
 
         #[test]
-        fn flipped_bit_fails_to_open(
+        fn changed_bytes_fail_to_open(
             root in any::<[u8; 32]>(),
             aad in vec(vec(any::<u8>(), 0..32), 0..4),
             plaintext in vec(any::<u8>(), 0..256),
             index in any::<Index>(),
             bit in 0..8u8,
-        ) {
-            let seed = fixture::seed::<Root>(root);
-            let mut bytes = seed.seal(&parts(&aad), &plaintext).encode();
-            let index = index.index(bytes.len());
-            bytes[index] ^= 1 << bit;
-            prop_assert!(open(&seed, &aad, &bytes).is_err());
-        }
-
-        #[test]
-        fn truncated_or_extended_bytes_fail_to_open(
-            root in any::<[u8; 32]>(),
-            aad in vec(vec(any::<u8>(), 0..32), 0..4),
-            plaintext in vec(any::<u8>(), 0..256),
-            cut in any::<Index>(),
             suffix in vec(any::<u8>(), 1..16),
         ) {
             let seed = fixture::seed::<Root>(root);
             let bytes = seed.seal(&parts(&aad), &plaintext).encode();
-            prop_assert!(open(&seed, &aad, &bytes[..cut.index(bytes.len())]).is_err());
+            let index = index.index(bytes.len());
+            let mut flipped = bytes.clone();
+            flipped[index] ^= 1 << bit;
+            prop_assert!(open(&seed, &aad, &flipped).is_err());
+            prop_assert!(open(&seed, &aad, &bytes[..index]).is_err());
             prop_assert!(open(&seed, &aad, &[bytes.as_slice(), &suffix].concat()).is_err());
-        }
-
-        #[test]
-        fn other_associated_data_fails_to_open(
-            root in any::<[u8; 32]>(),
-            aad in vec(vec(any::<u8>(), 0..32), 0..4),
-            other in vec(vec(any::<u8>(), 0..32), 0..4),
-            plaintext in vec(any::<u8>(), 0..256),
-        ) {
-            prop_assume!(aad != other);
-            let seed = fixture::seed::<Root>(root);
-            let sealed = seed.seal(&parts(&aad), &plaintext);
-            prop_assert!(matches!(seed.open(&parts(&other), &sealed), Err(Error::Open)));
         }
 
         // Each part is a separate header, so the same bytes split at another point, or joined

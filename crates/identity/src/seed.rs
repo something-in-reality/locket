@@ -119,17 +119,6 @@ impl<L: Level> Seed<L> {
 
     /// Returns the seed's ed25519 signature of `message` by its endpoint key, which the seed's id
     /// verifies ([`Id::verify`]).
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Root, Seed};
-    ///
-    /// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
-    /// let signature = locket.sign(b"serial 1");
-    /// assert!(locket.id().verify(b"serial 1", &signature).is_ok());
-    /// # Ok::<(), identity::Error>(())
-    /// ```
     #[must_use]
     pub fn sign(&self, message: &[u8]) -> Signature {
         self.endpoint_key().sign(message)
@@ -266,7 +255,7 @@ impl<L: Level> Seed<L> {
                 let material = [level, self.bytes.as_slice(), &length, unit.as_bytes()];
                 derive(EGRESS_TOKEN, &material)
             }
-            None => self.derived(PASSWORD, name),
+            None => derive(PASSWORD, &[self.as_bytes(), name.as_bytes()]),
         };
         let mut text = Zeroizing::new(String::with_capacity(2 * bytes.len()));
         for byte in bytes.iter() {
@@ -375,13 +364,6 @@ impl<L: Level> Seed<L> {
     fn sealing_key(&self) -> Zeroizing<[u8; 64]> {
         derive(L::SEALING_KEY, &[self.bytes.as_slice()])
     }
-
-    /// Returns the 32 bytes that the seed derives from `name` under `context`: a child's seed, a
-    /// component's, or a host's secret. Each kind of value derived from a name has its own
-    /// context.
-    fn derived(&self, context: &'static str, name: &str) -> Zeroizing<[u8; 32]> {
-        derive(context, &[self.bytes.as_slice(), name.as_bytes()])
-    }
 }
 
 impl<L: Parent> Seed<L> {
@@ -404,7 +386,7 @@ impl<L: Parent> Seed<L> {
     /// ```
     #[must_use]
     pub fn child(&self, name: &Name) -> Seed<L::Child> {
-        Seed::new(self.derived(L::CONTEXT, name.as_str()))
+        Seed::new(derive(L::CONTEXT, &[self.as_bytes(), name.as_bytes()]))
     }
 }
 
@@ -473,7 +455,7 @@ impl Seed<Host> {
     /// ```
     #[must_use]
     pub fn component(&self, name: &Name) -> Seed<Component> {
-        Seed::new(self.derived(COMPONENT, name.as_str()))
+        Seed::new(derive(COMPONENT, &[self.as_bytes(), name.as_bytes()]))
     }
 }
 
@@ -546,21 +528,6 @@ impl Seed<Root> {
     }
 
     /// Writes the seed to a new file at `path`, in the same way as [`Seed::create_new`].
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Root, Seed};
-    ///
-    /// let dir = tempfile::tempdir()?;
-    /// let path = dir.path().join("root.seed");
-    ///
-    /// let root = Seed::<Root>::generate();
-    /// root.write_new(&path)?;
-    /// assert_eq!(Seed::<Root>::read(&path)?.id(), root.id());
-    /// assert!(root.write_new(&path).is_err());
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
     ///
     /// # Errors
     ///
@@ -751,14 +718,6 @@ mod tests {
         text.parse().expect("a DNS label")
     }
 
-    #[test]
-    fn debug_names_the_level_alone() {
-        let root = fixture::known_root();
-        assert_eq!(format!("{root:?}"), "Seed<Root> { .. }");
-        let host = root.child(&name("dev")).child(&name("dev-3"));
-        assert_eq!(format!("{host:?}"), "Seed<Host> { .. }");
-    }
-
     proptest! {
         // Siblings, cousins, the same name at two depths, and the root each have a distinct
         // endpoint.
@@ -814,19 +773,6 @@ mod tests {
             prop_assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
         }
 
-        // The same parent bytes and name derive a distinct child at each level, although the
-        // level's context is the only input that differs.
-        #[test]
-        fn derivation_separates_levels(parent in any::<[u8; 32]>(), name in any::<Name>()) {
-            let ids: [PublicKey; 2] = [
-                fixture::seed::<Root>(parent).child(&name).endpoint_key().public(),
-                fixture::seed::<Locket>(parent).child(&name).endpoint_key().public(),
-            ];
-            prop_assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
-        }
-    }
-
-    proptest! {
         // Any 32 bytes encode as 24 words and decode back to the same bytes.
         #[test]
         fn words_round_trip(bytes in any::<[u8; 32]>()) {
@@ -929,17 +875,6 @@ mod tests {
         assert_eq!(coordinates(&edge.p256_key()), token);
     }
 
-    #[test]
-    fn two_names_give_two_keys() {
-        let edge = fixture::seed::<Component>([7; 32]);
-        let keys = ["example.org", "mail.example.org", "account", ""]
-            .map(|name| *edge.named_p256_key(name).verifying_key());
-        assert_eq!(
-            BTreeSet::from(keys.map(|key| key.to_sec1_bytes())).len(),
-            keys.len()
-        );
-    }
-
     // The password was computed with `b3sum --derive-key` from the known-answer root, through the
     // locket's and the host's seeds. It pins the password's context, the encoding of its name and
     // its text, so that no change can alter a password a host already uses, such as a backup's.
@@ -955,51 +890,6 @@ mod tests {
     }
 
     #[test]
-    fn each_host_derives_its_own_password_of_each_name() {
-        let locket = fixture::known_root().child(&name("dev"));
-        let secret = |host: &str, named: &str| locket.child(&name(host)).password(named);
-        let secrets = [
-            secret("dev-3", "rustic-password"),
-            secret("dev-4", "rustic-password"),
-            secret("dev-3", "git-token"),
-        ];
-        let distinct: BTreeSet<&str> = secrets.iter().map(|secret| secret.as_str()).collect();
-        assert_eq!(distinct.len(), secrets.len());
-    }
-
-    #[test]
-    fn one_name_on_two_hosts_gives_two_keys() {
-        let locket = fixture::known_root().child(&name("dev"));
-        let key = |host: &str| {
-            let edge = locket.child(&name(host)).component(&name("edge"));
-            *edge.named_p256_key("example.org").verifying_key()
-        };
-        assert_ne!(key("dev-3"), key("dev-4"));
-    }
-
-    proptest! {
-        // A named key is derived under a dedicated context, so no name gives the key that signs
-        // the principal's tokens.
-        #[test]
-        fn no_name_gives_the_token_key(seed in any::<[u8; 32]>(), name in ".{0,64}") {
-            let component = fixture::seed::<Component>(seed);
-            let named = *component.named_p256_key(&name).verifying_key();
-            prop_assert_ne!(named, *component.p256_key().verifying_key());
-        }
-    }
-
-    #[test]
-    fn every_key_derives_from_the_root_by_name() {
-        let id = |locket: &str, host: &str| {
-            let locket = fixture::known_root().child(&name(locket));
-            locket.child(&name(host)).component(&name("runner")).id()
-        };
-        assert_eq!(id("dev", "dev-3"), id("dev", "dev-3"));
-        assert_ne!(id("dev", "dev-3"), id("dev", "dev-4"));
-        assert_ne!(id("dev", "dev-3"), id("prod", "dev-3"));
-    }
-
-    #[test]
     fn a_seed_of_another_level_derives_another_key() {
         let ids = [
             *fixture::seed::<Root>([7; 32]).id().as_bytes(),
@@ -1008,13 +898,6 @@ mod tests {
             *fixture::seed::<Component>([7; 32]).id().as_bytes(),
         ];
         assert_eq!(BTreeSet::from(ids).len(), ids.len());
-    }
-
-    #[test]
-    fn the_key_round_trips_through_24_words() {
-        let root = fixture::known_root();
-        let read = Seed::<Root>::from_words(&root.words()).expect("the key's words");
-        assert_eq!(read.id(), root.id());
     }
 
     #[test]

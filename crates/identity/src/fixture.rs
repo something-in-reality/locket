@@ -5,15 +5,11 @@ use zeroize::Zeroizing;
 
 use crate::{Id, Level, Root, Seed};
 
-/// The known-answer root seed: the bytes 0 to 31, in the format of a root seed file.
-pub(crate) const ROOT: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
-
-/// Returns the known-answer root seed, read through [`Seed::read`].
+/// Returns the known-answer root seed: the bytes 0 to 31.
 pub(crate) fn known_root() -> Seed<Root> {
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    let path = dir.path().join("root.seed");
-    std::fs::write(&path, format!("{ROOT}\n")).expect("writing the root seed file");
-    Seed::read(&path).expect("the known-answer root seed")
+    seed(std::array::from_fn(|at| {
+        u8::try_from(at).expect("at most 31")
+    }))
 }
 
 /// Returns the seed of `bytes` at level `L`.

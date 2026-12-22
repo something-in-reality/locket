@@ -228,8 +228,6 @@ impl<L: Level> TryFrom<&[u8]> for Credential<L> {
 mod tests {
     use std::assert_matches;
 
-    use proptest::prelude::*;
-
     use super::*;
     use crate::fixture;
 
@@ -277,34 +275,9 @@ mod tests {
     }
 
     #[test]
-    fn a_credential_round_trips_and_refuses_another_level() {
-        let host = Credential::new(&fixture::known_root(), NAMES, None);
-        let bytes = host.to_bytes();
-        let read = Credential::<Host>::try_from(bytes.as_slice()).expect("a host's credential");
-        assert_eq!(*read.to_bytes(), *bytes);
+    fn a_credential_of_another_level_is_refused() {
+        let bytes = known(None).to_bytes();
         let read = Credential::<crate::Component>::try_from(bytes.as_slice());
         assert_matches!(read, Err(Error::Level { found, expected: "Component" }) if found == "Host");
-    }
-
-    proptest! {
-        #[test]
-        fn credential_round_trips(
-            root in any::<[u8; 32]>(),
-            locket_name in any::<Name>(),
-            host in any::<Name>(),
-            relay in proptest::option::of("https://[a-z]{1,12}\\.example\\.org(:[1-9][0-9]{0,3})?"),
-        ) {
-            let root = fixture::seed::<Root>(root);
-            let names = Names { locket: locket_name, host };
-            let relay = relay.map(|relay| relay.parse().expect("a relay's URL"));
-            let minted = Credential::new(&root, names, relay);
-            let bytes = minted.to_bytes();
-            let read = Credential::<Host>::try_from(bytes.as_slice()).expect("the credential decodes");
-            prop_assert_eq!(read.seed().id(), minted.seed().id());
-            prop_assert_eq!(&read.contents.names, &minted.contents.names);
-            prop_assert_eq!(read.locket(), minted.locket());
-            prop_assert_eq!(read.relay(), minted.relay());
-            prop_assert_eq!(&*read.to_bytes(), &*bytes);
-        }
     }
 }

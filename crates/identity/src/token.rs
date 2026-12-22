@@ -127,12 +127,6 @@ pub fn jwk(key: &SigningKey) -> String {
     value.to_string()
 }
 
-/// Returns the ES256 signature of `data` by `key`: `r` and `s`, 64 bytes in total.
-fn sign(key: &SigningKey, data: &[u8]) -> [u8; 64] {
-    let signature: Signature = key.sign(data);
-    signature.to_bytes().into()
-}
-
 /// Returns the OIDC ID token of `claims`, signed by `key` with ES256, with the key's JWK
 /// thumbprint as the `kid`.
 ///
@@ -162,7 +156,8 @@ pub fn token(key: &SigningKey, claims: &Claims) -> String {
     let header = encode(header.to_string().into_bytes());
     let claims = encode(serde_json::to_vec(claims).expect("claims encode as JSON"));
     let signed = format!("{header}.{claims}");
-    let signature = URL_SAFE_NO_PAD.encode(sign(key, signed.as_bytes()));
+    let signature: Signature = key.sign(signed.as_bytes());
+    let signature = URL_SAFE_NO_PAD.encode(signature.to_bytes());
     format!("{signed}.{signature}")
 }
 

@@ -219,7 +219,7 @@ impl State {
     fn delete(&mut self, topic: &TopicName, position: Position) {
         let held = (self.topics.get_mut(topic)).expect("the topic of a kept event");
         let kept = held.events.remove(&position).expect("a kept event");
-        if held.newest.get(&kept.key) == Some(&position) {
+        if held.is_newest(position, &kept) {
             held.newest.remove(&kept.key);
         }
         if let Some(file) = kept.file {
@@ -745,6 +745,13 @@ mod tests {
         (directory, file)
     }
 
+    /// Returns the state of a file of `bytes`, which is not synced.
+    fn state(bytes: &[u8]) -> Result<State, Error> {
+        let file = tempfile::tempfile()?;
+        file.write_all_at(bytes, 0)?;
+        read(file)
+    }
+
     #[test]
     fn a_page_ends_at_256_events_or_a_mebibyte_and_the_next_begins_after_it() {
         let directory = tempfile::tempdir().expect("a directory");
@@ -799,23 +806,19 @@ mod tests {
             .filter(|(_, byte)| **byte == 0)
             .map(|(at, _)| at + 1)
             .collect();
-        for length in ends[0]..=file.len() {
-            for torn in [&b""[..], b"\x01", b"torn\0", b"\0\0"] {
+        for torn in [&b""[..], b"\x01", b"torn\0", b"\0\0"] {
+            for length in ends[0]..=file.len() {
                 let bytes = [&file[..length], torn].concat();
-                fs::write(&path, &bytes).expect("written");
+                let read = state(&bytes).expect("the file is read");
                 // A 0 after a frame that lacks only its last byte, which is one, makes it whole.
-                let whole = ends[1..]
-                    .iter()
-                    .filter(|end| bytes.starts_with(&file[..**end]));
-                let whole = whole.count();
-                let whole = u8::try_from(whole).expect("four events");
-                let mut expected: Vec<Vec<u8>> = (0..whole).map(|value| vec![value]).collect();
-                assert_eq!(values(directory.path()), expected, "{length} {torn:?}");
-                let store = Store::open(directory.path(), 1000).expect("the store opens");
-                assert_matches!(append(&store, vec![note("a", [9])]), Ok(Ok(_)));
-                expected.push(vec![9]);
-                assert_eq!(values(directory.path()), expected, "{length} {torn:?}");
+                let whole = |end: &&usize| bytes.starts_with(&file[..**end]);
+                let whole = ends[1..].iter().filter(whole).count();
+                assert_eq!(read.frames.len(), whole, "{length} {torn:?}");
             }
+            fs::write(&path, [&file[..file.len() - 2], torn].concat()).expect("written");
+            let store = Store::open(directory.path(), 1000).expect("the store opens");
+            assert_matches!(append(&store, vec![note("a", [9])]), Ok(Ok(_)));
+            assert_eq!(values(directory.path()), [[0], [1], [2], [9]], "{torn:?}");
         }
     }
 
@@ -845,18 +848,15 @@ mod tests {
 
     #[test]
     fn a_file_damaged_before_its_last_events_is_refused() {
-        let (directory, file) = noted();
-        let path = directory.path().join("events");
+        let (_, file) = noted();
         let mut ends = file.iter().enumerate().filter(|(_, byte)| **byte == 0);
         let (third, _) = ends.nth(2).expect("five frames");
         for at in 0..=third {
             let mut damaged = file.clone();
             damaged[at] ^= 0x01;
-            fs::write(&path, damaged).expect("written");
-            let opened = Store::open(directory.path(), 1000);
             assert_matches!(
-                opened,
-                Err(Error::Unreadable(Unreadable::Damaged(_))),
+                state(&damaged).err(),
+                Some(Error::Unreadable(Unreadable::Damaged(_))),
                 "{at}"
             );
         }

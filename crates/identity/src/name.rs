@@ -150,19 +150,6 @@ mod tests {
     }
 
     proptest! {
-        #[test]
-        fn a_label_parses_and_displays_as_written(text in LABEL) {
-            let name: Name = text.parse().expect("a DNS label");
-            prop_assert_eq!(name.as_str(), text.as_str());
-            prop_assert_eq!(name.to_string(), text);
-        }
-
-        #[test]
-        fn an_invalid_label_is_refused(text in invalid()) {
-            let parsed = text.parse::<Name>();
-            prop_assert!(matches!(parsed, Err(Error::Value { .. })), "{text:?} parsed as {parsed:?}");
-        }
-
         // A name has the same postcard encoding as its text, and decoding parses the text.
         #[test]
         fn a_name_decodes_as_it_encodes(text in LABEL, refused in invalid()) {

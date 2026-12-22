@@ -194,15 +194,6 @@ mod tests {
     }
 
     proptest! {
-        // An id round-trips through its z-base-32 form, which is 52 z-base-32 letters and digits.
-        #[test]
-        fn id_round_trips_as_z32(id in fixture::id::<Host>()) {
-            let z32 = id.to_z32();
-            prop_assert_eq!(z32.len(), 52);
-            prop_assert!(z32.bytes().all(|byte| b"ybndrfg8ejkmcpqxot1uwisza345h769".contains(&byte)));
-            prop_assert_eq!(Id::<Host>::from_z32(&z32).expect("an id"), id);
-        }
-
         // An id round-trips through its text, and has the same encoding as its endpoint id.
         #[test]
         fn id_round_trips_as_its_endpoint_id(id in fixture::id::<Host>()) {

@@ -1154,7 +1154,6 @@ dependencies = [
  "expect-test",
  "futures",
  "kernel",
- "net",
  "parking_lot",
  "postcard",
  "proptest",
