@@ -25,6 +25,10 @@
 //! decides whether the boot is kept. It waits for the file before `boot-complete.target`, after which
 //! systemd marks the boot as good. If the file does not come, the check fails, the host reboots, and
 //! systemd-boot falls back to the previous entry.
+//!
+//! The entry of a system that was switched to in place is counted too, and is first booted whenever the
+//! host next restarts. The file [`KEPT`] names the system that the host last committed to, whose boot is
+//! confirmed at once, so that a restart while every other host is away does not revert it.
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -60,6 +64,12 @@ pub(crate) const CONFIRMED: &str = "confirmed";
 /// The file in [`RUN`] whose existence says that the host began its trial in this boot.
 pub(crate) const TRIED: &str = "tried";
 
+/// The component's own directory.
+pub(crate) const STATE: &str = "/state";
+
+/// The file in [`STATE`] that names the system the host last committed to.
+pub(crate) const KEPT: &str = "kept";
+
 /// The setting that contains the [`ConfirmTimeout`], in seconds. The host's module uses it as the
 /// maximum time `locket-boot-check.service` waits for a counted boot to be confirmed.
 pub(crate) const CONFIRM_TIMEOUT: &str = "confirm-timeout";
@@ -80,15 +90,16 @@ impl FromStr for ConfirmTimeout {
 }
 
 /// Returns whether `status`, the output of `systemd-bless-boot status`, says that the host's boot is
-/// counted, and marked neither good nor bad yet.
+/// counted, and marked neither good nor bad yet. systemd calls such a boot `dirty` where its entry has no
+/// try left, as in each boot of an entry that is counted for one.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Invalid`] for a status that systemd does not have.
 pub(crate) fn counted(status: &str) -> Result<bool, Error> {
     match status.trim() {
-        "indeterminate" => Ok(true),
-        "clean" | "good" | "bad" | "dirty" => Ok(false),
+        "indeterminate" | "dirty" => Ok(true),
+        "clean" | "good" | "bad" => Ok(false),
         other => Err(Error::Invalid {
             what: "boot assessment",
             value: other.to_owned(),
@@ -98,9 +109,14 @@ pub(crate) fn counted(status: &str) -> Result<bool, Error> {
 
 /// What is found of the host's boot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Boot {
-    /// Whether it is confirmed, or needs no confirmation.
-    pub(crate) confirmed: bool,
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Boot {
+    /// It is confirmed, or needs no confirmation.
+    Confirmed,
+    /// It awaits its confirmation, and runs the system that the host last committed to.
+    Kept,
+    /// It awaits its confirmation, and another host must answer first.
+    Tried,
 }
 
 /// What is found of the host's systems, while no unit changes them.
@@ -406,8 +422,10 @@ mod tests {
     #[test]
     fn only_a_counted_boot_that_is_not_marked_awaits_confirmation() {
         let counted = |status| counted(status).ok();
-        assert_eq!(counted("indeterminate\n"), Some(true));
-        for status in ["clean", "good", "bad", "dirty"] {
+        for status in ["indeterminate\n", "dirty\n"] {
+            assert_eq!(counted(status), Some(true), "{status}");
+        }
+        for status in ["clean", "good", "bad"] {
             assert_eq!(counted(status), Some(false), "{status}");
         }
         assert_eq!(counted("unknown"), None);

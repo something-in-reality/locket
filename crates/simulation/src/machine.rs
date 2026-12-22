@@ -4,8 +4,13 @@
 //! switch invokes: `readlink` on the system's links, `nix-env` on the profile, systemd's
 //! `systemd-run`, `systemctl` and `systemd-bless-boot` on NixOS, and `launchctl` on the
 //! activation job on a Mac. systemd's units are modelled under the names the switch uses; the
-//! rollback timer elapses on tokio's clock. A counted boot is blessed once the file that confirms
-//! it exists. A boot empties `/run`, and on NixOS each path the host's profile does not persist.
+//! rollback timer elapses on tokio's clock. A boot empties `/run`, and on NixOS each path the host's
+//! profile does not persist.
+//!
+//! A NixOS machine boots as systemd-boot does: the newest entry that has a try left or is marked
+//! good. The entry of a system is counted for one boot, and marked good once the file that confirms the
+//! boot exists. If the file does not exist after [`CHECK`], the machine boots again.
+//!
 //! Each change is recorded as an [`Op`]. An
 //! invocation with operands other than the ones a switch passes exits unsuccessfully, as the real
 //! program rejects arguments it does not recognize, and `systemd-run` refuses a transient unit
@@ -48,6 +53,9 @@ const REVERT: &str = "locket-rollback.service";
 
 /// The unit an activation runs in.
 const ACTIVATION: &str = "locket-switch.service";
+
+/// How long the host's check of a counted boot waits for its confirmation: `confirm-timeout`'s default.
+const CHECK: Duration = Duration::from_secs(600);
 
 /// The file whose existence confirms the current boot, relative to the host's root.
 const CONFIRMED: &str = "run/locket/confirmed";
@@ -160,6 +168,17 @@ struct UnitFailure {
     lines: String,
 }
 
+/// What systemd-boot's count says of a boot entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    /// It has one try left.
+    Untried,
+    /// Its one try is used, and its boot was not confirmed.
+    Tried,
+    /// A boot of it was confirmed.
+    Good,
+}
+
 /// The mutable state of a machine.
 #[derive(Debug)]
 struct Inner {
@@ -177,13 +196,17 @@ struct Inner {
     failing: bool,
     /// The rollback timer, while it is armed.
     timer: Option<AbortOnDropHandle<()>>,
-    /// Whether the current boot is counted, that is, booted from an entry not yet marked good.
-    counted: bool,
+    /// The boot entries, the newest last, each the system it boots and its mark.
+    entries: Vec<(StorePath, Mark)>,
+    /// The entry of the current boot if it is counted, that is, was not marked good when it booted.
+    counted: Option<usize>,
+    /// The check of the current boot, until it is confirmed.
+    check: Option<AbortOnDropHandle<()>>,
     /// The exit status of the last run of nix-darwin's activation job.
     exited: Option<u8>,
     /// Whether the machine was told to reboot and has not booted since.
     rebooting: bool,
-    /// Whether a counted boot fails and falls back to the previously blessed entry.
+    /// Whether the first boot of the newest entry fails, and falls back to the entry before.
     failing_boots: bool,
     /// Whether the machine runs NixOS, whose root is a memory filesystem.
     nixos: bool,
@@ -239,6 +262,7 @@ impl Machine {
         };
         let inner = Inner {
             state,
+            entries: vec![(system.clone(), Mark::Good)],
             activation: Activation::Inactive,
             activating: system,
             log: None,
@@ -246,7 +270,8 @@ impl Machine {
             holding: false,
             failing: false,
             timer: None,
-            counted: false,
+            counted: None,
+            check: None,
             exited: None,
             rebooting: false,
             failing_boots: false,
@@ -330,10 +355,8 @@ impl Machine {
         self.inner.lock().failing = false;
     }
 
-    /// Stops the host's kernel, boots the system named by the profile from its counted entry, and
-    /// starts the kernel again. If counted boots fail ([`Machine::fail_boots`]), boots the system
-    /// that was running instead. The boot empties `/run`, and on NixOS each path the host's
-    /// profile does not persist.
+    /// Stops the host's kernel, boots the machine ([`Machine::restart`]), and starts the kernel again.
+    /// The boot empties `/run`, and on NixOS each path the host's profile does not persist.
     ///
     /// # Errors
     ///
@@ -344,7 +367,7 @@ impl Machine {
         if let Some(hosts) = &hosts {
             hosts.stop(&self.host).await;
         }
-        reboot(&mut self.inner.lock())?;
+        self.restart()?;
         self.empty()?;
         match &hosts {
             Some(hosts) => hosts.start(&self.host).await,
@@ -370,26 +393,60 @@ impl Machine {
         }
     }
 
-    /// Makes each counted boot from now on fail. systemd-boot falls back to the previously
-    /// blessed entry, and the machine runs the system it was running, with its profile
-    /// unchanged.
+    /// Makes the first boot of each entry installed from now on fail. systemd-boot falls back to the
+    /// entry before, with the machine's profile unchanged.
     pub fn fail_boots(&self) {
         self.inner.lock().failing_boots = true;
     }
 
-    /// Boots the system named by the profile from its counted entry if the machine was told to
-    /// reboot and has not booted since. Returns whether it booted.
+    /// Boots the machine if it was told to reboot and has not booted since. Returns whether it booted.
     ///
     /// # Errors
     ///
     /// Returns the error of a file that cannot be removed.
     pub(crate) fn rebooting(&self) -> io::Result<bool> {
-        let mut inner = self.inner.lock();
-        let rebooting = std::mem::take(&mut inner.rebooting);
+        let rebooting = std::mem::take(&mut self.inner.lock().rebooting);
         if rebooting {
-            reboot(&mut inner)?;
+            self.restart()?;
         }
         Ok(rebooting)
+    }
+
+    /// Boots the machine: a Mac into the system that its profile names, and NixOS from the entry that
+    /// systemd-boot picks, whose check starts if the boot is counted.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of a file that cannot be removed.
+    fn restart(&self) -> io::Result<()> {
+        let mut inner = self.inner.lock();
+        booted(&mut inner)?;
+        inner.check = inner.counted.is_some().then(|| {
+            let machine = self.clone();
+            AbortOnDropHandle::new(tokio::spawn(async move { machine.check().await }))
+        });
+        Ok(())
+    }
+
+    /// Reboots the machine, as `locket-boot-check.service` does, unless its boot is confirmed within
+    /// [`CHECK`]. A machine whose kernel is stopped is off, and is checked once it is on again.
+    async fn check(self) {
+        loop {
+            tokio::time::sleep(CHECK).await;
+            let Some(hosts) = self.hosts.upgrade() else {
+                return;
+            };
+            if self.state().confirmed {
+                return;
+            }
+            if hosts.kernel(&self.host).is_some() {
+                // The restart ends this task at its next await, of which there is none.
+                if self.restart().is_ok() {
+                    hosts.rebooted(&self.host);
+                }
+                return;
+            }
+        }
     }
 
     /// Runs `program` with the arguments `words` on the machine. `root` is the host's root.
@@ -457,9 +514,9 @@ impl Machine {
             ("systemd-bless-boot", ["status"]) => {
                 let confirmed = root.join(CONFIRMED).exists();
                 let assessment = match (inner.counted, confirmed) {
-                    (false, _) => "clean",
-                    (true, false) => "indeterminate",
-                    (true, true) => "good",
+                    (None, _) => "clean",
+                    (Some(_), false) => "dirty",
+                    (Some(_), true) => "good",
                 };
                 Output::ok(format!("{assessment}\n"))
             }
@@ -571,7 +628,17 @@ impl Machine {
                 inner.timer = Some(AbortOnDropHandle::new(timer));
                 inner.ops.push(Op::Armed(period));
             }
-            (BOOT, None) => inner.ops.push(Op::Installed(system)),
+            (BOOT, None) => {
+                // The entry of a generation keeps its mark.
+                if inner
+                    .entries
+                    .last()
+                    .is_none_or(|(newest, _)| *newest != system)
+                {
+                    inner.entries.push((system.clone(), Mark::Untried));
+                }
+                inner.ops.push(Op::Installed(system));
+            }
             (SWITCH, None) => {
                 inner.activation = Activation::Running;
                 inner.activating = system;
@@ -649,30 +716,43 @@ fn activated(inner: &mut Inner, system: StorePath) {
     inner.ops.push(Op::Activated(system));
 }
 
-/// Boots `inner` into the system named by its profile from its counted entry. If counted boots
-/// fail, boots the system that was running from the previously blessed entry instead.
-///
-/// # Errors
-///
-/// Returns the errors of [`booted`].
-fn reboot(inner: &mut Inner) -> io::Result<()> {
-    if inner.failing_boots {
-        return booted(inner, false);
+/// Returns the entry of `entries` that systemd-boot picks, and uses its try: the newest that has a try
+/// left or is marked good, or the newest of all where there is none.
+fn picked(entries: &mut [(StorePath, Mark)]) -> usize {
+    let bootable = entries.iter().rposition(|(_, mark)| *mark != Mark::Tried);
+    let picked = bootable.unwrap_or(entries.len() - 1);
+    if entries[picked].1 == Mark::Untried {
+        entries[picked].1 = Mark::Tried;
     }
-    inner.state.current = inner.state.profile.clone();
-    booted(inner, true)
+    picked
 }
 
-/// Starts a boot of `inner`, counted if `counted` is true, with no transient units and no file
-/// that confirms it.
+/// Starts a boot of `inner`, with no transient units and no file that confirms it. The entry of the
+/// boot before is marked good first if that file exists.
 ///
 /// # Errors
 ///
 /// Returns the error of a file that cannot be removed.
-fn booted(inner: &mut Inner, counted: bool) -> io::Result<()> {
+fn booted(inner: &mut Inner) -> io::Result<()> {
+    if inner.nixos {
+        if let Some(before) = inner.counted.take()
+            && inner.root.join(CONFIRMED).exists()
+        {
+            inner.entries[before].1 = Mark::Good;
+        }
+        let untried = matches!(inner.entries.last(), Some((_, Mark::Untried)));
+        let mut entry = picked(&mut inner.entries);
+        if inner.failing_boots && untried {
+            entry = picked(&mut inner.entries);
+        }
+        let (system, mark) = inner.entries[entry].clone();
+        inner.counted = (mark != Mark::Good).then_some(entry);
+        inner.state.current = system;
+    } else {
+        inner.state.current = inner.state.profile.clone();
+    }
     inner.timer = None;
     inner.activation = Activation::Inactive;
-    inner.counted = counted;
     removed(&inner.root.join(CONFIRMED))?;
     inner.state.boots += 1;
     inner.state.boot_id = boot_id(inner.state.boots);

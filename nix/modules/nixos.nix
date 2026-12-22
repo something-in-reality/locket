@@ -169,15 +169,24 @@ in
         requiredBy = [ "boot-complete.target" ];
         before = [ "boot-complete.target" ];
         restartIfChanged = false;
-        unitConfig.FailureAction = "reboot";
+        unitConfig = {
+          FailureAction = "reboot";
+          RequiresMountsFor = config.boot.loader.efi.efiSysMountPoint;
+        };
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
           TimeoutStartSec = confirmTimeout;
         };
         path = [ bless ];
+        # systemd calls a boot that used its entry's last try `dirty`. A host each of whose entries has
+        # been tried has none to go back to, so it keeps the boot.
         script = ''
-          [ "$(systemd-bless-boot status)" = indeterminate ] || exit 0
+          case "$(systemd-bless-boot status)" in
+            indeterminate | dirty) ;;
+            *) exit 0 ;;
+          esac
+          ls ${config.boot.loader.efi.efiSysMountPoint}/loader/entries | grep -qvF -- +0- || exit 0
           until [ -e /run/locket/confirmed ]; do sleep 5; done
         '';
       };

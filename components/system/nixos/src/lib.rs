@@ -34,8 +34,8 @@ use system::{Error, Need, Result};
 use crate::command::Checks;
 use crate::layout::Layout;
 use crate::switch::{
-    ACTIVATION, Act, Boot, CONFIRM_TIMEOUT, CONFIRMED, ConfirmTimeout, Host, REVERT, ROLLBACK, RUN,
-    SWITCH, TIMER, TRIED, Undo,
+    ACTIVATION, Act, Boot, CONFIRM_TIMEOUT, CONFIRMED, ConfirmTimeout, Host, KEPT, REVERT,
+    ROLLBACK, RUN, STATE, SWITCH, TIMER, TRIED, Undo,
 };
 
 /// The thing that is the confirmation of the host's boot.
@@ -107,10 +107,9 @@ impl Maker for Nixos {
     }
 
     async fn find(&self, _: &str, wanted: &Wanted) -> locket::schema::Result<Things<State<Own>>> {
-        let own = [
-            (SYSTEM, Own::System(settled().await?)),
-            (BOOT, Own::Boot(boot().await?)),
-        ];
+        let host = settled().await?;
+        let boot = boot(&host.systems).await?;
+        let own = [(SYSTEM, Own::System(host)), (BOOT, Own::Boot(boot))];
         Ok(host::find(&NIXOS, wanted, own).await?)
     }
 
@@ -124,10 +123,11 @@ impl Maker for Nixos {
         };
         let mut changes = host::files(wanted, found);
         let apps = host::apps(wanted, found);
-        if let Some(Own::Boot(Boot { confirmed: false })) = own(BOOT) {
-            let confirmed = Boot { confirmed: true };
-            let confirm = [Act::Reach, Act::Confirm].map(Step::Own).into();
-            changes.push(Change::to(BOOT, &confirmed, confirm));
+        if let Some(Own::Boot(boot @ (Boot::Kept | Boot::Tried))) = own(BOOT) {
+            let reach = (*boot == Boot::Tried).then_some(Act::Reach);
+            let confirm = reach.into_iter().chain([Act::Confirm]);
+            let confirm = confirm.map(Step::Own).collect();
+            changes.push(Change::to(BOOT, &Boot::Confirmed, confirm));
             changes.extend(apps);
             return changes;
         }
@@ -200,9 +200,9 @@ impl Nixos {
                 let previous = host::systems().await?.boots;
                 let committed = install(target, Checks::Run).await;
                 undone(committed, Undo::Activate(previous)).await?;
-                host::end().await
+                keep(target).await
             }
-            Act::End => host::end().await,
+            Act::End => keep(&host::systems().await?.runs).await,
             Act::GiveUp(why, undo) => give_up(why, undo).await,
         }
     }
@@ -229,6 +229,12 @@ async fn install(system: &StorePath, checks: Checks) -> Result<()> {
 async fn begin(need: &Need) -> Result<()> {
     locket::filesystem::write(RUN, TRIED, &[]).await?;
     host::begin(need).await
+}
+
+/// Records that the host has committed to `system`, which it runs, and ends the trial.
+async fn keep(system: &StorePath) -> Result<()> {
+    locket::filesystem::write(STATE, KEPT, system.as_str().as_bytes()).await?;
+    host::end().await
 }
 
 /// Activates `target` under the rollback, whose timer is set, and waits until the activation has
@@ -340,13 +346,21 @@ async fn settled() -> Result<Host> {
     })
 }
 
-/// Returns whether the host's boot is confirmed, or needs no confirmation.
-async fn boot() -> Result<Boot> {
+/// Returns what is found of the host's boot, which runs one of `systems`.
+async fn boot(systems: &Systems) -> Result<Boot> {
     let assessment = Process::output(command::assessment()).await?;
     let counted = switch::counted(&String::from_utf8_lossy(&assessment))?;
-    let written = locket::filesystem::read(RUN, CONFIRMED).await?.is_some();
-    Ok(Boot {
-        confirmed: !counted || written,
+    if !counted || locket::filesystem::read(RUN, CONFIRMED).await?.is_some() {
+        return Ok(Boot::Confirmed);
+    }
+    let kept = locket::filesystem::read(STATE, KEPT).await?;
+    let kept = kept.is_some_and(|kept| kept == systems.runs.as_str().as_bytes());
+    // A system that was kept once, and is tried again, is judged again.
+    let tried = systems.tries.as_ref() == Some(&systems.runs);
+    Ok(if kept && !tried {
+        Boot::Kept
+    } else {
+        Boot::Tried
     })
 }
 
