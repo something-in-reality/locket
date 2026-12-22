@@ -423,16 +423,20 @@ async fn set_policy(project: &Project, bucket: &str, policy: &Value) -> Result<(
     Ok(())
 }
 
-/// Returns `policy` without `member` in its bindings of [`ROLE`].
+/// Returns `policy` without `member` in its bindings of [`ROLE`], and without a binding that has
+/// no other member, as each binding of a policy must have one.
 fn without(mut policy: Value, member: &str) -> Value {
     let bindings = policy["bindings"].as_array().cloned().unwrap_or_default();
-    let bindings = bindings.into_iter().map(|mut binding| {
+    let bindings = bindings.into_iter().filter_map(|mut binding| {
         if binding["role"] == ROLE {
-            let members = binding["members"].as_array().cloned().unwrap_or_default();
-            let members = members.into_iter().filter(|other| other != member);
-            binding["members"] = Value::Array(members.collect());
+            let mut members = binding["members"].as_array().cloned().unwrap_or_default();
+            members.retain(|other| other != member);
+            if members.is_empty() {
+                return None;
+            }
+            binding["members"] = Value::Array(members);
         }
-        binding
+        Some(binding)
     });
     policy["bindings"] = Value::Array(bindings.collect());
     policy
@@ -585,6 +589,20 @@ mod tests {
             );
         }
         assert_eq!(pool.providers.len(), 2);
+    }
+
+    #[test]
+    fn a_policy_without_a_member_keeps_no_binding_that_has_no_other() {
+        let policy = |bindings: &[(&str, &[&str])]| {
+            let bindings = bindings.iter();
+            let bindings =
+                bindings.map(|(role, members)| json!({ "role": role, "members": members }));
+            json!({ "etag": "CAE=", "bindings": bindings.collect::<Vec<_>>() })
+        };
+        let reader = "roles/storage.objectViewer";
+        let granted = policy(&[(ROLE, &["a"]), (ROLE, &["a", "b"]), (reader, &["a"])]);
+        let revoked = policy(&[(ROLE, &["b"]), (reader, &["a"])]);
+        assert_eq!(without(granted, "a"), revoked);
     }
 
     #[test]
