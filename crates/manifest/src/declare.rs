@@ -119,7 +119,12 @@ fn connect<'a>(
 }
 
 /// What a program that runs as a user of a host may call, in every locket and with every name.
-const USERS: [Interface; 2] = [interface::database::READ, interface::programs::LOGIN];
+const USERS: [Interface; 4] = [
+    interface::database::READ,
+    interface::kernel::DEPLOY,
+    interface::kernel::HOST,
+    interface::programs::LOGIN,
+];
 
 /// Returns the connections that every user has: to the one of `components` that answers each
 /// interface of [`USERS`].

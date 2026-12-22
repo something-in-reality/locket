@@ -33,9 +33,6 @@ pub(crate) enum Action {
     Apply(usize, Change),
     /// Signs the declaration.
     Sign,
-    /// Publishes the declaration before it is sent, in the running declaration's database, which
-    /// reserves its serial.
-    Reserve,
     /// Declares the declaration to the operator's kernel, which then reaches each host it names.
     Declare,
     /// Sends the declaration to a host.
@@ -111,9 +108,6 @@ pub(crate) enum Signing {
     Running,
     /// It signs the plan's declaration, and publishes it.
     Signed,
-    /// It signs the plan's declaration and publishes it before it is sent, in the running
-    /// declaration's database, which reserves its serial.
-    Reserved,
 }
 
 /// The actions of a deploy, in the order they run.
@@ -158,7 +152,6 @@ impl Order {
         let signed: &[Action] = match signing {
             Signing::Running => &[],
             Signing::Signed => &[Action::Sign, Action::Declare],
-            Signing::Reserved => &[Action::Sign, Action::Reserve, Action::Declare],
         };
         steps.extend(signed.iter().map(|action| Step::new(action.clone(), [])));
         let created = |host: &Name| {
@@ -171,9 +164,7 @@ impl Order {
             .iter()
             .map(|host| Step::new(Action::Hand(host.clone()), created(host)));
         steps.extend(hands);
-        if signing != Signing::Reserved {
-            steps.push(Step::new(Action::Publish, []));
-        }
+        steps.push(Step::new(Action::Publish, []));
         for guest in handed.intersection(guests) {
             let first = Need::Unanswered(Action::Hand(guest.clone()));
             steps.push(Step::new(Action::Rehand(guest.clone()), [first]));
@@ -204,8 +195,6 @@ pub(crate) enum Outcome {
     Done,
     /// A provider applied a change in an account.
     Applied(Account, Change),
-    /// The declaration of this serial was published.
-    Published(u64),
     /// The host did not accept the declaration sent to it.
     Unanswered(Unanswered),
     /// It failed.
@@ -350,11 +339,7 @@ pub(crate) fn started(action: &Action, serial: u64) -> Option<Line> {
             Line::status("Sending", format!("declaration to {host}"))
         }
         Action::Copy(builder) => Line::status("Copying", format!("derivations to {builder}")),
-        Action::Create(_)
-        | Action::Apply(..)
-        | Action::Reserve
-        | Action::Declare
-        | Action::Publish => return None,
+        Action::Create(_) | Action::Apply(..) | Action::Declare | Action::Publish => return None,
     })
 }
 
@@ -376,10 +361,6 @@ fn lines(action: &Action, outcome: &Outcome) -> Vec<Line> {
             let subject = format!("{} {} in {asked}", resource.kind, resource.name);
             vec![Line::status(verb, subject)]
         }
-        (_, Outcome::Published(serial)) => vec![Line::status(
-            "Published",
-            format!("declaration (serial {serial})"),
-        )],
         (Action::Hand(_), Outcome::Unanswered(Unanswered::Guest(_))) => Vec::new(),
         (Action::Hand(host) | Action::Rehand(host), Outcome::Unanswered(unanswered)) => {
             let warning = Line::warning(format!("{host} did not accept the declaration"));
@@ -551,21 +532,9 @@ mod tests {
     fn a_reserved_serial_is_published_before_the_hosts_are_sent_the_declaration() {
         let plan = plan();
         let handed = BTreeSet::from([GUEST]);
-        let reserved = Order::of(
-            &plan,
-            &plan.declaration,
-            Signing::Reserved,
-            &handed,
-            &handed,
-        );
-        let signed: Vec<&Action> = (reserved.0.iter().map(|step| &step.action))
-            .filter(|action| matches!(action, Action::Sign | Action::Reserve | Action::Declare))
-            .collect();
-        assert_eq!(signed, [&Action::Sign, &Action::Reserve, &Action::Declare]);
-        assert!(!reserved.0.iter().any(|step| step.action == Action::Publish));
         let unsigned = Order::of(&plan, &plan.declaration, Signing::Running, &handed, &handed);
         let published: Vec<&Action> = (unsigned.0.iter().map(|step| &step.action))
-            .filter(|action| matches!(action, Action::Sign | Action::Reserve | Action::Publish))
+            .filter(|action| matches!(action, Action::Sign | Action::Publish))
             .collect();
         assert_eq!(published, [&Action::Publish]);
     }

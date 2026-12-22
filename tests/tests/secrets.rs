@@ -428,7 +428,7 @@ fn an_item_sealed_by_a_declaration_alone_opens_only_for_its_component_on_its_hos
             probe.sealed.insert(ITEM.to_owned(), item);
             probe.hosts.push(GUEST);
         });
-        let serial = handed.envelope.serial;
+        let serial = handed.declarations[0].envelope.serial;
         let operator = sim.operator();
         for host in [CLOUD, GUEST] {
             assert_matches!(

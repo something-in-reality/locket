@@ -3,7 +3,7 @@
 
 use identity::EndpointId;
 use schema::connection;
-use schema::declaration::{Declaration, Unopened};
+use schema::declaration::{Declaration, Envelope, Signer, Unopened};
 use schema::kernel::State;
 use schema::wire::Sender;
 use schema::{Caller, Interface, Name, Transient, UserName};
@@ -89,17 +89,19 @@ pub(crate) enum Refused {
         /// The function of the request.
         function: String,
     },
-    /// A declaration handed to the kernel does not open under the locket's key.
+    /// A declaration handed to the kernel does not open.
     #[error("invalid declaration")]
     Invalid(#[source] Unopened),
-    /// A declaration handed to the kernel has a serial that is not above the newest one it
-    /// stores.
-    #[error("the declaration's serial {serial} is not above the one stored, {stored}")]
-    Older {
-        /// The serial of the declaration handed over.
+    /// The caller is no user of the kernel's own host, whose kernel signs for its users alone.
+    #[error("`{0}` is not a user of this host")]
+    Foreign(Caller),
+    /// The declaration was not made from the newest one, as another was deployed since.
+    #[error("overtaken by declaration {serial}{}", by(.signer.as_ref()))]
+    Overtaken {
+        /// The serial of the newest declaration.
         serial: u64,
-        /// The serial of the newest declaration the kernel stores.
-        stored: u64,
+        /// Who deployed it, if not the holder of the locket's key.
+        signer: Option<Signer>,
     },
     /// An item sealed to the component does not open under its site's seed.
     #[error("failed to open item `{item}`")]
@@ -113,6 +115,21 @@ pub(crate) enum Refused {
     /// The locket configures no relay, so the kernel issues no tokens.
     #[error("no `relay` configured to issue tokens")]
     Unissued,
+}
+
+impl Refused {
+    /// Returns the refusal of a declaration that was not made from `newest`.
+    pub(crate) fn overtaken(newest: &Envelope) -> Refused {
+        Refused::Overtaken {
+            serial: newest.serial,
+            signer: newest.signer.clone(),
+        }
+    }
+}
+
+/// Returns ` by ` and `signer`, if there is one.
+fn by(signer: Option<&Signer>) -> String {
+    signer.map_or_else(String::new, |signer| format!(" by {signer}"))
 }
 
 impl Transient for Refused {
@@ -267,10 +284,6 @@ mod tests {
                 component: KERNEL,
                 interface: READ,
                 function: "truncate".to_owned(),
-            },
-            Refused::Older {
-                serial: 1,
-                stored: 2,
             },
             Refused::Unissued,
         ];

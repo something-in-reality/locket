@@ -274,8 +274,7 @@ impl Deploy<'_> {
     /// # Errors
     ///
     /// Returns [`Refusal::Cancelled`] and [`Refusal::Unasked`] if the person does not consent,
-    /// [`Refusal::Superseded`] if another deploy published first, and the errors of the
-    /// kernel, the database and `out`.
+    /// and the errors of the kernel and `out`.
     async fn run(&mut self, consent: Consent, out: &mut (dyn Write + Send)) -> Result<Exit> {
         let again = again(&self.plan, self.observed);
         if consent == Consent::Ask && (self.plan.changes() || again.is_some()) {
@@ -317,15 +316,13 @@ impl Deploy<'_> {
         Order::of(&self.plan, moved, self.signing(), &handed, &guests)
     }
 
-    /// Returns how the deploy signs the declaration: the plan's if it [`signs`] it, published
-    /// before it is sent if the database answered, and otherwise none.
+    /// Returns how the deploy signs the declaration: the plan's if it [`signs`] it, and otherwise
+    /// none.
     fn signing(&self) -> Signing {
-        let running = self.observed.running.as_ref();
-        let published = running.is_some_and(|running| running.published.is_some());
-        match (signs(&self.plan, self.observed), published) {
-            (false, _) => Signing::Running,
-            (true, false) => Signing::Signed,
-            (true, true) => Signing::Reserved,
+        if signs(&self.plan, self.observed) {
+            Signing::Signed
+        } else {
+            Signing::Running
         }
     }
 
@@ -388,7 +385,7 @@ impl Deploy<'_> {
                 self.sign();
                 Outcome::Done
             }
-            Action::Reserve | Action::Publish => self.publish().await?,
+            Action::Publish => Outcome::Done,
             Action::Declare => {
                 self.declare()?;
                 Outcome::Done
@@ -435,44 +432,6 @@ impl Deploy<'_> {
             .providers
             .create(asked, machines, change, provision, stream);
         Outcome::applied(asked, change, created.await)
-    }
-
-    /// Publishes the declaration the hosts are moved to, unless the database already contains
-    /// it. The append is conditional on the database's state when it was read, or on its current
-    /// state if it did not respond then ([`operator::after`]). If the database has changed since
-    /// it was read, it is read again, because an append may have succeeded and its response been
-    /// lost. Returns [`Outcome::Published`] once it is appended, and [`Outcome::Done`] if the
-    /// database already contains it.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Refusal::Superseded`] if another declaration was published after it,
-    /// [`Refusal::Unreachable`] if the database does not respond, and the errors of the database.
-    async fn publish(&self) -> Result<Outcome> {
-        let current = self.current();
-        let id = self.operator.seed().id();
-        let read = || async {
-            let published = operator::published(self.local).await;
-            let published = published.map_err(Refusal::Unreachable)?;
-            Ok::<_, anyhow::Error>(operator::after(&id, current, &published)?)
-        };
-        let mut expected = match &current.published {
-            Some(published) => operator::after(&id, current, published)?,
-            None => read().await?,
-        };
-        while let Some(at) = expected {
-            match operator::publish(self.local, &current.signed, at).await {
-                Ok(Ok(())) => return Ok(Outcome::Published(current.declaration.serial)),
-                Ok(Err(_)) => expected = read().await?,
-                Err(error) if error.is_transient() => {
-                    return Err(Refusal::Unreachable(error).into());
-                }
-                Err(error) => {
-                    return Err(anyhow!(error).context("failed to publish the declaration"));
-                }
-            }
-        }
-        Ok(Outcome::Done)
     }
 
     /// Asks the person the plan's question at the terminal.
@@ -651,7 +610,8 @@ fn behind<'d>(
     declaration: &'d Declaration,
     kept: &'d BTreeMap<Name, Option<u64>>,
 ) -> impl Iterator<Item = Name> + 'd {
-    let current = |host: &Name| !declaration.supersedes(kept.get(host).copied().flatten());
+    let kept = |host: &Name| kept.get(host).copied().flatten();
+    let current = move |host: &Name| kept(host) >= Some(declaration.serial);
     let hosts = declaration.hosts.keys();
     hosts.filter(move |host| !current(host)).cloned()
 }

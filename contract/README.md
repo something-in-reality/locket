@@ -25,7 +25,8 @@ A caller calls an interface of a component only if the declaration connects the 
 the names the connection lists. The caller is a component on a host or a user on a host.
 
 A user of a host acts for the locket's owner, so each has the same connections, which the release
-fixes: logging in, and reading the database. The file lists each host's users by name.
+fixes: logging in, reading the database, and deploying from the host they are on. The file lists each
+host's users by name.
 
 The kernel checks this before the call arrives, so the component that answers checks nothing. (`unsafe`
 knows two more rules, which are what its calls mean: a user who logs in is one of the host's, and a
@@ -100,7 +101,20 @@ No user logs in as `root`: that is `sudo`, once there. The locket's own key does
 `locket run --recover <host>`, as the way back in to a host whose declaration is old, broken or missing.
 So `unsafe` is native, as the database is: `locketd` answers it before it has read a declaration.
 
-The locket's own key is a secret like any other. It signs declarations, and it recovers a host.
+## Who signs a declaration
+
+Whoever has a login deploys. `locket deploy` gives the declaration to the `locketd` of its own host,
+which signs it with the host's key and hands it to every other host. A host accepts it if the
+declaration before lists that user on that host. So every kernel checks one thing, and a deploy needs
+neither the locket's key nor the database, whose host it may be about to repair.
+
+Declarations have one order: by serial, then by digest. A host moves only to a newer one, and a
+declaration names the one it was made from. A deploy made from an older one is refused at once, on the
+host it was made on. Two made at the same moment, on hosts that cannot reach each other, end on the
+same one everywhere, and the other's deploy says so.
+
+The locket's own key is a secret like any other. It signs a locket's first declaration and each that
+makes a host, and it recovers a host.
 
 ## Files and builds
 

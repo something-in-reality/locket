@@ -60,7 +60,7 @@ use kernel::{Database, Directories, Kernel, Message};
 use manifest::{Evaluation, Locket, SecretFile};
 use parking_lot::{Mutex, MutexGuard};
 use schema::certificate::Certificate;
-use schema::database::{Database as _, Pages, Position, Put, Record, Start, Topic};
+use schema::database::{Pages, Record, Start, Topic};
 use schema::declaration::{Built, Declaration, Envelope, Platform, Signed};
 use schema::kernel::{Declare, State, Status};
 use schema::nix::{Attempt, Build, Switch};
@@ -828,25 +828,6 @@ impl Client {
     pub fn topic<E>(&self) -> Topic<E, Database> {
         Topic::from(self.database())
     }
-
-    /// Publishes the declaration that `declare` hands over on `locket.declaration.v1`: its
-    /// envelope as the event's value, and its body as the event's file. Returns the event's position.
-    ///
-    /// # Errors
-    ///
-    /// Returns the database's error.
-    pub async fn publish(&self, declare: &Declare) -> schema::Result<Position> {
-        let body = Bytes::from(declare.body.clone());
-        let put = Put {
-            key: None,
-            value: Some(schema::encode(&declare.envelope)),
-            file: Some(futures::StreamExt::boxed(futures::stream::iter([Ok(body)]))),
-            expected: None,
-        };
-        let database = self.database();
-        let appended = database.append(&Envelope::TOPIC, vec![put], None).await?;
-        appended.map_err(|conflict| schema::database::Error::Conflict(conflict).into())
-    }
 }
 
 /// A user of a host, as a program that runs as the user calls through the host's kernel
@@ -1039,7 +1020,6 @@ impl Sim {
     /// Records the declaration each running kernel applies ([`Hosts::observe`]).
     fn running(&self) -> Option<Declaration> {
         self.hosts.observe();
-        let id = self.root.child(&self.locket).id();
         let runs = std::fs::read_dir(self.command.on.root.join(STATE)).into_iter();
         let kept = runs.flatten().flatten().filter_map(|run| {
             let file = run
@@ -1049,7 +1029,7 @@ impl Sim {
             let bytes = std::fs::read(file.join("declarations")).ok()?;
             let kept = schema::decode::<Vec<Signed>>(&bytes).ok()?;
             let mut opened = kept.iter().rev();
-            opened.find_map(|signed| signed.open(&id).ok())
+            opened.find_map(|signed| signed.read().ok())
         });
         let kernels = self
             .hosts
@@ -1066,8 +1046,8 @@ impl Sim {
     /// request that hands it to a kernel, without sending it anywhere. Use it only for a
     /// declaration that no files can produce, such as a newer serial that changes nothing, an
     /// older serial, or a component that no flake builds. A test whose declaration can be written
-    /// as files writes them and deploys instead. A test sends the result to a kernel, or publishes
-    /// it with the operator's [`Client::publish`].
+    /// as files writes them and deploys instead. A test sends the result to a kernel
+    /// ([`Sim::hand`]).
     ///
     /// # Panics
     ///
@@ -1076,7 +1056,21 @@ impl Sim {
     pub fn edited(&self, edit: impl FnOnce(&mut Declaration)) -> Declare {
         let mut declaration = self.declaration();
         edit(&mut declaration);
-        self.sign(&declaration).into()
+        Declare {
+            declarations: vec![self.sign(&declaration)],
+        }
+    }
+
+    /// Hands `declare` to the kernel of the first host that runs, which hands it to the others.
+    ///
+    /// # Panics
+    ///
+    /// Panics if no host runs, or the kernel refuses it.
+    pub async fn hand(&self, declare: Declare) {
+        let host = self.hosts.running().into_keys().next();
+        let kernel = kernel(host.expect("a host runs"));
+        let handed = self.operator().call(&kernel, declare).await;
+        handed.expect("the kernel takes the declaration");
     }
 
     /// Returns `declaration` signed by the locket's key.

@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use crate::connection::{Connections, Names};
 use crate::declaration::{Component, Envelope, Instance, Source, World};
-use crate::interface::{database, http};
+use crate::interface::{self, database, http};
 use crate::kernel::Status;
 use crate::{Event, Interface, Name, TopicName};
 
@@ -27,8 +27,9 @@ pub const UNSAFE: Name = Name::from_static("unsafe");
 /// connections: `kernel` on `hosts` and at the operator's site, `unsafe` on `hosts`, and `database`
 /// on the host `database`.
 ///
-/// The kernel reads [`Envelope::TOPIC`] and [`Status::TOPIC`], publishes [`Status::TOPIC`], and
-/// sends requests to the `wasi:http/handler` of each of `apps`.
+/// The kernel hands its declarations to the kernels of the other hosts, reads and publishes
+/// [`Envelope::TOPIC`] and [`Status::TOPIC`], and sends requests to the `wasi:http/handler` of each
+/// of `apps`.
 ///
 /// # Panics
 ///
@@ -53,14 +54,12 @@ pub fn components(
         sealed: BTreeMap::new(),
     };
     let named = |topic: TopicName| Names::only(topic.as_str()).expect("a topic is a name");
+    let topics = || [Envelope::TOPIC, Status::TOPIC].map(named);
     let mut kernels = native(kernel());
     let mut connections = Connections::default()
-        .with(
-            database::READ,
-            DATABASE,
-            [Envelope::TOPIC, Status::TOPIC].map(named),
-        )
-        .with(database::WRITE, DATABASE, [named(Status::TOPIC)]);
+        .with(interface::kernel::HOST, KERNEL, [Names::ALL])
+        .with(database::READ, DATABASE, topics())
+        .with(database::WRITE, DATABASE, topics());
     for app in apps {
         connections = connections.with(http::HANDLER, app.clone(), [Names::ALL]);
     }

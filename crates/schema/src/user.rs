@@ -16,9 +16,9 @@ use crate::ParseError;
 /// ```
 /// use schema::UserName;
 ///
-/// assert_eq!("dyl".parse::<UserName>()?.as_str(), "dyl");
+/// assert_eq!("alice".parse::<UserName>()?.as_str(), "alice");
 /// assert!("_build".parse::<UserName>().is_ok());
-/// assert!("Dyl".parse::<UserName>().is_err());
+/// assert!("Alice".parse::<UserName>().is_err());
 /// # Ok::<(), schema::ParseError>(())
 /// ```
 #[derive(
@@ -63,6 +63,21 @@ impl FromStr for UserName {
                 text,
             ))
         }
+    }
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+impl proptest::arbitrary::Arbitrary for UserName {
+    type Parameters = ();
+    type Strategy = proptest::strategy::BoxedStrategy<UserName>;
+
+    /// Returns a strategy of user names.
+    fn arbitrary_with((): Self::Parameters) -> Self::Strategy {
+        use proptest::strategy::Strategy as _;
+
+        "[a-z_][a-z0-9_-]{0,31}"
+            .prop_map(|text| text.parse().expect("the grammar generates user names"))
+            .boxed()
     }
 }
 

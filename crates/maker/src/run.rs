@@ -49,7 +49,7 @@ const UNCHANGED: &str = "it was made, and is found as it was before";
 pub async fn run<M: Maker>(maker: M) -> locket::Result<Infallible> {
     let host = setting(HOST)?;
     let rehearses = optional_setting(REHEARSAL)?.unwrap_or(false);
-    follow(&maker, &Locket, declarations()?, host, rehearses).await
+    follow(&maker, &Locket, declarations(), host, rehearses).await
 }
 
 /// Returns each thing that `maker` finds now in the places of the declaration whose encoding is `body`,
@@ -67,7 +67,7 @@ pub async fn run<M: Maker>(maker: M) -> locket::Result<Infallible> {
 pub async fn look<M: Maker>(maker: M, body: Vec<u8>) -> Result<Vec<Vec<u8>>> {
     let declaration: Declaration = locket::schema::decode(&body)
         .map_err(|error| Error::Reject(format!("the declaration does not decode: {error}")))?;
-    let newest = declarations()?.next().await.expect(ENDLESS)?;
+    let newest = declarations().next().await.expect(ENDLESS)?;
     let mut declared = Declared::clone(&newest);
     declared.envelope.serial = declaration.serial;
     declared.declaration = Arc::new(declaration);

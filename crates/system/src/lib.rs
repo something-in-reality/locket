@@ -66,7 +66,7 @@ where
     F: Fn(Arc<Declared>) -> Fut,
     Fut: Future<Output = Result<()>>,
 {
-    let mut declarations = declarations()?;
+    let mut declarations = declarations();
     let mut newest = declarations.next().await.expect(ENDLESS)?;
     loop {
         let newer = {

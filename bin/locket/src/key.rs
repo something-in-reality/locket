@@ -126,7 +126,7 @@ pub(crate) async fn credential(
     let (at, state) = match Class::from(configured.platform) {
         Class::Darwin => (
             Credential::<Host>::DARWIN_PATH,
-            "/Library/Application Support/locket",
+            "/Library/Application Support/locket/state",
         ),
         Class::Nixos => (Credential::<Host>::PATH, "/var/lib/locket"),
     };

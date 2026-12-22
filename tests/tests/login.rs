@@ -8,7 +8,7 @@ use futures::stream::BoxStream;
 use futures::{StreamExt as _, future};
 use kernel::Message;
 use manifest::Locket;
-use schema::declaration::{Envelope, FORMAT};
+use schema::declaration::Signed;
 use schema::kernel::{Declare, Exit as Ended};
 use schema::programs::{Login, Screen, Size};
 use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET};
@@ -181,12 +181,14 @@ fn the_lockets_key_is_root_on_a_host_whatever_declaration_it_has() {
             assert_matches!(shown.exit, Ok(Exit::Program(Ended::Exited(0))));
             assert_eq!(shown.text, "root\n");
         };
-        let running = sim.declaration();
-        let body = b"a declaration of another format".to_vec();
+        let mut unread = Signed::draft(&sim.declaration(), None);
+        unread.envelope.serial += 1;
+        unread.envelope.format += 1;
         let key = schema::test::root(sim.seed()).child(&LOCKET);
-        let (serial, systems) = (running.serial + 1, running.systems());
-        let envelope = Envelope::sign(serial, systems, FORMAT + 1, &body, &key);
-        let unread = Declare { envelope, body };
+        unread.envelope = unread.envelope.sign(None, &key);
+        let unread = Declare {
+            declarations: vec![unread],
+        };
         let handed = sim.operator().call(&tests::kernel(GUEST), unread).await;
         assert_matches!(handed, Ok(_));
         whoami().await;

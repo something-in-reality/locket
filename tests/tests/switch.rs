@@ -4,7 +4,7 @@
 use std::assert_matches;
 use std::time::Duration;
 
-use schema::declaration::{Envelope, FORMAT};
+use schema::declaration::Signed;
 use schema::kernel::{Declare, State};
 use schema::native;
 use schema::nix::Stage::{Confirming, Done, Fetching, Rebooting, Switching};
@@ -33,14 +33,17 @@ fn a_kernel_installs_a_declaration_whose_format_it_cannot_read_through_the_syste
         sim.change(&GUEST);
         sim.deploy().await;
         let running = sim.declaration();
-        let mut systems = running.systems();
-        systems.insert(GUEST, first.clone());
-        let body = b"a declaration of the next format".to_vec();
+        let mut next = Signed::draft(&running, None);
+        next.envelope.serial += 1;
+        next.envelope.systems.insert(GUEST, first.clone());
+        next.envelope.format += 1;
+        let format = next.envelope.format;
         let locket = schema::test::root(sim.seed()).child(&schema::test::LOCKET);
-        let format = FORMAT + 1;
-        let envelope = Envelope::sign(running.serial + 1, systems, format, &body, &locket);
-        let next = Declare { envelope, body };
-        sim.operator().publish(&next).await.expect("published");
+        next.envelope = next.envelope.sign(None, &locket);
+        sim.hand(Declare {
+            declarations: vec![next],
+        })
+        .await;
         let guest = sim.host(&GUEST);
         let installed = async || (guest.machine().state().current == first.path).then_some(());
         sim.until(installed).await;
@@ -237,10 +240,7 @@ fn a_host_with_no_system_fetches_its_apps_and_runs_its_image() {
             let host = declaration.hosts.get_mut(&CLOUD).expect("cloud");
             host.system = None;
         });
-        sim.operator()
-            .publish(&systemless)
-            .await
-            .expect("published");
+        sim.hand(systemless).await;
         let switch = sim.ended::<Switch>(&CLOUD, serial).await;
         assert_eq!((switch.system, switch.stage), (None, Done(Ok(()))));
         let declaration = sim.declaration();

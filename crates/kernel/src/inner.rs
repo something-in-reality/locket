@@ -17,7 +17,7 @@ use std::sync::{Arc, Weak};
 
 use identity::{Credential, EndpointId, Host, Id, Locket, RelayUrl, Seed};
 use parking_lot::Mutex;
-use schema::declaration::{Declaration, Envelope, Signed, Source, Unopened};
+use schema::declaration::{Declaration, Signed, Signer, Source, Unopened};
 use schema::interface::http::{CLIENT as HTTP_CLIENT, HANDLER as HTTP_HANDLER};
 use schema::kernel::{Ended, State, Status};
 use schema::native;
@@ -31,6 +31,7 @@ use crate::native::{Handle, Natives};
 use crate::read::Reads;
 use crate::refused::{self, Refused};
 use crate::state::Network;
+use crate::stored::Stored;
 use crate::wire::{self, Head, Sender};
 use crate::{Builder, Directories, Message, Output, web};
 
@@ -197,8 +198,7 @@ pub(crate) struct Inner {
     applied: watch::Sender<Option<Arc<Declaration>>>,
     /// What the kernel runs, and where a call to each component is delivered.
     assignment: Mutex<Option<Arc<Assignment>>>,
-    /// The declarations the kernel stores: the one it applies, and a newer one whose format it
-    /// cannot read. The newest one's serial is compared with any declaration received later.
+    /// The declarations the kernel stores.
     stored: watch::Sender<Stored>,
     /// Locked while a declaration is compared with the applied one, stored and applied.
     declaring: Mutex<()>,
@@ -288,10 +288,9 @@ impl Inner {
             }
         });
         inner.endpoint.admit(wire::Members(Arc::downgrade(&inner)));
-        for signed in inner.read_stored() {
-            if let Err(error) = inner.declare(signed) {
-                tracing::warn!("failed to apply the stored declaration: {error}");
-            }
+        match Stored::kept(inner.read_stored(), &inner.identity.locket()) {
+            Ok(stored) => inner.apply(stored),
+            Err(error) => tracing::warn!("failed to apply the stored declarations: {error}"),
         }
         inner.run(inner.assignment());
         Ok(inner)
@@ -354,15 +353,9 @@ impl Inner {
         self.assignment.lock().clone()
     }
 
-    /// Returns the declarations the kernel stores, each its envelope and body: the one it
-    /// applies, then a newer one whose format it cannot read, if any.
-    pub(crate) fn stored(&self) -> Vec<Signed> {
-        self.stored.borrow().list()
-    }
-
-    /// Returns the serial of the newest declaration the kernel stores.
-    pub(crate) fn newest(&self) -> Option<u64> {
-        self.stored.borrow().newest().map(|newest| newest.serial)
+    /// Returns the declarations the kernel stores.
+    pub(crate) fn stored(&self) -> Stored {
+        self.stored.borrow().clone()
     }
 
     /// Returns a receiver of each change to the declarations the kernel stores.
@@ -370,48 +363,70 @@ impl Inner {
         self.stored.subscribe()
     }
 
-    /// Stores the declaration whose envelope is `envelope` and whose body is `body` if the
-    /// envelope is signed with the locket's key, `body` is the body it names, and its serial is
-    /// greater than the newest stored serial. Applies it, and runs the components it assigns to
-    /// this kernel, if its format is one the kernel reads; otherwise keeps the applied one beside
-    /// it. Passing the newest stored declaration again has no effect.
+    /// Stores and runs what the kernel takes of `handed`, oldest first ([`Stored::take`]). Returns
+    /// what it stores, oldest first, if that is newer than what it is handed, and otherwise none.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] if `envelope` is not signed with the locket's key or `body` is not
-    /// the declaration it names, or its serial is not greater than the newest stored serial.
-    pub(crate) fn declare(&self, signed: Signed) -> Result<()> {
-        let opened = match signed.open(&self.identity.locket()) {
-            Ok(declaration) => Some(declaration),
-            Err(Unopened::Format(_)) => None,
-            Err(error) => return Err(Refused::Invalid(error).into()),
+    /// Returns [`Error::Reject`] if the newest one's signer may not sign it, or its body is not the
+    /// declaration its envelope names.
+    pub(crate) fn declare(&self, handed: Vec<Signed>) -> Result<Vec<Signed>> {
+        let newest = handed.last().map(|signed| signed.envelope.clone());
+        let _declaring = self.declaring.lock();
+        let taken = self.stored().take(handed, &self.identity.locket());
+        if let Some(stored) = taken.map_err(Refused::Invalid)? {
+            self.save(&stored);
+            self.apply(stored);
+        }
+        let stored = self.stored.borrow();
+        let ours = stored.newest();
+        let newer = ours.is_some_and(|ours| newest.is_none_or(|newest| ours.newer(&newest)));
+        Ok(if newer { stored.all() } else { Vec::new() })
+    }
+
+    /// Signs `draft`, a declaration that nobody has signed, with the host's key as `caller`, and
+    /// stores and runs it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Reject`] unless `caller` is a user of the kernel's own host, for whom alone
+    /// the kernel vouches, and the declaration was made from the newest one the kernel stores; and
+    /// the errors of [`Inner::declare`].
+    pub(crate) fn deploy(&self, caller: &Caller, draft: Signed) -> Result<()> {
+        let signer = match caller {
+            Caller::User { user, host } if self.identity.host() == Some(host) => Signer {
+                user: user.clone(),
+                host: host.clone(),
+            },
+            _ => return Err(Refused::Foreign(caller.clone()).into()),
         };
         let _declaring = self.declaring.lock();
-        let newest = self.stored.borrow().newest().cloned();
-        if newest.as_ref() == Some(&signed.envelope) {
-            return Ok(());
-        }
-        if let Some(newest) = newest
-            && signed.envelope.serial <= newest.serial
+        let stored = self.stored();
+        let Signed { envelope, body } = draft;
+        if let Some(newest) = stored.newest()
+            && (envelope.base.as_ref() != Some(&newest.digest) || !envelope.newer(newest))
         {
-            let (serial, stored) = (signed.envelope.serial, newest.serial);
-            return Err(Refused::Older { serial, stored }.into());
+            return Err(Refused::overtaken(newest).into());
         }
-        let Some(declaration) = opened else {
-            self.stored
-                .send_modify(|stored| stored.unread = Some(signed));
-            self.store();
+        let envelope = envelope.sign(Some(signer), self.identity.seed());
+        let taken = stored.take(vec![Signed { envelope, body }], &self.identity.locket());
+        if let Some(stored) = taken.map_err(Refused::Invalid)? {
+            self.save(&stored);
+            self.apply(stored);
+        }
+        Ok(())
+    }
+
+    /// Makes `stored` what the kernel stores, and runs the components that its declaration assigns
+    /// to the kernel's host, if that is another than the one it applied before.
+    fn apply(&self, stored: Stored) {
+        let applied = self.stored.borrow().envelope() == stored.envelope();
+        let declaration = stored.declaration();
+        self.stored.send_replace(stored);
+        let Some(declaration) = declaration.filter(|_| !applied) else {
             self.changed.notify_one();
-            return Ok(());
+            return;
         };
-        let declaration = Arc::new(declaration);
-        self.stored.send_modify(|stored| {
-            *stored = Stored {
-                applied: Some((signed, declaration.clone())),
-                unread: None,
-            };
-        });
-        self.store();
         // The slots match the declaration before any request is admitted by it.
         let assignment = match self.identity.host() {
             Some(host) => Some(Assignment::of(&declaration, host)),
@@ -421,14 +436,13 @@ impl Inner {
         self.assignment.lock().clone_from(&assignment);
         self.run(assignment);
         self.applied.send_replace(Some(declaration));
-        Ok(())
     }
 
-    /// Writes the stored declarations to the kernel's state directory.
-    fn store(&self) {
-        let bytes = schema::encode(&self.stored());
+    /// Writes `stored` to the kernel's state directory.
+    fn save(&self, stored: &Stored) {
+        let bytes = schema::encode(&stored.all());
         if let Err(error) = save(&self.stored_file(), &bytes) {
-            tracing::warn!("failed to store the declaration: {error}");
+            tracing::warn!("failed to store the declarations: {error}");
         }
     }
 
@@ -464,8 +478,8 @@ impl Inner {
     fn native_state(&self, name: &Name) -> State {
         match self.natives.get(name) {
             Some(native) => native.state().borrow().clone(),
-            None if *name == native::KERNEL => match &self.stored.borrow().unread {
-                Some(unread) => State::Failed(Unopened::Format(unread.envelope.format).to_string()),
+            None if *name == native::KERNEL => match self.stored.borrow().unread() {
+                Some(unread) => State::Failed(Unopened::Format(unread.format).to_string()),
                 None => State::Running,
             },
             None => State::Restarting(Ended::Native),
@@ -546,10 +560,10 @@ impl Inner {
     }
 
     /// Returns whether the endpoint `peer` is a member: a host the declaration lists with the
-    /// peer's key, or the operator, whose key is the locket's key. The only member of a kernel
-    /// that has no declaration is the operator's kernel.
+    /// peer's key, or the operator, whose key is the locket's key. Any peer is one of a kernel that
+    /// has no declaration, which it may hand it: a declaration proves itself.
     pub(crate) fn member(&self, peer: EndpointId) -> bool {
-        self.host_of(peer).is_some() || self.operator(peer)
+        self.declaration().is_none() || self.host_of(peer).is_some() || self.operator(peer)
     }
 
     /// Handles `request` from the endpoint `peer`, a member, and returns the response. The
@@ -567,6 +581,9 @@ impl Inner {
         request: Head,
         message: Raw,
     ) -> Result<Raw> {
+        if self.declaration().is_none() && request.target == native::KERNEL {
+            return crate::own::handed(self, &request, &message);
+        }
         let caller = self.caller(peer, &request.sender)?;
         self.deliver(caller, request, message).await
     }
@@ -701,7 +718,7 @@ impl Inner {
         }
         self.admit(&caller, &request, &message.value)?;
         if request.target == native::KERNEL {
-            return crate::own::handle(self, &request, message).await;
+            return crate::own::handle(self, &caller, &request, message).await;
         }
         if let Some(native) = self.natives.get(&request.target) {
             let (interface, function) = (&request.interface, &request.function);
@@ -879,29 +896,6 @@ fn save(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
     file.commit()
 }
 
-/// The declarations a kernel stores.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Stored {
-    /// The declaration it applies, as signed and as read.
-    applied: Option<(Signed, Arc<Declaration>)>,
-    /// A declaration newer than the applied one, whose format the kernel cannot read.
-    unread: Option<Signed>,
-}
-
-impl Stored {
-    /// Returns the envelope of the newest declaration.
-    pub(crate) fn newest(&self) -> Option<&Envelope> {
-        let applied = self.applied.as_ref().map(|(signed, _)| signed);
-        Some(&self.unread.as_ref().or(applied)?.envelope)
-    }
-
-    /// Returns each declaration: the applied one, then the unread one.
-    fn list(&self) -> Vec<Signed> {
-        let applied = self.applied.iter().map(|(signed, _)| signed);
-        applied.chain(&self.unread).cloned().collect()
-    }
-}
-
 /// Returns the error for a request a kernel cannot deliver because it has no declaration yet.
 pub(crate) fn undeclared() -> Error {
     Refused::Undeclared.into()
@@ -911,6 +905,7 @@ pub(crate) fn undeclared() -> Error {
 mod tests {
     use std::assert_matches;
 
+    use schema::declaration::Envelope;
     use schema::test::SITE;
 
     use super::*;

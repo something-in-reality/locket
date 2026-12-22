@@ -310,7 +310,7 @@ fn a_path_that_the_declared_key_did_not_sign_is_not_added() {
                 let site = declaration.components.get_mut(&SITE).expect("the site");
                 site.hosts = vec![CLOUD, LAPTOP];
             });
-            sim.operator().publish(&edited).await.expect("published");
+            sim.hand(edited).await;
         };
         declare(2, PublicKey::of(key.name.clone(), &[7; 32])).await;
         tokio::time::sleep(Duration::from_secs(600)).await;

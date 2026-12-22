@@ -602,9 +602,14 @@ mod tests {
         };
         let envelope = Envelope {
             serial: 2,
+            base: Some(vec![4]),
             systems: [(CLOUD, system)].into(),
             format: 1,
             digest: vec![1, 2],
+            signer: Some(declaration::Signer {
+                user: "alice".parse().expect("a user"),
+                host: CLOUD,
+            }),
             signature: vec![3],
         };
         let wit_system = wit::locket::kernel::host::System {
@@ -613,9 +618,14 @@ mod tests {
         };
         let wit = wit::locket::kernel::host::Envelope {
             serial: 2,
+            base: Some(vec![4]),
             systems: vec![(CLOUD.to_string(), wit_system)],
             format: 1,
             digest: vec![1, 2],
+            signer: Some(wit::locket::kernel::host::Signer {
+                user: "alice".to_owned(),
+                host: CLOUD.to_string(),
+            }),
             signature: vec![3],
         };
         assert_eq!(

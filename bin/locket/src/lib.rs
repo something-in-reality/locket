@@ -155,7 +155,8 @@ pub enum KeyAction {
         /// The host
         host: Name,
         /// Directory to write them to
-        directory: PathBuf,
+        #[arg(value_name = "DIRECTORY")]
+        to: PathBuf,
     },
     /// Print a secret that the key derives for a host, of `locket.derivedSecrets`
     Secret {
@@ -208,8 +209,8 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
             action: KeyAction::Import,
         } => key::import(machine).await,
         Verb::Key {
-            action: KeyAction::Credential { host, directory },
-        } => key::credential(machine, &within, &host, &directory).await,
+            action: KeyAction::Credential { host, to },
+        } => key::credential(machine, &within, &host, &to).await,
         Verb::Key {
             action: KeyAction::Secret { host, name },
         } => key::secret(machine, &within, &host, &name, out).await,
@@ -269,7 +270,17 @@ impl From<&anyhow::Error> for Exit {
 
 #[cfg(test)]
 mod tests {
-    use super::{Ended, Exit};
+    use clap::{CommandFactory as _, Parser as _};
+
+    use super::{Arguments, Ended, Exit};
+
+    #[test]
+    fn the_directory_of_a_hosts_first_files_is_not_the_lockets() {
+        let words = ["locket", "key", "credential", "vm", "out"];
+        let arguments = Arguments::try_parse_from(words).expect("the arguments parse");
+        assert_eq!(arguments.directory, None);
+        Arguments::command().debug_assert();
+    }
 
     #[test]
     fn exit_codes_are_0_1_2_75_130() {

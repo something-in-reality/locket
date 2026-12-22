@@ -85,7 +85,9 @@ fn forged(sim: &Sim, edit: impl FnOnce(&mut Declaration)) -> Declare {
     let mut declaration = sim.declaration();
     edit(&mut declaration);
     let other = schema::test::root(!sim.seed()).child(&schema::test::LOCKET);
-    Envelope::seal(&declaration, &other).into()
+    Declare {
+        declarations: vec![Envelope::seal(&declaration, &other)],
+    }
 }
 
 /// Returns each line that the kernel of `host` has output of `component`, in order.
@@ -187,29 +189,18 @@ fn a_declaration_is_handed_by_a_member_and_admitted_by_its_signature() {
 }
 
 #[test]
-fn a_host_with_no_declaration_takes_one_from_the_lockets_key_alone() {
+fn a_host_with_no_declaration_takes_one_from_any_peer() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let kept = sim
-            .operator()
-            .call(&kernel(GUEST), Declared { after: None })
-            .await;
-        let kept = kept
-            .expect("the kernel answers")
-            .pop()
-            .expect("it keeps one");
-        let kept = Declare {
-            envelope: kept.0,
-            body: kept.1,
-        };
         let serial = sim.declaration().serial;
+        let kept = sim.edited(|_| ());
         sim.host(&CLOUD).lose().await;
-        let hand = || kept.clone();
-        let member = sim.component(&placed("edge", GUEST));
-        let handed = member.call(&kernel(CLOUD), hand()).await;
-        assert_matches!(handed, Err(schema::Error::Retry(_)));
         assert_eq!(sim.host(&CLOUD).serial(), None);
-        assert_matches!(sim.operator().call(&kernel(CLOUD), hand()).await, Ok(_));
+        let member = sim.component(&placed("edge", GUEST));
+        let forge = forged(&sim, |_| ());
+        let refused = member.call(&kernel(CLOUD), forge).await;
+        assert_matches!(refused, Err(schema::Error::Reject(_)));
+        assert_matches!(member.call(&kernel(CLOUD), kept).await, Ok(_));
         assert_eq!(sim.host(&CLOUD).serial(), Some(serial));
     });
 }
@@ -220,26 +211,6 @@ fn operators(component: &str) -> Placement {
         component: component.parse().expect("a component's name"),
         site: Site::Operator,
     }
-}
-
-#[test]
-fn only_the_command_is_the_operator() {
-    each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        let provider = sim.component(&operators("cloudflare"));
-        for host in HOSTS {
-            let declared = sim
-                .operator()
-                .call(&kernel(host.clone()), Declared { after: None })
-                .await;
-            assert_matches!(declared, Ok(kept) if !kept.is_empty());
-            let refused = provider.call(&kernel(host), Declared { after: None }).await;
-            assert_matches!(refused, Err(schema::Error::Reject(_)));
-        }
-        let records = sim.records(&Envelope::TOPIC).await;
-        let authors: Vec<Caller> = records.into_iter().map(|record| record.by).collect();
-        assert_eq!(authors, [Caller::Operator]);
-    });
 }
 
 #[test]
@@ -407,73 +378,37 @@ fn a_replacement_that_fails_leaves_the_old_serving() {
 }
 
 #[test]
-fn a_declaration_not_above_the_stored_serial_is_refused() {
-    each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        let kept = sim.host(&GUEST).declaration();
-        let older = sim.edited(|declaration| declaration.serial -= 1);
-        let other = sim.edited(|declaration| {
-            declaration.components.remove(&SITE);
-        });
-        for declaration in [older, other] {
-            let refused = sim.operator().call(&kernel(GUEST), declaration).await;
-            assert_matches!(refused, Err(schema::Error::Reject(_)));
-            assert_eq!(sim.host(&GUEST).declaration(), kept);
-        }
-    });
-}
-
-#[test]
-fn the_stored_declaration_handed_again_changes_nothing() {
+fn the_stored_declaration_or_an_older_one_handed_again_changes_nothing() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let status = sim.status(&GUEST).await;
-        let kept = sim
-            .operator()
-            .call(&kernel(GUEST), Declared { after: None })
-            .await;
-        let (envelope, body) = kept
-            .expect("the kernel answers")
-            .pop()
-            .expect("it keeps one");
-        let hand = Declare { envelope, body };
-        assert_matches!(sim.operator().call(&kernel(GUEST), hand).await, Ok(_));
+        let older = sim.edited(|declaration| declaration.serial -= 1);
+        for (declaration, newer) in [(sim.edited(|_| ()), 0), (older, 1)] {
+            let answered = sim.operator().call(&kernel(GUEST), declaration).await;
+            assert_eq!(answered.expect("the kernel answers").len(), newer);
+        }
         sim.settled().await;
         assert_eq!(sim.status(&GUEST).await, status);
     });
 }
 
 #[test]
-fn a_host_applies_a_newer_serial_published_in_the_database() {
+fn a_declaration_handed_to_one_host_reaches_every_host_without_the_database() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let serial = sim.declaration().serial + 1;
         let newer = sim.edited(|declaration| declaration.serial = serial);
-        sim.operator().publish(&newer).await.expect("published");
-        for host in HOSTS {
-            let host = sim.host(&host);
+        sim.host(&CLOUD).stop().await;
+        let handed = sim.operator().call(&kernel(GUEST), newer).await;
+        assert_matches!(handed, Ok(_));
+        let applied = async |host: &Name| {
+            let host = sim.host(host);
             sim.until(async || (host.serial() == Some(serial)).then_some(()))
                 .await;
-        }
-    });
-}
-
-// Each host has a minute to read the forged declaration, then applies the newer one.
-#[test]
-fn a_host_passes_over_a_published_declaration_that_the_lockets_key_did_not_sign() {
-    each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        let serial = sim.declaration().serial;
-        let forge = forged(&sim, |declaration| declaration.serial = serial + 1);
-        sim.operator().publish(&forge).await.expect("published");
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        let newer = sim.edited(|declaration| declaration.serial = serial + 2);
-        sim.operator().publish(&newer).await.expect("published");
-        for host in HOSTS {
-            let host = sim.host(&host);
-            sim.until(async || (host.serial() == Some(serial + 2)).then_some(()))
-                .await;
-        }
+        };
+        applied(&LAPTOP).await;
+        sim.host(&CLOUD).start().await;
+        applied(&CLOUD).await;
     });
 }
 
@@ -501,7 +436,7 @@ fn a_host_starts_alone_from_the_first_files_that_the_command_writes_for_it() {
             let credential = Verb::Key {
                 action: KeyAction::Credential {
                     host: host.clone(),
-                    directory: directory.clone(),
+                    to: directory.clone(),
                 },
             };
             let ran = sim.run(credential).await;
@@ -572,13 +507,13 @@ fn the_kernel_answers_the_declaration_it_stores() {
             .operator()
             .call(&kernel(GUEST), Declared { after: None })
             .await;
-        let (envelope, body) = declared
+        let signed = declared
             .expect("the kernel answers")
             .pop()
             .expect("it keeps one");
         let locket = schema::test::root(sim.seed()).child(&schema::test::LOCKET);
         assert_eq!(
-            envelope.open(&body, &locket.id()).ok(),
+            signed.open(&locket.id(), None).ok(),
             Some(sim.declaration())
         );
     });

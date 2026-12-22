@@ -1,17 +1,17 @@
-//! Decodes arbitrary bytes as the declarations a kernel stores, each an envelope and its body, and
-//! opens each under the locket's key. Then opens the bytes as the body of an envelope the locket
+//! Decodes arbitrary bytes as the declarations a kernel stores and hands on, and opens each under
+//! the locket's key. Then opens the bytes as the body of an envelope the locket
 //! signed, which reaches the declaration's decoder. The bytes either are refused or decode, a
 //! body the locket signed opens as the declaration it decodes as, and a value decodes from its
 //! encoding as itself.
 
 #![no_main]
 
-use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use identity::{Id, Locket, Name, Root, Seed};
 use libfuzzer_sys::fuzz_target;
-use schema::declaration::{Declaration, Envelope, FORMAT};
+use schema::database::Hash;
+use schema::declaration::{Declaration, Signed};
 
 /// The locket's seed: the child `test` of the root seed whose bytes are all 7.
 static LOCKET: LazyLock<Seed<Locket>> = LazyLock::new(|| {
@@ -22,9 +22,9 @@ static LOCKET: LazyLock<Seed<Locket>> = LazyLock::new(|| {
 /// The locket's id, under which a kernel opens a declaration.
 static ID: LazyLock<Id<Locket>> = LazyLock::new(|| LOCKET.id());
 
-/// Opens `envelope`'s declaration, whose body is `body`, and returns it.
-fn open(envelope: &Envelope, body: &[u8]) -> Option<Declaration> {
-    let declaration = envelope.open(body, &ID).ok()?;
+/// Opens `signed` and returns its declaration.
+fn open(signed: &Signed) -> Option<Declaration> {
+    let declaration = signed.open(&ID, None).ok()?;
     assert_eq!(
         schema::decode::<Declaration>(&schema::encode(&declaration))
             .ok()
@@ -36,28 +36,30 @@ fn open(envelope: &Envelope, body: &[u8]) -> Option<Declaration> {
 }
 
 fuzz_target!(|bytes: &[u8]| {
-    if let Ok(stored) = schema::decode::<Vec<(Envelope, Vec<u8>)>>(bytes) {
+    if let Ok(stored) = schema::decode::<Vec<Signed>>(bytes) {
         assert_eq!(
-            schema::decode::<Vec<(Envelope, Vec<u8>)>>(&schema::encode(&stored))
+            schema::decode::<Vec<Signed>>(&schema::encode(&stored))
                 .ok()
                 .as_ref(),
             Some(&stored),
             "the stored declarations decode from their encoding as themselves"
         );
-        for (envelope, body) in &stored {
-            open(envelope, body);
+        for signed in &stored {
+            open(signed);
         }
     }
-    let decoded = schema::decode::<Declaration>(bytes).ok();
-    let (serial, systems) = decoded
-        .as_ref()
-        .map_or((0, BTreeMap::new()), |declaration| {
-            (declaration.serial, declaration.systems())
-        });
-    let envelope = Envelope::sign(serial, systems, FORMAT, bytes, &LOCKET);
-    assert_eq!(
-        open(&envelope, bytes),
-        decoded,
-        "a body the locket signed opens as the declaration it decodes as"
-    );
+    if let Ok(declaration) = schema::decode::<Declaration>(bytes) {
+        let Signed { envelope, .. } = Signed::draft(&declaration, None);
+        let mut signed = Signed {
+            envelope,
+            body: bytes.to_vec(),
+        };
+        signed.envelope.digest = Hash::of(bytes).0.to_vec();
+        signed.envelope = signed.envelope.sign(None, &LOCKET);
+        assert_eq!(
+            open(&signed),
+            Some(declaration),
+            "a body the locket signed opens as the declaration it decodes as"
+        );
+    }
 });

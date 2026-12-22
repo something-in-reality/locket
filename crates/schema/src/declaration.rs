@@ -1,13 +1,14 @@
-//! `locket.declaration.v1`: the configuration of the whole system, signed by the locket's key.
+//! The configuration of the whole system, signed.
 //!
 //! A [`Declaration`] is the locket's file and the worlds, evaluated and built: every host, every
-//! component, every topic, and what each component may access. The `locket` command publishes it
-//! as the body of an [`Envelope`] ([`Envelope::seal`]): its serial, each host's system, the
-//! format of the body, and the locket's key's signature of them. The envelope's layout never
-//! changes, so a kernel of any version verifies an envelope and learns each host's system, and
-//! reads the body only if it knows its [`FORMAT`] ([`Envelope::open`]). Every kernel applies the
-//! latest declaration that is signed by the locket's key and whose serial is greater than the one
-//! it has stored.
+//! component, every topic, and what each component may access. It is the body of an [`Envelope`],
+//! whose layout never changes, so a kernel of any version verifies an envelope and learns each host's
+//! system, and reads the body only if it knows its [`FORMAT`].
+//!
+//! The locket's key signs a locket's first declaration, and each that makes a host. Any other is
+//! signed by the host that a user deploys from ([`Signer`]). A kernel accepts a declaration newer
+//! than its own ([`Envelope::newer`]) by one check, [`Envelope::verify`]. The kernel of the database's
+//! host publishes the envelope of each declaration it runs.
 //!
 //! A component's [`World`] lists the interfaces it imports and exports, and its [`Connections`]
 //! the component that answers each import, with the names it may be called with. A user of a host has
@@ -19,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
-use identity::{Format as _, Id, Locket, Sealed, Seed, Signature};
+use identity::{Format as _, Id, Level, Locket, Sealed, Seed, Signature};
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -38,22 +39,41 @@ use crate::{
 /// [`Envelope`] it seals. A change to the declaration's shape is a new format.
 pub const FORMAT: u32 = 1;
 
-/// What every version of locket reads of a declaration, the value of `locket.declaration.v1`
-/// whose body is the declaration: its serial, each host's system, the format of the body, the
-/// body's BLAKE3 hash, and the locket's key's signature of them. Its layout never changes.
+/// What every version of locket reads of a declaration. Its layout never changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Envelope {
-    /// The serial of the declaration.
+    /// The serial of the declaration: one above that of the declaration it was made from.
     pub serial: u64,
+    /// The digest of the declaration it was made from, or `None` if it was made from none.
+    pub base: Option<Vec<u8>>,
     /// The system of each host that has one, by the host's name.
     pub systems: BTreeMap<Name, System>,
     /// The format of the body ([`FORMAT`] for this crate's).
     pub format: u32,
     /// The BLAKE3 hash of the body, 32 bytes.
     pub digest: Vec<u8>,
-    /// The locket's key's signature of the serial, the systems, the format and the digest.
+    /// Who deployed it, whose host signed the envelope, or `None` if the locket's key signed it.
+    pub signer: Option<Signer>,
+    /// The signature of every other field.
     pub signature: Vec<u8>,
+}
+
+/// The user who deployed a declaration, whose host signed it for them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
+pub struct Signer {
+    /// The user.
+    pub user: UserName,
+    /// The host.
+    pub host: Name,
+}
+
+impl fmt::Display for Signer {
+    /// Writes `alice@laptop`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}@{}", self.user, self.host)
+    }
 }
 
 /// A host's system, as an [`Envelope`] names it: its store path, and the derivation that builds
@@ -67,9 +87,9 @@ pub struct System {
     pub derivation: nix::StorePath,
 }
 
-/// The prefix of every message that the locket's key signs for an envelope, so that a signature
-/// of an envelope cannot be valid for any other message.
-const ENVELOPE: &[u8] = b"locket envelope 1";
+/// The prefix of every message that is signed for an envelope, so that a signature of an envelope
+/// cannot be valid for any other message.
+const ENVELOPE: &[u8] = b"locket 2026-12-22 envelope";
 
 impl From<&Built> for System {
     /// Returns the path and the derivation of `built`, without its platform.
@@ -81,12 +101,18 @@ impl From<&Built> for System {
     }
 }
 
-/// Why [`Envelope::open`] returned no declaration.
+/// Why a declaration does not open ([`Signed::open`]).
 #[derive(Debug, thiserror::Error)]
 pub enum Unopened {
-    /// The locket's key did not sign the envelope.
-    #[error("envelope not signed by the locket's key")]
+    /// The envelope's signature is not the signer's.
+    #[error("the declaration's signature is not valid")]
     Signature(#[source] identity::Error),
+    /// The declaration before does not have the user it is signed for.
+    #[error("the declaration is signed for a user who may not deploy")]
+    Signer(#[source] Refused),
+    /// A host signed it, and no declaration says which hosts may.
+    #[error("the locket's key did not sign the declaration")]
+    Unsigned,
     /// The body is not the one the envelope names.
     #[error("body does not match the envelope's digest")]
     Digest,
@@ -101,130 +127,142 @@ pub enum Unopened {
     Mismatch,
 }
 
-/// A declaration as the locket's key signs it: its envelope, and its body. A kernel stores each
-/// as the postcard encoding of the two, and [`Declare`](crate::kernel::Declare) hands one to a
-/// kernel.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A declaration as it is signed, stored and handed over: its envelope, and its body, the
+/// declaration's encoding in the envelope's format.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Signed {
-    /// The envelope, which the locket's key signs.
+    /// The envelope.
     pub envelope: Envelope,
-    /// The body, the declaration's encoding in the envelope's format.
+    /// The body.
     pub body: Vec<u8>,
 }
 
 impl Signed {
-    /// Returns the declaration, if the locket whose id is `locket` signed it and this version
-    /// reads its format ([`Envelope::open`]).
+    /// Returns `declaration`, made from the declaration whose envelope is `base`, with an envelope
+    /// that nobody has signed.
+    #[must_use]
+    pub fn draft(declaration: &Declaration, base: Option<&Envelope>) -> Signed {
+        let body = crate::encode(declaration);
+        let envelope = Envelope {
+            serial: declaration.serial,
+            base: base.map(|base| base.digest.clone()),
+            systems: declaration.systems(),
+            format: FORMAT,
+            digest: Hash::of(&body).0.to_vec(),
+            signer: None,
+            signature: Vec::new(),
+        };
+        Signed { envelope, body }
+    }
+
+    /// Returns the declaration, whoever signed it.
     ///
     /// # Errors
     ///
-    /// Returns the reason [`Envelope::open`] gives.
-    pub fn open(&self, locket: &Id<Locket>) -> Result<Declaration, Unopened> {
-        self.envelope.open(&self.body, locket)
-    }
-}
-
-impl From<(Envelope, Vec<u8>)> for Signed {
-    fn from((envelope, body): (Envelope, Vec<u8>)) -> Signed {
-        Signed { envelope, body }
-    }
-}
-
-impl From<Signed> for (Envelope, Vec<u8>) {
-    fn from(signed: Signed) -> (Envelope, Vec<u8>) {
-        (signed.envelope, signed.body)
-    }
-}
-
-impl From<Signed> for crate::kernel::Declare {
-    fn from(signed: Signed) -> crate::kernel::Declare {
-        crate::kernel::Declare {
-            envelope: signed.envelope,
-            body: signed.body,
+    /// Returns, in the order checked, [`Unopened::Digest`], [`Unopened::Format`] for a body of
+    /// another format, [`Unopened::Decode`] and [`Unopened::Mismatch`].
+    pub fn read(&self) -> Result<Declaration, Unopened> {
+        let Signed { envelope, body } = self;
+        if Hash::of(body).0[..] != envelope.digest[..] {
+            return Err(Unopened::Digest);
         }
-    }
-}
-
-impl From<crate::kernel::Declare> for Signed {
-    fn from(declare: crate::kernel::Declare) -> Signed {
-        Signed {
-            envelope: declare.envelope,
-            body: declare.body,
+        if envelope.format != FORMAT {
+            return Err(Unopened::Format(envelope.format));
         }
+        let declaration: Declaration = crate::decode(body).map_err(Unopened::Decode)?;
+        if declaration.serial != envelope.serial || declaration.systems() != envelope.systems {
+            return Err(Unopened::Mismatch);
+        }
+        Ok(declaration)
+    }
+
+    /// Returns the declaration, if its signer may sign it ([`Envelope::verify`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Envelope::verify`], then of [`Signed::read`].
+    pub fn open(
+        &self,
+        locket: &Id<Locket>,
+        before: Option<&Declaration>,
+    ) -> Result<Declaration, Unopened> {
+        self.envelope.verify(locket, before)?;
+        self.read()
     }
 }
 
 impl Envelope {
-    /// Returns `declaration` signed by the locket seed `locket`: its envelope, and its body, the
-    /// declaration's encoding.
+    /// Returns `declaration`, made from none, signed by the locket seed `locket`.
     #[must_use]
     pub fn seal(declaration: &Declaration, locket: &Seed<Locket>) -> Signed {
-        let body = crate::encode(declaration);
-        let systems = declaration.systems();
-        let envelope = Envelope::sign(declaration.serial, systems, FORMAT, &body, locket);
+        let Signed { envelope, body } = Signed::draft(declaration, None);
+        let envelope = envelope.sign(None, locket);
         Signed { envelope, body }
     }
 
-    /// Returns the envelope of the declaration of `serial` that names `systems`, whose body
-    /// `body` is of `format`, signed by the locket seed `locket`.
+    /// Returns the envelope signed by `seed`: that of the host of `signer`, or, without one, the
+    /// locket's.
     #[must_use]
-    pub fn sign(
-        serial: u64,
-        systems: BTreeMap<Name, System>,
-        format: u32,
-        body: &[u8],
-        locket: &Seed<Locket>,
-    ) -> Envelope {
-        let mut envelope = Envelope {
-            serial,
-            systems,
-            format,
-            digest: Hash::of(body).0.to_vec(),
-            signature: Vec::new(),
-        };
-        envelope.signature = locket.sign(&envelope.message()).to_bytes().to_vec();
-        envelope
+    pub fn sign<L: Level>(mut self, signer: Option<Signer>, seed: &Seed<L>) -> Envelope {
+        self.signer = signer;
+        self.signature = seed.sign(&self.message()).to_bytes().to_vec();
+        self
     }
 
-    /// Returns the message that the locket's key signs: [`ENVELOPE`], then the postcard encoding
-    /// of the serial, the systems, the format and the digest.
+    /// Returns the message that is signed: [`ENVELOPE`], then the postcard encoding of every field
+    /// but the signature.
     fn message(&self) -> Vec<u8> {
-        let signed = (self.serial, &self.systems, self.format, &self.digest);
+        let Envelope {
+            serial,
+            base,
+            systems,
+            format,
+            digest,
+            signer,
+            signature: _,
+        } = self;
+        let signed = (serial, base, systems, format, digest, signer);
         [ENVELOPE, &crate::encode(&signed)].concat()
     }
 
-    /// Checks that the locket whose id is `locket` signed the envelope.
+    /// Checks that the envelope's signer may sign it: the locket whose id is `locket`, or a host
+    /// that has the user who deployed it in `before`, the declaration that it follows.
+    ///
+    /// A host learns that another was removed only from a declaration. So a removed host can still
+    /// hand one that it signed to a host that has been off since before the removal, which runs that
+    /// until it is handed a newer one.
     ///
     /// # Errors
     ///
-    /// Returns [`identity::Error::Signature`] if it did not.
-    pub fn verify(&self, locket: &Id<Locket>) -> Result<(), identity::Error> {
+    /// Returns [`Unopened::Unsigned`] for a host's signature without a declaration `before`,
+    /// [`Unopened::Signer`] if that does not have the user, and [`Unopened::Signature`] for a
+    /// signature of another key.
+    pub fn verify(
+        &self,
+        locket: &Id<Locket>,
+        before: Option<&Declaration>,
+    ) -> Result<(), Unopened> {
         let signature = <[u8; 64]>::try_from(self.signature.as_slice())
-            .map_err(|_| identity::Error::Signature)?;
-        locket.verify(&self.message(), &Signature::from_bytes(&signature))
+            .map_err(|_| Unopened::Signature(identity::Error::Signature))?;
+        let (message, signature) = (self.message(), Signature::from_bytes(&signature));
+        let verified = match &self.signer {
+            None => locket.verify(&message, &signature),
+            Some(signer) => {
+                let before = before.ok_or(Unopened::Unsigned)?;
+                let host = before.has(&signer.host, &signer.user);
+                let host = host.map_err(Unopened::Signer)?;
+                host.id.verify(&message, &signature)
+            }
+        };
+        verified.map_err(Unopened::Signature)
     }
 
-    /// Returns the declaration that `body` contains, if the locket whose id is `locket` signed
-    /// the envelope, `body` is the body it names, and its format is [`FORMAT`].
-    ///
-    /// # Errors
-    ///
-    /// Returns, in the order checked, [`Unopened::Signature`], [`Unopened::Digest`],
-    /// [`Unopened::Format`] for a body of another format, [`Unopened::Decode`], and
-    /// [`Unopened::Mismatch`].
-    pub fn open(&self, body: &[u8], locket: &Id<Locket>) -> Result<Declaration, Unopened> {
-        self.verify(locket).map_err(Unopened::Signature)?;
-        if Hash::of(body).0[..] != self.digest[..] {
-            return Err(Unopened::Digest);
-        }
-        if self.format != FORMAT {
-            return Err(Unopened::Format(self.format));
-        }
-        let declaration: Declaration = crate::decode(body).map_err(Unopened::Decode)?;
-        if declaration.serial != self.serial || declaration.systems() != self.systems {
-            return Err(Unopened::Mismatch);
-        }
-        Ok(declaration)
+    /// Returns whether the declaration is newer than that of `other`: every host moves to the newest
+    /// alone, so two that are signed at the same moment on two hosts end on the same one everywhere.
+    /// The newer has the higher serial, or the higher digest at the same one.
+    #[must_use]
+    pub fn newer(&self, other: &Envelope) -> bool {
+        (self.serial, &self.digest) > (other.serial, &other.digest)
     }
 }
 
@@ -603,13 +641,6 @@ impl Declaration {
         systems.collect()
     }
 
-    /// Returns whether this declaration supersedes the declaration with serial `stored`, or no
-    /// declaration if `stored` is `None`, that is, whether a host that has stored that declaration
-    /// applies this one. A declaration supersedes only a declaration with a lower serial.
-    pub fn supersedes(&self, stored: Option<u64>) -> bool {
-        stored.is_none_or(|stored| self.serial > stored)
-    }
-
     /// Returns the host that serves a request for `component` sent from the host `from`, or from
     /// the operator's site if `from` is `None`: `from` if the component runs there, otherwise the
     /// component's first host.
@@ -703,17 +734,15 @@ impl Declaration {
         connections.admits(interface, target, name)
     }
 
-    /// Checks that `host` has the user `user`.
+    /// Returns `host`, if it has the user `user`.
     ///
     /// # Errors
     ///
     /// Returns [`Refused::User`] if it does not.
-    pub fn has(&self, host: &Name, user: &UserName) -> Result<(), Refused> {
-        let users = self.hosts.get(host).map(|host| &host.users);
-        if users.is_some_and(|users| users.contains(user)) {
-            return Ok(());
-        }
-        Err(Refused::User {
+    pub fn has(&self, host: &Name, user: &UserName) -> Result<&Host, Refused> {
+        let listed = self.hosts.get(host);
+        let listed = listed.filter(|host| host.users.contains(user));
+        listed.ok_or_else(|| Refused::User {
             host: host.clone(),
             user: user.clone(),
         })
@@ -950,70 +979,100 @@ mod tests {
         crate::test::root(0).child(&LOCKET)
     }
 
-    #[test]
-    fn a_declaration_opens_only_under_the_lockets_id() {
-        let Signed { envelope, body } = Envelope::seal(&declaration(), &canonical());
-        let opened = envelope.open(&body, &canonical().id());
-        assert_eq!(opened.expect("the locket signed it"), declaration());
-        let other = crate::test::root(1).child(&LOCKET).id();
-        assert_matches!(
-            envelope.open(&body, &other),
-            Err(Unopened::Signature(identity::Error::Signature))
-        );
+    /// The user `alice` of `laptop`.
+    fn alice() -> Signer {
+        Signer {
+            user: "alice".parse().expect("a user"),
+            host: LAPTOP,
+        }
+    }
+
+    /// Returns the canonical declaration, in which `laptop` has the user `alice`.
+    fn peopled() -> Declaration {
+        let mut declaration = declaration();
+        let laptop = declaration.hosts.get_mut(&LAPTOP).expect("the laptop");
+        laptop.users = BTreeSet::from([alice().user]);
+        declaration
     }
 
     #[test]
-    fn an_envelope_names_each_hosts_system_and_its_body() {
-        let Signed { envelope, body } = Envelope::seal(&declaration(), &canonical());
-        let systems = declaration().hosts.into_iter().map(|(name, host)| {
-            let built = host.system.expect("each canonical host has a system");
-            let system = System {
-                path: built.path,
-                derivation: built.derivation.path,
-            };
-            (name, system)
-        });
-        assert_eq!(envelope.systems, systems.collect::<BTreeMap<_, _>>());
-        assert_eq!(envelope.serial, declaration().serial);
-        assert_eq!(envelope.digest, Hash::of(&body).0);
-        assert_eq!(envelope.format, FORMAT);
-    }
-
-    #[test]
-    fn a_body_of_another_format_is_verified_and_not_read() {
-        let locket = canonical();
-        let body = crate::encode(&declaration());
-        let systems = declaration().systems();
-        let envelope = Envelope::sign(1, systems, FORMAT + 1, &body, &locket);
-        assert_eq!(envelope.verify(&locket.id()).ok(), Some(()));
-        let opened = envelope.open(&body, &locket.id());
-        assert_matches!(opened, Err(Unopened::Format(format)) if format == FORMAT + 1);
-        let shown = opened.expect_err("another format").to_string();
-        assert_eq!(
-            shown,
-            format!("unsupported declaration format {}", FORMAT + 1)
-        );
-    }
-
-    #[test]
-    fn a_body_the_envelope_does_not_name_does_not_open() {
-        let Signed { envelope, .. } = Envelope::seal(&declaration(), &canonical());
-        let other = Declaration {
-            serial: 2,
+    fn a_declaration_opens_if_the_locket_or_a_host_with_its_user_signed_it() {
+        let (locket, before) = (canonical(), peopled());
+        let next = Declaration {
+            serial: before.serial + 1,
             ..declaration()
         };
-        let body = crate::encode(&other);
-        let opened = envelope.open(&body, &canonical().id());
-        assert_matches!(opened, Err(Unopened::Digest));
+        let draft = || Signed::draft(&next, None);
+        let signed = |signer: Option<Signer>, seed: &Seed<identity::Host>| Signed {
+            envelope: draft().envelope.sign(signer, seed),
+            body: draft().body,
+        };
+        let opened = |signed: &Signed, before| signed.open(&locket.id(), before);
+        let laptop = locket.child(&LAPTOP);
+
+        let sealed = Envelope::seal(&next, &locket);
+        for before in [None, Some(&before)] {
+            assert_eq!(opened(&sealed, before).expect("it opens"), next);
+        }
+        let other = Envelope::seal(&next, &crate::test::root(1).child(&LOCKET));
+        assert_matches!(opened(&other, Some(&before)), Err(Unopened::Signature(_)));
+
+        let deployed = signed(Some(alice()), &laptop);
+        assert_eq!(opened(&deployed, Some(&before)).expect("it opens"), next);
+        assert_matches!(opened(&deployed, None), Err(Unopened::Unsigned));
+        assert_matches!(opened(&deployed, Some(&next)), Err(Unopened::Signer(_)));
+        for forged in [
+            signed(Some(alice()), &locket.child(&CLOUD)),
+            signed(None, &laptop),
+        ] {
+            let opened = opened(&forged, Some(&before));
+            assert_matches!(opened, Err(Unopened::Signature(_)));
+        }
     }
 
     #[test]
-    fn a_declaration_unlike_its_envelope_does_not_open() {
+    fn a_body_opens_only_as_its_envelope_says() {
         let locket = canonical();
-        let body = crate::encode(&declaration());
-        let envelope = Envelope::sign(2, declaration().systems(), FORMAT, &body, &locket);
-        let opened = envelope.open(&body, &locket.id());
-        assert_matches!(opened, Err(Unopened::Mismatch));
+        let sealed = |edit: fn(&mut Signed)| {
+            let mut draft = Signed::draft(&declaration(), None);
+            edit(&mut draft);
+            Signed {
+                envelope: draft.envelope.sign(None, &locket),
+                body: draft.body,
+            }
+        };
+        let opened = |signed: Signed| signed.open(&locket.id(), None);
+        assert_eq!(opened(sealed(|_| {})).expect("it opens"), declaration());
+        assert_matches!(
+            opened(sealed(|signed| signed.body.push(0))),
+            Err(Unopened::Digest)
+        );
+        assert_matches!(
+            opened(sealed(|signed| signed.envelope.serial += 1)),
+            Err(Unopened::Mismatch)
+        );
+        let unread = opened(sealed(|signed| signed.envelope.format += 1));
+        assert_matches!(unread, Err(Unopened::Format(format)) if format == FORMAT + 1);
+    }
+
+    #[test]
+    fn declarations_have_one_order_by_serial_and_then_by_digest() {
+        let envelope = |serial: u64, digest: u8| Envelope {
+            serial,
+            digest: vec![digest; 32],
+            ..Signed::draft(&declaration(), None).envelope
+        };
+        let ordered = [
+            envelope(1, 9),
+            envelope(2, 1),
+            envelope(2, 2),
+            envelope(3, 0),
+        ];
+        for (index, one) in ordered.iter().enumerate() {
+            for (other, two) in ordered.iter().enumerate() {
+                assert_eq!(one.newer(two), index > other, "{index} and {other}");
+            }
+        }
     }
 
     /// Returns `bytes` as hexadecimal digits, 32 bytes to a line.
@@ -1037,9 +1096,11 @@ mod tests {
         };
         let envelope = Envelope {
             serial: 300,
+            base: Some(vec![0xef; 32]),
             systems: BTreeMap::from([(CLOUD, system)]),
             format: 1,
             digest: vec![0xab; 32],
+            signer: Some(alice()),
             signature: vec![0xcd; 64],
         };
         expect![[r#"
@@ -1059,17 +1120,6 @@ mod tests {
             2e6472760120abababababababababababababababababababababababababab
             abababababab"#]]
         .assert_eq(&hex(&envelope.message()));
-    }
-
-    #[test]
-    fn a_declaration_supersedes_none_and_one_of_a_lower_serial_alone() {
-        let declaration = Declaration {
-            serial: 2,
-            ..declaration()
-        };
-        let stored = [None, Some(1), Some(2), Some(3)];
-        let superseded = stored.map(|stored| declaration.supersedes(stored));
-        assert_eq!(superseded, [true, true, false, false]);
     }
 
     #[test]
@@ -1426,25 +1476,22 @@ mod tests {
             prop_assume!(seed != other && serial != elsewhere);
             let (seed, other) = (locket(seed), locket(other));
             let declaration = empty(serial);
-            let Signed { envelope, body } = Envelope::seal(&declaration, &seed);
+            let signed = Envelope::seal(&declaration, &seed);
             let id = seed.id();
-            prop_assert_eq!(envelope.open(&body, &id).expect("it opens"), declaration);
-            let moved = Envelope {
-                serial: elsewhere,
-                ..envelope.clone()
-            };
-            prop_assert!(matches!(moved.open(&body, &id), Err(Unopened::Signature(_))));
-            prop_assert!(matches!(envelope.open(&body, &other.id()), Err(Unopened::Signature(_))));
-            let unprefixed = Envelope {
-                signature: seed.sign(&envelope.message()[ENVELOPE.len()..]).to_bytes().to_vec(),
-                ..envelope.clone()
-            };
-            prop_assert!(matches!(unprefixed.open(&body, &id), Err(Unopened::Signature(_))));
-            let cut = Envelope {
-                signature: envelope.signature[1..].to_vec(),
-                ..envelope
-            };
-            prop_assert!(matches!(cut.open(&body, &id), Err(Unopened::Signature(_))));
+            prop_assert_eq!(signed.open(&id, None).expect("it opens"), declaration);
+            prop_assert!(matches!(signed.open(&other.id(), None), Err(Unopened::Signature(_))));
+            let envelope = signed.envelope.clone();
+            let unprefixed = seed.sign(&envelope.message()[ENVELOPE.len()..]).to_bytes().to_vec();
+            let forged = [
+                Envelope { serial: elsewhere, ..envelope.clone() },
+                Envelope { base: Some(vec![0; 32]), ..envelope.clone() },
+                Envelope { signature: unprefixed, ..envelope.clone() },
+                Envelope { signature: envelope.signature[1..].to_vec(), ..envelope },
+            ];
+            for envelope in forged {
+                let forged = Signed { envelope, body: signed.body.clone() };
+                prop_assert!(matches!(forged.open(&id, None), Err(Unopened::Signature(_))));
+            }
         }
     }
 

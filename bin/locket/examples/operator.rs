@@ -4,8 +4,7 @@
 //! - `operator install <relay> <credential>` creates a key, and writes the credential of the
 //!   machine, which its host file names, with the relay at `<relay>`.
 //! - `operator declare <serial> <printed>` computes the declaration of `<serial>` from the flake's
-//!   `locket` in the file `<printed>`, signs it, sends it to the machine's `locketd`, and publishes
-//!   it.
+//!   `locket` in the file `<printed>`, signs it, and sends it to the machine's `locketd`.
 //! - `operator follow <serial>` prints each stage that the machine recorded of its switch to the
 //!   declaration of `<serial>`, one to a line, until the switch ends.
 //!
@@ -16,17 +15,15 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use bytes::Bytes;
 use cli::Release;
-use futures::{StreamExt as _, stream};
 use identity::{Credential, Names, RelayUrl, Root, Seed};
 use kernel::{Database, Directories, Kernel};
 use manifest::{Files, HostFile, Manifest, Printed};
-use schema::database::{Database as _, Put, Start, Topic};
+use schema::database::{Start, Topic};
 use schema::declaration::Envelope;
 use schema::kernel::Declare;
+use schema::native;
 use schema::nix::{Stage, Switch};
-use schema::{Event as _, native};
 use tokio::time::{Instant, sleep};
 
 /// The operator's directory: the key, the relay, and the state of the operator's kernel, which
@@ -63,8 +60,7 @@ fn install(relay: &str, credential: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Signs the declaration of `serial` computed from `printed`, hands it to the machine, and
-/// publishes it.
+/// Signs the declaration of `serial` computed from `printed`, and hands it to the machine.
 async fn declare(serial: u64, printed: &Path) -> Result<()> {
     let root = root()?;
     let printed: Printed = serde_json::from_slice(&std::fs::read(printed)?)?;
@@ -81,7 +77,9 @@ async fn declare(serial: u64, printed: &Path) -> Result<()> {
 
     let kernel = operator(&root).await?;
     kernel.declare(signed.clone())?;
-    let declare = Declare::from(signed);
+    let declare = Declare {
+        declarations: vec![signed],
+    };
     let host = machine()?.host;
     retried(schema::Error::is_transient, async || {
         let (sender, target) = (native::KERNEL, native::KERNEL);
@@ -90,22 +88,6 @@ async fn declare(serial: u64, printed: &Path) -> Result<()> {
     })
     .await
     .map_err(|error| anyhow!(error).context("the machine did not accept the declaration"))?;
-    let database = kernel.database(&native::KERNEL);
-    retried(schema::Error::is_transient, async || {
-        let body = Bytes::from(declare.body.clone());
-        let put = Put {
-            key: None,
-            value: Some(schema::encode(&declare.envelope)),
-            file: Some(stream::iter([Ok(body)]).boxed()),
-            expected: None,
-        };
-        database
-            .append(&Envelope::TOPIC, vec![put], None)
-            .await
-            .map(|_| ())
-    })
-    .await
-    .context("the declaration was not published")?;
     kernel.stop().await;
     Ok(())
 }

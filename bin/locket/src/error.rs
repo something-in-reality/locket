@@ -33,9 +33,6 @@ pub enum Refusal {
     /// The person did not consent.
     #[error("deploy cancelled")]
     Cancelled,
-    /// Another deploy published a declaration after the one this deploy read.
-    #[error("another deploy published a newer declaration")]
-    Superseded,
     /// This machine is not a host of any locket, and `-C` was not given.
     #[error("this machine is not a host of any locket")]
     Unfound,
@@ -62,7 +59,6 @@ impl Refusal {
             Refusal::Unasked => Some("pass `--yes` to apply the changes without asking".to_owned()),
             Refusal::Unfound => Some("pass `-C <DIR>` with the locket's directory".to_owned()),
             Refusal::Unobserved => Some("run `locket diff` without `--offline`".to_owned()),
-            Refusal::Superseded => Some("run `locket deploy` again".to_owned()),
             Refusal::Manifest(error) => error.help(),
             _ => None,
         }

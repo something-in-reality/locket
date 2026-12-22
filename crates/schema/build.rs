@@ -52,6 +52,7 @@ const TYPES: requests::Types<'static> = requests::Types {
             "envelope",
             "crate::declaration::Envelope",
         ),
+        ("locket:kernel/host", "signed", "crate::declaration::Signed"),
         (
             "locket:infrastructure/machine",
             "provision",

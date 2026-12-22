@@ -19,8 +19,7 @@ use schema::database::{
 };
 use schema::declaration::{Envelope, Platform};
 use schema::interface::database::{READ, WRITE};
-use schema::kernel::{Status, host as reported};
-use schema::native;
+use schema::kernel::Status;
 use schema::nix::{Build, BuildError, Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, HOSTNAME};
 use schema::{Caller, Error, Event as _, Interface, Name, OPERATOR, Placement, Site, TopicName};
@@ -230,35 +229,6 @@ fn a_database_whose_disk_is_lost_begins_again_and_its_readers_with_it() {
             .await
             .expect("the operator reads");
         assert_eq!(followed.table().iter().count(), 1);
-        sim.settled().await;
-    });
-}
-
-#[test]
-fn a_database_that_does_not_open_says_why_in_its_state() {
-    each_seed(async || {
-        let sim = Sim::new(paired()).await;
-        let cloud = sim.host(&CLOUD);
-        cloud.stop().await;
-        let database = cloud.directories().state.join(native::DATABASE.as_str());
-        let events = std::fs::read(database.join("events")).expect("the events");
-        let mut damaged = events.clone();
-        damaged[events.len() / 2] ^= 0xff;
-        std::fs::write(database.join("events"), damaged).expect("written");
-        cloud.start().await;
-        // No status is read from the database: the host's kernel is asked for its own.
-        let failed = async || {
-            let same = sim.edited(|_| {});
-            let status = sim.operator().call(&kernel(CLOUD), same).await.ok()?;
-            let mut components = status.components.into_iter();
-            components.find_map(|(name, state)| match state {
-                reported::State::Failed(why) if name == native::DATABASE.as_str() => Some(why),
-                _ => None,
-            })
-        };
-        let why = sim.until(failed).await;
-        assert!(why.contains("damaged at byte"), "{why}");
-        std::fs::write(database.join("events"), events).expect("written");
         sim.settled().await;
     });
 }
@@ -608,7 +578,9 @@ fn a_forever_topic_keeps_every_event() {
             .map(|record| {
                 let envelope = record.decode::<Envelope>().expect("an envelope").value;
                 let envelope = envelope.expect("a declaration is published");
-                envelope.verify(&locket.id()).expect("the locket signed it");
+                envelope
+                    .verify(&locket.id(), None)
+                    .expect("the locket signed it");
                 envelope.serial
             })
             .collect();

@@ -22,7 +22,7 @@ signed, logged or sent are in the crate `schema`; components are written against
 | system | `builder` builds; `nixos` and `nix-darwin` copy its builds and switch, `nixos` with rollback, and place the host's sealed files | Colmena, deploy-rs, a build server, sops-nix, agenix | Building and switching follow the signed declaration and are recorded as events; secrets are sealed under the key and delivered with the declaration |
 | infrastructure | `plan` and `apply` for one vendor's accounts: machines, records, buckets, and the accounts themselves | Terraform's providers | One plan for the whole locket, consented before it applies, changing only what it created and what the locket configures of each account |
 | apps | Yours: `wasi:http/handler`, or any interface | containers | A component written against WASI 0.3 runs unchanged, connected by the same rule as locket's own |
-| command (`locket`) | Evaluates, plans, asks, signs, hands the declaration to each host, and follows it | kubectl, `terraform apply`, `nixos-rebuild` | One deploy of everything under one key, with one exit code |
+| command (`locket`) | Evaluates, plans, asks, hands the declaration to its own host, which signs it, and follows it | kubectl, `terraform apply`, `nixos-rebuild` | One deploy of everything, by whoever has a login, with one exit code |
 
 ## Principles
 
@@ -68,8 +68,8 @@ inside. Everything else is ordinary English (Voice, below).
 The system has one loop. Each later section describes one stage of it.
 
 ```
-files ──nix──▶ evaluation ──manifest──▶ declaration ──key──▶ signed
-                                                               │ sent to each host, then published
+files ──nix──▶ evaluation ──manifest──▶ declaration ──host's key──▶ signed
+                                                               │ handed from host to host
                                                                ▼
    status ◀── kernel runs components ◀── nixos switches ◀── nix builds
       │                                                        ▲
@@ -81,8 +81,8 @@ files ──nix──▶ evaluation ──manifest──▶ declaration ──ke
 3. The command shows what will change and each provider's plan. Nothing outside the locket
    changes until a person approves.
 4. Providers apply their plans: machines, buckets, DNS records, then accounts.
-5. The command signs the declaration, sends it to each host, and publishes it to the database;
-   where the database answers, it publishes first, which reserves the serial.
+5. The command gives the declaration to the kernel of its own host, which signs it with the host's
+   key, runs it, and hands it to every other host. No host needs the database for it.
 6. The builder builds what each host of its platform needs, and a host of another platform its own
    system. Each host copies what it lacks from the builder and switches to its system. Each kernel loads the components assigned to its host.
 7. Every step is recorded as an event. The command follows the events until every host runs the
@@ -198,19 +198,28 @@ vendor tokens the command gives its own kernel are in no declaration.
   it records a rejected attempt, its host lost its disk and the records with it, or it records
   what a host did before the host was created again. Then it is signed again as the next serial, at
   which each host attempts it again. A locket's first declaration has serial 1.
-- The command signs a declaration as its *envelope*: the serial, each host's system, the format
-  of the body (the declaration's encoding), the body's BLAKE3 hash, and the signature of these.
-  The envelope's layout never changes, and a test pins its bytes, so a kernel of any version
-  verifies any envelope and learns each host's system from it.
-- A host applies the newest declaration signed by the locket's key whose serial is higher than
-  its current one, whether it reads it from the database or receives it from the operator. It
-  stores the declaration on disk and can start without the database. A
-  kernel that verifies an envelope whose format it cannot read stores it beside the declaration
-  it applies and reports itself failed (`unsupported declaration format N`); its `nixos` or
-  `nix-darwin` installs the system the envelope names, which the builder of the applied
-  declaration builds. That is how version N installs N+1.
-- A component learns the declarations from its own kernel, through `locket:kernel/host`, so a
-  declaration handed to a host takes effect there before it is published.
+- A declaration is signed as its *envelope*: the serial, the digest of the declaration it was made
+  from, each host's system, the format of the body (the declaration's encoding), the body's BLAKE3
+  hash, who deployed it, and the signature of these. The envelope's layout never changes, and a test
+  pins its bytes, so a kernel of any version verifies any envelope and learns each host's system from
+  it.
+- The host a person deploys from signs for them, with its own key (`locket:kernel/deploy`). The
+  locket's key signs a first declaration, and one that makes a host. A kernel accepts a declaration
+  that the locket's key signed, or a host that has the user in the declaration before it. That is one
+  check, `Envelope::verify`.
+- Declarations have one order, by serial and then by digest, and a kernel moves only to a newer one.
+  A deploy made from any but the newest that its host stores is refused there. Of two made at the same
+  moment on two hosts that cannot reach each other, every host ends on the same one, and the other's
+  deploy says so.
+- Each kernel stores what it runs on disk, with the declarations that say its signer may sign it, and
+  hands them to every other host's kernel (`locket:kernel/host`). A host that was away, or was made
+  again, asks for them, so it needs neither the database nor the host that signed. The kernel of the
+  database's host publishes each envelope, as the record of who deployed what and when.
+- A kernel that verifies an envelope whose format it cannot read stores it beside the declaration
+  it runs and reports itself failed (`unsupported declaration format N`); its `nixos` or
+  `nix-darwin` installs the system the envelope names, which the builder of the declaration it runs
+  builds. That is how version N installs N+1.
+- A component learns the declarations from its own kernel, through `locket:kernel/host`.
 - The declaration determines every *connection* (which component answers an import, and the names it
   may be called with) and every placement. The kernel, the command and `database` each read these
   from the declaration, through `schema`: the command sends to a host's one exporter of an
@@ -347,17 +356,17 @@ declaration specifies.
   instance on the host that its request's first value names. The kernel links no component's import
   of `wasi:http/handler`, so the files refuse a component that imports it, as WASI's `middleware`
   world does.
-- An endpoint is a member if the declaration lists its key or its key is the locket's key. A
-  host with no declaration has the locket's key as its only member. Connections are accepted only
-  from members, and each member may hold a bounded number of connections. A component's request,
-  a native component's included, is admitted by its connections. The operator's request is always
-  admitted, and a declaration by its signature.
-- The kernel is itself a component: it reads `locket.declaration.v1`, serves `locket:kernel/host` (a
-  declaration handed over, and the declarations it stores), and, on a host, publishes
-  `locket.status.v1`, through its connection to `database`, admitted like any component's requests.
-  It knows the other native components only as
-  `schema::native` lists them, which places `database` and `unsafe` and gives each its world;
-  `locketd`, the command and the tests register them by name.
+- An endpoint is a member if the declaration lists its key or its key is the locket's key.
+  Connections are accepted only from members, and each member may hold a bounded number of
+  connections. A host with no declaration accepts any endpoint, which may only hand it one. A
+  component's request, a native component's included, is admitted by its connections. The operator's
+  request is always admitted, and a declaration by its signature.
+- The kernel is itself a component: it serves `locket:kernel/host` (a declaration handed over, and the
+  declarations it stores) and, to its own host's users, `locket:kernel/deploy`; and, on a host,
+  publishes `locket.status.v1`, and on the database's host `locket.declaration.v1`, through its
+  connection to `database`, admitted like any component's requests. It knows the other native
+  components only as `schema::native` lists them, which places `database` and `unsafe` and gives each
+  its world; `locketd`, the command and the tests register them by name.
 - The kernel knows nothing of vendors or of what a topic contains, and of nix only which hosts
   build a platform: a request to a component on another host goes to a host that builds the
   sender's platform where one runs it (`Declaration::host`). WIT is the boundary
@@ -413,7 +422,7 @@ before the copy began.
 
 | Topic | Key | Contents | Retention | Producer |
 |---|---|---|---|---|
-| `locket.declaration.v1` | none | The envelope, with the declaration as its file | Forever | The command |
+| `locket.declaration.v1` | none | The envelope: its serial, who deployed it, and the declaration it was made from | Forever | `kernel` of the database's host |
 | `locket.build.v1` | A derivation | A build's serial, and that it is ready or why it failed; its author's host has it | A period | `builder`, `nixos`, `nix-darwin` |
 | `locket.switch.v1` | A host | A switch's serial, stage and outcome | Forever | `nixos`, `nix-darwin` |
 | `locket.status.v1` | A host | What its kernel runs, and its addresses | Compacted | `kernel` |

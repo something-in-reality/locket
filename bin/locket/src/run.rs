@@ -39,7 +39,7 @@ use crate::deploy::{Consent, deploy};
 use crate::files::Directory;
 use crate::line::{Line, Mark};
 use crate::observation::{Observation, certificates};
-use crate::operator::{self, HANDED, Local, Within, hand};
+use crate::operator::{HANDED, Local, Within, hand};
 use crate::watch;
 use crate::{Address, Attached, Exit, Machine, Operator, Simulated, Terminal, report};
 
@@ -233,7 +233,7 @@ impl Change {
         let Some(signed) = &self.observation.running else {
             return Ok(None);
         };
-        let opened = signed.open(&seed.id());
+        let opened = signed.open(&seed.id(), None);
         let mut declaration = opened.context("failed to read the running declaration")?;
         simulation::point(&mut declaration, acme);
         Ok(Some(declaration))
@@ -530,10 +530,6 @@ async fn begin(
     declared.map_err(|error| anyhow!(error).context("kernel rejected the declaration"))?;
     let hosts: Vec<Name> = running.hosts.keys().cloned().collect();
     hand(&local.kernel, &hosts, &signed, |_| HANDED).await;
-    let expected = schema::database::Expected::of(None);
-    let published = operator::publish(local, &signed, expected).await;
-    let published = published.context("failed to publish the running declaration")?;
-    published.map_err(|_| anyhow!("the simulated database is not empty"))?;
     let mut shown = Vec::new();
     let followed = watch::follow(local, running, &BTreeSet::new(), &mut shown).await?;
     if followed != Exit::Converged {

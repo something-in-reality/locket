@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 
 use crate::error::{Error, Mnemonic, Result};
 use crate::id::Id;
-use crate::level::{Component, Host, Level, Locket, Parent, Root};
+use crate::level::{Component, Host, Level, Parent, Root};
 use crate::name::Name;
 use crate::sealed::Sealed;
 
@@ -115,6 +115,24 @@ impl<L: Level> Seed<L> {
     #[must_use]
     pub fn endpoint_key(&self) -> SecretKey {
         SecretKey::from_bytes(&derive(L::ENDPOINT_KEY, &[self.bytes.as_slice()]))
+    }
+
+    /// Returns the seed's ed25519 signature of `message` by its endpoint key, which the seed's id
+    /// verifies ([`Id::verify`]).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Root, Seed};
+    ///
+    /// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
+    /// let signature = locket.sign(b"serial 1");
+    /// assert!(locket.id().verify(b"serial 1", &signature).is_ok());
+    /// # Ok::<(), identity::Error>(())
+    /// ```
+    #[must_use]
+    pub fn sign(&self, message: &[u8]) -> Signature {
+        self.endpoint_key().sign(message)
     }
 
     /// Returns the id of the seed, the public half of [`Seed::endpoint_key`].
@@ -434,26 +452,6 @@ pub enum Kind {
     Password,
 }
 
-impl Seed<Locket> {
-    /// Returns the locket's ed25519 signature of `message` by its endpoint key, which the
-    /// locket's id verifies ([`Id::verify`]).
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Root, Seed};
-    ///
-    /// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
-    /// let signature = locket.sign(b"serial 1");
-    /// assert!(locket.id().verify(b"serial 1", &signature).is_ok());
-    /// # Ok::<(), identity::Error>(())
-    /// ```
-    #[must_use]
-    pub fn sign(&self, message: &[u8]) -> Signature {
-        self.endpoint_key().sign(message)
-    }
-}
-
 impl Seed<Host> {
     /// Derives the seed of the component named `name`, which this host runs.
     ///
@@ -747,6 +745,7 @@ mod tests {
 
     use super::*;
     use crate::fixture;
+    use crate::level::Locket;
 
     fn name(text: &str) -> Name {
         text.parse().expect("a DNS label")

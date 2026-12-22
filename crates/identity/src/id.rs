@@ -91,10 +91,8 @@ impl<L: Level> Id<L> {
                 source: Some(source),
             })
     }
-}
 
-impl Id<Locket> {
-    /// Verifies that the locket's seed signed `message` with `signature`
+    /// Verifies that the id's seed signed `message` with `signature`
     /// ([`Seed::sign`](crate::Seed::sign)).
     ///
     /// # Examples
@@ -111,7 +109,7 @@ impl Id<Locket> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Signature`] if `signature` is not a signature of `message` by the locket's
+    /// Returns [`Error::Signature`] if `signature` is not a signature of `message` by the id's
     /// seed.
     pub fn verify(&self, message: &[u8], signature: &Signature) -> Result<()> {
         self.endpoint_id

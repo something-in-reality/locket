@@ -140,6 +140,7 @@ mod refused;
 mod setting;
 mod signer;
 mod state;
+mod stored;
 mod user;
 mod web;
 mod wire;
@@ -229,18 +230,15 @@ impl Kernel {
         Builder::new(identity, Some(components), endpoint, directories)
     }
 
-    /// Stores the declaration `signed` if its envelope is signed with the locket's key, names its
-    /// body, and its serial is greater than the newest serial the kernel has stored, and applies
-    /// it if the kernel reads its format.
-    /// Passing the newest stored declaration again has no effect.
+    /// Hands the kernel `signed`, which it stores and runs if it is newer than the one it stores, and
+    /// the locket's key signed it, or a host that has the user who deployed it in the one it runs.
     ///
     /// # Errors
     ///
-    /// Returns [`schema::Error::Reject`] if the signature is not from the locket's key, the body
-    /// is not the declaration the envelope names, or the serial is not greater than the stored
-    /// serial.
+    /// Returns [`schema::Error::Reject`] if it is newer, and nobody who may signed it or its body is
+    /// not the declaration its envelope names.
     pub fn declare(&self, signed: Signed) -> Result<()> {
-        self.inner.declare(signed)
+        self.inner.declare(vec![signed]).map(drop)
     }
 
     /// Returns the declaration the kernel applies, or `None` before it has one.
@@ -492,7 +490,8 @@ impl Builder {
         let database = Database::new(&inner, &schema::native::KERNEL);
         let mut tasks = vec![
             tokio::spawn(wire::accept(weak.clone(), inner.endpoint.clone())),
-            tokio::spawn(own::read(
+            tokio::spawn(own::hand(weak.clone(), inner.watch_stored())),
+            tokio::spawn(own::publish_declared(
                 weak.clone(),
                 database.clone(),
                 inner.watch_stored(),

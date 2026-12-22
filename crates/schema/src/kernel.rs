@@ -1,8 +1,8 @@
 //! The requests a kernel handles and the events it publishes.
 //!
 //! The kernel is the native component [`native::KERNEL`](crate::native::KERNEL), on every host. It
-//! handles [`Declare`], which hands it a declaration's envelope and body and is answered with its
-//! [`host::Status`], and [`Declared`], which requests the declarations it keeps. It publishes
+//! handles [`Declare`], which hands it declarations, [`Declared`], which requests those it keeps, and
+//! [`Deploy`], with which a user of its host signs one. It publishes
 //! [`Status`], which lists what it runs and the addresses of its endpoint, on each change and on a
 //! timer.
 
@@ -15,42 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Event, Name, TopicName};
 
 include!(concat!(env!("OUT_DIR"), "/kernel/host.rs"));
-
-/// The types of `locket:kernel/host`, which stay the same from version to version: what a kernel
-/// runs, as it answers [`Declare`].
-pub mod host {
-    pub use crate::provider::bindings::locket::kernel::host::{State, Status};
-}
-
-impl From<&Status> for host::Status {
-    /// Returns `status` as `locket:kernel/host` reports it: each component's state, and each
-    /// address as text.
-    fn from(status: &Status) -> host::Status {
-        let components = status.components.iter();
-        let components = components.map(|(name, state)| (name.to_string(), state.into()));
-        host::Status {
-            serial: status.serial,
-            components: components.collect(),
-            addresses: status.addresses.iter().map(ToString::to_string).collect(),
-        }
-    }
-}
-
-impl From<&State> for host::State {
-    /// Returns the state of the instance of the current declaration: an instance that ended,
-    /// whether another still serves or not, has failed for the reason it ended.
-    fn from(state: &State) -> host::State {
-        match state {
-            State::Running => host::State::Running,
-            State::Loading | State::Replacing(None) => host::State::Loading,
-            State::Missing { file } => host::State::Missing(file.clone()),
-            State::Restarting(ended) | State::Replacing(Some(ended)) => {
-                host::State::Failed(ended.to_string())
-            }
-            State::Failed(reason) => host::State::Failed(reason.clone()),
-        }
-    }
-}
+include!(concat!(env!("OUT_DIR"), "/kernel/deploy.rs"));
 
 /// How a program ended: the `exit` of `locket:kernel/types`,
 /// which every binding of the WIT takes as this type.
@@ -199,6 +164,6 @@ mod tests {
             Status 0a15dc566e0c9bae
             State a7cc398a7e1257cb
         "#]]
-        .assert_eq(&schemas!(Declare, Declared, Status, State));
+        .assert_eq(&schemas!(Declare, Declared, Deploy, Status, State));
     }
 }

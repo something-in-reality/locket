@@ -112,7 +112,7 @@ async fn loopback() {
 ///
 /// Returns the error of the declarations or the certificates that ends it.
 async fn serve(host: Name, mut wake: Sender<()>) -> Result<Infallible> {
-    let mut declarations = locket::declarations()?;
+    let mut declarations = locket::declarations();
     let mut certificates = Topic::<Certificate>::new().follow().await?;
     let mut listening = BTreeSet::new();
     let mut declaration = (declarations.next().await.expect(ENDLESS)?)

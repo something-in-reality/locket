@@ -1,153 +1,198 @@
-//! The native component `kernel`: the requests it handles, [`Declare`] and [`Declared`], and its
-//! own work with the database. It stores each newer declaration published on the topic of
-//! [`Envelope`], and on a host it publishes the kernel's status, including its endpoint's
-//! addresses, on the topic of [`Status`]. It reaches the database as any component does, through
-//! its connections ([`Database`]).
+//! The native component `kernel`: the requests it handles, [`Declare`], [`Declared`] and [`Deploy`],
+//! and its own work. It hands the declarations it stores to the kernel of every other host. On the
+//! database's host it publishes the envelope of each declaration it applies, on the topic of
+//! [`Envelope`]. On a host it publishes the kernel's status, including its endpoint's addresses, on
+//! the topic of [`Status`]. It reaches the database as any component does, through its connections
+//! ([`Database`]).
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use backon::BackoffBuilder as _;
-use bytes::Bytes;
-use futures::{StreamExt as _, TryStreamExt as _};
-use schema::database::{Database as _, Followed, Position, Record, Start, Table, Topic};
+use futures::StreamExt as _;
+use schema::database::{Followed, Position, Table, Topic};
 use schema::declaration::{Envelope, Signed};
-use schema::kernel::{Declare, Declared, Status, host};
-use schema::{Event as _, Name, Request, Result, native};
+use schema::kernel::{Declare, Declared, Deploy, Status};
+use schema::{Caller, Error, Interface, Name, Request, Result, native};
 use tokio::sync::{Notify, watch};
 use tokio::time::MissedTickBehavior;
 
-use crate::inner::{Inner, Stored};
+use crate::inner::Inner;
 use crate::instance::WAITS;
 use crate::refused::Refused;
-use crate::wire::Head;
+use crate::stored::Stored;
+use crate::wire::{Head, Sender};
 use crate::{Database, Message};
 
 /// The interval at which a host's kernel publishes its status while nothing changes.
 const STATUS: Duration = Duration::from_secs(60);
 
-/// Handles `message`, the values of `request` to `kernel`. For [`Declare`], stores the
-/// declaration it contains and responds with the kernel's status. For [`Declared`], responds with
-/// the declarations the kernel stores, once the newest one's serial is above its `after`.
+/// Handles `message`, the values of `request` of `caller` to `kernel`: a [`Declare`]
+/// ([`Inner::declare`]), a [`Deploy`] ([`Inner::deploy`]), or a [`Declared`], once the newest
+/// declaration the kernel stores is not its `after`.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Reject`] if the request is neither, if its values do not decode as the
-/// request's type, or if the declaration cannot be stored; and [`Error::Retry`] if the kernel
-/// is dropped while the request waits.
-pub(crate) async fn handle(inner: &Inner, request: &Head, message: Message) -> Result<Message> {
-    let unhandled = || Refused::Unhandled {
-        component: native::KERNEL,
-        interface: request.interface.clone(),
-        function: request.function.clone(),
+/// Returns [`Error::Reject`] if the request is none of them, if its values do not decode as the
+/// request's type, or if the declaration is refused; and [`Error::Retry`] if the kernel is dropped
+/// while the request waits.
+pub(crate) async fn handle(
+    inner: &Inner,
+    caller: &Caller,
+    request: &Head,
+    message: Message,
+) -> Result<Message> {
+    let of = |interface: Interface, function: &str| {
+        interface.serves(&request.interface) && request.function == function
     };
-    if !Declare::INTERFACE.serves(&request.interface) {
-        return Err(unhandled().into());
+    if of(Declared::INTERFACE, Declared::FUNCTION) {
+        let Declared { after } = schema::decode(&message.value)?;
+        let mut stored = inner.watch_stored();
+        // A kernel that stores none has the empty digest.
+        let another = |stored: &Stored| {
+            let newest = stored.newest().map(|newest| &newest.digest[..]);
+            after
+                .as_ref()
+                .is_none_or(|after| newest.unwrap_or_default() != after)
+        };
+        let waited = stored.wait_for(another).await;
+        let current = waited.map_err(|_| Refused::Stopped)?.current();
+        return Ok(Message::from(schema::encode(&current)));
     }
-    match request.function.as_str() {
-        Declare::FUNCTION => {
-            inner.declare(schema::decode::<Declare>(&message.value)?.into())?;
-            Ok(Message::from(schema::encode(&host::Status::from(
-                &inner.status(),
-            ))))
-        }
-        Declared::FUNCTION => {
-            let Declared { after } = schema::decode(&message.value)?;
-            if let Some(after) = after {
-                let newer =
-                    |stored: &Stored| stored.newest().is_some_and(|newest| newest.serial > after);
-                let mut stored = inner.watch_stored();
-                let waited = stored.wait_for(newer).await;
-                waited.map_err(|_| Refused::Stopped)?;
-            }
-            let stored = inner.stored().into_iter().map(<(Envelope, Vec<u8>)>::from);
-            Ok(Message::from(schema::encode(&stored.collect::<Vec<_>>())))
-        }
-        _ => Err(unhandled().into()),
+    if of(Deploy::INTERFACE, Deploy::FUNCTION) {
+        let Deploy { envelope, body } = schema::decode(&message.value)?;
+        inner.deploy(caller, Signed { envelope, body })?;
+        return Ok(Message::from(schema::encode(&())));
     }
+    handed(inner, request, &message)
 }
 
-/// Stores in `inner` each newer declaration published on the topic of [`Envelope`], as read from
-/// `database`, as the kernel reaches it: first the newest, then each one as it is published. Where
-/// the database refuses the kernel or does not return a declaration's file, it reads the newest one
-/// again after a wait. It does so at once where the kernel stores another declaration, as reported
-/// by `stored`, which may place the database on another host. Returns once the kernel is dropped.
-pub(crate) async fn read(
-    inner: Weak<Inner>,
-    database: Database,
-    mut stored: watch::Receiver<Stored>,
-) {
-    let mut waits = WAITS.build();
+/// Handles `message`, the values of `request` to `kernel`, if it is a [`Declare`].
+///
+/// # Errors
+///
+/// Returns [`Error::Reject`] if it is not, if its values do not decode, or if the kernel refuses the
+/// declaration.
+pub(crate) fn handed(inner: &Inner, request: &Head, message: &Message) -> Result<Message> {
+    if !Declare::INTERFACE.serves(&request.interface) || request.function != Declare::FUNCTION {
+        return Err(Refused::Unhandled {
+            component: native::KERNEL,
+            interface: request.interface.clone(),
+            function: request.function.clone(),
+        }
+        .into());
+    }
+    let Declare { declarations } = schema::decode(&message.value)?;
+    let newer = inner.declare(declarations)?;
+    Ok(Message::from(schema::encode(&newer)))
+}
+
+/// Hands the declarations that `inner` stores, as reported by `stored`, to the kernel of every other
+/// host that the applied one lists: as the kernel starts, and at each change. A host that does not
+/// answer is handed them again, with backoff, and each host does the same, so every host ends on the
+/// newest that any of them has. Returns once the kernel is dropped.
+pub(crate) async fn hand(inner: Weak<Inner>, mut stored: watch::Receiver<Stored>) {
     loop {
-        let failed = async {
-            let error = follow(&inner, &database).await;
-            tracing::debug!("failed to read the published declaration: {error}");
-            let wait = waits.next().expect("the waits are without end");
-            tokio::time::sleep(wait).await;
-        };
+        let declarations = stored.borrow_and_update().clone();
+        let hosts = declarations.applied().map(|declaration| &declaration.hosts);
+        let hosts = hosts.into_iter().flat_map(BTreeMap::keys);
+        let handed = hosts.map(|host| hand_to(&inner, host, declarations.all()));
+        let handed = futures::future::join_all(handed);
         let changed = tokio::select! {
             biased;
             changed = stored.changed() => changed,
-            () = failed => continue,
+            _ = handed => stored.changed().await,
         };
         if changed.is_err() {
             return;
         }
-        waits = WAITS.build();
     }
 }
 
-/// Stores in `inner` each newer declaration published in `database`, until it fails to read one,
-/// and returns why.
-async fn follow(inner: &Weak<Inner>, database: &Database) -> schema::Error {
-    let mut published = Topic::<Envelope, _>::from(database.clone()).pages(Start::Newest);
+/// Hands `declarations`, which `inner` stores, to the kernel of `host`, unless that is `inner`, until
+/// it answers; and has `inner` take any newer one that it answers with.
+async fn hand_to(inner: &Weak<Inner>, host: &Name, declarations: Vec<Signed>) {
+    let request = schema::encode(&Declare { declarations });
+    let mut waits = WAITS.build();
     loop {
-        let page = match published.next().await {
-            Ok(page) => page,
-            Err(error) => return error,
+        let Some(inner) = inner.upgrade().filter(|inner| !inner.is_stopped()) else {
+            return;
         };
-        for event in page.events {
-            if let Err(error) = apply(inner, database, event).await {
-                return error;
+        if inner.identity.host().is_none_or(|own| own == host) {
+            return;
+        }
+        let head = inner.head(
+            Sender::Component(native::KERNEL),
+            native::KERNEL,
+            Declare::INTERFACE,
+            Declare::FUNCTION,
+        );
+        let sent = inner.send(head, Some(host), Message::from(request.clone()));
+        let answered = async { Ok(schema::decode::<Vec<Signed>>(&sent.await?.value)?) };
+        let taken = answered.await.and_then(|newer| inner.declare(newer));
+        drop(inner);
+        match taken {
+            Ok(_) => return,
+            Err::<_, Error>(error) => {
+                tracing::debug!("failed to hand `{host}` the declaration: {error}");
             }
         }
+        tokio::time::sleep(waits.next().expect("the waits are without end")).await;
     }
 }
 
-/// Stores in `inner` the declaration in `event`: its envelope, and its body, the event's file, as
-/// read from `database`. Reads no file for an event without both, for a serial the kernel already
-/// stores or has passed, or for an envelope that the locket's key did not sign.
-///
-/// # Errors
-///
-/// Returns the database's error if it fails to read the file, which leaves the declaration to be
-/// read again.
-async fn apply(inner: &Weak<Inner>, database: &Database, event: Record) -> Result<()> {
-    let position = event.position;
-    let envelope = event.value.as_deref().map(schema::decode::<Envelope>);
-    let (Some(Ok(envelope)), Some(_)) = (envelope, event.file) else {
-        return Ok(());
-    };
-    let checked =
-        (inner.upgrade()).map(|inner| (inner.newest(), envelope.verify(&inner.identity.locket())));
-    let Some((newest, signed)) = checked else {
-        return Ok(());
-    };
-    if newest.is_some_and(|newest| envelope.serial <= newest) {
-        return Ok(());
+/// Publishes on the topic of [`Envelope`], in `database`, the envelope of each declaration that
+/// `inner` applies, as reported by `stored`, while its host is the database's. Retries with backoff
+/// while that fails. Returns once the kernel is dropped.
+pub(crate) async fn publish_declared(
+    inner: Weak<Inner>,
+    database: Database,
+    mut stored: watch::Receiver<Stored>,
+) {
+    let declared = Topic::<Envelope, _>::from(database);
+    let mut waits = WAITS.build();
+    loop {
+        let applied = {
+            let stored = stored.borrow_and_update();
+            let Some(inner) = inner.upgrade() else {
+                return;
+            };
+            let database = stored.applied().map(|declaration| &declaration.database);
+            let envelope = stored.envelope().cloned();
+            envelope.filter(|_| database == inner.identity.host())
+        };
+        let mut retry = None;
+        if let Some(envelope) = applied {
+            let publish = async {
+                let newest = declared.newest().await?.and_then(|event| event.value);
+                if newest.as_ref() != Some(&envelope) {
+                    declared.publish(&envelope).await?;
+                }
+                Ok::<_, Error>(())
+            };
+            match publish.await {
+                Ok(()) => waits = WAITS.build(),
+                Err(error) => {
+                    tracing::debug!("failed to publish the declaration: {error}");
+                    retry = waits.next();
+                }
+            }
+        }
+        let retried = async {
+            match retry {
+                Some(wait) => tokio::time::sleep(wait).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            biased;
+            changed = stored.changed() => if changed.is_err() {
+                return;
+            },
+            () = retried => {}
+        }
     }
-    if let Err(error) = signed {
-        tracing::debug!("the published declaration is not signed by the locket's key: {error}");
-        return Ok(());
-    }
-    let body = database.file(&Envelope::TOPIC, position).await?;
-    let body = body.try_collect::<Vec<Bytes>>().await?.concat();
-    if let Some(inner) = inner.upgrade()
-        && let Err(error) = inner.declare(Signed { envelope, body })
-    {
-        tracing::debug!("failed to apply the published declaration: {error}");
-    }
-    Ok(())
 }
 
 /// Publishes the status of `inner` on the topic of [`Status`], as the kernel, whenever the
@@ -268,118 +313,12 @@ fn holds(
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
-    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
-    use futures::future::BoxFuture;
-    use identity::{Locket, Seed};
-    use schema::Error;
-    use schema::database::{File, Hash, Next, Page, Put, ReadFile};
+    use schema::Event as _;
+    use schema::database::{Database as _, Put};
     use schema::test::{CLOUD, LOCKET, declaration, root};
 
     use super::*;
-
-    /// A database whose one event is `published`, the newest declaration, and which fails the first
-    /// read of its file, as one whose host stops does. A read after the event waits.
-    struct Published {
-        published: Signed,
-        /// The number of reads of the file so far.
-        reads: Arc<AtomicUsize>,
-    }
-
-    impl crate::Native for Published {
-        fn handle(
-            &self,
-            _: schema::Caller,
-            _: &schema::Interface,
-            function: &str,
-            message: Message,
-        ) -> BoxFuture<'static, Result<Message>> {
-            if function == Next::FUNCTION {
-                let Next { topic, start, .. } = schema::decode(&message.value).expect("a read");
-                if topic != *Envelope::TOPIC || matches!(start, Start::After(_)) {
-                    return Box::pin(std::future::pending());
-                }
-            }
-            let Signed { envelope, body } = self.published.clone();
-            let answered = match function {
-                Next::FUNCTION => {
-                    let event = Record {
-                        position: Position::from(1),
-                        key: None,
-                        value: Some(schema::encode(&envelope)),
-                        file: Some(File {
-                            hash: Hash::of(&body),
-                            size: u64::try_from(body.len()).expect("a file's size fits a u64"),
-                        }),
-                        by: schema::Caller::Operator,
-                        time: 0,
-                        cause: None,
-                    };
-                    let page = Page {
-                        events: vec![event],
-                        next: Position::from(1),
-                        last: true,
-                    };
-                    Ok(Message::from(schema::encode(&page)))
-                }
-                ReadFile::FUNCTION if self.reads.fetch_add(1, SeqCst) == 0 => {
-                    Err(Error::Retry("the database closed".to_owned()))
-                }
-                ReadFile::FUNCTION => Ok(Message {
-                    value: schema::encode(&()),
-                    streams: vec![futures::stream::iter([Ok(Bytes::from(body))]).boxed()],
-                }),
-                _ => Err(Error::Reject(format!("no function `{function}`"))),
-            };
-            Box::pin(std::future::ready(answered))
-        }
-
-        fn state(&self) -> watch::Receiver<schema::kernel::State> {
-            watch::Sender::new(schema::kernel::State::Running).subscribe()
-        }
-
-        fn close(&self) -> BoxFuture<'static, ()> {
-            Box::pin(std::future::ready(()))
-        }
-    }
-
-    /// Runs a kernel for a minute with the canonical declaration, and with a newer one that
-    /// `signer` signed published in its database. Returns the serial it then applies, and the
-    /// number of times it read the published declaration's file.
-    async fn published(signer: &Seed<Locket>) -> (Option<u64>, usize) {
-        let mut newer = declaration();
-        newer.serial += 1;
-        let reads = Arc::default();
-        let database = Published {
-            published: Envelope::seal(&newer, signer),
-            reads: Arc::clone(&reads),
-        };
-        let directory = tempfile::tempdir().expect("a directory");
-        let network = net::Network::new(0);
-        let kernel = crate::fixture::host(&network, directory.path(), CLOUD)
-            .native(native::DATABASE, |_| database)
-            .start()
-            .await
-            .expect("the kernel starts");
-        kernel
-            .declare(Envelope::seal(&declaration(), &root(0).child(&LOCKET)))
-            .expect("the declaration applies");
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        let applied = kernel.declaration().map(|declaration| declaration.serial);
-        (applied, reads.load(SeqCst))
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_published_declaration_whose_file_fails_to_read_is_read_again() {
-        let applied = published(&root(0).child(&LOCKET)).await;
-        assert_eq!(applied, (Some(declaration().serial + 1), 2));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_file_of_a_declaration_that_the_lockets_key_did_not_sign_is_not_read() {
-        let applied = published(&root(1).child(&LOCKET)).await;
-        assert_eq!(applied, (Some(declaration().serial), 0));
-    }
 
     #[tokio::test(start_paused = true)]
     async fn a_kernel_without_a_database_answers_retry_to_its_importers() {
