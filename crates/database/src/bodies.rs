@@ -118,7 +118,8 @@ impl Bodies {
         })
     }
 
-    /// Returns the member's disk, opening its directory, which it creates, on first use.
+    /// Returns the member's disk, opening its directory, which it creates, on first use. Each body
+    /// is on disk before the write that stores it returns, as each event is.
     ///
     /// # Errors
     ///
@@ -130,7 +131,8 @@ impl Bodies {
             Disk::Directory(directory) => directory.clone(),
         };
         crate::blocking(|| std::fs::create_dir_all(&directory))?;
-        let store: Arc<dyn ObjectStore> = Arc::new(LocalFileSystem::new_with_prefix(&directory)?);
+        let store = LocalFileSystem::new_with_prefix(&directory)?.with_fsync(true);
+        let store: Arc<dyn ObjectStore> = Arc::new(store);
         *disk = Disk::Store(Arc::clone(&store));
         Ok(store)
     }
