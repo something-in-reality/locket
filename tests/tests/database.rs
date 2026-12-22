@@ -83,29 +83,17 @@ fn noting(interfaces: &[&str], produced: &str) -> String {
 /// Returns a locket of `cloud`, the database's host, and `guest`, which builds.
 fn paired() -> Locket {
     Locket {
-        hosts: BTreeMap::from([
-            (GUEST, host(Platform::Aarch64Linux, [Role::Builder])),
-            (CLOUD, host(Platform::Aarch64Linux, [Role::Database])),
-        ]),
+        hosts: BTreeMap::from([GUEST, CLOUD].map(|name| (name, host(Platform::Aarch64Linux)))),
         apps: BTreeMap::new(),
         ..locket()
     }
 }
 
-/// Declares `guest` the database's host in place of `cloud`.
-fn moved(locket: &mut Locket) {
-    let hosts = &mut locket.hosts;
-    let cloud = hosts.get_mut(&CLOUD).expect("cloud");
-    cloud.roles.remove(&Role::Database);
-    let guest = hosts.get_mut(&GUEST).expect("guest");
-    guest.roles.insert(Role::Database);
-}
-
-/// Starts [`paired`] with the app [`WRITER`] on both hosts, which declares, reads and writes
+/// Starts [`paired`] with the app [`WRITER`] on `guest`, which declares, reads and writes
 /// [`NOTES`].
 async fn writing() -> Sim {
     let mut locket = paired();
-    locket.apps.insert(WRITER, app([GUEST, CLOUD], []));
+    locket.apps.insert(WRITER, app(GUEST, []));
     Sim::builder(locket)
         .app("github:test/writer", "probe", &noting(WRITES, PRODUCES))
         .start()
@@ -171,12 +159,11 @@ fn every_acknowledged_append_is_stored_once_in_order() {
 }
 
 #[test]
-fn conditional_appends_from_three_sites_form_one_history_under_faults() {
+fn conditional_appends_from_two_sites_form_one_history_under_faults() {
     each_seed(async || {
         let sim = writing().await;
-        let sites = [OPERATOR, GUEST, CLOUD];
-        let history = sim.history(&NOTES, &sites, &WRITER);
-        let faults = sim.faults(&sites);
+        let history = sim.history(&NOTES, &[OPERATOR, GUEST], &WRITER);
+        let faults = sim.faults(&[OPERATOR, GUEST, CLOUD]);
         tokio::time::sleep(Duration::from_secs(60)).await;
         faults.end().await;
         sim.assert_history(history).await;
@@ -220,54 +207,6 @@ fn a_topic_read_page_by_page_misses_and_repeats_no_event_while_hosts_stop() {
             read.windows(2).all(|two| two[0].position < two[1].position),
             "no event is repeated"
         );
-    });
-}
-
-#[test]
-fn a_copy_of_the_databases_directory_goes_on_as_the_database_on_another_host() {
-    each_seed(async || {
-        let sim = writing().await;
-        let probe = placed(WRITER.as_str(), GUEST);
-        let attached = sim.operator().call(&probe, attach("a", OLD)).await;
-        let attached = attached.expect("called").expect("appended");
-        let certificates = sim.operator().topic::<Certificate>();
-        let set = certificates.set(&certificate("before")).await;
-        set.expect("appended");
-        let mut followed = certificates.follow().await.expect("the operator reads");
-        let ledger = sim.ledger(&NOTES, &GUEST, &WRITER);
-        tokio::time::sleep(Duration::from_secs(5)).await;
-        let before = sim.records(&NOTES).await;
-        sim.host(&CLOUD).copy_database(&sim.host(&GUEST));
-        // What is appended after the copy is lost, and its positions are of no event of the copy.
-        let lost = certificates.set(&certificate("lost")).await;
-        followed
-            .reach(lost.expect("appended"))
-            .await
-            .expect("the operator reads");
-        drop(ledger.stop());
-        sim.configure(moved);
-        sim.deploy().await;
-        let after = sim.records(&NOTES).await;
-        assert!(after.starts_with(&before), "each event before the copy");
-        let read = ReadFile {
-            topic: NOTES.to_string(),
-            position: attached,
-        };
-        let file = sim.operator().call(&probe, read).await;
-        assert_eq!(file, Ok(Ok(OLD.to_vec())));
-        let held = |table: &Table<Certificate>| {
-            let newest = table.get(HOSTNAME.as_str())?.value.clone()?;
-            Some(newest.chain)
-        };
-        while held(followed.table()).as_deref() != Some("before") {
-            followed.changed().await.expect("the operator reads");
-        }
-        sim.host(&CLOUD).stop().await;
-        let set = certificates.set(&certificate("after")).await;
-        let set = set.expect("the database is on its new host alone");
-        followed.reach(set).await.expect("the operator reads");
-        assert_eq!(held(followed.table()).as_deref(), Some("after"));
-        sim.host(&CLOUD).start().await;
     });
 }
 
@@ -327,11 +266,16 @@ fn a_database_that_does_not_open_says_why_in_its_state() {
 #[test]
 fn a_read_sees_every_acknowledged_append() {
     each_seed(async || {
-        let sim = writing().await;
-        for (value, (a, b)) in [(1, (GUEST, CLOUD)), (2, (CLOUD, GUEST))] {
-            let writer = sim.component(&placed(WRITER.as_str(), a)).database();
+        let sim = Sim::builder(with_apps(locket(), &[("near", CLOUD), ("far", GUEST)]))
+            .app("github:test/near", "probe", &noting(WRITES, PRODUCES))
+            .app("github:test/far", "probe", &noting(WRITES, ""))
+            .start()
+            .await;
+        let (near, far) = (placed("near", CLOUD), placed("far", GUEST));
+        for (value, (a, b)) in [(1, (&far, &near)), (2, (&near, &far))] {
+            let writer = sim.component(a).database();
             let appended = append(&writer, vec![note("a", Some(vec![value]))]).await;
-            let reader = sim.component(&placed(WRITER.as_str(), b)).database();
+            let reader = sim.component(b).database();
             let page = reader.next(&NOTES, Some("a"), Start::Newest).await;
             let events = page.expect("the database answers").events.into_iter();
             let newest: Vec<_> = events.map(|event| (event.position, event.value)).collect();
@@ -390,13 +334,7 @@ fn withheld(error: &Error, caller: &Placement, interface: &Interface) -> bool {
 #[test]
 fn a_topic_is_read_and_written_only_as_connected() {
     each_seed(async || {
-        let cloud: &[Name] = &[CLOUD];
-        let apps = [
-            ("reader", cloud),
-            ("writer", cloud),
-            ("both", cloud),
-            ("neither", cloud),
-        ];
+        let apps = ["reader", "writer", "both", "neither"].map(|name| (name, CLOUD));
         let sim = Sim::builder(with_apps(locket(), &apps))
             .app("github:test/reader", "probe", &noting(READS, ""))
             .app("github:test/writer", "probe", &noting(&["write"], PRODUCES))
@@ -575,7 +513,7 @@ fn a_fold_resumed_after_any_position_equals_the_fold_from_the_start() {
             "compact = true",
         ] {
             let reads = noting(READS, &format!("\n[topics.\"{NOTES}\"]\n{keep}\n"));
-            let sim = Sim::builder(with_apps(locket(), &[("reader", &[GUEST])]))
+            let sim = Sim::builder(with_apps(locket(), &[("reader", GUEST)]))
                 .app("github:test/reader", "probe", &reads)
                 .start()
                 .await;
@@ -614,7 +552,7 @@ fn a_fold_resumed_after_any_position_equals_the_fold_from_the_start() {
 fn a_waiting_read_is_refused_once_its_connection_is_withdrawn() {
     each_seed(async || {
         let reads = noting(READS, PRODUCES);
-        let sim = Sim::builder(with_apps(locket(), &[("reader", &[CLOUD])]))
+        let sim = Sim::builder(with_apps(locket(), &[("reader", CLOUD)]))
             .app("github:test/reader", "probe", &reads)
             .app("github:test/unread", "probe", &probing(""))
             .start()
@@ -643,7 +581,7 @@ fn a_waiting_read_is_refused_once_its_connection_is_withdrawn() {
 fn a_period_topic_drops_events_older_than_its_period_and_removes_their_keys() {
     each_seed(async || {
         let produces = probing(&format!("\n[topics.\"{NOTES}\"]\nretention = \"300s\"\n"));
-        let sim = Sim::builder(with_apps(locket(), &[("notes", &[CLOUD])]))
+        let sim = Sim::builder(with_apps(locket(), &[("notes", CLOUD)]))
             .app("github:test/notes", "probe", &produces)
             .start()
             .await;
@@ -770,7 +708,7 @@ fn a_hosts_component_writes_its_own_hosts_switch_alone() {
 fn a_build_and_a_certificate_are_written_by_the_component_connected_for_each_alone() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let (edge, nix) = (placed("edge", CLOUD), placed("nix", GUEST));
+        let (edge, nix) = (placed("edge", CLOUD), placed("builder", GUEST));
         let declaration = sim.declaration();
         let system = declaration.hosts[&CLOUD].system.as_ref().expect("a system");
         let build = Put::set(&Build {
@@ -824,8 +762,7 @@ fn a_component_at_the_operators_site_writes_no_hosts_key() {
 /// Starts [`locket`] with the app `probe` on `host`, which declares, reads and writes [`NOTES`], and
 /// the app `stranger` beside it, connected for nothing. Returns the simulation and the probe.
 async fn probed(host: Name) -> (Sim, Placement) {
-    let stranger = [("stranger", std::slice::from_ref(&host))];
-    let sim = Sim::builder(with_apps(locket(), &stranger))
+    let sim = Sim::builder(with_apps(locket(), &[("stranger", host.clone())]))
         .probe(&host, &noting(WRITES, PRODUCES))
         .app("github:test/stranger", "probe", &probing(""))
         .start()

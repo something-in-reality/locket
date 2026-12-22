@@ -5,14 +5,15 @@ Read `locket.nix` first, then `wit/`.
 
 | File | What it holds |
 |---|---|
-| [`locket.nix`](locket.nix) | A whole locket: every word a locket's file has |
-| [`options.nix`](options.nix) | The options that file is checked against |
+| [`locket.nix`](locket.nix) | A whole locket: every word a person writes. `nix/options` checks it |
 | [`wit/kernel.wit`](wit/kernel.wit) | The types every interface shares, and the host's programs |
-| [`wit/deps/terminal.wit`](wit/deps/terminal.wit) | Running a program as a user, on a terminal or not |
+| [`wit/deps/login.wit`](wit/deps/login.wit) | Getting into a machine: a shell, or a program run as a user |
 | [`database.wit`](../crates/locket/wit/deps/database.wit) | Reading and writing events |
 | [`key.wit`](../crates/locket/wit/deps/key.wit) | Derived secrets, sealed secrets, and tokens |
 | [`connection.rs`](../crates/schema/src/connection.rs) | Who may call what: the one rule |
 | [`service.rs`](../crates/schema/src/service.rs) | A new event: a failed service |
+| [`thing.rs`](../crates/schema/src/thing.rs) | A new event: what was found of a thing, and what is done about it |
+| [`maker`](../crates/maker/src/lib.rs) | How everything that is declared is made |
 
 The folder is temporary. Each part moves to its crate when it is built, and the folder goes with the
 last of them.
@@ -20,14 +21,23 @@ last of them.
 ## The rule
 
 A caller calls an interface of a component only if the declaration connects the two, and only with
-the names the connection lists. The caller is a component on a host or a
-user on a host; the host's own system is its user `root`.
+the names the connection lists. The caller is a component on a host or a user on a host.
 
-The kernel checks this before the call arrives, so the component that answers checks nothing. A call
+A user of a host acts for the locket's owner, so each has the same connections, which the release
+fixes: `login`, and reading the database. The file lists each host's users by name.
+
+The kernel checks this before the call arrives, so the component that answers checks nothing. (`login`
+knows one more rule, because it is what a login means: the host has the user who calls.) A call
 takes the name it is limited by as its first argument: a topic, a secret, an audience, a program. A
 call that takes no name needs the connection `*`, which is every call. A connection with no names
 admits nothing. `http/client` is connected for whole authorities or for `*`: a prefix such as
 `api.example.*` also begins `api.example.org.elsewhere.net`.
+
+A person writes no connection. A component's world says which interfaces it calls, and its
+`component.toml` the names its world cannot: another component's topics, a program, a web address.
+The topics it defines, its own secrets, its own directory and itself on another host need no line.
+The manifest makes the connections from those, and `locket diff` shows each one that is new, which
+is where a person agrees.
 
 This replaces the grants, the routes, the roles, the topic modes, the rule that an app may not have
 some grants, and the operator's exemption from all of them.
@@ -39,31 +49,55 @@ some grants, and the operator's exemption from all of them.
 | `edge` | the network; its own directory; `key/open` for certificates; writes `locket.certificate.*` |
 | `builder` | any program; writes `locket.build.*` |
 | `nixos`, `nix-darwin` | any program and file; writes `locket.switch.*` and `locket.failure.*` |
-| `terminal` | the host's login program |
-| `cloudflare`, `github`, `google-cloud` | `http/client` for that vendor's addresses |
-| an app | what its owner lists, and nothing else |
+| `login` | the host's login program |
+| `cloudflare`, `github`, `google-cloud` | `http/client` for that vendor's addresses; `key/open` for its token |
+| `hypervisor` | the program `hypervisor` |
+| any maker | reads and writes `locket.thing.v1` |
+| an app | its own topics, secrets and directory, and what its `component.toml` lists |
 
 A component connected for any program can do anything its host's user can. The connection says so in
 one place; it does not pretend to confine it.
 
+## Where each component runs
+
+| Component | Hosts |
+|---|---|
+| `kernel`, `edge`, and what switches the host's system | every host; the internet reaches the locket at the host `edge` names |
+| `database`, `builder` | the host the file names; a host of another platform builds its own system |
+| `cloudflare`, `github`, `google-cloud` | the builder's, each where its vendor has an account |
+| `hypervisor` | the Mac that a machine names |
+| an app | the host the file names |
+
+## How a machine is made
+
+A machine is an image, a credential, and joining, whoever makes it. The command has nix build the image
+of the machine's platform and derives the host's credential from the key. The vendor's provider makes the
+machine with both, through `locket:infrastructure/machine`, and the machine boots and joins. A cloud's
+provider asks the cloud; `hypervisor` runs the Mac's own, on the Mac that the machine names.
+
 ## How a machine is reached
 
-A shell is a call, `run` of `locket:terminal/terminal`, and so is one program run for git or rsync.
+A shell is a call, `run` of `locket:login/login`, and so is one program run there.
 There is no SSH, no key of a user's and no list of people.
 
 A program asks its own host's `locketd`, over a Unix socket. The kernel of the operating system says
 which user is asking, so `locketd` calls on as `alice@laptop`, exactly as it calls for a component. A
 host can vouch only for the users that the declaration gives it.
 
-`terminal` is a component of the release, on every host. It has no login code: it runs the host's own,
-through `locket:kernel/programs`, on a terminal that the kernel opens. Who may log in as whom is a
-connection: `"terminal" = [ "alice@vm" ]`. What a user leaves running outlives the terminal, as after any
-login.
+A user is the same person on every host: `alice@laptop` logs in as `alice`, to a host that lists
+them too, and as nobody else. The call names no user: the kernel of the host that answers tells
+`login` who is calling.
 
-`locket run <host> [program]` is what a person types. Without a program it is a shell. Git and rsync
-take it as their remote command.
+`login` is on every host. It has no login code: it runs the host's own, on a terminal that the kernel
+opens. What a user leaves running outlives the terminal, as after any login.
 
-The locket's own key is a secret like any other. It signs declarations.
+`locket run <host> [program]` is what a person types. Without a program it is a shell.
+
+No user logs in as `root`: that is `sudo`, once there. The locket's own key does, with
+`locket run --recover <host>`, as the way back in to a host whose declaration is old, broken or missing.
+So `login` is native, as the database is: `locketd` answers it before it has read a declaration.
+
+The locket's own key is a secret like any other. It signs declarations, and it recovers a host.
 
 ## Files and builds
 
@@ -83,6 +117,27 @@ began.
 A line that a program writes to its log is not a fact. It stays on its host: a component's goes to
 `locketd`'s own output, and a NixOS service's to the journal, which `locket run` reads. A failure is a
 fact, and is an event.
+
+## Everything is made one way
+
+A build, a host's system, a machine, a DNS record and a repository are each a *thing* that a *maker*
+makes. A maker is an ordinary component with a `run`. It finds what there is, plans the changes with a
+pure function, and gives the steps of each. One loop, `maker::run`, does the rest for all of them:
+it follows the declaration, publishes each change before it is made and again when it ends, tries again
+after a failure, and looks every fifteen minutes for what drifted. Nobody calls a maker, and nothing
+is written but the steps of a plan.
+
+What was last found of each thing is its newest event on `locket.thing.v1`. The key is the maker's
+host and name, then the place, such as a zone, then the thing. The maker's own event, `<host>/<maker>`,
+says that everything for a declaration is `settled`, or that something is `refused`: a deploy follows
+those.
+
+A thing that someone else made is never changed. One of a kind that carries no mark, as a repository,
+is the locket's from when a declaration first names it.
+
+The same loop runs on the log alone. Where the kernel sets the setting `rehearsal`, a maker finds what
+the log says was last found, makes nothing, and publishes what it would make. The log says nothing of a
+place that no maker has looked at yet.
 
 ## A diff is a test
 
@@ -107,4 +162,4 @@ already installed. Known answers in `identity` pin all three.
 - `the_release_calls_what_it_lists_and_nothing_else` holds the answers that the model of 2.0.0 gave
   for every call its components could make, and expects them of the connections.
 - `each_call_of_the_contract_takes_the_name_its_connection_limits_first` reads `wit/`.
-- `nix/checks.nix` evaluates `locket.nix` with `options.nix`.
+- `nix/checks.nix` evaluates `locket.nix`.

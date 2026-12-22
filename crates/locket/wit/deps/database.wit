@@ -29,12 +29,20 @@ interface types {
         site: site,
     }
 
+    /// A user on a host: whatever runs as that user there.
+    record user {
+        user: string,
+        host: string,
+    }
+
     /// Who an event is by.
     variant caller {
         /// A component, at the site named.
         component(placement),
         /// The operator: the command itself.
         operator,
+        /// A user, on the host named.
+        user(user),
     }
 
     /// An event's place in the database; 0 is before every event.

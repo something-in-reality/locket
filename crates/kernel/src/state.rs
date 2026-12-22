@@ -13,7 +13,7 @@ use schema::connection::{Connections, ROOT, STATE};
 use schema::declaration::Instance;
 use schema::interface::filesystem::PREOPENS;
 use schema::interface::sockets::{IP_NAME_LOOKUP, TYPES};
-use schema::{Interface, Name, Caller, native};
+use schema::{Caller, Interface, Name, native};
 use tokio::io::AsyncWrite;
 use wasmtime::component::{Linker, ResourceTable};
 use wasmtime::{ResourceLimiter, bail, format_err};
@@ -164,6 +164,7 @@ impl State {
         let admitted = self.connections.admits(interface, target, name);
         admitted.map_err(|refused| {
             let caller = self.caller.clone();
+            let refused = Box::new(refused);
             Refused::Denied { caller, refused }.into()
         })
     }

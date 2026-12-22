@@ -1,10 +1,16 @@
 //! [`Terminal`]: the terminal the command runs in, with the input a person types.
 
+use std::any::Any;
 use std::collections::VecDeque;
 use std::io::{self, Write};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
+use bytes::Bytes;
+use futures::{StreamExt as _, stream};
 use parking_lot::Mutex;
+use tokio::io::AsyncWrite;
 use zeroize::Zeroizing;
 
 /// The terminal of one run of the command.
@@ -43,6 +49,21 @@ impl cli::Terminal for Terminal {
     fn is_terminal(&self) -> bool {
         !self.typed.lock().is_empty()
     }
+
+    fn attach(&self) -> io::Result<cli::Attached> {
+        let input = Bytes::copy_from_slice(&self.input);
+        Ok(cli::Attached {
+            screen: None,
+            sizes: stream::empty().boxed(),
+            input: stream::iter([Ok(input)]).boxed(),
+            output: Box::pin(Shown(Arc::clone(&self.shown))),
+            errors: Box::pin(tokio::io::sink()),
+        })
+    }
+
+    fn raw(&self) -> io::Result<Box<dyn Any + Send>> {
+        Ok(Box::new(()))
+    }
 }
 
 /// A writer that records a terminal's standard output.
@@ -56,5 +77,23 @@ impl Write for Shown {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+impl AsyncWrite for Shown {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Poll::Ready(self.get_mut().write(bytes))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
     }
 }

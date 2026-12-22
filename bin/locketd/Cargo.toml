@@ -16,13 +16,19 @@ schema.workspace = true
 # The host's endpoint, which its kernel is built on.
 net.workspace = true
 kernel.workspace = true
-# The native component `database`.
+# The native components.
 database.workspace = true
+login.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
+# The name of the user who runs a program.
+nix.workspace = true
 tracing.workspace = true
 # Its arguments, and its diagnostics on standard error.
 clap.workspace = true
 tracing-subscriber.workspace = true
 # Its readiness, told to systemd.
 sd-notify.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

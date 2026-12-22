@@ -15,6 +15,9 @@
 //! big-endian, then at most [`FRAME`] bytes. A protocol that sends values as the bytes of a
 //! stream frames them the same way ([`framed`], [`unframed`]).
 //!
+//! A program of a host sends a message to its kernel over a connection of bytes, and it is answered
+//! alike ([`local`]).
+//!
 //! # Examples
 //!
 //! Binding a host's endpoint on the UDP port its firewall opens:
@@ -38,6 +41,7 @@ mod frame;
 #[cfg(fuzzing)]
 pub mod fuzz;
 mod iroh;
+pub mod local;
 mod memory;
 mod message;
 

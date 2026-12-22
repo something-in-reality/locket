@@ -1122,7 +1122,12 @@ impl Drop for Unread {
 
 /// Returns a pipe of the stream that `receiver` receives. The pipe reads the stream once it
 /// arrives, and ends with an error if the connection closes first.
-fn pipe(receiver: oneshot::Receiver<Frames>) -> BoxStream<'static, schema::Result<Bytes>> {
+pub(crate) fn pipe<R>(
+    receiver: oneshot::Receiver<FramedRead<R, LengthDelimitedCodec>>,
+) -> BoxStream<'static, schema::Result<Bytes>>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+{
     let chunks = stream::once(receiver).flat_map(|received| match received {
         Ok(frames) => chunks(frames).left_stream(),
         Err(_) => {
@@ -1206,6 +1211,14 @@ mod tests {
             .expect("the endpoint binds");
         iroh.admit(members);
         iroh
+    }
+
+    /// Returns the chunks that arrive on `chunks`.
+    fn received(
+        chunks: mpsc::Receiver<schema::Result<Bytes>>,
+    ) -> BoxStream<'static, schema::Result<Bytes>> {
+        let next = |mut chunks: mpsc::Receiver<_>| async { Some((chunks.recv().await?, chunks)) };
+        stream::unfold(chunks, next).boxed()
     }
 
     /// Responds to each message `iroh` receives with the message's own value.
@@ -1314,6 +1327,44 @@ mod tests {
         let called = timeout(STEP, a.call(b.id(), Message::from(vec![1]))).await;
         let called = called.expect("the call is answered in time");
         assert_matches!(called, Ok(Message { value, .. }) if value == [1]);
+    }
+
+    #[tokio::test]
+    async fn sessions_opened_at_once_share_one_connection_and_all_stay_open() {
+        const SESSIONS: u8 = 20;
+        let loopback = Loopback::default();
+        let a = Arc::new(bound(&loopback, 1, |_| false).await);
+        let member = a.id();
+        let b = Arc::new(bound(&loopback, 2, move |peer| peer == member).await);
+        let serving = Arc::clone(&b);
+        tokio::spawn(async move {
+            while let Some(incoming) = serving.accept().await {
+                incoming.responder.respond(incoming.message);
+            }
+        });
+        let opened = (0..SESSIONS).map(|session| {
+            let (a, b) = (Arc::clone(&a), b.id());
+            async move {
+                let (typed, typing) = mpsc::channel(1);
+                let input = received(typing);
+                let message = Message {
+                    value: vec![session],
+                    streams: vec![input],
+                };
+                let answer = a.call(b, message).await.expect("a session");
+                assert_eq!(answer.value, [session]);
+                (typed, answer.streams)
+            }
+        });
+        let opened = timeout(STEP, futures::future::join_all(opened)).await;
+        let mut sessions = opened.expect("the sessions open in time");
+        for (session, (typed, shown)) in (0..).zip(&mut sessions) {
+            let key = Bytes::from(vec![session]);
+            typed.send(Ok(key.clone())).await.expect("a key is typed");
+            let echo = timeout(STEP, shown[0].next()).await;
+            assert_eq!(echo.expect("the key is echoed in time"), Some(Ok(key)));
+        }
+        assert_eq!(a.peers.lock().len(), 1);
     }
 
     #[tokio::test]

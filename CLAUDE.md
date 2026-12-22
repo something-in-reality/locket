@@ -14,13 +14,13 @@ signed, logged or sent are in the crate `schema`; components are written against
 | Area | Its job | Stands in for | Why locket does it |
 |---|---|---|---|
 | kernel (`locketd`) | Runs the components the declaration places on its host; links each import to an export, here or on another host | systemd units and a service mesh | One runtime that gives a component only its world, and admits each call by one rule: what the declaration connects its caller for |
-| key (`identity`) | Derives every identity, credential, certificate key and sealed secret from one secret, by name | a CA, SSH host keys, a secrets manager's master key | Nothing is generated on a host, so any host is recreated from the key alone |
+| key (`identity`) | Derives every identity, credential, certificate key and sealed secret from one secret, by name | a CA, a secrets manager's master key | Nothing is generated on a host, so any host is recreated from the key alone |
 | files (`manifest`) | Computes the declaration from `locket.nix`: nix checks its shape, a pure function its meaning | Terraform's configuration, Kubernetes manifests | One description of the whole locket, refused before anything changes |
+| login | A shell, or one program, on any host that lists the user who asks | sshd, `authorized_keys` | A user is known by their host as a component is, so a login needs no key |
 | database | Topics of keyed events, each with a file of any size or none, on one host | etcd, Postgres, S3, NATS JetStream | All state is a fold of one log whose events say who wrote them, and each component reaches the topics it is connected for |
 | edge | The door: TLS and ACME in, HTTP out, and a CONNECT and SOCKS5 proxy for each unit of host software the declaration lists | nginx or Caddy, certbot, an egress proxy | The only component with sockets, so every byte to the internet passes one place; certificate keys derive from the key |
-| system | `nix` builds; `nixos` and `nix-darwin` fetch and switch, `nixos` with rollback, and place the host's sealed files | Colmena, deploy-rs, a binary cache, sops-nix, agenix | Building and switching follow the signed declaration and are recorded as events; secrets are sealed under the key and delivered with the declaration |
+| system | `builder` builds; `nixos` and `nix-darwin` fetch and switch, `nixos` with rollback, and place the host's sealed files | Colmena, deploy-rs, a binary cache, sops-nix, agenix | Building and switching follow the signed declaration and are recorded as events; secrets are sealed under the key and delivered with the declaration |
 | infrastructure | `plan` and `apply` for one vendor's accounts: machines, records, buckets, and the accounts themselves | Terraform's providers | One plan for the whole locket, consented before it applies, changing only what it created and what the locket configures of each account |
-| shell | OpenSSH's `sshd -i` per session, over iroh | sshd on an open port, Tailscale SSH | No open port and no `known_hosts`: both keys derive from the key |
 | apps | Yours: `wasi:http/handler`, or any interface | containers | A component written against WASI 0.3 runs unchanged, connected by the same rule as locket's own |
 | command (`locket`) | Evaluates, plans, asks, signs, hands the declaration to each host, and follows it | kubectl, `terraform apply`, `nixos-rebuild` | One deploy of everything under one key, with one exit code |
 
@@ -44,7 +44,7 @@ design.
 5. **One door.** Only `edge` has sockets. Every byte between the locket's components and the
    internet passes through it, in both directions, and it can lead to any machine of the locket.
    The kernels' own iroh endpoints, which carry requests between hosts, are the one other way out.
-6. **Delegate.** Nix builds and switches. OpenSSH serves shells. The hypervisor runs guests.
+6. **Delegate.** Nix builds and switches. The hypervisor runs guests.
    Standard protocols carry everything: ACME, PROXY v2, HTTP CONNECT, SOCKS5. Locket owns only
    what no existing tool does.
 7. **Observe, decide, act.** A decision is a pure function of what was observed, with typed
@@ -56,7 +56,7 @@ job, delete one. When a case needs a special branch, the model is wrong; find a 
 special case. Derive state instead of storing it. Use the established names of the field; do not
 invent new ones.
 
-The design's nouns are twelve: *key, declaration, host, role, component, connection, event, file,
+The design's nouns are eleven: *key, declaration, host, component, connection, event, file,
 edge, module, provider, app*. A component runs under the kernel; an app is a component a person
 writes; a provider is a component that manages a vendor's accounts. A module is plain NixOS or
 nix-darwin configuration of a host's own software (Stalwart, the nix daemon, systemd units), which
@@ -94,8 +94,9 @@ A locket is a directory that is also a standard flake.
 
 | Path | Contents |
 |---|---|
-| `locket.nix` | The locket's name, hosts and apps |
-| `chain/<name>.nix` | One locket of a *chain*: several lockets in one directory, under one key |
+| `locket.nix` | The locket's name; the hosts of its builder, database and edge; its apps |
+| `hosts/<host>.nix` | A host: its platform, its machine, its modules and its users |
+| `accounts/<vendor>.nix` | A vendor's accounts, by name, with their options |
 | `flake.nix`, `flake.lock` | Standard nix files; the outputs are computed by locket from the directory, and each app is an input |
 | `modules/<module>/<part>/` | A NixOS or nix-darwin module: `default.nix` (`{ nixos?; darwin?; }`), `secrets/`, `home/` |
 | `users/<user>/` | A user: `default.nix`, `secrets/`, `home/` |
@@ -105,31 +106,34 @@ A locket is a directory that is also a standard flake.
 {
   name = "example";
   relay = "relay.example.org";                     # optional
-  bucket.google-cloud = { account = "…"; bucket = "…"; };   # omit for each database host's disk
-  hosts.cloud = {
+  builder = "vm";                                  # builds what is declared
+  database = "cloud";                              # keeps every event
+  edge = "cloud";                                  # faces the internet
+  apps.site = { host = "cloud"; hostnames = [ "example.org" ]; };               # the flake input `site`
+  hosts.cloud = {                                  # or `hosts/cloud.nix`
     platform = "aarch64-linux";
     machine.google-cloud = { account = "…"; zone = "…"; machine-type = "…"; };   # omit for a machine you install
-    # or a guest of a Mac: guest = { host = "laptop"; memory = "12GiB"; disk = "100GiB"; };
-    roles = [ "database" "edge" ];                 # or `builder`
+    # or a guest of a Mac: machine.hypervisor = { host = "laptop"; memory = "12GiB"; disk = "100GiB"; };
     modules = [ "base" "mail/server" ];
     users = [ "alice" ];
   };
-  apps.site = { hosts = [ "cloud" ]; hostnames = [ "example.org" ]; };          # the flake input `site`
-  accounts.cloudflare."example.org" = { };        # each vendor's accounts, by name, with its options
-  accounts.google-cloud."…" = { buckets.location = "…"; };
+  accounts.cloudflare."example.org" = { };         # or `accounts/cloudflare.nix`
 }
 ```
 
-- `locket.nix` is a nix module, evaluated with locket's options (`nix/options/`); each vendor
-  declares its own options beside its component
-  (`components/infrastructure/<vendor>/machine.nix`, `bucket.nix`, `account.nix`). An unknown
-  key or vendor, or a value of the wrong type, fails `nix eval`, which names the option's path.
-  Each locket's file is evaluated the same way; a locket or host named twice in the directory
-  fails `nix eval`.
-- A host with the role `builder` builds the platforms of its `builds`, by default its own. A
-  platform it does not run is built through nix's remote builders, as a Mac's
-  `nix.linux-builder` builds Linux. The first builder of a platform, by name, builds for it.
-- `nix build .#options` renders the reference of `locket.nix`, including what each *role* is,
+- `locket.nix` is a nix module, evaluated with locket's options (`nix/options/`). A file of `hosts/`
+  or `accounts/` is the value of the option of its name, which `locket.nix` may state instead. Each
+  vendor declares its own options beside its component
+  (`components/infrastructure/<vendor>/machine.nix`, `account.nix`). An unknown key or vendor, or a
+  value of the wrong type, fails `nix eval`, which names the option's path.
+- The file says only what a person chooses. The builder, the database and the edge are components as
+  an app is, and the rest of the release runs where it must: each component's `component.toml` says
+  where (`runs`), and the file lists none of it.
+- The builder builds each app, and each system of its platform. A host of another platform, as a Mac
+  is, builds its own system.
+- A machine that a vendor makes is `machine.<vendor>`, one vendor's alone; a host without one is a
+  machine that a person installs. An account that a machine names needs no line in `accounts`.
+- `nix build .#options` renders the reference of `locket.nix`,
   of `services.locket`, and of the `locket.<attr>` options through which a module tells locket
   everything: its hostnames, what it serves (`serve`), what its units reach (`egress`), its sealed
   files and derived secrets, and its buckets. `lib.outputs` sets the others, such as `locket.users`, from the
@@ -149,14 +153,13 @@ A locket is a directory that is also a standard flake.
   classify or back up state; a module backs up to its bucket with its own tool.
 - A hostname is served by exactly one thing: an app, or the ports of one module. Each setting is
   configured in the file of the thing it belongs to.
-- The flake output `locket` contains each locket's file as nix evaluates it; for each host, its
+- The flake output `locket` contains the locket's files as nix evaluates them; for each host, its
   system, platform, hostnames, what its modules serve, its egress, secrets, derived secrets,
   buckets, its guests' credentials and firewall, each file of the secrets directory with its path
-  there, which the command uses as given; and each app's input. The command reads this output, and builds the
-  image of a machine it creates.
-  The other outputs are nix's standard `nixosConfigurations` and `darwinConfigurations`, and each
-  Linux platform's image as `packages.<platform>.image`, which nix's own tools can build without
-  locket.
+  there, which the command uses as given; and each app's source and package. The command reads this
+  output, and builds the image of a machine it creates. The other outputs are nix's standard
+  `nixosConfigurations` and `darwinConfigurations`, and each Linux platform's image as
+  `packages.<platform>.image`, which nix's own tools can build without locket.
 - Locket's flake exports three modules. `nixosModules.locket` is the kernel as a NixOS service,
   which changes nothing until `services.locket.enable` is set. `nixosModules.host` is the profile
   of a NixOS host: a tmpfs root, its disk, systemd-boot with boot counting, and impermanence; it
@@ -174,10 +177,10 @@ A locket is a directory that is also a standard flake.
   against WASI 0.3 runs without changes.
 - `locket new` and `locket new app` instantiate locket's flake templates `locket` and `app`
   (`nix flake init`). A locket adds an app as the flake input of the app's name and
-  `apps.<name>`, which lists what the app is connected for: a deploy refuses an app whose
-  `component.toml` uses more, with the line to add. `flake.lock` pins the app's revision, and only
-  `nix flake update` moves it.
-  Evaluation fails for an app with no input of its name.
+  `apps.<name>`, its host and hostnames. `locket diff` shows what the app is connected for, and what
+  a later revision asks for, which is where a person agrees to it. `flake.lock` pins the app's
+  revision, and only `nix flake update` moves it. Evaluation fails for an app with no input of its
+  name.
 
 ## The declaration
 
@@ -236,6 +239,7 @@ same style.
 | `locket:kernel/programs` | The kernel | Programs of the host, run as the kernel's user |
 | `locket:key/derive`, `open`, `token` | The kernel | Purposes, items, audiences |
 | `locket:database/read`, `write` | `database` | Topics; reading an event includes reading its file |
+| `locket:login/login` | `login`, to users and the locket's key alone | None |
 | Any other interface | The component that exports it | What each of its functions takes first, or `*` |
 
 - The declaration connects each import of a component to the component that answers it, with the
@@ -243,13 +247,13 @@ same style.
   only way to connect an interface whose calls take no name. This is the one permission there is
   (`schema::connection`). The caller's kernel asks it before it sends a call, and the target's
   before it delivers one, so the component that answers checks nothing.
-- `component.toml` lists what a component uses, in `[connect]`. A component of the release is
-  connected for exactly that. An app is connected for what the locket's file lists in
-  `apps.<app>.connect`, and is refused if it uses more. An import that is not listed in
-  `component.toml` is refused before anything changes, but for one of WASI's, which a language's own
-  library may import and never call.
+- A person writes no connection. What is a component's own needs no line: the topics it defines, its
+  secrets, its directory, itself on another host, and an interface whose calls take no name.
+  `component.toml` lists in `[connect]` the names its world cannot say: another component's topics,
+  a program, a web address. An import that needs such names and has no line is refused before
+  anything changes, but for one of WASI's, which a language's own library may import and never call.
 - An import is connected to the one component that exports the interface, locket's own before an
-  app's. The file may name another: `connect."database/read".recorded = [ "notes.*" ]`.
+  app's.
 
 | A world exports | Effect |
 |---|---|
@@ -271,11 +275,11 @@ same style.
   from `wasi:cli/run`, or reads it by key, folds what it reads, waits until it has read every event
   it appended before it decides again, and records each action as an event. After a restart it folds
   again from each key's newest event.
-- A component is WebAssembly unless the ecosystem's standard solution is native: besides the
-  kernel itself, `database` is the one native component. Callers
-  cannot tell the difference.
+- A component is WebAssembly unless the ecosystem's standard solution is native, or it must answer
+  before a host has a declaration, as `login` must. `database`, `login` and the kernel itself are the
+  native components. Callers cannot tell the difference.
 - A component connected for any program of its host, or for the host's files, can do anything the
-  host can, as the kernel's user, root. In the release those are the system components and `shell`.
+  host can, as the kernel's user, root. In the release those are the system components.
   The plan warns of each component a deploy newly connects so.
 
 ## The kernel
@@ -283,15 +287,27 @@ same style.
 `locketd` is locket's one program on a host. It does one thing: deliver a request from a
 *caller* to the component it is connected to.
 
-It guarantees that a component reaches nothing outside its world, that every request has a
-caller that cannot be forged, that a component that fails is restarted, and that the host runs
-exactly what the newest signed declaration specifies.
+It guarantees that a component reaches nothing outside its world, that no caller can be forged, that
+a component that fails is restarted, and that the host runs exactly what the newest signed
+declaration specifies.
 
-- A caller is a component on a host or at the operator's site, or the *operator*: the command
-  itself. The kernel identifies the caller of every request, and `database` records the
+- A caller is a component on a host or at the operator's site, a user on a host, or the *operator*:
+  the command itself. The kernel identifies the caller of every request, and `database` records the
   caller as the writer of every event. A request from the locket's key is the operator's if
   its sender is `kernel`, and otherwise its sender's at the operator's site, written
   `component:<component>@operator`; no host is named `operator`.
+- A host's kernel vouches for its components and for its users. A program of the host calls through
+  the Unix socket of its `locketd`, `/var/run/locket.sock`, which every user may open: the operating
+  system says which user runs the program, so a user has no key. A user that the file lists for a host
+  acts for the locket's owner, with connections that the release fixes and that are the same for each
+  (`manifest`'s `USERS`): reading the database, and `login`.
+- `login`, on every host, is the way into a machine. `run` of `locket:login/login` runs a program, or a
+  shell, on a terminal or without one, as the user who calls: `alice@laptop` is `alice` on each host
+  that lists `alice`, and is refused by any other. It has no login code. It runs the system's own:
+  `systemd-run` with PAM's service `login` on NixOS, `login` and `su` on macOS. So what a user leaves
+  running lives on as after any login, and closing the terminal hangs up what is on it alone. The
+  locket's own key is `root`, on a host with any declaration or none, which is the way back in to one
+  whose declaration is broken.
 - The kernel is the WASI host. It has no HTTP client and no TLS: it carries a `wasi:http` request
   between components as a message, a component's `wasi:http/client` to `edge`, and the request
   `edge` sends through `locket:kernel/apps` to the `wasi:http/handler` of the app it names, as the
@@ -299,14 +315,14 @@ exactly what the newest signed declaration specifies.
   simulation gives the kernel its own `Network`, which listens, connects and resolves, and over
   which the kernel serves it. `identity` derives every key from a seed with BLAKE3's `derive_key`,
   signs with ed25519 (each endpoint, the envelope, a nix cache) and RustCrypto's `p256` (tokens,
-  certificate keys, sshd's host key), and encrypts with `aes-siv`. The host has one clock, and
+  certificate keys), and encrypts with `aes-siv`. The host has one clock, and
   `wasi:clocks`, the database's timestamps and token times all read it.
 - `locket:key` answers `token(audience)` with a token signed by the key derived for the
   caller, issued by the locket's relay. A component has a private key
   only where a format it writes needs one: `derive(purpose)` returns the key derived for the caller
-  and a typed purpose, a nix cache's signing key, a unit's token at the edge's proxy, or the host
-  key of the host's sshd. It answers `open(name)` with the item the declaration seals to the caller
-  at its site, opened with the site's seed. Each key derives from the caller's seed, which its
+  and a typed purpose, a nix cache's signing key, or a unit's token at the edge's
+  proxy. It answers `open(name)` with the item the declaration seals to the caller at its site,
+  opened with the site's seed. Each key derives from the caller's seed, which its
   site's seed derives for its name (`Seed::component`), where a host's seed is the locket's child by
   the host's name and the operator's site's the child `operator`.
 - A component's source is native, the release (installed with the package), or a store path its
@@ -337,8 +353,8 @@ exactly what the newest signed declaration specifies.
   declaration handed over, and the declarations it stores), and, on a host, publishes
   `locket.status.v1`, through its connection to `database`, admitted like any component's requests.
   It knows the other native components only as
-  `schema::native` lists them, which places `database` and gives it its world; `locketd`, the
-  command and the tests register `database` by name.
+  `schema::native` lists them, which places `database` and `login` and gives each its world;
+  `locketd`, the command and the tests register them by name.
 - The kernel knows nothing of vendors or of what a topic contains, and of nix only which hosts
   build a platform: a request to a component on another host goes to a host that builds the
   sender's platform where one runs it (`Declaration::host`). WIT is the boundary
@@ -394,7 +410,7 @@ before the copy began.
 | Topic | Key | Contents | Retention | Producer |
 |---|---|---|---|---|
 | `locket.declaration.v1` | none | The envelope, with the declaration as its file | Forever | The command |
-| `locket.build.v3` | A derivation | A build's serial, stage and outcome | A period | `nix` |
+| `locket.build.v3` | A derivation | A build's serial, stage and outcome | A period | `builder` |
 | `locket.switch.v4` | A host | A switch's serial, stage and outcome | Forever | `nixos`, `nix-darwin` |
 | `locket.status.v1` | A host | What its kernel runs, and its addresses | Compacted | `kernel` |
 | `locket.failure.v1` | A host and its unit | Why a unit failed, how many times since its last event, the last lines it wrote, and the place of its record in the host's journal | A period | `nixos` |
@@ -410,8 +426,8 @@ records for that serial and whether its outcome is still present. A failure's al
 switch's success while the host runs or boots its system, and a build's while the store has its
 output.
 
-**Building.** Locket has no cache besides nix's own substituters and its builders. `nix` on a
-builder realises what the declaration lists for the platforms it builds, records each build, and
+**Building.** Locket has no cache besides nix's own substituters and its builders. `builder`
+realises what the declaration lists for the platforms it builds, records each build, and
 serves its store as a nix binary cache, `locket:nix/cache`: each path's narinfo, signed by an
 ed25519 key it derives through `locket:key` and whose public half the declaration
 names, and its NAR. A path its store lacks and it does not build, it asks of the builder of each
@@ -470,7 +486,7 @@ activates the host: `nixos` on NixOS and `nix-darwin` on a Mac, the component th
 every other file there; beside its switches, it keeps each bucket's token file current. It places
 them again for each declaration it follows; a change of items replaces no instance.
 
-**Guests.** A guest of a Mac, `hosts.<guest>.guest = { host, memory, disk }`, is no provider's
+**Guests.** A guest of a Mac, `machine.hypervisor = { host, memory, disk }`, is no provider's
 machine but the Mac's configuration: lib.nix sets it as the Mac's
 `services.hypervisor.guests.<guest>`, with its platform's image, and the hypervisor's own module
 applies it at each activation. Its home and sound are the hypervisor's defaults. The command
@@ -507,10 +523,14 @@ declaration lists for them there; only the command itself, through its kernel's 
 `kernel`, is the operator. Only the command reads the key and decrypts account tokens. Each
 subcommand decrypts only what it uses.
 
-The subcommands are `deploy`, `diff`, `status`, `ssh`, `new`, `seal` and `key`.
+The subcommands are `deploy`, `diff`, `status`, `run`, `new`, `seal` and `key`.
 The exit code is 0 when converged, 1 on failure, 2 for a usage error, 75 when unfinished and 130
-when interrupted; `ssh` exits with the remote command's status.
+when interrupted. `run` ends with the code of the program it ran.
 
+- `locket run <host> [program]` runs a program, or a shell, on a host as the user who types it. It asks
+  the `locketd` of its own machine, so it needs no key, and that kernel keeps the connection to the
+  host for the next. On a terminal, the program has one of its own. `--recover` calls the host itself
+  with the locket's key, as `root`.
 - The declaration is computed before the operator's kernel starts, so an error at that stage
   changes nothing; the buckets' access and the serial are added once the providers and the
   hosts answer.
@@ -567,9 +587,9 @@ when interrupted; `ssh` exits with the remote command's status.
 
 ```
 bin/locket  bin/locketd  bin/launcher
-crates/{identity, schema, locket, net, kernel, database, manifest, simulation, infrastructure, system, ssh}
-components/edge  components/shell
-components/system/{nix, nixos, nix-darwin}
+crates/{identity, schema, locket, net, kernel, database, login, manifest, simulation, infrastructure, system}
+components/edge
+components/system/{builder, nixos, nix-darwin}
 components/infrastructure/{cloudflare, github, google-cloud}
 tests  tests/guests/*  fuzz/  nix/
 ```
@@ -579,7 +599,8 @@ Binaries are in `bin/`; the libraries they link, and the libraries the component
 is named after its directory, except the command's, `cli`, beside the SDK `locket`, and each test
 guest's, `guest-<directory>`.
 `bin/launcher` is not a cargo package: it is the program launchd runs on a Mac, which runs
-`locketd` or the activation as its child, one file that rustc builds alone.
+`locketd` or the activation as its child, one file that rustc builds alone. An edit of the file, even
+of a comment, costs each Mac's owner a grant of Full Disk Access, so it changes only with what it does.
 `nix/tree.toml` lists every dependency a crate may have within the tree, and `nix/gate`'s step
 `tree` checks cargo's dependency graph against it. `fuzz/` is cargo-fuzz's crate, outside the
 workspace: a target for each hand-written decoder of bytes that a host reads from a file or a
@@ -593,21 +614,22 @@ peer. A type that postcard decodes needs none.
 | `crates/net` | An iroh endpoint from a key; messages and their streams; an in-memory network | `identity`, `schema` |
 | `crates/kernel` | The kernel: wasmtime, linking, admission by connections, and native components registered by name | `identity`, `schema`, `net` |
 | `crates/database` | The database, a native component: the events, their files, and what a topic takes | `schema`, `kernel` |
-| `crates/ssh` | The remote shell's client: SSH over a session that `shell` opens | `identity` |
+| `crates/login` | The way into a host, a native component: the system's own login, on a terminal or without one | `schema`, `kernel` |
 | `crates/manifest` | Nix's output as types, and the declaration computed from it | `identity`, `schema` |
-| `crates/simulation` | A locket in one process: its kernels, with a typed stand-in for each system outside it | `identity`, `schema`, `net`, `kernel`, `database`, `manifest` |
+| `crates/simulation` | A locket in one process: its kernels, with a typed stand-in for each system outside it | `identity`, `schema`, `net`, `kernel`, `database`, `login`, `manifest` |
 | `crates/infrastructure`, `crates/system` | Code shared by the infrastructure components; code shared by the system components | `locket` |
-| `components/edge`, `components/shell` | One WebAssembly component each: `world.wit`, `component.toml`, `src/lib.rs` | `locket` |
+| `components/edge` | One WebAssembly component: `world.wit`, `component.toml`, `src/lib.rs` | `locket` |
 | `components/infrastructure/*`, `components/system/*` | The components of an area | `locket`, and the area's crate |
-| `bin/locket` | The command, package `cli` | `identity`, `schema`, `net`, `ssh`, `kernel`, `manifest`, `simulation` |
-| `bin/locketd` | `locketd`, a `main` over `kernel` that registers `database` | `identity`, `schema`, `net`, `kernel`, `database` |
+| `bin/locket` | The command, package `cli` | `identity`, `schema`, `net`, `kernel`, `manifest`, `simulation` |
+| `bin/locketd` | `locketd`, a `main` over `kernel` that registers `database` and `login` | `identity`, `schema`, `net`, `kernel`, `database`, `login` |
 | `tests` | The tests that involve more than one component, over `simulation` and the command | Any |
 | `tests/guests/*` | The components the tests run, built by `tests/guests/build` | `locket` |
 
 - A crate's interface is what its `lib.rs` exports. If a caller needs more, the interface is wrong.
   An item that is public only for a test is a defect. The kernel's builder's `proc`, `clock`, `seed`,
-  `network` and `ordered` are not: they are how the simulation gives a
-  kernel its programs, clock, randomness, network and scheduling. Nor is a
+  `network`, `ordered` and `Login::with_system` are not: they are how the
+  simulation gives a kernel its programs, clock, randomness, network and scheduling, and a host
+  its operating system. Nor is a
   crate's `fuzz` module, which exists only under `cfg(fuzzing)`, as cargo-fuzz builds it, and
   exposes a private decoder to its fuzz target. The simulation reads the file in which a kernel
   stores its declarations, and assembles the operator's kernel from public items as the command
@@ -726,7 +748,7 @@ diagnostics, and the standard library's documentation.
 **Building.**
 - `nix/check run` type-checks the tree whenever a source changes. `nix/check <paths>` waits for its
   round of the sources as they are, then prints its diagnostics for the given paths, such as
-  `crates/kernel` or `components/system/nix`. Nothing else runs cargo while code is being written.
+  `crates/kernel` or `components/system/builder`. Nothing else runs cargo while code is being written.
 - Commit each change, and run the gate once per batch of related commits; a branch runs the gate
   on its head before it is reported, and keeps working while it runs. Branches that are ready
   merge without a gate of their own. A checkpoint (a push, a release, the re-bootstrap) runs

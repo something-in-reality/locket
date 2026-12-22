@@ -4,35 +4,31 @@
 use std::assert_matches;
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::Method;
-use identity::{SSH_HOST, Seed};
+use identity::Seed;
 use manifest::Locket;
 use p256::ecdsa::Signature;
 use p256::ecdsa::signature::Verifier as _;
-use p256::pkcs8::DecodePrivateKey as _;
 use schema::connection::{Connections, Names, ROOT};
 use schema::declaration::Declaration;
 use schema::interface::{filesystem, kernel};
 use schema::native::KERNEL;
 use schema::test::GUEST;
-use schema::{Hostname, Name, Placement, Caller};
+use schema::{Caller, Hostname, Name, Placement};
 use serde_json::json;
 use tests::guests::probe::bindings::wasi::filesystem::types::ErrorCode as FilesystemError;
 use tests::guests::probe::bindings::wasi::http::types::ErrorCode as HttpError;
 use tests::guests::probe::bindings::wasi::sockets::ip_name_lookup::ErrorCode as LookupError;
 use tests::guests::probe::bindings::wasi::sockets::types::ErrorCode as SocketError;
 use tests::guests::probe::{Bind, Connect, Directories, Fetch, ReadFile, Resolve, Token, Write};
-use tests::{Sim, each_seed, hand, locket, placed, probed, probing};
+use tests::{Sim, each_seed, hand, locket, probed, probing};
 
-/// The component that runs sshd, a program of its host.
-const SHELL: Name = Name::from_static("shell");
-
-/// The file in which `shell` writes sshd's host key, in its directory.
-const HOST_KEY: &str = "ssh_host_ecdsa_key";
+/// The component that switches its host, with programs of the host.
+const NIXOS: Name = Name::from_static("nixos");
 
 /// The host of GitHub's API, which the GitHub stand-in serves.
 const GITHUB: &str = "api.github.com";
@@ -70,7 +66,7 @@ fn write(path: &str) -> Write {
 #[test]
 fn a_filesystem_import_sees_only_the_components_own_directory() {
     each_seed(async || {
-        let (sim, probe) = started("\"filesystem/preopens\" = [\"/state\"]").await;
+        let (sim, probe) = started("").await;
         let operator = sim.operator();
         let given = operator.call(&probe, Directories).await;
         assert_eq!(given, Ok(vec!["/state".to_owned()]));
@@ -99,7 +95,8 @@ fn an_app_connected_for_the_hosts_files_reads_any_path() {
         hand(&sim, &GUEST, |declaration| {
             let root = Names::only(ROOT).expect("a name");
             let connections = connections(declaration, component);
-            let connected = std::mem::take(connections);
+            let mut connected = std::mem::take(connections);
+            connected.0.remove(&filesystem::PREOPENS);
             *connections = connected.with(filesystem::PREOPENS, KERNEL, [root]);
         })
         .await;
@@ -121,17 +118,17 @@ fn a_component_not_connected_for_a_program_does_not_run_it() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         hand(&sim, &GUEST, |declaration| {
-            let programs = connections(declaration, &SHELL);
+            let programs = connections(declaration, &NIXOS);
             programs.0.remove(&kernel::PROGRAMS);
         })
         .await;
         let refused = format!(
-            "permission denied to component:shell@guest: `{}` is not connected to `kernel`",
+            "permission denied to component:nixos@guest: `{}` is not connected to `kernel`",
             kernel::PROGRAMS
         );
         let reported = async || {
             let mut lines = sim.lines().into_iter();
-            let said = lines.any(|line| line.component == SHELL && line.line.contains(&refused));
+            let said = lines.any(|line| line.component == NIXOS && line.line.contains(&refused));
             said.then_some(())
         };
         sim.until(reported).await;
@@ -272,7 +269,7 @@ fn a_component_not_connected_for_the_network_opens_no_socket() {
 }
 
 #[test]
-fn a_token_carries_the_callers_principal_for_each_audience_it_is_connected_for() {
+fn a_token_names_its_caller_for_each_audience_it_is_connected_for() {
     each_seed(async || {
         let relayed = Locket {
             relay: Some(RELAY),
@@ -349,20 +346,4 @@ fn seed(sim: &Sim, placement: &Placement) -> Seed<identity::Component> {
     locket
         .child(placement.site.name())
         .component(&placement.component)
-}
-
-#[test]
-fn the_shells_host_key_is_the_one_the_client_expects() {
-    each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        let shell = placed(SHELL.as_str(), GUEST);
-        let guest = sim.host(&GUEST);
-        let written = sim
-            .until(async || guest.state(SHELL.as_str()).remove(Path::new(HOST_KEY)))
-            .await;
-        let written = String::from_utf8(written).expect("PEM");
-        let written = p256::SecretKey::from_pkcs8_pem(&written).expect("a P-256 key");
-        let derived = seed(&sim, &shell).named_p256_key(SSH_HOST);
-        assert_eq!(written.to_bytes(), derived.to_bytes());
-    });
 }

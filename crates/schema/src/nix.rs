@@ -140,7 +140,7 @@ pub struct Derivation {
     pub platform: Platform,
 }
 
-/// A builder's build of a derivation, for the declaration with `serial`. Published by `nix`.
+/// A builder's build of a derivation, for the declaration with `serial`. Published by `builder`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Build {

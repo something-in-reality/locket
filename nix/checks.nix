@@ -1,5 +1,5 @@
-# The flake's checks, over the fixture locket in checks/fixture/ and the fixture chain in
-# checks/chain/: `evaluation` and `modules`, rules that span modules or a module and the locket's
+# The flake's checks, over the fixture locket in checks/fixture/ and the locket with a relay in
+# checks/relay/: `evaluation` and `modules`, rules that span modules or a module and the locket's
 # files, each holding once it evaluates; what a host installs, built: `package`, `image` on
 # Linux, and `app`, the app template built by `lib.app`; and `launcher`, the Mac's launcher,
 # which no cargo builds, linted as the workspace is. The gate's steps run cargo's formatting,
@@ -23,7 +23,7 @@ in
     }:
     let
       fixture = self.lib.outputs { self = ./checks/fixture; };
-      chain = self.lib.outputs { self = ./checks/chain; };
+      relayed = self.lib.outputs { self = ./checks/relay; };
 
       # The locket's file `file` evaluated with the options, named `name`, or its failure.
       configured =
@@ -34,7 +34,7 @@ in
               specialArgs.platforms = systems;
               modules = [
                 ./options
-                { name = "name"; }
+                { name = lib.mkDefault "name"; }
                 file
               ];
             }).config
@@ -65,18 +65,15 @@ in
         evaluated
         // {
           hosts = lib.mapAttrs (
-            _:
-            lib.mapAttrs (
-              name: host:
-              host
-              // {
-                system = {
-                  path = stored "system-${name}";
-                  derivation = stored "system-${name}.drv";
-                };
-                hostnames = lib.mapAttrs (_: lib.sort (a: b: a.value < b.value)) host.hostnames;
-              }
-            )
+            name: host:
+            host
+            // {
+              system = {
+                path = stored "system-${name}";
+                derivation = stored "system-${name}.drv";
+              };
+              hostnames = lib.mapAttrs (_: lib.sort (a: b: a.value < b.value)) host.hostnames;
+            }
           ) evaluated.hosts;
         };
 
@@ -84,10 +81,11 @@ in
         host:
         (fixture.nixosConfigurations // fixture.darwinConfigurations).${host}.config.system.build.toplevel;
 
-      # The configuration `name` of the fixture or the chain.
+      # The configuration `name` of the fixture or of the locket with a relay.
       configuration =
         name:
-        (fixture.nixosConfigurations // fixture.darwinConfigurations // chain.nixosConfigurations).${name};
+        (fixture.nixosConfigurations // fixture.darwinConfigurations // relayed.nixosConfigurations)
+        .${name};
 
       # Whether `system` installs `file` as its host file.
       installs =
@@ -125,7 +123,7 @@ in
             got = map lib.attrNames [
               fixture.nixosConfigurations
               fixture.darwinConfigurations
-              chain.nixosConfigurations
+              relayed.nixosConfigurations
             ];
           in
           {
@@ -137,48 +135,21 @@ in
                 ]
                 [ "mac" ]
                 [
-                  "leeds"
+                  "acomb"
                   "york"
                 ]
               ];
             inherit got;
           };
-        "the contract's locket evaluates, and a key or a name that its options refuse does not" =
+        "the contract's locket evaluates" =
           let
-            evaluates =
-              file:
-              (builtins.tryEval (
-                builtins.deepSeq
-                  (lib.evalModules {
-                    modules = [
-                      ../contract/options.nix
-                      file
-                    ];
-                  }).config
-                  null
-              )).success;
-            got = map evaluates [
-              ../contract/locket.nix
-              {
-                name = "home";
-                components.notes.grants.unsafe = true;
-              }
-              {
-                name = "home";
-                components.notes.connect."database/write" = [ "notes*.v1" ];
-              }
-            ];
+            got = configured ../contract/locket.nix;
           in
           {
-            holds =
-              got == [
-                true
-                false
-                false
-              ];
+            holds = got.success;
             inherit got;
           };
-        "a key that no option declares is refused, in a vendor's options, an account's and a guest's too" =
+        "a key that no option declares is refused, in a vendor's options, an account's and an app's too" =
           let
             got = map (file: (configured file).success) [
               { colour = "blue"; }
@@ -199,7 +170,7 @@ in
               {
                 hosts.guest = {
                   platform = "aarch64-linux";
-                  guest = {
+                  machine.hypervisor = {
                     host = "mac";
                     memory = "4GiB";
                     disk = "20GiB";
@@ -207,29 +178,43 @@ in
                   };
                 };
               }
+              {
+                apps.site = {
+                  host = "cloud";
+                  connect."http/client" = [ "api.example.org" ];
+                };
+              }
             ];
           in
           {
-            holds = got == lib.replicate 6 false;
+            holds = got == lib.replicate 7 false;
             inherit got;
           };
-        "an app is connected for names, or for those of a component it names, each a name or a prefix then `*`" =
+        "a machine is made by one vendor, and an app has a host" =
           let
-            connected =
-              connect:
-              (configured {
-                apps.site = {
-                  hosts = [ "exeter" ];
-                  inherit connect;
-                };
-              }).success;
-            got = map connected [
-              { "database/write" = [ "notes.*" ]; }
-              { "database/read".recorded = [ "notes.v1" ]; }
-              { "kernel/host" = [ "*" ]; }
-              { "database/write" = [ "notes*.v1" ]; }
-              { "database/write" = [ "" ]; }
-              { "database/write" = "notes.v1"; }
+            machine = machine: {
+              hosts.cloud = {
+                platform = "aarch64-linux";
+                inherit machine;
+              };
+            };
+            hypervisor = {
+              host = "mac";
+              memory = "4GiB";
+              disk = "20GiB";
+            };
+            google-cloud = {
+              account = "acme";
+              zone = "australia-southeast1-b";
+              machine-type = "c4a-standard-1";
+            };
+            got = map (file: (configured file).success) [
+              (machine { inherit hypervisor; })
+              (machine { inherit google-cloud; })
+              (machine { inherit google-cloud hypervisor; })
+              (machine { hetzner = { }; })
+              { apps.site.host = "cloud"; }
+              { apps.site.hostnames = [ "example.org" ]; }
             ];
           in
           {
@@ -237,9 +222,9 @@ in
               got == [
                 true
                 true
+                false
+                false
                 true
-                false
-                false
                 false
               ];
             inherit got;
@@ -252,7 +237,7 @@ in
               inherit (guest) memory disk credentials;
               image = builtins.unsafeDiscardStringContext guest.image;
               module = guested.nixosConfigurations.vm.options ? hypervisor;
-              named = guested.locket.hosts.guest.mac.credentials;
+              named = guested.locket.hosts.mac.credentials;
             };
             image = guested.packages.aarch64-linux.image;
           in
@@ -268,25 +253,8 @@ in
               };
             inherit got;
           };
-        "a host's name that two lockets of the directory declare is refused, of any class, in every output" =
+        "the relay is served by the edge alone" =
           let
-            twice = self.lib.outputs { self = ./checks/twice; };
-            got = map (output: (builtins.tryEval (builtins.seq output null)).success) [
-              twice.nixosConfigurations.exeter
-              twice.locket
-            ];
-          in
-          {
-            holds =
-              got == [
-                false
-                false
-              ];
-            inherit got;
-          };
-        "the relay is served by the locket's first edge that runs NixOS, by name" =
-          let
-            relayed = self.lib.outputs { self = ./checks/relay; };
             got = lib.mapAttrs (
               _: system: system.config.systemd.services ? iroh-relay
             ) relayed.nixosConfigurations;
@@ -294,24 +262,24 @@ in
           {
             holds =
               got == {
-                acomb = true;
-                york = false;
+                acomb = false;
+                york = true;
               };
             inherit got;
           };
-        "the flake's `locket` is each locket's file and each host as fixture/locket.json has them" = {
+        "the flake's `locket` is the locket's files and each host as fixture/locket.json has them" = {
           holds = normal fixture.locket == normal (lib.importJSON ./checks/fixture/locket.json);
           got = normal fixture.locket;
         };
         "each host's system in the flake's `locket` is its toplevel's store path and derivation" = {
           holds = lib.all (
             host:
-            fixture.locket.hosts.fixture.${host}.system == {
+            fixture.locket.hosts.${host}.system == {
               path = (toplevel host).outPath;
               derivation = (toplevel host).drvPath;
             }
-          ) (lib.attrNames fixture.locket.hosts.fixture);
-          got = lib.mapAttrs (_: host: host.system) fixture.locket.hosts.fixture;
+          ) (lib.attrNames fixture.locket.hosts);
+          got = lib.mapAttrs (_: host: host.system) fixture.locket.hosts;
         };
         "a host's system installs its host file: its locket's name, its own, and its locket's relay" =
           let
@@ -325,7 +293,7 @@ in
                 host = "mac";
               };
               york = {
-                locket = "one";
+                locket = "relay";
                 host = "york";
                 relay = "relay.example.org";
               };
@@ -587,10 +555,12 @@ in
         );
 
       # The launcher, a single file that `launcher-nixpkgs`'s rustc builds: clippy with the
-      # workspace's lints, warnings denied, as the gate runs it on the workspace.
+      # workspace's lints, warnings denied, as the gate runs it on the workspace. Its one
+      # `#[allow]` stays as written, since a macOS permission names the file's bytes (package.nix).
       launcher = pkgs.runCommand "launcher-clippy" { nativeBuildInputs = [ workspace.toolchain ]; } ''
         clippy-driver --edition 2024 --crate-type bin --emit metadata -o "$TMPDIR/launcher" \
-          ${lib.escapeShellArgs lints} --deny=warnings ${../bin/launcher/main.rs}
+          ${lib.escapeShellArgs lints} --deny=warnings \
+          --allow=clippy::allow_attributes{,_without_reason} ${../bin/launcher/main.rs}
         touch $out
       '';
 

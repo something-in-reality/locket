@@ -1,4 +1,4 @@
-//! `locket:key`: each component's tokens, signed with the P-256 key of its caller ([`Signer`]).
+//! `locket:key`: each component's tokens, signed with its own P-256 key ([`Signer`]).
 //! Each key is derived from the component's seed, a child of the seed of its kernel's site: its
 //! host, or the operator's site. A secret of a name ([`Seed::derive`]) is derived from the same
 //! seed, and is all of it a component receives. An item the declaration seals to the component at
@@ -20,8 +20,8 @@ use crate::refused::Refused;
 use crate::state::State;
 
 /// The keys and claims a component signs with: its seed, from which the P-256 key for its tokens
-/// and its named secrets are derived; the tokens' issuer; and its caller as the tokens'
-/// subject.
+/// and its named secrets are derived; the tokens' issuer; and the component, as a
+/// caller is written, which is the tokens' subject.
 /// The service that accepts a token decides what its subject reaches.
 /// It also opens the items sealed to the component at its kernel's site.
 pub(crate) struct Signer {
@@ -82,7 +82,7 @@ impl Signer {
         Ok(Some(opened.to_vec()))
     }
 
-    /// Returns the caller's OIDC ID token for `audience`, issued now.
+    /// Returns the component's OIDC ID token for `audience`, issued now.
     ///
     /// # Errors
     ///
@@ -174,7 +174,7 @@ mod tests {
 
     use identity::{NIX_CACHE, RelayUrl};
     use schema::test::{LOCKET, root};
-    use schema::{OPERATOR, Placement, Caller, Site};
+    use schema::{Caller, OPERATOR, Placement, Site};
 
     use super::*;
     use crate::Kernel;

@@ -3,7 +3,7 @@
 //! `Source::Native`.
 //!
 //! The kernel creates each native component as it starts, from the [`Handle`] through which the
-//! component reads the kernel's site, directory, clock and declarations. It handles each admitted
+//! component reads the kernel's site, directory, clock and declarations and runs the host's programs. It handles each admitted
 //! request whose target is its name ([`Native::handle`]), from a component of this host or another.
 
 use std::any::Any;
@@ -15,13 +15,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use futures::future::BoxFuture;
 use schema::declaration::Declaration;
-use schema::{Interface, Name, Caller, Site};
+use schema::{Caller, Interface, Name, Site};
 use tokio::sync::watch;
 use wasmtime_wasi::HostWallClock;
 
 use crate::Message;
 use crate::clock::Clock;
 use crate::inner::Identity;
+use crate::proc::Proc;
 
 /// A native component: code that the kernel runs in its own process, which handles the requests sent
 /// to it.
@@ -53,13 +54,14 @@ pub(crate) type Natives = BTreeMap<Name, Arc<dyn Native>>;
 /// registers it.
 pub(crate) type New = Box<dyn FnOnce(Handle) -> Arc<dyn Native> + Send>;
 
-/// What a native component reads of the kernel that runs it.
+/// What a native component has of the kernel that runs it.
 #[derive(Clone)]
 pub struct Handle {
     site: Site,
     directory: PathBuf,
     declarations: watch::Receiver<Option<Arc<Declaration>>>,
     clock: Clock,
+    proc: Arc<dyn Proc>,
 }
 
 impl fmt::Debug for Handle {
@@ -73,11 +75,11 @@ impl fmt::Debug for Handle {
 
 impl Handle {
     /// Returns the handle of the native component `name` of the kernel identified by `identity`,
-    /// whose clock is `clock`, whose state directory is `state`, and which applies each declaration
-    /// `declarations` receives.
+    /// whose clock is `clock`, whose host's programs `proc` runs, whose state directory is `state`,
+    /// and which applies each declaration `declarations` receives.
     pub(crate) fn new(
         identity: &Identity,
-        clock: &Clock,
+        (clock, proc): (&Clock, &Arc<dyn Proc>),
         state: &Path,
         declarations: watch::Receiver<Option<Arc<Declaration>>>,
         name: &Name,
@@ -87,6 +89,7 @@ impl Handle {
             directory: state.join(name.as_str()),
             declarations,
             clock: clock.clone(),
+            proc: Arc::clone(proc),
         }
     }
 
@@ -107,6 +110,11 @@ impl Handle {
         self.declarations.clone()
     }
 
+    /// Returns the host's programs.
+    pub fn proc(&self) -> &Arc<dyn Proc> {
+        &self.proc
+    }
+
     /// Returns the time of the kernel's wall clock.
     pub fn now(&self) -> SystemTime {
         UNIX_EPOCH + HostWallClock::now(&self.clock)
@@ -114,7 +122,7 @@ impl Handle {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeMap;
 
     use parking_lot::Mutex;
@@ -127,7 +135,7 @@ mod tests {
     use crate::inner::Connected;
 
     /// The interface [`Echo`] serves.
-    const ECHO: Interface = Interface::from_static("test:echo/echo@1.0.0");
+    pub(crate) const ECHO: Interface = Interface::from_static("test:echo/echo@1.0.0");
 
     /// A component that imports [`ECHO`] and calls its `ping` as it is instantiated.
     const PINGING: &str = r#"
@@ -154,8 +162,8 @@ mod tests {
     /// A native component that answers each request with the request's own values, recording who
     /// sent it.
     #[derive(Default)]
-    struct Echo {
-        handled: Mutex<Vec<(Caller, Interface, String)>>,
+    pub(crate) struct Echo {
+        pub(crate) handled: Mutex<Vec<(Caller, Interface, String)>>,
     }
 
     impl Native for Echo {
@@ -181,7 +189,7 @@ mod tests {
     }
 
     /// Returns the name of the native component.
-    fn echo() -> Name {
+    pub(crate) fn echo() -> Name {
         Name::from_static("echo")
     }
 
@@ -190,33 +198,42 @@ mod tests {
         Name::from_static("caller")
     }
 
-    /// Returns the declaration of the canonical locket with `echo`, native on `at`, and `caller`,
-    /// of the release on `cloud`, connected to it.
-    fn calling(at: Name) -> Declaration {
-        let component = |source, imports, exports, connections, host| Component {
+    /// Returns the native component as the declaration lists it on `host`.
+    pub(crate) fn native(host: Name) -> Component {
+        Component {
             instance: Instance {
-                source,
-                world: World { imports, exports },
+                source: Source::Native,
+                world: World {
+                    imports: Vec::new(),
+                    exports: vec![ECHO],
+                },
                 settings: BTreeMap::new(),
-                connections,
-                memory: Some(1 << 20),
+                connections: Connections::default(),
+                memory: None,
             },
             hosts: vec![host],
             operator: false,
             hostnames: Vec::new(),
             sealed: BTreeMap::new(),
+        }
+    }
+
+    /// Returns the declaration of the canonical locket with `echo` on `at`, and `caller`, of the
+    /// release on `cloud`, connected to it.
+    fn calling(at: Name) -> Declaration {
+        let mut calls = native(CLOUD);
+        calls.instance = Instance {
+            source: Source::Release,
+            world: World {
+                imports: vec![ECHO],
+                exports: Vec::new(),
+            },
+            settings: BTreeMap::new(),
+            connections: Connections::default().with(ECHO, echo(), [Names::ALL]),
+            memory: Some(1 << 20),
         };
-        let connected = Connections::default().with(ECHO, echo(), [Names::ALL]);
-        let native = component(
-            Source::Native,
-            Vec::new(),
-            vec![ECHO],
-            Connections::default(),
-            at,
-        );
-        let calls = component(Source::Release, vec![ECHO], Vec::new(), connected, CLOUD);
         let mut declared = declaration();
-        let components = [(echo(), native), (caller(), calls)];
+        let components = [(echo(), native(at)), (caller(), calls)];
         declared.components.extend(components);
         declared
     }

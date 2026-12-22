@@ -503,7 +503,7 @@ fn table(rows: &[Vec<String>]) -> String {
 }
 
 /// Writes to `out` what each host of the running declaration runs, with its phase, for the
-/// locket `locket` that `within` finds from `machine`. With [`Shown::watch`], writes it again
+/// locket that `within` finds from `machine`. With [`Shown::watch`], writes it again
 /// on every change. Exits converged if every host runs the declaration, failed if one failed,
 /// and unfinished otherwise.
 ///
@@ -515,12 +515,11 @@ fn table(rows: &[Vec<String>]) -> String {
 pub(crate) async fn status(
     machine: &Machine,
     within: &Within,
-    locket: Option<&Name>,
     shown: Shown,
     out: &mut (dyn Write + Send),
 ) -> Result<Exit> {
     let root = key::read(machine)?;
-    let address = within.address(machine, locket).await?;
+    let address = within.address(machine).await?;
     let operator = Operator::new(&root, address, machine);
     let (local, declaration) = published(&operator).await?;
     let mut tables = reached(Tables::read(&local.database()))

@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use manifest::{Locket, Role};
+use manifest::Locket;
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use schema::Name;
@@ -19,9 +19,9 @@ const PROVER: Name = Name::from_static("prover");
 /// The flake of [`PROVER`], which builds the guest `prover`.
 const PROVER_FLAKE: &str = "github:test/prover";
 
-/// The hosts whose roles a workload changes, and which it loses: the canonical locket's Linux
-/// hosts. The Mac, `laptop`, is the only builder of its platform, and the machine the command
-/// runs on. An app runs on any host.
+/// The hosts that a workload loses, and moves the builder and the edge between: the canonical
+/// locket's Linux hosts. The Mac, `laptop`, is the machine the command runs on. An app runs on any
+/// host.
 const LINUX: [Name; 2] = [CLOUD, GUEST];
 
 /// A kind of change that a workload draws.
@@ -29,36 +29,30 @@ const LINUX: [Name; 2] = [CLOUD, GUEST];
 pub enum Change {
     /// A module of a host changed, so the host's system changed.
     System,
-    /// An app was added on some hosts.
+    /// An app was added.
     AppAdded,
-    /// An app moved to other hosts.
+    /// An app moved to another host.
     AppMoved,
     /// An app was removed.
     AppRemoved,
-    /// A Linux host gained or lost the role `builder` or `edge` while another Linux host keeps
-    /// it: a component of the release was placed on other hosts.
+    /// The builder or the edge moved to the other Linux host.
     Placed,
-    /// The database moved to another Linux host, to which a copy of its directory was taken while it
-    /// ran.
-    Moved,
     /// A host's system changed to one whose build fails.
     BuildFailed,
     /// A host's system changed, and its activations fail until the next change.
     ActivationFailed,
-    /// A Linux host lost its disk and was installed again: where it was the database's host, the
-    /// database begins again with no event.
+    /// A Linux host lost its disk and was installed again.
     Lost,
 }
 
 impl Change {
     /// Every kind of change.
-    pub const ALL: [Change; 9] = [
+    pub const ALL: [Change; 8] = [
         Change::System,
         Change::AppAdded,
         Change::AppMoved,
         Change::AppRemoved,
         Change::Placed,
-        Change::Moved,
         Change::BuildFailed,
         Change::ActivationFailed,
         Change::Lost,
@@ -66,10 +60,9 @@ impl Change {
 }
 
 /// Draws from the seed the changes a person makes to the canonical locket, one at a time:
-/// [`Change`]. Each change is valid by the files' rules: one host of the database, a builder for each
-/// platform, and an edge. A change the files refuse anyway is undone and counted
-/// ([`Workload::deployed`]). A failed build or activation lasts until the next change, which a person
-/// makes after repairing it.
+/// [`Change`]. Each change is valid by the files' rules, and one the files refuse anyway is undone
+/// and counted ([`Workload::deployed`]). A failed build or activation lasts until the next change,
+/// which a person makes after repairing it.
 ///
 /// It writes a `note:` for each change and each deploy's end, which a failing test shows.
 #[derive(Debug)]
@@ -86,13 +79,12 @@ pub struct Workload {
 impl Workload {
     /// The states a workload's test counts: each kind of change drawn, and each way its deploys
     /// ended other than converged.
-    pub const REACHED: [Reached; 14] = [
+    pub const REACHED: [Reached; 13] = [
         Reached::Drawn(Change::System),
         Reached::Drawn(Change::AppAdded),
         Reached::Drawn(Change::AppMoved),
         Reached::Drawn(Change::AppRemoved),
         Reached::Drawn(Change::Placed),
-        Reached::Drawn(Change::Moved),
         Reached::Drawn(Change::BuildFailed),
         Reached::Drawn(Change::ActivationFailed),
         Reached::Drawn(Change::Lost),
@@ -133,12 +125,12 @@ impl Workload {
         self.apply(sim, locket, change).await;
         sim.reach(Reached::Drawn(change));
         let configured = sim.nix().locket();
-        let roles = (configured.hosts.iter()).map(|(host, declared)| (host, &declared.roles));
-        let apps = (configured.apps.iter()).map(|(app, declared)| (app, &declared.hosts));
+        let apps = (configured.apps.iter()).map(|(app, declared)| (app, &declared.host));
         eprintln!(
-            "note: drew {change:?} at {:?}; roles {:?}; apps {:?}",
+            "note: drew {change:?} at {:?}; builder {:?}; edge {:?}; apps {:?}",
             sim.now(),
-            roles.collect::<Vec<_>>(),
+            configured.builder,
+            configured.edge,
             apps.collect::<Vec<_>>()
         );
         change
@@ -187,13 +179,12 @@ impl Workload {
     fn possible(locket: &Locket, change: Change) -> bool {
         match change {
             Change::System
-            | Change::Moved
+            | Change::Placed
             | Change::BuildFailed
             | Change::ActivationFailed
             | Change::Lost => true,
             Change::AppAdded => Workload::apps().any(|app| !locket.apps.contains_key(&app)),
             Change::AppMoved | Change::AppRemoved => !locket.apps.is_empty(),
-            Change::Placed => !Workload::placements(locket).is_empty(),
         }
     }
 
@@ -227,7 +218,7 @@ impl Workload {
                     .filter(|app| !locket.apps.contains_key(app))
                     .collect();
                 let name = self.pick(&absent);
-                let on = self.subset(&hosts);
+                let on = self.pick(&hosts);
                 let hostnames = (name == SITE).then_some(HOSTNAME);
                 locket.apps.insert(name, app(on, hostnames));
             }
@@ -235,30 +226,25 @@ impl Workload {
                 let present: Vec<Name> = locket.apps.keys().cloned().collect();
                 let name = self.pick(&present);
                 let moved = locket.apps.get_mut(&name).expect("a present app");
-                let mut on = self.subset(&hosts);
-                while on == moved.hosts {
-                    on = self.subset(&hosts);
-                }
-                moved.hosts = on;
+                let others: Vec<Name> = (hosts.iter())
+                    .filter(|host| **host != moved.host)
+                    .cloned()
+                    .collect();
+                moved.host = self.pick(&others);
             }
             Change::AppRemoved => {
                 let present: Vec<Name> = locket.apps.keys().cloned().collect();
                 locket.apps.remove(&self.pick(&present));
             }
             Change::Placed => {
-                let placements = Workload::placements(&locket);
-                let (host, placed) = self.pick(&placements);
-                let held = locket.hosts[&host].roles.contains(&placed);
-                role(&mut locket, &host, placed, !held);
-            }
-            Change::Moved => {
-                let from = database(&locket);
-                let mut others = LINUX.into_iter().filter(|host| *host != from);
-                let to = others.next().expect("another Linux host");
-                eprintln!("note: {change:?} from {from} to {to}");
-                sim.host(&from).copy_database(&sim.host(&to));
-                role(&mut locket, &from, Role::Database, false);
-                role(&mut locket, &to, Role::Database, true);
+                let Locket { builder, edge, .. } = &mut locket;
+                let moved = if self.random.random_bool(0.5) {
+                    builder
+                } else {
+                    edge
+                };
+                let mut others = LINUX.into_iter();
+                *moved = others.find(|host| moved.as_ref() != Some(host));
             }
             Change::Lost => {
                 let host = self.pick(&LINUX);
@@ -275,57 +261,8 @@ impl Workload {
         [SITE, PROVER].into_iter()
     }
 
-    /// Returns each role of a Linux host that can be added or removed: the role `builder` or
-    /// `edge`, added, or removed while another Linux host keeps it.
-    fn placements(locket: &Locket) -> Vec<(Name, Role)> {
-        let having = |host: &Name, role: Role| locket.hosts[host].roles.contains(&role);
-        let placeable = |role: Role| {
-            let held = LINUX.iter().filter(|host| having(host, role)).count();
-            let hosts = LINUX.into_iter();
-            hosts
-                .filter(move |host| !having(host, role) || held > 1)
-                .map(move |host| (host, role))
-        };
-        placeable(Role::Builder)
-            .chain(placeable(Role::Edge))
-            .collect()
-    }
-
     /// Returns one of `from`, drawn from the seed.
     fn pick<T: Clone>(&mut self, from: &[T]) -> T {
         from[self.random.random_range(0..from.len())].clone()
-    }
-
-    /// Returns a subset of `hosts` that is not empty, drawn from the seed.
-    fn subset(&mut self, hosts: &[Name]) -> Vec<Name> {
-        loop {
-            let subset: Vec<Name> = (hosts.iter())
-                .filter(|_| self.random.random_bool(0.5))
-                .cloned()
-                .collect();
-            if !subset.is_empty() {
-                return subset;
-            }
-        }
-    }
-}
-
-/// Returns the database's host in `locket`.
-///
-/// # Panics
-///
-/// Panics if there is none, which a workload never draws.
-fn database(locket: &Locket) -> Name {
-    let database = locket.with(Role::Database).next();
-    database.cloned().expect("the database's host")
-}
-
-/// Adds `role` to `host` in `locket` if `held`, and otherwise removes it.
-fn role(locket: &mut Locket, host: &Name, role: Role, held: bool) {
-    let roles = &mut locket.hosts.get_mut(host).expect("a host").roles;
-    if held {
-        roles.insert(role);
-    } else {
-        roles.remove(&role);
     }
 }

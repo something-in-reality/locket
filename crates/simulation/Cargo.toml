@@ -17,6 +17,8 @@ schema.workspace = true
 net.workspace = true
 kernel.workspace = true
 database.workspace = true
+# Each host's login, whose programs are stand-ins.
+login.workspace = true
 # What nix evaluates the locket's directory to.
 manifest.workspace = true
 thiserror.workspace = true

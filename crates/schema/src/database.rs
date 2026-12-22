@@ -26,7 +26,7 @@ use postcard_schema::Schema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::{ParseError, Caller, Result, TopicName, Transient};
+use crate::{Caller, ParseError, Result, TopicName, Transient};
 
 mod topic;
 

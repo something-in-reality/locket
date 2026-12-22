@@ -12,7 +12,7 @@
 //! [`Machine`], the vendors' APIs ([`vendors`]) and the ACME directory ([`acme`]). A test changes
 //! a stand-in's state and inspects what was done; it does not install any program.
 //!
-//! A test sends requests as a caller ([`Sim::operator`], [`Sim::component`],
+//! A test sends requests as a caller ([`Sim::operator`], [`Sim::component`], [`Sim::user`],
 //! [`Sim::stranger`]), acts on a host as its machine ([`Sim::host`]), and reads the database
 //! ([`Sim::records`], [`Sim::table`], [`Sim::ended`]).
 //!
@@ -64,7 +64,7 @@ use schema::database::{Database as _, Pages, Position, Put, Record, Start, Topic
 use schema::declaration::{Built, Declaration, Envelope, Platform, Signed};
 use schema::kernel::{Declare, State, Status};
 use schema::nix::{Attempt, Build, Switch};
-use schema::{Event, Hostname, Name, Placement, Caller, Site, TopicName};
+use schema::{Caller, Event, Hostname, Name, Placement, Site, TopicName, UserName};
 use schema::{Request, native};
 use simulation::acme::{Directory, First};
 use simulation::client::Trusted;
@@ -76,8 +76,8 @@ pub use client::{Held, Tcp, client_hello, leaf};
 pub use expect_test::expect;
 pub use faults::{Acknowledged, Fault, Faults, Ledger, Reached};
 pub use fixture::{
-    HOSTS, PLAIN, PROBE, RUNS, VERIFIES, VM, deploy, diff, guested, hand, installed, kernel, newer,
-    placed, probed, probing, switch, with_apps,
+    HOSTS, PLAIN, PROBE, VM, deploy, diff, guested, hand, installed, kernel, newer, placed, probed,
+    probing, switch, with_apps,
 };
 pub use history::History;
 pub use host::Host;
@@ -91,7 +91,7 @@ use crate::flake::Flake;
 use crate::terminal::Terminal;
 
 /// The canonical locket, and the parts a test builds a locket of.
-pub use manifest::test::{app, guest, host, locket, machine};
+pub use manifest::test::{app, host, locket, machine};
 
 /// The simulated time a wait lasts before it fails. It is thirty minutes, so a wait outlasts a
 /// deploy, which ends unfinished once no host has changed for twenty minutes.
@@ -357,7 +357,7 @@ impl Builder {
     /// `component`.
     pub fn probe(mut self, host: &Name, component: &str) -> Builder {
         let probe = Name::from_static("probe");
-        self.locket.apps.insert(probe, app([host.clone()], []));
+        self.locket.apps.insert(probe, app(host.clone(), []));
         self.app(PROBE, "probe", component)
     }
 
@@ -426,10 +426,7 @@ impl Builder {
             &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("locket"),
             &files,
         );
-        let mut configured = self.locket;
-        for app in &self.apps {
-            connect(&mut configured, app);
-        }
+        let configured = self.locket;
         let flake = Flake::new(files.clone(), configured.clone());
         let site = App {
             source: SITE.to_owned(),
@@ -454,7 +451,7 @@ impl Builder {
             (configured.hosts.iter()).find(|(_, host)| host.platform == Platform::Aarch64Darwin);
         let machine = mac.map_or(Name::from_static(OPERATOR), |(name, _)| name.clone());
         let created: BTreeSet<Name> = (configured.hosts.iter())
-            .filter(|(_, host)| host.machine.is_some() || host.guest.is_some())
+            .filter(|(_, host)| host.machine.is_some())
             .map(|(name, _)| name.clone())
             .collect();
         let every: Vec<Name> = configured.hosts.keys().cloned().collect();
@@ -555,25 +552,6 @@ fn world(guest: &str) -> String {
 /// their worlds use beside locket's.
 fn guests() -> PathBuf {
     workspace().join("tests/guests")
-}
-
-/// Connects the app of `locket` that the flake of `app` is the input of, if there is one, for what
-/// the flake's `component.toml` says it uses.
-///
-/// # Panics
-///
-/// Panics if the `component.toml` does not parse.
-fn connect(locket: &mut Locket, app: &App) {
-    let input = app.source.rsplit('/').next().unwrap_or(&app.source);
-    let (Some(placed), Some(text)) = (locket.apps.get_mut(input), &app.component) else {
-        return;
-    };
-    let component = text.parse::<manifest::Component>();
-    let uses = component.expect("a `component.toml`").connect.into_iter();
-    let used = uses.filter(|(_, names)| !names.is_empty());
-    placed.connect = used
-        .map(|(import, names)| (import, manifest::Connect::Names(names)))
-        .collect();
 }
 
 /// Declares `app` to `flake`. Its source is a directory under `directory` that
@@ -871,6 +849,36 @@ impl Client {
         appended.map_err(|conflict| schema::database::Error::Conflict(conflict).into())
     }
 }
+
+/// A user of a host, as a program that runs as the user calls through the host's kernel
+/// ([`Sim::user`]).
+#[derive(Debug, Clone)]
+pub struct User {
+    kernel: Kernel,
+    name: UserName,
+}
+
+impl User {
+    /// Sends `request` to the component of `host` that the user is connected to for it, or the one
+    /// that the declaration places for the user's host, and returns the response.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`net::local::request`].
+    pub async fn request<R: Request>(
+        &self,
+        host: Option<&Name>,
+        request: Message<R>,
+    ) -> schema::Result<Message<R::Response>> {
+        let (program, socket) = tokio::io::duplex(SOCKET);
+        let (kernel, name) = (self.kernel.clone(), self.name.clone());
+        tokio::spawn(async move { kernel.answer(name, socket).await });
+        net::local::request(program, host, request).await
+    }
+}
+
+/// The bytes that the socket of a host's kernel keeps in each direction.
+const SOCKET: usize = 64 << 10;
 
 /// An event that records an attempt at finite work required by a declaration.
 pub trait Attempted: Event {
@@ -1185,10 +1193,7 @@ impl Sim {
     /// Panics if the deploy does not converge. A test of a deploy with a different outcome runs
     /// [`Verb::Deploy`] with [`Sim::run`].
     pub async fn deploy(&self) -> Shown {
-        let deploy = Verb::Deploy {
-            locket: None,
-            yes: true,
-        };
+        let deploy = Verb::Deploy { yes: true };
         let shown = self.run(deploy).await;
         assert!(
             matches!(shown.exit, Ok(Exit::Converged)),
@@ -1264,6 +1269,23 @@ impl Sim {
         Client {
             kernel,
             sender: placement.component.clone(),
+        }
+    }
+
+    /// Returns the user `name` of `host`, who calls through the host's kernel as `locketd` lets a
+    /// program that runs as the user.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `name` is not a user's name, or the host's kernel is not running.
+    #[must_use]
+    pub fn user(&self, name: &str, host: &Name) -> User {
+        let Some(kernel) = self.hosts.kernel(host) else {
+            panic!("`{host}`'s kernel does not run");
+        };
+        User {
+            kernel,
+            name: name.parse().expect("a user's name"),
         }
     }
 
@@ -1443,10 +1465,7 @@ impl Sim {
     fn appender(&self, site: &Name, component: &Name) -> Appender {
         if *site == schema::OPERATOR {
             let database = self.operator.database(&native::KERNEL);
-            return (
-                Caller::Operator,
-                Box::new(move || Some(database.clone())),
-            );
+            return (Caller::Operator, Box::new(move || Some(database.clone())));
         }
         let author = Caller::Component(Placement {
             component: component.clone(),

@@ -4,8 +4,6 @@
 //! with. It creates the key if none exists ([`key::ensure`]). `locket new app NAME` instantiates
 //! the template `app` in a new directory NAME: a component in its own repository, built by
 //! locket's `lib.app`, which resolves its world against the WIT of its locket input.
-//!
-//! A chain is created by adding the file of another locket, `chain/<name>.nix`.
 
 use std::io::Write as _;
 

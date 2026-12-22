@@ -15,6 +15,7 @@ use futures::future::BoxFuture;
 use http_body_util::Full;
 use identity::{Credential, EndpointId, RelayUrl, Root, SecretKey, Seed};
 use kernel::{Directories, Kernel};
+use login::{Login, System};
 use parking_lot::Mutex;
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
@@ -296,6 +297,16 @@ impl Hosts {
         }
     }
 
+    /// Returns the operating system of `host`: macOS on a Mac of the locket, otherwise NixOS.
+    pub(crate) fn system(&self, host: &Name) -> System {
+        let installed = self.installed.get(host).map(|machine| machine.platform);
+        let configured = || self.nix.locket().hosts.get(host).map(|host| host.platform);
+        match installed.or_else(configured) {
+            Some(Platform::Aarch64Darwin) => System::Darwin,
+            _ => System::Nixos,
+        }
+    }
+
     /// Returns the machine of `host`. The machine is created on first use, running the system of
     /// its image if it is not one of [`Parts::installed`].
     #[must_use]
@@ -305,11 +316,7 @@ impl Hosts {
             let installed = self.installed.get(host);
             let system = installed.and_then(|machine| machine.system.as_ref());
             let (system, root) = (self.nix.booted(host, system), self.directories(host).root);
-            let configured = || self.nix.locket().hosts.get(host).map(|host| host.platform);
-            let platform = installed
-                .map(|machine| machine.platform)
-                .or_else(configured);
-            let nixos = platform != Some(Platform::Aarch64Darwin);
+            let nixos = self.system(host) == System::Nixos;
             Machine::new(
                 host.clone(),
                 (system, nixos),
@@ -552,8 +559,10 @@ impl Hosts {
                 line: line.to_owned(),
             });
         };
+        let system = self.system(host);
         let kernel = Kernel::host(credential, endpoint, directories)
             .native(native::DATABASE, Database::new)
+            .native(native::LOGIN, move |kernel| Login::with_system(kernel, system))
             .output(output)
             .release(&self.release)
             .proc(programs)

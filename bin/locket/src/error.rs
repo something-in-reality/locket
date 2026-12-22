@@ -39,14 +39,6 @@ pub enum Refusal {
     /// This machine is not a host of any locket, and `-C` was not given.
     #[error("this machine is not a host of any locket")]
     Unfound,
-    /// The command names a locket other than the one this machine is a host of.
-    #[error("this machine is a host of `{member}`, not `{named}`")]
-    Foreign {
-        /// The locket the command names.
-        named: Name,
-        /// The locket this machine is a host of.
-        member: Name,
-    },
     /// Another deploy of the locket is running on this machine.
     #[error("another deploy of `{0}` is running on this machine")]
     Locked(Name),

@@ -139,23 +139,6 @@ impl Host {
         }
     }
 
-    /// Copies the database's directory to `to`, whose `database` does not run, in place of the one
-    /// there: as its backup, taken while the database runs, is restored on another host.
-    ///
-    /// # Panics
-    ///
-    /// Panics if a file cannot be copied.
-    pub fn copy_database(&self, to: &Host) {
-        let [from, to] = [self, to].map(|host| {
-            let state = host.directories().state;
-            state.join(native::DATABASE.as_str())
-        });
-        if to.exists() {
-            std::fs::remove_dir_all(&to).expect("the directory is removed");
-        }
-        crate::copy(&from, &to);
-    }
-
     /// Returns the serial of the declaration the host's kernel applies, or `None` if it has none.
     ///
     /// # Panics

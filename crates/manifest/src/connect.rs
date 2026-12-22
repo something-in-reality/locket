@@ -1,9 +1,11 @@
-//! `[connect]`: what a component calls, by the interfaces it imports and the names it calls them
-//! with, and the connections the declaration gives it.
+//! What a component calls: the interfaces its world imports, each with the names it is called with.
 //!
-//! A component's `component.toml` lists what it uses. A component of locket's release is connected
-//! for exactly that. An app is connected for what the locket's file lists in
-//! `apps.<app>.connect`, which must cover what the app uses ([`covers`]).
+//! The world says the interfaces, and what is the component's own needs no line: the topics it
+//! defines, its secrets and its directory, itself on another host, and every call of an interface
+//! whose calls take no name.
+//! `component.toml` lists, in `[connect]`, the names that the world cannot say: another component's
+//! topics, a program, a web address. The declaration connects a component for both and for nothing
+//! else, and `locket diff` shows each connection that is new.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -12,14 +14,13 @@ use std::str::FromStr;
 use http::uri::Authority;
 use schema::connection::{self, Connections, Names, ROOT, STATE};
 use schema::declaration;
-use schema::interface::{filesystem, http as web};
+use schema::interface::{database, filesystem, http as web, key};
 use schema::{Interface, Name, ParseError};
-use serde::{Deserialize, Serialize};
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
 use crate::{Definition, Error};
 
-/// An interface as the files name it: by its package and name, such as `database/write`, or with
+/// An interface as a `component.toml` names it: by its package and name, such as `database/write`, or with
 /// its package's namespace too, such as `locket:database/write`.
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
@@ -61,62 +62,26 @@ impl FromStr for Import {
     }
 }
 
-/// What the locket's file connects one import of an app to, in `apps.<app>.connect`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum Connect {
-    /// The names it may be called with, of the one component that exports it, locket's own before an
-    /// app's.
-    Names(Vec<Names>),
-    /// The names it may be called with, of a component the file names.
-    Component(BTreeMap<Name, Vec<Names>>),
-}
-
-/// Why a component cannot be connected as the files say ([`Error::Unconnectable`]).
+/// Why a component cannot be connected for what it calls ([`Error::Unconnectable`]).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Unconnectable {
-    /// Its world does not import exactly one interface of the name.
-    #[error("its world does not import one interface of this name")]
+    /// `component.toml` lists an interface that the world does not import.
+    #[error("its world does not import it")]
     Unimported,
-    /// No name is listed, with which no call would be admitted.
-    #[error("no name is listed")]
-    Nameless,
+    /// The world imports an interface whose calls take a name, and `component.toml` does not list it.
+    #[error("its `component.toml` does not list the names to call it with")]
+    Unnamed,
     /// A name that no call has: a call of the interface takes no name, or one of another form.
     #[error("no call of it has the name `{0}`")]
     Name(Names),
-    /// No component answers the interface, or several do and the file names none of them.
+    /// No component answers the interface, or several do.
     #[error("no one component exports it")]
     Unexported,
-    /// The file names a component that does not export the interface, or several components.
-    #[error("the file does not name one component that exports it")]
-    Component,
 }
 
-/// What an app uses of one import that the locket's file does not connect it for
-/// ([`Error::Unconnected`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Missing {
-    /// The import, as the app's `component.toml` names it.
-    pub import: Import,
-    /// The names it is not connected for.
-    pub names: Vec<Names>,
-    /// The line of the locket's file that would connect it, with the names it is connected for.
-    pub line: String,
-}
-
-/// Returns the interface that `import` names among the imports of `definition`, or `None` unless
-/// it names exactly one.
-fn imported<'a>(definition: &'a Definition, import: &Import) -> Option<&'a Interface> {
-    let mut imports = definition.world.imports.iter();
-    let found = imports.find(|interface| import.is(interface))?;
-    imports
-        .all(|interface| !import.is(interface))
-        .then_some(found)
-}
-
-/// Returns the component of `components` that answers `interface` where the files name none: the
-/// one that exports it ([`declaration::exporters`]), or `None` unless there is one alone.
-fn exporter<'a>(
+/// Returns the component of `components` that answers `interface`: the one
+/// that exports it ([`declaration::exporters`]), or `None` unless there is one alone.
+pub(crate) fn exporter<'a>(
     components: &'a BTreeMap<Name, declaration::Component>,
     interface: &Interface,
 ) -> Option<&'a Name> {
@@ -128,7 +93,7 @@ fn exporter<'a>(
 
 /// Returns the version of `interface` that `component` exports, by which a connection to it is
 /// declared: it serves an import of each earlier compatible version.
-fn exported<'a>(
+pub(crate) fn exported<'a>(
     component: &'a declaration::Component,
     interface: &Interface,
 ) -> Option<&'a Interface> {
@@ -155,112 +120,75 @@ fn callable(definition: &Definition, interface: &Interface, names: &Names) -> bo
     !definition.nameless.contains(interface)
 }
 
-/// Returns the connections of the component `name` of `components`, defined by `definition`, for
-/// each import of `connect`, among `components`.
+/// Returns the names with which a component defined by `definition` calls `interface` without a line
+/// of `component.toml`: those of what is its own, which includes itself on another host.
+fn own(definition: &Definition, interface: &Interface) -> Vec<Names> {
+    let is = |other: &Interface| interface.eq_ignore_version(other);
+    let only = |name: &str| Names::only(name).expect("a topic and a directory are names");
+    if is(&database::READ) || is(&database::WRITE) {
+        let topics = definition.component.topics.keys();
+        return topics.map(|topic| only(topic.as_str())).collect();
+    }
+    if is(&filesystem::PREOPENS) {
+        return vec![only(STATE)];
+    }
+    // WASI's are the host's network, which is no component's own.
+    let nameless = definition.nameless.contains(interface) && interface.namespace() != "wasi";
+    let itself = definition.world.exports(interface);
+    if nameless || itself || is(&key::DERIVE) || is(&key::OPEN) {
+        return vec![Names::ALL];
+    }
+    Vec::new()
+}
+
+/// Returns the connections of the component `name` of `components`, defined by `definition`: each
+/// import of its world to the component of `components` that answers it, with the names that are
+/// its own and those that its `component.toml` lists.
+///
+/// An import that `component.toml` lists with no name is not connected for more than its own, nor is
+/// one of WASI's that neither names, because a language's own library imports those a component may
+/// never call.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Unconnectable`] for the first import that cannot be connected as listed.
-pub(crate) fn connections<'a>(
+/// Returns [`Error::Unconnectable`] for the first interface that cannot be connected.
+pub(crate) fn connections(
     components: &BTreeMap<Name, declaration::Component>,
     name: &Name,
     definition: &Definition,
-    connect: impl IntoIterator<Item = (&'a Import, Connect)>,
 ) -> Result<Connections, Error> {
+    let refused = |interface: &dyn fmt::Display, reason| Error::Unconnectable {
+        component: name.clone(),
+        interface: interface.to_string(),
+        reason,
+    };
+    let listed = &definition.component.connect;
+    let imports = &definition.world.imports;
+    let unimported = |import: &&Import| !imports.iter().any(|interface| import.is(interface));
+    if let Some(import) = listed.keys().find(unimported) {
+        return Err(refused(import, Unconnectable::Unimported));
+    }
     let mut connections = Connections::default();
-    for (import, connect) in connect {
-        let refused = |reason| Error::Unconnectable {
-            component: name.clone(),
-            import: import.clone(),
-            reason,
-        };
-        let interface = imported(definition, import);
-        let interface = interface.ok_or_else(|| refused(Unconnectable::Unimported))?;
-        let (target, names) = match connect {
-            Connect::Names(names) => {
-                let exporter = exporter(components, interface);
-                let exporter = exporter.ok_or_else(|| refused(Unconnectable::Unexported))?;
-                (exporter.clone(), names)
-            }
-            Connect::Component(named) => {
-                let named = <[_; 1]>::try_from(named.into_iter().collect::<Vec<_>>());
-                let [named] = named.map_err(|_| refused(Unconnectable::Component))?;
-                named
-            }
-        };
-        let answering = components.get(&target);
-        let exported = answering.and_then(|component| exported(component, interface));
-        let exported = exported.ok_or_else(|| refused(Unconnectable::Component))?;
+    for interface in imports {
+        let line = listed.iter().find(|(import, _)| import.is(interface));
+        let listed: Vec<&Names> = line.iter().flat_map(|(_, names)| *names).collect();
+        if let Some(none) = (listed.iter()).find(|names| !callable(definition, interface, names)) {
+            return Err(refused(interface, Unconnectable::Name((*none).clone())));
+        }
+        let mut names = own(definition, interface);
+        names.extend(listed.into_iter().cloned());
         if names.is_empty() {
-            return Err(refused(Unconnectable::Nameless));
+            if line.is_some() || interface.namespace() == "wasi" {
+                continue;
+            }
+            return Err(refused(interface, Unconnectable::Unnamed));
         }
-        if let Some(none) = (names.iter()).find(|names| !callable(definition, interface, names)) {
-            return Err(refused(Unconnectable::Name(none.clone())));
-        }
-        connections = connections.with(exported.clone(), target, names);
+        let answering = exporter(components, interface);
+        let answering =
+            answering.and_then(|target| Some((target, exported(&components[target], interface)?)));
+        let (target, exported) =
+            answering.ok_or_else(|| refused(interface, Unconnectable::Unexported))?;
+        connections = connections.with(exported.clone(), target.clone(), names);
     }
     Ok(connections)
-}
-
-/// Checks that `connect`, what the locket's file connects the app `app` to, covers what
-/// `definition` says the app uses.
-///
-/// # Errors
-///
-/// Returns [`Error::Unconnected`] with each import the app uses with a name it is not connected
-/// for, and the line of the file that would connect it.
-pub(crate) fn covers(
-    app: &Name,
-    definition: &Definition,
-    connect: &BTreeMap<Import, Connect>,
-) -> Result<(), Error> {
-    let missing = definition
-        .component
-        .connect
-        .iter()
-        .filter_map(|(import, uses)| {
-            let interface = imported(definition, import)?;
-            let listed = connect.iter().find(|(listed, _)| listed.is(interface));
-            let (written, component, connected) = match listed {
-                None => (import, None, &[][..]),
-                Some((written, Connect::Names(names))) => (written, None, &names[..]),
-                Some((written, Connect::Component(named))) => {
-                    let (component, names) = named.first_key_value()?;
-                    (written, Some(component), &names[..])
-                }
-            };
-            let covered = |names: &&Names| connected.iter().any(|listed| listed.cover(names));
-            let names: Vec<Names> = (uses.iter())
-                .filter(|names| !covered(names))
-                .cloned()
-                .collect();
-            if names.is_empty() {
-                return None;
-            }
-            let component = component.map(|component| format!(".{component}"));
-            let every = connected.iter().chain(&names).map(quoted);
-            let line = format!(
-                "apps.{app}.connect.\"{written}\"{} = [ {} ];",
-                component.unwrap_or_default(),
-                every.collect::<Vec<_>>().join(" "),
-            );
-            Some(Missing {
-                import: import.clone(),
-                names,
-                line,
-            })
-        });
-    let missing: Vec<Missing> = missing.collect();
-    if missing.is_empty() {
-        return Ok(());
-    }
-    Err(Error::Unconnected {
-        app: app.clone(),
-        missing,
-    })
-}
-
-/// Returns `names` as a string of the nix language.
-fn quoted(names: &Names) -> String {
-    format!("{:?}", names.to_string()).replace("${", "\\${")
 }

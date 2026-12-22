@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBuilder};
 use schema::database::{Conflict, Expected, File, Hash, Page, Position, Put, Record, Start};
-use schema::{Placement, Caller, Site, TopicName};
+use schema::{Caller, Placement, Site, TopicName};
 use wit_bindgen::{FutureReader, FutureWriter, StreamReader, StreamWriter};
 
 use crate::bindings::{wit_future, wit_stream};
@@ -235,6 +235,10 @@ fn record_of(event: types::Event) -> schema::Result<Record> {
             },
         }),
         types::Caller::Operator => Caller::Operator,
+        types::Caller::User(types::User { user, host }) => Caller::User {
+            user: user.parse()?,
+            host: host.parse()?,
+        },
     };
     let file = match event.file {
         Some(file) => Some(File {

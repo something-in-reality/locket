@@ -16,7 +16,7 @@ use bytes::Bytes;
 use http::header::{HOST, LOCATION};
 use http::{Method, Request, StatusCode};
 use identity::EndpointId;
-use manifest::{Locket, Role};
+use manifest::Locket;
 use proxy_header::{ParseConfig, ProxyHeader};
 use schema::certificate::Certificate;
 use schema::declaration::{Forward, Tls};
@@ -135,7 +135,7 @@ fn an_apps_hostname_is_served_over_https() {
 fn an_app_on_a_host_that_is_no_edge_is_served_through_an_edge() {
     each_seed(async || {
         let mut locket = installed();
-        locket.apps.get_mut(&SITE).expect("the site").hosts = vec![GUEST];
+        locket.apps.get_mut(&SITE).expect("the site").host = GUEST;
         let sim = Sim::new(locket).await;
         let request = Request::get(format!("https://{HOSTNAME}{ASKED}")).body(Bytes::new());
         let response = sim.https(request.expect("a request")).await;
@@ -145,12 +145,9 @@ fn an_app_on_a_host_that_is_no_edge_is_served_through_an_edge() {
 }
 
 #[test]
-fn a_certificate_is_ordered_once_per_name_by_the_first_edge() {
+fn a_certificate_is_ordered_once_per_name_by_the_edge() {
     each_seed(async || {
-        let mut locket = installed();
-        let guest = locket.hosts.get_mut(&GUEST).expect("guest");
-        guest.roles.insert(Role::Edge);
-        let sim = Sim::new(locket).await;
+        let sim = Sim::new(installed()).await;
         let certificate = certified(&sim, &HOSTNAME).await;
         tokio::time::sleep(Duration::from_secs(600)).await;
         assert_eq!(
@@ -194,21 +191,6 @@ fn a_certificate_with_a_third_left_is_ordered_again() {
             (issued.len() == 2 && *presented == leaf(&issued[1])).then_some(())
         };
         sim.until(renewed).await;
-    });
-}
-
-#[test]
-fn a_challenge_reaching_another_edge_is_answered_by_the_orderer() {
-    each_seed(async || {
-        let mut locket = installed();
-        let guest = locket.hosts.get_mut(&GUEST).expect("guest");
-        guest.roles.insert(Role::Edge);
-        let sim = Sim::builder(locket).undeclared().start().await;
-        let at = sim.host(&GUEST).addresses().into_iter().collect();
-        sim.dns().names.insert(HOSTNAME.as_str().to_owned(), at);
-        sim.deploy().await;
-        let certificate = certified(&sim, &HOSTNAME).await;
-        assert_eq!(sim.acme().issued(), [certificate.chain]);
     });
 }
 

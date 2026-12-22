@@ -67,7 +67,7 @@ const OBSERVED: &str = "observed";
 pub(crate) struct Within {
     /// The directory passed with `-C`, as typed. `deploy` and `diff` read the locket's files
     /// from it (otherwise from the working directory), or from the nearest directory above
-    /// that contains them. `status` and `ssh` read the files from it if it is given,
+    /// that contains them. `status` reads the files from it if it is given,
     /// otherwise this machine's host file, as the host's system installs it.
     named: Option<PathBuf>,
     /// The working directory, which a relative `named` is resolved against.
@@ -106,51 +106,30 @@ impl Within {
         Ok(Directory::nearest(&path).unwrap_or(&path).to_owned())
     }
 
-    /// Returns the files of the locket `locket`, or of the only locket they declare, as read by
-    /// nix on `machine` without evaluating any host.
+    /// Returns the locket's files, as read by nix on `machine` without evaluating any host.
     ///
     /// # Errors
     ///
     /// Returns [`Refusal::Nix`] if nix rejects the files, and the errors of [`Directory::read`].
-    pub(crate) async fn opened(
-        &self,
-        machine: &Machine,
-        locket: Option<&Name>,
-    ) -> Result<Directory> {
+    pub(crate) async fn opened(&self, machine: &Machine) -> Result<Directory> {
         let directory = self.files()?;
-        let lockets = machine
-            .nix()
-            .lockets(&directory)
-            .await
-            .map_err(Refusal::Nix)?;
-        Directory::read(&directory, lockets, locket)
+        let locket = machine.nix().locket(&directory).await;
+        Directory::read(&directory, locket.map_err(Refusal::Nix)?)
     }
 
-    /// Returns the address `status` and `ssh` use to reach the locket `locket`: from the
-    /// locket's files if `-C` is given, otherwise from `machine`'s host file.
+    /// Returns the address `status` uses to reach the locket: from the locket's
+    /// files if `-C` is given, otherwise from `machine`'s host file.
     ///
     /// # Errors
     ///
     /// Returns the errors of [`Within::opened`] if `-C` is given. Otherwise returns
-    /// [`Refusal::Unfound`] if the machine is not a host of any locket, [`Refusal::Foreign`] if
-    /// `locket` names a different locket, and the errors of reading the host file.
-    pub(crate) async fn address(
-        &self,
-        machine: &Machine,
-        locket: Option<&Name>,
-    ) -> Result<Address> {
+    /// [`Refusal::Unfound`] if the machine is not a host of any locket, and the errors of reading
+    /// the host file.
+    pub(crate) async fn address(&self, machine: &Machine) -> Result<Address> {
         if self.named.is_some() {
-            return Ok(Address::from(&self.opened(machine, locket).await?.locket));
+            return Ok(Address::from(&self.opened(machine).await?.files.locket));
         }
-        let file = machine.host_file()?.ok_or(Refusal::Unfound)?;
-        match locket {
-            Some(named) if *named != file.locket => Err(Refusal::Foreign {
-                named: named.clone(),
-                member: file.locket,
-            }
-            .into()),
-            _ => Ok(file.into()),
-        }
+        Ok(machine.host_file()?.ok_or(Refusal::Unfound)?.into())
     }
 }
 

@@ -1,9 +1,9 @@
 //! `edge`: the locket's one door to the internet, in both directions. It is the only component
 //! connected for sockets, and runs on every host and in the operator's kernel.
 //!
-//! **In.** On a host with the role `edge`, it listens on port 80, which redirects to HTTPS, and on
-//! each public port of the declaration's [`Table`](locket::schema::edge::Table) (`inbound`). A
-//! connection to a named port is routed by its ClientHello (`hello`): one that offers `acme-tls/1`
+//! **In.** On the host that the declaration names as its edge, it listens on port 80, which redirects
+//! to HTTPS, and on each public port of the declaration's [`Table`](locket::schema::edge::Table)
+//! (`inbound`). A connection to a named port is routed by its ClientHello (`hello`): one that offers `acme-tls/1`
 //! is carried to the orderer, which answers the ACME challenge (`acme`); otherwise the hostname it
 //! names decides. TLS ends here for an app's hostname, whose requests go to the app by name through
 //! `locket:kernel/apps` (`web`), and for a module's port marked `terminate`. Every connection to a

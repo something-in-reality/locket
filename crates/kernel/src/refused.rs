@@ -5,7 +5,8 @@ use identity::EndpointId;
 use schema::connection;
 use schema::declaration::{Declaration, Unopened};
 use schema::kernel::State;
-use schema::{Interface, Name, Caller, Transient};
+use schema::wire::Sender;
+use schema::{Caller, Interface, Name, Transient, UserName};
 
 /// Why a kernel does not deliver or answer a request: a decision of its admission or of its
 /// routing by the declaration it applies, the state of the kernel or of the target's
@@ -25,6 +26,9 @@ pub(crate) enum Refused {
     /// The sending peer is not a member of the locket that the kernel's declaration describes.
     #[error("`{0}` is not a member")]
     Stranger(EndpointId),
+    /// The operator's kernel sends a request of a user, and the operator's site has none.
+    #[error("the operator's site has no user `{0}`")]
+    Userless(UserName),
     /// The declaration does not connect the caller for the call.
     #[error("permission denied to {caller}")]
     Denied {
@@ -32,13 +36,13 @@ pub(crate) enum Refused {
         caller: Caller,
         /// What the caller has no connection for.
         #[source]
-        refused: connection::Refused,
+        refused: Box<connection::Refused>,
     },
     /// The import is connected to no component, or to several.
     #[error("`{interface}` of `{sender}` is not connected to one component")]
     Unconnected {
-        /// The importing component.
-        sender: Name,
+        /// The component or the user that calls it.
+        sender: Sender,
         /// The import.
         interface: Interface,
     },
@@ -164,7 +168,7 @@ pub(crate) fn admit(
     let admitted = declaration.admits(caller, target, interface, name);
     admitted.map_err(|refused| Refused::Denied {
         caller: caller.clone(),
-        refused,
+        refused: Box::new(refused),
     })
 }
 

@@ -1,0 +1,9 @@
+package locket:login-component;
+
+/// Getting into a machine, native on every host: it answers `locket:login/login` by running the
+/// host's own login, one of the host's programs.
+world login {
+    import locket:kernel/programs@3.0.0;
+
+    export locket:login/login@3.0.0;
+}

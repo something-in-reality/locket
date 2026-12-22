@@ -1,15 +1,10 @@
-# A locket with a relay and two NixOS edges, `acomb` and `york`, of which `acomb` serves the relay.
+# A locket with a relay, which its edge, `york`, serves, and not its other host, `acomb`.
 {
   name = "relay";
   relay = "relay.example.org";
 
-  hosts.acomb = {
-    platform = "x86_64-linux";
-    roles = [ "edge" ];
-  };
+  edge = "york";
 
-  hosts.york = {
-    platform = "x86_64-linux";
-    roles = [ "edge" ];
-  };
+  hosts.acomb.platform = "x86_64-linux";
+  hosts.york.platform = "x86_64-linux";
 }
