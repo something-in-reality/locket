@@ -3,12 +3,13 @@
 //! - [`store`]: access to the host's store through nix: the paths it lacks, copying them from
 //!   another store, signing them, and the links that act as GC roots for the paths a maker keeps.
 //! - [`fetch`](fetch()): putting a build in a host's store, from the builder's or by building it.
-//! - [`files`]: the files of the host's secrets directory.
+//! - [`files`]: the files of the host's secrets directory, and [`buckets`]: those of its buckets.
 //! - [`host`]: what `nixos` and `nix-darwin` make alike: the host's files and apps, and the links
 //!   that say which system it runs, boots and tries.
 //! - [`log`]: nix's command line, and reading its standard error under
 //!   `--log-format internal-json` for the cause of a failure.
 
+pub mod buckets;
 mod error;
 mod fetch;
 pub mod files;

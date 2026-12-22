@@ -16,12 +16,13 @@ use std::time::Duration;
 use bindings::exports::locket::maker::look;
 use bindings::exports::wasi::cli::run;
 use futures::future::{Either, select};
+use locket::schema::database::Position;
 use locket::schema::nix::{NIX_DARWIN, SYSTEM, Systems};
 use locket::schema::setting::HOST;
 use locket::schema::{Name, Report, Transient as _};
 use locket::{Command, Declared, Process, setting, sleep};
 use maker::{Change, Maker, Permit, Things};
-use system::files::refreshing;
+use system::buckets::{Buckets, refreshing};
 use system::host::{self, State, Step, Unit, Wanted};
 use system::{Error, Need, Result};
 
@@ -50,33 +51,41 @@ impl run::Guest for Component {
 
 impl look::Guest for Component {
     async fn look(declaration: Vec<u8>) -> locket::schema::Result<Vec<Vec<u8>>> {
-        maker::look(
-            Darwin {
-                host: setting(HOST)?,
-            },
-            declaration,
-        )
-        .await
+        maker::look(Darwin::here(&Buckets::default())?, declaration).await
     }
 }
 
 /// Runs the maker, with what runs beside it.
 async fn running() -> locket::Result<Infallible> {
-    let host: Name = setting(HOST)?;
-    let making = pin!(maker::run(Darwin { host: host.clone() }));
-    match select(making, pin!(refreshing(&host))).await {
+    let buckets = Buckets::default();
+    let making = pin!(maker::run(Darwin::here(&buckets)?));
+    match select(making, pin!(refreshing(&buckets))).await {
         Either::Left((stopped, _)) => stopped,
         Either::Right((never, _)) => match never {},
     }
 }
 
 /// The maker of a Mac.
-struct Darwin {
+struct Darwin<'a> {
     /// The Mac.
     host: Name,
+    /// The Mac's buckets.
+    buckets: &'a Buckets,
 }
 
-impl Maker for Darwin {
+impl<'a> Darwin<'a> {
+    /// Returns the maker of the Mac that the component runs on, whose buckets are `buckets`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of a setting that is not there.
+    fn here(buckets: &'a Buckets) -> locket::Result<Darwin<'a>> {
+        let host = setting(HOST)?;
+        Ok(Darwin { host, buckets })
+    }
+}
+
+impl Maker for Darwin<'_> {
     const NAME: Name = NIX_DARWIN;
 
     // The database may run on a guest of this Mac, or be what a switch repairs.
@@ -91,7 +100,7 @@ impl Maker for Darwin {
         &self,
         declared: &Declared,
     ) -> locket::schema::Result<BTreeMap<String, Wanted>> {
-        let wanted = Wanted::of(declared, &NIX_DARWIN, &self.host).await?;
+        let wanted = Wanted::of(declared, &NIX_DARWIN, &self.host, self.buckets).await?;
         Ok([(self.host.to_string(), wanted)].into())
     }
 
@@ -103,6 +112,10 @@ impl Maker for Darwin {
         job().await?;
         let own = [(SYSTEM, host::systems().await?)];
         Ok(host::find(&NIX_DARWIN, wanted, own).await?)
+    }
+
+    async fn changed(&self) -> Position {
+        self.buckets.changed().await
     }
 
     /// Returns the files, the apps, and then the switch, so that a system starts with what it needs.

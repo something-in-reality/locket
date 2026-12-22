@@ -30,6 +30,7 @@ use maker::{Change, Found, Things};
 use serde::{Deserialize, Serialize};
 use wasip3::filesystem::types::ErrorCode;
 
+use crate::buckets::Buckets;
 use crate::error::failed;
 use crate::files::{self, Content, Files, Placed};
 use crate::store::{self, READLINK};
@@ -92,12 +93,18 @@ pub enum Step<A> {
 }
 
 impl Wanted {
-    /// Returns what `declared` wants of `host`, on which `maker` runs.
+    /// Returns what `declared` wants of `host`, on which `maker` runs, with what is known of its
+    /// `buckets`.
     ///
     /// # Errors
     ///
     /// Returns the kernel's error where it does not open the host's secrets now.
-    pub async fn of(declared: &Declared, maker: &Name, host: &Name) -> Result<Wanted> {
+    pub async fn of(
+        declared: &Declared,
+        maker: &Name,
+        host: &Name,
+        buckets: &Buckets,
+    ) -> Result<Wanted> {
         let declaration = &declared.declaration;
         let need = |system: System, thing, own| Need {
             system,
@@ -118,7 +125,7 @@ impl Wanted {
         Ok(Wanted {
             system: named.map(|system| need(system.clone(), built, own)),
             apps: (!declared.unread()).then(|| apps.collect()),
-            files: files::wanted(declared, maker, host).await?,
+            files: files::wanted(declared, maker, host, buckets).await?,
         })
     }
 }
@@ -358,7 +365,8 @@ mod tests {
     /// Returns the needs of `host` under `declared`, without its files.
     fn wanted(declared: &Declared, host: &Name) -> Wanted {
         let maker = Name::from_static("no-maker");
-        let wanted = Wanted::of(declared, &maker, host);
+        let buckets = Buckets::default();
+        let wanted = Wanted::of(declared, &maker, host, &buckets);
         futures::executor::block_on(wanted).expect("no file is opened")
     }
 

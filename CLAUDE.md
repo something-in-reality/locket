@@ -176,7 +176,8 @@ deploy follows. A maker looks for drift every fifteen minutes.
   host's credential on it as it passes. The machine boots, joins, and gets its system as any change of it. One that
   would have to move, to another zone or platform, is refused: its disk goes only when its host leaves the files.
 - **A bucket admits one writer**, the component whose tokens its vendor exchanges for access. No vendor's key is on a
-  host. A bucket that has objects is never deleted.
+  host. That component writes the files that reach it from the outputs of the bucket's thing, and nothing else waits
+  for them. A bucket that has objects is never deleted.
 
 ## The edge
 

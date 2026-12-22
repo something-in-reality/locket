@@ -510,3 +510,33 @@ fn nothing_outside_the_hosts_changes_until_a_deploy_has_shown_it() {
         in_the_end(life).await
     });
 }
+
+/// A token lasts an hour, and `locketd` restarts more often than it writes the token again.
+#[test]
+fn a_host_can_write_its_backups_at_any_time() {
+    let files = Files {
+        backups: true,
+        ..Files::new()
+    };
+    live(files, async |life| {
+        deploys(life, 0).await?;
+        in_the_end(life).await?;
+        let admitted = || life.world.backs_up_as(CLOUD);
+        let writer = Some("component:nixos@cloud".to_owned());
+        let first = async || (admitted() == writer).then_some(());
+        let first = life.until(LONG, first).await;
+        life.tell("the cloud can write to its bucket");
+        for _ in 0..3 {
+            life.pass(Duration::from_secs(25 * 60)).await;
+            life.world.restart(CLOUD).await;
+        }
+        life.pass(Duration::from_secs(60)).await;
+        match first.is_some() && admitted() == writer {
+            true => Ok(()),
+            false => Err(Broken {
+                guarantee: "a_host_can_write_its_backups_at_any_time",
+                why: format!("first {first:?}, and then Google admits {:?}", admitted()),
+            }),
+        }
+    });
+}

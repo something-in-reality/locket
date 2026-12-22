@@ -25,7 +25,6 @@ use schema::{Interface, Name, native};
 use tokio_rustls::TlsConnector;
 use unsafe_::{System, Unsafe};
 use wasmtime::component::Linker;
-use wasmtime_wasi::HostWallClock as _;
 
 use crate::clock::Paused;
 use crate::error::{Error, Result};

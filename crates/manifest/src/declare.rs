@@ -418,7 +418,6 @@ fn hosts(
                 None => BTreeMap::new(),
             },
             users: host.users.iter().cloned().collect(),
-            files: BTreeMap::new(),
         };
         Ok((name.clone(), declared))
     });
@@ -1043,7 +1042,6 @@ mod tests {
             records: BTreeMap::new(),
             egress: BTreeMap::new(),
             buckets: BTreeMap::new(),
-            files: BTreeMap::new(),
             users: BTreeSet::new(),
         };
         assert_eq!(fixture.declaration().hosts[&ARM], image);

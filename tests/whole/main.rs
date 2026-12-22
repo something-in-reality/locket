@@ -19,7 +19,7 @@
 //!
 //! No test here, and no unit test, checks these:
 //!
-//! - A locket with no relay issues no token, and no component's tokens are used at a vendor.
+//! - A locket with no relay issues no token.
 //! - Clients from the internet use up none of the hosts' connections.
 //! - The diff says what it could not ask of a host and takes from the log.
 //! - A copy to the builder that fails still follows the hosts.
@@ -34,7 +34,7 @@
 //!   `locket key secret` prints.
 //! - A name whose records come late is ordered once it resolves.
 //! - What somebody changes by hand at a vendor is changed back without a deploy.
-//! - GitHub's repositories and Google's buckets, and a pool or a writer that is removed and added again.
+//! - GitHub's repositories, a bucket that is removed, and a pool or a writer that is removed and added again.
 //! - What remains of a machine whose instance is gone is deleted.
 //! - Hosts whose clocks differ by minutes, and certificates and tokens over weeks.
 //!

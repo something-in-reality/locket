@@ -9,7 +9,9 @@ use schema::nix::StorePath;
 use serde_json::{Value, json};
 use simulation::Boot;
 
-use crate::files::{App, BOB, CLOUD, Files, INTRUDER, LAPTOP, SMUGGLER, SPARE, UNSAID, VM, ZONE};
+use crate::files::{
+    App, BOB, CLOUD, Files, INTRUDER, LAPTOP, RELAY, SMUGGLER, SPARE, UNSAID, VM, ZONE,
+};
 
 /// The locket's name.
 pub(crate) const NAME: &str = "home";
@@ -19,6 +21,9 @@ pub(crate) const SECRET: &str = "users/bob/secrets/token.secret";
 
 /// Where a host finds bob's secret, below `/run/secrets`.
 pub(crate) const PLACED: &str = "bob/token";
+
+/// The bucket for the backups of `cloud`, as its modules name it.
+pub(crate) const BACKUPS: &str = "backups";
 
 /// The locket's directory, as nix evaluates it.
 #[derive(Clone)]
@@ -151,7 +156,7 @@ fn locket(files: &Files) -> Value {
     });
     json!({
         "name": NAME,
-        "relay": null,
+        "relay": files.backups.then_some(RELAY),
         "builder": VM,
         "database": CLOUD,
         "edge": CLOUD,
@@ -176,15 +181,22 @@ fn printed(files: &Files) -> Value {
             true => json!({ "token": { "owner": BOB, "path": PLACED } }),
             false => json!({}),
         };
+        let (serve, buckets) = match name == CLOUD && files.backups {
+            true => (
+                json!({ RELAY: { "443": schema::test::RELAYING } }),
+                json!({ BACKUPS: { "vendor": "google-cloud", "account": "acme" } }),
+            ),
+            false => (json!({}), json!({})),
+        };
         let evaluated = json!({
             "system": system(self::system(name, host.revision)),
             "platform": platform(name),
             "hostnames": records.collect::<serde_json::Map<_, _>>(),
-            "serve": {},
+            "serve": serve,
             "egress": {},
             "secrets": secrets,
             "derived": {},
-            "buckets": {},
+            "buckets": buckets,
             "firewall": { "tcp": [], "udp": [] },
         });
         (name.clone(), evaluated)

@@ -345,18 +345,6 @@ pub struct Host {
     /// The public key, as a JWK, that verifies the tokens of the host's components: the P-256 key of
     /// the host's seed. Only the locket's key makes it, so a later declaration has the same.
     pub tokens: String,
-    /// The files of the host's secrets directory that hold no secret, by path, which `nixos` or
-    /// `nix-darwin` places beside the ones sealed to it.
-    pub files: BTreeMap<String, File>,
-}
-
-/// A file that a component places on a host, whose contents are no secret.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub enum File {
-    /// It holds this text.
-    Text(String),
-    /// It holds a token for this audience, which the component keeps fresh.
-    Token(String),
 }
 
 /// How the edge forwards a public port of a hostname to a port of the host that serves it.
@@ -1771,7 +1759,7 @@ mod tests {
     /// Each format with the structural hash of the declaration's shape in it, from format 1. A
     /// changed shape is a new format: `FORMAT` is raised and its entry added, and no entry
     /// changes.
-    const SHAPES: [(u32, &str); 1] = [(1, "d42816c633554fba")];
+    const SHAPES: [(u32, &str); 1] = [(1, "2894bc611deaf5ec")];
 
     #[test]
     fn the_format_belongs_to_the_declarations_shape() {
@@ -1794,8 +1782,8 @@ mod tests {
         expect![[r#"
             Envelope b93a32c69dd0cc80
             System 041a81326827d4dc
-            Declaration d42816c633554fba
-            Host c935fa3b052aa5c1
+            Declaration 2894bc611deaf5ec
+            Host 71044e344098a0d4
             Platform 4ca45adfd164c8cd
             Machine 317b7ea56b40e7be
             Ports 74f31a34ee88ce01

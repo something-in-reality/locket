@@ -277,6 +277,21 @@ impl World {
         std::fs::read_to_string(root.join(path.trim_start_matches('/'))).ok()
     }
 
+    /// Returns whom Google lets write to a bucket with the files that `host` has for the one of its
+    /// backups, if it lets anybody.
+    pub(crate) fn backs_up_as(&self, host: &str) -> Option<String> {
+        let file = |file| {
+            self.file(
+                host,
+                &format!("/run/secrets/buckets/{}/{file}", nix::BACKUPS),
+            )
+        };
+        let credential: serde_json::Value = serde_json::from_str(&file("credential.json")?).ok()?;
+        let google = self.hosts.vendors().google.lock();
+        let audience = credential["audience"].as_str()?;
+        google.admits(audience, &file("token")?, self.hosts.clock().now())
+    }
+
     /// Returns everything made so far, outside the hosts and on them: each thing in the vendors'
     /// accounts, and the number of writes to them, builds, activations and certificates.
     pub(crate) fn made(&self) -> Made {
@@ -410,6 +425,12 @@ impl World {
     /// Turns `host` off.
     pub(crate) async fn stop(&self, host: &str) {
         self.hosts.stop(&name(host)).await;
+    }
+
+    /// Restarts `locketd` alone on `host`, as a new release of it does. The machine keeps its files.
+    pub(crate) async fn restart(&self, host: &str) {
+        let started = self.hosts.reboot(&name(host)).await;
+        started.unwrap_or_else(|error| panic!("`{host}` does not start: {error}"));
     }
 
     /// Cuts the power of `host`, once it has made `steps` more steps to put bytes on its disk, or
@@ -647,6 +668,7 @@ fn said(declaration: &Declaration) -> Files {
         apps: apps.collect(),
         records: records.collect(),
         secret: None,
+        backups: (declaration.hosts.values()).any(|host| !host.buckets.is_empty()),
     }
 }
 

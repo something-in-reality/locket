@@ -25,7 +25,6 @@ use schema::Name;
 use tokio::io::DuplexStream;
 use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
-use wasmtime_wasi::HostWallClock as _;
 
 use crate::acme::{ACME, Directory};
 use crate::hosts::Hosts;

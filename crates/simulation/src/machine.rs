@@ -26,7 +26,6 @@ use parking_lot::Mutex;
 use schema::Name;
 use schema::nix::StorePath;
 use tokio_util::task::AbortOnDropHandle;
-use wasmtime_wasi::HostWallClock as _;
 
 use crate::clock::Paused;
 use crate::error::Result;

@@ -175,7 +175,7 @@ fn host(from: &Host, to: &Host) -> Vec<String> {
         how.push("machine".to_owned());
     }
     how.extend(listed("user", &from.users, &to.users));
-    how.extend(entries("file", &from.files, &to.files));
+    how.extend(entries("bucket", &from.buckets, &to.buckets));
     how.extend(entries("hostname", &from.serve, &to.serve));
     how.extend(entries("records of", &from.records, &to.records));
     how.extend(entries("egress of", &from.egress, &to.egress));

@@ -3,42 +3,31 @@
 //! bucket's access at `buckets/<bucket>/<file>`.
 //!
 //! The declaration has each secret as an item of its own, sealed to the component that places the
-//! host's files and named by the file's path, which `locket:key` opens on that host. What is no
-//! secret it has as it is ([`Host::files`]): a text, or the audience of a token, which a bucket's
-//! services exchange with the bucket's vendor (workload identity federation).
+//! host's files and named by the file's path, which `locket:key` opens on that host. The files of a
+//! bucket hold no secret, and come from what the bucket's maker says of it ([`Buckets`]).
 //!
-//! What is published of a file is whether its contents are the ones declared, and never the
-//! contents. A token is written once as its thing is made, and [`refreshing`] writes each again
-//! every [`REFRESH`], whether or not the database answers.
-//!
-//! [`Host::files`]: locket::schema::declaration::Host::files
+//! What is published of a file is whether its contents are the ones wanted, and never the contents.
 
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::fmt;
 use std::path::Path;
-use std::time::Duration;
 
-use futures::StreamExt as _;
 use locket::filesystem::write;
-use locket::schema::declaration::{Declaration, File};
-use locket::schema::{Name, Report};
-use locket::{Declared, declarations, key, retry};
+use locket::schema::Name;
+use locket::{Declared, key};
 use maker::{Change, Things};
 use serde::{Deserialize, Serialize};
 use wasip3::filesystem::types::{
     Descriptor, DescriptorFlags, DescriptorType, ErrorCode, OpenFlags, PathFlags,
 };
 
+use crate::buckets::Buckets;
 use crate::error::failed;
 use crate::host::{State, Step};
 use crate::{Error, Result};
 
 /// The directory of the host's secrets: nix's `locket.secretsDirectory`.
 pub const DIRECTORY: &str = "/run/secrets";
-
-/// How often each token is written again: twice during a token's one-hour lifetime.
-pub const REFRESH: Duration = Duration::from_secs(30 * 60);
 
 /// What the name of each file's thing begins with. The rest is its path.
 const FILE: &str = "file ";
@@ -57,6 +46,8 @@ pub enum Content {
     Bytes(Vec<u8>),
     /// A token for this audience.
     Token(String),
+    /// What the maker of the bucket of this name has not said yet.
+    Awaited(String),
 }
 
 impl fmt::Debug for Content {
@@ -65,6 +56,7 @@ impl fmt::Debug for Content {
         match self {
             Content::Bytes(_) => f.write_str("Bytes(..)"),
             Content::Token(audience) => f.debug_tuple("Token").field(audience).finish(),
+            Content::Awaited(bucket) => f.debug_tuple("Awaited").field(bucket).finish(),
         }
     }
 }
@@ -72,27 +64,24 @@ impl fmt::Debug for Content {
 /// What is found of a file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Placed {
-    /// Whether it holds what the declaration says, or for a token, whether there is one.
+    /// Whether it holds what is wanted. Of a token, and of what is awaited, any file does.
     pub current: bool,
 }
 
-/// Returns the files that `declared` has for `host`, whose component `maker` places them, with each
-/// secret opened.
+/// Returns the files that `declared` has for `host`, whose component `maker` places them: those of its
+/// `buckets`, and each secret, opened.
 ///
 /// # Errors
 ///
 /// Returns the kernel's error where it cannot answer now.
-pub(crate) async fn wanted(declared: &Declared, maker: &Name, host: &Name) -> Result<Files> {
+pub(crate) async fn wanted(
+    declared: &Declared,
+    maker: &Name,
+    host: &Name,
+    buckets: &Buckets,
+) -> Result<Files> {
     let declaration = &declared.declaration;
-    let plain = declaration.hosts.get(host).map(|host| host.files.clone());
-    let plain = plain.unwrap_or_default().into_iter().map(|(path, file)| {
-        let content = match file {
-            File::Text(text) => Content::Bytes(text.into_bytes()),
-            File::Token(audience) => Content::Token(audience),
-        };
-        (path, Ok(content))
-    });
-    let mut files: Files = plain.collect();
+    let mut files = buckets.wanted(declaration, host);
     let placer = declaration.components.get(maker);
     let sealed = placer.iter().flat_map(|placer| &placer.sealed);
     for (path, _) in sealed.filter(|(_, item)| item.0.contains_key(host)) {
@@ -130,7 +119,7 @@ pub(crate) async fn find(wanted: &Files) -> Result<BTreeMap<String, Placed>> {
     let placed = present.into_iter().map(|(path, contents)| {
         let current = match wanted.get(&path) {
             Some(Ok(Content::Bytes(bytes))) => *bytes == contents,
-            Some(Ok(Content::Token(_))) => true,
+            Some(Ok(Content::Token(_) | Content::Awaited(_))) => true,
             Some(Err(_)) | None => false,
         };
         (format!("{FILE}{path}"), Placed { current })
@@ -172,7 +161,8 @@ pub(crate) fn plan<S, A>(wanted: &Files, found: &Things<State<S>>) -> Vec<Change
 ///
 /// # Errors
 ///
-/// Returns [`Error::Locket`] if the file is not written, or the kernel issues no token.
+/// Returns [`Error::Locket`] if the file is not written, or the kernel issues no token, and one that is
+/// transient for what is awaited.
 pub(crate) async fn place(path: &str, content: &Content) -> Result<()> {
     let token;
     let bytes = match content {
@@ -180,6 +170,10 @@ pub(crate) async fn place(path: &str, content: &Content) -> Result<()> {
         Content::Token(audience) => {
             token = key::token::token(audience.clone()).await?;
             token.as_bytes()
+        }
+        Content::Awaited(bucket) => {
+            let why = format!("the maker of the bucket `{bucket}` has not said how to reach it");
+            return Err(Error::from(locket::schema::Error::Retry(why)));
         }
     };
     let _writing = WRITING.lock().await;
@@ -197,39 +191,6 @@ pub(crate) async fn remove(path: &str) -> Result<()> {
         Ok(()) | Err(ErrorCode::NoEntry) => Ok(()),
         Err(code) => Err(failed("remove", Path::new(DIRECTORY).join(path), code)),
     }
-}
-
-/// Writes each token that the newest declaration has for `host` again every [`REFRESH`], for as long
-/// as the component runs. A write that fails transiently is retried with backoff.
-pub async fn refreshing(host: &Name) -> Infallible {
-    loop {
-        locket::sleep(REFRESH).await;
-        let written = retry("writing the tokens", || async {
-            let Some(newest) = declarations().next().await else {
-                return Ok::<_, Error>(());
-            };
-            for (path, audience) in tokens(&newest?.declaration, host) {
-                place(path, &Content::Token(audience.clone())).await?;
-            }
-            Ok(())
-        });
-        if let Err(error) = written.await {
-            eprintln!("failed to write the tokens: {}", Report::new(&error));
-        }
-    }
-}
-
-/// Returns the path and the audience of each token that `declaration` has for `host`.
-fn tokens<'a>(
-    declaration: &'a Declaration,
-    host: &Name,
-) -> impl Iterator<Item = (&'a String, &'a String)> {
-    let files = declaration.hosts.get(host).map(|host| &host.files);
-    let files = files.into_iter().flatten();
-    files.filter_map(|(path, file)| match file {
-        File::Token(audience) => Some((path, audience)),
-        File::Text(_) => None,
-    })
 }
 
 /// Returns every file of [`DIRECTORY`] and its directories, by path, with its contents. One whose

@@ -33,6 +33,9 @@ pub(crate) const UNSAID: [&str; 2] = ["wasi:http/client", "wasi:sockets/ip-name-
 /// The zone in which every hostname is.
 pub(crate) const ZONE: &str = "example.org";
 
+/// The hostname of the locket's relay, which issues the tokens of the locket's components.
+pub(crate) const RELAY: &str = "relay.example.org";
+
 /// What the files say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Files {
@@ -44,6 +47,8 @@ pub(crate) struct Files {
     pub(crate) records: BTreeMap<String, String>,
     /// Bob's secret, which each of their hosts reads.
     pub(crate) secret: Option<String>,
+    /// Whether `cloud` has a bucket for its backups, and the locket the relay that this needs.
+    pub(crate) backups: bool,
 }
 
 /// A host.
@@ -91,6 +96,7 @@ impl Files {
             apps: BTreeMap::from([("notes".to_owned(), notes)]),
             records: BTreeMap::new(),
             secret: None,
+            backups: false,
         }
     }
 

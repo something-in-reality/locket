@@ -34,6 +34,12 @@ impl Paused {
         };
         Paused { epoch, ..self }
     }
+
+    /// Returns the time of its wall clock, since the Unix epoch.
+    #[must_use]
+    pub fn now(&self) -> Duration {
+        self.epoch + self.start.elapsed()
+    }
 }
 
 impl HostWallClock for Paused {
@@ -42,6 +48,6 @@ impl HostWallClock for Paused {
     }
 
     fn now(&self) -> Duration {
-        self.epoch + self.start.elapsed()
+        Paused::now(self)
     }
 }
