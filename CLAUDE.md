@@ -396,7 +396,7 @@ events up to an offset, so that a follower declared the primary loses only the e
 |---|---|---|---|---|
 | `locket.declaration.v8` | none | The envelope, with the declaration as its body | Forever | The command |
 | `locket.build.v3` | A derivation | A build's serial, stage and outcome | A period | `nix` |
-| `locket.switch.v4` | A host | A switch's serial, stage and outcome | A period | `nixos`, `nix-darwin` |
+| `locket.switch.v4` | A host | A switch's serial, stage and outcome | Forever | `nixos`, `nix-darwin` |
 | `locket.status.v5` | A host | What its kernel runs, and its addresses | Compacted | `kernel` |
 | `locket.diagnostic.v3` | none | A line a component wrote to standard error, and the number of lines dropped before it; the host is the author's | A period | `kernel` |
 | `locket.certificate.v4` | A hostname | Its certificate chain | A certificate's lifetime | `edge` on the first edge |

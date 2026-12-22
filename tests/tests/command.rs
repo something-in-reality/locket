@@ -427,7 +427,7 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + topic locket.declaration.v8: kept forever
             + topic locket.diagnostic.v3: kept 30 days
             + topic locket.status.v5: compacted to the newest event per key
-            + topic locket.switch.v4: kept 30 days
+            + topic locket.switch.v4: kept forever
             + bodies: each member's disk
             + builders: guest (aarch64-linux), laptop (aarch64-darwin)
             + database: cloud

@@ -932,12 +932,13 @@ impl Own {
     }
 }
 
-/// Returns each of locket's own topics.
+/// Returns each of locket's own topics. A switch is kept forever, because a host records none after
+/// the one that ended for the newest declaration, however long that declaration runs.
 fn own() -> [Own; 6] {
     [
         Own::keyless::<Envelope>(Retention::Forever),
         Own::keyed::<nix::Build>(Retention::Period(PERIOD)),
-        Own::keyed::<nix::Switch>(Retention::Period(PERIOD)),
+        Own::keyed::<nix::Switch>(Retention::Forever),
         Own::keyed::<crate::kernel::Status>(Retention::Compact),
         Own::keyless::<crate::kernel::Diagnostic>(Retention::Period(PERIOD)),
         Own::keyed::<crate::certificate::Certificate>(Retention::Period(LIFETIME)),
@@ -1501,6 +1502,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    // A deploy of a declaration that has run for longer than a period reads how each host's switch
+    // to it ended.
+    #[test]
+    fn a_hosts_last_switch_is_kept_however_long_ago_it_ended() {
+        let mut topics = retention().into_iter();
+        let switches = topics.find(|(topic, _)| *topic == Switch::TOPIC);
+        assert_matches!(switches, Some((_, Retention::Forever)));
     }
 
     #[test]
