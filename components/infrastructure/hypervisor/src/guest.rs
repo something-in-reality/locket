@@ -7,7 +7,7 @@ use bytesize::ByteSize;
 use infrastructure::disk::CONTENTS;
 use locket::schema::declaration::Image;
 use locket::schema::{Error, Name, Result};
-use maker::{Change, Found, Things};
+use maker::{Change, Found, Things, Whose};
 use serde::{Deserialize, Serialize};
 
 /// The label of a guest whose value is the id of the locket that made it, in z-base-32.
@@ -20,8 +20,6 @@ pub(crate) struct Guest {
     pub(crate) memory: Option<ByteSize>,
     /// The size its disk has at least, or `None` for the size it was made with.
     pub(crate) disk: Option<ByteSize>,
-    /// The id of the locket that it is labelled with.
-    pub(crate) locket: Option<String>,
     /// Whether it runs.
     pub(crate) running: bool,
 }
@@ -43,18 +41,17 @@ pub(crate) struct Wanted {
 }
 
 impl Wanted {
-    /// Returns the guest that `settings` configure, of the locket `locket`, made from `image`.
+    /// Returns the guest that `settings` configure, made from `image`.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Reject`] for settings that are not those of a guest.
-    pub(crate) fn new(settings: &str, image: Image, locket: &str) -> Result<Wanted> {
+    pub(crate) fn new(settings: &str, image: Image) -> Result<Wanted> {
         let settings: Settings = serde_json::from_str(settings)
             .map_err(|error| Error::Reject(format!("invalid settings of a guest: {error}")))?;
         let guest = Guest {
             memory: Some(settings.memory),
             disk: Some(settings.disk),
-            locket: Some(locket.to_owned()),
             running: true,
         };
         Ok(Wanted { guest, image })
@@ -78,12 +75,13 @@ pub(crate) fn thing(name: &str) -> String {
 }
 
 /// Returns the changes that turn the guests `found` into those `wanted`, by name: each that is missing
-/// is made, each that differs is defined again, and each that is not wanted is deleted.
+/// is made, each that differs or lacks the locket's label is defined again, and each that is not wanted is
+/// deleted.
 pub(crate) fn plan(wanted: &BTreeMap<Name, Wanted>, found: &Things<Guest>) -> Vec<Change<Step>> {
     let made = wanted.iter().filter_map(|(name, wanted)| {
         let (thing, name) = (thing(name.as_str()), name.to_string());
         let guest = wanted.guest.clone();
-        let Some(Found { state, .. }) = found.get(&thing) else {
+        let Some(Found { state, whose, .. }) = found.get(&thing) else {
             let wanted = wanted.clone();
             return Some(Change::to(
                 thing,
@@ -91,7 +89,7 @@ pub(crate) fn plan(wanted: &BTreeMap<Name, Wanted>, found: &Things<Guest>) -> Ve
                 vec![Step::Create { name, wanted }],
             ));
         };
-        if *state == guest {
+        if *state == guest && *whose == Whose::Ours {
             return None;
         }
         let shrinks = state.disk > guest.disk;
@@ -112,9 +110,9 @@ pub(crate) fn plan(wanted: &BTreeMap<Name, Wanted>, found: &Things<Guest>) -> Ve
     made.chain(unwanted).collect()
 }
 
-/// Returns the arguments of `hypervisor` that define the guest `name` as `guest`, and make its disk from
-/// the image on standard input if `image` is set.
-pub(crate) fn apply(name: &str, guest: &Guest, image: bool) -> Vec<String> {
+/// Returns the arguments of `hypervisor` that define the guest `name` as `guest`, labelled with the id
+/// `locket`, and make its disk from the image on standard input if `image` is set.
+pub(crate) fn apply(name: &str, guest: &Guest, locket: &str, image: bool) -> Vec<String> {
     let mut arguments = vec!["apply".to_owned(), name.to_owned(), "--json".to_owned()];
     let sizes = [("--memory", guest.memory), ("--disk", guest.disk)];
     for (option, size) in sizes {
@@ -122,9 +120,7 @@ pub(crate) fn apply(name: &str, guest: &Guest, image: bool) -> Vec<String> {
             arguments.extend([option.to_owned(), format!("{}B", size.as_u64())]);
         }
     }
-    if let Some(locket) = &guest.locket {
-        arguments.push(format!("--label={LABEL}={locket}"));
-    }
+    arguments.push(format!("--label={LABEL}={locket}"));
     if image {
         arguments.extend(["--image", "-"].map(str::to_owned));
     }
@@ -156,7 +152,6 @@ pub(crate) fn listed(list: &[u8], locket: &str) -> Result<Things<Guest>> {
         let state = Guest {
             memory: guest.memory,
             disk: guest.disk,
-            locket: label.clone(),
             running: guest.running,
         };
         let found = match label {
@@ -215,7 +210,7 @@ mod tests {
             url: "https://images.example.org/base.raw.zst".to_owned(),
             digest: Digest([7; 32]),
         };
-        let wanted = Wanted::new(&settings, image, OURS).expect("a guest's settings");
+        let wanted = Wanted::new(&settings, image).expect("a guest's settings");
         [("dev".parse().expect("a name"), wanted)].into()
     }
 
@@ -239,13 +234,13 @@ mod tests {
     fn a_guest_that_is_as_declared_is_left_alone() {
         let found = listed(r#"{"locket":"ours"}"#);
         assert_eq!(plan(&wanted("12GiB", "100 GiB"), &found), []);
-        assert_eq!(found["machine dev"].whose, maker::Whose::Ours);
+        assert_eq!(found["machine dev"].whose, Whose::Ours);
     }
 
     #[test]
     fn a_guest_made_before_the_locket_is_labelled_and_keeps_its_disk() {
         let found = listed("{}");
-        assert_eq!(found["machine dev"].whose, maker::Whose::Unmarked);
+        assert_eq!(found["machine dev"].whose, Whose::Unmarked);
         let wanted = wanted("12GiB", "100GiB");
         let guest = wanted[&Name::from_static("dev")].guest.clone();
         let name = "dev".to_owned();
@@ -258,7 +253,7 @@ mod tests {
         );
         let expected =
             "apply dev --json --memory 12884901888B --disk 107374182400B --label=locket=ours";
-        assert_eq!(apply("dev", &guest, false).join(" "), expected);
+        assert_eq!(apply("dev", &guest, OURS, false).join(" "), expected);
     }
 
     #[test]
@@ -268,7 +263,8 @@ mod tests {
         let name = "dev".to_owned();
         let wanted = wanted[&Name::from_static("dev")].clone();
         assert!(
-            apply("dev", &wanted.guest, true).ends_with(&["--image".to_owned(), "-".to_owned()])
+            apply("dev", &wanted.guest, OURS, true)
+                .ends_with(&["--image".to_owned(), "-".to_owned()])
         );
         assert_eq!(made, [Step::Create { name, wanted }]);
     }
@@ -292,7 +288,9 @@ mod tests {
     #[test]
     fn a_guest_of_another_locket_is_its_own() {
         let found = listed(&format!(r#"{{"locket":"{THEIRS}"}}"#));
-        assert_eq!(found["machine dev"].whose, maker::Whose::Theirs);
+        assert_eq!(found["machine dev"].whose, Whose::Theirs);
+        // Even one as declared is no guest of this locket's, so its change is there to be refused.
+        assert_eq!(plan(&wanted("12GiB", "100GiB"), &found).len(), 1);
     }
 
     #[test]

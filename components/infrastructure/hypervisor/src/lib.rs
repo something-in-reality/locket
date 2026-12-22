@@ -65,13 +65,13 @@ impl Maker for Hypervisor {
 
     /// Returns the guests that `declared` places on this Mac.
     async fn wanted(&self, declared: &Declared) -> Result<BTreeMap<String, Self::Wanted>> {
-        let (mac, locket): (String, String) = (setting(HOST)?, label()?);
+        let mac: String = setting(HOST)?;
         let hosts = declared.declaration.hosts.iter();
         let machines = hosts.filter_map(|(name, host)| Some((name, host.machine.as_ref()?)));
         let guests =
             machines.filter(|(_, machine)| machine.provider == Self::NAME && machine.place == mac);
         let guests = guests.map(|(name, machine)| {
-            let wanted = Wanted::new(&machine.settings, machine.image.clone(), &locket)?;
+            let wanted = Wanted::new(&machine.settings, machine.image.clone())?;
             Ok((name.clone(), wanted))
         });
         let guests = guests.collect::<Result<_>>()?;
@@ -96,7 +96,7 @@ impl Maker for Hypervisor {
         match step {
             Step::Create { name, wanted } => create(name, wanted).await,
             Step::Define { name, guest } => {
-                let command = Command::new(HYPERVISOR, guest::apply(name, guest, false));
+                let command = Command::new(HYPERVISOR, guest::apply(name, guest, &label()?, false));
                 let (process, stdout) = Process::start(command, None).await?;
                 let (plan, exited) = futures::join!(stdout.collect(), process.wait());
                 ended(&plan, exited)
@@ -125,7 +125,7 @@ async fn create(name: &str, wanted: &Wanted) -> Result<()> {
         .ok_or_else(|| Error::Reject(format!("the declaration has no credential of `{name}`")))?;
     let Image { url, digest } = image;
     let mut disk = disk::fetch(url, *digest, &sealed).await?;
-    let command = Command::new(HYPERVISOR, guest::apply(name, guest, true));
+    let command = Command::new(HYPERVISOR, guest::apply(name, guest, &label()?, true));
     let (mut input, stdin) = wit_stream::new::<u8>();
     let (process, stdout) = Process::start(command, Some(stdin)).await?;
     // The frame ends only once the disk is whole. The hypervisor makes no disk of one cut short.

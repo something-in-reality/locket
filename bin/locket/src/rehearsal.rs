@@ -8,7 +8,9 @@
 //! make of it, so the log of a rehearsal is what the real one will tell.
 //!
 //! No key of the locket's is in it. A made-up one ([`stand`]) takes its place, with which each host's
-//! id, key and sealed values are made again ([`disguised`]).
+//! id, key and sealed values are made again ([`Run::disguised`]). The makers in it have the made-up
+//! locket's id, so nothing that a maker logs has the id in it. Nor does a run know what a secret says: one
+//! that is sealed again shows as a change of the declaration, and not of the file that it becomes on a host.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -374,8 +376,9 @@ impl Run {
     }
 
     /// Returns `declaration` with what the made-up locket `locket` makes of each host in place of what
-    /// the locket's key made: its id and its keys, and a stand-in for each secret. Each maker is told
-    /// that it makes nothing.
+    /// the locket's key made: its id and the key of its files, and a stand-in for each secret. The public
+    /// key of its tokens stays, which a maker compares with what a vendor has. Each maker is told that
+    /// it makes nothing.
     fn disguised(&self, declaration: &Declaration, locket: &Seed<Locket>) -> Declaration {
         let files = stand().files_key();
         let mut declaration = declaration.clone();
@@ -383,7 +386,6 @@ impl Run {
             let seed = locket.child(name);
             host.id = seed.id();
             host.key = files.share(&seed).encode();
-            host.tokens = identity::jwk(&seed.p256_key());
         }
         for host in declaration.hosts.keys().cloned().collect::<Vec<_>>() {
             let makers: Vec<Name> = declaration.makers(&host).cloned().collect();

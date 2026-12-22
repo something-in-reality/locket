@@ -126,7 +126,8 @@ pub trait Maker {
     type Wanted: Default;
 
     /// What there is to know of a thing that exists. It is published as JSON, and a rehearsal plans
-    /// from it, so it holds all that [`plan`](Maker::plan) reads, and no secret.
+    /// from it, so it holds all that [`plan`](Maker::plan) reads, and no secret. A rehearsal has another
+    /// locket's id, so the mark with the locket's is not part of it either: a [`Found`] says whose it is.
     type State: Serialize + DeserializeOwned;
 
     /// One step of a change. It may be made twice.

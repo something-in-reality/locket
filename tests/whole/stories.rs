@@ -1,5 +1,6 @@
 //! Whole lives of one thing, written out.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use crate::days::live;
@@ -703,6 +704,67 @@ fn nothing_outside_the_hosts_changes_until_a_deploy_has_shown_it() {
         assert_eq!(outside(), before, "nothing changes from a diff");
         deploys(life, 0).await?;
         in_the_end(life).await
+    });
+}
+
+/// Returns what `lines` say after one of `begins`, less the event that it results from.
+fn after<'a>(lines: impl Iterator<Item = &'a str>, begins: &[&str]) -> BTreeSet<&'a str> {
+    let said = lines.filter_map(|line| {
+        let mut begins = begins.iter();
+        let (_, said) = begins.find_map(|begin| line.split_once(begin))?;
+        Some(said.split(" (after ").next().unwrap_or(said))
+    });
+    said.collect()
+}
+
+/// What the makers find of the guest, the bucket and the record says that they are this locket's, whose
+/// key the simulation does not have.
+#[test]
+fn a_diff_shows_what_the_deploy_makes_and_nothing_else() {
+    fn spf(text: &str) -> (String, String) {
+        ("mail.example.org".to_owned(), text.to_owned())
+    }
+    let mut files = Files {
+        records: [spf("v=spf1 -all")].into(),
+        backups: true,
+        ..Files::new()
+    };
+    files.hosts.insert(SPARE.to_owned(), Host::new());
+    live(files, async |life| {
+        deploys(life, 0).await?;
+        in_the_end(life).await?;
+        let edits: [fn(&mut Files); 2] = [
+            |files| files.host(VM).revision = 2,
+            |files| {
+                files.records.extend([spf("v=spf1 ~all")]);
+                files.secret = Some("a secret".to_owned());
+            },
+        ];
+        // The system is built, and switched to. The record changes, and each of four hosts has the secret.
+        for (edit, changes) in edits.into_iter().zip([2, 5]) {
+            life.world.edit(edit).await;
+            let diff = life.world.command.diff(LAPTOP).await;
+            assert_eq!(diff.code, 0, "the diff: {diff:?}");
+            deploys(life, 0).await?;
+            in_the_end(life).await?;
+            let mut shown = after(diff.out.lines(), &["+ ", "~ ", "- "]);
+            // How the declaration differs comes first.
+            shown.retain(|said| !said.starts_with("host ") && !said.starts_with("component "));
+            let log = life.world.command.log(LAPTOP).await.out;
+            let newest = log.lines().rev();
+            let newest = newest.take_while(|line| !line.contains(" Deploying "));
+            let begins = [
+                "Building ",
+                "Switching ",
+                "Creating ",
+                "Changing ",
+                "Deleting ",
+            ];
+            let made = after(newest, &begins);
+            assert_eq!(shown, made, "what is shown is what is made: {diff:?}");
+            assert_eq!(shown.len(), changes, "{shown:?}");
+        }
+        Ok(())
     });
 }
 

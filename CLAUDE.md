@@ -199,7 +199,8 @@ declaration without it, and a later `locket deploy` gives it the derivations.
 not run it yet, 130 interrupted, and for `run` the program's own.
 
 - The simulation starts from what the makers find now (`locket:maker/look`), and from their last events where one does not
-  answer, which the diff says. A maker in it makes nothing, and logs what it would make. No key of the locket's is in it.
+  answer, which the diff says. A maker in it makes nothing, and logs what it would make. No key of the locket's is in it,
+  and its id is another, so what a maker publishes of a thing says whose the thing is, and never the id.
 - Where the simulation does not run the change, `diff` fails, and `deploy` says so and still asks: a deploy may be the
   repair.
 - Only `key`, `new` and a deploy that adds a host need the locket's key.
