@@ -2,7 +2,7 @@
 //!
 //! - `url`, the bucket's URL.
 //! - `token`, a token of the component that places the files, which [`refreshing`] writes again every
-//!   [`REFRESH`].
+//!   `REFRESH`.
 //! - `credential.json`, with which Google's client libraries exchange the token for access to the
 //!   bucket (workload identity federation), so no key of the vendor's is stored.
 //! - `environment`, the line that names the credential to a service.
@@ -101,7 +101,7 @@ impl Buckets {
     }
 
     /// Waits until the maker of a bucket says something else of it than is known, and returns the
-    /// position of the event. The next [`wanted`](Buckets::wanted) has it.
+    /// position of the event. The next `wanted` has it.
     pub async fn changed(&self) -> Position {
         loop {
             let keys = self.keys();
@@ -199,7 +199,7 @@ fn files_of(name: &str, access: Option<&Access>) -> [(String, Content); 4] {
     ]
 }
 
-/// Writes the token of each of `buckets` again every [`REFRESH`], for as long as the component runs.
+/// Writes the token of each of `buckets` again every `REFRESH`, for as long as the component runs.
 /// A write that fails transiently is retried with backoff.
 pub async fn refreshing(buckets: &Buckets) -> Infallible {
     loop {
