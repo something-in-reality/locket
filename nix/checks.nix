@@ -555,10 +555,12 @@ in
         );
 
       # The launcher, a single file that `launcher-nixpkgs`'s rustc builds: clippy with the
-      # workspace's lints, warnings denied, as the gate runs it on the workspace.
+      # workspace's lints, warnings denied, as the gate runs it on the workspace. Its one
+      # `#[allow]` stays as written, since a macOS permission names the file's bytes (package.nix).
       launcher = pkgs.runCommand "launcher-clippy" { nativeBuildInputs = [ workspace.toolchain ]; } ''
         clippy-driver --edition 2024 --crate-type bin --emit metadata -o "$TMPDIR/launcher" \
-          ${lib.escapeShellArgs lints} --deny=warnings ${../bin/launcher/main.rs}
+          ${lib.escapeShellArgs lints} --deny=warnings \
+          --allow=clippy::allow_attributes{,_without_reason} ${../bin/launcher/main.rs}
         touch $out
       '';
 
