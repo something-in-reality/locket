@@ -97,8 +97,7 @@ async fn tls(
     let connector = TlsConnector::from(Arc::new(client(verifier, alpn)));
     let name = ServerName::try_from(name.to_owned()).expect("a DNS name");
     let connection = net.connect(INTERNET, address)?;
-    let io = tokio::io::join(connection.received, connection.sent);
-    connector.connect(name, io).await
+    connector.connect(name, connection.io).await
 }
 
 /// Returns the first certificate presented by the server of `tls`.

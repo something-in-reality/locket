@@ -4749,6 +4749,7 @@ dependencies = [
  "tokio-util",
  "toml",
  "url",
+ "wasmtime",
  "wasmtime-wasi",
  "x509-parser",
 ]

@@ -25,7 +25,7 @@
 //! with a deadline of [`WAIT`] in simulated time. Once a test's body returns, each simulation it
 //! started is checked for the rules every simulation keeps ([`Invariant`]).
 //!
-//! The kernels' `wasi:sockets` reach a network in memory ([`kernel::Network`]), on which each host
+//! The kernels' `wasi:sockets` reach a network in memory ([`simulation::Net`]), on which each host
 //! has its addresses and its own loopback, and the internet's services answer at [`SERVICES`]
 //! over TLS from the ACME directory's CA. A name resolves as the records the locket's providers
 //! wrote give it ([`Dns`]). A test connects to a name as a client on the internet ([`Sim::https`],
@@ -53,8 +53,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use cli::Simulated;
+use futures::FutureExt as _;
 use futures::future::BoxFuture;
-use futures::{FutureExt as _, StreamExt as _};
 use identity::{Credential, EndpointId, Names, RelayUrl, Root, SecretKey, Seed};
 use kernel::{Database, Directories, Kernel, Message};
 use manifest::{Evaluation, Locket, SecretFile};
@@ -1644,10 +1644,10 @@ impl Sim {
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         let listener = net.listen(host.as_str(), address);
         let mut listener = listener.expect("the service's port binds");
-        let accepted = tokio::time::timeout(WAIT, listener.accepted.next()).await;
+        let accepted = tokio::time::timeout(WAIT, listener.accepted.recv()).await;
         let connection = accepted.expect("a connection arrives");
         let connection = connection.expect("a listener does not end");
-        Tcp::new(connection.expect("it is accepted"), self.trusted())
+        Tcp::new(connection, self.trusted())
     }
 
     /// Holds port `port` of `host`'s loopback address once it is free, as another program of the

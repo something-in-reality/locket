@@ -30,7 +30,7 @@ use crate::instance::{self, Change, Jobs, Placed, Shown, Slot};
 use crate::native::{Handle, Natives};
 use crate::read::Reads;
 use crate::refused::{self, Refused};
-use crate::sockets::Network;
+use crate::state::Network;
 use crate::wire::{self, Head, Sender};
 use crate::{Builder, Directories, Message, Output, Proc, web};
 
@@ -205,9 +205,9 @@ pub(crate) struct Inner {
     /// Locked while a declaration is compared with the applied one, stored and applied.
     declaring: Mutex<()>,
     slots: Mutex<BTreeMap<Name, Placed>>,
-    /// The network that serves `wasi:sockets` to an instance connected for it, or `None` for the
-    /// host's, which wasmtime-wasi serves.
-    pub(crate) network: Option<Arc<dyn Network>>,
+    /// What defines `wasi:sockets` for a component connected for it, or `None` for wasmtime-wasi,
+    /// over the host's network.
+    pub(crate) network: Option<Box<Network>>,
     /// What each [`Read`](crate::Read) of a component is passed to
     /// ([`Builder::reads`](crate::Builder::reads)).
     pub(crate) reads: Option<Reads>,

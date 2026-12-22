@@ -47,7 +47,7 @@ pub fn client_hello(name: &str) -> Vec<u8> {
 /// A port of a host's loopback address that a test holds ([`crate::Sim::hold`]), until it is
 /// dropped.
 pub struct Held {
-    pub(crate) _listener: kernel::Listener,
+    pub(crate) _listener: simulation::Listener,
 }
 
 impl fmt::Debug for Held {
@@ -85,9 +85,9 @@ impl fmt::Debug for Tcp {
 
 impl Tcp {
     /// Returns `connection`, whose TLS trusts the certificates `trusted` verifies.
-    pub(crate) fn new(connection: kernel::Connection, trusted: Arc<Trusted>) -> Tcp {
+    pub(crate) fn new(connection: simulation::Connection, trusted: Arc<Trusted>) -> Tcp {
         Tcp {
-            stream: Box::new(tokio::io::join(connection.received, connection.sent)),
+            stream: Box::new(connection.io),
             local: connection.local,
             peer: connection.peer,
             presented: None,

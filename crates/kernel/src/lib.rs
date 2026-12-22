@@ -47,10 +47,10 @@
 //! implements, and every one that another component answers, is refused unless the declaration
 //! connects the component for the call ([`Connections`](schema::connection::Connections)). It
 //! implements `wasi:filesystem`, for the directories a component is connected for; `wasi:sockets`,
-//! over the host's network through wasmtime-wasi, or the kernel's [`Network`] where it was given
-//! one; `locket:key`; and `locket:kernel/programs`. Any other interface is linked to the component it
-//! is connected to, using only the importer's types; a component that imports an interface it exports
-//! reaches its own instance on the host that each request's first value names.
+//! over the host's network, for TCP and names ([`Builder::network`]); `locket:key`; and
+//! `locket:kernel/programs`. Any other interface is linked to the component it is connected to, using
+//! only the importer's types; a component that imports an interface it exports reaches its own
+//! instance on the host that each request's first value names.
 //! `wasi:http` is carried, not sent: `locket:kernel/apps`, which a kernel serves to the components
 //! of its own host, reaches the `wasi:http/handler` of the app it names, and an imported
 //! `wasi:http/client` reaches the component it is connected to on its kernel, `edge`. The kernel
@@ -113,9 +113,10 @@ use std::sync::Arc;
 use identity::{Credential, Host, Locket, RelayUrl, Seed};
 use schema::Request;
 use schema::declaration::{Component, Declaration, Signed};
-use schema::{Name, Result, UserName};
+use schema::{Interface, Name, Result, UserName};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::task::AbortOnDropHandle;
+use wasmtime::component::Linker;
 use wasmtime_wasi::HostWallClock;
 
 mod assignment;
@@ -140,7 +141,6 @@ mod read;
 mod refused;
 mod setting;
 mod signer;
-mod sockets;
 mod state;
 mod user;
 mod web;
@@ -151,11 +151,12 @@ pub use native::{Handle, Native};
 pub use net::Message;
 pub use proc::{Command, Proc, Process, Screen, Shown, SystemProc};
 pub use read::Read;
-pub use sockets::{Connection, Listener, Network};
+pub use state::State;
 pub use web::{HttpRequest, HttpResponse};
 
 use clock::{Clock, SystemWall};
 use inner::{Identity, Inner};
+use state::Network;
 use wire::Sender;
 
 /// An error that prevents a kernel from starting.
@@ -338,9 +339,8 @@ pub struct Builder {
     /// component's WASI randomness. Taken from the operating system's randomness if none is
     /// given.
     seed: [u8; 32],
-    /// The network that serves `wasi:sockets` to an instance connected for it, or `None`
-    /// for the host's.
-    network: Option<Arc<dyn Network>>,
+    /// What defines `wasi:sockets` for a component connected for it ([`Builder::network`]).
+    network: Option<Box<Network>>,
     /// What each [`Read`] of a component is passed to ([`Builder::reads`]).
     reads: Option<read::Reads>,
     /// Takes each line the components write.
@@ -428,11 +428,17 @@ impl Builder {
         }
     }
 
-    /// Serves `wasi:sockets` to an instance connected for it over `network` instead of
-    /// the host's network, which wasmtime-wasi serves.
-    pub fn network(self, network: impl Network) -> Builder {
+    /// Has `network` define functions of `wasi:sockets` in place of wasmtime-wasi's, which use the
+    /// host's network. It is given the linker of each component, with each of the two interfaces that
+    /// the component is connected for, and may define some of the interface's functions. Where it
+    /// defines a resource, a component that calls a function of it which `network` leaves out does
+    /// not link.
+    pub fn network(
+        self,
+        network: impl Fn(&mut Linker<State>, &Interface) -> wasmtime::Result<()> + Send + Sync + 'static,
+    ) -> Builder {
         Builder {
-            network: Some(Arc::new(network)),
+            network: Some(Box::new(network)),
             ..self
         }
     }

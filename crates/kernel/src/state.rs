@@ -27,12 +27,11 @@ use crate::inner::Inner;
 use crate::proc::Proc;
 use crate::refused::Refused;
 use crate::signer::{self, Signer};
-use crate::sockets::{self, Network};
 use crate::{Output, engine, link, names, proc, web};
 
 /// The contents of an instance's store: its WASI context, limited by its connections; the table
 /// that contains its resources; and its caller, as whom it is refused.
-pub(crate) struct State {
+pub struct State {
     wasi: WasiCtx,
     pub(crate) table: ResourceTable,
     http: WasiHttpCtx,
@@ -49,11 +48,13 @@ pub(crate) struct State {
     pub(crate) signer: Signer,
     /// The host's programs, which `locket:kernel/programs` runs.
     pub(crate) proc: Arc<dyn Proc>,
-    /// The network that serves `wasi:sockets` to the instance, if the kernel was given one
-    /// ([`Network`]).
-    network: Option<Arc<dyn Network>>,
     pub(crate) memory: Memory,
 }
+
+/// What defines the functions of an interface of `wasi:sockets` in a component's linker
+/// ([`Builder::network`](crate::Builder::network)).
+pub(crate) type Network =
+    dyn Fn(&mut Linker<State>, &Interface) -> wasmtime::Result<()> + Send + Sync;
 
 /// An error that prevents an instance's state from being created.
 #[derive(Debug, thiserror::Error)]
@@ -117,11 +118,11 @@ impl State {
             wasi.preopened_dir(directory, STATE, FsPerms::ReadWrite)
                 .map_err(|error| Error::State(error.into()))?;
         }
-        if sockets::connected(connections, &TYPES) {
+        if connected(connections, &TYPES) {
             wasi.inherit_network();
             wasi.allow_tcp(true);
         }
-        wasi.allow_ip_name_lookup(sockets::connected(connections, &IP_NAME_LOOKUP));
+        wasi.allow_ip_name_lookup(connected(connections, &IP_NAME_LOOKUP));
         Ok(State {
             wasi: wasi.build(),
             table: ResourceTable::new(),
@@ -137,7 +138,6 @@ impl State {
             caller: inner.identity.caller(name),
             signer: Signer::of(inner, name),
             proc: inner.proc.clone(),
-            network: inner.network.clone(),
             connections: connections.clone(),
             memory: Memory {
                 limit: (instance.memory).map_or(usize::MAX, |memory| {
@@ -169,21 +169,6 @@ impl State {
         })
     }
 
-    /// Returns what the kernel's `wasi:sockets` reaches of the instance: its resources, and the
-    /// kernel's network.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the instance has no network: `wasi:sockets` is linked to the kernel's network only
-    /// on a kernel given one ([`sockets::add_to_linker`]).
-    pub(crate) fn network(&mut self) -> sockets::View<'_> {
-        let network = self.network.as_ref();
-        sockets::View {
-            table: &mut self.table,
-            network: network.expect("an instance linked to the kernel's network holds it"),
-        }
-    }
-
     /// Returns the view of `wasi:config`.
     fn config(&mut self) -> WasiConfig<'_> {
         WasiConfig::from(&self.config)
@@ -213,9 +198,9 @@ impl WasiHttpView for State {
 /// Returns the linker for the imports of `component`, the component `name` of `assignment` on
 /// `inner`'s host. An interface that contains only types is linked as an empty instance. Every
 /// other import must be in the component's world or belong to a package that needs no connection
-/// ([`names::ambient`]). A `wasi:` interface is linked to the kernel's implementation:
-/// `wasi:sockets` as [`sockets::add_to_linker`] chooses, and `wasi:http/client` to the component it
-/// is connected to on this kernel. `locket:key`, `locket:kernel/programs` and `locket:kernel/apps`
+/// ([`names::ambient`]). A `wasi:` interface is linked to wasmtime-wasi, with the functions of
+/// `wasi:sockets` that the kernel's [`Network`] defines in place of its own, and `wasi:http/client`
+/// to the component it is connected to on this kernel. `locket:key`, `locket:kernel/programs` and `locket:kernel/apps`
 /// are the kernel's ([`names::served`]). Any other import is linked to the component it is connected
 /// to when it is called. An import that is not connected is linked all the same, and each call of it
 /// is refused.
@@ -235,6 +220,7 @@ pub(crate) fn linker(
     wasmtime_wasi::p3::clocks::add_to_linker(&mut linker)?;
     wasmtime_wasi::p3::filesystem::add_to_linker(&mut linker)?;
     wasmtime_wasi::p3::random::add_to_linker(&mut linker)?;
+    wasmtime_wasi::p3::sockets::add_to_linker(&mut linker)?;
     wasmtime_wasi_http::p3::add_to_linker(&mut linker)?;
     wasmtime_wasi_config::add_to_linker(&mut linker, State::config)?;
     signer::add_to_linker(&mut linker)?;
@@ -245,8 +231,15 @@ pub(crate) fn linker(
         .get(name)
         .map(|component| &component.instance)
         .ok_or_else(|| format_err!("no component `{name}`"))?;
-    let network = inner.network.as_ref();
-    sockets::add_to_linker(&mut linker, network, &declared.connections)?;
+    if let Some(network) = &inner.network {
+        linker.allow_shadowing(true);
+        for interface in [TYPES, IP_NAME_LOOKUP] {
+            if connected(&declared.connections, &interface) {
+                network(&mut linker, &interface)?;
+            }
+        }
+        linker.allow_shadowing(false);
+    }
     for (imported, item) in component.component_type().imports(engine) {
         if link::types_only(&item.ty, engine) {
             linker.instance(imported)?;
@@ -268,6 +261,12 @@ pub(crate) fn linker(
         )?;
     }
     Ok(linker)
+}
+
+/// Returns whether `connections` admit the calls of `interface`, one of the two of `wasi:sockets`,
+/// whose calls take no name.
+fn connected(connections: &Connections, interface: &Interface) -> bool {
+    connections.admits(interface, &native::KERNEL, None).is_ok()
 }
 
 /// Returns the randomness seed of a new instance of the component `name` on the kernel `inner`,

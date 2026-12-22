@@ -22,8 +22,9 @@ use rand::{RngExt as _, SeedableRng as _};
 use rustls::pki_types::ServerName;
 use schema::declaration::{Component, Declaration, Platform};
 use schema::nix::StorePath;
-use schema::{Name, native};
+use schema::{Interface, Name, native};
 use tokio_rustls::TlsConnector;
+use wasmtime::component::Linker;
 use wasmtime_wasi::HostWallClock as _;
 
 use crate::clock::Paused;
@@ -425,7 +426,7 @@ impl Hosts {
             .proc(self.programs(machine, root))
             .clock(self.clock)
             .seed(self.seed)
-            .network(self.reach(OPERATOR))
+            .network(self.network(OPERATOR))
             .ordered())
     }
 
@@ -462,14 +463,18 @@ impl Hosts {
         BTreeSet::from([address])
     }
 
-    /// Returns the network as the place `place` reaches it.
-    #[must_use]
-    pub fn reach(&self, place: &str) -> Reach {
-        Reach {
+    /// Returns what defines `wasi:sockets` for the components of the kernel of the place `place`:
+    /// the network as that place reaches it.
+    fn network(
+        &self,
+        place: &str,
+    ) -> impl Fn(&mut Linker<kernel::State>, &Interface) -> wasmtime::Result<()> + use<> {
+        let reach = Reach {
             net: Arc::clone(&self.internet.net),
             place: place.to_owned(),
             vendors: Arc::clone(&self.internet.vendors),
-        }
+        };
+        move |linker, interface| reach.link(linker, interface)
     }
 
     /// Sends `request` over HTTPS as a client on the internet at `place` ([`Net::place`]), and
@@ -497,8 +502,8 @@ impl Hosts {
         let trusted = client::Trusted::new(&self.vendors().acme.ca(), self.clock.now());
         let connector = TlsConnector::from(Arc::new(acme::client(Arc::new(trusted), b"http/1.1")));
         let server = ServerName::try_from(name).map_err(io::Error::other)?;
-        let io = tokio::io::join(connection.received, connection.sent);
-        client::exchange(connector.connect(server, io).await?, request.map(Full::new)).await
+        let stream = connector.connect(server, connection.io).await?;
+        client::exchange(stream, request.map(Full::new)).await
     }
 
     /// Returns the credential of `host`, derived from the root key, with the locket's relay, as
@@ -569,7 +574,7 @@ impl Hosts {
             .proc(programs)
             .clock(self.clock.skewed(self.skew(host)))
             .seed(self.seed)
-            .network(self.reach(host.as_str()))
+            .network(self.network(host.as_str()))
             .ordered()
             .start()
             .await

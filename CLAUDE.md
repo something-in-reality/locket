@@ -311,8 +311,8 @@ declaration specifies.
   between components as a message, a component's `wasi:http/client` to `edge`, and the request
   `edge` sends through `locket:kernel/apps` to the `wasi:http/handler` of the app it names, as the
   kernel's own component. `wasi:sockets` is served by wasmtime-wasi over the host's network; a
-  simulation gives the kernel its own `Network`, which listens, connects and resolves, and over
-  which the kernel serves it. `identity` derives every key from a seed with BLAKE3's `derive_key`,
+  simulation defines the functions that the components call in their linkers instead, over a network
+  in memory. `identity` derives every key from a seed with BLAKE3's `derive_key`,
   signs with ed25519 (each endpoint, the envelope, each build) and RustCrypto's `p256` (tokens,
   certificate keys), and encrypts with `aes-siv`. The host has one clock, and
   `wasi:clocks`, the database's timestamps and token times all read it.

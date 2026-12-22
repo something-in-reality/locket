@@ -27,13 +27,14 @@ mod programs;
 mod release;
 mod runtime;
 mod serve;
+mod sockets;
 mod tasks;
 pub mod vendors;
 
 pub use clock::Paused;
 pub use error::{Error, Result};
 pub use hosts::{Applied, Endpoints, Hosts, Installed, Line, Parts};
-pub use internet::{Dns, Net, Reach, SERVICES, Vendors};
+pub use internet::{Connection, Dns, Listener, Net, SERVICES, Vendors};
 pub use machine::Machine;
 pub use nix::{Boot, Files, Nix};
 pub use programs::Programs;

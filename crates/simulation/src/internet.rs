@@ -1,5 +1,5 @@
-//! The network a simulation's kernels reach through `wasi:sockets` ([`Net`], as the
-//! [`kernel::Network`] of each place, [`Reach`]), DNS ([`Dns`]), and
+//! The network a simulation's kernels reach through `wasi:sockets` ([`Net`], as each place sees it,
+//! [`Reach`]), DNS ([`Dns`]), and
 //! the internet's services: the vendors' APIs and the ACME directory, served over TLS and
 //! HTTP/1.1 at [`SERVICES`] ([`Internet`]).
 //!
@@ -17,11 +17,8 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Weak};
 
 use bytes::Bytes;
-use futures::future::BoxFuture;
-use futures::{FutureExt as _, StreamExt as _};
 use http_body_util::{BodyExt as _, Full};
 use hyper_util::rt::TokioIo;
-use kernel::{Connection, Listener};
 use parking_lot::Mutex;
 use rustls::ServerConfig;
 use schema::Name;
@@ -188,6 +185,26 @@ impl Vendor {
     }
 }
 
+/// A socket listening on one address, and the connections it accepts.
+#[derive(Debug)]
+pub struct Listener {
+    /// The address it listens on, with the port the network chose if it was asked for port 0.
+    pub local: SocketAddr,
+    /// Each connection it accepts.
+    pub accepted: mpsc::UnboundedReceiver<Connection>,
+}
+
+/// A connection, accepted or connected.
+#[derive(Debug)]
+pub struct Connection {
+    /// The address of this end.
+    pub local: SocketAddr,
+    /// The address of the peer.
+    pub peer: SocketAddr,
+    /// The bytes it receives and sends.
+    pub io: DuplexStream,
+}
+
 /// The network in memory: each place's addresses and listeners.
 #[derive(Debug, Default)]
 pub struct Net {
@@ -262,13 +279,9 @@ impl Net {
         }
         let (sender, accepted) = mpsc::unbounded_channel();
         at.listeners.insert((ip, port), sender);
-        let accepted = futures::stream::unfold(accepted, |mut accepted| async move {
-            let connection = accepted.recv().await?;
-            Some((Ok(connection), accepted))
-        });
         Ok(Listener {
             local: SocketAddr::new(address.ip(), port),
-            accepted: accepted.boxed(),
+            accepted,
         })
     }
 
@@ -301,10 +314,11 @@ impl Net {
             .and_then(|at| at.listener(address))
             .ok_or_else(refused)?;
         let (near, far) = tokio::io::duplex(BUFFERED);
+        let connection = |local, peer, io| Connection { local, peer, io };
         sender
-            .send(connection(far, address, source))
+            .send(connection(address, source, far))
             .map_err(|_| refused())?;
-        Ok(connection(near, source, address))
+        Ok(connection(source, address, near))
     }
 
     /// Returns the next port a place connects or listens from.
@@ -314,38 +328,13 @@ impl Net {
     }
 }
 
-/// Returns the connection whose end `io` is at `local` and whose peer is at `peer`.
-fn connection(io: DuplexStream, local: SocketAddr, peer: SocketAddr) -> Connection {
-    let (received, sent) = tokio::io::split(io);
-    Connection {
-        local,
-        peer,
-        received: Box::new(received),
-        sent: Box::new(sent),
-    }
-}
-
-/// The network as one place sees it: the [`kernel::Network`] of the kernel of the place, whose
+/// The network as one place sees it, over which the kernel of the place serves `wasi:sockets`. Its
 /// names resolve on the internet ([`Vendors::resolve`]).
 #[derive(Debug, Clone)]
-pub struct Reach {
+pub(crate) struct Reach {
     pub(crate) net: Arc<Net>,
     pub(crate) place: String,
     pub(crate) vendors: Arc<Vendors>,
-}
-
-impl kernel::Network for Reach {
-    fn listen(&self, address: SocketAddr) -> io::Result<Listener> {
-        self.net.listen(&self.place, address)
-    }
-
-    fn connect(&self, address: SocketAddr) -> BoxFuture<'static, io::Result<Connection>> {
-        futures::future::ready(self.net.connect(&self.place, address)).boxed()
-    }
-
-    fn resolve(&self, name: &str) -> BoxFuture<'static, io::Result<Vec<IpAddr>>> {
-        futures::future::ready(self.vendors.resolve(name)).boxed()
-    }
 }
 
 /// The internet's services: each stand-in, at [`SERVICES`] on port 443. An instance created by
@@ -371,7 +360,7 @@ impl Internet {
         let mut listener = listener.expect("the internet's port is free");
         let tls = Arc::new(self.vendors.acme.server(&SERVED));
         tasks.spawn(async move {
-            while let Some(Ok(connection)) = listener.accepted.next().await {
+            while let Some(connection) = listener.accepted.recv().await {
                 if let Some(hosts) = self.hosts.upgrade() {
                     let served = self.clone().connection(connection, Arc::clone(&tls));
                     hosts.tasks().spawn(async move {
@@ -387,8 +376,7 @@ impl Internet {
     /// Serves one connection: TLS, then HTTP/1.1 requests, each answered by the stand-in for its
     /// host.
     async fn connection(self, connection: Connection, tls: Arc<ServerConfig>) {
-        let io = tokio::io::join(connection.received, connection.sent);
-        let Ok(stream) = TlsAcceptor::from(tls).accept(io).await else {
+        let Ok(stream) = TlsAcceptor::from(tls).accept(connection.io).await else {
             return;
         };
         let name = stream.get_ref().1.server_name().unwrap_or_default();
@@ -515,12 +503,7 @@ mod tests {
             Err(io::ErrorKind::ConnectionRefused)
         );
         let connected = net.connect("a", address("127.0.0.1:80")).expect("connects");
-        let accepted = listener
-            .accepted
-            .next()
-            .await
-            .expect("one")
-            .expect("accepted");
+        let accepted = listener.accepted.recv().await.expect("one");
         assert_eq!(
             (accepted.peer, accepted.local),
             (connected.local, connected.peer)
@@ -537,17 +520,12 @@ mod tests {
         let connected = net
             .connect("a", address("198.18.0.2:443"))
             .expect("connects");
-        let accepted = b.accepted.next().await.expect("one").expect("accepted");
+        let accepted = b.accepted.recv().await.expect("one");
         assert_eq!(accepted.peer.ip(), IpAddr::from([198, 18, 0, 1]));
         assert_eq!(connected.peer, address("198.18.0.2:443"));
         net.connect("a", address("203.0.113.9:443"))
             .expect("connects");
-        let elsewhere = internet
-            .accepted
-            .next()
-            .await
-            .expect("one")
-            .expect("accepted");
+        let elsewhere = internet.accepted.recv().await.expect("one");
         assert_eq!(elsewhere.local, address("203.0.113.9:443"));
     }
 
