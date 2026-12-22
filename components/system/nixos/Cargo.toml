@@ -16,6 +16,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 locket.workspace = true
 system.workspace = true
+# The failures of units are published beside the rounds.
+futures.workspace = true
 wit-bindgen.workspace = true
 wasip3.workspace = true
 serde.workspace = true

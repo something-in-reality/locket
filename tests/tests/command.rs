@@ -426,6 +426,7 @@ fn the_plan_shows_every_connection_and_each_providers_changes() {
             + topic locket.certificate.v4: kept 90 days
             + topic locket.declaration.v8: kept forever
             + topic locket.diagnostic.v3: kept 30 days
+            + topic locket.failure.v1: kept 30 days
             + topic locket.status.v5: compacted to the newest event per key
             + topic locket.switch.v4: kept forever
             + bodies: each member's disk
@@ -437,7 +438,7 @@ fn the_plan_shows_every_connection_and_each_providers_changes() {
             + connections google-cloud: wasi:http/client of edge for cloudresourcemanager.googleapis.com, compute.googleapis.com, iam.googleapis.com, oauth2.googleapis.com, storage.googleapis.com
             + connections nix: locket:database/read of database for locket.build.v3; locket:database/write of database for locket.build.v3; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/derive of kernel for nix-cache; locket:nix/peer of nix; wasi:filesystem/preopens of kernel for /
             + connections nix-darwin: locket:database/read of database for locket.switch.v4; locket:database/write of database for locket.switch.v4; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/open of kernel for secrets; locket:key/token of kernel; locket:nix/cache of nix; wasi:filesystem/preopens of kernel for /
-            + connections nixos: locket:database/read of database for locket.switch.v4; locket:database/write of database for locket.switch.v4; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/open of kernel for secrets; locket:key/token of kernel; locket:nix/cache of nix; wasi:filesystem/preopens of kernel for /
+            + connections nixos: locket:database/read of database for locket.failure.v1, locket.switch.v4; locket:database/write of database for locket.failure.v1, locket.switch.v4; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/open of kernel for secrets; locket:key/token of kernel; locket:nix/cache of nix; wasi:filesystem/preopens of kernel for /
             + connections shell: locket:kernel/programs of kernel; locket:key/derive of kernel for ssh-host; wasi:filesystem/preopens of kernel for /, /state
             + connections site: none
             + google-cloud acme: machine cloud aarch64-linux {"zone":"australia-southeast1-b","machine-type":"c4a-standard-1"}

@@ -6,6 +6,7 @@ mod command;
 mod connections;
 mod database;
 mod edge;
+mod failures;
 mod kernel;
 mod r#loop;
 mod providers;

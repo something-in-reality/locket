@@ -407,6 +407,7 @@ events up to an offset, so that a follower declared the primary loses only the e
 | `locket.switch.v4` | A host | A switch's serial, stage and outcome | Forever | `nixos`, `nix-darwin` |
 | `locket.status.v5` | A host | What its kernel runs, and its addresses | Compacted | `kernel` |
 | `locket.diagnostic.v3` | none | A line a component wrote to standard error, and the number of lines dropped before it; the host is the author's | A period | `kernel` |
+| `locket.failure.v1` | A host and its unit | Why a unit failed, how many times since its last event, the last lines it wrote, and the place of its record in the host's journal | A period | `nixos` |
 | `locket.certificate.v4` | A hostname | Its certificate chain | A certificate's lifetime | `edge` on the first edge |
 
 ## Convergence
@@ -432,6 +433,10 @@ checks each signature against the builders' keys. A builder adds what it is sent
 `locket:nix/copy` with `nix copy` too, requiring on each object that is not content-addressed the
 signature of the key the declaration names for the operator's site, which only the command
 derives; so only the operator adds to a builder's store. A builder that is missing an output it recorded builds it again.
+
+**Failures.** systemd records each failure of a unit in the host's journal. Once a minute `nixos` reads the
+records after the last it published, and publishes the newest of each unit with their count, so a unit
+that fails over and over takes one event a minute. `locket status` shows those of the last day.
 
 **Switching.** `nixos` reads the host's current system from the host itself, not from the database;
 fetches the declared system; and switches under a rollback timer, so that a switch that is not
