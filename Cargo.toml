@@ -160,6 +160,7 @@ iroh-base = { version = "1.7", features = ["key"] }
 http = "1"
 http-body = "1"
 http-body-util = "0.1"
+http-serde = "2.1.1"
 hyper = { version = "1.13", default-features = false }
 # The head of an HTTP request, read as hyper reads it: a proxy client's `CONNECT` in `edge`.
 httparse = "1.10"

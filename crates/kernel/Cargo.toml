@@ -28,6 +28,8 @@ blake3.workspace = true
 http.workspace = true
 http-body.workspace = true
 http-body-util.workspace = true
+# The head of an HTTP request or response, as another kernel reads it.
+http-serde.workspace = true
 # A component's randomness, seeded where the kernel's builder is given a seed.
 rand.workspace = true
 # The seed of a kernel given none.

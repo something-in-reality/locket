@@ -11,11 +11,12 @@ use std::sync::Weak;
 use bytes::Bytes;
 use futures::StreamExt as _;
 use futures::stream::BoxStream;
-use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
-use http_body_util::{BodyExt, Full, StreamBody};
+use http::header::HOST;
+use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
+use http_body_util::{BodyExt, Empty, StreamBody};
 use schema::Name;
 use schema::interface::kernel::APPS;
-use schema::wire::{HttpRequestHead, HttpResponseHead};
+use serde::{Deserialize, Serialize};
 use wasmtime::component::{Accessor, Linker, Resource};
 use wasmtime_wasi_http::p3::bindings::http::types::{ErrorCode, Request, Response};
 use wasmtime_wasi_http::{Error, RequestOptions, WasiBody, WasiHttpHooks, WasiHttpView};
@@ -65,13 +66,33 @@ type Sent = Box<
         > + Send,
 >;
 
+/// The head of a request: the values of its message.
+#[derive(Serialize, Deserialize)]
+struct RequestHead {
+    #[serde(with = "http_serde::method")]
+    method: Method,
+    #[serde(with = "http_serde::uri")]
+    uri: Uri,
+    #[serde(with = "http_serde::header_map")]
+    headers: HeaderMap,
+}
+
+/// The head of a response: the values of its message.
+#[derive(Serialize, Deserialize)]
+struct ResponseHead {
+    #[serde(with = "http_serde::status_code")]
+    status: StatusCode,
+    #[serde(with = "http_serde::header_map")]
+    headers: HeaderMap,
+}
+
 /// Returns `request` as a message, with its head as the values and its body as the stream.
 pub(crate) fn message_of(request: HttpRequest) -> Message<Vec<u8>> {
     let (parts, body) = request.into_parts();
-    let head = HttpRequestHead {
-        method: parts.method.to_string(),
-        uri: parts.uri.to_string(),
-        headers: fields(&parts.headers),
+    let head = RequestHead {
+        method: parts.method,
+        uri: parts.uri,
+        headers: parts.headers,
     };
     Message {
         value: schema::encode(&head),
@@ -83,13 +104,12 @@ pub(crate) fn message_of(request: HttpRequest) -> Message<Vec<u8>> {
 ///
 /// # Errors
 ///
-/// Returns [`schema::Error::Reject`] if `message` does not contain a response, or its head more
-/// fields than a header map holds.
+/// Returns [`schema::Error::Reject`] if `message` does not contain a response.
 pub(crate) fn response_of(message: Message<Vec<u8>>) -> schema::Result<HttpResponse> {
-    let status: HttpResponseHead = schema::decode(&message.value)?;
+    let head: ResponseHead = schema::decode(&message.value)?;
     let mut response = http::Response::new(body(message.streams));
-    *response.status_mut() = StatusCode::from_u16(status.status).unwrap_or(StatusCode::BAD_GATEWAY);
-    *response.headers_mut() = header_map(status.headers)?;
+    *response.status_mut() = head.status;
+    *response.headers_mut() = head.headers;
     Ok(response)
 }
 
@@ -104,12 +124,12 @@ pub(crate) async fn serve(
     message: Message<Vec<u8>>,
 ) -> schema::Result<Message<Vec<u8>>> {
     let (parts, body) = jobs.http(request_of(message)?).await.into_parts();
-    let status = HttpResponseHead {
-        status: parts.status.as_u16(),
-        headers: fields(&parts.headers),
+    let head = ResponseHead {
+        status: parts.status,
+        headers: parts.headers,
     };
     Ok(Message {
-        value: schema::encode(&status),
+        value: schema::encode(&head),
         streams: vec![pipe(body)],
     })
 }
@@ -119,38 +139,22 @@ pub(crate) async fn serve(
 ///
 /// # Errors
 ///
-/// Returns [`schema::Error::Reject`] if `message` does not contain a request, or its head, with
-/// its `Host`, more fields than a header map holds.
+/// Returns [`schema::Error::Reject`] if `message` does not contain a request, or its headers have no
+/// room for its `Host`.
 fn request_of(message: Message<Vec<u8>>) -> schema::Result<HttpRequest> {
-    let head: HttpRequestHead = schema::decode(&message.value)?;
-    let mut request = http::Request::new(body(message.streams));
-    *request.method_mut() = head
-        .method
-        .parse()
-        .map_err(|_| schema::Error::Reject(format!("invalid method `{}`", head.method)))?;
-    *request.uri_mut() = head
-        .uri
-        .parse()
-        .map_err(|_| schema::Error::Reject(format!("invalid uri `{}`", head.uri)))?;
-    *request.headers_mut() = header_map(head.headers)?;
-    let authority = request
-        .uri()
-        .authority()
-        .map(|authority| authority.as_str());
-    if let Some(Ok(host)) = authority.map(HeaderValue::from_str)
-        && !request.headers().contains_key(http::header::HOST)
+    let mut head: RequestHead = schema::decode(&message.value)?;
+    if let Some(authority) = head.uri.authority()
+        && !head.headers.contains_key(HOST)
+        && let Ok(host) = HeaderValue::from_str(authority.as_str())
     {
-        let headers = request.headers_mut();
-        headers
-            .try_insert(http::header::HOST, host)
-            .map_err(too_many)?;
+        let inserted = head.headers.try_insert(HOST, host);
+        inserted.map_err(|error| schema::Error::Reject(error.to_string()))?;
     }
+    let mut request = http::Request::new(body(message.streams));
+    *request.method_mut() = head.method;
+    *request.uri_mut() = head.uri;
+    *request.headers_mut() = head.headers;
     Ok(request)
-}
-
-/// Returns the error of a head of more fields than a header map holds.
-fn too_many(_: http::header::MaxSizeReached) -> schema::Error {
-    schema::Error::Reject("too many header fields".to_owned())
 }
 
 /// Returns the bytes of `body` as a pipe, which ends with the body's error if there is one.
@@ -172,31 +176,6 @@ fn body(streams: Vec<BoxStream<'static, schema::Result<Bytes>>>) -> WasiBody {
     StreamBody::new(frames).boxed_unsync()
 }
 
-/// Returns the fields of `headers`, in order.
-fn fields(headers: &HeaderMap) -> Vec<(String, Vec<u8>)> {
-    headers
-        .iter()
-        .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()))
-        .collect()
-}
-
-/// Returns the headers in `fields`, skipping any field that is not a valid header.
-///
-/// # Errors
-///
-/// Returns [`schema::Error::Reject`] if the fields are more than a header map holds.
-fn header_map(fields: Vec<(String, Vec<u8>)>) -> schema::Result<HeaderMap> {
-    let mut headers = HeaderMap::new();
-    for (name, value) in fields {
-        let (Ok(name), Ok(value)) = (HeaderName::try_from(name), HeaderValue::try_from(value))
-        else {
-            continue;
-        };
-        headers.try_append(name, value).map_err(too_many)?;
-    }
-    Ok(headers)
-}
-
 /// Returns a response of `status` with no body.
 pub(crate) fn status(status: StatusCode) -> HttpResponse {
     let mut response = http::Response::new(empty());
@@ -215,9 +194,7 @@ pub(crate) fn failed(error: &wasmtime::Error) -> HttpResponse {
 
 /// Returns an empty body.
 fn empty() -> WasiBody {
-    Full::new(Bytes::new())
-        .map_err(|never| match never {})
-        .boxed_unsync()
+    Empty::new().map_err(|never| match never {}).boxed_unsync()
 }
 
 /// Returns the `wasi:http` error of a request the kernel could not deliver:
@@ -314,38 +291,35 @@ pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> 
 
 #[cfg(test)]
 mod tests {
-    use http::{HeaderMap, HeaderName, HeaderValue};
-    use schema::wire::HttpRequestHead;
+    use std::collections::BTreeMap;
 
-    use super::{header_map, request_of};
+    use super::{message_of, request_of};
+    use crate::Message;
 
-    /// Returns `count` header fields of distinct names.
-    fn fields(count: usize) -> Vec<(String, Vec<u8>)> {
-        (0..count)
-            .map(|field| (format!("x-{field}"), b"v".to_vec()))
-            .collect()
+    /// The headers of a message: the values of each name.
+    type Headers = BTreeMap<String, Vec<Vec<u8>>>;
+
+    /// Returns the message of a `GET` of `http://example.org/` with `headers`.
+    fn message(headers: &Headers) -> Message {
+        Message::from(schema::encode(&("GET", "http://example.org/", headers)))
     }
 
     #[test]
-    fn a_head_of_more_fields_than_a_header_map_holds_is_refused() {
-        let mut full = HeaderMap::new();
-        let held = fields(usize::from(u16::MAX))
-            .into_iter()
-            .take_while(|(name, value)| {
-                let name = HeaderName::try_from(name.as_str()).expect("a name");
-                let value = HeaderValue::from_bytes(value).expect("a value");
-                full.try_append(name, value).is_ok()
-            })
-            .count();
-        let over = header_map(fields(held + 1));
-        assert!(matches!(over, Err(schema::Error::Reject(_))));
-        // The kernel sets `Host` from an absolute-form request's authority: one field more.
-        let head = HttpRequestHead {
-            method: "GET".to_owned(),
-            uri: "http://example.org/".to_owned(),
-            headers: fields(held),
-        };
-        let request = request_of(crate::Message::from(schema::encode(&head)));
-        assert!(matches!(request, Err(schema::Error::Reject(_))));
+    fn a_request_is_carried_as_its_method_uri_and_the_values_of_each_header_and_gains_a_host() {
+        let accept = ("accept".to_owned(), vec![b"a".to_vec(), b"\xff".to_vec()]);
+        let mut headers = Headers::from([accept]);
+        let request = request_of(message(&headers)).expect("a request");
+        headers.insert("host".to_owned(), vec![b"example.org".to_vec()]);
+        assert_eq!(message_of(request).value, message(&headers).value);
+    }
+
+    #[test]
+    fn a_head_that_is_no_requests_is_refused() {
+        let headers = |name: &str, value: &[u8]| Headers::from([(name.into(), vec![value.into()])]);
+        let many = (0..1 << 16).map(|field| (format!("x-{field}"), vec![b"v".to_vec()]));
+        for headers in [headers("a b", b"v"), headers("a", b"\n"), many.collect()] {
+            let request = request_of(message(&headers));
+            assert!(matches!(request, Err(schema::Error::Reject(_))));
+        }
     }
 }
