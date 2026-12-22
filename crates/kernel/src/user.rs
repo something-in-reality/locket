@@ -109,7 +109,8 @@ mod tests {
     /// Returns the kernel of `host` on `network`, under the declaration [`connected`].
     async fn started(network: &net::Network, directory: &tempfile::TempDir, host: Name) -> Kernel {
         let directory = directory.path().join(host.as_str());
-        let kernel = crate::fixture::host(network, &directory, host).native(echo(), |_| Echo::default());
+        let kernel =
+            crate::fixture::host(network, &directory, host).native(echo(), |_| Echo::default());
         let kernel = kernel.start().await.expect("the kernel starts");
         let signed = Envelope::seal(&connected(), &root(0).child(&LOCKET));
         kernel.declare(signed).expect("the declaration applies");
