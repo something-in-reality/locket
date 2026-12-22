@@ -4,7 +4,6 @@
 use std::fmt;
 use std::marker::PhantomData;
 
-use futures::future::BoxFuture;
 use serde::de::DeserializeOwned;
 
 use super::{Conflict, Database, Error, Expected, Page, Position, Put, Record, Start, Table};
@@ -200,14 +199,14 @@ impl<E: Event, D: Database> Topic<E, D> {
 /// The pages of a topic, or of one of its keys, in order: each begins where the one before ended,
 /// so no event is missed and none is read twice.
 ///
-/// The read of a page outlives the call that started it, so a call dropped before it returns loses
-/// nothing, and the next call continues with that page.
+/// A call dropped before it returns ends its read and loses nothing: the next call reads the same
+/// page again. No read is kept between calls: one that nothing polls keeps its place in the queue
+/// of the database's host, and every later request to that host waits behind it.
 pub struct Pages<D> {
     database: D,
     topic: TopicName,
     key: Option<String>,
     start: Start,
-    reading: Option<BoxFuture<'static, Result<Page>>>,
 }
 
 impl<D> fmt::Debug for Pages<D> {
@@ -229,7 +228,6 @@ impl<D: Database> Pages<D> {
             topic,
             key,
             start,
-            reading: None,
         }
     }
 
@@ -241,24 +239,10 @@ impl<D: Database> Pages<D> {
     /// Returns the database's error if it refuses the read, and reads the same page again when
     /// called again.
     pub async fn next(&mut self) -> Result<Page> {
-        let Pages {
-            database,
-            topic,
-            key,
-            start,
-            reading,
-        } = self;
-        let reading = reading.get_or_insert_with(|| {
-            let (database, topic, key, start) =
-                (database.clone(), topic.clone(), key.clone(), *start);
-            Box::pin(async move { database.next(&topic, key.as_deref(), start).await })
-        });
-        let page = reading.await;
-        self.reading = None;
-        if let Ok(page) = &page {
-            self.start = Start::After(page.next);
-        }
-        page
+        let read = (self.database).next(&self.topic, self.key.as_deref(), self.start);
+        let page = read.await?;
+        self.start = Start::After(page.next);
+        Ok(page)
     }
 
     /// Returns each event of the pages up to the last one: from [`Start::All`] or
