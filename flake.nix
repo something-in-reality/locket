@@ -70,6 +70,7 @@
           ./nix/checks.nix
           ./nix/dev.nix
           ./nix/docs.nix
+          ./nix/switching.nix
         ];
         flake = {
           # What a locket's flake applies to its inputs.
