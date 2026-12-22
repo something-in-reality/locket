@@ -1288,7 +1288,12 @@ mod tests {
             interface::sockets::TYPES,
             interface::key::DERIVE,
         ];
-        let connected = |connect: serde_json::Value| using(&imports, "", connect);
+        let connected = |connect| {
+            let mut fixture = using(&imports, "\"key/derive\" = []\n", connect);
+            let flake = fixture.apps.get_mut(&SITE).expect("the app's flake");
+            (flake.definition.nameless).insert(interface::sockets::TYPES);
+            fixture
+        };
         for (import, name) in [
             ("http/client", "api.example.*"),
             ("http/client", "https://api.example.org/"),
@@ -1321,7 +1326,8 @@ mod tests {
         let derive = interface::key::DERIVE;
         let recorded = Name::from_static("recorded");
         let connected = |connect: serde_json::Value| {
-            let mut fixture = using(std::slice::from_ref(&derive), "", connect);
+            let uses = "\"key/derive\" = [\"session\"]\n";
+            let mut fixture = using(std::slice::from_ref(&derive), uses, connect);
             let app = App {
                 hosts: vec![EXETER],
                 hostnames: Vec::new(),

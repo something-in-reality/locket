@@ -22,8 +22,8 @@ use tests::guests::probe::{Fold, WriteStderr};
 use tests::guests::prover::bindings::verify::prover::prover::{Proof, Workload};
 use tests::guests::prover::{Check, Prove};
 use tests::{
-    Exit, HOSTS, PLAIN, RUNS, Sim, VM, app, deploy, each_seed, granted, guested, host, kernel,
-    locket, placed, probed, with_apps,
+    Exit, HOSTS, PLAIN, RUNS, Sim, VERIFIES, VM, app, deploy, each_seed, guested, host, kernel,
+    locket, placed, probed, probing, with_apps,
 };
 use tokio::time::timeout;
 
@@ -111,7 +111,7 @@ async fn started(apps: &[(&str, &str)]) -> (Sim, Placement) {
     (builder.start().await, placed("prover", GUEST))
 }
 
-/// Starts the canonical locket with the app `run` on `guest`, granted its directory.
+/// Starts the canonical locket with the app `run` on `guest`, connected for its directory.
 async fn running() -> Sim {
     let sim =
         Sim::builder(with_apps(locket(), &[("run", &[GUEST])])).app("github:test/run", "run", RUNS);
@@ -145,7 +145,7 @@ fn a_sender_is_admitted_only_where_placed_on_its_host() {
             .insert(Name::from_static("verifier"), app([CLOUD], []));
         let sim = Sim::builder(locket)
             .app(PROVER, "prover", PLAIN)
-            .app("github:test/verifier", "verifier", PLAIN)
+            .app("github:test/verifier", "verifier", VERIFIES)
             .start()
             .await;
         let prover = placed("prover", GUEST);
@@ -611,7 +611,7 @@ fn a_line_on_standard_error_is_a_diagnostic() {
 fn lines_written_faster_than_the_database_takes_them_are_dropped_and_counted_in_the_next_diagnostic()
  {
     each_seed(async || {
-        let (sim, probe) = probed(locket(), GUEST, PLAIN).await;
+        let (sim, probe) = probed(locket(), GUEST, &probing("")).await;
         let operator = sim.operator();
         let written = 1024;
         let flood = WriteStderr {
@@ -756,7 +756,7 @@ fn a_message_and_its_streams_cross_iroh_whole() {
 fn a_component_folds_a_topic_as_the_kernel_does() {
     each_seed(async || {
         let topic = Certificate::TOPIC;
-        let reads = granted(&format!("topics = {{ \"{topic}\" = \"read\" }}"));
+        let reads = probing(&format!("\"database/read\" = [\"{topic}\"]"));
         let (sim, probe) = probed(locket(), CLOUD, &reads).await;
         let certificates = sim.operator().topic::<Certificate>();
         let certificate = |name: &str, chain: &str| Certificate {

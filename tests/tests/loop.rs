@@ -21,8 +21,8 @@ use tests::guests::prover::Check;
 use tests::guests::prover::bindings::verify::prover::prover::Proof;
 use tests::vendors::{Failing, PROJECT, Vendor as _};
 use tests::{
-    EPOCH, Exit, Fault, Op, PLAIN, Reached, Sim, Workload, app, deploy, each_seed, installed,
-    locket,
+    EPOCH, Exit, Fault, Op, PLAIN, Reached, Sim, VERIFIES, Workload, app, deploy, each_seed,
+    installed, locket,
 };
 
 #[test]
@@ -69,7 +69,7 @@ fn a_request_answers_the_same_on_this_host_or_another() {
             .insert(Name::from_static("client"), app([GUEST], []));
         let sim = Sim::builder(locket)
             .app("github:test/prover", "prover", PLAIN)
-            .app("github:test/client", "verifier", PLAIN)
+            .app("github:test/client", "verifier", VERIFIES)
             .start()
             .await;
         let placed = |component: &str, host| Placement {

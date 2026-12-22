@@ -19,15 +19,23 @@ pub const HOSTS: [Name; 3] = [LAPTOP, GUEST, CLOUD];
 /// The `component.toml` of an app that configures only its memory.
 pub const PLAIN: &str = "memory = \"64 MiB\"\n";
 
-/// The `component.toml` of the guest `run`, granted its directory.
+/// The `component.toml` of the guest `run`, connected for its directory.
 pub const RUNS: &str = r#"
 memory = "64 MiB"
 
-[grants]
-state = true
+[connect]
+"filesystem/preopens" = ["/state"]
 "#;
 
-/// The flake of the guest `probe`, which tries each import governed by a grant.
+/// The `component.toml` of the guest `verifier`, connected to `prover`.
+pub const VERIFIES: &str = r#"
+memory = "64 MiB"
+
+[connect]
+"prover/prover" = ["*"]
+"#;
+
+/// The flake of the guest `probe`, which calls each import that a connection limits.
 pub const PROBE: &str = "github:test/probe";
 
 /// The guest of `laptop` in [`guested`].
@@ -46,11 +54,21 @@ pub fn placed(component: &str, host: Name) -> Placement {
     }
 }
 
-/// Returns the `component.toml` of an app that configures its memory as [`PLAIN`] does, with
-/// `grants` as the lines of its `[grants]` table.
+/// Returns the `component.toml` of the guest `probe`, connected as `connect`, the lines of its
+/// `[connect]` table, says. It lists each other import of locket's with no name.
 #[must_use]
-pub fn granted(grants: &str) -> String {
-    format!("{PLAIN}\n[grants]\n{grants}\n")
+pub fn probing(connect: &str) -> String {
+    let imports = [
+        "database/read",
+        "database/write",
+        "key/derive",
+        "key/open",
+        "key/token",
+    ];
+    let unused = imports.map(|import| format!("\"{import}\" = "));
+    let unused = unused.iter().filter(|line| !connect.contains(&**line));
+    let unused: String = unused.map(|line| format!("{line}[]\n")).collect();
+    format!("{PLAIN}\n[connect]\n{unused}{connect}\n")
 }
 
 /// Returns `locket` with each app of `apps`, given as its name and its hosts.
