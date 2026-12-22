@@ -1,0 +1,31 @@
+[package]
+name = "login"
+description = "Getting into a machine: a program run in a session of its user's own"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The call, its caller, and the users the declaration gives the host.
+schema.workspace = true
+# The kernel that runs it as a native component, and the host's programs.
+kernel.workspace = true
+wasmtime.workspace = true
+bytes.workspace = true
+futures.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "rt", "sync"] }
+# A program's output as a stream of chunks, its input as a reader, and a task aborted when dropped.
+tokio-util = { workspace = true, features = ["io", "rt"] }
+tracing.workspace = true
+
+[dev-dependencies]
+# The kernel of a host, in the example that registers the login.
+identity.workspace = true
+net.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }

@@ -421,7 +421,7 @@ mod tests {
 
         fn handle(
             &self,
-            _: schema::Principal,
+            _: schema::Caller,
             _: &schema::Interface,
             function: &str,
             _: Message,
@@ -444,7 +444,7 @@ mod tests {
                             hash: Hash::of(&body),
                             size: u64::try_from(body.len()).expect("a body's size fits a u64"),
                         }),
-                        author: schema::Principal::Operator,
+                        author: schema::Caller::Operator,
                         time: 0,
                     };
                     let items = [Item::Event(event), Item::Bookmark(Offset::from(1))];

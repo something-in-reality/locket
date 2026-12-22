@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use crate::connection::{Connections, Names};
 use crate::declaration::{Component, Envelope, Instance, Source, World};
-use crate::interface::{database, http};
+use crate::interface::{self, database, http};
 use crate::kernel::{Diagnostic, Status};
 use crate::{Event, Interface, Name, TopicName};
 
@@ -20,12 +20,16 @@ pub const KERNEL: Name = Name::from_static("kernel");
 /// a host with the role `replica`, and a client of the primary on any other.
 pub const DATABASE: Name = Name::from_static("database");
 
-/// Returns each native component by name, as a declaration lists it: on `hosts` and at the
-/// operator's site, with its world and connections.
+/// The way into a host, on every host: it runs the host's own login.
+pub const LOGIN: Name = Name::from_static("login");
+
+/// Returns each native component by name, as a declaration lists it, with its world and
+/// connections: on `hosts`, and at the operator's site but for [`LOGIN`].
 ///
 /// The kernel reads [`Envelope::TOPIC`] and [`Status::TOPIC`], publishes [`Status::TOPIC`] and
 /// [`Diagnostic::TOPIC`], and sends requests to the `wasi:http/handler` of each of `apps`. Each
-/// instance of the database calls the others through `locket:database/peer`.
+/// instance of the database calls the others through `locket:database/peer`. The login runs any
+/// program of its host.
 ///
 /// # Panics
 ///
@@ -57,9 +61,15 @@ pub fn components(hosts: &[Name], apps: &[Name]) -> BTreeMap<Name, Component> {
         kernels = kernels.with(http::HANDLER, app.clone(), [Names::ALL]);
     }
     let peers = Connections::default().with(database::PEER, DATABASE, [Names::ALL]);
+    let host = Connections::default().with(interface::kernel::PROGRAMS, KERNEL, [Names::ALL]);
+    let login = Component {
+        operator: false,
+        ..component(login(), host)
+    };
     BTreeMap::from([
         (KERNEL, component(kernel(), kernels)),
         (DATABASE, component(database(), peers)),
+        (LOGIN, login),
     ])
 }
 

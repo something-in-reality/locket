@@ -11,6 +11,7 @@
 //! that declaration; once every host runs it, the command deploys the files as `locket deploy
 //! --yes` does. [`Ran`] is what followed.
 
+use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -38,7 +39,7 @@ use crate::line::{Line, Mark};
 use crate::observation::{Observation, certificates};
 use crate::operator::{self, HANDED, Local, Within, hand};
 use crate::watch;
-use crate::{Address, Exit, Machine, Operator, Simulated, Terminal, report};
+use crate::{Address, Attached, Exit, Machine, Operator, Simulated, Terminal, report};
 
 /// The seed of every run.
 const SEED: u64 = 1;
@@ -612,5 +613,13 @@ impl Terminal for Nobody {
 
     fn is_terminal(&self) -> bool {
         false
+    }
+
+    fn attach(&self) -> io::Result<Attached> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn raw(&self) -> io::Result<Box<dyn Any + Send>> {
+        Err(io::ErrorKind::Unsupported.into())
     }
 }

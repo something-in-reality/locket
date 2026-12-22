@@ -30,7 +30,7 @@ use parking_lot::Mutex;
 use schema::database::{Conflict, Database as _, Expected, Offset, Put, Topic};
 use schema::declaration::{Component, Declaration, Envelope, Signed};
 use schema::kernel::{Declare, Declared};
-use schema::{Event as _, Name, Principal, Transient as _};
+use schema::{Caller, Event as _, Name, Transient as _};
 use schema::{Request, native};
 use simulation::vendors::Read;
 
@@ -69,7 +69,7 @@ const OBSERVED: &str = "observed";
 pub(crate) struct Within {
     /// The directory passed with `-C`, as typed. `deploy` and `diff` read the locket's files
     /// from it (otherwise from the working directory), or from the nearest directory above
-    /// that contains them. `status`, `logs` and `ssh` read the files from it if it is given,
+    /// that contains them. `status` and `logs` read the files from it if it is given,
     /// otherwise this machine's host file, as the host's system installs it.
     named: Option<PathBuf>,
     /// The working directory, which a relative `named` is resolved against.
@@ -128,7 +128,7 @@ impl Within {
         Directory::read(&directory, lockets, locket)
     }
 
-    /// Returns the address `status`, `logs` and `ssh` use to reach the locket `locket`: from the
+    /// Returns the address `status` and `logs` use to reach the locket `locket`: from the
     /// locket's files if `-C` is given, otherwise from `machine`'s host file.
     ///
     /// # Errors
@@ -417,7 +417,7 @@ impl Local {
 
     /// Returns the database as the operator accesses it.
     pub(crate) fn database(&self) -> database::Client {
-        self.database.client(Principal::Operator)
+        self.database.client(Caller::Operator)
     }
 }
 

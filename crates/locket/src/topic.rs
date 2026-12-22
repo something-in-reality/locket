@@ -9,7 +9,7 @@ use std::task::{Context, Poll, ready};
 
 use futures::Stream;
 use schema::database::{Body, Conflict, Expected, Hash, Item, Offset, Put, Record, Start};
-use schema::{ParseError, Placement, Principal, Site, TopicName};
+use schema::{Caller, ParseError, Placement, Site, TopicName};
 use wit_bindgen::{FutureReader, FutureWriter, StreamReader, StreamWriter};
 
 use crate::bindings::{wit_future, wit_stream};
@@ -273,14 +273,18 @@ fn item_of(topic: &TopicName, item: read::Item) -> schema::Result<Item> {
         read::Item::Event(event) => event,
     };
     let author = match event.author {
-        types::Principal::Component(placement) => Principal::Component(Placement {
+        types::Caller::Component(placement) => Caller::Component(Placement {
             component: placement.component.parse()?,
             site: match placement.site {
                 types::Site::Host(host) => Site::Host(host.parse()?),
                 types::Site::Operator => Site::Operator,
             },
         }),
-        types::Principal::Operator => Principal::Operator,
+        types::Caller::Operator => Caller::Operator,
+        types::Caller::User(types::User { user, host }) => Caller::User {
+            user: user.parse()?,
+            host: host.parse()?,
+        },
     };
     let body = match event.body {
         Some(body) => Some(Body {
@@ -317,7 +321,7 @@ mod tests {
     use super::*;
 
     /// Returns an event by `author` at `seconds`, as yielded by `locket:database`.
-    fn event(author: types::Principal, seconds: i64, hash: Vec<u8>) -> read::Item {
+    fn event(author: types::Caller, seconds: i64, hash: Vec<u8>) -> read::Item {
         read::Item::Event(types::Event {
             offset: 3,
             key: None,
@@ -336,7 +340,7 @@ mod tests {
         let hash = Hash::of(b"a");
         let read = item_of(
             &Status::TOPIC,
-            event(types::Principal::Operator, 2, hash.0.to_vec()),
+            event(types::Caller::Operator, 2, hash.0.to_vec()),
         );
         let read = read.expect("an event");
         let Item::Event(record) = read else {
@@ -345,13 +349,13 @@ mod tests {
         let body = Some(Body { hash, size: 1 });
         assert_eq!(
             (record.author, record.body, record.time),
-            (Principal::Operator, body, 2250)
+            (Caller::Operator, body, 2250)
         );
     }
 
     #[test]
     fn an_event_whose_author_body_or_time_does_not_parse_is_refused() {
-        let unnamed = types::Principal::Component(types::Placement {
+        let unnamed = types::Caller::Component(types::Placement {
             component: "Not a name".to_owned(),
             site: types::Site::Host("cloud".to_owned()),
         });
@@ -360,15 +364,12 @@ mod tests {
             item_of(&Status::TOPIC, event(unnamed, 2, hash())),
             item_of(
                 &Status::TOPIC,
-                event(types::Principal::Operator, 2, vec![0; 31]),
+                event(types::Caller::Operator, 2, vec![0; 31]),
             ),
+            item_of(&Status::TOPIC, event(types::Caller::Operator, -1, hash())),
             item_of(
                 &Status::TOPIC,
-                event(types::Principal::Operator, -1, hash()),
-            ),
-            item_of(
-                &Status::TOPIC,
-                event(types::Principal::Operator, i64::MAX, hash()),
+                event(types::Caller::Operator, i64::MAX, hash()),
             ),
         ];
         for read in refused {

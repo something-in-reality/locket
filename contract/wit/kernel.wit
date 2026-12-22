@@ -19,8 +19,7 @@ interface types {
         user(user),
     }
 
-    /// A user on a host, such as `alice@laptop`: whatever runs as that user there. `root` is the
-    /// host's own system.
+    /// A user on a host, such as `alice@laptop`: whatever runs as that user there.
     record user {
         user: string,
         host: string,
@@ -34,40 +33,23 @@ interface types {
 
     /// Bytes, and how their stream ended.
     type contents = tuple<stream<u8>, future<result<_, error>>>;
-}
-
-/// The programs of the host. What a program does is the host's to limit, not the kernel's: a
-/// component connected for any program can do anything the host's user can.
-interface programs {
-    use types.{error, contents};
 
     /// How a program ended.
     variant exit {
         exited(u8),
         signaled(u8),
     }
+}
+
+/// The programs of the host. What a program does is the host's to limit, not the kernel's: a
+/// component connected for any program can do anything the host's user can.
+interface programs {
+    use types.{error, exit};
 
     record command {
         arguments: list<string>,
         environment: list<tuple<string, string>>,
         directory: option<string>,
-        /// The terminal it runs on, which is then its input, its output and its errors.
-        screen: option<screen>,
-    }
-
-    /// How large a terminal is, in characters.
-    record size {
-        columns: u16,
-        rows: u16,
-    }
-
-    /// A terminal for a program to run on.
-    record screen {
-        /// What it understands, as `TERM` names it.
-        kind: string,
-        size: size,
-        /// Each size it takes from then on.
-        sizes: stream<size>,
     }
 
     /// Runs `program`, found on the host's path, with `stdin`; returns its output, its errors and how it

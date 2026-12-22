@@ -59,6 +59,9 @@ pub enum Error {
     /// A host's platform has no builder, so its system is not built.
     #[error("no builder for the platform of `{0}`")]
     Unbuildable(Name),
+    /// A host lists `root` as a user, whom no one calls as.
+    #[error("`{0}` lists `root` as a user")]
+    Root(Name),
     /// The locket has apps but no builder.
     #[error("apps are configured but no host has the role `builder`")]
     NoBuilder,
@@ -76,7 +79,7 @@ pub enum Error {
     #[error("app name `{0}` is reserved for a component of locket")]
     Reserved(Name),
     /// A host has the name of the operator's site, [`OPERATOR`](schema::OPERATOR), which a
-    /// principal's text and the seeds of the operator's components use.
+    /// caller's text and the seeds of the operator's components use.
     #[error("host name `{0}` is reserved for the operator's site")]
     ReservedHost(Name),
     /// An app's `component.toml` specifies where it runs; for an app, only the locket's file

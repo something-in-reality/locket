@@ -4,7 +4,8 @@
 //! A program runs with the environment specified by the command and the kernel's `PATH`. Its
 //! standard input is read from the component's stream, and its standard output, standard error
 //! and exit status are returned as two streams and a future. Native code reads a program's
-//! standard output as one stream that ends with how the program ended ([`Process::output`]).
+//! standard output as one stream that ends with how the program ended ([`Process::output`]), and
+//! runs one on a terminal of its own ([`Proc::show`]).
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -19,10 +20,13 @@ use futures::stream::BoxStream;
 use futures::{FutureExt as _, StreamExt as _, TryStreamExt as _, stream};
 use schema::interface::kernel::PROGRAMS;
 use schema::kernel::Exit;
+use schema::login::Size;
 use schema::nix::{LINES, tail};
 use schema::{Error, Transient, native};
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader};
 use tokio_util::io::ReaderStream;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::AbortOnDropHandle;
 use wasmtime::AsContextMut;
 use wasmtime::component::{Accessor, FutureReader, HasData, Linker, StreamReader};
 
@@ -52,11 +56,56 @@ pub trait Proc: Send + Sync + 'static {
     /// Returns an error if the program fails to start, for example because it is not found or
     /// not executable.
     fn spawn(&self, command: Command) -> io::Result<Process>;
+
+    /// Starts `command` on a terminal of its own, `screen`, in a session that the terminal
+    /// controls.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if no terminal opens, or the program fails to start.
+    fn show(&self, command: Command, screen: Screen) -> io::Result<Shown>;
 }
 
 impl<P: Proc + ?Sized> Proc for Arc<P> {
     fn spawn(&self, command: Command) -> io::Result<Process> {
         (**self).spawn(command)
+    }
+
+    fn show(&self, command: Command, screen: Screen) -> io::Result<Shown> {
+        (**self).show(command, screen)
+    }
+}
+
+/// The terminal that a program runs on.
+pub struct Screen {
+    /// Its size as the program starts.
+    pub size: Size,
+    /// Each size it takes from then on.
+    pub sizes: BoxStream<'static, Size>,
+    /// What is typed on it. The terminal stays once this ends.
+    pub input: BoxStream<'static, schema::Result<Bytes>>,
+}
+
+impl fmt::Debug for Screen {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Screen")
+            .field("size", &self.size)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A program started on a terminal.
+pub struct Shown {
+    /// What is written on the terminal, until the program has ended. Dropping it closes the
+    /// terminal, which hangs up what still runs on it.
+    pub output: BoxStream<'static, schema::Result<Bytes>>,
+    /// How the program ended, once it ends.
+    pub status: BoxFuture<'static, io::Result<Exit>>,
+}
+
+impl fmt::Debug for Shown {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Shown").finish_non_exhaustive()
     }
 }
 
@@ -280,6 +329,82 @@ impl Proc for SystemProc {
             status: Box::pin(async move { child.wait().await.and_then(exit) }),
         })
     }
+
+    fn show(&self, command: Command, screen: Screen) -> io::Result<Shown> {
+        let (pty, pts) = pty_process::open().map_err(io::Error::other)?;
+        pty.resize(sized(screen.size)).map_err(io::Error::other)?;
+        let mut process = pty_process::Command::new(&command.program)
+            .args(&command.arguments)
+            .env_clear()
+            .envs(command.environment);
+        if let Some(path) = std::env::var_os("PATH") {
+            process = process.env("PATH", path);
+        }
+        if let Some(directory) = &command.directory {
+            process = process.current_dir(directory);
+        }
+        let mut child = process.spawn(pts).map_err(io::Error::other)?;
+        let (read, write) = pty.into_split();
+        let ended = CancellationToken::new();
+        let status = tokio::spawn({
+            let ended = ended.clone().drop_guard();
+            async move {
+                let _ended = ended;
+                child.wait().await.and_then(exit)
+            }
+        });
+        Ok(Shown {
+            output: shown(read, ended, typed(write, screen)),
+            status: Box::pin(async move { status.await.map_err(io::Error::other)? }),
+        })
+    }
+}
+
+/// Returns `size` as a terminal takes it.
+fn sized(size: Size) -> pty_process::Size {
+    pty_process::Size::new(size.rows, size.columns)
+}
+
+/// Writes what is typed on `screen` to its terminal `pty`, which takes each size, until both end.
+async fn typed(mut pty: pty_process::OwnedWritePty, screen: Screen) {
+    let (mut sizes, mut input) = (screen.sizes.fuse(), screen.input.fuse());
+    loop {
+        // A terminal that is closed fails both, and its output has ended.
+        tokio::select! {
+            Some(size) = sizes.next() => drop(pty.resize(sized(size))),
+            Some(Ok(chunk)) = input.next() => drop(pty.write_all(&chunk).await),
+            else => return,
+        }
+    }
+}
+
+/// Returns what is written on the terminal `pty`, which is closed once the stream is dropped, and
+/// `typing` with it. The stream ends once the program has `ended` and nothing is left to read, as
+/// another program that runs on the terminal keeps it open; or once no program does, which Linux
+/// says with the error `EIO`.
+fn shown(
+    pty: pty_process::OwnedReadPty,
+    ended: CancellationToken,
+    typing: impl Future<Output = ()> + Send + 'static,
+) -> BoxStream<'static, schema::Result<Bytes>> {
+    let typing = AbortOnDropHandle::new(tokio::spawn(typing));
+    let state = (ReaderStream::new(pty), ended, typing);
+    let output = stream::unfold(state, |(mut read, ended, typing)| async move {
+        let chunk = tokio::select! {
+            biased;
+            chunk = read.next() => chunk?,
+            () = ended.cancelled() => return None,
+        };
+        let closed = Some(rustix::io::Errno::IO.raw_os_error());
+        match chunk {
+            Err(error) if error.raw_os_error() == closed => None,
+            chunk => Some((
+                chunk.map_err(|error| Error::Retry(error.to_string())),
+                (read, ended, typing),
+            )),
+        }
+    });
+    Box::pin(output)
 }
 
 /// Returns how the process that ended with `status` ended: its exit status, or the signal that
@@ -445,6 +570,65 @@ mod tests {
         let chunks: Vec<_> = output.collect().await;
         let read: schema::Result<Vec<Bytes>> = chunks.into_iter().collect();
         assert_eq!(read.map(|chunks| chunks.concat()), Ok(bytes));
+    }
+
+    /// Returns the terminal of a program, of 40 columns and 10 rows, on which `input` is typed.
+    fn screen(input: BoxStream<'static, schema::Result<Bytes>>) -> Screen {
+        Screen {
+            size: Size {
+                columns: 40,
+                rows: 10,
+            },
+            sizes: stream::pending().boxed(),
+            input,
+        }
+    }
+
+    /// Returns `script`, run by the shell.
+    fn script(script: &str) -> Command {
+        Command {
+            program: "/bin/sh".to_owned(),
+            arguments: vec!["-c".to_owned(), script.to_owned()],
+            environment: Vec::new(),
+            directory: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_program_on_a_screen_has_its_size_what_is_typed_and_its_own_exit() {
+        let typed = stream::iter([Ok(Bytes::from_static(b"word\n"))]).chain(stream::pending());
+        let mut screen = screen(typed.boxed());
+        let (resize, sizes) = futures::channel::mpsc::unbounded();
+        screen.sizes = sizes.boxed();
+        let told = "stty size; read -r word; echo \"<$word>\"; \
+                    until [ \"$(stty size)\" = '20 80' ]; do sleep 0.01; done; exit 7";
+        let shown = SystemProc.show(script(told), screen).expect("it starts");
+        let mut output = shown.output;
+        let mut read = Vec::new();
+        while !read.ends_with(b"<word>\r\n") {
+            let chunk = output.next().await.expect("more output");
+            read.extend_from_slice(&chunk.expect("a chunk"));
+        }
+        assert!(read.starts_with(b"10 40\r\n") || read.starts_with(b"word\r\n10 40\r\n"));
+        let larger = Size {
+            columns: 80,
+            rows: 20,
+        };
+        resize.unbounded_send(larger).expect("the terminal is open");
+        assert_eq!(output.next().await, None);
+        assert_eq!(shown.status.await.ok(), Some(Exit::Exited(7)));
+    }
+
+    #[tokio::test]
+    async fn dropping_the_output_of_a_program_on_a_screen_hangs_it_up() {
+        let waiting = script("echo ready; sleep 60");
+        let shown = SystemProc.show(waiting, screen(stream::pending().boxed()));
+        let mut shown = shown.expect("it starts");
+        let ready = shown.output.next().await.expect("output").expect("a chunk");
+        assert_eq!(&ready[..], b"ready\r\n");
+        drop(shown.output);
+        // SIGHUP.
+        assert_eq!(shown.status.await.ok(), Some(Exit::Signaled(1)));
     }
 
     #[tokio::test]
