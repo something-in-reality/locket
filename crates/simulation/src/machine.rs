@@ -108,6 +108,12 @@ const OPTIONS: [&str; 7] = [
 /// The service target of nix-darwin's activation job.
 const JOB: &str = "system/org.nixos.locket-activate";
 
+/// How long launchd takes to start nix-darwin's activation job.
+const STARTS: Duration = Duration::from_secs(1);
+
+/// How long nix-darwin's activation job runs.
+const RUNS: Duration = Duration::from_secs(20);
+
 /// The file in [`LOGS`] that nix-darwin's activation job writes its output to.
 const OUTPUT: &str = "activate.log";
 
@@ -177,6 +183,17 @@ enum Said {
     Skipped,
 }
 
+/// What launchd says of nix-darwin's activation job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Job {
+    /// It does not run. Its last run since the boot, if there was one, exited with this status.
+    Ended(Option<u8>),
+    /// Its process is there, and is not the job's program yet, for [`STARTS`].
+    Starting,
+    /// It runs, for [`RUNS`].
+    Running,
+}
+
 /// What systemd-boot's count says of a boot entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mark {
@@ -211,8 +228,9 @@ struct Inner {
     counted: Option<usize>,
     /// The check of the current boot, until it is confirmed.
     check: Option<AbortOnDropHandle<()>>,
-    /// The exit status of the last run of nix-darwin's activation job.
-    exited: Option<u8>,
+    /// nix-darwin's activation job, and its run while there is one.
+    job: Job,
+    run: Option<AbortOnDropHandle<()>>,
     /// Whether the machine was told to reboot and has not booted since.
     rebooting: bool,
     /// Whether the first boot of the newest entry fails, and falls back to the entry before.
@@ -281,7 +299,8 @@ impl Machine {
             timer: None,
             counted: None,
             check: None,
-            exited: None,
+            job: Job::Ended(None),
+            run: None,
             rebooting: false,
             failing_boots: false,
             nixos,
@@ -553,23 +572,22 @@ impl Machine {
             ("systemd-run", _) => self.transient(&mut inner, words)?,
             ("journalctl", words) => journal(&inner.journal, words),
             ("launchctl", ["kickstart", JOB]) => {
-                if inner.failing {
-                    written(&root.join(LOGS).join(OUTPUT))?;
-                    inner.exited = Some(1);
-                } else {
-                    let profile = inner.state.profile.clone();
-                    inner.state.current = profile.clone();
-                    activated(&mut inner, profile);
-                    inner.exited = Some(0);
+                if let Job::Ended(_) = inner.job {
+                    inner.job = Job::Starting;
+                    let run = activate(Arc::downgrade(&self.inner));
+                    inner.run = Some(AbortOnDropHandle::new(tokio::spawn(run)));
                 }
                 Output::ok(String::new())
             }
             ("launchctl", ["print", JOB]) => {
-                let code = inner
-                    .exited
-                    .map_or("(never exited)".to_owned(), |code| code.to_string());
+                let (state, exited) = match inner.job {
+                    Job::Ended(status) => ("not running", status),
+                    Job::Starting => ("xpcproxy\n\tpid = 1", None),
+                    Job::Running => ("running\n\tpid = 1", None),
+                };
+                let exited = exited.map_or("(never exited)".to_owned(), |code| code.to_string());
                 Output::ok(format!(
-                    "{JOB} = {{\n\tstate = not running\n\tlast exit code = {code}\n}}\n"
+                    "{JOB} = {{\n\tstate = {state}\n\tlast exit code = {exited}\n}}\n"
                 ))
             }
             (program, words) => {
@@ -764,6 +782,30 @@ fn activated(inner: &mut Inner, system: StorePath) {
     inner.ops.push(Op::Activated(system));
 }
 
+/// Runs nix-darwin's activation job, which goes on where the machine's kernel is stopped. A run whose
+/// output cannot be written fails.
+async fn activate(machine: Weak<Mutex<Inner>>) {
+    tokio::time::sleep(STARTS).await;
+    if let Some(inner) = machine.upgrade() {
+        inner.lock().job = Job::Running;
+    }
+    tokio::time::sleep(RUNS).await;
+    let Some(inner) = machine.upgrade() else {
+        return;
+    };
+    let mut inner = inner.lock();
+    let status = if inner.failing {
+        let _ = written(&inner.root.join(LOGS).join(OUTPUT));
+        1
+    } else {
+        let profile = inner.state.profile.clone();
+        inner.state.current = profile.clone();
+        activated(&mut inner, profile);
+        0
+    };
+    inner.job = Job::Ended(Some(status));
+}
+
 /// Returns the entry of `entries` that systemd-boot picks, and uses its try: the newest that has a try
 /// left or is marked good, or the newest of all where there is none.
 fn picked(entries: &mut [(StorePath, Mark)]) -> usize {
@@ -801,6 +843,7 @@ fn booted(inner: &mut Inner) -> io::Result<()> {
     }
     inner.timer = None;
     inner.activation = Activation::Inactive;
+    (inner.job, inner.run) = (Job::Ended(None), None);
     removed(&inner.root.join(CONFIRMED))?;
     inner.state.boots += 1;
     inner.state.boot_id = boot_id(inner.state.boots);

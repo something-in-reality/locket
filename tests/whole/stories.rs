@@ -212,7 +212,7 @@ fn a_bad_deploy_is_undone() {
         deploys(life, 0).await?;
         let good = life.world.files();
         let runs = |host: &str| life.world.seen(host).map(|seen| seen.runs);
-        for host in [VM, CLOUD] {
+        for host in [VM, CLOUD, LAPTOP] {
             life.tell(format!("a configuration of {host} does not build"));
             life.world.break_build(host, 2);
             life.world.edit(|files| files.host(host).revision = 2).await;
@@ -233,6 +233,14 @@ fn a_bad_deploy_is_undone() {
             life.world.edit(|files| *files = good.clone()).await;
             deploys(life, 0).await?;
             in_the_end(life).await?;
+
+            life.tell(format!("the configuration of {host} is repaired"));
+            life.world.edit(|files| files.host(host).revision = 3).await;
+            deploys(life, 0).await?;
+            assert_eq!(runs(host), Some(Some(3)), "`{host}` runs what was deployed");
+            in_the_end(life).await?;
+            life.world.edit(|files| *files = good.clone()).await;
+            deploys(life, 0).await?;
         }
         Ok(())
     });

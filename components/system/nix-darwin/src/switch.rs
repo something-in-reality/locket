@@ -45,15 +45,16 @@ pub(crate) fn next(need: &Need, systems: &Systems) -> Option<Act> {
     }
 }
 
-/// Returns the state of the job described by the `launchctl print` output `printed`: failed where
-/// its last run exited with a nonzero status, with that status as the reason.
+/// Returns the state of the job described by the `launchctl print` output `printed`: active while it has
+/// a process, which launchd starts before it says that the job is running, and failed where its last run
+/// exited with a nonzero status, with that status as the reason.
 pub(crate) fn job(printed: &str) -> Unit {
     let property = |name: &str| {
         printed
             .lines()
             .find_map(|line| line.trim().strip_prefix(name)?.strip_prefix(" = "))
     };
-    if property("state") == Some("running") {
+    if property("pid").is_some() {
         return Unit::Active;
     }
     let exited = property("last exit code");
@@ -123,7 +124,12 @@ mod tests {
                 "system/{LABEL} = {{\n\tstate = {state}\n\tlast exit code = {code}\n}}\n"
             ))
         };
-        assert_eq!(read("running", "(never exited)"), Unit::Active);
+        // Right after its first start, a job is not yet `running`.
+        for state in ["xpcproxy\n\tpid = 70", "running\n\tpid = 70"] {
+            for code in ["(never exited)", "0", "1"] {
+                assert_eq!(read(state, code), Unit::Active, "{state}, {code}");
+            }
+        }
         assert_eq!(read("not running", "(never exited)"), Unit::Inactive);
         assert_eq!(read("not running", "0"), Unit::Inactive);
         let failed = Unit::Failed("exit code 1".to_owned());
