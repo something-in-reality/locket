@@ -87,7 +87,29 @@ impl Observed {
             let statuses = Topic::<Status, _>::from(locketd.clone()).follow().await?;
             Ok::<_, Error>((things, statuses))
         };
-        match tokio::time::timeout(patience, read).await {
+        let body = schema::encode(declaration);
+        let makers = running.hosts.keys().flat_map(|host| {
+            let makers = running.makers(host);
+            makers.map(move |maker| (host, maker))
+        });
+        let looks = makers.map(async |(host, maker)| {
+            let look = Look {
+                declaration: body.clone(),
+            };
+            let looked = locketd.ask(Some(maker), Some(host), Message::from(look));
+            let why = match tokio::time::timeout(patience, looked).await {
+                Ok(Ok(found)) => return Ok((host, maker, found.value)),
+                Ok(Err(error)) => error.to_string(),
+                Err(_) => "no answer".to_owned(),
+            };
+            Err(Line::note(format!(
+                "{maker} on {host} cannot say what is there now, so this takes what it last found: {why}"
+            )))
+        });
+        // Both at once, since a maker may need the database to look.
+        let read = tokio::time::timeout(patience, read);
+        let (read, looked) = futures::join!(read, futures::future::join_all(looks));
+        match read {
             Ok(Ok((things, statuses))) => {
                 let things = things.table().iter();
                 let things = things.filter_map(|(_, thing)| thing.value.clone());
@@ -108,26 +130,7 @@ impl Observed {
                 observed.notes.push(Line::warning(text));
             }
         }
-        let body = schema::encode(declaration);
-        let makers = running.hosts.keys().flat_map(|host| {
-            let makers = running.makers(host);
-            makers.map(move |maker| (host, maker))
-        });
-        let looks = makers.map(async |(host, maker)| {
-            let look = Look {
-                declaration: body.clone(),
-            };
-            let looked = locketd.ask(Some(maker), Some(host), Message::from(look));
-            let why = match tokio::time::timeout(patience, looked).await {
-                Ok(Ok(found)) => return Ok((host, maker, found.value)),
-                Ok(Err(error)) => error.to_string(),
-                Err(_) => "no answer".to_owned(),
-            };
-            Err(Line::note(format!(
-                "{maker} on {host} cannot say what is there now, so this takes what it last found: {why}"
-            )))
-        });
-        for looked in futures::future::join_all(looks).await {
+        for looked in looked {
             match looked {
                 Ok((host, maker, found)) => {
                     let found = found.iter().filter_map(|it| schema::decode(it).ok());
