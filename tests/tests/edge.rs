@@ -238,6 +238,35 @@ fn a_raw_port_is_carried_to_its_hosts_port_behind_a_proxy_header() {
 }
 
 #[test]
+fn the_edge_serves_its_ports_while_the_database_on_its_host_does_not_open() {
+    each_seed(async || {
+        let modules = vec![served(CLOUD, MAIL, 25, 10025, Tls::Raw)];
+        let sim = serving(installed(), modules).await;
+        for name in [HOSTNAME, MAIL] {
+            certified(&sim, &name).await;
+        }
+        let issued = sim.acme().issued().len();
+        let cloud = sim.host(&CLOUD);
+        cloud.stop().await;
+        // The file of the events is a directory, so the database cannot open it.
+        let events = cloud.directories().state.join("database/events");
+        std::fs::remove_file(&events).expect("the events are removed");
+        std::fs::create_dir(&events).expect("a directory is in their place");
+        cloud.start().await;
+        let (mut backend, mut client) = {
+            let (cloud, mail) = (CLOUD, MAIL);
+            tokio::join!(sim.backend(&cloud, 10025), sim.tcp(&mail, 25))
+        };
+        client.write(b"EHLO").await;
+        carries(&header(&mut backend).await, &client);
+        // Nor does it order a name again, whose certificate the database may hold.
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert_eq!(sim.acme().issued().len(), issued);
+        assert!(events.is_dir());
+    });
+}
+
+#[test]
 fn a_modules_hostname_on_another_host_is_carried_there() {
     each_seed(async || {
         let modules = vec![served(GUEST, MAIL, 25, 10025, Tls::Raw)];

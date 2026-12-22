@@ -12,9 +12,11 @@
 //!
 //! **Certificates.** The edge orders each hostname's certificate over
 //! ACME and publishes its chain on `locket.certificate.v1`; each key is derived from the locket's
-//! key by the command and sealed to the hosts that use it, as the item `key:<hostname>`. Every
+//! key by the command and sealed to the hosts that use it, as the item `key:<hostname>`. The edge
+//! serves a chain as soon as it is issued, and stores it until the database has it (`orders`). Every
 //! instance follows the topic: the edge serves each chain whose key it holds, and the host whose
-//! modules serve a hostname writes its key and chain to files for them (`certificates`).
+//! modules serve a hostname writes its key and chain to files for them (`certificates`). The
+//! declaration is served whether the topic can be read or not.
 //!
 //! **Out.** It exports `wasi:http/client`, to which the kernel links every component's
 //! `wasi:http/client`, having admitted each request by the caller's connection. It resolves the
@@ -39,6 +41,7 @@ pub mod fuzz;
 mod hello;
 mod inbound;
 mod io;
+mod orders;
 mod out;
 mod proxy;
 mod refusal;

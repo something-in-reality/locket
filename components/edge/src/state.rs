@@ -70,8 +70,8 @@ pub(crate) fn served() -> Option<Arc<Served>> {
 }
 
 /// Serves `served` from now on.
-pub(crate) fn serve(served: Served) {
-    *SERVED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(served));
+pub(crate) fn serve(served: Arc<Served>) {
+    *SERVED.lock().unwrap_or_else(PoisonError::into_inner) = Some(served);
 }
 
 /// Replaces the certified keys with `certified`.
