@@ -1,5 +1,6 @@
 //! What locket guarantees, a function each, which returns why it does not hold.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use crate::files::{ALICE, App, BOB, CLOUD, Files, LAPTOP, RELAY, SPARE, VM};
@@ -32,6 +33,7 @@ pub(crate) async fn at_any_moment(life: &Life) -> Result<(), Broken> {
     each!(life:
         no_host_goes_back_to_an_older_declaration,
         a_host_follows_only_what_the_owner_deployed,
+        nothing_outside_the_hosts_changes_but_by_a_deploy,
         a_host_runs_what_is_declared_or_what_it_ran_before,
         nobody_gets_in_where_they_are_not_listed,
         a_name_that_no_file_declares_is_not_served,
@@ -95,6 +97,7 @@ async fn no_host_goes_back_to_an_older_declaration(life: &Life) -> Result<(), St
     Ok(())
 }
 
+/// Its first files, which are the first of all, are a host's own: no other follows them.
 async fn a_host_follows_only_what_the_owner_deployed(life: &Life) -> Result<(), String> {
     for host in life.world.followed().into_keys() {
         let seen = life.world.seen(&host).and_then(|seen| seen.follows);
@@ -108,8 +111,34 @@ async fn a_host_follows_only_what_the_owner_deployed(life: &Life) -> Result<(), 
                 ..files
             } == said
         });
-        holds(deployed, || {
+        let first = serial == 1 && life.world.first(&host).as_ref() == Some(&said);
+        holds(deployed || first, || {
             format!("`{host}` follows {serial}, which nobody deployed: {said:?}")
+        })?;
+    }
+    Ok(())
+}
+
+/// Whatever a host was installed with since, what is outside was in files that somebody deployed.
+async fn nothing_outside_the_hosts_changes_but_by_a_deploy(life: &Life) -> Result<(), String> {
+    let deployed = life.deployed.borrow().clone();
+    let made = life.world.made();
+    // The address is that of a machine, which is not in the files.
+    let mut known = vec![World::by_hand()];
+    known.extend(deployed.iter().flat_map(|files| records(files, "")));
+    for found in made.records.iter().map(|record| unquoted(record)) {
+        let same = |known: &String| match known.strip_suffix("\"\"") {
+            Some(address) => found.starts_with(address),
+            None => found == *known,
+        };
+        holds(known.iter().any(same), || {
+            format!("nobody deployed `{found}`")
+        })?;
+    }
+    for guest in made.guests {
+        let known = |files: &Files| files.hosts.contains_key(&guest);
+        holds(deployed.iter().any(known), || {
+            format!("nobody deployed the guest `{guest}`")
         })?;
     }
     Ok(())
@@ -308,30 +337,30 @@ async fn a_removed_app_is_not_served(life: &Life) -> Result<(), String> {
     Ok(())
 }
 
-async fn the_zone_has_what_is_declared_and_no_more(life: &Life) -> Result<(), String> {
-    let files = life.world.files();
-    let mut declared = vec![World::by_hand()];
-    let address = life.world.address();
+/// Returns the records that `files` declare, where the cloud has `address`.
+fn records(files: &Files, address: &str) -> Vec<String> {
     let names = files.apps.keys().map(|app| App::hostname(app));
     let names = names.chain(files.backups.then(|| RELAY.to_owned()));
-    let mut ports: Vec<String> = files.ports.keys().map(|(name, _)| name.clone()).collect();
-    ports.dedup();
-    let names = names.chain(ports);
-    declared.extend(names.map(|name| record("A", &name, &address)));
-    declared.extend(
-        files
-            .records
-            .iter()
-            .map(|(name, text)| record("TXT", name, text)),
-    );
+    let ports: BTreeSet<String> = files.ports.keys().map(|(name, _)| name.clone()).collect();
+    let addresses = names.chain(ports).map(|name| record("A", &name, address));
+    let texts = files.records.iter();
+    let texts = texts.map(|(name, text)| record("TXT", name, text));
+    addresses.chain(texts).collect()
+}
+
+/// Returns `record` without the quotes in which Cloudflare keeps a text.
+fn unquoted(record: &str) -> String {
+    record.replace("\\\"", "")
+}
+
+async fn the_zone_has_what_is_declared_and_no_more(life: &Life) -> Result<(), String> {
+    let mut declared = records(&life.world.files(), &life.world.address());
+    declared.push(World::by_hand());
     declared.sort();
     let mut found = Vec::new();
     let right = async || {
-        found = life.world.made().records;
-        for record in &mut found {
-            // Cloudflare keeps a text in quotes.
-            *record = record.replace("\\\"", "");
-        }
+        let made = life.world.made().records;
+        found = made.iter().map(|record| unquoted(record)).collect();
         found.sort();
         (found == declared).then_some(())
     };

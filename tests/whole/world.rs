@@ -82,6 +82,8 @@ pub(crate) struct World {
     files: Evaluated,
     /// Each host's configurations that do not build.
     broken: RefCell<BTreeSet<(String, u32)>>,
+    /// The files that each machine was last installed with.
+    first: RefCell<BTreeMap<String, Files>>,
     /// Each declaration that a host has followed, by its serial.
     declarations: RefCell<BTreeMap<u64, Declaration>>,
     hosts: Arc<Hosts>,
@@ -192,6 +194,7 @@ impl World {
             files,
             broken: RefCell::default(),
             declarations: RefCell::default(),
+            first: RefCell::default(),
             hosts,
             network,
             directory,
@@ -211,6 +214,12 @@ impl World {
     }
 
     // The files.
+
+    /// Returns the files that `host` was last installed with, but for bob's secret: its first ones, which
+    /// it runs until another host hands it what is deployed.
+    pub(crate) fn first(&self, host: &str) -> Option<Files> {
+        self.first.borrow().get(host).cloned()
+    }
 
     /// Returns the files.
     pub(crate) fn files(&self) -> Files {
@@ -691,6 +700,11 @@ impl World {
     /// Writes the first files of `host` to its empty disk, as a person who installs it does, and
     /// turns it on.
     async fn install(&self, host: &str) {
+        let written = Files {
+            secret: None,
+            ..self.files()
+        };
+        self.first.borrow_mut().insert(host.to_owned(), written);
         let first = self.directory.path().join("first").join(host);
         drop(std::fs::remove_dir_all(&first));
         let written = self.command.credential(host, &first).await;

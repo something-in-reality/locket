@@ -156,8 +156,18 @@ fn a_host_that_loses_its_disk() {
             .await;
         deploys(life, 0).await?;
         for host in [VM, LAPTOP, CLOUD] {
-            life.tell(format!("{host} loses its disk"));
+            life.tell(format!(
+                "{host} loses its disk while the files have changes that nobody deployed"
+            ));
+            let edit = |files: &mut Files| {
+                let text = format!("of {host}");
+                files.records.insert("mail.example.org".to_owned(), text);
+                files.hosts.insert(SPARE.to_owned(), Host::new());
+            };
+            life.world.edit(edit).await;
             life.lose(host).await;
+            at_any_moment(life).await?;
+            life.pass(Duration::from_secs(60 * 60)).await;
             at_any_moment(life).await?;
             deploys(life, 0).await?;
             in_the_end(life).await?;
