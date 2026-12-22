@@ -5,10 +5,9 @@ Read `locket.nix` first, then `wit/`.
 
 | File | What it holds |
 |---|---|
-| [`locket.nix`](locket.nix) | A whole locket: every word a locket's file has |
-| [`options.nix`](options.nix) | The options that file is checked against |
+| [`locket.nix`](locket.nix) | A whole locket: every word a person writes. `nix/options` checks it |
 | [`wit/kernel.wit`](wit/kernel.wit) | The types every interface shares, and the host's programs |
-| [`wit/deps/terminal.wit`](wit/deps/terminal.wit) | Running a program as a user, on a terminal or not |
+| [`wit/deps/login.wit`](wit/deps/login.wit) | Getting into a machine: a shell, or a program run as a user |
 | [`wit/deps/database.wit`](wit/deps/database.wit) | Reading and writing events |
 | [`key.wit`](../crates/locket/wit/deps/key.wit) | Derived secrets, sealed secrets, and tokens |
 | [`connection.rs`](../crates/schema/src/connection.rs) | Who may call what: the one rule |
@@ -22,14 +21,23 @@ last of them.
 ## The rule
 
 A caller calls an interface of a component only if the declaration connects the two, and only with
-the names the connection lists. The caller is a component on a host or a
-user on a host; the host's own system is its user `root`.
+the names the connection lists. The caller is a component on a host or a user on a host.
 
-The kernel checks this before the call arrives, so the component that answers checks nothing. A call
+A user of a host acts for the locket's owner, so each has the same connections, which the release
+fixes: `login`, and reading the database. The file lists each host's users by name.
+
+The kernel checks this before the call arrives, so the component that answers checks nothing. (`login`
+knows one more rule, because it is what a login means: the host has the user who calls.) A call
 takes the name it is limited by as its first argument: a topic, a secret, an audience, a program. A
 call that takes no name needs the connection `*`, which is every call. A connection with no names
 admits nothing. `http/client` is connected for whole authorities or for `*`: a prefix such as
 `api.example.*` also begins `api.example.org.elsewhere.net`.
+
+A person writes no connection. A component's world says which interfaces it calls, and its
+`component.toml` the names its world cannot: another component's topics, a program, a web address.
+The topics it defines, its own secrets, its own directory and itself on another host need no line.
+The manifest makes the connections from those, and `locket diff` shows each one that is new, which
+is where a person agrees.
 
 This replaces the grants, the routes, the roles, the topic modes, the rule that an app may not have
 some grants, and the operator's exemption from all of them.
@@ -41,32 +49,55 @@ some grants, and the operator's exemption from all of them.
 | `edge` | the network; its own directory; `key/open` for certificates; writes `locket.certificate.*` |
 | `builder` | any program; writes `locket.build.*` |
 | `nixos`, `nix-darwin` | any program and file; writes `locket.switch.*` and `locket.failure.*` |
-| `terminal` | the host's login program |
+| `login` | the host's login program |
 | `cloudflare`, `github`, `google-cloud` | `http/client` for that vendor's addresses; `key/open` for its token |
+| `hypervisor` | the program `hypervisor` |
 | any maker | reads and writes `locket.thing.v1` |
-| an app | what its owner lists, and nothing else |
+| an app | its own topics, secrets and directory, and what its `component.toml` lists |
 
 A component connected for any program can do anything its host's user can. The connection says so in
 one place; it does not pretend to confine it.
 
+## Where each component runs
+
+| Component | Hosts |
+|---|---|
+| `kernel`, `edge`, and what switches the host's system | every host; the internet reaches the locket at the host `edge` names |
+| `database`, `builder` | the host the file names; a host of another platform builds its own system |
+| `cloudflare`, `github`, `google-cloud` | the builder's, each where its vendor has an account |
+| `hypervisor` | the Mac that a machine names |
+| an app | the host the file names |
+
+## How a machine is made
+
+A machine is an image, a credential, and joining, whoever makes it. The command has nix build the image
+of the machine's platform and derives the host's credential from the key. The vendor's provider makes the
+machine with both, through `locket:infrastructure/machine`, and the machine boots and joins. A cloud's
+provider asks the cloud; `hypervisor` runs the Mac's own, on the Mac that the machine names.
+
 ## How a machine is reached
 
-A shell is a call, `run` of `locket:terminal/terminal`, and so is one program run for git or rsync.
+A shell is a call, `run` of `locket:login/login`, and so is one program run there.
 There is no SSH, no key of a user's and no list of people.
 
 A program asks its own host's `locketd`, over a Unix socket. The kernel of the operating system says
 which user is asking, so `locketd` calls on as `alice@laptop`, exactly as it calls for a component. A
 host can vouch only for the users that the declaration gives it.
 
-`terminal` is a component of the release, on every host. It has no login code: it runs the host's own,
-through `locket:kernel/programs`, on a terminal that the kernel opens. Who may log in as whom is a
-connection: `"terminal" = [ "alice@vm" ]`. What a user leaves running outlives the terminal, as after any
-login.
+A user is the same person on every host: `alice@laptop` logs in as `alice`, to a host that lists
+them too, and as nobody else. The call names no user: the kernel of the host that answers tells
+`login` who is calling.
 
-`locket run <host> [program]` is what a person types. Without a program it is a shell. Git and rsync
-take it as their remote command.
+`login` is on every host. It has no login code: it runs the host's own, on a terminal that the kernel
+opens. What a user leaves running outlives the terminal, as after any login.
 
-The locket's own key is a secret like any other. It signs declarations.
+`locket run <host> [program]` is what a person types. Without a program it is a shell.
+
+No user logs in as `root`: that is `sudo`, once there. The locket's own key does, with
+`locket run --recover <host>`, as the way back in to a host whose declaration is old, broken or missing.
+So `login` is native, as the database is: `locketd` answers it before it has read a declaration.
+
+The locket's own key is a secret like any other. It signs declarations, and it recovers a host.
 
 ## Files and builds
 
@@ -129,4 +160,4 @@ already installed. Known answers in `identity` pin all three.
 - `the_release_calls_what_it_lists_and_nothing_else` holds the answers that the model of 2.0.0 gave
   for every call its components could make, and expects them of the connections.
 - `each_call_of_the_contract_takes_the_name_its_connection_limits_first` reads `wit/`.
-- `nix/checks.nix` evaluates `locket.nix` with `options.nix`.
+- `nix/checks.nix` evaluates `locket.nix`.

@@ -6,7 +6,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use schema::database::{Hash, Item, Offset, Put, Start};
-use schema::{Name, Placement, Principal, Site, TopicName, native};
+use schema::{Caller, Name, Placement, Site, TopicName, native};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -21,9 +21,9 @@ use crate::store::{Appended, Epoch, View};
 /// The longest the primary waits for a follower to answer which offset it holds.
 const ANSWER: Duration = Duration::from_secs(5);
 
-/// Returns the principal the database's own events are authored by: `database` on `host`.
-pub(crate) fn author(host: &Name) -> Principal {
-    Principal::Component(Placement {
+/// Returns the caller the database's own events are authored by: `database` on `host`.
+pub(crate) fn author(host: &Name) -> Caller {
+    Caller::Component(Placement {
         component: native::DATABASE,
         site: Site::Host(host.clone()),
     })
@@ -87,7 +87,7 @@ impl Member {
     /// Returns the errors of [`admit::append`], and the bodies' and the store's own.
     pub(crate) async fn append(
         &self,
-        author: Principal,
+        author: Caller,
         topic: &TopicName,
         batch: Vec<Put<Contents>>,
         stored: &watch::Sender<()>,
@@ -132,7 +132,7 @@ impl Member {
     /// Returns the errors of [`admit::subscribe`].
     pub(crate) fn subscribe(
         self: &Arc<Self>,
-        author: Principal,
+        author: Caller,
         topic: TopicName,
         key: Option<String>,
         start: Start,
@@ -164,7 +164,7 @@ impl Member {
     /// hold the body.
     pub(crate) async fn read(
         &self,
-        author: Principal,
+        author: Caller,
         topic: &TopicName,
         hash: Hash,
     ) -> Result<Contents> {
@@ -310,7 +310,7 @@ fn judge(follower: &Name, follow: &Follow, upto: Offset, own: Option<Epoch>) -> 
 /// A subscription the primary serves.
 struct Subscription {
     member: Weak<Member>,
-    author: Principal,
+    author: Caller,
     topic: TopicName,
     key: Option<String>,
     start: Start,

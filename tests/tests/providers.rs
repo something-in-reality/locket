@@ -144,7 +144,9 @@ fn what_someone_changes_of_what_the_files_configure_is_changed_back_without_a_de
             zone.settings.insert("ssl".to_owned(), json!(value));
         };
         set(&mut sim.cloudflare(), "off");
-        sim.cloudflare().records.retain(|record| record["type"] != "A");
+        sim.cloudflare()
+            .records
+            .retain(|record| record["type"] != "A");
         sim.github().owner().repositories.clear();
         tokio::time::sleep(LOOKED).await;
         assert_eq!(sim.cloudflare().things(), things);

@@ -6,7 +6,7 @@ use std::assert_matches;
 use std::time::Duration;
 
 use http::Method;
-use manifest::{Bucket, Locket, Role};
+use manifest::{Bucket, Locket};
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use schema::database::Record;
@@ -37,7 +37,7 @@ fn relayed() -> Locket {
 /// Returns [`installed`] with a second app, `mirror`, at the hostname of `site`.
 fn twice() -> Locket {
     let mut locket = installed();
-    let mirror = app([CLOUD], [HOSTNAME]);
+    let mirror = app(CLOUD, [HOSTNAME]);
     locket.apps.insert(Name::from_static("mirror"), mirror);
     locket
 }
@@ -171,12 +171,7 @@ fn a_refusal_changes_nothing() {
 fn a_deploy_without_a_terminal_needs_yes() {
     each_seed(async || {
         let sim = Sim::builder(locket()).undeclared().start().await;
-        let shown = sim
-            .run(Verb::Deploy {
-                locket: None,
-                yes: false,
-            })
-            .await;
+        let shown = sim.run(Verb::Deploy { yes: false }).await;
         assert_matches!(shown.exit, Err(Refusal::Unasked));
     });
 }
@@ -187,12 +182,7 @@ fn a_deploy_the_person_declines_changes_nothing() {
         let sim = unconsented().await;
         let started = outside(&sim).await;
         sim.type_line("n");
-        let shown = sim
-            .run(Verb::Deploy {
-                locket: None,
-                yes: false,
-            })
-            .await;
+        let shown = sim.run(Verb::Deploy { yes: false }).await;
         assert_matches!(shown.exit, Err(Refusal::Cancelled));
         tokio::time::sleep(Duration::from_secs(60)).await;
         assert_eq!(outside(&sim).await, started);
@@ -234,12 +224,7 @@ fn a_first_deploy_hands_each_host_the_declaration() {
 #[test]
 fn a_missed_first_hand_is_recovered() {
     each_seed(async || {
-        let mut logs = locket();
-        for builder in [LAPTOP, GUEST] {
-            let host = logs.hosts.get_mut(&builder).expect("a builder");
-            host.roles.insert(Role::Replica);
-        }
-        let sim = Sim::builder(logs).undeclared().start().await;
+        let sim = Sim::builder(locket()).undeclared().start().await;
         for host in [LAPTOP, GUEST] {
             sim.host(&host).stop().await;
         }
@@ -362,26 +347,6 @@ fn a_deploy_reserves_its_serial_before_it_hands_any_host_its_declaration() {
 }
 
 #[test]
-fn a_deploy_that_declares_another_primary_reserves_its_serial_with_the_running_one() {
-    each_seed(async || {
-        let mut replicated = locket();
-        let guest = replicated.hosts.get_mut(&GUEST).expect("guest");
-        guest.roles.insert(Role::Replica);
-        let sim = Sim::new(replicated).await;
-        sim.configure(|locket| {
-            let guest = &mut locket.hosts.get_mut(&GUEST).expect("guest").roles;
-            guest.remove(&Role::Replica);
-            guest.insert(Role::Database);
-            let cloud = &mut locket.hosts.get_mut(&CLOUD).expect("cloud").roles;
-            cloud.remove(&Role::Database);
-        });
-        let promoted = sim.run(deploy()).await;
-        assert_matches!(promoted.exit, Ok(Exit::Converged), "{}", promoted.text);
-        assert_eq!(sim.declaration().database, GUEST);
-    });
-}
-
-#[test]
 fn the_command_learns_from_the_hosts_a_declaration_handed_to_them_alone() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
@@ -405,22 +370,20 @@ fn the_plan_shows_every_connection_and_each_providers_changes() {
         let shown = sim.run(diff()).await;
         assert_matches!(shown.exit, Ok(Exit::Converged));
         expect![[r#"
-            warning: `nix` reaches its hosts' programs or files: it can do anything its hosts can
+            warning: `builder` reaches its hosts' programs or files: it can do anything its hosts can
             warning: `nix-darwin` reaches its hosts' programs or files: it can do anything its hosts can
             warning: `nixos` reaches its hosts' programs or files: it can do anything its hosts can
-            warning: `shell` reaches its hosts' programs or files: it can do anything its hosts can
             + host cloud: aarch64-linux on google-cloud acme {"machine-type":"c4a-standard-1","zone":"australia-southeast1-b"}
             + host guest: aarch64-linux
             + host laptop: aarch64-darwin
+            + component builder: on guest, laptop
             + component cloudflare: at the operator's site
             + component database: on cloud, guest, laptop and at the operator's site
             + component edge: on cloud, guest, laptop and at the operator's site
             + component google-cloud: at the operator's site
             + component kernel: on cloud, guest, laptop and at the operator's site
-            + component nix: on guest, laptop
             + component nix-darwin: on laptop
             + component nixos: on cloud, guest
-            + component shell: on cloud, guest, laptop
             + component site: on cloud
             + topic locket.build.v3: kept 30 days
             + topic locket.certificate.v4: kept 90 days
@@ -433,13 +396,12 @@ fn the_plan_shows_every_connection_and_each_providers_changes() {
             + builders: guest (aarch64-linux), laptop (aarch64-darwin)
             + database: cloud
             + edges: cloud
+            + connections builder: locket:database/read of database for locket.build.v3; locket:database/write of database for locket.build.v3; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/derive of kernel for nix-cache; locket:nix/peer of builder; wasi:filesystem/preopens of kernel for /
             + connections cloudflare: wasi:http/client of edge for api.cloudflare.com
             + connections edge: locket:database/read of database for locket.certificate.v4; locket:database/write of database for locket.certificate.v4; locket:edge/edge of edge; locket:kernel/apps of kernel; locket:kernel/host of kernel; locket:key/derive of kernel for egress/*; locket:key/open of kernel for account-key, key:*; wasi:filesystem/preopens of kernel for /state; wasi:sockets/ip-name-lookup of kernel; wasi:sockets/types of kernel
             + connections google-cloud: wasi:http/client of edge for cloudresourcemanager.googleapis.com, compute.googleapis.com, iam.googleapis.com, oauth2.googleapis.com, storage.googleapis.com
-            + connections nix: locket:database/read of database for locket.build.v3; locket:database/write of database for locket.build.v3; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/derive of kernel for nix-cache; locket:nix/peer of nix; wasi:filesystem/preopens of kernel for /
-            + connections nix-darwin: locket:database/read of database for locket.switch.v4; locket:database/write of database for locket.switch.v4; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/open of kernel for secrets; locket:key/token of kernel; locket:nix/cache of nix; wasi:filesystem/preopens of kernel for /
-            + connections nixos: locket:database/read of database for locket.failure.v1, locket.switch.v4; locket:database/write of database for locket.failure.v1, locket.switch.v4; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/open of kernel for secrets; locket:key/token of kernel; locket:nix/cache of nix; wasi:filesystem/preopens of kernel for /
-            + connections shell: locket:kernel/programs of kernel; locket:key/derive of kernel for ssh-host; wasi:filesystem/preopens of kernel for /, /state
+            + connections nix-darwin: locket:database/read of database for locket.switch.v4; locket:database/write of database for locket.switch.v4; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/open of kernel for secrets; locket:key/token of kernel; locket:nix/cache of builder; wasi:filesystem/preopens of kernel for /
+            + connections nixos: locket:database/read of database for locket.failure.v1, locket.switch.v4; locket:database/write of database for locket.failure.v1, locket.switch.v4; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/open of kernel for secrets; locket:key/token of kernel; locket:nix/cache of builder; wasi:filesystem/preopens of kernel for /
             + connections site: none
             + google-cloud acme: machine cloud aarch64-linux {"zone":"australia-southeast1-b","machine-type":"c4a-standard-1"}
             + cloudflare example.org: example.org (planned after the hosts receive the declaration)
@@ -467,7 +429,6 @@ fn status_shows_each_hosts_serial_and_components() {
             sim.ended::<Switch>(&host, 1).await;
         }
         let status = Verb::Status {
-            locket: None,
             watch: false,
             long: false,
         };
@@ -475,9 +436,9 @@ fn status_shows_each_hosts_serial_and_components() {
         assert_matches!(shown.exit, Ok(Exit::Converged));
         expect![[r#"
             HOST    VERSION  SERIAL  RUNNING
-            cloud   x.y.z    1       6/6
-            guest   x.y.z    1       6/6
-            laptop  x.y.z    1       6/6
+            cloud   x.y.z    1       5/5
+            guest   x.y.z    1       5/5
+            laptop  x.y.z    1       5/5
         "#]]
         .assert_eq(&shown.text.replace(identity::VERSION, "x.y.z"));
     });
@@ -504,18 +465,18 @@ fn a_macs_guest_is_created_when_the_mac_switches_and_then_receives_the_declarati
     });
 }
 
-/// Returns [`guested`] with [`VM`] a replica of the database.
-fn replicated() -> Locket {
-    let mut locket = guested();
-    let vm = locket.hosts.get_mut(&VM).expect("vm");
-    vm.roles.insert(Role::Replica);
-    locket
+/// Returns [`guested`] with the database on [`VM`].
+fn storing() -> Locket {
+    Locket {
+        database: Some(VM),
+        ..guested()
+    }
 }
 
 #[test]
-fn a_first_deploy_is_refused_before_anything_changes_while_a_replica_is_an_uncreated_guest() {
+fn a_first_deploy_is_refused_before_anything_changes_while_the_databases_guest_does_not_respond() {
     each_seed(async || {
-        let sim = Sim::builder(replicated()).undeclared().start().await;
+        let sim = Sim::builder(storing()).undeclared().start().await;
         let shown = sim.run(deploy()).await;
         assert_matches!(
             shown.exit,
@@ -529,9 +490,9 @@ fn a_first_deploy_is_refused_before_anything_changes_while_a_replica_is_an_uncre
 }
 
 #[test]
-fn a_first_deploy_whose_replica_is_a_guest_converges_once_the_guest_runs() {
+fn a_first_deploy_whose_database_is_on_a_guest_converges_once_the_guest_runs() {
     each_seed(async || {
-        let sim = Sim::builder(replicated()).undeclared().start().await;
+        let sim = Sim::builder(storing()).undeclared().start().await;
         sim.host(&VM).start().await;
         sim.deploy().await;
         let declared = sim.host(&VM).declaration();

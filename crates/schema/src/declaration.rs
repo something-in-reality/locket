@@ -10,8 +10,10 @@
 //! it has stored.
 //!
 //! A component's [`World`] lists the interfaces it imports and exports, and its [`Connections`]
-//! the component that answers each import, with the names it may be called with. Every kernel
-//! decides by [`Declaration::admits`] alone whether a principal may make a call.
+//! the component that answers each import, with the names it may be called with. A user of a host has
+//! the connections that every user has ([`Declaration::users`]), unless the host is an edge, which
+//! faces the internet. Every kernel decides by [`Declaration::admits`] alone whether a caller may
+//! make a call.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -28,8 +30,8 @@ use crate::database::{Hash, Put};
 use crate::dns::Record;
 use crate::edge::Destination;
 use crate::{
-    Event, Hostname, Interface, Name, ParseError, Principal, Result, Retention, Site, TopicName,
-    nix,
+    Caller, Event, Hostname, Interface, Name, ParseError, Result, Retention, Site, TopicName,
+    UserName, nix,
 };
 
 /// The format of the [`Declaration`] this crate reads and writes: the `format` of each
@@ -233,24 +235,24 @@ pub struct Declaration {
     pub serial: u64,
     /// Each host, by name.
     pub hosts: BTreeMap<Name, Host>,
-    /// The host with the role `database`, the database's primary: it appends every event.
+    /// The host of the database, its primary: it appends every event.
     pub database: Name,
-    /// The hosts with the role `replica`, the database's followers: each stores every event and
-    /// body of the primary, and can be declared the primary in its place.
+    /// The database's followers: each stores every event and body of the primary, and can be
+    /// declared the primary in its place.
     pub replicas: Vec<Name>,
     /// The bucket in which the database keeps bodies, or `None` to keep them on the disk of each
-    /// host with the role `database` or `replica`.
+    /// host that stores the database.
     pub bucket: Option<Bucket>,
-    /// The builders, in the order listed in the locket's file. The first builder of a platform
-    /// realises each derivation for that platform ([`Declaration::builds`]).
+    /// The builders: the locket's builder, then each host of a platform it does not build, which
+    /// builds its own system. The first builder of a platform realises each derivation for that
+    /// platform ([`Declaration::builds`]).
     pub builders: Vec<Builder>,
     /// The public key with which the command signs each store object it adds to a builder's
     /// store through `locket:nix/copy`, which accepts no other: the key that `kernel`, the
     /// command, derives at the operator's site for
     /// [`NIX_CACHE`](identity::NIX_CACHE), named `<locket>-operator`.
     pub operator_key: nix::narinfo::CacheKey,
-    /// The edges, in order: the hosts with the role `edge`, which the locket's hostnames point to
-    /// and on which `edge` listens on the public ports ([`edge::Table`](crate::edge::Table)). The
+    /// The edges, in order: the hosts that the locket's hostnames point to and on which `edge` listens on the public ports ([`edge::Table`](crate::edge::Table)). The
     /// first one orders the certificates ([`edge::orderer`](crate::edge::orderer)).
     pub edges: Vec<Name>,
     /// What the locket's file configures of each account of a vendor, by the component of the vendor's
@@ -261,16 +263,17 @@ pub struct Declaration {
     pub components: BTreeMap<Name, Component>,
     /// Each topic, with its retention.
     pub topics: BTreeMap<TopicName, Retention>,
+    /// What a program that runs as a user of a host ([`Host::users`]) may call, unless the host is
+    /// an edge.
+    pub users: Connections,
 }
 
-/// A host with the role `builder`, the platforms it builds, and the key that signs what it
-/// serves.
+/// A host that builds, the platforms it builds, and the key that signs what it serves.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Builder {
     /// The host.
     pub host: Name,
-    /// The platforms it builds: its own, or another whose builds nix's remote builders perform
-    /// for it, as a Mac's `nix.linux-builder` does.
+    /// The platforms it builds.
     pub platforms: BTreeSet<Platform>,
     /// The public key of its binary cache, which signs each narinfo it serves through
     /// `locket:nix/cache`: the key that the component exporting it derives for
@@ -314,6 +317,8 @@ pub struct Host {
     /// `locket.egress` configures them for its system: each unit, by its name, with the
     /// destinations it may reach.
     pub egress: BTreeMap<Name, BTreeSet<Destination>>,
+    /// The users of the host, each of whom acts for the locket's owner where the host is no edge.
+    pub users: BTreeSet<UserName>,
 }
 
 /// How the edge forwards a public port of a hostname to a port of the host that serves it.
@@ -726,34 +731,56 @@ impl Declaration {
         makers.map(|(name, _)| name)
     }
 
-    /// Checks a call by `principal` of `interface` of the component `target`, with `name` as its
+    /// Checks a call by `caller` of `interface` of the component `target`, with `name` as its
     /// first argument if that is a string.
     ///
     /// The operator, the command, may make any call. A component may make it if the declaration
-    /// assigns the component to its site and its connections admit the call
-    /// ([`Connections::admits`]).
+    /// assigns the component to its site, and a user if their host has them ([`Declaration::has`]);
+    /// and if the caller's connections admit the call ([`Connections::admits`]).
     ///
     /// # Errors
     ///
     /// Returns [`Refused`] for any other call.
     pub fn admits(
         &self,
-        principal: &Principal,
+        caller: &Caller,
         target: &Name,
         interface: &Interface,
         name: Option<&str>,
     ) -> Result<(), Refused> {
-        let Principal::Component(placement) = principal else {
-            return Ok(());
+        let connections = match caller {
+            Caller::Operator => return Ok(()),
+            Caller::Component(placement) => {
+                let component = self.components.get(&placement.component);
+                let component = component.filter(|component| component.runs_at(&placement.site));
+                let unconnected = || Refused::Unconnected {
+                    interface: interface.clone(),
+                    target: target.clone(),
+                };
+                &component.ok_or_else(unconnected)?.instance.connections
+            }
+            Caller::User { user, host } => {
+                self.has(host, user)?;
+                &self.users
+            }
         };
-        let caller = self.components.get(&placement.component);
-        match caller.filter(|caller| caller.runs_at(&placement.site)) {
-            Some(caller) => caller.instance.connections.admits(interface, target, name),
-            None => Err(Refused::Unconnected {
-                interface: interface.clone(),
-                target: target.clone(),
-            }),
+        connections.admits(interface, target, name)
+    }
+
+    /// Checks that `host` has the user `user`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Refused::User`] if it does not.
+    pub fn has(&self, host: &Name, user: &UserName) -> Result<(), Refused> {
+        let users = self.hosts.get(host).map(|host| &host.users);
+        if users.is_some_and(|users| users.contains(user)) {
+            return Ok(());
         }
+        Err(Refused::User {
+            host: host.clone(),
+            user: user.clone(),
+        })
     }
 }
 
@@ -768,9 +795,9 @@ const LIFETIME: u64 = 90 * 24 * 60 * 60;
 struct Own {
     topic: TopicName,
     retention: Retention,
-    /// Whether the topic is keyed by host: a component writes only the keys of its own host.
+    /// Whether the topic is keyed by host: a caller on a host writes only the keys of that host.
     hosted: bool,
-    /// Returns whether a component may write the key: one that parses as the key of the topic's
+    /// Returns whether a caller may write the key: one that parses as the key of the topic's
     /// event, or `None` if the event has no key.
     key: Option<fn(&str) -> bool>,
     /// Returns whether the value is the postcard encoding of the topic's event, with that key.
@@ -838,34 +865,30 @@ pub fn retention() -> [(TopicName, Retention); 8] {
     own().map(|own| (own.topic, own.retention))
 }
 
-/// Returns whether `topic` takes `put` from `principal`, whose connections admit writing to the
+/// Returns whether `topic` takes `put` from `caller`, whose connections admit writing to the
 /// topic. For one of locket's own topics, a value must be the topic's event and the key that
-/// event's key. The operator may write any key. A component may write a key that parses as the
+/// event's key. The operator may write any key. Any other caller may write a key that parses as the
 /// event's; in a topic keyed by host, only one that is its own host's name, or begins with it and
 /// `/`, so a component at the operator's site none. Any other topic takes every put.
-pub fn takes<B>(principal: &Principal, topic: &TopicName, put: &Put<B>) -> bool {
+pub fn takes<B>(caller: &Caller, topic: &TopicName, put: &Put<B>) -> bool {
     let mut own = own().into_iter();
     let Some(own) = own.find(|own| own.topic == *topic) else {
         return true;
     };
     let (key, value) = (put.key.as_deref(), put.value.as_deref());
-    let writes = |key: &str| match principal {
-        Principal::Operator => true,
-        Principal::Component(placement) => {
-            own.key.is_some_and(|parses| parses(key))
-                && (!own.hosted || hosts(&placement.site, key))
-        }
+    let writes = |key: &str| {
+        let host = caller.host();
+        *caller == Caller::Operator
+            || own.key.is_some_and(|parses| parses(key))
+                && (!own.hosted || host.is_some_and(|host| hosts(host, key)))
     };
     key.is_some() == own.key.is_some()
         && value.is_none_or(|value| (own.event)(key, value))
         && key.is_none_or(writes)
 }
 
-/// Returns whether `key` is of the host of `site`: its name, or its name, `/`, and more.
-fn hosts(site: &Site, key: &str) -> bool {
-    let Site::Host(host) = site else {
-        return false;
-    };
+/// Returns whether `key` is of `host`: its name, or its name, `/`, and more.
+fn hosts(host: &Name, key: &str) -> bool {
     key.strip_prefix(host.as_str())
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
@@ -1116,24 +1139,24 @@ mod tests {
 
     #[test]
     fn a_hosts_exporter_of_an_interface_is_its_one_component_that_exports_it() {
-        let shell = &interface::shell::SHELL;
+        let greeter = &Interface::from_static("test:greeter/greeter@1.0.0");
         let mut declaration = declaration();
         let site = declaration
             .components
             .get_mut(&SITE)
             .expect("the app `site`");
-        site.instance.world.exports.push(shell.clone());
+        site.instance.world.exports.push(greeter.clone());
         let components = &declaration.components;
-        assert_matches!(exporter(components, &CLOUD, shell), Ok(name) if *name == SITE);
+        assert_matches!(exporter(components, &CLOUD, greeter), Ok(name) if *name == SITE);
         assert_matches!(
-            exporter(components, &LAPTOP, shell),
+            exporter(components, &LAPTOP, greeter),
             Err(Unexported::Absent { host, .. }) if host == LAPTOP
         );
         let blog = Name::from_static("blog");
         let other = declaration.components[&SITE].clone();
         declaration.components.insert(blog.clone(), other);
         assert_matches!(
-            exporter(&declaration.components, &CLOUD, shell),
+            exporter(&declaration.components, &CLOUD, greeter),
             Err(Unexported::Several { host, exporters, .. })
                 if host == CLOUD && exporters == [blog, SITE]
         );
@@ -1147,8 +1170,8 @@ mod tests {
         let site = declaration.components.get_mut(&SITE).expect("the app");
         site.instance.connections = Connections::default().with(read.clone(), DATABASE, [notes]);
         let admits = |component: Name, site: Site, target: &Name, name| {
-            let principal = Principal::Component(Placement { component, site });
-            declaration.admits(&principal, target, read, Some(name))
+            let caller = Caller::Component(Placement { component, site });
+            declaration.admits(&caller, target, read, Some(name))
         };
         let on = Site::Host;
         assert_eq!(admits(SITE, on(CLOUD), &DATABASE, "notes.note.v1"), Ok(()));
@@ -1170,15 +1193,39 @@ mod tests {
     }
 
     #[test]
+    fn a_user_is_admitted_from_a_host_that_has_them_as_every_users_connections_say() {
+        let mut declaration = declaration();
+        let read = &interface::database::READ;
+        let user = |name: &str| name.parse::<UserName>().expect("a user");
+        let notes = "notes.*".parse().expect("names");
+        declaration.users = Connections::default().with(read.clone(), DATABASE, [notes]);
+        let laptop = declaration.hosts.get_mut(&LAPTOP).expect("the laptop");
+        laptop.users = BTreeSet::from([user("alice")]);
+        let admits = |name: &str, host: Name, topic| {
+            let user = user(name);
+            declaration.admits(&Caller::User { user, host }, &DATABASE, read, Some(topic))
+        };
+        assert_eq!(admits("alice", LAPTOP, "notes.note.v1"), Ok(()));
+        assert_matches!(
+            admits("alice", LAPTOP, "locket.switch.v4"),
+            Err(Refused::Name { .. })
+        );
+        for (name, host) in [("bob", LAPTOP), ("root", LAPTOP), ("alice", CLOUD)] {
+            let refused = admits(name, host.clone(), "notes.note.v1");
+            assert_matches!(refused, Err(Refused::User { .. }), "{name}@{host}");
+        }
+    }
+
+    #[test]
     fn an_instance_of_the_database_is_called_by_another_alone() {
         let declaration = declaration();
         let admits = |component: Name| {
-            let principal = Principal::Component(Placement {
+            let caller = Caller::Component(Placement {
                 component,
                 site: Site::Host(CLOUD),
             });
             let peer = &interface::database::PEER;
-            declaration.admits(&principal, &DATABASE, peer, None)
+            declaration.admits(&caller, &DATABASE, peer, None)
         };
         assert_eq!(admits(DATABASE), Ok(()));
         assert_matches!(admits(KERNEL), Err(Refused::Unconnected { .. }));
@@ -1192,8 +1239,7 @@ mod tests {
             let world = &component.instance.world;
             for interface in world.imports.iter().chain(&world.exports) {
                 for name in [None, Some("locket.switch.v4")] {
-                    let admitted =
-                        declaration.admits(&Principal::Operator, target, interface, name);
+                    let admitted = declaration.admits(&Caller::Operator, target, interface, name);
                     assert_eq!(admitted, Ok(()));
                 }
             }
@@ -1245,8 +1291,8 @@ mod tests {
     }
 
     /// Returns the component `kernel` on `host`.
-    fn kernel(host: &Name) -> Principal {
-        Principal::Component(Placement {
+    fn kernel(host: &Name) -> Caller {
+        Caller::Component(Placement {
             component: KERNEL,
             site: Site::Host(host.clone()),
         })
@@ -1292,9 +1338,8 @@ mod tests {
 
     #[test]
     fn a_key_is_of_a_host_if_it_is_its_name_or_begins_with_it_and_a_slash() {
-        let guest = Site::Host(GUEST);
         for key in ["guest", "guest/", "guest/postgresql.service"] {
-            assert!(hosts(&guest, key), "`{key}`");
+            assert!(hosts(&GUEST, key), "`{key}`");
         }
         for key in [
             "",
@@ -1305,9 +1350,8 @@ mod tests {
             "cloud/guest",
             "Guest",
         ] {
-            assert!(!hosts(&guest, key), "`{key}`");
+            assert!(!hosts(&GUEST, key), "`{key}`");
         }
-        assert!(!hosts(&Site::Operator, "guest"));
     }
 
     // A deploy of a declaration that has run for longer than a period reads how each host's switch
@@ -1331,16 +1375,16 @@ mod tests {
             name: crate::test::HOSTNAME,
             chain: String::new(),
         });
-        for principal in [kernel(&CLOUD), kernel(&LAPTOP), at_operators_site()] {
-            assert!(takes(&principal, &Build::TOPIC, &build), "{principal}");
-            let taken = takes(&principal, &Certificate::TOPIC, &certificate);
-            assert!(taken, "{principal}");
+        for caller in [kernel(&CLOUD), kernel(&LAPTOP), at_operators_site()] {
+            assert!(takes(&caller, &Build::TOPIC, &build), "{caller}");
+            let taken = takes(&caller, &Certificate::TOPIC, &certificate);
+            assert!(taken, "{caller}");
         }
     }
 
     /// Returns the component `kernel` as if it ran at the operator's site.
-    fn at_operators_site() -> Principal {
-        Principal::Component(Placement {
+    fn at_operators_site() -> Caller {
+        Caller::Component(Placement {
             component: KERNEL,
             site: Site::Operator,
         })
@@ -1372,9 +1416,9 @@ mod tests {
             line: String::from("a line"),
             lost: 0,
         });
-        for principal in [kernel(&GUEST), Principal::Operator] {
+        for caller in [kernel(&GUEST), Caller::Operator] {
             let honest = put(Some("guest"), Some(guest.clone()));
-            assert!(takes(&principal, &Status::TOPIC, &honest), "{principal}");
+            assert!(takes(&caller, &Status::TOPIC, &honest), "{caller}");
             for (topic, refused) in [
                 (Status::TOPIC, put(Some("cloud"), Some(guest.clone()))),
                 (Status::TOPIC, put(Some("guest"), Some(vec![0xff]))),
@@ -1382,8 +1426,8 @@ mod tests {
                 (Diagnostic::TOPIC, put(Some("guest"), Some(line.clone()))),
             ] {
                 assert!(
-                    !takes(&principal, &topic, &refused),
-                    "{principal}: `{:?}` of `{topic}`",
+                    !takes(&caller, &topic, &refused),
+                    "{caller}: `{:?}` of `{topic}`",
                     refused.key,
                 );
             }
@@ -1396,10 +1440,23 @@ mod tests {
     fn the_operator_writes_any_key_and_a_component_any_key_of_a_topic_not_lockets() {
         let notes = TopicName::from_static("site.notes.v1");
         for (topic, key) in [(Status::TOPIC, "guest"), (Build::TOPIC, "anything")] {
-            assert!(takes(&Principal::Operator, &topic, &put(Some(key), None)));
+            assert!(takes(&Caller::Operator, &topic, &put(Some(key), None)));
         }
         let note = put(Some("cloud"), Some(vec![1]));
         assert!(takes(&kernel(&GUEST), &notes, &note));
+    }
+
+    #[test]
+    fn a_user_writes_the_keys_of_their_host_alone() {
+        let declaration = crate::test::declaration();
+        let guest = crate::encode(&crate::test::status(&declaration, &GUEST));
+        let status = put(Some("guest"), Some(guest));
+        let root = |host: Name| Caller::User {
+            user: "root".parse().expect("a user"),
+            host,
+        };
+        assert!(takes(&root(GUEST), &Status::TOPIC, &status));
+        assert!(!takes(&root(CLOUD), &Status::TOPIC, &status));
     }
 
     #[test]
@@ -1408,7 +1465,7 @@ mod tests {
         let guest = crate::encode(&crate::test::status(&declaration, &GUEST));
         let status = put(Some("guest"), Some(guest));
         assert!(!takes(&at_operators_site(), &Status::TOPIC, &status));
-        assert!(takes(&Principal::Operator, &Status::TOPIC, &status));
+        assert!(takes(&Caller::Operator, &Status::TOPIC, &status));
     }
 
     #[test]
@@ -1443,6 +1500,7 @@ mod tests {
             accounts: BTreeMap::new(),
             components: BTreeMap::new(),
             topics: BTreeMap::new(),
+            users: Connections::default(),
         }
     }
 
@@ -1484,7 +1542,7 @@ mod tests {
     /// Each format with the structural hash of the declaration's shape in it, from format 1. A
     /// changed shape is a new format: `FORMAT` is raised and its entry added, and no entry
     /// changes.
-    const SHAPES: [(u32, &str); 2] = [(1, "82f171a4dab817df"), (2, "4ec70d1e73355c66")];
+    const SHAPES: [(u32, &str); 2] = [(1, "82f171a4dab817df"), (2, "5b1ed1c97525c27f")];
 
     #[test]
     fn the_format_belongs_to_the_declarations_shape() {
@@ -1507,8 +1565,8 @@ mod tests {
         expect![[r#"
             Envelope 508384c7573d03f6
             System 041a81326827d4dc
-            Declaration 4ec70d1e73355c66
-            Host 3d9f505c5c9abad6
+            Declaration 5b1ed1c97525c27f
+            Host d799f5dd8afd77c6
             Platform 4ca45adfd164c8cd
             Machine b8be30b0b91c6c78
             Component 0b9285957581acc2

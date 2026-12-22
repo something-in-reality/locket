@@ -79,16 +79,16 @@ pub fn path(name: &str) -> StorePath {
         .expect("a digest of nix's base-32 alphabet and a name are a store path")
 }
 
-/// Returns the key of the cache of the builder `host` in the canonical locket: the key its `nix`
-/// derives under the root seed of the simulation with seed 0.
+/// Returns the key of the cache of the builder `host` in the canonical locket: the key its
+/// `builder` derives under the root seed of the simulation with seed 0.
 ///
 /// # Panics
 ///
-/// Never panics: `nix` is a name.
+/// Never panics: `builder` is a name.
 #[must_use]
 pub fn cache_key(host: &Name) -> CacheKey {
-    let nix = Name::from_static("nix");
-    let seed = root(0).child(&LOCKET).child(host).component(&nix);
+    let builder = Name::from_static("builder");
+    let seed = root(0).child(&LOCKET).child(host).component(&builder);
     CacheKey::of(
         format!("{LOCKET}-{host}"),
         &seed.named_ed25519_key(NIX_CACHE),
@@ -133,6 +133,7 @@ pub fn declaration() -> Declaration {
             serve: BTreeMap::new(),
             records: BTreeMap::new(),
             egress: BTreeMap::new(),
+            users: BTreeSet::new(),
         };
         (name, host)
     };
@@ -185,6 +186,7 @@ pub fn declaration() -> Declaration {
         accounts: BTreeMap::new(),
         components,
         topics: crate::retention().into_iter().collect(),
+        users: Connections::default(),
     }
 }
 

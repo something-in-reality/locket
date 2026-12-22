@@ -1,5 +1,5 @@
 //! The resources an instance of a component can access: its store's [`State`], built from its
-//! connections and naming its principal, and the linker for its imports.
+//! connections and naming its caller, and the linker for its imports.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -14,7 +14,7 @@ use schema::connection::{Connections, ROOT, STATE};
 use schema::declaration::{Component, Instance};
 use schema::interface::filesystem::PREOPENS;
 use schema::interface::sockets::{IP_NAME_LOOKUP, TYPES};
-use schema::{Interface, Name, Principal, native};
+use schema::{Caller, Interface, Name, native};
 use tokio::io::AsyncWrite;
 use wasmtime::component::{Linker, ResourceTable};
 use wasmtime::{ResourceLimiter, bail, format_err};
@@ -33,8 +33,8 @@ use crate::sockets::{self, Network};
 use crate::{engine, link, names, proc, web};
 
 /// The contents of an instance's store: its WASI context, limited by its connections; the table
-/// that contains its resources, including those of native components; and its principal
-/// ([`State::principal`]), as whom the functions of a native component it imports act.
+/// that contains its resources, including those of native components; and its caller
+/// ([`State::caller`]), as whom the functions of a native component it imports act.
 pub struct State {
     wasi: WasiCtx,
     pub(crate) table: ResourceTable,
@@ -44,8 +44,8 @@ pub struct State {
     /// What `locket:kernel/apps` sends a request to an app through.
     pub(crate) apps: web::Apps,
     config: WasiConfigVariables,
-    /// The principal of the instance's requests.
-    principal: Principal,
+    /// The caller of the instance's requests.
+    caller: Caller,
     /// What the instance is connected to, from the declaration it was created from.
     connections: Connections,
     /// The signer of `locket:key`: the component's keys.
@@ -136,7 +136,7 @@ impl State {
                 inner: Arc::downgrade(inner),
             },
             config: crate::setting::variables(&inner.identity, instance, state.as_deref()),
-            principal: inner.identity.principal(name),
+            caller: inner.identity.caller(name),
             signer: Signer::of(inner, name),
             proc: inner.proc.clone(),
             network: inner.network.clone(),
@@ -150,9 +150,9 @@ impl State {
         })
     }
 
-    /// Returns the instance's principal: its component, at the kernel's site.
-    pub fn principal(&self) -> &Principal {
-        &self.principal
+    /// Returns the instance's caller: its component, at the kernel's site.
+    pub fn caller(&self) -> &Caller {
+        &self.caller
     }
 
     /// Checks a call by the instance of `interface`, which the kernel or a native component links
@@ -170,8 +170,9 @@ impl State {
     ) -> schema::Result<()> {
         let admitted = self.connections.admits(interface, target, name);
         admitted.map_err(|refused| {
-            let principal = self.principal.clone();
-            Refused::Denied { principal, refused }.into()
+            let caller = self.caller.clone();
+            let refused = Box::new(refused);
+            Refused::Denied { caller, refused }.into()
         })
     }
 

@@ -7,19 +7,19 @@ use std::io;
 use std::path::Path;
 use std::str::FromStr;
 
+use bytesize::ByteSize;
 use schema::connection;
 use schema::declaration::{Platform, World};
 use schema::interface::database;
 use schema::{Interface, ParseError, Retention, TopicName};
 use serde::Deserialize;
-use serde::de::{self, Deserializer, IntoDeserializer as _};
+use serde::de::{self, Deserializer};
 use serde_with::{DeserializeFromStr, DisplayFromStr, serde_as};
 use wit_parser::{
     Package, PackageName, Resolve, SourceMap, Type, UnresolvedPackageGroup, WorldId, WorldItem,
 };
 
-use crate::locket::size;
-use crate::{Error, Import, Role, parse};
+use crate::{Error, Import, parse};
 
 #[path = "../../schema/world.rs"]
 mod world;
@@ -33,18 +33,18 @@ mod world;
 /// [settings]                              # values, each a string
 /// port = "5000"
 ///
-/// [connect]                               # what it calls: each interface, and with which names
-/// "database/write" = ["site.notes.v1"]    # a name, or a prefix then `*`
+/// [connect]                               # the names it calls with that its world cannot say
+/// "database/read" = ["mail.received.v1"]  # another component's topic, or a prefix then `*`
 /// "http/client" = ["api.example.org"]     # over https, on 443 or the port given as `host:port`
-/// "filesystem/preopens" = ["/state"]      # a private directory; `/` is every file of the host
 ///
-/// [topics."site.notes.v1"]                # a topic this component writes
+/// [topics."site.notes.v1"]                # a topic of its own, which it reads and writes
 /// retention = "30 days"                   # a period, or `forever`; or `compact = true`
 /// ```
 ///
-/// `*` is every name, and the only one for an interface whose calls take none, such as
-/// `sockets/types`, the host's network. `kernel/programs` is the host's programs, each called by
-/// its name and run as the kernel's user.
+/// The topics it defines, its secrets and its directory need no line, and neither does an interface
+/// whose calls take no name. `*` is every name. `kernel/programs` is the host's programs,
+/// each called by its name and run as the kernel's user; `filesystem/preopens` with `/` is every file
+/// of the host; and `sockets/types` with `*` is its network.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,15 +53,13 @@ pub struct Component {
     #[serde(deserialize_with = "memory")]
     pub memory: u64,
     /// Where the component runs: each place `runs` lists, for a component of locket's release,
-    /// or where the locket's file places it, for an app.
+    /// or the host the locket's file names, for an app.
     #[serde(default)]
     pub runs: Runs,
     /// The component's settings, each with its value.
     #[serde(default)]
     pub settings: BTreeMap<String, String>,
-    /// What the component calls: each interface it imports, with the names it calls it with. A
-    /// component of locket's release is connected for exactly these, and the locket's file
-    /// connects an app for at least these.
+    /// The names the component calls interfaces of its world with, beside those that are its own.
     #[serde(default)]
     pub connect: BTreeMap<Import, Vec<connection::Names>>,
     /// Each topic the component produces, with the topic's retention.
@@ -73,8 +71,8 @@ pub struct Component {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(from = "BTreeSet<Place>")]
 pub enum Runs {
-    /// The file has no `runs`: the component runs where the locket's file places it, as an app
-    /// does (`apps.<app>.hosts`).
+    /// The file has no `runs`: the component runs on the host the locket's file names, as an app
+    /// does (`apps.<app>.host`).
     #[default]
     Placed,
     /// Each place that `runs` lists, as a component of locket's release does.
@@ -95,14 +93,14 @@ impl Runs {
     }
 }
 
-/// Where a component of locket's release runs: on each host of a class or a role, on the builder's, or
-/// in the operator's kernel.
+/// Where a component of locket's release runs: on each host of a class, on each that builds, or in
+/// the operator's kernel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, DeserializeFromStr)]
 pub enum Place {
     /// Each host of the class.
     Class(Class),
-    /// Each host with the role.
-    Role(Role),
+    /// The builder's host, and each host that builds its own system.
+    Builder,
     /// The operator's kernel.
     Command,
     /// The builder's host, if the locket configures an account in `accounts.<component>`.
@@ -112,25 +110,16 @@ pub enum Place {
 impl FromStr for Place {
     type Err = ParseError;
 
-    /// Parses a class, a role, `command` or `account`.
+    /// Parses a class, `builder`, `command` or `account`.
     fn from_str(text: &str) -> Result<Place, ParseError> {
         match text {
+            "builder" => Ok(Place::Builder),
             "command" => Ok(Place::Command),
             "account" => Ok(Place::Account),
-            _ => text
-                .parse()
-                .map(Place::Class)
-                .or_else(|_| {
-                    let role = Role::deserialize(text.into_deserializer());
-                    role.map(Place::Role).map_err(|_: de::value::Error| ())
-                })
-                .map_err(|_| {
-                    ParseError::new(
-                        "place: `nixos`, `darwin`, `database`, `replica`, `builder`, `edge`, \
-                         `command` or `account`",
-                        text,
-                    )
-                }),
+            _ => text.parse().map(Place::Class).map_err(|_| {
+                let expected = "place: `nixos`, `darwin`, `builder`, `command` or `account`";
+                ParseError::new(expected, text)
+            }),
         }
     }
 }
@@ -139,7 +128,7 @@ impl fmt::Display for Place {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Place::Class(class) => class.fmt(f),
-            Place::Role(role) => role.fmt(f),
+            Place::Builder => f.write_str("builder"),
             Place::Command => f.write_str("command"),
             Place::Account => f.write_str("account"),
         }
@@ -440,7 +429,7 @@ impl Component {
         }
     }
 
-    /// Returns whether the component writes `topic`, by its `[connect]`.
+    /// Returns whether the component writes `topic`, by the names its `[connect]` lists.
     pub(crate) fn writes(&self, topic: &TopicName) -> bool {
         self.connect.iter().any(|(import, names)| {
             import.is(&database::WRITE) && names.iter().any(|names| names.contain(topic.as_str()))
@@ -472,9 +461,16 @@ impl FromStr for Component {
     }
 }
 
-/// Reads a component's `memory`, a size, as a number of bytes.
+/// Reads a component's `memory`, a size such as `64 MiB`, as a number of bytes.
 fn memory<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
-    size::deserialize(deserializer).map(|size| size.as_u64())
+    let text = String::deserialize(deserializer)?;
+    match text.parse::<ByteSize>() {
+        Ok(size) => Ok(size.as_u64()),
+        Err(_) => Err(de::Error::custom(ParseError::new(
+            "size, as `64 MiB`",
+            text,
+        ))),
+    }
 }
 
 /// Reads a component's `topics`: each topic it produces, with its retention. A topic sets exactly

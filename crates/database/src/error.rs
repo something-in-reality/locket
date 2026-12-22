@@ -6,7 +6,7 @@ use std::time::Duration;
 use fjall::LsmError;
 use schema::connection;
 use schema::database::{Hash, Offset};
-use schema::{Name, Principal, TopicName, Transient};
+use schema::{Caller, Name, TopicName, Transient};
 use serde::{Deserialize, Serialize};
 
 use crate::admit::Invalid;
@@ -56,8 +56,8 @@ pub enum Refused {
     /// The declaration does not connect the author to the database for the topic.
     #[error("permission denied to {author}")]
     Denied {
-        /// The principal refused.
-        author: Principal,
+        /// The caller refused.
+        author: Caller,
         /// What the author has no connection for.
         #[source]
         refused: Box<connection::Refused>,
@@ -65,8 +65,8 @@ pub enum Refused {
     /// The topic is one of locket's own, and does not take the key or the value from the author.
     #[error("permission denied: {author} may not write this key or value of `{topic}`")]
     Untaken {
-        /// The principal refused.
-        author: Principal,
+        /// The caller refused.
+        author: Caller,
         /// The topic.
         topic: TopicName,
     },

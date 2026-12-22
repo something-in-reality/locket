@@ -151,8 +151,7 @@ interface types {
 
         /// Its writers: for a bucket of the host's services, the component that places the host's
         /// sealed files, `component:nixos@<host>` or `component:nix-darwin@<host>`; for the
-        /// locket's bucket, `component:database@<host>` for each host of the role `database` or
-        /// `replica`.
+        /// locket's bucket, `component:database@<host>` for each host of the database.
         writers: list<writer>,
 
         /// The issuer of the writers' tokens, an HTTPS URL.

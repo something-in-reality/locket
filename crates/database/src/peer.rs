@@ -16,7 +16,7 @@ use futures::stream::BoxStream;
 use kernel::Handle;
 use net::Message;
 use schema::database::{Item, Offset, Record};
-use schema::{Name, Principal, Transient as _, interface};
+use schema::{Caller, Name, Transient as _, interface};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -67,7 +67,7 @@ pub(crate) mod function {
 /// order of the puts that carry one.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Forwarded<R> {
-    pub(crate) author: Principal,
+    pub(crate) author: Caller,
     pub(crate) request: R,
 }
 
@@ -248,7 +248,7 @@ mod tests {
 
         let topic = TopicName::from_static("locket.status.v5");
         let hash = Hash::of(b"body");
-        let author = Principal::Component(Placement {
+        let author = Caller::Component(Placement {
             component: Name::from_static("nixos"),
             site: Site::Host(Name::from_static("cloud")),
         });
@@ -271,7 +271,7 @@ mod tests {
         let refused = |failure| Answer::<()>::Err(Refusal { serial: 3, failure });
         let failures = [
             Refused::Denied {
-                author: Principal::Operator,
+                author: Caller::Operator,
                 refused: Box::new(connection::Refused::Name {
                     interface: Interface::from_static("test:x/y@1.0.0"),
                     target: DATABASE,
@@ -279,7 +279,7 @@ mod tests {
                 }),
             },
             Refused::Untaken {
-                author: Principal::Operator,
+                author: Caller::Operator,
                 topic: topic.clone(),
             },
             Refused::Invalid(Invalid::Key),
@@ -316,7 +316,7 @@ mod tests {
             (
                 "subscribe",
                 bytes(&Forwarded {
-                    author: Principal::Operator,
+                    author: Caller::Operator,
                     request: Subscribe {
                         topic: topic.to_string(),
                         key: Some("cloud".to_owned()),

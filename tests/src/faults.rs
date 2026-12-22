@@ -16,7 +16,7 @@ use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use schema::database::{Record, Topic};
 use schema::kernel::Diagnostic;
-use schema::{Name, OPERATOR, Principal};
+use schema::{Caller, Name, OPERATOR};
 use simulation::Hosts;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -38,13 +38,10 @@ pub enum Reached {
     /// A host's switch in place awaited its confirmation, its rollback timer armed, while the
     /// host was partitioned from the primary.
     ConfirmationCutOff,
-    /// A follower was promoted while it lacked events that the old primary had stored.
-    FollowerBehind,
     /// A workload drew a change of this kind.
     Drawn(Change),
-    /// The files of a workload's change produced no declaration, or one that moves the database
-    /// to a host that is not a replica of the running declaration, so its deploy was refused
-    /// before anything changed, and the change was undone.
+    /// The files of a workload's change produced no declaration, so its deploy was refused before
+    /// anything changed, and the change was undone.
     Invalid,
     /// A deploy of a workload's change was refused for another cause, such as a database that
     /// does not answer.
@@ -344,12 +341,12 @@ fn primary(hosts: &Hosts) -> Option<Name> {
 
 /// The author that appends from a site, and what returns the database it appends through before
 /// each append, if any.
-pub(crate) type Appender = (Principal, Box<dyn Fn() -> Option<Database> + Send>);
+pub(crate) type Appender = (Caller, Box<dyn Fn() -> Option<Database> + Send>);
 
 /// Appends a numbered line from one site every 100 ms while a scenario runs, and records each
 /// acknowledged append.
 pub struct Ledger {
-    author: Principal,
+    author: Caller,
     acknowledged: Arc<Mutex<Vec<u64>>>,
     _appending: AbortOnDropHandle<()>,
 }
@@ -358,7 +355,7 @@ impl Ledger {
     /// Starts appending as `author` through the database that `database` returns before each
     /// append, if any, counting each append in flight and each failed one in `counts`.
     pub(crate) fn new(
-        author: Principal,
+        author: Caller,
         database: impl Fn() -> Option<Database> + Send + 'static,
         counts: Arc<Counts>,
     ) -> Ledger {
@@ -416,7 +413,7 @@ impl std::fmt::Debug for Ledger {
 /// The lines of a stopped [`Ledger`] that the database acknowledged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Acknowledged {
-    author: Principal,
+    author: Caller,
     /// The count of each acknowledged line, in the order of their appends.
     pub counts: Vec<u64>,
 }

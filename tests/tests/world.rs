@@ -14,7 +14,7 @@ use schema::interface::filesystem::{PREOPENS, TYPES as DESCRIPTORS};
 use schema::kernel::{Ended, State};
 use schema::test::GUEST;
 use tests::guests::probe::{Allocate, Arguments, Now, Random, Settings};
-use tests::{RUNS, Sim, each_seed, hand, locket, probed, probing, with_apps};
+use tests::{PLAIN, Sim, each_seed, hand, locket, probed, probing, with_apps};
 
 /// The component's directory, below a host's state directory, where the guest `run` appends a
 /// line on each run, as defined in `tests/guests/run`.
@@ -129,9 +129,9 @@ fn an_instance_is_bounded_by_its_memory() {
 /// with `github:test/run-again` also declared. Each flake is the guest `run` connected for its
 /// directory.
 async fn running() -> Sim {
-    Sim::builder(with_apps(locket(), &[("run", &[GUEST])]))
-        .app("github:test/run", "run", RUNS)
-        .app("github:test/run-again", "run", RUNS)
+    Sim::builder(with_apps(locket(), &[("run", GUEST)]))
+        .app("github:test/run", "run", PLAIN)
+        .app("github:test/run-again", "run", PLAIN)
         .start()
         .await
 }

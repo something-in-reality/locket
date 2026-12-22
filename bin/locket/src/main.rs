@@ -1,6 +1,5 @@
 //! The `locket` binary, which calls [`cli::run`] on this machine. An interrupt ends the command
-//! with [`Exit::Interrupted`], where the command is [interruptible](cli::Verb::interruptible). On
-//! failure, it prints [`cli::report`] of the error.
+//! with [`Exit::Interrupted`]. On failure, it prints [`cli::report`] of the error.
 
 use std::process::ExitCode;
 
@@ -13,7 +12,6 @@ fn main() -> ExitCode {
     // it calls the command for each completion.
     clap_complete::CompleteEnv::with_factory(Arguments::command).complete();
     let arguments = Arguments::parse();
-    let interruptible = arguments.verb.interruptible();
     let ran = tokio::runtime::Runtime::new()
         .context("failed to start the runtime")
         .and_then(|runtime| {
@@ -21,7 +19,7 @@ fn main() -> ExitCode {
                 let machine = Machine::this();
                 tokio::select! {
                     exit = cli::run(arguments, &machine) => exit,
-                    interrupted = tokio::signal::ctrl_c(), if interruptible => {
+                    interrupted = tokio::signal::ctrl_c() => {
                         interrupted.context("failed to listen for ctrl-c")?;
                         Ok(Exit::Interrupted)
                     }

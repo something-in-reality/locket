@@ -1,0 +1,8 @@
+memory = "64 MiB"
+runs = ["builder"]
+
+[connect]
+"database/read" = ["locket.build.v3"]
+"database/write" = ["locket.build.v3"]
+"filesystem/preopens" = ["/"]
+"kernel/programs" = ["*"]

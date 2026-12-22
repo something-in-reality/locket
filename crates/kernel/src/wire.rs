@@ -18,8 +18,8 @@ use std::sync::Weak;
 
 use identity::EndpointId;
 use net::Incoming;
-pub(crate) use schema::wire::Head;
 use schema::wire::{Answer, Request};
+pub(crate) use schema::wire::{Head, Sender};
 use schema::{Error, Result};
 use tokio::task::JoinSet;
 
@@ -66,7 +66,7 @@ impl net::Members for Members {
 }
 
 /// Passes each request that arrives at `endpoint` to the kernel `inner`, with the peer's
-/// principal. Returns once the endpoint is closed or the kernel is dropped, and then ends each
+/// caller. Returns once the endpoint is closed or the kernel is dropped, and then ends each
 /// request it passed on, so the kernel releases the resources it kept for them as it stops.
 pub(crate) async fn accept(inner: Weak<Inner>, endpoint: net::Endpoint) {
     let mut handed = JoinSet::new();
@@ -94,7 +94,7 @@ pub(crate) async fn accept(inner: Weak<Inner>, endpoint: net::Endpoint) {
 /// in place of [`Error::Reject`] if the request's head names a newer declaration than the one
 /// `inner` applies.
 async fn answered(inner: &Inner, peer: EndpointId, message: Message) -> Message {
-    let answered = match schema::decode::<Request>(&message.value) {
+    encoded(match schema::decode::<Request>(&message.value) {
         Ok(Request { head, values }) => {
             let behind = inner.serial() < head.serial;
             let message = Message {
@@ -109,7 +109,11 @@ async fn answered(inner: &Inner, peer: EndpointId, message: Message) -> Message 
             }
         }
         Err(error) => Err(Error::from(error)),
-    };
+    })
+}
+
+/// Returns the message that carries the response `answered`.
+pub(crate) fn encoded(answered: Result<Message>) -> Message {
     match answered {
         Ok(message) => Message {
             value: schema::encode(&Answer::Ok(message.value)),

@@ -1,5 +1,5 @@
-//! The output of nix for a locket's directory, the flake's `locket`: each locket, each host and
-//! each app as nix evaluates them.
+//! The output of nix for a locket's directory, the flake's `locket`: the locket, each host and each
+//! app as nix evaluates them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,21 +18,12 @@ use crate::{Definition, Locket, SecretName, UserName};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Printed {
-    /// Each locket's file as nix evaluates it, by the locket's name.
-    pub lockets: BTreeMap<Name, Locket>,
-    /// Each host as its configuration evaluates, keyed by the locket's name and then the host's.
-    pub hosts: BTreeMap<Name, BTreeMap<Name, Evaluation>>,
-    /// Each app's flake input, keyed by the locket's name and then the app's.
-    pub apps: BTreeMap<Name, BTreeMap<Name, Input>>,
-}
-
-impl Printed {
-    /// Returns the host `host` of the locket `locket` as it evaluates, or `None` if nix did not
-    /// output it.
-    #[must_use]
-    pub fn host(&self, locket: &Name, host: &Name) -> Option<&Evaluation> {
-        self.hosts.get(locket)?.get(host)
-    }
+    /// The locket as its files configure it.
+    pub locket: Locket,
+    /// Each host as its configuration evaluates, by name.
+    pub hosts: BTreeMap<Name, Evaluation>,
+    /// Each app's flake input, by the app's name.
+    pub apps: BTreeMap<Name, Input>,
 }
 
 /// An app's flake input, as `lib.outputs` evaluates it.
@@ -43,9 +34,11 @@ pub struct Input {
     /// The input's source in the store, which contains the app's `world.wit` and
     /// `component.toml`.
     pub source: StorePath,
-    /// The input's package `default` on each platform of a builder of the locket.
-    #[serde_as(as = "BTreeMap<DisplayFromStr, _>")]
-    pub packages: BTreeMap<Platform, System>,
+    /// The input's package `default` on the builder's platform.
+    pub package: System,
+    /// The nix system string of the builder's platform.
+    #[serde_as(as = "DisplayFromStr")]
+    pub platform: Platform,
 }
 
 /// A host as its configuration evaluates.

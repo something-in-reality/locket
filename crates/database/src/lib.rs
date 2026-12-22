@@ -23,11 +23,11 @@
 //!
 //! # Operations
 //!
-//! A [`Client`] is the database as one principal accesses it, through the operations of
+//! A [`Client`] is the database as one caller accesses it, through the operations of
 //! [`schema::database::Database`]: `append`, admitted by the primary by the author's connections;
 //! `subscribe`, served by the primary, so it holds every acknowledged append; and `read`, of a
 //! body named by an event the author may read, verified as it is read. The database serves
-//! `locket:database` to a component through a client of the component's principal: linked into
+//! `locket:database` to a component through a client that is that component's: linked into
 //! the component's instance, or as the messages of a request whose sender is the author.
 //!
 //! # Examples
@@ -64,7 +64,7 @@ use object_store::ObjectStore;
 use parking_lot::Mutex;
 use schema::declaration::Declaration;
 use schema::kernel::State;
-use schema::{Name, Principal, Site};
+use schema::{Caller, Name, Site};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -204,7 +204,7 @@ impl Database {
     }
 
     /// Returns the database as `author` accesses it.
-    pub fn client(&self, author: Principal) -> Client {
+    pub fn client(&self, author: Caller) -> Client {
         Client::new(Arc::clone(&self.shared), author)
     }
 
@@ -280,7 +280,7 @@ mod tests {
     use schema::declaration::{Bucket, Envelope, Signed};
     use schema::kernel::{Diagnostic, Status};
     use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET, declaration, root};
-    use schema::{Event as _, Principal, Retention, native};
+    use schema::{Caller, Event as _, Retention, native};
 
     use super::*;
 
@@ -346,8 +346,8 @@ mod tests {
         kernel
             .declare(signed(&declaration()))
             .expect("the declaration applies");
-        let client = database.client(Principal::Operator);
-        let author = Principal::Component(schema::Placement {
+        let client = database.client(Caller::Operator);
+        let author = Caller::Component(schema::Placement {
             component: native::KERNEL,
             site: Site::Host(CLOUD),
         });
@@ -361,7 +361,7 @@ mod tests {
         let offset = appended
             .expect("the primary begins within a minute")
             .expect("appended");
-        let read = Topic::<Diagnostic, Client>::from(database.client(Principal::Operator));
+        let read = Topic::<Diagnostic, Client>::from(database.client(Caller::Operator));
         let newest = read.newest().await.expect("read");
         assert_eq!(
             newest.map(|record| (record.offset, record.value)),
@@ -411,7 +411,7 @@ mod tests {
         let first = Ok(Bytes::from_static(b"first"));
         chunks.unbounded_send(first).expect("the body is read");
         let put = Put::publish(&line("with a body")).body(body.boxed());
-        let client = database.client(Principal::Operator);
+        let client = database.client(Caller::Operator);
         let appending =
             tokio::spawn(async move { client.append(&Diagnostic::TOPIC, vec![put]).await });
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -444,7 +444,7 @@ mod tests {
         kernel
             .declare(signed(&declaration()))
             .expect("the declaration applies");
-        let client = database.client(Principal::Operator);
+        let client = database.client(Caller::Operator);
         let topic = Diagnostic::TOPIC;
         let append = |text: &str| client.append(&topic, vec![Put::publish(&line(text))]);
         let before = append("before").await.expect("appended");
@@ -478,7 +478,7 @@ mod tests {
             }
         };
         declare(&declared);
-        let client = primary.client(Principal::Operator);
+        let client = primary.client(Caller::Operator);
         let append = async |version: &str| {
             let status = Status {
                 version: version.to_owned(),
@@ -547,7 +547,7 @@ mod tests {
                 .expect("the declaration applies");
         }
         let append = async |text: &str| {
-            let client = primary.client(Principal::Operator);
+            let client = primary.client(Caller::Operator);
             let appended = client
                 .append(&Diagnostic::TOPIC, vec![Put::publish(&line(text))])
                 .await;
@@ -587,7 +587,7 @@ mod tests {
                 .declare(signed(&unbegun))
                 .expect("the declaration applies");
         }
-        let kernel = Principal::Component(schema::Placement {
+        let kernel = Caller::Component(schema::Placement {
             component: native::KERNEL,
             site: Site::Host(CLOUD),
         });
@@ -624,7 +624,7 @@ mod tests {
         kernel
             .declare(signed(&unreached))
             .expect("the declaration applies");
-        let client = database.client(Principal::Operator);
+        let client = database.client(Caller::Operator);
         let put = || Put::publish(&line("a line"));
         let appended = client.append(&Diagnostic::TOPIC, vec![put()]).await;
         assert!(matches!(appended, Ok(Ok(_))), "{appended:?}");
@@ -650,12 +650,12 @@ mod tests {
                 .declare(declared.clone())
                 .expect("the declaration applies");
         }
-        let statuses = Topic::<Status, Client>::from(primary.client(Principal::Operator));
+        let statuses = Topic::<Status, Client>::from(primary.client(Caller::Operator));
         let status = schema::test::status(&declaration(), &CLOUD);
         for _ in 0..10 {
             statuses.set(&status).await.expect("appended");
         }
-        let reader = Principal::Component(schema::Placement {
+        let reader = Caller::Component(schema::Placement {
             component: native::KERNEL,
             site: Site::Host(GUEST),
         });
@@ -774,7 +774,7 @@ mod tests {
         }
         let body = futures::stream::iter([Ok(Bytes::from_static(b"body"))]).boxed();
         let put = Put::publish(&line("with a body")).body(body);
-        let client = primary.client(Principal::Operator);
+        let client = primary.client(Caller::Operator);
         let appended = client
             .append(&Diagnostic::TOPIC, vec![put])
             .await

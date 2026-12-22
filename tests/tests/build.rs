@@ -1,4 +1,4 @@
-//! Building: `nix` on the first builder of each platform realises what the declaration
+//! Building: `builder` on the first builder of each platform realises what the declaration
 //! specifies, publishes each build on `locket.build.v3`, and serves its store as a binary cache,
 //! signed by its key, to the hosts that fetch from it.
 
@@ -11,7 +11,6 @@ use aws_lc_rs::digest::{SHA256, digest};
 use bytes::Bytes;
 use futures::stream;
 use kernel::Message;
-use manifest::Role;
 use schema::declaration::Built;
 use schema::nix::BuildStage::{Building, Done};
 use schema::nix::narinfo::{CacheKey, Hash, NarInfo};
@@ -21,18 +20,18 @@ use schema::{Event as _, Name, Placement, Site};
 use tests::{Exit, Sim, deploy, each_seed, locket, switch};
 
 /// The component that builds, as the release names it.
-const NIX: Name = Name::from_static("nix");
+const BUILDER: Name = Name::from_static("builder");
 
-/// The prefix of the nix root links that keep a builder's outputs alive: `nix`'s `BUILT`.
+/// The prefix of the nix root links that keep a builder's outputs alive: `builder`'s `BUILT`.
 const BUILT: &str = "built";
 
 /// The directory of locket's garbage-collector roots: `system::store::ROOTS`.
 const ROOTS: &str = "/nix/var/nix/gcroots/locket";
 
-/// Returns `nix` on `host`.
+/// Returns `builder` on `host`.
 fn nix(host: Name) -> Placement {
     Placement {
-        component: NIX,
+        component: BUILDER,
         site: Site::Host(host),
     }
 }
@@ -148,7 +147,7 @@ fn a_host_fetches_an_app_from_the_builder_of_the_apps_platform() {
         let sim = Sim::new(locket()).await;
         sim.configure(|locket| {
             let site = locket.apps.get_mut(&SITE).expect("the app `site`");
-            site.hosts.push(LAPTOP);
+            site.host = LAPTOP;
         });
         sim.deploy().await;
         let declaration = sim.declaration();
@@ -158,32 +157,6 @@ fn a_host_fetches_an_app_from_the_builder_of_the_apps_platform() {
         assert_eq!(
             (&builder.host, sim.nix().holds(&LAPTOP, &site.path)),
             (&GUEST, true)
-        );
-    });
-}
-
-#[test]
-fn a_second_builder_of_a_platform_fetches_its_system_from_the_first() {
-    each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        sim.configure(|locket| {
-            let cloud = locket.hosts.get_mut(&CLOUD).expect("the host `cloud`");
-            cloud.roles.insert(Role::Builder);
-        });
-        sim.deploy().await;
-        let (deployed, switch) = switch(&sim, &GUEST).await;
-        assert_matches!(deployed, Ok(Exit::Converged));
-        let system = switch.system.expect("a system");
-        let declaration = sim.declaration();
-        let built = declaration.hosts[&GUEST].system.as_ref().expect("a system");
-        let builds = sim.nix().builds();
-        let builder = builds
-            .iter()
-            .find(|(_, derivation)| *derivation == built.derivation.path)
-            .map(|(machine, _)| machine);
-        assert_eq!(
-            (builder, sim.nix().holds(&GUEST, &system)),
-            (Some(&CLOUD), true)
         );
     });
 }

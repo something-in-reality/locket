@@ -14,6 +14,13 @@ use crate::fixture::Fixture;
 /// Each interface that a component on a host calls, as `<caller> <target> <interface>`, with the
 /// topic for an interface of the database.
 const CALLS: &[&str] = &[
+    "builder builder locket:nix/peer@4.1.0",
+    "builder database locket:database/read@3.0.0 locket.build.v3",
+    "builder database locket:database/write@3.0.0 locket.build.v3",
+    "builder kernel locket:kernel/host@3.0.0",
+    "builder kernel locket:kernel/programs@3.0.0",
+    "builder kernel locket:key/derive@1.0.0",
+    "builder kernel wasi:filesystem/preopens@0.3.2",
     "cloudflare database locket:database/read@3.0.0 locket.status.v5",
     "cloudflare database locket:database/read@3.0.0 locket.thing.v1",
     "cloudflare database locket:database/write@3.0.0 locket.thing.v1",
@@ -41,13 +48,7 @@ const CALLS: &[&str] = &[
     "kernel database locket:database/write@3.0.0 locket.diagnostic.v3",
     "kernel database locket:database/write@3.0.0 locket.status.v5",
     "kernel site wasi:http/handler@0.3.2",
-    "nix database locket:database/read@3.0.0 locket.build.v3",
-    "nix database locket:database/write@3.0.0 locket.build.v3",
-    "nix kernel locket:kernel/host@3.0.0",
-    "nix kernel locket:kernel/programs@3.0.0",
-    "nix kernel locket:key/derive@1.0.0",
-    "nix kernel wasi:filesystem/preopens@0.3.2",
-    "nix nix locket:nix/peer@4.1.0",
+    "nix-darwin builder locket:nix/cache@4.1.0",
     "nix-darwin database locket:database/read@3.0.0 locket.switch.v4",
     "nix-darwin database locket:database/write@3.0.0 locket.switch.v4",
     "nix-darwin kernel locket:kernel/host@3.0.0",
@@ -55,7 +56,7 @@ const CALLS: &[&str] = &[
     "nix-darwin kernel locket:key/open@1.0.0",
     "nix-darwin kernel locket:key/token@1.0.0",
     "nix-darwin kernel wasi:filesystem/preopens@0.3.2",
-    "nix-darwin nix locket:nix/cache@4.1.0",
+    "nixos builder locket:nix/cache@4.1.0",
     "nixos database locket:database/read@3.0.0 locket.failure.v1",
     "nixos database locket:database/read@3.0.0 locket.switch.v4",
     "nixos database locket:database/write@3.0.0 locket.failure.v1",
@@ -65,10 +66,6 @@ const CALLS: &[&str] = &[
     "nixos kernel locket:key/open@1.0.0",
     "nixos kernel locket:key/token@1.0.0",
     "nixos kernel wasi:filesystem/preopens@0.3.2",
-    "nixos nix locket:nix/cache@4.1.0",
-    "shell kernel locket:kernel/programs@3.0.0",
-    "shell kernel locket:key/derive@1.0.0",
-    "shell kernel wasi:filesystem/preopens@0.3.2",
 ];
 
 #[test]
@@ -110,6 +107,29 @@ fn the_release_calls_what_it_lists_and_nothing_else() {
     assert_eq!(admitted, CALLS, "of {asked} calls");
 }
 
+/// What every user of a host calls, as `<target> <interface> <names>`.
+const USERS: [&str; 2] = [
+    "database locket:database/read@3.0.0 *",
+    "login locket:login/login@3.0.0 *",
+];
+
+#[test]
+fn a_host_has_the_users_the_file_lists_and_each_calls_the_same() {
+    let declaration = Fixture::new().declaration();
+    let called = declaration.users.0.iter().flat_map(|(interface, targets)| {
+        targets.iter().map(move |(target, names)| {
+            let names: Vec<String> = names.iter().map(ToString::to_string).collect();
+            format!("{target} {interface} {}", names.join(" "))
+        })
+    });
+    assert_eq!(called.collect::<Vec<_>>(), USERS);
+    let users = declaration.hosts.iter().flat_map(|(host, listed)| {
+        let users = listed.users.iter();
+        users.map(move |user| format!("{user}@{host}"))
+    });
+    assert_eq!(users.collect::<Vec<_>>(), ["alice@exeter", "alice@mac"]);
+}
+
 /// Returns the WIT of the contract, in which each package of locket's own is the contract's, and
 /// each of WASI's the root's.
 fn contract() -> Resolve {
@@ -145,9 +165,10 @@ fn nameless(resolve: &Resolve) -> (Vec<String>, usize) {
     (nameless, functions)
 }
 
+// A login has no name: a user logs in as themselves alone.
 #[test]
-fn each_call_of_the_contract_takes_the_name_its_connection_limits_first() {
+fn each_call_of_the_contract_but_a_login_takes_the_name_its_connection_limits_first() {
     let (nameless, functions) = nameless(&contract());
-    assert!(functions > 0);
-    assert_eq!(nameless, Vec::<String>::new());
+    assert!(functions > nameless.len());
+    assert_eq!(nameless, ["login/login.run"]);
 }

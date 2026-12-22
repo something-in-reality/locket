@@ -239,7 +239,7 @@ impl Plan {
         prepared: &Prepared,
     ) -> Result<Plan, Refusal> {
         let responded = observed.serials.keys().cloned().collect();
-        (prepared.directory.locket)
+        (prepared.directory.files.locket)
             .continues(observed.declaration(), &responded)
             .map_err(Refusal::Manifest)?;
         let declared = &prepared.declared;
@@ -381,16 +381,6 @@ pub(crate) fn planned(planned: &Planned) -> Vec<Line> {
             .collect(),
         Err(error) => vec![Line::error(format!("failed to plan {account}: {error}"))],
     }
-}
-
-/// Returns the Mac whose guest `host` of `locket` is, or `None` for a host that is not a guest.
-pub(crate) fn mac<'l>(locket: &'l manifest::Locket, host: &Name) -> Option<&'l Name> {
-    locket
-        .hosts
-        .get(host)?
-        .guest
-        .as_ref()
-        .map(|guest| &guest.host)
 }
 
 /// A change of a machine provider's plan that creates or replaces a host's machine: the
@@ -539,22 +529,22 @@ enum Kind {
     Component,
     Account,
     Topic,
-    /// The hosts of a role, or where bodies are kept.
-    Role,
+    /// The hosts that a part of the locket runs on, or where bodies are kept.
+    Place,
     Hostname,
     Connections,
 }
 
 impl Kind {
     /// Returns the noun that names a part of this kind before its name, and counts the unchanged
-    /// ones, or `None` for a role, which is named alone and not counted.
+    /// ones, or `None` for a place, which is named alone and not counted.
     fn noun(self) -> Option<&'static str> {
         match self {
             Kind::Host => Some("host"),
             Kind::Component => Some("component"),
             Kind::Account => Some("account"),
             Kind::Topic => Some("topic"),
-            Kind::Role => None,
+            Kind::Place => None,
             Kind::Hostname => Some("hostname"),
             Kind::Connections => Some("connections"),
         }
@@ -580,7 +570,8 @@ impl Part {
 }
 
 /// Returns each part of `declaration` that a plan shows, by kind and name: each host, component,
-/// account of a vendor and topic; the hosts of each role that has any, and where bodies are kept; each hostname a
+/// account of a vendor and topic; the hosts of the database, the builders and the edges, and where
+/// bodies are kept; each hostname a
 /// host serves, named with its host; and the connections of each WebAssembly component.
 fn parts(declaration: &Declaration) -> BTreeMap<(Kind, String), Part> {
     let mut parts = BTreeMap::new();
@@ -626,19 +617,22 @@ fn parts(declaration: &Declaration) -> BTreeMap<(Kind, String), Part> {
     }
     let named = |hosts: &[Name]| hosts.iter().map(ToString::to_string).collect::<Vec<_>>();
     let builders = (declaration.builders.iter()).map(ToString::to_string);
-    let roles = [
+    let places = [
         ("database", vec![declaration.database.to_string()]),
         ("replicas", named(&declaration.replicas)),
         ("builders", builders.collect()),
         ("edges", named(&declaration.edges)),
     ];
-    for (role, hosts) in roles.into_iter().filter(|(_, hosts)| !hosts.is_empty()) {
-        parts.insert((Kind::Role, role.to_owned()), Part::text(hosts.join(", ")));
+    for (place, hosts) in places.into_iter().filter(|(_, hosts)| !hosts.is_empty()) {
+        parts.insert(
+            (Kind::Place, place.to_owned()),
+            Part::text(hosts.join(", ")),
+        );
     }
     let bucket = declaration.bucket.as_ref();
     let bodies = bucket.map_or("each member's disk", |bucket| bucket.url.as_str());
     parts.insert(
-        (Kind::Role, "bodies".to_owned()),
+        (Kind::Place, "bodies".to_owned()),
         Part::text(bodies.to_owned()),
     );
     parts
