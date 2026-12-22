@@ -1,5 +1,5 @@
-//! What the components of the release may call, against a list of what each calls: a connection that
-//! a `component.toml` adds or drops is a change of this list.
+//! What the components of the release may call, against a list of what each calls: a connection
+//! that a `component.toml` adds or drops is a change of this list.
 
 use std::collections::BTreeSet;
 use std::path::Path;

@@ -32,8 +32,8 @@ use crate::signer::{self, Signer};
 use crate::sockets::{self, Network};
 use crate::{engine, link, names, proc, web};
 
-/// The contents of an instance's store: its WASI context, limited by its connections; the table that
-/// contains its resources, including those of native components; and its principal
+/// The contents of an instance's store: its WASI context, limited by its connections; the table
+/// that contains its resources, including those of native components; and its principal
 /// ([`State::principal`]), as whom the functions of a native component it imports act.
 pub struct State {
     wasi: WasiCtx,
@@ -272,7 +272,12 @@ pub(crate) fn linker(
         if names::served(&import) || native.is_some_and(|native| linked.contains_key(native)) {
             continue;
         }
-        link::link(&mut linker, component, &import, inner.route(name, &import))?;
+        link::link(
+            &mut linker,
+            component,
+            &import,
+            inner.connected(name, &import),
+        )?;
     }
     Ok(linker)
 }

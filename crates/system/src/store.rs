@@ -51,7 +51,8 @@ pub use bindings::locket::nix;
 /// The program that queries the store, dumps its paths and adds roots.
 pub const NIX_STORE: &str = "nix-store";
 
-/// The directory of nix's GC roots, which a component granted `unsafe` adds roots to.
+/// The directory of nix's GC roots, which a component connected for the host's files adds
+/// roots to.
 pub const GCROOTS: &str = "/nix/var/nix/gcroots";
 
 /// The name of the directory in [`GCROOTS`] that contains locket's roots.

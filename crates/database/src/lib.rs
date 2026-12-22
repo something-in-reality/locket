@@ -361,7 +361,8 @@ mod tests {
         let offset = appended
             .expect("the primary begins within a minute")
             .expect("appended");
-        let newest = lines.newest().await.expect("read");
+        let read = Topic::<Diagnostic, Client>::from(database.client(Principal::Operator));
+        let newest = read.newest().await.expect("read");
         assert_eq!(
             newest.map(|record| (record.offset, record.value)),
             Some((offset, Some(line)))
@@ -592,7 +593,7 @@ mod tests {
         });
         let client = database.client(kernel);
         let subscribing = tokio::spawn(async move {
-            let topic = Diagnostic::TOPIC;
+            let topic = Status::TOPIC;
             client.subscribe(&topic, None, Start::All).await.map(drop)
         });
         tokio::time::sleep(Duration::from_secs(10)).await;
@@ -649,15 +650,16 @@ mod tests {
                 .declare(declared.clone())
                 .expect("the declaration applies");
         }
-        let lines = Topic::<Diagnostic, Client>::from(primary.client(Principal::Operator));
+        let statuses = Topic::<Status, Client>::from(primary.client(Principal::Operator));
+        let status = schema::test::status(&declaration(), &CLOUD);
         for _ in 0..10 {
-            lines.publish(&line("a line")).await.expect("appended");
+            statuses.set(&status).await.expect("appended");
         }
         let reader = Principal::Component(schema::Placement {
             component: native::KERNEL,
             site: Site::Host(GUEST),
         });
-        let topic = Diagnostic::TOPIC;
+        let topic = Status::TOPIC;
         let reading = remote.client(reader);
         let subscribed = reading.subscribe(&topic, None, Start::All).await;
         let mut items = subscribed.expect("admitted");

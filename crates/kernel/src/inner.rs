@@ -767,8 +767,8 @@ impl Inner {
 
     /// Returns the target of the import `interface` of the component `sender` of this kernel: the
     /// component it is connected to, wherever that component runs.
-    pub(crate) fn route(&self, sender: &Name, interface: &Interface) -> Routed {
-        Routed {
+    pub(crate) fn connected(&self, sender: &Name, interface: &Interface) -> Connected {
+        Connected {
             inner: self.me.clone(),
             sender: sender.clone(),
             interface: interface.clone(),
@@ -853,16 +853,16 @@ impl Inner {
 /// The target of an import of a component of this kernel: the component the import is connected to
 /// when a request is sent, on this kernel or another.
 #[derive(Clone)]
-pub(crate) struct Routed {
+pub(crate) struct Connected {
     inner: Weak<Inner>,
     sender: Name,
     interface: Interface,
 }
 
-impl Routed {
+impl Connected {
     /// Returns the target of the import `interface` of the same component.
-    pub(crate) fn to(&self, interface: Interface) -> Routed {
-        Routed {
+    pub(crate) fn to(&self, interface: Interface) -> Connected {
+        Connected {
             interface,
             ..self.clone()
         }
@@ -923,7 +923,7 @@ impl Stored {
     }
 }
 
-/// Returns the error for a request a kernel cannot route because it has no declaration yet.
+/// Returns the error for a request a kernel cannot deliver because it has no declaration yet.
 fn undeclared() -> Error {
     Refused::Undeclared.into()
 }

@@ -1,7 +1,7 @@
 //! [`Plan`]: the changes a deploy will make, shown to the person before consent, and the
 //! providers' changes it applies after consent.
 //!
-//! A plan contains the declaration's changes from the one the hosts run, every grant, each
+//! A plan contains the declaration's changes from the one the hosts run, every connection, each
 //! provider's plan for the resources the files configure in its accounts, each zone asked only
 //! after the declaration is sent ([`Late`]), with what the person consents to it changing, and
 //! each store path a builder will build. The plan's [`Display`](fmt::Display) output is what the
@@ -470,10 +470,10 @@ impl Plan {
 }
 
 impl fmt::Display for Plan {
-    /// Writes the plan, one item per line: the notes from the files, a warning for each
-    /// component newly granted `unsafe`, the declaration's changes and every grant, each
-    /// provider's changes or its error, each late zone with what it may create or update, and
-    /// each store path a builder will build.
+    /// Writes the plan, one item per line: the notes from the files, a warning for each component
+    /// newly connected for its hosts' programs or files, the declaration's changes and every
+    /// connection, each provider's changes or its error, each late zone with what it may create or
+    /// update, and each store path a builder will build.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut lines: Vec<Line> = self
             .notes
@@ -613,10 +613,10 @@ fn builds(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line>
         .collect()
 }
 
-/// Returns the changes from `running`, the declaration the hosts run (if any), to `declaration`,
-/// as one diff of their [`parts`]: each part added, with its text; removed; or changed, with the
-/// fields that differ, or its new text if it has none. Every grant is shown; the other unchanged
-/// parts are counted by kind. Serials are not compared.
+/// Returns the changes from `running`, the declaration the hosts run (if any), to `declaration`, as
+/// one diff of their [`parts`]: each part added, with its text; removed; or changed, with the
+/// fields that differ, or its new text if it has none. Every connection is shown; the other
+/// unchanged parts are counted by kind. Serials are not compared.
 fn changes(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line> {
     let (old, new) = (running.map(parts).unwrap_or_default(), parts(declaration));
     let keys: BTreeSet<&(Kind, String)> = old.keys().chain(new.keys()).collect();

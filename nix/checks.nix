@@ -213,6 +213,37 @@ in
             holds = got == lib.replicate 6 false;
             inherit got;
           };
+        "an app is connected for names, or for those of a component it names, each a name or a prefix then `*`" =
+          let
+            connected =
+              connect:
+              (configured {
+                apps.site = {
+                  hosts = [ "exeter" ];
+                  inherit connect;
+                };
+              }).success;
+            got = map connected [
+              { "database/write" = [ "notes.*" ]; }
+              { "database/read".recorded = [ "notes.v1" ]; }
+              { "kernel/host" = [ "*" ]; }
+              { "database/write" = [ "notes*.v1" ]; }
+              { "database/write" = [ "" ]; }
+              { "database/write" = "notes.v1"; }
+            ];
+          in
+          {
+            holds =
+              got == [
+                true
+                true
+                true
+                false
+                false
+                false
+              ];
+            inherit got;
+          };
         "a Mac's guest is its `services.hypervisor.guests`: memory, disk, image and credential, which the flake's `locket` names below the secrets directory" =
           let
             guested = self.lib.outputs { self = ./checks/guest; };

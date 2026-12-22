@@ -332,7 +332,8 @@ impl Subscription {
     ///
     /// # Errors
     ///
-    /// Returns [`Refused::Denied`] once a declaration withdraws the connection, and the store's failure.
+    /// Returns [`Refused::Denied`] once a declaration withdraws the connection, and the store's
+    /// failure.
     async fn serve(&self, sender: &mpsc::Sender<Result<Item>>) -> Result<()> {
         let (mut stored, mut declarations, stopped, view) = {
             let member = self.member()?;

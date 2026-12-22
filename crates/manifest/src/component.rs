@@ -43,8 +43,8 @@ mod world;
 /// ```
 ///
 /// `*` is every name, and the only one for an interface whose calls take none, such as
-/// `sockets/types`, the host's network. `kernel/programs` is the host's programs, each called by its
-/// name and run as the kernel's user.
+/// `sockets/types`, the host's network. `kernel/programs` is the host's programs, each called by
+/// its name and run as the kernel's user.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]

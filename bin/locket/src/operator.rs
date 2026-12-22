@@ -317,7 +317,7 @@ impl<'a> Operator<'a> {
     /// so it can reach the database's members, and then reads the newest event in the database.
     /// A database that does not respond, for example because too few of its hosts have a
     /// declaration to start it, is recorded as such. `kernel` then declares the running
-    /// declaration, which it uses to route the command's later requests. Returns `None` if no
+    /// declaration, which it uses to deliver the command's later requests. Returns `None` if no
     /// declaration is stored, which is the case on the locket's first deploy.
     ///
     /// # Errors
@@ -496,7 +496,7 @@ pub(crate) fn after(
     Ok(Some(Expected::of(published.after)))
 }
 
-/// Declares `running` to `kernel`, which uses it to route the command's requests.
+/// Declares `running` to `kernel`, which uses it to deliver the command's requests.
 ///
 /// # Errors
 ///

@@ -33,9 +33,9 @@ pub enum Error {
     /// `wasi:config` failed to read the component's settings.
     #[error("failed to read the settings")]
     Config(#[source] config::store::Error),
-    /// No directory preopened for the component contains the path: its grant does not reach it.
-    #[error("`{}` is not granted", .0.display())]
-    Ungranted(PathBuf),
+    /// No directory preopened for the component contains the path: it is not connected for it.
+    #[error("not connected for `{}`", .0.display())]
+    Unconnected(PathBuf),
     /// A `wasi:filesystem` operation on a path failed.
     #[error("failed to {operation} `{}`", path.display())]
     Filesystem {
@@ -61,10 +61,9 @@ pub enum Error {
 impl Transient for Error {
     /// Returns whether the operation may succeed if repeated unchanged: a request its handler
     /// answered `retry`, a failure of `wasi:config`, a filesystem operation that failed because the
-    /// device was busy, full or failing or the call was interrupted, or a body whose reader
-    /// stopped reading. A setting that is
-    /// missing or invalid, a path that is not granted, a program that exited unsuccessfully and a
-    /// body whose writer was dropped fail again.
+    /// device was busy, full or failing or the call was interrupted, or a body whose reader stopped
+    /// reading. A setting that is missing or invalid, a path the component is not connected for, a
+    /// program that exited unsuccessfully and a body whose writer was dropped fail again.
     fn is_transient(&self) -> bool {
         match self {
             Error::Request(error) => error.is_transient(),
@@ -72,7 +71,7 @@ impl Transient for Error {
             Error::Config(_) | Error::Unread => true,
             Error::Unset(_)
             | Error::Setting { .. }
-            | Error::Ungranted(_)
+            | Error::Unconnected(_)
             | Error::Exited(_)
             | Error::Unfinished => false,
         }

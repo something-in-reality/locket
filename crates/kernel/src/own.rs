@@ -2,7 +2,8 @@
 //! own work with the database. It stores each newer declaration published on the topic of
 //! [`Envelope`], and on a host it publishes the kernel's status, including its endpoint's
 //! addresses, on the topic of [`Status`], and its components' diagnostics on the topic of
-//! [`Diagnostic`]. It reaches the database as any component does, through its route ([`database`]).
+//! [`Diagnostic`]. It reaches the database as any component does, through its connections
+//! ([`database`]).
 
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -22,7 +23,7 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::MissedTickBehavior;
 
 use crate::Message;
-use crate::inner::{Inner, Routed, Stored};
+use crate::inner::{Connected, Inner, Stored};
 use crate::instance::WAITS;
 use crate::refused::Refused;
 use crate::wire::Head;
@@ -72,14 +73,14 @@ pub(crate) async fn handle(inner: &Inner, request: &Head, message: Message) -> R
 }
 
 /// Returns the database as the kernel `inner` reaches it: each operation a request of
-/// `locket:database/read` or `locket:database/write` through the route of its own component,
-/// `kernel`, which the kernel admits as it admits any component's.
-pub(crate) fn database(inner: &Inner) -> Routed {
-    inner.route(&native::KERNEL, &Subscribe::INTERFACE)
+/// `locket:database/read` or `locket:database/write` through the connections of its own
+/// component, `kernel`, which the kernel admits as it admits any component's.
+pub(crate) fn database(inner: &Inner) -> Connected {
+    inner.connected(&native::KERNEL, &Subscribe::INTERFACE)
 }
 
-impl Routed {
-    /// Sends `request` through the route of its interface and returns the response.
+impl Connected {
+    /// Sends `request` to the target of its interface and returns the response.
     async fn request<R: Request>(&self, request: Message<R>) -> Result<Message<R::Response>> {
         let request = request.map(|value| schema::encode(&value));
         let response = self.to(R::INTERFACE).call(R::FUNCTION, request).await?;
@@ -98,7 +99,7 @@ fn stream<T>(response: Message<T>) -> Result<BoxStream<'static, Result<Bytes>>> 
     response.streams.into_iter().next().ok_or_else(unstreamed)
 }
 
-impl schema::database::Database for Routed {
+impl schema::database::Database for Connected {
     type Error = Error;
     type Items = BoxStream<'static, Result<Item>>;
     type Contents = BoxStream<'static, Result<Bytes>>;
@@ -155,16 +156,16 @@ impl schema::database::Database for Routed {
 }
 
 /// Stores in `inner` each newer declaration published on the topic of [`Envelope`], as read from
-/// `database`, the kernel's route to it: first the newest, then each one as it is published.
+/// `database`, as the kernel reaches it: first the newest, then each one as it is published.
 /// Subscribes again, with backoff, if the database refuses or ends the subscription or fails to
 /// read a declaration's body, so the newest declaration is read again; a wait ends early once the
 /// kernel stores another declaration, as reported by `stored`. Returns once the kernel is dropped.
 pub(crate) async fn read(
     inner: Weak<Inner>,
-    database: Routed,
+    database: Connected,
     mut stored: watch::Receiver<Stored>,
 ) {
-    let published = Topic::<Envelope, Routed>::from(database.clone());
+    let published = Topic::<Envelope, Connected>::from(database.clone());
     let mut waits = WAITS.build();
     loop {
         let subscribed = tokio::select! {
@@ -223,7 +224,7 @@ pub(crate) async fn read(
 ///
 /// Returns the database's error if it fails to read the body, which leaves the declaration to be
 /// read again.
-async fn apply(inner: &Weak<Inner>, database: &Routed, event: Record) -> Result<()> {
+async fn apply(inner: &Weak<Inner>, database: &Connected, event: Record) -> Result<()> {
     let envelope = event.value.as_deref().map(schema::decode::<Envelope>);
     let (Some(Ok(envelope)), Some(body)) = (envelope, event.body) else {
         return Ok(());
@@ -250,7 +251,7 @@ async fn apply(inner: &Weak<Inner>, database: &Routed, event: Record) -> Result<
 }
 
 /// Returns the body of a published declaration whose hash is `hash`, read whole from `database`.
-async fn contents(database: &Routed, hash: &Hash) -> Result<Vec<u8>> {
+async fn contents(database: &Connected, hash: &Hash) -> Result<Vec<u8>> {
     let chunks: Vec<Bytes> = database
         .read(&Envelope::TOPIC, hash)
         .await?
@@ -266,7 +267,7 @@ async fn contents(database: &Routed, hash: &Hash) -> Result<Vec<u8>> {
 /// host in the database, which it reads by subscribing to the host's key. While publishing fails,
 /// it retries with backoff. It also publishes every [`STATUS`]. Returns once the kernel stops or is
 /// dropped.
-pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, database: Routed) {
+pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, database: Connected) {
     let Some((mut readdressed, mut natives)) = inner.upgrade().map(|inner| {
         let readdressed = inner.endpoint.watch_addresses();
         let natives = inner.natives.values().map(|native| {
@@ -285,8 +286,8 @@ pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, dat
     let Some(host) = running(&inner).map(|status| status.host) else {
         return;
     };
-    let statuses = Topic::<Status, Routed>::from(database);
-    let mut logged: Option<Followed<Status, Routed>> = None;
+    let statuses = Topic::<Status, Connected>::from(database);
+    let mut logged: Option<Followed<Status, Connected>> = None;
     let mut published: Option<(Offset, Status)> = None;
     let mut every = tokio::time::interval_at(tokio::time::Instant::now() + STATUS, STATUS);
     every.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -344,9 +345,9 @@ fn running(inner: &Weak<Inner>) -> Option<Status> {
 /// `None`, starts from the topic's current state. Cancel safe: a subscription dropped before it
 /// is folded is created again.
 async fn follow(
-    statuses: &Topic<Status, Routed>,
+    statuses: &Topic<Status, Connected>,
     host: &Name,
-    logged: &mut Option<Followed<Status, Routed>>,
+    logged: &mut Option<Followed<Status, Connected>>,
 ) -> Result<()> {
     match logged {
         Some(logged) => logged.changed().await,
@@ -381,9 +382,9 @@ fn holds(
 pub(crate) async fn publish_diagnostics(
     inner: Weak<Inner>,
     mut lines: mpsc::Receiver<Diagnostic>,
-    database: Routed,
+    database: Connected,
 ) {
-    let diagnostics = Topic::<Diagnostic, Routed>::from(database);
+    let diagnostics = Topic::<Diagnostic, Connected>::from(database);
     while let Some(diagnostic) = lines.recv().await {
         if let Err(error) = diagnostics.publish(&diagnostic).await {
             tracing::debug!("failed to publish a diagnostic: {error}");
@@ -508,16 +509,16 @@ mod tests {
         kernel
             .declare(Envelope::seal(&declaration(), &root(0).child(&LOCKET)))
             .expect("the declaration applies");
-        let routed = database(&kernel.inner);
+        let database = database(&kernel.inner);
         let line = Diagnostic {
             component: native::KERNEL,
             line: "a line".to_owned(),
             lost: 0,
         };
         let puts = vec![Put::publish(&line)];
-        let appended = routed.append(&Diagnostic::TOPIC, puts).await;
+        let appended = database.append(&Diagnostic::TOPIC, puts).await;
         assert_matches!(appended, Err(Error::Retry(_)));
-        let subscribed = routed
+        let subscribed = database
             .subscribe(&Envelope::TOPIC, None, Start::Newest)
             .await;
         assert_matches!(subscribed.err(), Some(Error::Retry(_)));

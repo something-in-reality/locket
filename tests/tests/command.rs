@@ -399,16 +399,16 @@ fn the_command_learns_from_the_hosts_a_declaration_handed_to_them_alone() {
 }
 
 #[test]
-fn the_plan_shows_every_grant_and_each_providers_changes() {
+fn the_plan_shows_every_connection_and_each_providers_changes() {
     each_seed(async || {
         let sim = Sim::builder(locket()).undeclared().start().await;
         let shown = sim.run(Verb::Diff { locket: None }).await;
         assert_matches!(shown.exit, Ok(Exit::Converged));
         expect![[r#"
-            warning: `nix` is granted `unsafe`: it can do anything its hosts can
-            warning: `nix-darwin` is granted `unsafe`: it can do anything its hosts can
-            warning: `nixos` is granted `unsafe`: it can do anything its hosts can
-            warning: `shell` is granted `unsafe`: it can do anything its hosts can
+            warning: `nix` reaches its hosts' programs or files: it can do anything its hosts can
+            warning: `nix-darwin` reaches its hosts' programs or files: it can do anything its hosts can
+            warning: `nixos` reaches its hosts' programs or files: it can do anything its hosts can
+            warning: `shell` reaches its hosts' programs or files: it can do anything its hosts can
             + host cloud: aarch64-linux on google-cloud acme {"machine-type":"c4a-standard-1","zone":"australia-southeast1-b"}
             + host guest: aarch64-linux
             + host laptop: aarch64-darwin
@@ -432,14 +432,14 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + builders: guest (aarch64-linux), laptop (aarch64-darwin)
             + database: cloud
             + edges: cloud
-            + grants cloudflare: http api.cloudflare.com
-            + grants edge: state; sockets; topics locket.certificate.v4 write
-            + grants google-cloud: http oauth2.googleapis.com, compute.googleapis.com, storage.googleapis.com, cloudresourcemanager.googleapis.com, iam.googleapis.com
-            + grants nix: unsafe; topics locket.build.v3 write
-            + grants nix-darwin: unsafe; topics locket.switch.v4 write
-            + grants nixos: unsafe; topics locket.switch.v4 write
-            + grants shell: unsafe; state
-            + grants site: none
+            + connections cloudflare: wasi:http/client of edge for api.cloudflare.com
+            + connections edge: locket:database/read of database for locket.certificate.v4; locket:database/write of database for locket.certificate.v4; locket:edge/edge of edge; locket:kernel/apps of kernel; locket:kernel/host of kernel; locket:key/derive of kernel for egress/*; locket:key/open of kernel for account-key, key:*; wasi:filesystem/preopens of kernel for /state; wasi:sockets/ip-name-lookup of kernel; wasi:sockets/types of kernel
+            + connections google-cloud: wasi:http/client of edge for cloudresourcemanager.googleapis.com, compute.googleapis.com, iam.googleapis.com, oauth2.googleapis.com, storage.googleapis.com
+            + connections nix: locket:database/read of database for locket.build.v3; locket:database/write of database for locket.build.v3; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/derive of kernel for nix-cache; locket:nix/peer of nix; wasi:filesystem/preopens of kernel for /
+            + connections nix-darwin: locket:database/read of database for locket.switch.v4; locket:database/write of database for locket.switch.v4; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/open of kernel for secrets; locket:key/token of kernel; locket:nix/cache of nix; wasi:filesystem/preopens of kernel for /
+            + connections nixos: locket:database/read of database for locket.switch.v4; locket:database/write of database for locket.switch.v4; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/open of kernel for secrets; locket:key/token of kernel; locket:nix/cache of nix; wasi:filesystem/preopens of kernel for /
+            + connections shell: locket:kernel/programs of kernel; locket:key/derive of kernel for ssh-host; wasi:filesystem/preopens of kernel for /, /state
+            + connections site: none
             + google-cloud acme: machine cloud aarch64-linux {"zone":"australia-southeast1-b","machine-type":"c4a-standard-1"}
             + cloudflare example.org: example.org (planned after the hosts receive the declaration)
             + build app site: /nix/store/dpwr4m3frkjnzy0n4bmcyrd66kr74cgc-site.drv on aarch64-linux

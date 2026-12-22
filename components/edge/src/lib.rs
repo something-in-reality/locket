@@ -1,5 +1,5 @@
 //! `edge`: the locket's one door to the internet, in both directions. It is the only component
-//! granted sockets, and runs on every host and in the operator's kernel.
+//! connected for sockets, and runs on every host and in the operator's kernel.
 //!
 //! **In.** On a host with the role `edge`, it listens on port 80, which redirects to HTTPS, and on
 //! each public port of the declaration's [`Table`](locket::schema::edge::Table) (`inbound`). A
@@ -17,9 +17,9 @@
 //! modules serve a hostname writes its key and chain to files for them (`certificates`).
 //!
 //! **Out.** It exports `wasi:http/client`, to which the kernel links every component's
-//! `wasi:http/client`, having admitted each request by the caller's grant. It resolves the name,
-//! refuses every local address, and sends the request over TLS (`out`). On every host it runs a
-//! proxy for host software, `CONNECT` and SOCKS5 on the loopback address, which reaches the
+//! `wasi:http/client`, having admitted each request by the caller's connection. It resolves the
+//! name, refuses every local address, and sends the request over TLS (`out`). On every host it runs
+//! a proxy for host software, `CONNECT` and SOCKS5 on the loopback address, which reaches the
 //! internet from the nearest edge for each unit of its host that the declaration lists, with the
 //! unit's token (`egress`) (`proxy`), and answers the relay's access check (`relay`).
 

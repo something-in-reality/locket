@@ -41,8 +41,8 @@ const TOKEN: &str = "buckets/backups/token";
 /// The project number of the Google stand-in's project, which IAM uses to name it.
 const NUMBER: &str = "123456789";
 
-/// Returns a builder of the canonical locket in which `cloud` reads the module secret `resend-key`, sealed
-/// as `re_1`, and alice's `token`, sealed as `alice_1`.
+/// Returns a builder of the canonical locket in which `cloud` reads the module secret `resend-key`,
+/// sealed as `re_1`, and alice's `token`, sealed as `alice_1`.
 fn secrets() -> Builder {
     Sim::builder(locket())
         .write(RESEND_KEY, "re_1")

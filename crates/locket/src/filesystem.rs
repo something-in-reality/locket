@@ -1,8 +1,8 @@
 //! A directory below the component's preopened directories, and a file read from one, created in
 //! one, or written whole into one.
 //!
-//! A component has at most two preopened directories: `/state`, its private directory, with the
-//! grant `state`, and `/`, the host's whole filesystem, with the grant `unsafe`. A path is opened
+//! A component has at most two preopened directories: `/state`, its private directory, and `/`,
+//! the host's whole filesystem, each if it is connected for it. A path is opened
 //! below the preopened directory that contains it, the longer where both do, by whole
 //! components: `/stateful` is not below `/state`.
 
@@ -19,13 +19,13 @@ use crate::{Error, Result};
 ///
 /// # Errors
 ///
-/// Returns [`Error::Ungranted`] if no preopened directory contains `path`, and
+/// Returns [`Error::Unconnected`] if no preopened directory contains `path`, and
 /// [`Error::Filesystem`] if the directory cannot be opened.
 pub async fn directory(path: impl AsRef<Path>) -> Result<Descriptor> {
     let path = path.as_ref();
     let preopened = preopens::get_directories();
     let (directory, below) =
-        containing(path, preopened).ok_or_else(|| Error::Ungranted(path.to_owned()))?;
+        containing(path, preopened).ok_or_else(|| Error::Unconnected(path.to_owned()))?;
     if below.as_os_str().is_empty() {
         return Ok(directory);
     }
@@ -198,7 +198,7 @@ mod tests {
 
     use super::containing;
 
-    /// The preopened directories of a component granted both `state` and `unsafe`, in the order
+    /// The preopened directories of a component connected for both, in the order
     /// the kernel lists them.
     const PREOPENED: [(&str, &str); 2] = [("root", "/"), ("state", "/state")];
 

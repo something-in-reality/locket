@@ -41,7 +41,7 @@ use wasmtime_wasi::sockets::{WasiSockets, WasiSocketsView as _};
 
 use crate::state::State;
 
-/// What a network does for an instance with the `sockets` grant: listens on an address and
+/// What a network does for an instance connected for `wasi:sockets`: listens on an address and
 /// accepts its connections, connects to an address, and resolves a name.
 pub trait Network: Send + Sync + 'static {
     /// Listens on `address`, or, for port 0, on a port the network chooses.

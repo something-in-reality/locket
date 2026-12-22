@@ -15,5 +15,6 @@
   # apps.site = {
   #   hosts = [ "server" ];
   #   hostnames = [ "example.org" ];
+  #   connect."http/client" = [ "api.example.org" ];
   # };
 }

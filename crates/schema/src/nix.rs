@@ -5,9 +5,9 @@
 //! The declaration lists each system and app as a store path and its derivation
 //! ([`Built`](crate::declaration::Built)). The first builder for a derivation's platform realises
 //! it and publishes its [`Build`] on `locket.build.v3`; each host fetches its store paths through
-//! `locket:nix/cache` ([`narinfo`]) and publishes its [`Switch`] on `locket.switch.v4`. Each event carries the
-//! serial of the declaration that specified the work, and the serial identifies the attempt: a
-//! build or a switch that has ended is not started again for the same serial.
+//! `locket:nix/cache` ([`narinfo`]) and publishes its [`Switch`] on `locket.switch.v4`. Each event
+//! carries the serial of the declaration that specified the work, and the serial identifies the
+//! attempt: a build or a switch that has ended is not started again for the same serial.
 
 use std::fmt;
 use std::str::FromStr;

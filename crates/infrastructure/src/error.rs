@@ -42,8 +42,8 @@ pub enum Error {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
-    /// The component has no grant for the request's host.
-    #[error("permission denied: `{host}` is not granted")]
+    /// The component is not connected for the request's host.
+    #[error("permission denied: not connected for `{host}`")]
     Denied {
         /// The host.
         host: String,

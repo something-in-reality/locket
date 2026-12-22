@@ -1,9 +1,9 @@
 package locket:google-cloud-component;
 
 /// Makes machines and buckets in a Google Cloud project: exports `locket:infrastructure/machine`
-/// and `locket:infrastructure/bucket`, reaches Google's APIs through `wasi:http/client`. Imports `wasi:filesystem` because aws-lc's C code
-/// links libc's file functions for its error path; no directory is granted, so the import
-/// reaches nothing.
+/// and `locket:infrastructure/bucket`, reaches Google's APIs through `wasi:http/client`. Imports
+/// `wasi:filesystem` because aws-lc's C code links libc's file functions for its error path; it is
+/// connected for no directory, so the import reaches nothing.
 world google-cloud {
     import wasi:http/client@0.3.2;
     import wasi:clocks/system-clock@0.3.2;

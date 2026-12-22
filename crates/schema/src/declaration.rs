@@ -381,9 +381,9 @@ pub struct Bucket {
 }
 
 impl Bucket {
-    /// Returns the authorities at which `database` reaches the bucket, which its `http` grant
-    /// lists: for a `gs://` bucket, Cloud Storage, and Google's Security Token Service, which
-    /// exchanges a host's token for access to it. A bucket of any other scheme has none.
+    /// Returns the authorities at which `database` reaches the bucket, which it is connected for:
+    /// for a `gs://` bucket, Cloud Storage, and Google's Security Token Service, which exchanges a
+    /// host's token for access to it. A bucket of any other scheme has none.
     #[must_use]
     pub fn authorities(&self) -> Vec<Authority> {
         if !self.url.starts_with("gs://") {
@@ -451,8 +451,8 @@ impl FromStr for Platform {
 }
 
 /// The provider that creates a host's machine: a component that exports
-/// `locket:infrastructure/machine`, the account in which it creates the machine, and the settings it
-/// creates the machine with.
+/// `locket:infrastructure/machine`, the account in which it creates the machine, and the settings
+/// it creates the machine with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Machine {
     /// The component, such as `google-cloud`.

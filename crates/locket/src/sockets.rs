@@ -1,5 +1,5 @@
 //! The addresses of `wasi:sockets` as std's, and std's as `wasi:sockets` takes them, for a
-//! component granted `sockets`.
+//! component connected for them.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 

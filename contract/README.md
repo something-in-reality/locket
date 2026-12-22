@@ -7,9 +7,9 @@ Read `locket.nix` first, then `wit/`.
 |---|---|
 | [`locket.nix`](locket.nix) | A whole locket: every word a locket's file has |
 | [`options.nix`](options.nix) | The options that file is checked against |
-| [`wit/kernel.wit`](wit/kernel.wit) | The types every interface shares, and the host's programs |
+| [`wit/kernel.wit`](wit/kernel.wit) | The types every interface shares |
 | [`wit/deps/database.wit`](wit/deps/database.wit) | Reading and writing events |
-| [`wit/deps/key.wit`](wit/deps/key.wit) | Derived secrets, sealed secrets, and tokens |
+| [`key.wit`](../crates/locket/wit/deps/key.wit) | Derived secrets, sealed secrets, and tokens |
 | [`connection.rs`](../crates/schema/src/connection.rs) | Who may call what: the one rule |
 | [`proposal.rs`](../crates/schema/src/proposal.rs), [`service.rs`](../crates/schema/src/service.rs) | Two new events: a proposed deploy, and a failed service |
 
@@ -79,7 +79,7 @@ already installed. Known answers in `identity` pin all three.
 
 ## What proves it
 
-- `connections_admit_exactly_what_routes_and_grants_did` puts every call that the components of 2.0.0
-  could make to both models, and expects the same answer.
+- `the_release_calls_what_it_lists_and_nothing_else` holds the answers that the model of 2.0.0 gave
+  for every call its components could make, and expects them of the connections.
 - `each_call_of_the_contract_takes_the_name_its_connection_limits_first` reads `wit/`.
 - `nix/checks.nix` evaluates `locket.nix` with `options.nix`.

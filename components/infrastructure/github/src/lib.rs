@@ -1,11 +1,11 @@
 //! `github`: keeps each GitHub owner the locket configures in the state its settings configure.
 //!
-//! The component exports `locket:infrastructure/account`. An account is an owner, either a user or an
-//! organization, `accounts.github.<login>`, whose settings configure the
-//! organization's settings, its members, and its repositories. The component calls GitHub's REST
-//! API through `wasi:http/client`, which is granted the hosts listed in `component.toml`. It
-//! authenticates with the setting [`TOKEN`], a personal access token with access to every owner
-//! the locket declares. A rate limit results in `retry`.
+//! The component exports `locket:infrastructure/account`. An account is an owner, either a user or
+//! an organization, `accounts.github.<login>`, whose settings configure the organization's
+//! settings, its members, and its repositories. The component calls GitHub's REST API through
+//! `wasi:http/client`, which is connected for the hosts listed in `component.toml`. It
+//! authenticates with the setting [`TOKEN`], a personal access token with access to every owner the
+//! locket declares. A rate limit results in `retry`.
 
 use bindings::exports::locket::infrastructure::account::Guest;
 use locket::schema::provider::{Account, Change, Outcome};

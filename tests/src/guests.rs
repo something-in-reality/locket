@@ -6,7 +6,7 @@
 //! tuple longer than `postcard_schema` describes, derive only wit-bindgen's own traits.
 //!
 //! The guests are in `tests/guests/*`, each with its world in `wit/world.wit`: `probe` tries each
-//! import that a grant controls; `prover` streams; `verifier` imports `prover`; `run` exports
+//! import that a connection limits; `prover` streams; `verifier` imports `prover`; `run` exports
 //! `wasi:cli/run`; and `web` exports `wasi:http/handler`.
 
 /// Declares the module `$guest` for the guest of that name: wit-bindgen's types of its WIT, in
@@ -41,7 +41,7 @@ macro_rules! guest {
 }
 
 guest!(
-    /// `test:probe/probe`, which tries each import that a grant controls.
+    /// `test:probe/probe`, which tries each import that a connection limits.
     probe,
     ["../crates/locket/wit", "guests/probe/wit"],
     "local:probe/types",

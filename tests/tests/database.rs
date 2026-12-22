@@ -23,7 +23,7 @@ use schema::interface::database::{READ, WRITE};
 use schema::kernel::{Diagnostic, Ended, State, Status};
 use schema::native::{self, KERNEL};
 use schema::nix::{Build, BuildError, BuildStage, Stage, Switch, SwitchError};
-use schema::test::{CLOUD, GUEST, HOSTNAME, LAPTOP};
+use schema::test::{CLOUD, GUEST, HOSTNAME};
 use schema::{
     Event as _, Hostname, Interface, Name, OPERATOR, Placement, Report, Retention, Site, TopicName,
 };
@@ -475,13 +475,16 @@ fn a_read_sees_every_acknowledged_append() {
     each_seed(async || {
         let sim = Sim::new(replicated()).await;
         for (a, b) in [(GUEST, CLOUD), (CLOUD, GUEST)] {
-            let line = line(b.as_str());
-            let lines = sim.component(&kernel(a)).topic::<Diagnostic>();
-            let offset = lines.publish(&line).await.expect("acknowledged");
-            let newest = sim.component(&kernel(b)).topic::<Diagnostic>();
-            let newest = newest.newest().await.expect("the database answers");
+            let certificate = Certificate {
+                name: HOSTNAME,
+                chain: b.to_string(),
+            };
+            let written = sim.component(&placed("edge", a)).topic::<Certificate>();
+            let offset = written.set(&certificate).await.expect("acknowledged");
+            let read = sim.component(&placed("edge", b)).topic::<Certificate>();
+            let newest = read.get(&HOSTNAME).await.expect("the database answers");
             let newest = newest.map(|record| (record.offset, record.value));
-            assert_eq!(newest, Some((offset, Some(line))));
+            assert_eq!(newest, Some((offset, Some(certificate))));
         }
     });
 }
@@ -984,8 +987,8 @@ async fn written(sim: &Sim, author: &Placement, topic: &TopicName, put: Put<()>)
     assert_matches!(appended, Ok(Ok(_)), "{author:?} writes `{:?}`", put.key);
 }
 
-/// Asserts that the database refuses `put` to `topic` from `author`, which is connected to write the
-/// topic, because the topic does not take the key from its host, or it has no host.
+/// Asserts that the database refuses `put` to `topic` from `author`, which is connected to write
+/// the topic, because the topic does not take the key from its host, or it has no host.
 async fn denied(sim: &Sim, author: &Placement, topic: &TopicName, put: Put<()>) {
     let principal = schema::Principal::Component(author.clone());
     match sim
@@ -1000,6 +1003,17 @@ async fn denied(sim: &Sim, author: &Placement, topic: &TopicName, put: Put<()>) 
         })) => {
             assert_eq!((&denied, &named), (&principal, topic));
         }
+        appended => panic!("{principal} wrote `{:?}`: {appended:?}", put.key),
+    }
+}
+
+/// Asserts that the database refuses `put` to `topic` from `author`, which is not connected to
+/// write the topic.
+async fn unconnected(sim: &Sim, author: &Placement, topic: &TopicName, put: Put<()>) {
+    let principal = schema::Principal::Component(author.clone());
+    let database = sim.component(author).database();
+    match database.append(topic, vec![sent(&put)]).await {
+        Err(error) if withheld(&error, &principal, &WRITE) => {}
         appended => panic!("{principal} wrote `{:?}`: {appended:?}", put.key),
     }
 }
@@ -1036,33 +1050,25 @@ fn a_hosts_component_cannot_write_another_hosts_switch() {
 }
 
 #[test]
-fn a_builder_of_another_platform_cannot_record_a_build() {
+fn a_build_and_a_certificate_are_written_by_the_component_connected_for_each_alone() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let (laptop, guest) = (placed("nix", LAPTOP), placed("nix", GUEST));
+        let (edge, nix) = (placed("edge", GUEST), placed("nix", GUEST));
         let declaration = sim.declaration();
         let system = declaration.hosts[&CLOUD].system.as_ref().expect("a system");
         let build = Put::set(&Build {
             derivation: system.derivation.path.clone(),
             serial: declaration.serial,
-            stage: BuildStage::Done(Err(BuildError::Rejected(String::from("forged")))),
+            stage: BuildStage::Done(Err(BuildError::Rejected(String::from("failed")))),
         });
-        denied(&sim, &laptop, &Build::TOPIC, build.clone()).await;
-        written(&sim, &guest, &Build::TOPIC, build).await;
-    });
-}
-
-#[test]
-fn a_host_that_is_not_the_orderer_cannot_publish_a_certificate() {
-    each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        let (cloud, guest) = (placed("edge", CLOUD), placed("edge", GUEST));
         let certificate = Put::set(&Certificate {
             name: HOSTNAME,
             chain: String::from("-----BEGIN CERTIFICATE-----"),
         });
-        denied(&sim, &guest, &Certificate::TOPIC, certificate.clone()).await;
-        written(&sim, &cloud, &Certificate::TOPIC, certificate).await;
+        unconnected(&sim, &edge, &Build::TOPIC, build.clone()).await;
+        written(&sim, &nix, &Build::TOPIC, build).await;
+        unconnected(&sim, &nix, &Certificate::TOPIC, certificate.clone()).await;
+        written(&sim, &edge, &Certificate::TOPIC, certificate).await;
     });
 }
 
@@ -1091,14 +1097,15 @@ fn a_component_at_the_operators_site_reads_as_it_is_connected() {
 }
 
 #[test]
-fn a_component_at_the_operators_site_writes_no_key_of_lockets_topics() {
+fn a_component_at_the_operators_site_writes_no_hosts_key() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let certificate = Put::set(&Certificate {
-            name: HOSTNAME,
-            chain: String::from("-----BEGIN CERTIFICATE-----"),
-        });
-        denied(&sim, &operators_edge(), &Certificate::TOPIC, certificate).await;
+        let kernel = Placement {
+            component: KERNEL,
+            site: Site::Operator,
+        };
+        let status = Put::set(&schema::test::status(&sim.declaration(), &CLOUD));
+        denied(&sim, &kernel, &Status::TOPIC, status).await;
     });
 }
 

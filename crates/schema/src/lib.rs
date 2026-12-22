@@ -154,7 +154,7 @@ pub mod setting {
     /// configures a relay.
     pub const RELAY: &str = "relay";
     /// The path on the host of the component's directory `/state`, at which the programs it runs
-    /// read its files. Set only on a host, for a component with the grant `state`.
+    /// read its files. Set only on a host, for a component connected for that directory.
     pub const STATE: &str = "state";
     /// A provider's vendor token, which the command opens from the vendor's sealed `token.secret`
     /// and sets only for the providers its own kernel runs.
@@ -255,7 +255,8 @@ pub enum Error {
     #[error("{0}")]
     #[cfg_attr(feature = "wasmtime", component(name = "retry"))]
     Retry(String),
-    /// The request is rejected permanently: no route allows it, or its handler rejects it.
+    /// The request is rejected permanently: the caller is not connected for it, or its handler
+    /// rejects it.
     #[error("{0}")]
     #[cfg_attr(feature = "wasmtime", component(name = "reject"))]
     Reject(String),
@@ -396,8 +397,8 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// An event of one of locket's topics, and the type of its key.
 ///
-/// The value of an event in the database is its postcard encoding. A topic's name includes its major
-/// version, so an event with a changed shape is published on a new topic. A test next to each
+/// The value of an event in the database is its postcard encoding. A topic's name includes its
+/// major version, so an event with a changed shape is published on a new topic. A test next to each
 /// event pins its [`schema_hash`].
 pub trait Event: Serialize + DeserializeOwned + Schema {
     /// The topic, by name and major version, such as `locket.build.v3`.

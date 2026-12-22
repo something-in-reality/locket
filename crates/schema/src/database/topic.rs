@@ -14,8 +14,8 @@ use crate::{Event, TopicName};
 
 /// The topic of `E`, accessed through `D`, with its events read and written as `E`s.
 ///
-/// The author's grant names the topic and whether the author may write it; the database refuses
-/// any operation that the grant does not allow.
+/// The author is connected to the database for each topic it reads and each it writes; the database
+/// refuses any other operation.
 pub struct Topic<E, D> {
     database: D,
     event: PhantomData<fn() -> E>,

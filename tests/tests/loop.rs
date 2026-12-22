@@ -271,8 +271,8 @@ fn hosts_whose_clocks_disagree_by_minutes_deploy_renew_certificates_and_refresh_
     });
 }
 
-/// The changes a run of [`a_locket_converges_once_healed_whatever_changes_were_deployed_under_faults`]
-/// draws.
+/// The changes a run of
+/// [`a_locket_converges_once_healed_whatever_changes_were_deployed_under_faults`] draws.
 const CHANGES: usize = 10;
 
 /// The longest a person waits for a deploy of a change before interrupting it: longer than a

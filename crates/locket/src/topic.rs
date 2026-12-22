@@ -31,10 +31,9 @@ pub type End = schema::Result<()>;
 /// The database as accessed by the component: `append`, `subscribe` and `read` of
 /// `locket:database`.
 ///
-/// The component's grant names each topic and whether the component may write it; the database
-/// refuses any operation that the grant does not allow. A subscription returns once the database
-/// admits it; if the instance serving it is lost, the database resumes it without repeating any
-/// item.
+/// The component is connected for each topic it reads and each it writes, and any other operation
+/// is refused. A subscription returns once the database admits it; if the instance serving it is
+/// lost, the database resumes it without repeating any item.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Database;
 
@@ -47,11 +46,11 @@ impl schema::database::Database for Database {
     ///
     /// # Errors
     ///
-    /// Returns [`schema::Error::Reject`] if the component has no grant to write the topic, may
-    /// not write a put's key, or a put exceeds the database's limits. Returns
-    /// [`schema::Error::Retry`] if the primary did not answer, in which case the batch may still
-    /// have been appended, or if it refused the batch by an older declaration than the one stored
-    /// on the component's host.
+    /// Returns [`schema::Error::Reject`] if the component is not connected to write the topic, the
+    /// topic does not take a put's key from its host, or a put exceeds the database's limits.
+    /// Returns [`schema::Error::Retry`] if the primary did not answer, in which case the batch may
+    /// still have been appended, or if it refused the batch by an older declaration than the one
+    /// stored on the component's host.
     async fn append(
         &self,
         topic: &TopicName,
@@ -77,7 +76,7 @@ impl schema::database::Database for Database {
     ///
     /// # Errors
     ///
-    /// Returns [`schema::Error::Reject`] if the component has no grant to read the topic in a
+    /// Returns [`schema::Error::Reject`] if the component is not connected to read the topic in a
     /// declaration at least as new as the one stored on its host.
     async fn subscribe(
         &self,
@@ -103,7 +102,7 @@ impl schema::database::Database for Database {
     ///
     /// # Errors
     ///
-    /// Returns [`schema::Error::Reject`] if the component has no grant to read the topic, or no
+    /// Returns [`schema::Error::Reject`] if the component is not connected to read the topic, or no
     /// event of it names the body.
     async fn read(&self, topic: &TopicName, hash: &Hash) -> schema::Result<Contents> {
         let (stream, end) = read::read(topic.to_string(), hash.0.to_vec()).await?;

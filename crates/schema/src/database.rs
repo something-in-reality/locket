@@ -48,7 +48,7 @@ pub const KEY: usize = 1 << 10;
 pub const BATCH: usize = 256;
 
 /// The database's operations, as seen by one principal: every append is authored by that
-/// principal, and every read is admitted by the principal's grants.
+/// principal, and every operation is admitted by the principal's connections.
 ///
 /// An append returns once and classifies its failure. A subscription waits for the database and
 /// resumes on its own while one primary serves it; reading a key's newest event folds the topic

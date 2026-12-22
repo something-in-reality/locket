@@ -1,5 +1,5 @@
 //! A component and its world: its imports are linked within the world the declaration specifies,
-//! the interfaces every component has need no grant, its instance is bounded by its memory,
+//! the interfaces every component has need no connection, its instance is bounded by its memory,
 //! `wasi:cli/run` is called when its instance starts, and an app that uses only WASI runs
 //! unchanged.
 

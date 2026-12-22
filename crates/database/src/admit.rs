@@ -100,7 +100,8 @@ fn connected(
 ///
 /// # Errors
 ///
-/// Returns [`Refused::Denied`] if the author is not connected to read the topic, and [`Refused::Invalid`] for a
+/// Returns [`Refused::Denied`] if the author is not connected to read the topic, and
+/// [`Refused::Invalid`] for a
 /// key of more than [`KEY`] bytes.
 pub(crate) fn subscribe(
     declaration: &Declaration,

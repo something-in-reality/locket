@@ -13,7 +13,8 @@ on it, as one signed value. `locket` derives it from the directory's files on ea
 
 **Components.** Everything that runs is a *component*: a stateless function behind typed
 interfaces. The interfaces it imports and exports are its *world*, and it can reach nothing
-outside its world. A *grant* limits an import to specific directories, ports, hosts or topics.
+outside its world. A *connection* says which component answers an import, and with which names it
+may be called: specific directories, programs, hosts or topics.
 Components are WebAssembly, written against WASI 0.3; an *app* is a component you write.
 
 **Requests.** A *request* is a call to one function of an interface. The *kernel*, the program

@@ -1,5 +1,5 @@
-//! A component reaches nothing that it is not connected for: each import admits the calls whose names
-//! its connection lists, and no other.
+//! A component reaches nothing that it is not connected for: each import admits the calls whose
+//! names its connection lists, and no other.
 
 use std::assert_matches;
 use std::collections::BTreeMap;
@@ -17,7 +17,7 @@ use p256::pkcs8::DecodePrivateKey as _;
 use schema::connection::{Connections, Names, ROOT};
 use schema::declaration::Declaration;
 use schema::interface::{filesystem, kernel};
-use schema::kernel::{Diagnostic, State};
+use schema::kernel::Diagnostic;
 use schema::native::KERNEL;
 use schema::test::GUEST;
 use schema::{Event as _, Hostname, Name, Placement, Principal};
@@ -121,24 +121,23 @@ fn an_app_connected_for_the_hosts_files_reads_any_path() {
 fn a_component_not_connected_for_a_program_does_not_run_it() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let shell = placed(SHELL.as_str(), GUEST);
         hand(&sim, &GUEST, |declaration| {
             let programs = connections(declaration, &SHELL);
             programs.0.remove(&kernel::PROGRAMS);
         })
         .await;
-        sim.state(&shell, |state| matches!(state, State::Replacing(Some(_))))
-            .await;
         let refused = format!(
             "permission denied to component:shell@guest: `{}` is not connected to `kernel`",
             kernel::PROGRAMS
         );
-        let diagnostics = sim.records(&Diagnostic::TOPIC).await.into_iter();
-        let mut lines = diagnostics.filter_map(|record| {
-            let line: Diagnostic = schema::decode(&record.value?).ok()?;
-            (line.component == SHELL).then_some(line.line)
-        });
-        assert!(lines.any(|line| line.contains(&refused)));
+        let reported = async || {
+            let mut diagnostics = sim.records(&Diagnostic::TOPIC).await.into_iter();
+            diagnostics.find_map(|record| {
+                let line: Diagnostic = schema::decode(&record.value?).ok()?;
+                (line.component == SHELL && line.line.contains(&refused)).then_some(())
+            })
+        };
+        sim.until(reported).await;
     });
 }
 

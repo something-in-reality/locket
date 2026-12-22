@@ -32,8 +32,8 @@
 //! [`retry`] runs a round of a component's work again after each transient failure, with
 //! `backon`'s exponential backoff on `wasi:clocks` ([`sleep`]).
 //!
-//! [`filesystem`] opens a directory below the component's preopened directories: `/state`, with
-//! the grant `state`, and `/`, with the grant `unsafe`.
+//! [`filesystem`] opens a directory below the component's preopened directories: `/state`
+//! and `/`, each if the component is connected for it.
 //!
 //! Each operation of this crate fails with its [`Error`], which classifies itself as transient
 //! ([`schema::Transient`]), so that `?` converts it to the WIT's [`schema::Error`] in an export.

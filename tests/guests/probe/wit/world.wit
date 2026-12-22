@@ -82,8 +82,8 @@ interface probe {
     fold: async func(offset: u64) -> result<list<tuple<string, u64, list<u8>>>, error>;
 }
 
-/// Imports every interface a grant governs that an app may have, and the ones every component
-/// has; exports `probe`.
+/// Imports every interface of the kernel's, `edge`'s and the database's that an app may be
+/// connected for, and the ones every component has; exports `probe`.
 world guest {
     import wasi:clocks/system-clock@0.3.2;
     import wasi:random/random@0.3.2;
