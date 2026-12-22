@@ -29,15 +29,30 @@ async fn deploys(life: &Life, limit: Duration) -> Result<(), Broken> {
     }
 }
 
+/// Writes a note to the app, which must be reached from the internet and keep it within `limit`.
+async fn answers(life: &Life, limit: Duration) -> Result<(), Broken> {
+    let began = Instant::now();
+    let kept = life.until(limit, async || life.note("notes").await.then_some(()));
+    let kept = kept.await;
+    life.tell(format!("the app is reached after {:.1?}", began.elapsed()));
+    kept.ok_or_else(|| Broken {
+        guarantee: "an_app_is_reached_soon_after_its_deploy",
+        why: format!("it is not in {limit:?}"),
+    })
+}
+
+/// The bounds are the waits as they are, rounded up. Of the first deploy's, thirty seconds are for the
+/// database, whose host the deploy makes, and ten for the makers that act without it.
 #[test]
 fn a_deploy_waits_no_longer_than_it_must() {
     live(Files::new(), async |life| {
         life.watch();
-        deploys(life, Duration::from_secs(90)).await?;
+        deploys(life, Duration::from_secs(50)).await?;
+        answers(life, Duration::from_secs(10)).await?;
         life.pass(Duration::from_secs(300)).await;
         life.tell("the vm's configuration changes");
         life.world.edit(|files| files.host(VM).revision = 2).await;
-        deploys(life, Duration::from_secs(30)).await?;
+        deploys(life, Duration::from_secs(3)).await?;
         life.pass(Duration::from_secs(300)).await;
         life.tell("the app's code changes");
         let changed = |files: &mut Files| {
@@ -45,7 +60,7 @@ fn a_deploy_waits_no_longer_than_it_must() {
             notes.revision = 2;
         };
         life.world.edit(changed).await;
-        deploys(life, Duration::from_secs(30)).await
+        deploys(life, Duration::from_secs(3)).await
     });
 }
 
@@ -66,13 +81,7 @@ fn a_locket_lives_over_iroh_in_real_time() {
                 why: format!("{login:?}"),
             });
         }
-        let kept = life.until(PATIENCE, async || life.note("notes").await.then_some(()));
-        if kept.await.is_none() {
-            return Err(Broken {
-                guarantee: "an_app_takes_notes",
-                why: format!("none in {PATIENCE:?}"),
-            });
-        }
+        answers(life, PATIENCE).await?;
         life.world.edit(|files| files.host(VM).revision = 2).await;
         deploys(life, PATIENCE).await?;
         the_first_two(life).await
