@@ -561,7 +561,9 @@ impl Hosts {
         let system = self.system(host);
         let kernel = Kernel::host(credential, endpoint, directories)
             .native(native::DATABASE, Database::new)
-            .native(native::LOGIN, move |kernel| Login::with_system(kernel, system))
+            .native(native::LOGIN, move |kernel| {
+                Login::with_system(kernel, system)
+            })
             .output(output)
             .release(&self.release)
             .proc(programs)

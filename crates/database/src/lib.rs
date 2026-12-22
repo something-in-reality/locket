@@ -34,7 +34,7 @@ use parking_lot::Mutex;
 use schema::database::{Append, File, Next, Page, Position, Put, ReadFile, Start};
 use schema::declaration::Declaration;
 use schema::kernel::{Ended, State};
-use schema::{Interface, Name, Placement, Caller, Request, Retention, Site, TopicName, native};
+use schema::{Caller, Interface, Name, Placement, Request, Retention, Site, TopicName, native};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 

@@ -26,7 +26,7 @@ use std::net::IpAddr;
 use bindings::exports::wasi::cli::run;
 use http::Method;
 use infrastructure::http::Write;
-use locket::schema::database::Offset;
+use locket::schema::database::Position;
 use locket::schema::declaration::Declaration;
 use locket::schema::dns::{Kind, Record};
 use locket::schema::edge::Table;
@@ -180,7 +180,7 @@ impl Maker for Cloudflare {
         Client::open().await?.write(permit, &zone, step).await
     }
 
-    async fn changed(&self) -> Offset {
+    async fn changed(&self) -> Position {
         self.edges.changed().await
     }
 }

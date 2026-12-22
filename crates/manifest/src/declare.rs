@@ -232,7 +232,7 @@ impl Manifest<'_> {
         let mut placed = secrets::placed(&secrets, opened, &seed);
         networks(locket, &evaluations)?;
         let placements = placements(locket, release);
-        let (mut components, topics) = self.components(&placements, &database)?;
+        let (mut components, topics) = self.components(&placements, database)?;
         let defined = apps.iter().map(|(name, flake)| (name, &flake.definition));
         connect(&mut components, release.iter().chain(defined))?;
         let providers = Providers {
@@ -251,7 +251,7 @@ impl Manifest<'_> {
             locket: locket.name.clone(),
             serial: 0,
             hosts,
-            database,
+            database: database.clone(),
             builder: declaration::Builder {
                 host: builder.clone(),
                 key: builder_key(&seed, locket, &components, builder)?,
@@ -1836,10 +1836,9 @@ mod tests {
         })
     }
 
-    /// Returns any access a provider may return for a bucket, named by any host or none, for any
-    /// writer.
+    /// Returns any access a provider may return for a bucket, named by any host, for any writer.
     fn any_access() -> impl Strategy<Value = BucketAccess> {
-        let host = proptest::option::of(select(vec!["exeter", "arm", "studio", "no host"]));
+        let host = select(vec!["exeter", "arm", "studio", "no host"]);
         let name = select(vec!["backup", "elsewhere", "store"]);
         let writer = select(vec![
             "component:nixos@exeter",
@@ -1848,7 +1847,7 @@ mod tests {
             "component:nixos@studio",
         ]);
         (host, name, writer).prop_map(|(host, name, writer)| BucketAccess {
-            host: host.map(str::to_owned),
+            host: host.to_owned(),
             name: name.to_owned(),
             writer: writer.to_owned(),
             url: "gs://bucket".to_owned(),

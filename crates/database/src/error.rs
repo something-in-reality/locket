@@ -4,7 +4,7 @@
 use std::io;
 
 use schema::database::Position;
-use schema::{Interface, Caller, TopicName, Transient};
+use schema::{Caller, Interface, TopicName, Transient};
 
 use crate::admit::Invalid;
 
