@@ -337,7 +337,9 @@ declaration specifies.
   is in its host's status, which `locket status` shows.
 - The set of running instances is a diff: the instances the declaration lists against the
   instances running, as changes to start, replace, cancel or stop.
-- Each kernel has one iroh endpoint, keyed by its host. A request is one QUIC stream carrying the
+- Each kernel has one iroh endpoint, keyed by its host. It keeps one connection to another, and sends
+  a request on it only if the other has just answered, or does when asked, so a host that lost its
+  power is reached again as soon as it is back. A request is one QUIC stream carrying the
   serial of the sender's declaration, the sender, target, interface, function and values, encoded
   with postcard; each `stream` among the values is a separate QUIC stream. A component that imports an interface that it also exports reaches its own
   instance on the host that its request's first value names. The kernel links no component's import

@@ -28,6 +28,11 @@
 //! bytes, beside the window, and its name, of at most [`NAME`] bytes. A message's head is kept, and
 //! its handler runs, until the message is answered or the caller stops waiting.
 //!
+//! A peer that lost its power, or was killed, closes nothing, and its connection looks open until
+//! QUIC gives up on it, half a minute later. So a message is sent only on a connection whose peer has
+//! just answered, or answers when asked ([`Peer::answers`]), and otherwise on a new one. It is sent
+//! once, whichever connection takes it.
+//!
 //! Each task of a connection, the reading of each stream's name, the writing of each stream, and
 //! the answering of each message, belongs to the connection's [`Tasks`]. Closing the endpoint
 //! ends the tasks of each of its connections and waits for them to end; the tasks of a
@@ -57,6 +62,7 @@ use schema::wire::{End, MessageHead, StreamName};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinSet;
+use tokio::time::{Instant, timeout};
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 
 use crate::endpoint::{Admission, Builder, Inbox, Incoming, Members, Responder};
@@ -73,6 +79,9 @@ const ALPN: &[u8] = schema::wire::ALPN;
 
 /// The maximum time to wait for a connection to a peer.
 const CONNECT: Duration = Duration::from_secs(30);
+
+/// How long a peer that answered is taken to answer still, and how long one that is asked has to.
+const QUIET: Duration = Duration::from_secs(1);
 
 /// The number of bytes a peer can send on a connection before it waits for the endpoint to read
 /// them: QUIC's receive window, the length of the longest frame. Also the maximum number of bytes
@@ -196,6 +205,8 @@ struct Peer {
     streams: Arc<Streams>,
     /// The heads of the responses on the connection.
     heads: Heads,
+    /// When the peer last answered on the connection, or `None` once it was asked and did not.
+    heard: Mutex<Option<Instant>>,
     tasks: Tasks,
 }
 
@@ -207,8 +218,42 @@ impl Peer {
             streams: Streams::accept(connection.clone(), &tasks),
             connection,
             heads: Heads::default(),
+            heard: Mutex::new(Some(Instant::now())),
             tasks,
         }
+    }
+
+    /// Returns whether messages may be sent on the connection: it is open, and the peer has not left
+    /// a question on it unanswered.
+    fn open(&self) -> bool {
+        self.connection.close_reason().is_none() && self.heard.lock().is_some()
+    }
+
+    /// Returns whether the peer answers on the connection. Asks it unless it answered within the last
+    /// [`QUIET`], and waits as long: the question is a stream that names no message, which the peer
+    /// stops as it reads it. An answer to anything else meanwhile is one too.
+    ///
+    /// A message to a peer that died less than [`QUIET`] after it answered is sent on the dead
+    /// connection, and fails once QUIC gives up on it. A peer that is back at another address is
+    /// reached only then too: until it is closed, iroh sends to the address the connection uses.
+    async fn answers(&self) -> bool {
+        let heard = *self.heard.lock();
+        if heard.is_some_and(|heard| heard.elapsed() < QUIET) {
+            return true;
+        }
+        let asked = async {
+            let mut question = self.connection.open_uni().await.ok()?;
+            question.write_all(&frame(&()).ok()?).await.ok()?;
+            question.stopped().await.ok()
+        };
+        let answered = timeout(QUIET, asked).await.ok().flatten().is_some();
+        let mut now = self.heard.lock();
+        if answered {
+            *now = Some(Instant::now());
+        } else if *now == heard {
+            *now = None;
+        }
+        now.is_some()
     }
 
     /// Sends `message` on the connection and returns the response.
@@ -238,6 +283,7 @@ impl Peer {
             },
             Read::Frame(error) => error,
         })?;
+        *self.heard.lock() = Some(Instant::now());
         Ok(Message {
             value: answer.value,
             streams: unread.read(answer.streams, declared),
@@ -297,11 +343,11 @@ impl Iroh {
             let iroh = iroh
                 .relay_mode(RelayMode::Disabled)
                 .clear_ip_transports()
-                .bind_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+                .bind_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, port.unwrap_or(0))))
                 .expect("loopback is a bind address")
                 .address_lookup(loopback.lookup.clone());
             let endpoint = iroh.bind().await.map_err(|source| Error::Bind {
-                port: 0,
+                port: port.unwrap_or(0),
                 source: Box::new(source),
             })?;
             loopback.lookup.add_endpoint_info(endpoint.addr());
@@ -387,15 +433,18 @@ impl Iroh {
 
     /// Sends `message` to `peer` and returns the response.
     pub(crate) async fn call(&self, peer: EndpointId, message: Message) -> Result<Message> {
-        let connected = self.peer(peer).await.map_err(|error| error.error(peer))?;
+        let mut connected = self.peer(peer).await.map_err(|error| error.error(peer))?;
+        if !connected.answers().await {
+            connected = self.peer(peer).await.map_err(|error| error.error(peer))?;
+        }
         connected.call(message).await
     }
 
-    /// Returns the message connection to `id`: the one that is open or in progress, or a new one
-    /// if none is open or the last attempt failed.
+    /// Returns the message connection to `id`: the one that is open ([`Peer::open`]) or in progress,
+    /// or a new one if none is open or the last attempt failed. What is on the old one goes on there.
     fn peer(&self, id: EndpointId) -> Connecting<Arc<Peer>> {
         let endpoint = self.endpoint.clone();
-        let open = |peer: &Arc<Peer>| peer.connection.close_reason().is_none();
+        let open = |peer: &Arc<Peer>| peer.open();
         let connect = async move {
             let connection = connect(&endpoint, id).await?;
             Ok(Arc::new(Peer::new(connection)))
@@ -409,7 +458,7 @@ async fn connect(
     endpoint: &iroh::Endpoint,
     peer: EndpointId,
 ) -> std::result::Result<Connection, Unconnected> {
-    match tokio::time::timeout(CONNECT, endpoint.connect(peer, ALPN)).await {
+    match timeout(CONNECT, endpoint.connect(peer, ALPN)).await {
         Ok(Ok(connection)) => Ok(connection),
         Ok(Err(source)) => Err(Unconnected::Connect(Arc::new(source))),
         Err(_) => Err(Unconnected::TimedOut),
@@ -698,7 +747,7 @@ impl Heads {
         recv.read_exact(&mut first).await.map_err(Read::Cut)?;
         let reading = self.reading.lock().await;
         let mut frames = FramedRead::new(io::Cursor::new(first).chain(recv), codec());
-        let frame = match tokio::time::timeout(HEAD, frames.next()).await {
+        let frame = match timeout(HEAD, frames.next()).await {
             Ok(Some(Ok(frame))) => frame,
             Ok(Some(Err(error))) if too_long(&error) => return Err(Read::Frame(unframing(error))),
             Ok(Some(Err(error))) => return Err(Read::Cut(error)),
@@ -1194,7 +1243,6 @@ mod tests {
     use std::assert_matches;
 
     use identity::SecretKey;
-    use tokio::time::timeout;
 
     use super::*;
 
@@ -1272,7 +1320,7 @@ mod tests {
         let framed = frame(&head).expect("a head is framed");
         let written = sending.write_all(&framed).await;
         written.expect("the next head is written");
-        let started = tokio::time::Instant::now();
+        let started = Instant::now();
         let (stalled, (next, waited)) = tokio::join!(heads.read(stalled), async {
             (heads.read(next).await, started.elapsed())
         });
@@ -1436,6 +1484,41 @@ mod tests {
         let b = Arc::new(bound(loopback, 2, move |peer| peer == member).await);
         echo(b.clone());
         (a, b)
+    }
+
+    #[tokio::test]
+    async fn a_peer_that_was_killed_answers_again_once_it_is_back() {
+        let loopback = Loopback::default();
+        let a = bound(&loopback, 1, |_| false).await;
+        let member = a.id();
+        // A runtime of its own, whose end closes no connection, as the end of a killed program.
+        let start = |port: Option<u16>| {
+            let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+            let key = SecretKey::from_bytes(&[2; 32]);
+            let builder = crate::Endpoint::builder(key).loopback(&loopback).port(port);
+            let started = runtime.spawn(async move {
+                let b = Iroh::bind(builder).await.expect("the endpoint binds");
+                b.admit(move |peer| peer == member);
+                let at = (b.id(), b.endpoint.bound_sockets()[0].port());
+                echo(Arc::new(b));
+                at
+            });
+            (runtime, started)
+        };
+        let (runtime, started) = start(None);
+        let (b, port) = started.await.expect("the peer starts");
+        let old = connected(&a, b).await;
+        let killed = tokio::task::spawn_blocking(|| drop(runtime)).await;
+        killed.expect("the peer ends");
+        let (runtime, started) = start(Some(port));
+        started.await.expect("the peer starts again");
+        tokio::time::sleep(QUIET).await;
+        assert!(old.open(), "nobody has noticed");
+        let called = timeout(QUIET * 2, a.call(b, Message::from(vec![3]))).await;
+        let called = called.expect("the peer answers within two seconds");
+        assert_matches!(called, Ok(Message { value, .. }) if value == [3]);
+        assert!(!old.open());
+        runtime.shutdown_background();
     }
 
     #[tokio::test]
