@@ -8,9 +8,9 @@
 //! the staging bucket `<project>-<locket>-<host>`; both are deleted once the instance exists. Each of them
 //! is the locket's by its label or its description ([`found`]).
 //!
-//! Its machine type, a larger disk and its ports change in place, and a stopped instance is started. A
-//! new zone or platform replaces the instance, and its disk with it. The new disk's image is imported
-//! first, so the old instance runs until the new one can be made; the address can be only on one.
+//! Its machine type, a larger disk and its ports change in place, and a stopped instance is started. An
+//! instance stays in its zone and of its platform, since another would have another disk: the change is
+//! refused, and nothing is deleted because a line of a file differs.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -213,16 +213,15 @@ fn change(host: &str, wanted: &Wanted, has: &Machine) -> Option<Change<Step>> {
     if *has == to {
         return None;
     }
-    let kept = had.filter(|had| had.zone == *zone && had.platform == wanted.platform);
+    if let Some(why) = had.and_then(|had| unchangeable(had, wanted)) {
+        return Some(Change::to(thing(&host), &State::Machine(to), Vec::new()).refused(why));
+    }
     let mut steps = Vec::new();
     if !has.addresses.contains(&region) {
         let (host, region) = (host.clone(), region.clone());
         steps.push(Step::Reserve { host, region });
     }
-    if let Some(had) = kept {
-        if let Some(why) = unchangeable(had, &wanted.settings) {
-            return Some(Change::to(thing(&host), &State::Machine(to), Vec::new()).refused(why));
-        }
+    if let Some(had) = had {
         let (host, zone) = (host.clone(), zone.clone());
         if had.machine_type != *machine_type {
             let machine_type = machine_type.clone();
@@ -247,18 +246,12 @@ fn change(host: &str, wanted: &Wanted, has: &Machine) -> Option<Change<Step>> {
                 wanted: wanted.clone(),
             });
         }
-        if let Some(had) = had {
-            steps.push(Step::Delete {
-                host: host.clone(),
-                zone: had.zone.clone(),
-            });
-        }
         steps.push(Step::Insert {
             host: host.clone(),
             wanted: wanted.clone(),
         });
     }
-    if kept.is_none() || !has.staged.is_empty() {
+    if had.is_none() || !has.staged.is_empty() {
         steps.push(Step::Unstage { host: host.clone() });
     }
     match &to.ports {
@@ -275,12 +268,7 @@ fn change(host: &str, wanted: &Wanted, has: &Machine) -> Option<Change<Step>> {
         host: host.clone(),
         region: region.clone(),
     }));
-    let change = Change::to(thing(&host), &State::Machine(to), steps);
-    Some(if had.is_some() && kept.is_none() {
-        change.replacing().losing(CONTENTS)
-    } else {
-        change
-    })
+    Some(Change::to(thing(&host), &State::Machine(to), steps))
 }
 
 /// Returns the steps that delete `machine`, all that a project has of the machine of `host`.
@@ -318,9 +306,23 @@ pub(crate) fn disk_type(machine_type: &str) -> &'static str {
     }
 }
 
-/// Returns why the instance `had` cannot become one of `settings` in place, if it cannot: its disk would
-/// shrink, or its new machine type takes another type of disk.
-fn unchangeable(had: &Instance, settings: &Settings) -> Option<String> {
+/// Returns why the instance `had` cannot become `wanted` with the disk it has, if it cannot: it is in another
+/// zone or of another platform, its disk would shrink, or its new machine type takes another type of disk.
+fn unchangeable(had: &Instance, wanted: &Wanted) -> Option<String> {
+    let settings = &wanted.settings;
+    let again = "remove the host, deploy, and add it again: the disk is deleted then";
+    if had.zone != settings.zone {
+        let (from, to) = (&had.zone, &settings.zone);
+        return Some(format!(
+            "the machine is in zone {from}; to move it to {to}, {again}"
+        ));
+    }
+    if had.platform != wanted.platform {
+        let (from, to) = (had.platform, wanted.platform);
+        return Some(format!(
+            "the machine is of platform {from}; to make it one of {to}, {again}"
+        ));
+    }
     if let (Some(from), Some(to)) = (had.disk, settings.disk)
         && to < from
     {
@@ -460,7 +462,6 @@ mod tests {
             (&*network.thing, network.steps),
             (NETWORK, Ok(vec![Step::MakeNetwork]))
         );
-        assert!(!changes[0].replaces);
         let expected = ["Reserve", "Stage", "Insert", "Unstage", "Admit"].map(str::to_owned);
         assert_eq!(steps(changes), Ok(expected.to_vec()));
     }
@@ -500,7 +501,6 @@ mod tests {
     fn a_machine_type_and_a_larger_disk_change_in_place() {
         let larger = wanted(json!({ "machine-type": "c4a-standard-4", "disk": "80GiB" }));
         let changes = planned(&larger, &project());
-        assert!(!changes[0].replaces);
         assert_eq!(
             steps(changes),
             Ok(vec!["Retype".to_owned(), "Resize".to_owned()])
@@ -528,13 +528,20 @@ mod tests {
     }
 
     #[test]
-    fn a_machine_in_another_zone_replaces_the_one_there_is_and_its_disk() {
+    fn a_machine_that_would_change_its_zone_or_its_platform_is_refused_with_what_a_person_does() {
+        let again = "remove the host, deploy, and add it again: the disk is deleted then";
         let moved = wanted(json!({ "zone": "europe-west1-b" }));
-        let changes = planned(&moved, &project());
-        assert!(changes[0].replaces);
-        assert_eq!(changes[0].loses.as_deref(), Some(CONTENTS));
-        let expected = ["Reserve", "Stage", "Delete", "Insert", "Unstage", "Release"];
-        assert_eq!(steps(changes), Ok(expected.map(str::to_owned).to_vec()));
+        let why =
+            format!("the machine is in zone us-central1-a; to move it to europe-west1-b, {again}");
+        assert_eq!(steps(planned(&moved, &project())), Err(why));
+        let mut other = wanted(json!({}));
+        for machine in other.values_mut() {
+            machine.platform = Platform::X8664Linux;
+        }
+        let why = format!(
+            "the machine is of platform aarch64-linux; to make it one of x86_64-linux, {again}"
+        );
+        assert_eq!(steps(planned(&other, &project())), Err(why));
     }
 
     #[test]

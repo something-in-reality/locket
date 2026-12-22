@@ -190,6 +190,15 @@ pub enum Error {
         /// The host the files name.
         to: Name,
     },
+    /// The files no longer have a host's machine made where the running declaration does, which would
+    /// delete its disk.
+    #[error("the machine of `{host}` is in `{place}`, and does not move")]
+    Remade {
+        /// The host.
+        host: Name,
+        /// The component that makes the machine, and where.
+        place: String,
+    },
     /// A component runs on a host that the locket does not declare.
     #[error("`{component}` is placed on unknown host `{host}`")]
     UnknownHost {
@@ -209,6 +218,9 @@ impl Error {
             Error::NoBuilder => Some("name its host: `builder = \"<host>\";`".to_owned()),
             Error::Unhosted { host, provider, .. } => Some(format!(
                 "name a Mac of the locket in `hosts.{host}.machine.{provider}.host`"
+            )),
+            Error::Remade { host, .. } => Some(format!(
+                "to make it elsewhere, remove `{host}`, deploy, and add it again: its disk is deleted then"
             )),
             Error::Unrelayed(_) => Some("name a host of a Linux platform as the `edge`".to_owned()),
             Error::Handler(_) => Some("send requests through `wasi:http/client`".to_owned()),

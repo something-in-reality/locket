@@ -251,7 +251,6 @@ impl<M: Maker, W: World> Following<'_, M, W> {
         let change = thing::Change {
             from: None,
             to: Some(json!({ "declaration": serial }).to_string()),
-            replaces: false,
             loses: None,
         };
         let own = Thing {
@@ -548,7 +547,6 @@ fn written<S>(change: &Change<S>, state: Option<&Value>) -> thing::Change {
     thing::Change {
         from: from.map(|from| from.to_string()),
         to: change.to.as_ref().map(Value::to_string),
-        replaces: change.replaces,
         loses: change.loses.clone(),
     }
 }

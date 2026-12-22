@@ -115,7 +115,8 @@ impl Manifest<'_> {
     ///
     /// Returns [`Error::Keyless`] if the declaration needs what only the locket's key makes, `root` is
     /// `None`, and `before` does not have it; [`Error::Moved`] for another host for the database than
-    /// that of `before`; the errors of `named` for the hosts that the file names,
+    /// that of `before`, and [`Error::Remade`] for a machine made elsewhere than there; the errors of
+    /// `named` for the hosts that the file names,
     /// [`Error::Reserved`] for an app with the name of a component of locket,
     /// [`Error::Runs`] for an app whose `component.toml` sets `runs`, [`Error::Unanswered`] for an
     /// import that no one component answers, the errors of `networks` for the served hostnames,

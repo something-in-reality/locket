@@ -145,9 +145,8 @@ pub struct Change {
     pub from: Option<String>,
     /// What the declaration configures, as JSON.
     pub to: Option<String>,
-    /// Whether the thing is deleted and created again.
-    pub replaces: bool,
-    /// What is deleted with the thing and cannot be made again, such as `everything on its disk`.
+    /// What is deleted with a thing that is deleted, and cannot be made again, such as `everything on its
+    /// disk`.
     pub loses: Option<String>,
 }
 
@@ -156,10 +155,9 @@ impl Change {
     /// anything is.
     #[must_use]
     pub fn loss(&self) -> String {
-        match (&self.loses, &self.to) {
-            (None, _) => String::new(),
-            (Some(loses), None) => format!(", and {loses}"),
-            (Some(loses), Some(_)) => format!(", which deletes {loses}"),
+        match &self.loses {
+            None => String::new(),
+            Some(loses) => format!(", and {loses}"),
         }
     }
 }
@@ -187,12 +185,11 @@ impl Event for Thing {
 }
 
 impl fmt::Display for Change {
-    /// Writes `+` and what is created, `-` and what is deleted, `~` and what changes in place, or
-    /// `±` and what is deleted and created again, then what is lost with it.
+    /// Writes `+` and what is created, `~` and what changes, or `-` and what is deleted, then what is
+    /// lost with it.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let sign = if self.replaces { '±' } else { '~' };
         match (&self.from, &self.to) {
-            (Some(from), Some(to)) => write!(f, "{sign} {from} -> {to}")?,
+            (Some(from), Some(to)) => write!(f, "~ {from} -> {to}")?,
             (None, Some(to)) => write!(f, "+ {to}")?,
             (Some(from), None) => write!(f, "- {from}")?,
             (None, None) => f.write_str("-")?,
@@ -229,7 +226,7 @@ mod tests {
     #[test]
     fn schemas() {
         expect![[r#"
-            Thing 2e2a0d9b3f273a2e
+            Thing 06ece978ee764300
         "#]]
         .assert_eq(&schemas!(Thing));
     }
@@ -249,15 +246,6 @@ mod tests {
             ..Change::default()
         };
         assert_eq!(deletes.to_string(), "- vm, and everything on its disk");
-        let replaces = Change {
-            to: Some("another".to_owned()),
-            replaces: true,
-            ..deletes
-        };
-        assert_eq!(
-            replaces.to_string(),
-            "± vm -> another, which deletes everything on its disk"
-        );
     }
 
     #[test]

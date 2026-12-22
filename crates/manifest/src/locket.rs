@@ -76,6 +76,16 @@ pub enum At {
     Host(Name),
 }
 
+impl At {
+    /// Returns the name of the account or the host.
+    pub(crate) fn place(&self) -> &str {
+        match self {
+            At::Account(account) => account,
+            At::Host(host) => host.as_str(),
+        }
+    }
+}
+
 impl TryFrom<BTreeMap<Name, Options>> for Machine {
     type Error = ParseError;
 

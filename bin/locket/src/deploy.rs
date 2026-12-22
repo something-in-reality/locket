@@ -292,7 +292,6 @@ fn planned(key: &thing::Key, stage: &Stage) -> Line {
             let mark = match (&change.from, &change.to) {
                 (None, _) => Mark::New,
                 (Some(_), None) => Mark::Remove,
-                (Some(_), Some(_)) if change.replaces => Mark::Replace,
                 (Some(_), Some(_)) => Mark::Change,
             };
             Line::change(mark, described(key, change))

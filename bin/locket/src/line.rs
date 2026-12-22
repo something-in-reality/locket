@@ -15,8 +15,6 @@ pub(crate) enum Mark {
     New,
     /// `~`, yellow: changed in place.
     Change,
-    /// `±`, yellow: replaced.
-    Replace,
     /// `-`, red: removed.
     Remove,
 }
@@ -27,7 +25,6 @@ impl Mark {
         match self {
             Mark::New => ('+', AnsiColor::Green.on_default()),
             Mark::Change => ('~', AnsiColor::Yellow.on_default()),
-            Mark::Replace => ('±', AnsiColor::Yellow.on_default()),
             Mark::Remove => ('-', AnsiColor::Red.on_default()),
         }
     }

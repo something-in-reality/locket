@@ -286,7 +286,6 @@ fn verbs(key: &thing::Key, change: &Change) -> (&'static str, &'static str) {
         (_, Some(_)) if key.maker == BUILDER => ("Building", "Built"),
         (_, Some(_)) if own => ("Switching", "Switched"),
         (None, _) => ("Creating", "Created"),
-        (Some(_), Some(_)) if change.replaces => ("Replacing", "Replaced"),
         (Some(_), Some(_)) => ("Changing", "Changed"),
         (Some(_), None) => ("Deleting", "Deleted"),
     }
@@ -431,7 +430,7 @@ mod tests {
     }
 
     #[test]
-    fn a_change_of_a_thing_that_exists_tells_what_differs_and_what_is_lost() {
+    fn a_change_of_a_thing_that_exists_tells_what_differs() {
         let key = Key {
             host: schema::test::GUEST,
             maker: Name::from_static("google-cloud"),
@@ -443,12 +442,11 @@ mod tests {
         let change = Change {
             from: Some(r#"{"type":"small","zone":"a"}"#.to_owned()),
             to: Some(r#"{"type":"large","zone":"a"}"#.to_owned()),
-            replaces: true,
-            loses: Some("everything on its disk".to_owned()),
+            loses: None,
         };
         assert_eq!(
             super::described(&key, &change),
-            "google-cloud acme: machine web, type small -> large, which deletes everything on its disk"
+            "google-cloud acme: machine web, type small -> large"
         );
     }
 }

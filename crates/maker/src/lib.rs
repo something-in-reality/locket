@@ -224,8 +224,6 @@ pub struct Change<S> {
     pub thing: String,
     /// What the declaration configures of it, or `None` where it is deleted.
     pub to: Option<Value>,
-    /// Whether it is deleted and created again.
-    pub replaces: bool,
     /// What is deleted with it and cannot be made again, which a person reads before they agree to the
     /// change.
     pub loses: Option<String>,
@@ -243,7 +241,6 @@ impl<S> Change<S> {
         Change {
             thing: thing.into(),
             to: Some(serde_json::to_value(to).expect("what is wanted serializes to JSON")),
-            replaces: false,
             loses: None,
             steps: Ok(steps),
         }
@@ -254,7 +251,6 @@ impl<S> Change<S> {
         Change {
             thing: thing.into(),
             to: None,
-            replaces: false,
             loses: None,
             steps: Ok(steps),
         }
@@ -266,20 +262,10 @@ impl<S> Change<S> {
         Change {
             thing: self.thing,
             to: self.to,
-            replaces: self.replaces,
             loses: self.loses,
             steps: self
                 .steps
                 .map(|steps| steps.into_iter().map(step).collect()),
-        }
-    }
-
-    /// Returns the change as one that deletes the thing and creates it again.
-    #[must_use]
-    pub fn replacing(self) -> Change<S> {
-        Change {
-            replaces: true,
-            ..self
         }
     }
 
