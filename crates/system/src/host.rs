@@ -415,6 +415,30 @@ mod tests {
     }
 
     #[test]
+    fn a_system_that_the_host_gave_up_is_refused_until_another_declaration() {
+        let wanted = wanted(&declared(declaration(), 1, FORMAT), &GUEST);
+        let need = wanted.system.as_ref().expect("the guest's system");
+        let after = |serial, system: &StorePath| {
+            let found = Systems {
+                runs: path("old"),
+                boots: path("old"),
+                tries: None,
+                refused: Some(Refusal {
+                    serial,
+                    system: system.clone(),
+                    why: "it failed".to_owned(),
+                }),
+            };
+            let change = Change::<Step<()>>::to("system", &(), Vec::new());
+            unless_refused(change, need, &found).steps.err()
+        };
+        let system = &need.system.path;
+        assert_eq!(after(need.serial, system).as_deref(), Some("it failed"));
+        assert_eq!(after(need.serial - 1, system), None);
+        assert_eq!(after(need.serial, &path("other")), None);
+    }
+
+    #[test]
     fn a_host_follows_an_unread_envelope_to_its_system_and_keeps_its_apps() {
         let unread = declared(declaration(), 2, FORMAT + 1);
         let wanted = wanted(&unread, &GUEST);

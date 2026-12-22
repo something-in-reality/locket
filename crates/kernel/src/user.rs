@@ -70,6 +70,7 @@ impl Inner {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
     use std::collections::BTreeSet;
 
     use identity::EndpointId;
@@ -203,9 +204,14 @@ mod tests {
             };
             let peer = EndpointId::from(locket.child(&GUEST).id());
             let message = Message::from(schema::encode(&request));
-            let answer = endpoint.call(peer, message).await.expect("an answer");
-            schema::decode::<Answer>(&answer.value).expect("an answer's postcard")
+            let answer = endpoint.call(peer, message).await?;
+            let answer = schema::decode::<Answer>(&answer.value);
+            Ok(answer.expect("an answer's postcard"))
         };
+        let stranger = EndpointId::from(root(1).child(&LOCKET).child(&LAPTOP).id());
+        let refused_at_once = sent(stranger, "alice").await;
+        assert_matches!(refused_at_once, Err(net::Error::Refused { .. }));
+        let sent = async |id, sender| sent(id, sender).await.expect("an answer");
         let laptop = EndpointId::from(locket.child(&LAPTOP).id());
         assert_eq!(sent(laptop, "alice").await, Ok(schema::encode(&SAID)));
         let bob = sent(laptop, "bob").await;

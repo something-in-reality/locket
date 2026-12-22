@@ -74,12 +74,12 @@ pub(crate) async fn read<T: AsyncRead + Unpin>(io: &mut T) -> io::Result<Hello> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Returns the bytes of a ClientHello for `name` that offers `protocols`, as rustls's client
     /// writes it.
-    fn client_hello(name: &str, protocols: &[&[u8]]) -> Vec<u8> {
+    pub(crate) fn client_hello(name: &str, protocols: &[&[u8]]) -> Vec<u8> {
         use rustls::pki_types::ServerName;
         let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let mut config = rustls::ClientConfig::builder_with_provider(provider)

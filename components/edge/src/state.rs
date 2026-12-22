@@ -132,3 +132,27 @@ impl ResolvesServerCert for Challenges {
         named(&CHALLENGES, &hello)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use rustls::server::Acceptor;
+
+    use super::*;
+    use crate::certificates::tests::key;
+    use crate::hello::tests::client_hello;
+
+    #[test]
+    fn a_name_is_answered_with_its_own_certificate_or_none() {
+        let own = Arc::new(CertifiedKey::new(Vec::new(), key().signing));
+        let site = Hostname::from_static("example.org");
+        certify(BTreeMap::from([(site, own)]));
+        for (name, answered) in [("Example.org", true), ("other.example.org", false)] {
+            let mut hello = Acceptor::default();
+            let bytes = client_hello(name, &[]);
+            hello.read_tls(&mut &bytes[..]).expect("bytes are read");
+            let hello = hello.accept().ok().flatten().expect("a ClientHello");
+            let found = Certified.resolve(hello.client_hello());
+            assert_eq!(found.is_some(), answered, "{name}");
+        }
+    }
+}
