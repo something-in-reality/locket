@@ -7,24 +7,25 @@
 //! instance is `<locket>-<host>`, labelled with the locket's id, the host and the platform. Its
 //! boot disk is created from the image `<locket>-<host>-boot`, which is imported from the image
 //! sent with the creating request and deleted once the instance is created. A plan shows a machine
-//! whose boot image or staging bucket remains as `staged`, and changes it to delete them, and
-//! one whose instance is stopped as `stopped`, and changes it to start it. The
-//! instance is on the locket's network, `<locket>`, in auto mode with an MTU of 1500, whose
-//! description is the locket's owner text; the network is created before the locket's first machine
-//! and deleted after its last. The machine's ports are admitted from any address by the firewall
-//! rule `<locket>-<host>` on the locket's network, which targets the instance's tag of the same
-//! name and whose description is the locket's owner text. Its external address is the static,
-//! premium-tier address `<locket>-<host>` in the region of its zone, whose description is the
-//! locket's owner text. The address is reserved before the instance is created and released after
-//! it is deleted, so a re-created machine keeps its address. Its snapshot schedule is the resource
-//! policy `<locket>-<host>` in the region of its zone, whose description is the locket's owner
-//! text. The policy is created after the instance, attached to its boot disk, and deleted after the
-//! instance. It takes snapshots starting at midnight UTC, labels each snapshot with the locket's id
-//! and the host, and deletes each snapshot after its retention period. A change of zone or platform
-//! replaces the instance. The old instance is deleted before the new one is created, because the
-//! address can be on only one instance at a time, and the address is kept if the region is
-//! unchanged. The machine type, a larger disk, the snapshot schedule and the ports change in place,
-//! where its new machine type takes the type of boot disk it has.
+//! whose boot image or staging bucket remains as `staged`, and changes it to delete them, and one
+//! whose instance is stopped as `stopped`, and changes it to start it. The instance is on the
+//! locket's network, `<locket>`, in auto mode with an MTU of 1500, whose description is the
+//! locket's owner text; the network is created before the locket's first machine and deleted after
+//! its last. The machine's ports are admitted from any address by the firewall rule
+//! `<locket>-<host>` on the locket's network, which targets the instance's tag of the same name and
+//! whose description is the locket's owner text. Its external address is the static, premium-tier
+//! address `<locket>-<host>` in the region of its zone, whose description is the locket's owner
+//! text. The address is reserved before the instance is created and released after it is deleted,
+//! so a re-created machine keeps its address. Its snapshot schedule is the resource policy
+//! `<locket>-<host>` in the region of its zone, whose description is the locket's owner text. The
+//! policy is created after the instance, attached to its boot disk, and deleted after the instance.
+//! It takes snapshots starting at midnight UTC, labels each snapshot with the locket's id and the
+//! host, and deletes each snapshot after its retention period. A change of zone or platform
+//! replaces the instance. The old instance is deleted once the boot image of the new one is
+//! imported, before the new one is created, because the address can be on only one instance at a
+//! time, and the address is kept if the region is unchanged. The machine type, a larger disk, the
+//! snapshot schedule and the ports change in place, where its new machine type takes the type of
+//! boot disk it has.
 //!
 //! A machine that is not configured exists while any of its resources does, so a plan deletes
 //! what remains of one whose instance is gone ([`Remains`]), as after a deletion that failed after
@@ -362,17 +363,18 @@ fn imported(existing: Option<&Image>, architecture: &str, import: Step) -> Vec<S
 
 /// Returns the steps, in order, that make `change` in a project whose resources are `listed`.
 ///
-/// First, the locket's resources for the host that the change does not keep are deleted: the
-/// instance if it is deleted or replaced; each snapshot schedule except that of an instance
-/// changed in place that configures one, detached from its disk if the instance is kept; the
-/// firewall rule if no port is configured; and each address in another region. Then the
-/// configured resources that do not exist are created: the network; if an instance is created,
-/// its address, the staging bucket and the boot image unless the project has it ready, then the
-/// instance; if the instance is changed in place, its machine type is changed between a stop and
-/// a start, it is started if it was stopped, and its disk is grown. Then each image the locket labelled and the staging bucket are
-/// deleted, the firewall rule is created or changed, and the snapshot schedule is created or
-/// changed and attached. If the machine is deleted and no other instance of the locket remains,
-/// the network is deleted last.
+/// First, what an instance needs is created where it does not exist: the network; and, if an
+/// instance is created, its address, the staging bucket and the boot image unless the project has
+/// it ready, so that an instance to replace runs until the new one can be created. Then the
+/// locket's resources for the host that the change does not keep are deleted: the instance if it is
+/// deleted or replaced; each snapshot schedule except that of an instance changed in place that
+/// configures one, detached from its disk if the instance is kept; the firewall rule if no port is
+/// configured; and each address in another region. Then the instance is created, or changed in
+/// place: its machine type is changed between a stop and a start, it is started if it was stopped,
+/// and its disk is grown. Then each image the locket labelled and the staging bucket are deleted,
+/// the firewall rule is created or changed, and the snapshot schedule is created or changed and
+/// attached. If the machine is deleted and no other instance of the locket remains, the network is
+/// deleted last.
 ///
 /// # Errors
 ///
@@ -426,33 +428,6 @@ pub(crate) fn steps(change: Changed<'_>, listed: &Listed, locket: &Locket) -> Re
     let existing_boot = labelled.iter().copied().find(|image| image.name == boot);
     let mut steps = Vec::new();
 
-    if let Some(removed) = removed {
-        steps.push(Step::DeleteInstance {
-            zone: removed.settings.zone.clone(),
-            name: name.clone(),
-        });
-    }
-    for policy in policies.iter().filter(|policy| !keeps(policy)) {
-        let path = path(&policy.self_link).to_owned();
-        if let Some((existing, disk)) = in_place.zip(disk.filter(|disk| attached(disk, policy))) {
-            steps.push(Step::Detach {
-                zone: existing.zone.clone(),
-                disk: disk.name.clone(),
-                policy: path.clone(),
-            });
-        }
-        steps.push(Step::DeleteSchedule(path));
-    }
-    if rule.is_some() && opened.is_none() {
-        steps.push(Step::DeleteRule(name.clone()));
-    }
-    for at in regions.iter().filter(|at| Some(**at) != region) {
-        steps.push(Step::Release {
-            region: (*at).to_owned(),
-            name: name.clone(),
-        });
-    }
-
     let network_exists = (listed.networks.iter())
         .any(|network| network.name == locket.name && locket.marks(network.description.as_deref()));
     if configured.is_some() && !network_exists {
@@ -481,6 +456,35 @@ pub(crate) fn steps(change: Changed<'_>, listed: &Listed, locket: &Locket) -> Re
                 architecture,
             },
         ));
+    }
+    if let Some(removed) = removed {
+        steps.push(Step::DeleteInstance {
+            zone: removed.settings.zone.clone(),
+            name: name.clone(),
+        });
+    }
+    for policy in policies.iter().filter(|policy| !keeps(policy)) {
+        let path = path(&policy.self_link).to_owned();
+        if let Some((existing, disk)) = in_place.zip(disk.filter(|disk| attached(disk, policy))) {
+            steps.push(Step::Detach {
+                zone: existing.zone.clone(),
+                disk: disk.name.clone(),
+                policy: path.clone(),
+            });
+        }
+        steps.push(Step::DeleteSchedule(path));
+    }
+    if rule.is_some() && opened.is_none() {
+        steps.push(Step::DeleteRule(name.clone()));
+    }
+    for at in regions.iter().filter(|at| Some(**at) != region) {
+        steps.push(Step::Release {
+            region: (*at).to_owned(),
+            name: name.clone(),
+        });
+    }
+
+    if let Some(configured) = configured.filter(|_| created) {
         steps.push(Step::Insert {
             name: name.clone(),
             machine: configured.clone(),
@@ -1557,7 +1561,7 @@ mod tests {
     }
 
     #[test]
-    fn a_zone_change_deletes_the_instance_before_it_is_recreated_and_keeps_a_regions_address() {
+    fn a_zone_change_deletes_the_instance_once_its_image_is_imported_and_keeps_a_regions_address() {
         let moved = DAILY.replace("us-central1-a", "us-central1-b");
         let deleted = vec![
             Step::DeleteInstance {
@@ -1566,9 +1570,12 @@ mod tests {
             },
             Step::DeleteSchedule(POLICY.to_owned()),
         ];
+        let mut created_in = instance_created(&moved, vec![import_boot()], &[BOOT]);
+        let inserted = created_in.split_off(2);
         let expected = [
+            created_in,
             deleted,
-            instance_created(&moved, vec![import_boot()], &[BOOT]),
+            inserted,
             scheduled_daily("us-central1-b"),
         ];
         let listed = created(&forge(DAILY));
@@ -1589,18 +1596,19 @@ mod tests {
                 region: "us-central1".to_owned(),
                 name: NAME.to_owned(),
             },
-            Step::Reserve {
-                region: "europe-west1".to_owned(),
-                address: reservation(&locket, FORGE),
-            },
         ];
+        let reserved = Step::Reserve {
+            region: "europe-west1".to_owned(),
+            address: reservation(&locket, FORGE),
+        };
         let mut created_in = instance_created(&moved, vec![import_boot()], &[BOOT]);
         created_in[0] = Step::MakeBucket(staging_bucket(&locket, FORGE, STAGING, "europe-west1"));
+        let inserted = created_in.split_off(2);
         let listed = created(&forge(PLAIN));
         let steps = planned(Some(&forge(&moved)), &listed);
         assert_eq!(
             steps.expect("the machine's steps"),
-            [moved_out, created_in].concat()
+            [vec![reserved], created_in, moved_out, inserted].concat()
         );
     }
 
