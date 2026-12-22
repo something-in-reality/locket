@@ -1,18 +1,18 @@
 # The Cargo workspace through crane, on the toolchain rust-toolchain.toml names:
 #
 # - `default`: locket, the one package a machine installs: `bin/locket`, the command, with its
-#   bash, fish and zsh completions; `bin/locketd`, a host's kernel; and the release,
-#   `share/locket/release/<name>/`, each component of components/ as `component` lays it out, which
-#   both binaries name at compile time as `LOCKET_COMPONENTS`. Its version is the workspace's.
+#   bash, fish and zsh completions, and `bin/locketd`, a host's kernel, each built by itself. Both
+#   name the release at compile time as `LOCKET_COMPONENTS`. Its version is the workspace's.
 # - `iroh-relay`: iroh's relay server, the version the workspace's `iroh` speaks.
 # - `launcher`, on a Mac: the program launchd runs as the daemons `locket` and `locket-activate`.
 #
 # `workspace`, a module argument of each system, holds what dev.nix, the checks and an app's flake
 # build with: `toolchain`; `src`, the workspace's sources, and `vendor`, the registry's crates its
-# Cargo.lock names; `wasmEnv`, the C toolchain and rustc's flags of wasm32-wasip3; `nativeEnv`,
-# rustc's flags of this machine's target; `component`, the one build of a component; `wit`, the WIT
+# Cargo.lock names; `wasmEnv`, the C toolchain and rustc's flags of wasm32-wasip3;
+# `simulationEnv`, rustc's flags of a program that contains the simulation; `component`, the one
+# build of a component; `release`, each component of components/ as `<name>/`; `wit`, the WIT
 # packages an app's world resolves against; `app`, an app's flake source built by it; and `deps`,
-# the dependency builds of the package and the release with what they build from, which the checks
+# the dependency builds of the programs and the release with what they build from, which the checks
 # reuse from one commit to the next.
 { inputs, ... }:
 {
@@ -119,9 +119,10 @@
         CARGO_TARGET_WASM32_WASIP3_RUSTFLAGS = "-C target-feature=+simd128";
       };
 
-      # rustc's flags for this machine's target: tokio's unstable interfaces, with which the runtime of
-      # a simulation draws its randomness from a seed (`runtime::Builder::rng_seed`).
-      nativeEnv = {
+      # rustc's flags for this machine's target in a program that contains the simulation: tokio's
+      # unstable interfaces, with which the runtime of a simulation draws its randomness from a seed
+      # (`runtime::Builder::rng_seed`).
+      simulationEnv = {
         "CARGO_TARGET_${pkgs.stdenv.hostPlatform.rust.cargoEnvVarTarget}_RUSTFLAGS" =
           "--cfg tokio_unstable";
       };
@@ -237,43 +238,55 @@
         into = name: "$out/${name}";
       };
 
-      native = {
-        pname = "locket";
-        inherit src version;
-        strictDeps = true;
-        cargoVendorDir = vendor;
-        doCheck = false;
-        cargoExtraArgs = "--locked -p cli -p locketd";
-        env = nativeEnv;
-      };
+      # The program of the workspace's package `crate`, built by itself with the environment `env`: cargo
+      # gives the packages it builds together each other's features, and a host's kernel has none that
+      # only the command's simulation needs. It names the release at compile time.
+      program =
+        crate: env:
+        let
+          common = {
+            pname = crate;
+            inherit src version env;
+            strictDeps = true;
+            cargoVendorDir = vendor;
+            doCheck = false;
+            cargoExtraArgs = "--locked -p ${crate}";
+          };
+        in
+        craneLib.buildPackage (
+          common
+          // {
+            cargoArtifacts = craneLib.buildDepsOnly common;
+            env = env // {
+              LOCKET_COMPONENTS = release;
+            };
+          }
+        );
+      cli = program "cli" simulationEnv;
+      locketd = program "locketd" { };
 
-      locket = craneLib.buildPackage (
-        native
-        // {
-          cargoArtifacts = craneLib.buildDepsOnly native;
-          env = nativeEnv // {
-            LOCKET_COMPONENTS = "${placeholder "out"}/share/locket/release";
-          };
-          nativeBuildInputs = [ pkgs.installShellFiles ];
-          postInstall = ''
-            mkdir -p $out/share/locket
-            cp -r --no-preserve=mode ${release} $out/share/locket/release
-          ''
-          + lib.optionalString (pkgs.stdenv.buildPlatform.canExecute pkgs.stdenv.hostPlatform) ''
-            installShellCompletion --cmd locket \
-              --bash <(COMPLETE=bash $out/bin/locket) \
-              --fish <(COMPLETE=fish $out/bin/locket) \
-              --zsh <(COMPLETE=zsh $out/bin/locket)
-          '';
-          meta = {
-            mainProgram = "locket";
-            description = "Run your machines and accounts";
-            homepage = "https://github.com/something-in-reality/locket";
-            license = lib.licenses.mit;
-            platforms = lib.platforms.linux ++ lib.platforms.darwin;
-          };
-        }
-      );
+      locket = pkgs.symlinkJoin {
+        pname = "locket";
+        inherit version;
+        paths = [
+          cli
+          locketd
+        ];
+        nativeBuildInputs = [ pkgs.installShellFiles ];
+        postBuild = lib.optionalString (pkgs.stdenv.buildPlatform.canExecute pkgs.stdenv.hostPlatform) ''
+          installShellCompletion --cmd locket \
+            --bash <(COMPLETE=bash $out/bin/locket) \
+            --fish <(COMPLETE=fish $out/bin/locket) \
+            --zsh <(COMPLETE=zsh $out/bin/locket)
+        '';
+        meta = {
+          mainProgram = "locket";
+          description = "Run your machines and accounts";
+          homepage = "https://github.com/something-in-reality/locket";
+          license = lib.licenses.mit;
+          platforms = lib.platforms.linux ++ lib.platforms.darwin;
+        };
+      };
     in
     {
       _module.args.workspace = {
@@ -282,13 +295,15 @@
           src
           vendor
           wasmEnv
-          nativeEnv
+          simulationEnv
           component
+          release
           wit
           app
           ;
         deps = {
-          package = locket.cargoArtifacts;
+          cli = cli.cargoArtifacts;
+          locketd = locketd.cargoArtifacts;
           release = release.cargoArtifacts;
           sysroot = wasiSysroot;
           inherit vendor toolchain;

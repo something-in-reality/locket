@@ -116,7 +116,8 @@ in
                 version = "0";
                 inherit (workspace) src;
                 cargoVendorDir = workspace.vendor;
-                cargoArtifacts = workspace.deps.package;
+                cargoArtifacts = workspace.deps.cli;
+                env = workspace.simulationEnv;
                 strictDeps = true;
                 doCheck = false;
                 cargoExtraArgs = "--locked -p cli --example operator";
@@ -126,7 +127,7 @@ in
             in
             pkgs.writeShellApplication {
               name = "operator";
-              runtimeEnv.LOCKET_COMPONENTS = "${packages.default}/share/locket/release";
+              runtimeEnv.LOCKET_COMPONENTS = workspace.release;
               text = ''exec ${operator}/bin/operator "$@"'';
             };
         }

@@ -55,7 +55,7 @@
           (command "locket-gate" "gate")
           (command "cg" "cg")
         ];
-        env = workspace.wasmEnv // workspace.nativeEnv;
+        env = workspace.wasmEnv // workspace.simulationEnv;
         shellHook = ''
           export LOCKET_COMPONENTS="$PWD/target/components"
         '';
