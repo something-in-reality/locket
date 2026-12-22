@@ -1,6 +1,6 @@
 {
   "aarch64-linux": {
-    "url": "https://github.com/something-in-reality/locket/releases/download/image-5/base-aarch64-linux.raw.zst",
-    "hash": "sha256-VEyWITfd4RAxDTDi7zvafPPst8MOtcN3fJeQ5Izg/GY="
+    "url": "https://github.com/something-in-reality/locket/releases/download/image-6/base-aarch64-linux.raw.zst",
+    "hash": "sha256-TRFZ7aH6xIYwICs1JK2L5YRrys4x7gxX0GWbDK657dc="
   }
 }
