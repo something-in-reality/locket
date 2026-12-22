@@ -24,6 +24,9 @@ pub enum Refusal {
     /// Neither any host nor the operator's kernel has a declaration.
     #[error("no declaration has been published")]
     Undeclared,
+    /// `diff --offline` has no observation of the locket on this machine that this version reads.
+    #[error("the locket was not observed on this machine")]
+    Unobserved,
     /// The deploy would change something, and standard input is not a terminal to ask at.
     #[error("cannot ask for confirmation: standard input is not a terminal")]
     Unasked,
@@ -66,6 +69,7 @@ impl Refusal {
         match self {
             Refusal::Unasked => Some("pass `--yes` to apply the changes without asking".to_owned()),
             Refusal::Unfound => Some("pass `-C <DIR>` with the locket's directory".to_owned()),
+            Refusal::Unobserved => Some("run `locket diff` without `--offline`".to_owned()),
             Refusal::Superseded => Some("run `locket deploy` again".to_owned()),
             Refusal::Manifest(error) => error.help(),
             _ => None,

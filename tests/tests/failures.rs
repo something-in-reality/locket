@@ -92,7 +92,7 @@ fn a_host_that_boots_again_publishes_only_what_failed_since() {
         let machine = sim.host(&GUEST).machine();
         machine.fail_unit(SYNC, "exit-code", FULL);
         until(&sim, 1).await;
-        machine.boot().await;
+        machine.boot().await.expect("the machine boots");
         machine.fail_unit(SYNC, "timeout", "still waiting");
         let failures = until(&sim, 2).await;
         let results: Vec<&str> = (failures.iter())

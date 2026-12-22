@@ -536,6 +536,24 @@ when interrupted; `ssh` exits with the remote command's status.
   the actions that need it: a host whose machine was not created is not sent the declaration, and
   a failed copy to a builder stops the publish and the guests' second sending, but the hosts that
   accepted the declaration are still followed.
+- `diff` runs a deploy of the files in the simulation, inside the command's own process, and prints
+  what it does; with `--expect FILE` the same run is a test, which fails where a line of the file is
+  not met. It starts from an *observation*: the running declaration, the hosts' serials, statuses,
+  switches and certificates, and each response a provider read from its vendor to plan, which the
+  operator's kernel passes on (`Builder::reads`). The stand-ins answer from those responses, each host
+  starts on the system it was observed to run, and the person's own key opens what is sealed. The run
+  is a function of the files, the observation and one seed; the observation is one value, kept in the
+  locket's state on the machine, from which `--offline` runs again. It reaches nothing outside the
+  process, and its hosts' files are in a temporary directory that is removed when it ends.
+- A diff says what it assumed: a switch happens *if it builds and activates*, a certificate comes *if
+  the CA issues it*, a host that did not respond is warned about, and an app that is not built on the
+  machine does not run its code. A diff evaluates only the files, since the running declaration needs
+  no nix; what the old and the new systems boot, which decides whether a host restarts, comes from
+  their derivations, read by one `nix derivation show`. A stand-in that is kinder than its vendor
+  makes a diff lie, so a rule the vendor documents is one the stand-in has.
+- The plan a person consents to is the providers' own, asked again by `deploy`: a provider applies
+  only the exact change it plans again from the vendor's answers. A diff computes that plan too, and
+  warns where the run's differs, which only a mistake of a stand-in causes.
 - An empty primary begins only once its followers respond, and a Mac creates a guest only when it
   switches, which needs the database. So a locket's first deploy is refused before anything
   changes while a guest that is the database's host or a replica does not respond. A person
@@ -561,7 +579,7 @@ when interrupted; `ssh` exits with the remote command's status.
 
 ```
 bin/locket  bin/locketd  bin/launcher
-crates/{identity, schema, locket, net, kernel, database, manifest, infrastructure, system, ssh}
+crates/{identity, schema, locket, net, kernel, database, manifest, simulation, infrastructure, system, ssh}
 components/edge  components/shell
 components/system/{nix, nixos, nix-darwin}
 components/infrastructure/{cloudflare, github, google-cloud}
@@ -589,12 +607,13 @@ peer. A type that postcard decodes needs none.
 | `crates/database` | The database, a native component: events, bodies, a primary and its followers | `schema`, `net`, `kernel` |
 | `crates/ssh` | The remote shell's client: SSH over a session that `shell` opens | `identity` |
 | `crates/manifest` | Nix's output as types, and the declaration computed from it | `identity`, `schema` |
+| `crates/simulation` | A locket in one process: its kernels, with a typed stand-in for each system outside it | `identity`, `schema`, `net`, `kernel`, `database`, `manifest` |
 | `crates/infrastructure`, `crates/system` | Code shared by the infrastructure components; code shared by the system components | `locket` |
 | `components/edge`, `components/shell` | One WebAssembly component each: `world.wit`, `component.toml`, `src/lib.rs` | `locket` |
 | `components/infrastructure/*`, `components/system/*` | The components of an area | `locket`, and the area's crate |
-| `bin/locket` | The command, package `cli` | `identity`, `schema`, `net`, `database`, `ssh`, `kernel`, `manifest` |
+| `bin/locket` | The command, package `cli` | `identity`, `schema`, `net`, `database`, `ssh`, `kernel`, `manifest`, `simulation` |
 | `bin/locketd` | `locketd`, a `main` over `kernel` that registers `database` | `identity`, `schema`, `net`, `kernel`, `database` |
-| `tests` | A locket in one process, and the tests that involve more than one component | Any |
+| `tests` | The tests that involve more than one component, over `simulation` and the command | Any |
 | `tests/guests/*` | The components the tests run, built by `tests/guests/build` | `locket` |
 
 - A crate's interface is what its `lib.rs` exports. If a caller needs more, the interface is wrong.
@@ -685,7 +704,8 @@ diagnostics, and the standard library's documentation.
   | `` `{0}`'s platform has no builder `` | `` no builder for the platform of `{0}` `` |
 
 **Tests.**
-- Tests run in-process only. `tests::Sim` is a locket in one process: a test gives it the locket
+- Tests run in-process only. `tests::Sim` is a locket in one process, the hosts and stand-ins of
+  `crates/simulation` with the command beside them: a test gives it the locket
   as nix evaluates `locket.nix`, a typed value (the canonical one is `manifest::test::locket`),
   as it gives a host's evaluation, and the `Sim` starts with the command's own deploy. Nix, each
   machine, the internet, each vendor and ACME are typed stand-ins that are always present; a test

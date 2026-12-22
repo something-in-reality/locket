@@ -54,7 +54,7 @@ wasmtime = { workspace = true, features = ["wat"] }
 # The canonical locket's values, which the unit tests edit.
 schema = { workspace = true, features = ["test-utils"] }
 # The network in memory a kernel's unit tests reach no peer on.
-net = { workspace = true, features = ["test-utils"] }
+net.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
 # Components written as text, in the tests of the link, the codec and the instances.

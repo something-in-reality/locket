@@ -65,6 +65,7 @@ manifest = { path = "crates/manifest" }
 net = { path = "crates/net" }
 kernel = { path = "crates/kernel" }
 database = { path = "crates/database" }
+simulation = { path = "crates/simulation" }
 ssh = { path = "crates/ssh" }
 system = { path = "crates/system" }
 infrastructure = { path = "crates/infrastructure" }

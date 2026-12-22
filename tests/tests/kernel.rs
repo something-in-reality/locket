@@ -368,7 +368,7 @@ fn placing_an_app_on_a_new_host_replaces_none_of_its_instances_on_the_other_host
             run.hosts.push(VM);
         });
         // The Mac's system configures its new guest, which its hypervisor creates when it switches.
-        sim.nix().change(&LAPTOP);
+        sim.change(&LAPTOP);
         sim.deploy().await;
         sim.until(async || (runs(&sim, &VM) == 1).then_some(()))
             .await;
@@ -818,7 +818,7 @@ fn a_component_restarted_refolds_and_acts_on_the_newest_declaration() {
         sim.host(&store).stop().await;
         let mut serials = Vec::new();
         for _ in 0..2 {
-            sim.nix().change(&store);
+            sim.change(&store);
             let deployed = sim.run(deploy()).await;
             assert_matches!(deployed.exit, Ok(Exit::Failed | Exit::Unfinished));
             serials.push(sim.declaration().serial);

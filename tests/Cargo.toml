@@ -25,9 +25,11 @@ schema = { workspace = true, features = ["test-utils"] }
 # The canonical locket as nix evaluates it.
 manifest = { workspace = true, features = ["test-utils"] }
 kernel.workspace = true
-# The network in memory, and iroh on loopback.
+# Iroh on loopback.
 net = { workspace = true, features = ["test-utils"] }
 database = { workspace = true, features = ["test-utils"] }
+# The hosts, and a stand-in for each system outside the locket.
+simulation.workspace = true
 # The command in process.
 cli.workspace = true
 anyhow.workspace = true
@@ -35,30 +37,15 @@ bytes.workspace = true
 futures.workspace = true
 http.workspace = true
 http-body-util.workspace = true
-# A client of the edge over TLS, and the internet's services over TLS and HTTP/1.1.
-hyper = { workspace = true, features = ["client", "server", "http1"] }
+# A client of the edge over TLS and HTTP/1.1.
+hyper = { workspace = true, features = ["client", "http1"] }
 hyper-util.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
-# The digest of an ACME challenge's key authorization, and the SHA-256 of each NAR the nix
-# stand-in writes and reads.
-aws-lc-rs.workspace = true
-rcgen = { workspace = true, features = ["x509-parser"] }
-base64.workspace = true
-# A request's query and path, as the vendors' stand-ins read them.
-url.workspace = true
-percent-encoding.workspace = true
-# Cloud Storage's XML API, as the stand-in Google answers it.
-quick-xml.workspace = true
-# The certificate the edge presents, as the ACME directory's stand-in validates it.
-x509-parser.workspace = true
 serde_json.workspace = true
-# `edge`'s `component.toml` as the simulation releases it.
-toml.workspace = true
 tempfile.workspace = true
-# Each host's bodies, in memory, counting each read.
+# Each host's bodies, as a test reads them.
 object_store.workspace = true
-async-trait.workspace = true
 # The schedule of faults, drawn from the seed.
 rand.workspace = true
 expect-test.workspace = true
@@ -68,12 +55,6 @@ wasmtime-wasi.workspace = true
 anstream.workspace = true
 # A line the command's terminal reads, as the command's `Terminal` returns it.
 zeroize.workspace = true
-# The image a machine is made from, and where its credential is stamped.
-gpt.workspace = true
-fatfs.workspace = true
-# The archive a provider stages a credential's volume in.
-flate2.workspace = true
-tar.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "test-util", "time"] }
 tokio-util = { workspace = true, features = ["io", "rt"] }
 # The values and requests of the guests' interfaces, generated from their WIT.
@@ -87,6 +68,12 @@ wit-parser.workspace = true
 heck.workspace = true
 
 [dev-dependencies]
+# The SHA-256 of a NAR that a test writes to a binary cache.
+aws-lc-rs.workspace = true
+# The keys and credentials a test reads and writes in base64.
+base64.workspace = true
+# The validity of the certificate the edge presents.
+x509-parser.workspace = true
 # The host key that `shell` writes, as PKCS #8.
 p256.workspace = true
 # The PROXY protocol header the edge writes before a module's connection.

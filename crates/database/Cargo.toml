@@ -55,7 +55,7 @@ tokio-util = { workspace = true, features = ["rt"] }
 schema = { workspace = true, features = ["test-utils"] }
 # A lone kernel's credential, on the network in memory.
 identity.workspace = true
-net = { workspace = true, features = ["test-utils"] }
+net.workspace = true
 tempfile.workspace = true
 expect-test.workspace = true
 proptest.workspace = true

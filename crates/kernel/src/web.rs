@@ -271,7 +271,11 @@ impl WasiHttpHooks for Client {
         let (inner, component) = (self.inner.clone(), self.component.clone());
         Box::new(async move {
             let inner = inner.upgrade().ok_or(Error::DestinationUnavailable)?;
-            let response = inner.fetch(&component, request).await?;
+            let asked = (request.method().clone(), request.uri().clone());
+            let mut response = inner.fetch(&component, request).await?;
+            if let Some(reads) = &inner.reads {
+                response = reads.seen(&component, asked, response).await?;
+            }
             let io: Box<dyn Future<Output = Result<(), Error>> + Send> = Box::new(async { Ok(()) });
             Ok((response, io))
         })

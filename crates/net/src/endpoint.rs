@@ -15,7 +15,6 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 use crate::iroh::Iroh;
 #[cfg(feature = "test-utils")]
 use crate::iroh::Loopback;
-#[cfg(feature = "test-utils")]
 use crate::memory::Port;
 use crate::{Message, Result};
 
@@ -36,7 +35,6 @@ pub struct Endpoint(Kind);
 #[derive(Clone)]
 enum Kind {
     Iroh(Arc<Iroh>),
-    #[cfg(feature = "test-utils")]
     Memory(Port),
 }
 
@@ -168,7 +166,6 @@ impl Endpoint {
     }
 
     /// Returns the endpoint on `port` of an in-memory network.
-    #[cfg(feature = "test-utils")]
     pub(crate) fn memory(port: Port) -> Endpoint {
         Endpoint(Kind::Memory(port))
     }
@@ -178,7 +175,6 @@ impl Endpoint {
     pub async fn close(&self) {
         match &self.0 {
             Kind::Iroh(iroh) => iroh.close().await,
-            #[cfg(feature = "test-utils")]
             Kind::Memory(port) => port.close(),
         }
     }
@@ -188,7 +184,6 @@ impl Endpoint {
     pub fn id(&self) -> EndpointId {
         match &self.0 {
             Kind::Iroh(iroh) => iroh.id(),
-            #[cfg(feature = "test-utils")]
             Kind::Memory(port) => port.id(),
         }
     }
@@ -198,7 +193,6 @@ impl Endpoint {
     pub fn admit(&self, members: impl Members) {
         match &self.0 {
             Kind::Iroh(iroh) => iroh.admit(members),
-            #[cfg(feature = "test-utils")]
             Kind::Memory(port) => port.admit(members),
         }
     }
@@ -210,7 +204,6 @@ impl Endpoint {
     pub fn addresses(&self) -> BTreeSet<IpAddr> {
         match &self.0 {
             Kind::Iroh(iroh) => iroh.addresses(),
-            #[cfg(feature = "test-utils")]
             Kind::Memory(port) => port.addresses().clone(),
         }
     }
@@ -220,7 +213,6 @@ impl Endpoint {
     pub fn watch_addresses(&self) -> BoxStream<'static, BTreeSet<IpAddr>> {
         match &self.0 {
             Kind::Iroh(iroh) => iroh.watch_addresses(),
-            #[cfg(feature = "test-utils")]
             Kind::Memory(port) => {
                 use futures::StreamExt as _;
                 let current = futures::stream::once(std::future::ready(port.addresses().clone()));
@@ -243,7 +235,6 @@ impl Endpoint {
     pub async fn call(&self, peer: EndpointId, message: Message) -> Result<Message> {
         match &self.0 {
             Kind::Iroh(iroh) => iroh.call(peer, message).await,
-            #[cfg(feature = "test-utils")]
             Kind::Memory(port) => port.call(peer, message).await,
         }
     }
@@ -253,7 +244,6 @@ impl Endpoint {
     pub async fn accept(&self) -> Option<Incoming> {
         match &self.0 {
             Kind::Iroh(iroh) => iroh.accept().await,
-            #[cfg(feature = "test-utils")]
             Kind::Memory(port) => port.accept().await,
         }
     }
