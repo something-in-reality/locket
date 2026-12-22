@@ -14,11 +14,11 @@
 //! `result<_, error>`, and the `error` value is the request's error.
 //!
 //! A native component is code in the program that runs the kernel, registered by name
-//! ([`Builder::native`], [`Native`]): an import that the declaration connects to it is linked by
-//! it, and a request whose target is its name is handled by it. The kernel knows no native
-//! component but itself: `locketd`, the command and the tests register `database`. The kernel also
-//! answers its own interface, `locket:kernel/host`, which receives declarations and returns the
-//! ones it has stored, and reaches the database through its own connections, as any component does.
+//! ([`Builder::native`], [`Native`]), which handles each request whose target is its name. The kernel
+//! knows no native component but itself: `locketd` and the tests register `database`. The kernel
+//! also answers its own interface, `locket:kernel/host`, which receives declarations and returns the
+//! ones it has stored, and reaches the database through its own connections, as any component does
+//! ([`Database`]).
 //! An instance runs the host's programs it is connected for ([`Proc`]), and one connected for the
 //! directory `/` reads and writes the host's whole filesystem.
 //!
@@ -27,12 +27,12 @@
 //! [`Envelope`](schema::declaration::Envelope), which it stores on disk, so a kernel can start
 //! without the database. A declaration's envelope is the same in every version; a kernel stores a
 //! newer declaration whose format it cannot read beside the one it applies, and reports itself
-//! failed until a newer system replaces it; it decides who the kernel admits and which hosts are
-//! the database's members. A host's kernel ([`Kernel::host`]) also derives what it runs from that
+//! failed until a newer system replaces it; it decides who the kernel admits. A host's kernel ([`Kernel::host`]) also derives what it runs from that
 //! declaration: the components it assigns to the host, each acting as itself there. It publishes
 //! its status and its components' diagnostics. The operator's kernel ([`Kernel::operator`]) runs
-//! the components the command runs, each native component registered with it, and its own
-//! component, `kernel`, which is the operator; every other acts as itself at the operator's site.
+//! the components the command runs and its own component, `kernel`, which is the operator; every
+//! other acts as itself at the operator's site. It sends a request to any other component to the
+//! host the declaration places that on.
 //! It writes its components' standard error to this process's standard error.
 //!
 //! # Linking a component
@@ -45,10 +45,9 @@
 //! connects the component for the call ([`Connections`](schema::connection::Connections)). It
 //! implements `wasi:filesystem`, for the directories a component is connected for; `wasi:sockets`,
 //! over the host's network through wasmtime-wasi, or the kernel's [`Network`] where it was given
-//! one; `locket:key`; and `locket:kernel/programs`. An interface that a registered native component
-//! exports is linked by it ([`Native::add_to_linker`]). Any other interface is linked to the
-//! component it is connected to, using only the importer's types; a component that imports an
-//! interface it exports reaches its own instance on the host that each request's first value names.
+//! one; `locket:key`; and `locket:kernel/programs`. Any other interface is linked to the component it
+//! is connected to, using only the importer's types; a component that imports an interface it exports
+//! reaches its own instance on the host that each request's first value names.
 //! `wasi:http` is carried, not sent: `locket:kernel/apps`, which a kernel serves to the components
 //! of its own host, reaches the `wasi:http/handler` of the app it names, and an imported
 //! `wasi:http/client` reaches the component it is connected to on its kernel, `edge`. The kernel
@@ -119,6 +118,7 @@ mod assignment;
 mod bindings;
 mod clock;
 mod codec;
+mod database;
 mod engine;
 #[cfg(test)]
 mod fixture;
@@ -141,13 +141,12 @@ mod state;
 mod web;
 mod wire;
 
-pub use bindings::types;
+pub use database::Database;
 pub use native::{Handle, Native};
 pub use net::Message;
 pub use proc::{Command, Proc, Process, SystemProc};
 pub use read::Read;
 pub use sockets::{Connection, Listener, Network};
-pub use state::State;
 pub use web::{HttpRequest, HttpResponse};
 
 use clock::{Clock, SystemWall};
@@ -208,10 +207,9 @@ impl Kernel {
 
     /// Returns a builder for the operator's kernel of the locket `name`, whose key is `locket`
     /// and whose relay, if it has one, is `relay`. The kernel runs `components`, the components
-    /// the command runs, each with its settings given as values, its own component `kernel`, and
-    /// each native component registered with it ([`Builder::native`]), whatever declaration it
-    /// applies. The declarations it applies decide its membership and
-    /// admit the requests of its components. Its own component, `kernel`, acts as the operator,
+    /// the command runs, each with its settings given as values, and its own component `kernel`,
+    /// whatever declaration it applies. The declarations it applies decide its membership, where a
+    /// request to any other component is sent, and admit the requests of its components. Its own component, `kernel`, acts as the operator,
     /// and every other acts as itself at the operator's site, with keys derived from the seed of
     /// the site [`OPERATOR`](schema::OPERATOR). `endpoint` must be bound with the locket's key.
     pub fn operator(
@@ -251,6 +249,11 @@ impl Kernel {
     pub fn native<N: Native>(&self, name: &Name) -> Option<&N> {
         let native: &dyn std::any::Any = &**self.inner.natives.get(name)?;
         native.downcast_ref()
+    }
+
+    /// Returns the database as the component `component` of this kernel reaches it.
+    pub fn database(&self, component: &Name) -> Database {
+        Database::new(&self.inner, component)
     }
 
     /// Returns the time of the kernel's wall clock, which each native component reads
@@ -430,8 +433,8 @@ impl Builder {
     }
 
     /// Registers the native component `name`, which `new` creates as the kernel starts, from the
-    /// handle through which it reaches the kernel: each import that the declaration connects to
-    /// `name` is linked by it, and each request whose target is `name` is handled by it.
+    /// handle through which it reaches the kernel, and which handles each request whose target is
+    /// `name`.
     pub fn native<N: Native>(
         mut self,
         name: Name,
@@ -456,7 +459,7 @@ impl Builder {
         engine::create().map_err(Error::Engine)?;
         let (inner, diagnostics) = Inner::start(self).await?;
         let weak = Arc::downgrade(&inner);
-        let database = own::database(&inner);
+        let database = Database::new(&inner, &schema::native::KERNEL);
         let mut tasks = vec![
             tokio::spawn(wire::accept(weak.clone(), inner.endpoint.clone())),
             tokio::spawn(own::read(
@@ -497,7 +500,7 @@ fn system_seed() -> [u8; 32] {
 /// multi-threaded runtime, the thread's other tasks are first moved to another worker
 /// ([`tokio::task::block_in_place`]). On a single-threaded runtime, which cannot move them, and
 /// outside a runtime, it runs in place.
-pub(crate) fn blocking<T>(f: impl FnOnce() -> T) -> T {
+pub fn blocking<T>(f: impl FnOnce() -> T) -> T {
     use tokio::runtime::{Handle, RuntimeFlavor};
 
     match Handle::try_current().map(|handle| handle.runtime_flavor()) {

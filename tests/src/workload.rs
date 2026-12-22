@@ -38,90 +38,61 @@ pub enum Change {
     /// A Linux host gained or lost the role `builder` or `edge` while another Linux host keeps
     /// it: a component of the release was placed on other hosts.
     Placed,
-    /// A Linux host whose store is a prefix of the primary's became a replica.
-    Replicated,
-    /// A Linux host whose store may hold events the primary lacks became a replica. It does not
-    /// follow where it holds another history, and is a replica until the next change, which a
-    /// person makes after removing the role.
-    Rejoined,
-    /// The replica stopped being one.
-    Unreplicated,
-    /// The replica was declared the primary, and the primary became a host with neither role.
-    Promoted,
+    /// The database moved to another Linux host, to which a copy of its directory was taken while it
+    /// ran.
+    Moved,
     /// A host's system changed to one whose build fails.
     BuildFailed,
     /// A host's system changed, and its activations fail until the next change.
     ActivationFailed,
-    /// A Linux host lost its disk and was installed again. A lost primary's replica, if it has
-    /// one, is declared the primary in its place.
+    /// A Linux host lost its disk and was installed again: where it was the database's host, the
+    /// database begins again with no event.
     Lost,
 }
 
 impl Change {
     /// Every kind of change.
-    pub const ALL: [Change; 12] = [
+    pub const ALL: [Change; 9] = [
         Change::System,
         Change::AppAdded,
         Change::AppMoved,
         Change::AppRemoved,
         Change::Placed,
-        Change::Replicated,
-        Change::Rejoined,
-        Change::Unreplicated,
-        Change::Promoted,
+        Change::Moved,
         Change::BuildFailed,
         Change::ActivationFailed,
         Change::Lost,
     ];
 }
 
-/// What a workload knows of the database's hosts beyond the files.
-#[derive(Debug, Clone, Default)]
-struct Stores {
-    /// The hosts whose database stores events: the primary, and each host that followed it.
-    stored: BTreeSet<Name>,
-    /// The hosts whose store may hold events the primary lacks, which therefore do not follow it
-    /// until they are lost.
-    diverged: BTreeSet<Name>,
-    /// The hosts of [`Stores::diverged`] that the last change made a replica.
-    rejoined: BTreeSet<Name>,
-    /// The replicas of the running declaration as the change is drawn: a promotion declares one
-    /// of them the primary, since the command refuses any other host.
-    running: Vec<Name>,
-}
-
 /// Draws from the seed the changes a person makes to the canonical locket, one at a time:
-/// [`Change`]. Each change is valid by the files' rules: one primary, a builder for each platform,
-/// an edge, and at most one replica. A change the files refuse anyway is undone and counted
-/// ([`Workload::deployed`]). A failed build or activation, and a replica whose store may hold
-/// another history, lasts until the next change, which a person makes after repairing it.
+/// [`Change`]. Each change is valid by the files' rules: one host of the database, a builder for each
+/// platform, and an edge. A change the files refuse anyway is undone and counted
+/// ([`Workload::deployed`]). A failed build or activation lasts until the next change, which a person
+/// makes after repairing it.
 ///
 /// It writes a `note:` for each change and each deploy's end, which a failing test shows.
 #[derive(Debug)]
 pub struct Workload {
     random: StdRng,
-    stores: Stores,
     /// The hosts whose declared system fails to build.
     unbuilt: BTreeSet<Name>,
     /// The hosts whose activations fail.
     failing: BTreeSet<Name>,
-    /// The locket's file and the stores before the last change, which a refusal restores.
-    before: Option<(Locket, Stores)>,
+    /// The locket's file before the last change, which a refusal restores.
+    before: Option<Locket>,
 }
 
 impl Workload {
     /// The states a workload's test counts: each kind of change drawn, and each way its deploys
     /// ended other than converged.
-    pub const REACHED: [Reached; 17] = [
+    pub const REACHED: [Reached; 14] = [
         Reached::Drawn(Change::System),
         Reached::Drawn(Change::AppAdded),
         Reached::Drawn(Change::AppMoved),
         Reached::Drawn(Change::AppRemoved),
         Reached::Drawn(Change::Placed),
-        Reached::Drawn(Change::Replicated),
-        Reached::Drawn(Change::Rejoined),
-        Reached::Drawn(Change::Unreplicated),
-        Reached::Drawn(Change::Promoted),
+        Reached::Drawn(Change::Moved),
         Reached::Drawn(Change::BuildFailed),
         Reached::Drawn(Change::ActivationFailed),
         Reached::Drawn(Change::Lost),
@@ -143,10 +114,6 @@ impl Workload {
     pub fn new(sim: &Sim) -> Workload {
         Workload {
             random: StdRng::seed_from_u64(sim.seed() ^ 0x776f_726b_6c6f_6164),
-            stores: Stores {
-                stored: BTreeSet::from([primary(&sim.nix().locket())]),
-                ..Stores::default()
-            },
             unbuilt: BTreeSet::new(),
             failing: BTreeSet::new(),
             before: None,
@@ -158,10 +125,9 @@ impl Workload {
     pub async fn change(&mut self, sim: &Sim) -> Change {
         self.heal(sim);
         let locket = sim.nix().locket();
-        self.stores.running = sim.declaration().replicas;
-        self.before = Some((locket.clone(), self.stores.clone()));
+        self.before = Some(locket.clone());
         let possible: Vec<Change> = (Change::ALL.into_iter())
-            .filter(|change| self.possible(&locket, *change))
+            .filter(|change| Workload::possible(&locket, *change))
             .collect();
         let change = possible[self.random.random_range(0..possible.len())];
         self.apply(sim, locket, change).await;
@@ -196,9 +162,8 @@ impl Workload {
             Some(Ok(Exit::Unfinished)) => Reached::Unfinished,
             Some(Ok(_)) => Reached::Failed,
             Some(Err(Refusal::Manifest(_))) => {
-                if let Some((locket, stores)) = self.before.take() {
+                if let Some(locket) = self.before.take() {
                     sim.configure(|configured| *configured = locket);
-                    self.stores = stores;
                 }
                 Reached::Invalid
             }
@@ -207,13 +172,9 @@ impl Workload {
         sim.reach(reached);
     }
 
-    /// Repairs what the last change broke, as a person does: activations succeed again, each
-    /// host whose system fails to build changes to one that builds, and a replica whose store
-    /// may hold another history is one no longer.
+    /// Repairs what the last change broke, as a person does: activations succeed again, and each
+    /// host whose system fails to build changes to one that builds.
     pub fn heal(&mut self, sim: &Sim) {
-        for host in std::mem::take(&mut self.stores.rejoined) {
-            sim.configure(|locket| role(locket, &host, Role::Replica, false));
-        }
         for host in std::mem::take(&mut self.failing) {
             sim.host(&host).machine().succeed();
         }
@@ -223,16 +184,16 @@ impl Workload {
     }
 
     /// Returns whether `change` has a host or an app to apply to in `locket`.
-    fn possible(&self, locket: &Locket, change: Change) -> bool {
+    fn possible(locket: &Locket, change: Change) -> bool {
         match change {
-            Change::System | Change::BuildFailed | Change::ActivationFailed | Change::Lost => true,
+            Change::System
+            | Change::Moved
+            | Change::BuildFailed
+            | Change::ActivationFailed
+            | Change::Lost => true,
             Change::AppAdded => Workload::apps().any(|app| !locket.apps.contains_key(&app)),
             Change::AppMoved | Change::AppRemoved => !locket.apps.is_empty(),
             Change::Placed => !Workload::placements(locket).is_empty(),
-            Change::Replicated => self.followers(locket, false).next().is_some(),
-            Change::Rejoined => self.followers(locket, true).next().is_some(),
-            Change::Unreplicated => replica(locket).is_some(),
-            Change::Promoted => self.promotable(locket).is_some(),
         }
     }
 
@@ -290,68 +251,23 @@ impl Workload {
                 let held = locket.hosts[&host].roles.contains(&placed);
                 role(&mut locket, &host, placed, !held);
             }
-            Change::Replicated | Change::Rejoined => {
-                let diverged = change == Change::Rejoined;
-                let followers: Vec<Name> = self.followers(&locket, diverged).collect();
-                let follower = self.pick(&followers);
-                eprintln!("note: {change:?} on {follower}");
-                role(&mut locket, &follower, Role::Replica, true);
-                if diverged {
-                    self.stores.rejoined.insert(follower.clone());
-                }
-                self.stores.stored.insert(follower);
+            Change::Moved => {
+                let from = database(&locket);
+                let mut others = LINUX.into_iter().filter(|host| *host != from);
+                let to = others.next().expect("another Linux host");
+                eprintln!("note: {change:?} from {from} to {to}");
+                sim.host(&from).copy_database(&sim.host(&to));
+                role(&mut locket, &from, Role::Database, false);
+                role(&mut locket, &to, Role::Database, true);
             }
-            Change::Unreplicated => {
-                let replica = replica(&locket).expect("a replica");
-                role(&mut locket, &replica, Role::Replica, false);
-            }
-            Change::Promoted => self.promote(&mut locket),
             Change::Lost => {
                 let host = self.pick(&LINUX);
                 eprintln!("note: {change:?} on {host}");
-                self.lose(&mut locket, &host);
                 sim.host(&host).lose().await;
                 self.failing.remove(&host);
             }
         }
         sim.configure(|configured| *configured = locket);
-    }
-
-    /// Returns the replica of `locket` if the running declaration makes it one too.
-    fn promotable(&self, locket: &Locket) -> Option<Name> {
-        replica(locket).filter(|replica| self.stores.running.contains(replica))
-    }
-
-    /// Declares the replica of `locket` the primary, and the primary a host with neither role,
-    /// whose store may now hold events the new primary lacks.
-    fn promote(&mut self, locket: &mut Locket) {
-        let replica = self
-            .promotable(locket)
-            .expect("a replica of the running declaration");
-        let primary = primary(locket);
-        role(locket, &primary, Role::Database, false);
-        role(locket, &replica, Role::Replica, false);
-        role(locket, &replica, Role::Database, true);
-        self.stores.diverged.insert(primary);
-    }
-
-    /// Records that `host` lost its disk: its store is empty. A lost primary's replica, if the
-    /// running declaration makes it one too, is declared the primary in `locket`; a primary with
-    /// no such replica begins again empty, so every other store holds events it lacks.
-    fn lose(&mut self, locket: &mut Locket, host: &Name) {
-        if *host == primary(locket) {
-            match self.promotable(locket) {
-                Some(_) => self.promote(locket),
-                None => {
-                    let others = self.stores.stored.iter().filter(|other| *other != host);
-                    self.stores.diverged.extend(others.cloned());
-                }
-            }
-        }
-        self.stores.diverged.remove(host);
-        if !locket.hosts[host].roles.contains(&Role::Replica) && *host != primary(locket) {
-            self.stores.stored.remove(host);
-        }
     }
 
     /// Returns the apps a workload adds, moves and removes.
@@ -375,23 +291,6 @@ impl Workload {
             .collect()
     }
 
-    /// Returns each Linux host that can become a replica, neither the primary nor a replica,
-    /// whose store may hold events the primary lacks if `diverged`, and is a prefix of the
-    /// primary's otherwise.
-    fn followers<'a>(
-        &'a self,
-        locket: &'a Locket,
-        diverged: bool,
-    ) -> impl Iterator<Item = Name> + 'a {
-        let roles = |host: &Name| &locket.hosts[host].roles;
-        LINUX.into_iter().filter(move |host| {
-            !roles(host).contains(&Role::Database)
-                && !roles(host).contains(&Role::Replica)
-                && self.stores.diverged.contains(host) == diverged
-                && replica(locket).is_none()
-        })
-    }
-
     /// Returns one of `from`, drawn from the seed.
     fn pick<T: Clone>(&mut self, from: &[T]) -> T {
         from[self.random.random_range(0..from.len())].clone()
@@ -411,19 +310,14 @@ impl Workload {
     }
 }
 
-/// Returns the primary of `locket`.
+/// Returns the database's host in `locket`.
 ///
 /// # Panics
 ///
-/// Panics if no host is the primary, which a workload never draws.
-fn primary(locket: &Locket) -> Name {
-    let primary = locket.with(Role::Database).next();
-    primary.cloned().expect("a primary")
-}
-
-/// Returns the replica of `locket`, if it has one. A workload declares at most one.
-fn replica(locket: &Locket) -> Option<Name> {
-    locket.with(Role::Replica).next().cloned()
+/// Panics if there is none, which a workload never draws.
+fn database(locket: &Locket) -> Name {
+    let database = locket.with(Role::Database).next();
+    database.cloned().expect("the database's host")
 }
 
 /// Adds `role` to `host` in `locket` if `held`, and otherwise removes it.

@@ -20,7 +20,7 @@ schema.workspace = true
 wit-bindgen.workspace = true
 wasip3.workspace = true
 backon.workspace = true
-# A subscription's items and the declarations, each a `Stream`.
+# The declarations, a `Stream`.
 futures.workspace = true
 # The crate's `Error`.
 thiserror.workspace = true

@@ -686,7 +686,7 @@ enum Kind {
     Host,
     Component,
     Topic,
-    /// The hosts of a role, or where bodies are kept.
+    /// The hosts of a role.
     Role,
     Hostname,
     Connections,
@@ -726,8 +726,8 @@ impl Part {
 }
 
 /// Returns each part of `declaration` that a plan shows, by kind and name: each host, component
-/// and topic; the hosts of each role that has any, and where bodies are kept; each hostname a
-/// host serves, named with its host; and the connections of each WebAssembly component.
+/// and topic; the hosts of each role that has any; each hostname a host serves,
+/// named with its host; and the connections of each WebAssembly component.
 fn parts(declaration: &Declaration) -> BTreeMap<(Kind, String), Part> {
     let mut parts = BTreeMap::new();
     for (name, host) in &declaration.hosts {
@@ -765,19 +765,12 @@ fn parts(declaration: &Declaration) -> BTreeMap<(Kind, String), Part> {
     let builders = (declaration.builders.iter()).map(ToString::to_string);
     let roles = [
         ("database", vec![declaration.database.to_string()]),
-        ("replicas", named(&declaration.replicas)),
         ("builders", builders.collect()),
         ("edges", named(&declaration.edges)),
     ];
     for (role, hosts) in roles.into_iter().filter(|(_, hosts)| !hosts.is_empty()) {
         parts.insert((Kind::Role, role.to_owned()), Part::text(hosts.join(", ")));
     }
-    let bucket = declaration.bucket.as_ref();
-    let bodies = bucket.map_or("each member's disk", |bucket| bucket.url.as_str());
-    parts.insert(
-        (Kind::Role, "bodies".to_owned()),
-        Part::text(bodies.to_owned()),
-    );
     parts
 }
 

@@ -19,6 +19,9 @@ pub(crate) enum Refused {
     /// The kernel has no declaration yet.
     #[error("no declaration")]
     Undeclared,
+    /// The database answered a request for a file without its bytes.
+    #[error("the database returned no file")]
+    Streamless,
     /// The sending peer is not a member of the locket that the kernel's declaration describes.
     #[error("`{0}` is not a member")]
     Stranger(EndpointId),
@@ -118,6 +121,7 @@ impl Transient for Refused {
             self,
             Refused::Stopped
                 | Refused::Undeclared
+                | Refused::Streamless
                 | Refused::Stranger(_)
                 | Refused::Unready { .. }
                 | Refused::Busy(_)
@@ -176,7 +180,7 @@ pub(crate) fn name(value: &[u8]) -> Option<&str> {
 mod tests {
     use std::assert_matches;
 
-    use schema::database::{Start, Subscribe};
+    use schema::database::{Next, Start};
     use schema::interface::database::READ;
     use schema::kernel::Ended;
     use schema::native::{DATABASE as DATABASE_COMPONENT, KERNEL};
@@ -258,7 +262,7 @@ mod tests {
             Refused::Unhandled {
                 component: KERNEL,
                 interface: READ,
-                function: "subscribe".to_owned(),
+                function: "truncate".to_owned(),
             },
             Refused::Older {
                 serial: 1,
@@ -276,12 +280,12 @@ mod tests {
         let declaration = declaration();
         let kernel = on_cloud(KERNEL);
         let called = |target: &Name, topic: &str| {
-            let subscribe = Subscribe {
+            let next = Next {
                 topic: topic.to_owned(),
                 key: Some("locket.status.v5".to_owned()),
                 start: Start::All,
             };
-            let value = schema::encode(&subscribe);
+            let value = schema::encode(&next);
             admit(Some(&declaration), &kernel, target, &READ, name(&value))
         };
         let database = DATABASE_COMPONENT;

@@ -25,7 +25,6 @@ use schema::{Name, native};
 use tokio_rustls::TlsConnector;
 use wasmtime_wasi::HostWallClock as _;
 
-use crate::bodies::Bodies;
 use crate::clock::Paused;
 use crate::error::{Error, Result};
 use crate::internet::{Internet, Net, OPERATOR, Reach, Vendors};
@@ -82,8 +81,8 @@ pub enum Applied {
     Declaration {
         /// The declaration's serial.
         serial: u64,
-        /// The host that the declaration makes the primary.
-        primary: Name,
+        /// The host that the declaration puts the database on.
+        database: Name,
     },
     /// Its host lost its disk, and it started again with no declaration.
     Lost,
@@ -104,10 +103,8 @@ pub struct Hosts {
     installed: BTreeMap<Name, Installed>,
     internet: Internet,
     machines: Mutex<BTreeMap<Name, Machine>>,
-    /// The store in which each host's `database` keeps bodies, in place of its disk.
-    stores: Mutex<BTreeMap<Name, Bodies>>,
-    /// Each running host's kernel, and the database it runs.
-    running: Mutex<BTreeMap<Name, (Kernel, Database)>>,
+    /// Each running host's kernel.
+    running: Mutex<BTreeMap<Name, Kernel>>,
     /// What each host's kernel has been seen to apply, in order.
     applied: Mutex<BTreeMap<Name, Vec<Applied>>>,
     tasks: Tasks,
@@ -223,7 +220,6 @@ impl Hosts {
                 net: parts.net,
             },
             machines: Mutex::default(),
-            stores: Mutex::default(),
             running: Mutex::default(),
             applied: Mutex::default(),
             tasks: Tasks::default(),
@@ -310,24 +306,10 @@ impl Hosts {
         machine.clone()
     }
 
-    /// Returns the store of the bodies of `host`, creating it on first use.
-    #[must_use]
-    pub fn store(&self, host: &Name) -> Bodies {
-        self.stores.lock().entry(host.clone()).or_default().clone()
-    }
-
     /// Returns the kernel of `host`, or `None` if it is not running.
     #[must_use]
     pub fn kernel(&self, host: &Name) -> Option<Kernel> {
-        let running = self.running.lock();
-        running.get(host).map(|(kernel, _)| kernel.clone())
-    }
-
-    /// Returns the database that the kernel of `host` runs, or `None` if it is not running.
-    #[must_use]
-    pub fn database(&self, host: &Name) -> Option<Database> {
-        let running = self.running.lock();
-        running.get(host).map(|(_, database)| database.clone())
+        self.running.lock().get(host).cloned()
     }
 
     /// Records the declaration that each running kernel applies ([`Hosts::applied`]).
@@ -352,7 +334,7 @@ impl Hosts {
         };
         let seen = Applied::Declaration {
             serial: declaration.serial,
-            primary: declaration.database.clone(),
+            database: declaration.database.clone(),
         };
         let mut applied = self.applied.lock();
         let applied = applied.entry(host.clone()).or_default();
@@ -375,11 +357,7 @@ impl Hosts {
     /// Returns the running kernels, by host.
     #[must_use]
     pub fn running(&self) -> BTreeMap<Name, Kernel> {
-        let running = self.running.lock();
-        let kernels = running
-            .iter()
-            .map(|(host, (kernel, _))| (host.clone(), kernel.clone()));
-        kernels.collect()
+        self.running.lock().clone()
     }
 
     /// Binds the endpoint of a kernel with the key `key`, on a machine whose addresses are
@@ -518,10 +496,6 @@ impl Hosts {
     /// Returns [`Error::Running`] if the host is already running, [`Error::Credential`] if the
     /// credential on its disk is not a host's, [`Error::Files`] if its files are not written, and
     /// [`Error::Endpoint`] and [`Error::Kernel`] if its kernel does not start.
-    ///
-    /// # Panics
-    ///
-    /// Never panics: the kernel is given its database.
     pub async fn start(&self, host: &Name) -> Result<()> {
         if self.kernel(host).is_some() {
             return Err(Error::Running(host.clone()));
@@ -549,9 +523,8 @@ impl Hosts {
         fs_err::write(directories.root.join(BOOT_ID), boot_id)?;
         self.nix.root(host, directories.root.clone())?;
         let programs = self.programs(host, &directories.root);
-        let disk = Arc::new(self.store(host));
         let kernel = Kernel::host(credential, endpoint, directories)
-            .native(native::DATABASE, |kernel| Database::with_disk(kernel, disk))
+            .native(native::DATABASE, Database::new)
             .release(&self.release)
             .proc(programs)
             .clock(self.clock.skewed(self.skew(host)))
@@ -564,10 +537,8 @@ impl Hosts {
                 host: host.clone(),
                 source,
             })?;
-        let database = kernel.native::<Database>(&native::DATABASE);
-        let database = database.expect("the kernel runs the database").clone();
         self.seen(host, kernel.declaration().as_deref());
-        self.running.lock().insert(host.clone(), (kernel, database));
+        self.running.lock().insert(host.clone(), kernel);
         Ok(())
     }
 
@@ -576,7 +547,7 @@ impl Hosts {
     pub async fn stop(&self, host: &Name) -> bool {
         let kernel = self.running.lock().remove(host);
         match kernel {
-            Some((kernel, _)) => {
+            Some(kernel) => {
                 self.seen(host, kernel.declaration().as_deref());
                 kernel.stop().await;
                 true
@@ -609,8 +580,8 @@ impl Hosts {
         }
     }
 
-    /// Stops `host`, empties its directories and its bodies, recreates its machine, and
-    /// starts it. The host then behaves as a new machine waiting for a declaration.
+    /// Stops `host`, empties its directories, recreates its machine, and starts it. The host then
+    /// behaves as a new machine waiting for a declaration.
     ///
     /// # Errors
     ///
@@ -624,7 +595,6 @@ impl Hosts {
             .push(Applied::Lost);
         fs_err::remove_dir_all(self.directory.join("hosts").join(host.as_str()))?;
         self.machines.lock().remove(host);
-        self.stores.lock().remove(host);
         self.nix.forget(host);
         self.start(host).await
     }

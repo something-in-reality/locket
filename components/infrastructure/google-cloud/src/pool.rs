@@ -521,10 +521,10 @@ mod tests {
     /// Returns the bucket `backup` of `host`, written by `writers`.
     fn backup(host: &str, writers: Vec<Writer>) -> Bucket {
         Bucket {
-            host: Some(BucketHost {
+            host: BucketHost {
                 name: host.to_owned(),
                 directory: "/run/buckets/backup".to_owned(),
-            }),
+            },
             name: "backup".to_owned(),
             writers,
             issuer: "https://relay.example.org".to_owned(),

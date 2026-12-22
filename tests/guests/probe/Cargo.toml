@@ -14,8 +14,8 @@ crate-type = ["cdylib"]
 
 [dependencies]
 futures.workspace = true
-# The database as an app reaches it: `Database` and `Contents`, through which `append` and `read`
-# write and read a body, and `Topic`, `Subscription` and `schema`'s `Table`, which `fold` folds with.
+# The database as an app reaches it: `Database` and `Contents`, through which `append` and `file`
+# write and read a file, and `Topic`, whose pages `fold` folds.
 locket.workspace = true
 # `wasi:sockets`, as `locket::sockets` converts its addresses.
 wasip3.workspace = true

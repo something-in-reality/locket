@@ -1,26 +1,18 @@
 package locket:database@3.0.0;
 
-/// The database: topics of keyed events, each with an optional body of any size, served by the
-/// component `database`.
+/// The database: topics of events, each of which may have a file.
 ///
-/// An event is at an offset, one sequence across every topic from 1, so a topic's offsets have
-/// gaps; offset 0 is before every event. It has a key, or none; a value, or none for the key's
-/// removal; an optional body, stored once and named by its BLAKE3 hash; its author, as the kernel
-/// that sent it names them; and the database's time. A key's newest event is its value, and the
-/// newest event without a key is the value of the topic's events without one. A topic is named
-/// `<namespace>.<name>.v<major>`, as `locket.build.v3`.
+/// An event has a position, after that of every event before it in any topic. It has a key, or
+/// none; a value, or none for the key's removal; who wrote it; the database's time; and the event
+/// that caused it, if its writer named one. A key's newest event is its value.
 ///
-/// Reading and writing are two interfaces, so a world imports what its component uses. Each
-/// function takes its topic first, and a component calls it only with the topics that its import is
-/// connected for.
+/// A position names one event for good. A database that is opened again, or opened elsewhere from a
+/// copy, goes on from the time in milliseconds.
+///
+/// Each function takes its topic first, and a caller calls it only with the topics its import is
+/// connected for. A topic is named `<namespace>.<name>.v<major>`, as `locket.switch.v4`.
 interface types {
     use wasi:clocks/system-clock@0.3.2.{instant};
-
-    /// A position in the database.
-    type offset = u64;
-
-    /// The BLAKE3 hash of a body: 32 bytes.
-    type hash = list<u8>;
 
     /// Where a component runs.
     variant site {
@@ -37,127 +29,124 @@ interface types {
         site: site,
     }
 
-    /// Who an event is of.
-    variant principal {
+    /// Who an event is by.
+    variant caller {
         /// A component, at the site named.
         component(placement),
         /// The operator: the command itself.
         operator,
     }
 
-    /// What an event says of its body.
-    record body {
-        hash: hash,
+    /// An event's place in the database; 0 is before every event.
+    type position = u64;
+
+    /// What an event says of its file.
+    record file {
+        /// The BLAKE3 hash of its bytes: 32 bytes.
+        hash: list<u8>,
         /// Its number of bytes.
         size: u64,
     }
 
     /// One event of a topic.
     record event {
-        offset: offset,
-        /// The key; none for an event published without one.
+        position: position,
         key: option<string>,
-        /// The value; none for the key's removal.
         value: option<list<u8>>,
-        body: option<body>,
-        author: principal,
+        file: option<file>,
+        /// Who wrote it, as the kernel that sent it names them.
+        by: caller,
         /// The database's time, never earlier than the event before.
         time: instant,
+        /// The event that this one answers or results from.
+        cause: option<position>,
     }
 }
 
 /// Reading a topic.
 interface read {
     use locket:kernel/types@3.0.0.{error, contents};
-    use types.{offset, hash, event};
+    use types.{position, event};
 
-    /// What a subscription yields.
-    variant item {
-        event(event),
-        /// Every event of the subscription at or before this offset has been yielded. One follows
-        /// the events the topic had when the subscription was admitted, and one each batch read
-        /// after; each is above the one before.
-        bookmark(offset),
-    }
-
-    /// The events a subscription begins with.
+    /// Where a page begins.
     variant start {
-        /// Every event the topic holds, then every event appended, in order.
+        /// The first event the topic holds.
         all,
-        /// The newest event of each key that has a value, in order, then every event appended,
-        /// in order.
+        /// The first event that is the newest of its key and has a value. The page holds such events
+        /// alone; the pages after it, which begin at its `next`, hold every event.
         newest,
-        /// Every event the topic holds after the offset, then every event appended, in order.
-        after(offset),
+        /// The first event after the position: the `next` of the page before.
+        after(position),
     }
 
-    /// Subscribes to `topic`, or to its key `key` alone, from `start`; returns once the database
-    /// admits it. The events it begins with include every append acknowledged before it returns.
-    ///
-    /// The stream ends when dropped; when the future resolves `reject` because a newer
-    /// declaration no longer lets the component read the topic; or when it resolves `retry`
-    /// because a declaration names another primary, whose events may differ from those yielded,
-    /// so a new subscription reads them from the start. Across the loss of the primary the
-    /// database resumes it after the last item yielded, with no item repeated. `reject` where
-    /// the component may not read the topic, or the topic or key is invalid.
-    subscribe: async func(topic: string, key: option<string>, start: start)
-        -> result<tuple<stream<item>, future<result<_, error>>>, error>;
+    /// Some of a topic's events, in order.
+    record page {
+        /// The events: at most 256 of them, or 1 MiB of their values.
+        events: list<event>,
+        /// Where the next page begins.
+        next: position,
+        /// Whether the topic had no later event when the page was read.
+        last: bool,
+    }
 
-    /// Returns the body whose hash is `hash`, whole, verified against the hash as it is read: the
-    /// future resolves `reject` where the bytes do not match.
+    /// Returns the next page of `topic`, or of its key `key` alone. From `all` or `newest` it
+    /// returns at once what the topic holds, which may be nothing. From `after` it waits for an
+    /// event where there is none to return, for at most a minute, after which the page is empty. A
+    /// reader that reads each page from the `next` of the one before misses no event and sees none
+    /// twice.
     ///
-    /// `reject` where no event of `topic` names the body.
-    read: async func(topic: string, hash: hash) -> result<contents, error>;
+    /// `retry` where the database does not answer. `reject` where `after` is a position that the
+    /// database never gave, as after it is restored from an older copy: the reader starts again.
+    next: async func(topic: string, key: option<string>, start: start) -> result<page, error>;
+
+    /// Returns the bytes of the file of the event of `topic` at `position`, verified against its
+    /// hash as they are read: the future resolves `reject` where they do not match.
+    ///
+    /// `reject` where the event has no file, or the database no longer keeps it.
+    file: async func(topic: string, position: position) -> result<contents, error>;
 }
 
 /// Writing a topic.
 interface write {
     use locket:kernel/types@3.0.0.{error, contents};
-    use types.{offset};
+    use types.{position};
 
-    /// The value a put requires its key to have, as the batch finds it.
+    /// The newest event the key must have for a put to be written.
     variant expected {
-        /// The key has no value: it has no event, or its newest event is a removal.
+        /// The key has no value.
         absent,
-        /// The key's newest event has a value, and is at this offset.
-        newest(offset),
+        /// The key's newest event has a value, and is at this position.
+        newest(position),
     }
 
-    /// One event to append.
+    /// One event to write.
     record put {
         /// The key; none for an event without one. In a topic keyed by host, the key is the
-        /// writer's host, or begins with it and `/`.
+        /// writer's host, or begins with it and `/`; the database refuses any other.
         key: option<string>,
         /// The value; none removes the key.
         value: option<list<u8>>,
-        /// The body; only an event with a value has one. The event is appended only if the
-        /// future resolves `ok`.
-        body: option<contents>,
-        /// The value the key must have for the batch to be appended.
+        /// The file. The event is written only if the future resolves `ok`.
+        file: option<contents>,
         expected: option<expected>,
     }
 
-    /// Why a batch was not appended: one put's `expected` did not hold.
+    /// Why nothing was written: the `expected` of one put did not hold.
     record conflict {
-        /// The put, by its place in the batch.
+        /// The put, by its place in the list.
         index: u32,
-        /// The offset of the key's newest event, if that event has a value.
-        newest: option<offset>,
+        /// The position of the key's newest event, if that event has a value.
+        newest: option<position>,
     }
 
-    /// Appends `puts` to `topic`, all of them or none, at consecutive offsets, and returns the
-    /// first; or the conflict of the first put whose `expected` does not hold. A value is at most
-    /// 1 MiB, a key at most 1 KiB, and a batch at most 256 puts.
+    /// Writes `puts` to `topic`, all of them or none, at consecutive positions, and returns the
+    /// first; or the conflict of the first put whose `expected` does not hold. `cause` is the
+    /// event they answer or result from. A value is at most 1 MiB, a key at most 1 KiB, and there
+    /// are at most 256 puts, of 16 MiB of keys and values together.
     ///
-    /// `reject` where the component may not write the topic or a put's key, or a put is invalid or
-    /// past its limit; `retry` where the primary did not answer, and the batch may still have
-    /// been appended, or where the database refused it by a declaration older than the one the
-    /// component's host holds.
-    append: async func(topic: string, puts: list<put>) -> result<result<offset, conflict>, error>;
+    /// `retry` where the database did not answer: the events may have been written. `reject` where
+    /// a put is past a limit, removes a key and has a file, or is one the topic does not take from
+    /// its writer.
+    append: async func(topic: string, puts: list<put>, cause: option<position>)
+        -> result<result<position, conflict>, error>;
 }
-
-
-/// The requests between the instances of `database`: an author's operations forwarded to the
-/// primary, and the primary's events and bodies followed by its followers. Their types are the
-/// database's own.
-interface peer {}

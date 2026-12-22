@@ -95,8 +95,8 @@ const HEAD: Duration = Duration::from_secs(10);
 
 /// The maximum number of streams in each direction a peer can have open on one connection at a
 /// time: QUIC's concurrent stream limit, which iroh sets to 100 by default. A stream opened
-/// beyond the limit waits for another to end. A connection carries each database subscription
-/// between two hosts as a stream that stays open.
+/// beyond the limit waits for another to end. Each read of the database from another host that waits
+/// for an event keeps one open.
 const STREAMS: u32 = 4096;
 
 /// The maximum length of the frame of a [`StreamName`], in bytes: two postcard varints, a `u64`'s

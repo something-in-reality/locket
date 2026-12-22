@@ -15,7 +15,6 @@
 //! [`Parts::seed`].
 
 pub mod acme;
-mod bodies;
 pub mod client;
 mod clock;
 mod error;
@@ -29,7 +28,6 @@ mod runtime;
 mod tasks;
 pub mod vendors;
 
-pub use bodies::Bodies;
 pub use clock::Paused;
 pub use error::{Error, Result};
 pub use hosts::{Applied, Endpoints, Hosts, Installed, Parts};

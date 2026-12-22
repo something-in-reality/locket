@@ -20,11 +20,11 @@
 //!
 //! [`Database`] is `locket:database`, the database's operations ([`schema::database::Database`]).
 //! On top of it, a [`Topic`] is a topic of one [`Event`](schema::Event) type: its events are
-//! appended, and read as a [`Subscription`], which yields the current state of the topic followed
-//! by its changes, and which a [`Table`](schema::database::Table) folds to the newest event of each
-//! key; [`Followed`] is a subscription together with its table. A component that acts on a topic
-//! subscribes to it from its `wasi:cli/run`. Each event is stored as its postcard encoding, and
-//! may carry a body of any size, whose bytes are [`Contents`], written through a [`Writer`].
+//! appended, and read in [`Pages`], each of which begins where the one before ended and waits for an
+//! event where there is none yet. [`Followed`] folds them to the newest event of each key, a
+//! [`Table`](schema::database::Table). A component that acts on a topic follows it from its
+//! `wasi:cli/run`. Each event is stored as its postcard encoding, and may have a file of any size,
+//! whose bytes are [`Contents`], written through a [`Writer`].
 //!
 //! A [`Process`] is a program on the host, started through `locket:kernel/programs`;
 //! [`Process::output`] runs one to its end.
@@ -108,7 +108,7 @@ mod topic;
 
 pub use declarations::{Declarations, Declared, declarations};
 pub use error::{Error, Result};
-pub use topic::{Contents, Database, End, Followed, Items, Subscription, Topic, Writer};
+pub use topic::{Contents, Database, End, Followed, Pages, Topic, Writer};
 
 use bindings::wit_stream;
 
@@ -411,12 +411,12 @@ mod tests {
 
     #[test]
     fn every_handle_is_send_so_a_routers_handler_holds_it_across_an_await() {
-        use super::{Contents, Declarations, Process, Subscription, Topic, Writer};
+        use super::{Contents, Declarations, Followed, Process, Topic, Writer};
         use schema::declaration::Envelope;
 
         fn send<T: Send>() {}
         send::<Topic<Envelope>>();
-        send::<Subscription<Envelope>>();
+        send::<Followed<Envelope>>();
         send::<Contents>();
         send::<Writer>();
         send::<Process>();

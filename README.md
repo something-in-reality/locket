@@ -21,10 +21,9 @@ Components are WebAssembly, written against WASI 0.3; an *app* is a component yo
 on each host, delivers it from the component that imports the interface to the component that
 exports it, on the same host or another, and identifies the caller.
 
-**The database.** Everything that happens is recorded as an *event* in one ordered *database*,
-replicated across the hosts with the role `database` and copied to those with the role `replica`.
-An event may carry a *body* of any size, kept in the locket's bucket or on those hosts' disks. All
-state is derived from the database.
+**The database.** Everything that happens is recorded as an *event* in one ordered *database*, on
+the host with the role `database`. An event may have a *file* of any size. All state is derived from
+the database, and that host's backup is its second copy.
 
 **The key.** You keep one secret. Every host key, every component key and every sealed file is
 derived from it.

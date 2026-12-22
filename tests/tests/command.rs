@@ -234,12 +234,7 @@ fn a_first_deploy_hands_each_host_the_declaration() {
 #[test]
 fn a_missed_first_hand_is_recovered() {
     each_seed(async || {
-        let mut logs = locket();
-        for builder in [LAPTOP, GUEST] {
-            let host = logs.hosts.get_mut(&builder).expect("a builder");
-            host.roles.insert(Role::Replica);
-        }
-        let sim = Sim::builder(logs).undeclared().start().await;
+        let sim = Sim::builder(locket()).undeclared().start().await;
         for host in [LAPTOP, GUEST] {
             sim.host(&host).stop().await;
         }
@@ -362,21 +357,18 @@ fn a_deploy_reserves_its_serial_before_it_hands_any_host_its_declaration() {
 }
 
 #[test]
-fn a_deploy_that_declares_another_primary_reserves_its_serial_with_the_running_one() {
+fn a_deploy_that_moves_the_database_reserves_its_serial_with_the_running_one() {
     each_seed(async || {
-        let mut replicated = locket();
-        let guest = replicated.hosts.get_mut(&GUEST).expect("guest");
-        guest.roles.insert(Role::Replica);
-        let sim = Sim::new(replicated).await;
+        let sim = Sim::new(locket()).await;
+        sim.host(&CLOUD).copy_database(&sim.host(&GUEST));
         sim.configure(|locket| {
-            let guest = &mut locket.hosts.get_mut(&GUEST).expect("guest").roles;
-            guest.remove(&Role::Replica);
-            guest.insert(Role::Database);
-            let cloud = &mut locket.hosts.get_mut(&CLOUD).expect("cloud").roles;
-            cloud.remove(&Role::Database);
+            let cloud = locket.hosts.get_mut(&CLOUD).expect("cloud");
+            cloud.roles.remove(&Role::Database);
+            let guest = locket.hosts.get_mut(&GUEST).expect("guest");
+            guest.roles.insert(Role::Database);
         });
-        let promoted = sim.run(deploy()).await;
-        assert_matches!(promoted.exit, Ok(Exit::Converged), "{}", promoted.text);
+        let moved = sim.run(deploy()).await;
+        assert_matches!(moved.exit, Ok(Exit::Converged), "{}", moved.text);
         assert_eq!(sim.declaration().database, GUEST);
     });
 }
@@ -413,7 +405,7 @@ fn the_plan_shows_every_connection_and_each_providers_changes() {
             + host guest: aarch64-linux
             + host laptop: aarch64-darwin
             + component cloudflare: at the operator's site
-            + component database: on cloud, guest, laptop and at the operator's site
+            + component database: on cloud
             + component edge: on cloud, guest, laptop and at the operator's site
             + component google-cloud: at the operator's site
             + component kernel: on cloud, guest, laptop and at the operator's site
@@ -429,7 +421,6 @@ fn the_plan_shows_every_connection_and_each_providers_changes() {
             + topic locket.failure.v1: kept 30 days
             + topic locket.status.v5: compacted to the newest event per key
             + topic locket.switch.v4: kept forever
-            + bodies: each member's disk
             + builders: guest (aarch64-linux), laptop (aarch64-darwin)
             + database: cloud
             + edges: cloud
@@ -504,18 +495,20 @@ fn a_macs_guest_is_created_when_the_mac_switches_and_then_receives_the_declarati
     });
 }
 
-/// Returns [`guested`] with [`VM`] a replica of the database.
-fn replicated() -> Locket {
+/// Returns [`guested`] with [`VM`] the database's host.
+fn kept_on_a_guest() -> Locket {
     let mut locket = guested();
+    let cloud = locket.hosts.get_mut(&CLOUD).expect("cloud");
+    cloud.roles.remove(&Role::Database);
     let vm = locket.hosts.get_mut(&VM).expect("vm");
-    vm.roles.insert(Role::Replica);
+    vm.roles.insert(Role::Database);
     locket
 }
 
 #[test]
-fn a_first_deploy_is_refused_before_anything_changes_while_a_replica_is_an_uncreated_guest() {
+fn a_first_deploy_is_refused_before_anything_changes_while_the_databases_host_is_an_uncreated_guest() {
     each_seed(async || {
-        let sim = Sim::builder(replicated()).undeclared().start().await;
+        let sim = Sim::builder(kept_on_a_guest()).undeclared().start().await;
         let shown = sim.run(deploy()).await;
         assert_matches!(
             shown.exit,
@@ -529,9 +522,9 @@ fn a_first_deploy_is_refused_before_anything_changes_while_a_replica_is_an_uncre
 }
 
 #[test]
-fn a_first_deploy_whose_replica_is_a_guest_converges_once_the_guest_runs() {
+fn a_first_deploy_whose_database_is_on_a_guest_converges_once_the_guest_runs() {
     each_seed(async || {
-        let sim = Sim::builder(replicated()).undeclared().start().await;
+        let sim = Sim::builder(kept_on_a_guest()).undeclared().start().await;
         sim.host(&VM).start().await;
         sim.deploy().await;
         let declared = sim.host(&VM).declaration();

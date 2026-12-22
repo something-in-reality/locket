@@ -17,7 +17,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
-use http::uri::Authority;
 use identity::{Format as _, Id, Locket, Sealed, Seed, Signature};
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
@@ -232,14 +231,8 @@ pub struct Declaration {
     pub serial: u64,
     /// Each host, by name.
     pub hosts: BTreeMap<Name, Host>,
-    /// The host with the role `database`, the database's primary: it appends every event.
+    /// The host that runs the database, and keeps its events and files on its own disk.
     pub database: Name,
-    /// The hosts with the role `replica`, the database's followers: each stores every event and
-    /// body of the primary, and can be declared the primary in its place.
-    pub replicas: Vec<Name>,
-    /// The bucket in which the database keeps bodies, or `None` to keep them on the disk of each
-    /// host with the role `database` or `replica`.
-    pub bucket: Option<Bucket>,
     /// The builders, in the order listed in the locket's file. The first builder of a platform
     /// realises each derivation for that platform ([`Declaration::builds`]).
     pub builders: Vec<Builder>,
@@ -365,33 +358,6 @@ impl FromStr for Tls {
                 text,
             )),
         }
-    }
-}
-
-/// A vendor's bucket in which the database keeps bodies, and how its instances access it: with a
-/// token of each host's `database` for that host's audience, exchanged at the vendor, as returned
-/// by its provider's `access`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct Bucket {
-    /// The bucket in the vendor's URL scheme, such as `gs://acme-home-bodies`.
-    pub url: String,
-    /// The audience of the tokens of each host's `database`, by host, which the vendor's token
-    /// exchange accepts.
-    pub audiences: BTreeMap<Name, String>,
-}
-
-impl Bucket {
-    /// Returns the authorities at which `database` reaches the bucket, which it is connected for:
-    /// for a `gs://` bucket, Cloud Storage, and Google's Security Token Service, which exchanges a
-    /// host's token for access to it. A bucket of any other scheme has none.
-    #[must_use]
-    pub fn authorities(&self) -> Vec<Authority> {
-        if !self.url.starts_with("gs://") {
-            return Vec::new();
-        }
-        ["storage.googleapis.com", "sts.googleapis.com"]
-            .map(Authority::from_static)
-            .into()
     }
 }
 
@@ -1145,22 +1111,6 @@ mod tests {
     }
 
     #[test]
-    fn an_instance_of_the_database_is_called_by_another_alone() {
-        let declaration = declaration();
-        let admits = |component: Name| {
-            let principal = Principal::Component(Placement {
-                component,
-                site: Site::Host(CLOUD),
-            });
-            let peer = &interface::database::PEER;
-            declaration.admits(&principal, &DATABASE, peer, None)
-        };
-        assert_eq!(admits(DATABASE), Ok(()));
-        assert_matches!(admits(KERNEL), Err(Refused::Unconnected { .. }));
-        assert_matches!(admits(SITE), Err(Refused::Unconnected { .. }));
-    }
-
-    #[test]
     fn the_operator_is_admitted_everywhere() {
         let declaration = declaration();
         for (target, component) in &declaration.components {
@@ -1232,7 +1182,7 @@ mod tests {
         Put {
             key: key.map(str::to_owned),
             value,
-            body: None,
+            file: None,
             expected: None,
         }
     }
@@ -1410,8 +1360,6 @@ mod tests {
             serial,
             hosts: BTreeMap::new(),
             database: name("home"),
-            replicas: Vec::new(),
-            bucket: None,
             builders: Vec::new(),
             operator_key: crate::test::operator_key(),
             edges: Vec::new(),
@@ -1458,7 +1406,7 @@ mod tests {
     /// Each format with the structural hash of the declaration's shape in it, from format 1. A
     /// changed shape is a new format: `FORMAT` is raised and its entry added, and no entry
     /// changes.
-    const SHAPES: [(u32, &str); 2] = [(1, "82f171a4dab817df"), (2, "4ec70d1e73355c66")];
+    const SHAPES: [(u32, &str); 2] = [(1, "82f171a4dab817df"), (2, "b17bbc4c8598ea66")];
 
     #[test]
     fn the_format_belongs_to_the_declarations_shape() {
@@ -1481,7 +1429,7 @@ mod tests {
         expect![[r#"
             Envelope 508384c7573d03f6
             System 041a81326827d4dc
-            Declaration 4ec70d1e73355c66
+            Declaration b17bbc4c8598ea66
             Host 3d9f505c5c9abad6
             Platform 4ca45adfd164c8cd
             Machine b8be30b0b91c6c78

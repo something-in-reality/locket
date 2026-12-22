@@ -117,7 +117,7 @@ fn a_host_created_again_converges_at_the_next_deploy() {
 }
 
 #[test]
-fn a_primary_created_again_without_a_replica_converges_at_the_next_deploy() {
+fn a_databases_host_created_again_converges_at_the_next_deploy() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         sim.settled().await;

@@ -29,7 +29,7 @@ const REQUESTS: [&str; 5] = ["kernel", "database", "infrastructure", "shell", "n
 const NATIVE: [(&str, &str); 2] = [("kernel", "../kernel"), ("database", "../database")];
 
 /// Where the requests find their types: each record, variant, enum and flags is wit-bindgen's,
-/// in `crate::provider::bindings`, except the types `schema` defines itself. A put's body is
+/// in `crate::provider::bindings`, except the types `schema` defines itself. A put's file is
 /// carried beside the request's value, as each `stream` is.
 const TYPES: requests::Types<'static> = requests::Types {
     request: "crate::Request",
@@ -46,9 +46,13 @@ const TYPES: requests::Types<'static> = requests::Types {
             "provision",
             "crate::provider::machine::Provision",
         ),
-        ("locket:database/types", "offset", "crate::database::Offset"),
-        ("locket:database/types", "hash", "crate::database::Hash"),
+        (
+            "locket:database/types",
+            "position",
+            "crate::database::Position",
+        ),
         ("locket:database/read", "start", "crate::database::Start"),
+        ("locket:database/read", "page", "crate::database::Page"),
         ("locket:database/write", "put", "crate::database::Put<()>"),
         (
             "locket:database/write",

@@ -61,25 +61,25 @@ interface probe {
     /// `locket:key/derive`'s `derive` of the password `name`.
     password: async func(name: string) -> result<string, error>;
 
-    /// A put's body: its bytes, and whether its writer finishes them, or drops them unfinished.
-    record body {
+    /// A put's file: its bytes, and whether its writer finishes them, or drops them unfinished.
+    record contents {
         bytes: list<u8>,
         finished: bool,
     }
 
     /// The append of one put through the crate `locket`'s `Database`, `value` as the newest of
-    /// `key` on `topic`, with `body` written through its `Contents` where it has one: its offset,
-    /// or the database's error.
-    append: async func(topic: string, key: string, value: list<u8>, body: option<body>) -> result<result<u64, error>, error>;
+    /// `key` on `topic`, with `file` written through its `Contents` where it has one: its
+    /// position, or the database's error.
+    append: async func(topic: string, key: string, value: list<u8>, file: option<contents>) -> result<result<u64, error>, error>;
 
-    /// The read of the body `hash` of `topic` through the crate `locket`'s `Database`, collected to
-    /// its end by its `Contents`: its bytes, or how they ended.
-    read: async func(topic: string, hash: list<u8>) -> result<result<list<u8>, error>, error>;
+    /// The file of the event of `topic` at `position` through the crate `locket`'s `Database`,
+    /// collected to its end by its `Contents`: its bytes, or how they ended.
+    file: async func(topic: string, position: u64) -> result<result<list<u8>, error>, error>;
 
-    /// The table the crate `locket` folds of a `newest` subscription to `locket.certificate.v4`,
-    /// through `locket:database`, once its bookmark is at `offset`: each key that binds a value,
-    /// the offset of its newest event, and the event as postcard.
-    fold: async func(offset: u64) -> result<list<tuple<string, u64, list<u8>>>, error>;
+    /// The table the crate `locket` folds of the pages of `locket.certificate.v4`, through
+    /// `locket:database`, once it is at `position`: each key that has a value, the position of its
+    /// newest event, and the event as postcard.
+    fold: async func(position: u64) -> result<list<tuple<string, u64, list<u8>>>, error>;
 }
 
 /// Imports every interface of the kernel's, `edge`'s and the database's that an app may be

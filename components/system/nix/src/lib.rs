@@ -109,7 +109,7 @@ async fn build(serial: u64, built: &Built) -> Result<()> {
     };
     let expected = loop {
         let read = builds.get(derivation).await?;
-        let expected = Expected::of(read.as_ref().map(|event| event.offset));
+        let expected = Expected::of(read.as_ref().map(|event| event.position));
         let last = read.as_ref().and_then(|event| event.value.as_ref());
         let act = build::next(serial, Some(built), last);
         if matches!(act, Act::Begin | Act::Resume)
@@ -124,8 +124,8 @@ async fn build(serial: u64, built: &Built) -> Result<()> {
             Act::Resume => break expected,
             Act::Begin => {
                 let building = publish(BuildStage::Building);
-                if let Ok(offset) = builds.update(&building, expected).await? {
-                    break Expected::Newest(offset);
+                if let Ok(position) = builds.update(&building, expected).await? {
+                    break Expected::Newest(position);
                 }
             }
         }

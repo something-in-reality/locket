@@ -156,11 +156,6 @@ iroh = { version = "1.7", default-features = false, features = ["metrics", "fast
 iroh-base = { version = "1.7", features = ["key"] }
 # The terminal, the process and the files of the command and of `ssh`.
 rustix = { version = "1", features = ["fs"] }
-# The database's bodies: a member's disk, memory, or the locket's bucket.
-# Its requests are sent through the kernel's sender: no HTTP client of its own.
-object_store = { version = "0.14", default-features = false, features = ["fs", "gcp-base"] }
-# `object_store`'s `CredentialProvider`.
-async-trait = "0.1"
 # The operator's key and a host's key, as the SSH client takes them.
 ssh-key = { version = "0.7.0-rc.12", default-features = false, features = ["alloc", "ecdsa", "ed25519"] }
 # The SSH client over any stream; aws-lc-rs provides its ciphers.
@@ -206,8 +201,8 @@ fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tar = { version = "0.4", default-features = false }
 
-# The database's store on a member: its events and their indexes.
-fjall = "3.1.13"
+# The database's events: a file of frames.
+cobs = { version = "0.3", default-features = false, features = ["alloc"] }
 
 # The command.
 clap = { version = "4", features = ["derive", "env"] }

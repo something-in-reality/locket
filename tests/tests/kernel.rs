@@ -42,10 +42,6 @@ fn proving() -> Locket {
 /// line on each run and reads how to exit, as defined in `tests/guests/run`.
 const RUN: &str = "run";
 
-/// The assertion message that the guest `prover`'s `check` writes to standard error when it traps
-/// on a proof with no digest, as defined in `tests/guests/prover`.
-const TRAPPED: &str = "a proof has a digest";
-
 /// The maximum number of bytes in a stream chunk, as the guests read them.
 const CHUNK: usize = 64 << 10;
 
@@ -95,7 +91,7 @@ async fn diagnostics(sim: &Sim) -> Vec<(Name, Diagnostic)> {
     let records = sim.records(&Diagnostic::TOPIC).await.into_iter();
     let decoded = records.map(|record| record.decode::<Diagnostic>().expect("a diagnostic"));
     let lines = decoded.filter_map(|record| {
-        let host = record.author.placement()?.site.host()?.clone();
+        let host = record.by.placement()?.site.host()?.clone();
         Some((host, record.value?))
     });
     lines.collect()
@@ -243,7 +239,7 @@ fn only_the_command_is_the_operator() {
             assert_matches!(refused, Err(schema::Error::Reject(_)));
         }
         let records = sim.records(&Envelope::TOPIC).await;
-        let authors: Vec<Principal> = records.into_iter().map(|record| record.author).collect();
+        let authors: Vec<Principal> = records.into_iter().map(|record| record.by).collect();
         assert_eq!(authors, [Principal::Operator]);
     });
 }
@@ -470,7 +466,7 @@ fn a_host_applies_a_newer_serial_published_in_the_database() {
 
 // Each host has a minute to read the forged declaration, then applies the newer one.
 #[test]
-fn the_body_of_a_published_declaration_is_read_only_once_its_signature_verifies() {
+fn a_host_passes_over_a_published_declaration_that_the_lockets_key_did_not_sign() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let serial = sim.declaration().serial;
@@ -484,9 +480,6 @@ fn the_body_of_a_published_declaration_is_read_only_once_its_signature_verifies(
             sim.until(async || (host.serial() == Some(serial + 2)).then_some(()))
                 .await;
         }
-        let primary = sim.host(&CLOUD);
-        assert_eq!(primary.reads(&Hash::of(&forge.body)), 0);
-        assert_ne!(primary.reads(&Hash::of(&newer.body)), 0);
     });
 }
 
@@ -583,7 +576,7 @@ fn the_kernels_status_is_authored_by_the_kernel_through_its_route() {
         let records = sim.records(&Status::TOPIC).await;
         let authors: BTreeSet<(Option<String>, Principal)> = records
             .into_iter()
-            .map(|record| (record.key, record.author))
+            .map(|record| (record.key, record.by))
             .collect();
         let kernels =
             HOSTS.map(|host| (Some(host.to_string()), Principal::Component(kernel(host))));
@@ -642,31 +635,6 @@ fn lines_written_faster_than_the_database_takes_them_are_dropped_and_counted_in_
         assert!(lost > 0, "a flood of {written} lines loses some");
         let taken = u64::try_from(lines.len()).expect("a count");
         assert_eq!(taken + lost, written + 1);
-    });
-}
-
-#[test]
-fn a_database_store_that_does_not_open_is_not_running_until_it_opens() {
-    each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        let guest = sim.host(&GUEST);
-        let store = guest.directories().state.join(native::DATABASE.as_str());
-        drop(std::fs::remove_dir_all(&store));
-        std::fs::write(&store, b"").expect("a file where the store's directory is");
-        sim.configure(|locket| {
-            let guest = locket.hosts.get_mut(&GUEST).expect("guest");
-            guest.roles.insert(Role::Replica);
-        });
-        let deployed = sim.run(deploy()).await;
-        assert_matches!(deployed.exit, Ok(Exit::Failed), "{}", deployed.text);
-        let restarting = async || {
-            let published = sim.status(&GUEST).await?;
-            let database = published.components.get(&native::DATABASE)?;
-            matches!(database, State::Restarting(_)).then_some(())
-        };
-        sim.until(restarting).await;
-        std::fs::remove_file(&store).expect("the file is removed");
-        sim.settled().await;
     });
 }
 
@@ -771,15 +739,13 @@ fn a_component_folds_a_topic_as_the_kernel_does() {
         let at = certificates.set(&replaced).await.expect("appended");
         let removed: Hostname = "b.example.org".parse().expect("a hostname");
         let newest = certificates.delete(&removed).await.expect("appended");
-        let mut table = Table::<Certificate>::default();
-        let native = certificates.subscribe(Start::Newest).await;
-        let mut native = native.expect("admitted");
-        native.reach(&mut table, newest).await.expect("admitted");
-        let rows = table.iter().filter_map(|(key, event)| {
+        let mut native = certificates.follow().await.expect("admitted");
+        native.reach(newest).await.expect("admitted");
+        let rows = native.table().iter().filter_map(|(key, event)| {
             let value = event.value.as_ref().map(schema::encode);
             Some((
                 key?.to_owned(),
-                u64::from(event.offset),
+                u64::from(event.position),
                 value.unwrap_or_default(),
             ))
         });
@@ -793,7 +759,7 @@ fn a_component_folds_a_topic_as_the_kernel_does() {
         assert_eq!(row("a.example.org"), Some(&newest_a));
         assert!(row("b.example.org").is_none_or(|(_, _, value)| value.is_empty()));
         let fold = Fold {
-            offset: newest.into(),
+            position: newest.into(),
         };
         let folded = sim.operator().call(&probe, fold).await;
         assert_eq!(folded, Ok(rows));
@@ -808,8 +774,8 @@ fn a_component_restarted_refolds_and_acts_on_the_newest_declaration() {
         let logs = Locket {
             hosts: BTreeMap::from([
                 (GUEST, linux(&[Role::Builder, Role::Database])),
-                (CLOUD, linux(&[Role::Replica])),
-                (store.clone(), linux(&[Role::Replica])),
+                (CLOUD, linux(&[])),
+                (store.clone(), linux(&[])),
             ]),
             apps: BTreeMap::new(),
             ..locket()

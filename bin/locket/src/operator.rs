@@ -3,12 +3,11 @@
 //! [`Running`] declaration ([`running`]). Only [`hand`] sends a declaration to a host.
 //!
 //! A request from the operator's kernel ([`send`]) and a database operation are retried with
-//! backoff while their error is transient ([`retried`]). A read of the database through its
-//! subscriptions has [`REACH`] to complete ([`reached`]).
+//! backoff while their error is transient ([`retried`]). A read of the database has [`REACH`] to
+//! complete ([`reached`]).
 //!
-//! The operator's kernel runs the database as its native component `database` ([`Local`]), a
-//! client of the members that keeps none of the database, so any number of commands can run at
-//! once. Only a deploy takes the lock on the locket's state
+//! The operator's kernel keeps none of the database, which it calls on its host ([`Local`]), so any
+//! number of commands can run at once. Only a deploy takes the lock on the locket's state
 //! ([`Operator::lock`]), so one deploy runs at a time.
 
 use std::collections::BTreeMap;
@@ -21,16 +20,15 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow};
 use backon::{ExponentialBuilder, Retryable as _};
 use bytes::Bytes;
-use database::Database;
 use futures::stream::{self, StreamExt as _, TryStreamExt as _};
 use identity::{Id, Locket, RelayUrl, Root, Seed};
 use kernel::{Directories, Kernel, Message};
 use manifest::HostFile;
 use parking_lot::Mutex;
-use schema::database::{Conflict, Database as _, Expected, Offset, Put, Topic};
+use schema::database::{Conflict, Database as _, Expected, Position, Put, Topic};
 use schema::declaration::{Component, Declaration, Envelope, Signed};
 use schema::kernel::{Declare, Declared};
-use schema::{Event as _, Name, Principal, Transient as _};
+use schema::{Event as _, Name};
 use schema::{Request, native};
 use simulation::vendors::Read;
 
@@ -254,8 +252,7 @@ impl<'a> Operator<'a> {
         })
     }
 
-    /// Starts the operator's kernel running `components` of the release and the database, which
-    /// keeps nothing on disk. The kernel takes no lock.
+    /// Starts the operator's kernel running `components` of the release. The kernel takes no lock.
     ///
     /// # Errors
     ///
@@ -276,7 +273,6 @@ impl<'a> Operator<'a> {
         let reads = Arc::<Mutex<Vec<Read>>>::default();
         let builder = builder
             .release(&release.components)
-            .native(native::DATABASE, Database::new)
             .reads({
                 let reads = Arc::clone(&reads);
                 move |read| {
@@ -288,15 +284,7 @@ impl<'a> Operator<'a> {
             .start()
             .await
             .context("failed to start the kernel")?;
-        let database = kernel.native::<Database>(&native::DATABASE);
-        let database = database
-            .expect("the kernel runs the database it creates")
-            .clone();
-        Ok(Local {
-            kernel,
-            database,
-            reads,
-        })
+        Ok(Local { kernel, reads })
     }
 
     /// Returns the path of the file that holds the locket's last
@@ -344,9 +332,9 @@ impl<'a> Operator<'a> {
     ///
     /// The operator's kernel and all hosts of the address are asked concurrently for their
     /// stored declaration. If one has a declaration, `kernel` first declares the newest of them
-    /// so it can reach the database's members, and then reads the newest event in the database.
-    /// A database that does not respond, for example because too few of its hosts have a
-    /// declaration to start it, is recorded as such. `kernel` then declares the running
+    /// so it can reach the database, and then reads the newest event in the database.
+    /// A database that does not respond, for example because its host lost its disk and so has no
+    /// declaration, is recorded as such. `kernel` then declares the running
     /// declaration, which it uses to deliver the command's later requests. Returns `None` if no
     /// declaration is stored, which is the case on the locket's first deploy.
     ///
@@ -401,11 +389,10 @@ pub(crate) async fn stored(kernel: &Kernel, host: Option<&Name>) -> Option<Optio
     Some(stored.pop().map(Signed::from))
 }
 
-/// The operator's kernel, and the database it runs as its native component `database`.
-#[derive(Clone)]
+/// The operator's kernel, and the database as it reaches it.
+#[derive(Debug)]
 pub(crate) struct Local {
     pub(crate) kernel: Kernel,
-    database: Database,
     reads: Arc<Mutex<Vec<Read>>>,
 }
 
@@ -416,45 +403,41 @@ impl Local {
     }
 
     /// Returns the database as the operator accesses it.
-    pub(crate) fn database(&self) -> database::Client {
-        self.database.client(Principal::Operator)
+    pub(crate) fn database(&self) -> kernel::Database {
+        self.kernel.database(&native::KERNEL)
     }
 }
 
 /// The newest event of `locket.declaration.v8` in the database: the published declaration.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Published {
-    /// The offset of the newest event; `None` if the topic is empty.
-    pub(crate) after: Option<Offset>,
+    /// The position of the newest event; `None` if the topic is empty.
+    pub(crate) after: Option<Position>,
     /// The declaration in that event.
     pub(crate) signed: Option<Signed>,
 }
 
-/// Returns the current newest event of `locket.declaration.v8`, with its body, read through
+/// Returns the current newest event of `locket.declaration.v8`, with its file, read through
 /// `local`'s database within [`REACH`].
 ///
 /// # Errors
 ///
 /// Returns the database's error, which is transient if the database does not respond.
-pub(crate) async fn published(local: &Local) -> std::result::Result<Published, database::Error> {
+pub(crate) async fn published(local: &Local) -> schema::Result<Published> {
     let database = local.database();
-    let declarations = Topic::<Envelope, database::Client>::from(database.clone());
+    let declarations = Topic::<Envelope, _>::from(database.clone());
     let newest = reached(declarations.newest()).await?;
-    let after = newest.as_ref().map(|event| event.offset);
-    let sealed = newest.and_then(|event| Some((event.value?, event.body?)));
-    let Some((envelope, body)) = sealed else {
+    let after = newest.as_ref().map(|event| event.position);
+    let sealed = newest.and_then(|event| Some((event.position, event.value?, event.file?)));
+    let Some((position, envelope, _)) = sealed else {
         return Ok(Published {
             after,
             signed: None,
         });
     };
     let read = async {
-        let contents = database.read(&Envelope::TOPIC, &body.hash).await?;
-        let chunks: Vec<Bytes> = contents
-            .try_collect()
-            .await
-            .map_err(|error| database::Error::from(database::Refused::Body(error)))?;
-        Ok(chunks.concat())
+        let file = database.file(&Envelope::TOPIC, position).await?;
+        Ok(file.try_collect::<Vec<Bytes>>().await?.concat())
     };
     let body = reached(read).await?;
     Ok(Published {
@@ -473,19 +456,19 @@ pub(crate) async fn publish(
     local: &Local,
     signed: &Signed,
     expected: Expected,
-) -> std::result::Result<std::result::Result<(), Conflict>, database::Error> {
+) -> schema::Result<std::result::Result<(), Conflict>> {
     let (database, topic) = (local.database(), Envelope::TOPIC);
     let appended = || {
         let body = Bytes::from(signed.body.clone());
         let put = Put {
             key: None,
             value: Some(schema::encode(&signed.envelope)),
-            body: Some(stream::iter([Ok(body)]).boxed()),
+            file: Some(stream::iter([Ok(body)]).boxed()),
             expected: Some(expected),
         };
-        database.append(&topic, vec![put])
+        database.append(&topic, vec![put], None)
     };
-    let appended = retried(REACH, database::Error::is_transient, appended).await?;
+    let appended = retried(REACH, schema::Error::is_transient, appended).await?;
     Ok(appended.map(drop))
 }
 
@@ -532,7 +515,7 @@ pub(crate) fn running(
 
 /// Returns the value `locket.declaration.v8` must have for `running` to be published, given
 /// `published`, the newest event of the topic read earlier: if `running` supersedes the
-/// published declaration, that event's offset, or absent for an empty topic. Returns `None` if
+/// published declaration, that event's position, or absent for an empty topic. Returns `None` if
 /// the database already contains `running`, which is then published.
 ///
 /// # Errors
@@ -619,19 +602,15 @@ pub(crate) async fn send<R: Request>(
     retried(within, schema::Error::is_transient, attempt).await
 }
 
-/// Returns the result of `read`, a read of the database through its subscriptions, if it completes
-/// within [`REACH`].
+/// Returns the result of `read`, a read of the database, if it completes within [`REACH`].
 ///
 /// # Errors
 ///
-/// Returns the error of `read`, or [`database::Error::Unavailable`] whose source is
-/// [`Elapsed`](tokio::time::error::Elapsed) once [`REACH`] has passed.
-pub(crate) async fn reached<T>(
-    read: impl Future<Output = std::result::Result<T, database::Error>>,
-) -> std::result::Result<T, database::Error> {
+/// Returns the error of `read`, or [`schema::Error::Retry`] once [`REACH`] has passed.
+pub(crate) async fn reached<T>(read: impl Future<Output = schema::Result<T>>) -> schema::Result<T> {
     match tokio::time::timeout(REACH, read).await {
         Ok(read) => read,
-        Err(elapsed) => Err(database::Error::Unavailable(Box::new(elapsed))),
+        Err(_) => Err(schema::Error::Retry(format!("no answer in {REACH:?}"))),
     }
 }
 
@@ -665,7 +644,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use identity::{Locket, Seed};
-    use schema::database::{Expected, Offset};
+    use schema::database::{Expected, Position};
     use schema::declaration::{Declaration, Envelope, Signed};
     use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET, declaration, root};
 
@@ -714,7 +693,7 @@ mod tests {
         (declaration, signed)
     }
 
-    /// Returns a topic whose newest event, at offset 7, contains `signed`.
+    /// Returns a topic whose newest event, at position 7, contains `signed`.
     fn published(signed: &Signed) -> Published {
         Published {
             after: Some(7.into()),
@@ -803,7 +782,7 @@ mod tests {
         let absent = after(&id, &running, &Published::default());
         assert_eq!(absent.ok(), Some(Some(Expected::Absent)));
         let at = after(&id, &running, &published(&one.1));
-        assert_eq!(at.ok(), Some(Some(Expected::Newest(Offset::from(7)))));
+        assert_eq!(at.ok(), Some(Some(Expected::Newest(Position::from(7)))));
         assert_eq!(after(&id, &running, &published(&two.1)).ok(), Some(None));
         let other = Declaration {
             hosts: BTreeMap::new(),

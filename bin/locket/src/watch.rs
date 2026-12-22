@@ -9,10 +9,9 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::Result;
-use database::Client;
-use futures::StreamExt as _;
 use jiff::{SignedDuration, Timestamp};
-use schema::database::{Database as _, Followed, Item, Record, Start, Topic};
+use kernel::Database;
+use schema::database::{Followed, Record, Start, Topic};
 use schema::declaration::{Built, Declaration};
 use schema::kernel::{Diagnostic, State, Status};
 use schema::nix::{Build, BuildError, BuildStage, Stage, StorePath, Switch, SwitchError};
@@ -265,15 +264,14 @@ impl Following {
 /// newest switch, and each derivation's newest build.
 #[derive(Debug)]
 pub(crate) struct Tables {
-    statuses: Followed<Status, Client>,
-    switches: Followed<Switch, Client>,
-    builds: Followed<Build, Client>,
+    statuses: Followed<Status, Database>,
+    switches: Followed<Switch, Database>,
+    builds: Followed<Build, Database>,
 }
 
 impl Tables {
-    /// Subscribes to the topics of `database` and folds each up to its first bookmark, which
-    /// gives the tables at the topics' current state.
-    pub(crate) async fn read(database: &Client) -> Result<Tables, database::Error> {
+    /// Returns the tables of `database` at the topics' current state.
+    pub(crate) async fn read(database: &Database) -> schema::Result<Tables> {
         let topics = (
             Topic::from(database.clone()),
             Topic::from(database.clone()),
@@ -336,8 +334,7 @@ impl Tables {
             .any(|(phase, _)| matches!(phase, Phase::Unbuilt { .. } | Phase::Reverted(_)))
     }
 
-    /// Returns once a table is folded up to its subscription's next bookmark, or `false` if a
-    /// subscription has ended. A table whose fold is interrupted keeps the items it has read.
+    /// Returns once a table has changed, or `false` if the database refuses one. Cancel safe.
     async fn changed(&mut self) -> bool {
         tokio::select! {
             biased;
@@ -660,7 +657,7 @@ impl Query {
 /// time `now`. The line contains its time to the second, its component, the count of the
 /// component's lines dropped before it (if any), and the text. The event's host is its author's.
 fn line(query: &Query, event: &Record, now: Timestamp) -> Option<String> {
-    let host = event.author.placement()?.site.host()?;
+    let host = event.by.placement()?.site.host()?;
     let diagnostic = schema::decode::<Diagnostic>(event.value.as_deref()?).ok()?;
     let millisecond = i64::try_from(event.time).ok()?;
     let time = Timestamp::from_millisecond(millisecond).ok()?;
@@ -691,7 +688,6 @@ pub(crate) async fn logs(
     query: &Query,
     out: &mut (dyn Write + Send),
 ) -> Result<Exit> {
-    use schema::Event as _;
     let root = key::read(machine)?;
     let address = within.address(machine, locket).await?;
     let operator = Operator::new(&root, address, machine);
@@ -699,23 +695,20 @@ pub(crate) async fn logs(
     let database = local.database();
     let now = || Timestamp::try_from(local.kernel.now()).unwrap_or(Timestamp::UNIX_EPOCH);
     let (started, mut live) = (now(), false);
-    let events = database
-        .subscribe(&Diagnostic::TOPIC, None, Start::All)
-        .await;
-    let mut events = events.map_err(Refusal::Unreachable)?;
-    while let Some(item) = events.next().await {
-        match item.map_err(Refusal::Unreachable)? {
-            Item::Event(event) => {
-                let now = if live { now() } else { started };
-                if let Some(line) = line(query, &event, now) {
-                    writeln!(out, "{line}")?;
-                }
+    let mut pages = Topic::<Diagnostic, _>::from(database).pages(Start::All);
+    loop {
+        let page = pages.next().await.map_err(Refusal::Unreachable)?;
+        for event in &page.events {
+            let now = if live { now() } else { started };
+            if let Some(line) = line(query, event, now) {
+                writeln!(out, "{line}")?;
             }
-            Item::Bookmark(_) if !query.follow => break,
-            Item::Bookmark(_) => live = true,
         }
+        if page.last && !query.follow {
+            return Ok(Exit::Converged);
+        }
+        live |= page.last;
     }
-    Ok(Exit::Converged)
 }
 
 #[cfg(test)]

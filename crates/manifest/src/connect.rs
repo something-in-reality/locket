@@ -116,7 +116,7 @@ fn imported<'a>(definition: &'a Definition, import: &Import) -> Option<&'a Inter
 
 /// Returns the component of `components` that answers `interface` where the files name none: the
 /// one that exports it ([`declaration::exporters`]), or `None` unless there is one alone.
-pub(crate) fn exporter<'a>(
+fn exporter<'a>(
     components: &'a BTreeMap<Name, declaration::Component>,
     interface: &Interface,
 ) -> Option<&'a Name> {
@@ -128,7 +128,7 @@ pub(crate) fn exporter<'a>(
 
 /// Returns the version of `interface` that `component` exports, by which a connection to it is
 /// declared: it serves an import of each earlier compatible version.
-pub(crate) fn exported<'a>(
+fn exported<'a>(
     component: &'a declaration::Component,
     interface: &Interface,
 ) -> Option<&'a Interface> {

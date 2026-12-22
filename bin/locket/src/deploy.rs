@@ -36,7 +36,7 @@ use schema::interface::nix::COPY;
 use schema::kernel::Status;
 use schema::nix::{Add, Missing, StorePath, Switch};
 use schema::provider::{Change, machine};
-use schema::{Name, Transient as _, native};
+use schema::{Name, native};
 use tokio::time::Instant;
 use tokio_util::io::ReaderStream;
 
@@ -609,8 +609,8 @@ impl Deploy<'_> {
     }
 
     /// Declares the declaration the hosts are moved to to the operator's kernel, which then
-    /// reaches the database's primary and each host that it names. A serial is reserved before,
-    /// with the primary of the running declaration, which is the one that stores it.
+    /// reaches each host that it names. A serial is reserved before, in the database of the
+    /// running declaration.
     ///
     /// # Errors
     ///
@@ -729,8 +729,7 @@ pub(crate) fn shown(plan: &Plan, observed: &Observed) -> String {
 ///
 /// - The database records a rejected attempt, which is final for its serial.
 /// - The database did not respond, and its host did not answer with a declaration it stores. A
-///   host that lost its disk stores none, and as an empty primary it begins under the epoch of the
-///   new serial.
+///   host that lost its disk stores none, and its database begins empty.
 /// - A host whose kernel applied the serial was created again, so the database records what the
 ///   machine before it did: the host stores no declaration, or the plan creates its machine.
 fn again(plan: &Plan, observed: &Observed) -> Option<String> {
@@ -932,9 +931,9 @@ mod tests {
         empty.serials.insert(CLOUD, None);
         let mut silent = observed();
         silent.serials.remove(&CLOUD);
-        let mut without_replica = observed();
-        without_replica.serials.insert(GUEST, None);
-        let signed = [&empty, &silent, &without_replica];
+        let mut without_guest = observed();
+        without_guest.serials.insert(GUEST, None);
+        let signed = [&empty, &silent, &without_guest];
         let signed = signed.map(|observed| signs(&plan(running, 2), observed));
         assert_eq!(signed, [true, true, false]);
     }

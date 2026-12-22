@@ -1,7 +1,6 @@
 //! The resources an instance of a component can access: its store's [`State`], built from its
 //! connections and naming its principal, and the linker for its imports.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::pin::Pin;
@@ -11,7 +10,7 @@ use std::task::{Context, Poll};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use schema::connection::{Connections, ROOT, STATE};
-use schema::declaration::{Component, Instance};
+use schema::declaration::Instance;
 use schema::interface::filesystem::PREOPENS;
 use schema::interface::sockets::{IP_NAME_LOOKUP, TYPES};
 use schema::{Interface, Name, Principal, native};
@@ -25,7 +24,6 @@ use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
 use crate::assignment::Assignment;
 use crate::inner::Inner;
-use crate::native::Natives;
 use crate::proc::Proc;
 use crate::refused::Refused;
 use crate::signer::{self, Signer};
@@ -33,9 +31,8 @@ use crate::sockets::{self, Network};
 use crate::{engine, link, names, proc, web};
 
 /// The contents of an instance's store: its WASI context, limited by its connections; the table
-/// that contains its resources, including those of native components; and its principal
-/// ([`State::principal`]), as whom the functions of a native component it imports act.
-pub struct State {
+/// that contains its resources; and its principal, as whom it is refused.
+pub(crate) struct State {
     wasi: WasiCtx,
     pub(crate) table: ResourceTable,
     http: WasiHttpCtx,
@@ -150,19 +147,14 @@ impl State {
         })
     }
 
-    /// Returns the instance's principal: its component, at the kernel's site.
-    pub fn principal(&self) -> &Principal {
-        &self.principal
-    }
-
-    /// Checks a call by the instance of `interface`, which the kernel or a native component links
-    /// into it, of the component `target`, with `name` as its first argument if that is a string.
+    /// Checks a call by the instance of `interface`, which the kernel links into it, of the component
+    /// `target`, with `name` as its first argument if that is a string.
     /// Every function so linked asks this before it acts.
     ///
     /// # Errors
     ///
     /// Returns [`schema::Error::Reject`] if the component is not connected for the call.
-    pub fn admits(
+    pub(crate) fn admits(
         &self,
         interface: &Interface,
         target: &Name,
@@ -222,10 +214,9 @@ impl WasiHttpView for State {
 /// ([`names::ambient`]). A `wasi:` interface is linked to the kernel's implementation:
 /// `wasi:sockets` as [`sockets::add_to_linker`] chooses, and `wasi:http/client` to the component it
 /// is connected to on this kernel. `locket:key`, `locket:kernel/programs` and `locket:kernel/apps`
-/// are the kernel's ([`names::served`]). An import that a registered native component exports is
-/// linked by that component, unless it is connected to another. Any other import is linked to the
-/// component it is connected to when it is called. An import that is not connected is linked all
-/// the same, and each call of it is refused.
+/// are the kernel's ([`names::served`]). Any other import is linked to the component it is connected
+/// to when it is called. An import that is not connected is linked all the same, and each call of it
+/// is refused.
 ///
 /// # Errors
 ///
@@ -254,10 +245,6 @@ pub(crate) fn linker(
         .ok_or_else(|| format_err!("no component `{name}`"))?;
     let network = inner.network.as_ref();
     sockets::add_to_linker(&mut linker, network, &declared.connections)?;
-    let linked = natives(inner, assignment, declared);
-    for native in linked.values() {
-        native.add_to_linker(&mut linker)?;
-    }
     for (imported, item) in component.component_type().imports(engine) {
         if link::types_only(&item.ty, engine) {
             linker.instance(imported)?;
@@ -268,8 +255,7 @@ pub(crate) fn linker(
         let Some(import) = import else {
             bail!("`{imported}` is not in its world");
         };
-        let native = answering(inner, assignment, declared, &import);
-        if names::served(&import) || native.is_some_and(|native| linked.contains_key(native)) {
+        if names::served(&import) {
             continue;
         }
         link::link(
@@ -280,35 +266,6 @@ pub(crate) fn linker(
         )?;
     }
     Ok(linker)
-}
-
-/// Returns the native component that answers the import `import` of `instance`, if it is
-/// registered: the one the import is connected to, or for an import that is not connected, the one
-/// of `assignment` that exports it.
-fn answering<'a>(
-    inner: &Inner,
-    assignment: &'a Assignment,
-    instance: &'a Instance,
-    import: &Interface,
-) -> Option<&'a Name> {
-    let exports = |(name, component): (&'a Name, &Component)| {
-        component.instance.world.exports(import).then_some(name)
-    };
-    let registered = |name: &&Name| inner.natives.contains_key(*name);
-    match instance.connections.target(import) {
-        Some(target) => Some(target).filter(registered),
-        None => (assignment.components.iter())
-            .filter_map(exports)
-            .find(registered),
-    }
-}
-
-/// Returns the registered native components that answer an import of `instance`, by name.
-fn natives(inner: &Inner, assignment: &Assignment, instance: &Instance) -> Natives {
-    let imports = instance.world.imports.iter();
-    let answering = imports.filter_map(|import| answering(inner, assignment, instance, import));
-    let natives = answering.map(|name| (name.clone(), Arc::clone(&inner.natives[name])));
-    natives.collect::<BTreeMap<_, _>>()
 }
 
 /// Returns the randomness seed of a new instance of the component `name` on the kernel `inner`,
