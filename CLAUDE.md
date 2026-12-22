@@ -18,7 +18,7 @@ signed, logged or sent are in the crate `schema`; components are written against
 | files (`manifest`) | Computes the declaration from `locket.nix`: nix checks its shape, a pure function its meaning | Terraform's configuration, Kubernetes manifests | One description of the whole locket, refused before anything changes |
 | database | Topics of keyed events with bodies of any size, on one primary and its followers | etcd, Postgres, S3, NATS JetStream | All state is a fold of one log whose events carry their author, and each component reaches the topics it is connected for |
 | edge | The door: TLS and ACME in, HTTP out, and a CONNECT and SOCKS5 proxy for each unit of host software the declaration lists | nginx or Caddy, certbot, an egress proxy | The only component with sockets, so every byte to the internet passes one place; certificate keys derive from the key |
-| system | `nix` builds; `nixos` and `nix-darwin` fetch and switch, `nixos` with rollback, and place the host's sealed files | Colmena, deploy-rs, a binary cache, sops-nix, agenix | Building and switching follow the signed declaration and are recorded as events; secrets are sealed under the key and delivered with the declaration |
+| system | `builder` builds; `nixos` and `nix-darwin` fetch and switch, `nixos` with rollback, and place the host's sealed files | Colmena, deploy-rs, a binary cache, sops-nix, agenix | Building and switching follow the signed declaration and are recorded as events; secrets are sealed under the key and delivered with the declaration |
 | infrastructure | `plan` and `apply` for one vendor's accounts: machines, records, buckets, and the accounts themselves | Terraform's providers | One plan for the whole locket, consented before it applies, changing only what it created and what the locket configures of each account |
 | shell | OpenSSH's `sshd -i` per session, over iroh | sshd on an open port, Tailscale SSH | No open port and no `known_hosts`: both keys derive from the key |
 | apps | Yours: `wasi:http/handler`, or any interface | containers | A component written against WASI 0.3 runs unchanged, connected by the same rule as locket's own |
@@ -403,7 +403,7 @@ events up to an offset, so that a follower declared the primary loses only the e
 | Topic | Key | Contents | Retention | Producer |
 |---|---|---|---|---|
 | `locket.declaration.v8` | none | The envelope, with the declaration as its body | Forever | The command |
-| `locket.build.v3` | A derivation | A build's serial, stage and outcome | A period | `nix` |
+| `locket.build.v3` | A derivation | A build's serial, stage and outcome | A period | `builder` |
 | `locket.switch.v4` | A host | A switch's serial, stage and outcome | Forever | `nixos`, `nix-darwin` |
 | `locket.status.v5` | A host | What its kernel runs, and its addresses | Compacted | `kernel` |
 | `locket.diagnostic.v3` | none | A line a component wrote to standard error, and the number of lines dropped before it; the host is the author's | A period | `kernel` |
@@ -420,8 +420,8 @@ records for that serial and whether its outcome is still present. A failure's al
 switch's success while the host runs or boots its system, and a build's while the store has its
 output.
 
-**Building.** Locket has no cache besides nix's own substituters and its builders. `nix` on a
-builder realises what the declaration lists for the platforms it builds, records each build, and
+**Building.** Locket has no cache besides nix's own substituters and its builders. `builder`
+realises what the declaration lists for the platforms it builds, records each build, and
 serves its store as a nix binary cache, `locket:nix/cache`: each path's narinfo, signed by an
 ed25519 key it derives through `locket:key` and whose public half the declaration
 names, and its NAR. A path its store lacks and it does not build, it asks of the builder of each
@@ -581,7 +581,7 @@ when interrupted; `ssh` exits with the remote command's status.
 bin/locket  bin/locketd  bin/launcher
 crates/{identity, schema, locket, net, kernel, database, manifest, simulation, infrastructure, system, ssh}
 components/edge  components/shell
-components/system/{nix, nixos, nix-darwin}
+components/system/{builder, nixos, nix-darwin}
 components/infrastructure/{cloudflare, github, google-cloud}
 tests  tests/guests/*  fuzz/  nix/
 ```
@@ -739,7 +739,7 @@ diagnostics, and the standard library's documentation.
 **Building.**
 - `nix/check run` type-checks the tree whenever a source changes. `nix/check <paths>` waits for its
   round of the sources as they are, then prints its diagnostics for the given paths, such as
-  `crates/kernel` or `components/system/nix`. Nothing else runs cargo while code is being written.
+  `crates/kernel` or `components/system/builder`. Nothing else runs cargo while code is being written.
 - Commit each change, and run the gate once per batch of related commits; a branch runs the gate
   on its head before it is reported, and keeps working while it runs. Branches that are ready
   merge without a gate of their own. A checkpoint (a push, a release, the re-bootstrap) runs

@@ -1,4 +1,4 @@
-//! Access to the host's nix store through `nix-store`, which a builder's `nix` serves as
+//! Access to the host's nix store through `nix-store`, which `builder` serves as
 //! `locket:nix/cache` and `locket:nix/copy`; fetching paths through a builder's cache
 //! ([`fetch`]); and the links that act as GC roots for the paths a component keeps.
 //!

@@ -1,4 +1,4 @@
-package locket:nix-component;
+package locket:builder-component;
 
 /// Builds what the declaration assigns to its builder's platforms: its `run` follows its kernel's
 /// declarations through `locket:kernel/host`, realises each store path the builder builds and its
@@ -8,7 +8,7 @@ package locket:nix-component;
 /// through `locket:key`, and takes what the operator copies to it through `locket:nix/copy`. What
 /// its store lacks and it does not build, it asks of the builder of each other platform through
 /// `locket:nix/peer`, which it serves to them in turn from its own store.
-world nix {
+world builder {
     import wasi:filesystem/preopens@0.3.2;
     import wasi:config/store@0.2.0-rc.1;
     import locket:database/read@3.0.0;

@@ -261,7 +261,7 @@ fn a_request_from_an_operator_component_is_admitted_by_its_route() {
             serial: sim.declaration().serial,
             path: schema::test::path("unmade"),
         };
-        let builder = placed("nix", GUEST);
+        let builder = placed("builder", GUEST);
         let refused = edge.call(&builder, unmade.clone()).await;
         assert_matches!(refused, Err(schema::Error::Reject(_)));
         assert_eq!(sim.operator().call(&builder, unmade).await, Ok(None));

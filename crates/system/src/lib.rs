@@ -1,4 +1,4 @@
-//! Code shared by the system components, `nix`, `nixos` and `nix-darwin`: running nix and
+//! Code shared by the system components, `builder`, `nixos` and `nix-darwin`: running nix and
 //! reading its log, moving store paths between hosts as a nix binary cache does, switching a
 //! host to the declaration, and placing its sealed files.
 //!

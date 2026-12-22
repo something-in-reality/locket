@@ -1,7 +1,7 @@
 package locket:nix@4.1.0;
 
 /// The builders' nix stores, served as a nix binary cache: the narinfo of each store object,
-/// signed by the key of the builder that holds it, and its NAR. A builder's `nix` exports it,
+/// signed by the key of the builder that holds it, and its NAR. `builder` exports it,
 /// answering from its own store what it holds or builds, and asking through `peer` the builder of
 /// each platform it is not the builder of for the rest; each host's `nixos` or `nix-darwin`
 /// follows the narinfos of what it lacks through their references, and adds the NARs with
@@ -23,9 +23,9 @@ interface cache {
     nar: async func(path: store-path) -> result<contents, error>;
 }
 
-/// The requests between the instances of `nix`: a builder asks the builder `host` for what its
+/// The requests between the instances of `builder`: a builder asks the builder `host` for what its
 /// own store lacks. Each is answered from the store of `host` alone, as `cache` answers it there.
-/// It defines its own `store-path`, so that `nix`, which imports it, does not import `cache`, and
+/// It defines its own `store-path`, so that `builder`, which imports it, does not import `cache`, and
 /// so serves `cache` to every host rather than to its own instances alone.
 interface peer {
     use locket:kernel/types@3.0.0.{error, contents};
@@ -43,7 +43,7 @@ interface peer {
 }
 
 /// A builder's nix store, to which the operator copies the derivations it builds. A builder's
-/// `nix` exports it, and adds only objects the command signed with the key the declaration names
+/// `builder` exports it, and adds only objects the command signed with the key the declaration names
 /// as its operator's, so the operator alone adds to a builder's store.
 interface copy {
     use locket:kernel/types@3.0.0.{error, contents};

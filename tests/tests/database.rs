@@ -1059,7 +1059,7 @@ fn a_hosts_component_cannot_write_another_hosts_switch() {
 fn a_build_and_a_certificate_are_written_by_the_component_connected_for_each_alone() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let (edge, nix) = (placed("edge", CLOUD), placed("nix", GUEST));
+        let (edge, builder) = (placed("edge", CLOUD), placed("builder", GUEST));
         let declaration = sim.declaration();
         let system = declaration.hosts[&CLOUD].system.as_ref().expect("a system");
         let build = Put::set(&Build {
@@ -1072,8 +1072,8 @@ fn a_build_and_a_certificate_are_written_by_the_component_connected_for_each_alo
             chain: String::from("-----BEGIN CERTIFICATE-----"),
         });
         unconnected(&sim, &edge, &Build::TOPIC, build.clone()).await;
-        written(&sim, &nix, &Build::TOPIC, build).await;
-        unconnected(&sim, &nix, &Certificate::TOPIC, certificate.clone()).await;
+        written(&sim, &builder, &Build::TOPIC, build).await;
+        unconnected(&sim, &builder, &Certificate::TOPIC, certificate.clone()).await;
         written(&sim, &edge, &Certificate::TOPIC, certificate).await;
     });
 }

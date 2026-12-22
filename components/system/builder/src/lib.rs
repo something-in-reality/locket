@@ -1,4 +1,4 @@
-//! `nix`: builds the store paths that the declaration assigns to this builder's platforms, and
+//! `builder`: builds the store paths that the declaration assigns to this builder's platforms, and
 //! serves its store as a nix binary cache.
 //!
 //! Its `wasi:cli/run` follows its kernel's declarations ([`system::reconcile`]). For each
@@ -350,7 +350,7 @@ mod bindings {
 
     wit_bindgen::generate!({
         path: ["../../../crates/locket/wit", "world.wit"],
-        world: "locket:nix-component/nix",
+        world: "locket:builder-component/builder",
         with: {
             "locket:kernel/types@3.0.0": ::locket::types,
             "locket:database/types@3.0.0": ::locket::database::types,
