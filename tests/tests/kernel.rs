@@ -1,4 +1,4 @@
-//! The kernel's guarantees: every request has a principal that cannot be forged, a component
+//! The kernel's guarantees: every request has a caller that cannot be forged, a component
 //! that fails is restarted, and a host runs exactly what the newest signed declaration specifies.
 
 use std::assert_matches;
@@ -17,7 +17,7 @@ use schema::kernel::{Declare, Declared, Diagnostic, Ended, State, Status};
 use schema::native::{self, KERNEL};
 use schema::nix::{Narinfo, Stage, Switch};
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE};
-use schema::{Event as _, Hostname, Name, Placement, Principal, Site};
+use schema::{Caller, Event as _, Hostname, Name, Placement, Site};
 use tests::guests::probe::{Fold, WriteStderr};
 use tests::guests::prover::bindings::verify::prover::prover::{Proof, Workload};
 use tests::guests::prover::{Check, Prove};
@@ -243,8 +243,8 @@ fn only_the_command_is_the_operator() {
             assert_matches!(refused, Err(schema::Error::Reject(_)));
         }
         let records = sim.records(&Envelope::TOPIC).await;
-        let authors: Vec<Principal> = records.into_iter().map(|record| record.author).collect();
-        assert_eq!(authors, [Principal::Operator]);
+        let authors: Vec<Caller> = records.into_iter().map(|record| record.author).collect();
+        assert_eq!(authors, [Caller::Operator]);
     });
 }
 
@@ -581,12 +581,11 @@ fn the_kernels_status_is_authored_by_the_kernel_through_its_route() {
         let sim = Sim::builder(locket()).start().await;
         sim.settled().await;
         let records = sim.records(&Status::TOPIC).await;
-        let authors: BTreeSet<(Option<String>, Principal)> = records
+        let authors: BTreeSet<(Option<String>, Caller)> = records
             .into_iter()
             .map(|record| (record.key, record.author))
             .collect();
-        let kernels =
-            HOSTS.map(|host| (Some(host.to_string()), Principal::Component(kernel(host))));
+        let kernels = HOSTS.map(|host| (Some(host.to_string()), Caller::Component(kernel(host))));
         assert_eq!(authors, kernels.into());
     });
 }

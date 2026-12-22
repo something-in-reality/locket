@@ -1,4 +1,4 @@
-//! [`Client`]: the database as one principal accesses it. On the primary's host it is served by
+//! [`Client`]: the database as one caller accesses it. On the primary's host it is served by
 //! the primary, once it has started; on any other host each operation is forwarded to the
 //! primary. A subscription is resumed when the primary is lost: where it began until it yields an
 //! item, and then after the last item it yielded, unless the primary's history then ends before
@@ -17,7 +17,7 @@ use futures::stream::BoxStream;
 use futures::{Stream, StreamExt as _};
 use schema::Request as _;
 use schema::database::{Append, Conflict, Hash, Item, Offset, Put, Read, Start, Subscribe};
-use schema::{Name, Principal, TopicName, Transient};
+use schema::{Caller, Name, TopicName, Transient};
 use tokio::sync::{mpsc, watch};
 use tokio_util::task::AbortOnDropHandle;
 
@@ -47,12 +47,12 @@ pub(crate) const WAITS: ExponentialBuilder = ExponentialBuilder::new()
 /// The number of items a subscription buffers ahead of its reader.
 const BUFFERED: usize = 64;
 
-/// The database as one principal accesses it: every append is authored by the principal, and
+/// The database as one caller accesses it: every append is authored by the caller, and
 /// every read admitted by its connections.
 #[derive(Clone)]
 pub struct Client {
     shared: Arc<Shared>,
-    author: Principal,
+    author: Caller,
 }
 
 impl fmt::Debug for Client {
@@ -101,7 +101,7 @@ impl<T> Stream for Items<T> {
 
 impl Client {
     /// Returns the database of `shared` as `author` accesses it.
-    pub(crate) fn new(shared: Arc<Shared>, author: Principal) -> Client {
+    pub(crate) fn new(shared: Arc<Shared>, author: Caller) -> Client {
         Client { shared, author }
     }
 
@@ -253,7 +253,7 @@ fn primary(shared: &Shared) -> Result<Name> {
 /// may have been appended.
 async fn forward_append(
     shared: &Shared,
-    author: &Principal,
+    author: &Caller,
     topic: &TopicName,
     batch: Vec<Put<Contents>>,
     serial: Option<u64>,
@@ -304,7 +304,7 @@ async fn forward_append(
 /// [`WAITS`] until it answers, and returns the body, verified again as it is read here.
 async fn forward_read(
     shared: &Shared,
-    author: &Principal,
+    author: &Caller,
     topic: &TopicName,
     hash: Hash,
     serial: Option<u64>,

@@ -2,7 +2,7 @@
 //!
 //! This crate defines the [`Declaration`](declaration::Declaration) and the connections it lists
 //! ([`connection`]), between the [`Interface`]s that components import and export ([`interface`]);
-//! the [`TopicName`]s of the database and the [`Retention`] of each; the [`Principal`] of a
+//! the [`TopicName`]s of the database and the [`Retention`] of each; the [`Caller`] of a
 //! request; the database's values and its typed topics ([`database`]); the [`Event`]s of locket's
 //! topics ([`certificate`], [`kernel`], [`nix`]); what the edges serve ([`edge`]); the requests
 //! that native components send each other ([`native`]), and the messages two kernels exchange to
@@ -80,9 +80,9 @@ pub trait Request: Serialize + DeserializeOwned + Schema + Send + 'static {
     type Response: Serialize + DeserializeOwned + Schema + Send + 'static;
 }
 
-/// The sender of a request, as verified by the kernel that delivers it.
+/// Who makes a call, as the kernel that delivers it has verified.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
-pub enum Principal {
+pub enum Caller {
     /// A component at its site: on a host, or at the operator's site, in the command's kernel.
     Component(Placement),
     /// The operator: the command itself. In the command's kernel, its own component `kernel`,
@@ -91,45 +91,45 @@ pub enum Principal {
     Operator,
 }
 
-impl Principal {
-    /// Returns the component and its site if the principal is a component, otherwise `None`.
+impl Caller {
+    /// Returns the component and its site if the caller is a component, otherwise `None`.
     pub fn placement(&self) -> Option<&Placement> {
         match self {
-            Principal::Component(placement) => Some(placement),
-            Principal::Operator => None,
+            Caller::Component(placement) => Some(placement),
+            Caller::Operator => None,
         }
     }
 }
 
-impl fmt::Display for Principal {
-    /// Writes the principal, as `component:database@exeter`, `component:edge@operator` or
+impl fmt::Display for Caller {
+    /// Writes the caller, as `component:database@exeter`, `component:edge@operator` or
     /// `operator`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Principal::Component(placement) => {
+            Caller::Component(placement) => {
                 write!(f, "component:{}@{}", placement.component, placement.site)
             }
-            Principal::Operator => f.write_str("operator"),
+            Caller::Operator => f.write_str("operator"),
         }
     }
 }
 
-impl FromStr for Principal {
+impl FromStr for Caller {
     type Err = ParseError;
 
-    /// Parses a principal in the form written by [`Display`](fmt::Display).
+    /// Parses a caller in the form written by [`Display`](fmt::Display).
     ///
     /// # Errors
     ///
-    /// Returns [`ParseError`] if the text is not a principal.
-    fn from_str(s: &str) -> Result<Principal, ParseError> {
+    /// Returns [`ParseError`] if the text is not a caller.
+    fn from_str(s: &str) -> Result<Caller, ParseError> {
         let invalid =
-            || ParseError::new("principal: `component:<component>@<site>` or `operator`", s);
+            || ParseError::new("caller: `component:<component>@<site>` or `operator`", s);
         Ok(match s.split_once(':') {
-            None if s == "operator" => Principal::Operator,
+            None if s == "operator" => Caller::Operator,
             Some(("component", placement)) => {
                 let (component, site) = placement.split_once('@').ok_or_else(invalid)?;
-                Principal::Component(Placement {
+                Caller::Component(Placement {
                     component: component
                         .parse()
                         .map_err(|error| invalid().with_source(error))?,
@@ -185,7 +185,7 @@ pub enum Site {
     Operator,
 }
 
-/// The name of the operator's site, [`Site::Operator`], in a principal's text and in the path of
+/// The name of the operator's site, [`Site::Operator`], in a caller's text and in the path of
 /// the seeds of its components: `operator`. No host has this name.
 pub const OPERATOR: Name = Name::from_static("operator");
 
@@ -483,21 +483,21 @@ mod tests {
     }
 
     #[test]
-    fn a_principal_round_trips_through_its_text() {
+    fn a_caller_round_trips_through_its_text() {
         let placed = |site| {
-            Principal::Component(Placement {
+            Caller::Component(Placement {
                 component: SITE,
                 site,
             })
         };
         let (hosted, operators) = (placed(Site::Host(CLOUD)), placed(Site::Operator));
         assert_eq!(operators.to_string(), "component:site@operator");
-        for principal in [hosted, operators, Principal::Operator] {
-            let read = principal.to_string().parse::<Principal>();
-            assert_eq!(read.expect("a principal's text"), principal);
+        for caller in [hosted, operators, Caller::Operator] {
+            let read = caller.to_string().parse::<Caller>();
+            assert_eq!(read.expect("a caller's text"), caller);
         }
         for refused in ["component:x", "component:x@", "Operator", "anonymous"] {
-            assert_matches!(refused.parse::<Principal>(), Err(ParseError { .. }));
+            assert_matches!(refused.parse::<Caller>(), Err(ParseError { .. }));
         }
     }
 
@@ -513,7 +513,7 @@ mod tests {
             }
         }
 
-        let parsed = || "Operator".parse::<Principal>().expect_err("no principal");
+        let parsed = || "Operator".parse::<Caller>().expect_err("no caller");
         let report = Report::new(&parsed()).to_string();
         assert_eq!(Error::from(parsed()), Error::Reject(report.clone()));
         let retried = Error::from(Unreached(parsed()));
@@ -599,11 +599,11 @@ mod tests {
     #[test]
     fn schemas() {
         expect![[r#"
-            Principal a383eba85c7cb352
+            Caller a383eba85c7cb352
             Placement 3fbf99a603d6c84c
             Site 1df5d9d587ca7064
             Error 85f31568386043f4
         "#]]
-        .assert_eq(&schemas!(Principal, Placement, Site, Error));
+        .assert_eq(&schemas!(Caller, Placement, Site, Error));
     }
 }

@@ -5,7 +5,7 @@ use identity::EndpointId;
 use schema::connection;
 use schema::declaration::{Declaration, Unopened};
 use schema::kernel::State;
-use schema::{Interface, Name, Principal, Transient};
+use schema::{Caller, Interface, Name, Transient};
 
 /// Why a kernel does not deliver or answer a request: a decision of its admission or of its
 /// routing by the declaration it applies, the state of the kernel or of the target's
@@ -23,10 +23,10 @@ pub(crate) enum Refused {
     #[error("`{0}` is not a member")]
     Stranger(EndpointId),
     /// The declaration does not connect the caller for the call.
-    #[error("permission denied to {principal}")]
+    #[error("permission denied to {caller}")]
     Denied {
         /// The caller.
-        principal: Principal,
+        caller: Caller,
         /// What the caller has no connection for.
         #[source]
         refused: connection::Refused,
@@ -137,7 +137,7 @@ fn why(state: &State) -> String {
     }
 }
 
-/// Admits a call by `principal` of `interface` of `target`, with `name` as its first argument if
+/// Admits a call by `caller` of `interface` of `target`, with `name` as its first argument if
 /// that is a string, by `declaration`, the one the kernel applies: the operator's, the command's,
 /// always, and a component's, at any site, as the declaration connects it
 /// ([`Declaration::admits`]).
@@ -148,18 +148,18 @@ fn why(state: &State) -> String {
 /// [`Refused::Denied`] for one that the declaration does not connect.
 pub(crate) fn admit(
     declaration: Option<&Declaration>,
-    principal: &Principal,
+    caller: &Caller,
     target: &Name,
     interface: &Interface,
     name: Option<&str>,
 ) -> Result<(), Refused> {
-    if *principal == Principal::Operator {
+    if *caller == Caller::Operator {
         return Ok(());
     }
     let declaration = declaration.ok_or(Refused::Undeclared)?;
-    let admitted = declaration.admits(principal, target, interface, name);
+    let admitted = declaration.admits(caller, target, interface, name);
     admitted.map_err(|refused| Refused::Denied {
-        principal: principal.clone(),
+        caller: caller.clone(),
         refused,
     })
 }
@@ -185,9 +185,9 @@ mod tests {
 
     use super::*;
 
-    /// Returns the principal of `component` on `cloud`.
-    fn on_cloud(component: Name) -> Principal {
-        Principal::Component(Placement {
+    /// Returns the caller of `component` on `cloud`.
+    fn on_cloud(component: Name) -> Caller {
+        Caller::Component(Placement {
             component,
             site: Site::Host(CLOUD),
         })
@@ -196,7 +196,7 @@ mod tests {
     #[test]
     fn the_operator_is_admitted_with_no_declaration() {
         let database = DATABASE_COMPONENT;
-        let admitted = admit(None, &Principal::Operator, &database, &READ, None);
+        let admitted = admit(None, &Caller::Operator, &database, &READ, None);
         assert_matches!(admitted, Ok(()));
     }
 

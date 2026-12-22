@@ -38,7 +38,7 @@ interface types {
     }
 
     /// Who an event is of.
-    variant principal {
+    variant caller {
         /// A component, at the site named.
         component(placement),
         /// The operator: the command itself.
@@ -60,7 +60,7 @@ interface types {
         /// The value; none for the key's removal.
         value: option<list<u8>>,
         body: option<body>,
-        author: principal,
+        author: caller,
         /// The database's time, never earlier than the event before.
         time: instant,
     }

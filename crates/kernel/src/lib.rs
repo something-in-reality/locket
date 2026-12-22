@@ -1,6 +1,6 @@
 //! The kernel: the only native program on a host, and a library used by the command.
 //!
-//! A kernel delivers a request from a principal to the component it is connected to. A request is a
+//! A kernel delivers a request from a caller to the component it is connected to. A request is a
 //! call of one function of an interface: its values, and a `BoxStream` for each stream among them
 //! ([`Message`]). It is handled by an instance's export on this kernel, by a native component, or
 //! by another kernel reached through the kernel's [`net::Endpoint`]. Every request is admitted by

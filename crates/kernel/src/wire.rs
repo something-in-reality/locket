@@ -66,7 +66,7 @@ impl net::Members for Members {
 }
 
 /// Passes each request that arrives at `endpoint` to the kernel `inner`, with the peer's
-/// principal. Returns once the endpoint is closed or the kernel is dropped, and then ends each
+/// caller. Returns once the endpoint is closed or the kernel is dropped, and then ends each
 /// request it passed on, so the kernel releases the resources it kept for them as it stops.
 pub(crate) async fn accept(inner: Weak<Inner>, endpoint: net::Endpoint) {
     let mut handed = JoinSet::new();

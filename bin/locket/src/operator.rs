@@ -30,7 +30,7 @@ use parking_lot::Mutex;
 use schema::database::{Conflict, Database as _, Expected, Offset, Put, Topic};
 use schema::declaration::{Component, Declaration, Envelope, Signed};
 use schema::kernel::{Declare, Declared};
-use schema::{Event as _, Name, Principal, Transient as _};
+use schema::{Caller, Event as _, Name, Transient as _};
 use schema::{Request, native};
 use simulation::vendors::Read;
 
@@ -417,7 +417,7 @@ impl Local {
 
     /// Returns the database as the operator accesses it.
     pub(crate) fn database(&self) -> database::Client {
-        self.database.client(Principal::Operator)
+        self.database.client(Caller::Operator)
     }
 }
 

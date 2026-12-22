@@ -7,7 +7,7 @@ use schema::database::{BATCH, Hash, KEY, Put, VALUE};
 use schema::declaration::{Declaration, takes};
 use schema::interface::database::{READ, WRITE};
 use schema::native::DATABASE;
-use schema::{Interface, Principal, TopicName};
+use schema::{Caller, Interface, TopicName};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Refused, Result};
@@ -45,7 +45,7 @@ pub enum Invalid {
 /// put of a key or value that the topic does not take from the author ([`takes`]).
 pub(crate) fn append<B>(
     declaration: &Declaration,
-    author: &Principal,
+    author: &Caller,
     topic: &TopicName,
     batch: &[Put<B>],
 ) -> Result<()> {
@@ -85,7 +85,7 @@ pub(crate) fn append<B>(
 /// instance forwards for its author, and of a subscription under each newer declaration.
 fn connected(
     declaration: &Declaration,
-    author: &Principal,
+    author: &Caller,
     interface: &Interface,
     topic: &TopicName,
 ) -> std::result::Result<(), Refused> {
@@ -105,7 +105,7 @@ fn connected(
 /// key of more than [`KEY`] bytes.
 pub(crate) fn subscribe(
     declaration: &Declaration,
-    author: &Principal,
+    author: &Caller,
     topic: &TopicName,
     key: Option<&str>,
 ) -> Result<()> {
@@ -124,7 +124,7 @@ pub(crate) fn subscribe(
 /// body.
 pub(crate) fn read(
     declaration: &Declaration,
-    author: &Principal,
+    author: &Caller,
     topic: &TopicName,
     hash: &Hash,
     naming: &BTreeSet<TopicName>,
@@ -158,8 +158,8 @@ mod tests {
         declaration
     }
 
-    fn site() -> Principal {
-        Principal::Component(Placement {
+    fn site() -> Caller {
+        Caller::Component(Placement {
             component: SITE,
             site: Site::Host(CLOUD),
         })
@@ -176,7 +176,7 @@ mod tests {
 
     #[test]
     fn a_batch_is_refused_whole_past_its_limits_or_with_a_removals_body() {
-        let operator = &Principal::Operator;
+        let operator = &Caller::Operator;
         let declaration = declaration();
         let valued = || note(Some(vec![1]), None);
         let long = Put {
@@ -222,7 +222,7 @@ mod tests {
         ));
         assert!(subscribe(&declaration, &site(), &NOTES, None).is_ok());
         let kernel = |host| {
-            Principal::Component(Placement {
+            Caller::Component(Placement {
                 component: schema::native::KERNEL,
                 site: Site::Host(host),
             })

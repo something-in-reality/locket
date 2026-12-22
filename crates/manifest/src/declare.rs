@@ -622,7 +622,7 @@ fn buckets(
             component: component.clone(),
             site: Site::Host(host.clone()),
         };
-        let subject = schema::Principal::Component(placement).to_string();
+        let subject = schema::Caller::Component(placement).to_string();
         let key = seed.child(host).component(component).p256_key();
         let typed = Writer {
             host: host.clone(),

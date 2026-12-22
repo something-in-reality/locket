@@ -2,7 +2,7 @@
 //! `append`, `subscribe` and `read` from the instance of `database` at any site, for an author of
 //! its own kernel, to the primary; `follow` and `fetch` from a follower's `database`, to the
 //! primary; and `offset` from the primary's `database`, to a follower. Those of
-//! `locket:database/database` ([`operation`]), each the operation of the principal that sent it.
+//! `locket:database/database` ([`operation`]), each the operation of the caller that sent it.
 
 use std::sync::Arc;
 
@@ -10,7 +10,7 @@ use futures::{FutureExt as _, StreamExt as _};
 use net::Message;
 use schema::Request as _;
 use schema::database::{Append, Database as _, Put, Read, Subscribe};
-use schema::{Error as Refused, Principal, Site, TopicName, native};
+use schema::{Caller, Error as Refused, Site, TopicName, native};
 use serde::Serialize;
 use tokio::sync::watch;
 
@@ -28,7 +28,7 @@ use crate::peer::{self, Answer, Appending, Delivery, Forwarded, Refusal, functio
 /// [`schema::Error::Retry`] if this instance is not the member it is meant for.
 pub(crate) async fn handle(
     shared: &Arc<Shared>,
-    from: &Principal,
+    from: &Caller,
     function: &str,
     message: Message,
 ) -> schema::Result<Message> {
@@ -174,28 +174,28 @@ fn bodies(batch: Vec<Put<()>>, streams: Vec<Contents>) -> schema::Result<Vec<Put
 /// # Errors
 ///
 /// Returns [`schema::Error::Reject`] for any other sender.
-fn speaker(from: &Principal) -> schema::Result<Site> {
+fn speaker(from: &Caller) -> schema::Result<Site> {
     match from {
-        Principal::Component(placement) if placement.component == native::DATABASE => {
+        Caller::Component(placement) if placement.component == native::DATABASE => {
             Ok(placement.site.clone())
         }
-        Principal::Component(_) | Principal::Operator => {
+        Caller::Component(_) | Caller::Operator => {
             Err(refused(&format!("{from} is not an instance of `database`")))
         }
     }
 }
 
 /// Returns whether the instance at `speaker` may speak for `author`: an instance for the
-/// principals of its own kernel, which are the components at its site and, at the operator's
+/// callers of its own kernel, which are the components at its site and, at the operator's
 /// site, the operator, whose client of the database the command's kernel runs.
 ///
 /// # Errors
 ///
 /// Returns [`schema::Error::Reject`] where it may not.
-fn spoken(speaker: &Site, author: &Principal) -> schema::Result<()> {
+fn spoken(speaker: &Site, author: &Caller) -> schema::Result<()> {
     let own = match author {
-        Principal::Component(placement) => placement.site == *speaker,
-        Principal::Operator => *speaker == Site::Operator,
+        Caller::Component(placement) => placement.site == *speaker,
+        Caller::Operator => *speaker == Site::Operator,
     };
     if own {
         Ok(())
@@ -228,7 +228,7 @@ fn streamed(contents: Result<Contents>, serial: u64) -> Message {
 /// refused by the declaration of `serial`.
 fn appending(
     member: Arc<Member>,
-    author: Principal,
+    author: Caller,
     topic: TopicName,
     batch: Vec<Put<Contents>>,
     serial: u64,
@@ -278,7 +278,7 @@ mod tests {
     #[test]
     fn only_an_instance_of_database_speaks_for_its_site() {
         let on_cloud = |component| {
-            Principal::Component(Placement {
+            Caller::Component(Placement {
                 component,
                 site: Site::Host(CLOUD),
             })
@@ -288,6 +288,6 @@ mod tests {
             Some(Site::Host(CLOUD))
         );
         assert_matches!(speaker(&on_cloud(native::KERNEL)), Err(Refused::Reject(_)));
-        assert_matches!(speaker(&Principal::Operator), Err(Refused::Reject(_)));
+        assert_matches!(speaker(&Caller::Operator), Err(Refused::Reject(_)));
     }
 }

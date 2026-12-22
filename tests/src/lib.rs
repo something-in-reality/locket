@@ -12,7 +12,7 @@
 //! [`Machine`], the vendors' APIs ([`vendors`]) and the ACME directory ([`acme`]). A test changes
 //! a stand-in's state and inspects what was done; it does not install any program.
 //!
-//! A test sends requests as a principal ([`Sim::operator`], [`Sim::component`],
+//! A test sends requests as a caller ([`Sim::operator`], [`Sim::component`],
 //! [`Sim::stranger`]), acts on a host as its machine ([`Sim::host`]), and reads the database
 //! ([`Sim::records`], [`Sim::table`], [`Sim::ended`]).
 //!
@@ -65,7 +65,7 @@ use schema::database::{Database as _, Offset, Put, Record, Start, Subscription, 
 use schema::declaration::{Built, Declaration, Envelope, Platform, Signed};
 use schema::kernel::{Declare, Diagnostic, State, Status};
 use schema::nix::{Attempt, Build, Switch};
-use schema::{Event, Hostname, Name, Placement, Principal, Site, TopicName};
+use schema::{Caller, Event, Hostname, Name, Placement, Site, TopicName};
 use schema::{Request, native};
 use simulation::acme::{Directory, First};
 use simulation::client::Trusted;
@@ -803,7 +803,7 @@ impl fmt::Debug for Sim {
     }
 }
 
-/// A principal in a simulation that sends requests to the locket: the operator
+/// A caller in a simulation that sends requests to the locket: the operator
 /// ([`Sim::operator`]), a component on its host ([`Sim::component`]), or a stranger
 /// ([`Sim::stranger`]). It sends from its own kernel, which identifies it to the receiving kernel.
 #[derive(Debug, Clone)]
@@ -1065,7 +1065,7 @@ impl Sim {
     /// does not answer within [`READ`].
     async fn read(&self, topic: &TopicName) -> Option<Vec<Record>> {
         self.introduce();
-        let database = self.database.client(Principal::Operator);
+        let database = self.database.client(Caller::Operator);
         let read = async {
             let subscription =
                 Subscription::<(), database::Client>::new(&database, topic, None, Start::All);
@@ -1302,7 +1302,7 @@ impl Sim {
         Client {
             kernel: self.operator.clone(),
             sender: native::KERNEL,
-            database: self.database.client(Principal::Operator),
+            database: self.database.client(Caller::Operator),
         }
     }
 
@@ -1320,9 +1320,7 @@ impl Sim {
             return Client {
                 kernel: self.operator.clone(),
                 sender: placement.component.clone(),
-                database: self
-                    .database
-                    .client(Principal::Component(placement.clone())),
+                database: self.database.client(Caller::Component(placement.clone())),
             };
         };
         let kernel = self.hosts.kernel(host);
@@ -1333,7 +1331,7 @@ impl Sim {
         Client {
             kernel,
             sender: placement.component.clone(),
-            database: database.client(Principal::Component(placement.clone())),
+            database: database.client(Caller::Component(placement.clone())),
         }
     }
 
@@ -1406,7 +1404,7 @@ impl Sim {
     /// Panics if the database refuses the operator, or if [`WAIT`] passes first.
     async fn stored(&self, topic: &TopicName, start: Start) -> Vec<Record> {
         self.introduce();
-        let database = self.database.client(Principal::Operator);
+        let database = self.database.client(Caller::Operator);
         let read = async {
             let subscription =
                 Subscription::<(), database::Client>::new(&database, topic, None, start);
@@ -1516,12 +1514,9 @@ impl Sim {
     fn appender(&self, site: &Name, component: &Name) -> Appender {
         if *site == schema::OPERATOR {
             let database = self.database.clone();
-            return (
-                Principal::Operator,
-                Box::new(move || Some(database.clone())),
-            );
+            return (Caller::Operator, Box::new(move || Some(database.clone())));
         }
-        let author = Principal::Component(Placement {
+        let author = Caller::Component(Placement {
             component: component.clone(),
             site: Site::Host(site.clone()),
         });
@@ -1620,8 +1615,8 @@ impl Sim {
     }
 
     /// Starts the kernel of a machine that has the locket's key but whose host the declaration
-    /// does not list, gives it the running declaration, and returns the kernel as a principal.
-    /// This principal is a stranger, not a member, and each host it connects to rejects the
+    /// does not list, gives it the running declaration, and returns the kernel as a caller.
+    /// This caller is a stranger, not a member, and each host it connects to rejects the
     /// connection.
     ///
     /// # Panics
@@ -1659,11 +1654,11 @@ impl Sim {
         let database = kernel.native::<Database>(&native::DATABASE);
         let database = database.expect("the kernel runs the database").clone();
         let sender = native::KERNEL;
-        let principal = Principal::Component(Placement {
+        let caller = Caller::Component(Placement {
             component: sender.clone(),
             site: Site::Host(host),
         });
-        let database = database.client(principal);
+        let database = database.client(caller);
         Client {
             kernel,
             sender,

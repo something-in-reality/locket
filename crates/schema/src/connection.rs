@@ -25,7 +25,7 @@ use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
-use crate::{Interface, Name, ParseError, UserName};
+use crate::{Interface, Name, ParseError};
 
 /// The name of `wasi:filesystem/preopens` for the component's own directory, which its host
 /// persists.
@@ -52,36 +52,6 @@ pub fn authority(authority: &Authority) -> String {
     match authority.port_u16() {
         None | Some(443) => host,
         Some(port) => format!("{host}:{port}"),
-    }
-}
-
-/// Who makes a call, as the kernel that delivers it has verified: the host that vouches for the
-/// caller is the one whose key the call arrived under.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
-pub enum Caller {
-    /// A component on a host.
-    Component {
-        /// The component.
-        component: Name,
-        /// The host it runs on.
-        host: Name,
-    },
-    /// A user on a host: whatever runs as that user there. `root` is the host's own system.
-    User {
-        /// The user.
-        user: UserName,
-        /// The host.
-        host: Name,
-    },
-}
-
-impl fmt::Display for Caller {
-    /// Writes the caller, as `edge@exeter` or `dyl@laptop`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Caller::Component { component, host } => write!(f, "{component}@{host}"),
-            Caller::User { user, host } => write!(f, "{user}@{host}"),
-        }
     }
 }
 

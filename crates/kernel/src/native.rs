@@ -7,7 +7,7 @@
 //! on another host, the kernel's clock, its tokens, and requests to the internet through `edge`, to
 //! the authorities it is connected for. A native component links each import it answers
 //! ([`Native::add_to_linker`]), whose functions ask [`State::admits`] whether the calling instance
-//! is connected for the call and find its principal with [`State::principal`], and handles each
+//! is connected for the call and find its caller with [`State::caller`], and handles each
 //! admitted request whose target is its name ([`Native::handle`]).
 
 use std::any::Any;
@@ -19,7 +19,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use futures::future::BoxFuture;
 use schema::declaration::Declaration;
-use schema::{Error, Interface, Name, Principal, Site};
+use schema::{Caller, Error, Interface, Name, Site};
 use tokio::sync::watch;
 use wasmtime::component::Linker;
 use wasmtime_wasi::HostWallClock;
@@ -39,7 +39,7 @@ use crate::web::{HttpRequest, HttpResponse};
 /// [`close`](Native::close) once, when it stops.
 pub trait Native: Any + Send + Sync {
     /// Defines in `linker` each interface the component serves to an instance that imports it.
-    /// Each function finds the principal of the calling instance with [`State::principal`].
+    /// Each function finds the caller of the calling instance with [`State::caller`].
     ///
     /// # Errors
     ///
@@ -50,7 +50,7 @@ pub trait Native: Any + Send + Sync {
     /// and the kernel admitted, and returns the response.
     fn handle(
         &self,
-        from: Principal,
+        from: Caller,
         interface: &Interface,
         function: &str,
         message: Message,
@@ -239,7 +239,7 @@ mod tests {
     /// handles with the request's own values, recording who sent it.
     struct Echo {
         kernel: Handle,
-        handled: Mutex<Vec<(Principal, Interface, String)>>,
+        handled: Mutex<Vec<(Caller, Interface, String)>>,
     }
 
     impl Echo {
@@ -260,7 +260,7 @@ mod tests {
 
         fn handle(
             &self,
-            from: Principal,
+            from: Caller,
             interface: &Interface,
             function: &str,
             message: Message,
@@ -390,7 +390,7 @@ mod tests {
 
         fn handle(
             &self,
-            _: Principal,
+            _: Caller,
             _: &Interface,
             _: &str,
             message: Message,
@@ -476,7 +476,7 @@ mod tests {
             response.map(|response| response.value).ok(),
             Some(vec![1, 2, 3])
         );
-        let from = Principal::Component(schema::Placement {
+        let from = Caller::Component(schema::Placement {
             component: echo(),
             site: Site::Host(CLOUD),
         });

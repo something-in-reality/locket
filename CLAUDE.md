@@ -280,15 +280,15 @@ same style.
 ## The kernel
 
 `locketd` is locket's one program on a host. It does one thing: deliver a request from a
-*principal* to the component it is connected to.
+*caller* to the component it is connected to.
 
-It guarantees that a component reaches nothing outside its world, that every request has a
-principal that cannot be forged, that a component that fails is restarted, and that the host runs
-exactly what the newest signed declaration specifies.
+It guarantees that a component reaches nothing outside its world, that no caller can be forged, that
+a component that fails is restarted, and that the host runs exactly what the newest signed
+declaration specifies.
 
-- A principal is a component on a host or at the operator's site, or the *operator*: the command
-  itself. The kernel identifies the principal of every request, and `database` records the
-  principal as the author of every event. A request from the locket's key is the operator's if
+- A caller is a component on a host or at the operator's site, or the *operator*: the command
+  itself. The kernel identifies the caller of every request, and `database` records the
+  caller as the author of every event. A request from the locket's key is the operator's if
   its sender is `kernel`, and otherwise its sender's at the operator's site, written
   `component:<component>@operator`; no host is named `operator`.
 - The kernel is the WASI host. It has no HTTP client and no TLS: it carries a `wasi:http` request
@@ -646,7 +646,7 @@ peer. A type that postcard decodes needs none.
   types that two crates must agree on, such as `edge::Table`.
 - No code refers to a specific other component by name, except a vendor's provider, which is the
   component of the vendor's name and must export the interface of the request; the command finds
-  any other component by the interface it exports. A `match` on a principal decides nothing
+  any other component by the interface it exports. A `match` on a caller decides nothing
   beyond what the declaration and the kernel's admission already decide.
 
 ## Changing it
