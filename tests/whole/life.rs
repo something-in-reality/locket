@@ -13,10 +13,13 @@ use tokio::time::Instant;
 
 use crate::files::{CLOUD, Files, LAPTOP, SPARE, VM};
 use crate::notes::Book;
-use crate::world::World;
+use crate::world::{Over, World};
 
 /// How long a deploy, and everything that follows from it, may take.
 pub(crate) const LONG: Duration = Duration::from_secs(60 * 60);
+
+/// How often [`Life::watch`] looks.
+const LOOKS: Duration = Duration::from_millis(50);
 
 /// The number of lines of the components that a failure shows.
 const WROTE: usize = 40;
@@ -44,12 +47,15 @@ pub(crate) struct Life {
     notes: Cell<u32>,
     began: Instant,
     told: RefCell<Vec<String>>,
+    /// Each thing that has been reached since [`Life::watch`], with when it first was.
+    reached: Rc<RefCell<BTreeMap<String, Duration>>>,
 }
 
 impl Life {
-    /// Begins a life in the world of `seed`, with `files` written and not deployed.
-    pub(crate) async fn new(seed: u64, files: Files) -> Life {
-        let world = Rc::new(World::new(seed, files).await);
+    /// Begins a life in the world of `seed`, with `files` written and not deployed, whose hosts reach
+    /// each other `over` a network.
+    pub(crate) async fn new(seed: u64, files: Files, over: Over) -> Life {
+        let world = Rc::new(World::new(seed, files, over).await);
         // The machines that are installed begin with the files.
         let deployed = RefCell::new(vec![world.files()]);
         Life {
@@ -64,6 +70,38 @@ impl Life {
             notes: Cell::default(),
             began: Instant::now(),
             told: RefCell::default(),
+            reached: Rc::default(),
+        }
+    }
+
+    /// Watches from now on when each thing is reached.
+    pub(crate) fn watch(&self) {
+        let (world, reached) = (Rc::clone(&self.world), Rc::clone(&self.reached));
+        tokio::task::spawn_local(async move {
+            loop {
+                let now = world.began.elapsed();
+                for what in world.reached() {
+                    reached.borrow_mut().entry(what).or_insert(now);
+                }
+                tokio::time::sleep(LOOKS).await;
+            }
+        });
+    }
+
+    /// Tells what has been reached since `since`, in order, each with the time from then on: what was
+    /// seen of the hosts and vendors, and what they told the database.
+    pub(crate) async fn tell_since(&self, since: Instant) {
+        let since = since - self.world.began;
+        let mut lines = self.world.events().await;
+        let reached = self.reached.borrow().clone().into_iter();
+        lines.extend(reached.map(|(what, when)| (when, format!("* {what}"))));
+        lines.retain(|(when, _)| *when >= since);
+        lines.sort();
+        for (when, what) in lines {
+            let passed = (when - since).as_secs_f64();
+            self.told
+                .borrow_mut()
+                .push(format!("    {passed:8.2} s  {what}"));
         }
     }
 
@@ -164,7 +202,14 @@ impl Life {
         let (world, from) = (Rc::clone(&self.world), host.to_owned());
         self.deployed.borrow_mut().push(self.world.files());
         self.tell(format!("a deploy begins on {host}"));
-        let deploying = tokio::task::spawn_local(async move { world.command.deploy(&from).await });
+        let reached = Rc::clone(&self.reached);
+        let number = self.deployed.borrow().len() - 1;
+        let deploying = tokio::task::spawn_local(async move {
+            let ran = world.command.deploy(&from).await;
+            let ended = format!("deploy {number} ends with {}", ran.code);
+            reached.borrow_mut().insert(ended, world.began.elapsed());
+            ran
+        });
         self.deploying
             .borrow_mut()
             .insert(host.to_owned(), deploying);

@@ -162,6 +162,8 @@ impl Endpoint {
             port: None,
             #[cfg(feature = "test-utils")]
             loopback: None,
+            #[cfg(feature = "test-utils")]
+            given: BTreeSet::new(),
         }
     }
 
@@ -257,6 +259,8 @@ pub struct Builder {
     pub(crate) port: Option<u16>,
     #[cfg(feature = "test-utils")]
     pub(crate) loopback: Option<Loopback>,
+    #[cfg(feature = "test-utils")]
+    pub(crate) given: BTreeSet<IpAddr>,
 }
 
 impl fmt::Debug for Builder {
@@ -287,6 +291,16 @@ impl Builder {
     pub fn loopback(self, loopback: &Loopback) -> Builder {
         Builder {
             loopback: Some(loopback.clone()),
+            ..self
+        }
+    }
+
+    /// Counts `addresses` among [`Endpoint::addresses`], as on a machine that has them. No other
+    /// endpoint is told of them.
+    #[cfg(feature = "test-utils")]
+    pub fn addresses(self, addresses: impl IntoIterator<Item = IpAddr>) -> Builder {
+        Builder {
+            given: addresses.into_iter().collect(),
             ..self
         }
     }

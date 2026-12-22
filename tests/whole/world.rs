@@ -9,13 +9,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use identity::EndpointId;
-use schema::Name;
+use futures::future::{BoxFuture, FutureExt as _};
+use identity::{EndpointId, SecretKey};
+use schema::certificate::Certificate;
+use schema::database::{Pages, Start};
 use schema::declaration::{Declaration, Envelope, Signed};
+use schema::kernel::{State, Status};
+use schema::nix::StorePath;
+use schema::thing::{Stage, Thing};
+use schema::{Event, Name};
 use simulation::acme::{Directory, First};
 use simulation::vendors::{self, Failing, Vendor as _};
-use simulation::{Applied, Hosts, Paused};
+use simulation::{Applied, Endpoints, Hosts, Paused};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::time::Instant;
 
 use crate::command::Command;
 use crate::files::{App, CLOUD, Files, Host, LAPTOP, POST, SMTP, SPARE, VM, ZONE};
@@ -40,6 +47,30 @@ const INSTALLED: [&str; 2] = [LAPTOP, VM];
 /// A record of the zone that the owner wrote by hand, before the locket was.
 const BY_HAND: (&str, &str, &str) = ("A", "old.example.org", "192.0.2.1");
 
+/// What carries the hosts' messages to each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Over {
+    /// A network in memory, which can be cut, delays and loses.
+    Memory,
+    /// iroh, on this machine's loopback address, in real time.
+    Iroh,
+}
+
+/// The endpoints of [`Over::Iroh`].
+#[derive(Debug, Default)]
+struct Loopback(net::Loopback);
+
+impl Endpoints for Loopback {
+    fn bind(
+        &self,
+        key: SecretKey,
+        addresses: BTreeSet<IpAddr>,
+    ) -> BoxFuture<'_, net::Result<net::Endpoint>> {
+        let endpoint = net::Endpoint::builder(key).loopback(&self.0);
+        endpoint.addresses(addresses).bind().boxed()
+    }
+}
+
 /// A locket in its world.
 pub(crate) struct World {
     /// The seed from which everything random is drawn, and every key derived.
@@ -54,6 +85,8 @@ pub(crate) struct World {
     hosts: Arc<Hosts>,
     network: net::Network,
     directory: tempfile::TempDir,
+    /// When the clocks of the world began.
+    pub(crate) began: Instant,
 }
 
 /// What is seen of a host.
@@ -96,8 +129,8 @@ pub(crate) enum Answer {
 
 impl World {
     /// Creates the world of `seed`, in which `files` are written, and the machines that a person
-    /// installs run them. No machine of a vendor exists yet.
-    pub(crate) async fn new(seed: u64, files: Files) -> World {
+    /// installs run them and reach each other `over` a network. No machine of a vendor exists yet.
+    pub(crate) async fn new(seed: u64, files: Files, over: Over) -> World {
         database::cut::record();
         database::cut::succeed();
         let directory = tempfile::tempdir().expect("a temporary directory");
@@ -121,11 +154,15 @@ impl World {
             ..files
         };
         let files = Evaluated::new(files, path.join("sources"));
+        let began = Instant::now();
         let hosts = Hosts::new(simulation::Parts {
             directory: path.clone(),
             root: root(),
             locket: nix::NAME.parse().expect("a name"),
-            endpoints: Arc::new(network.clone()),
+            endpoints: match over {
+                Over::Memory => Arc::new(network.clone()),
+                Over::Iroh => Arc::new(Loopback::default()),
+            },
             release,
             seed,
             clock: Paused::new(EPOCH),
@@ -151,6 +188,7 @@ impl World {
             hosts,
             network,
             directory,
+            began,
         };
         let locket = world.hosts.nix().locket();
         for (vendor, token) in vendors::tokens(&locket) {
@@ -310,6 +348,108 @@ impl World {
             activations: activations.map(|(_, activated)| activated.len()).sum(),
             certificates: vendors.acme.issued().len(),
         }
+    }
+
+    /// Returns what has been reached: a line for each thing that a host has done, or a vendor has.
+    pub(crate) fn reached(&self) -> BTreeSet<String> {
+        self.look();
+        let mut reached = BTreeSet::new();
+        for (host, kernel) in self.hosts.running() {
+            let state = self.hosts.machine(&host).state();
+            let mut says = |what: String| drop(reached.insert(format!("{host} {what}")));
+            says(format!("is on, for time {}", state.boots));
+            if let Some(declaration) = kernel.declaration() {
+                says(format!("follows declaration {}", declaration.serial));
+            }
+            if let Some(system) = &state.activating {
+                says(format!("activates {}", short(system)));
+            }
+            says(format!("runs {}", short(&state.current)));
+            says(format!("boots {} from now on", short(&state.profile)));
+            if self.hosts.machine(&host).armed() {
+                says(format!("tries {}", short(&state.current)));
+            }
+            if state.confirmed {
+                says(format!("has confirmed boot {}", state.boots));
+            }
+            for path in self.hosts.nix().store(&host) {
+                let name = short(&path);
+                if ["system-", "app-"]
+                    .iter()
+                    .any(|kind| name.starts_with(kind))
+                {
+                    says(format!("has {name}"));
+                }
+            }
+        }
+        for (host, path) in self.hosts.nix().builds() {
+            reached.insert(format!("{host} has built {}", short(&path)));
+        }
+        let made = self.made();
+        reached.extend(
+            made.records
+                .iter()
+                .map(|made| format!("the zone has {made}")),
+        );
+        reached.extend(
+            made.machines
+                .iter()
+                .map(|made| format!("the cloud has {made}")),
+        );
+        reached.extend(
+            made.guests
+                .iter()
+                .map(|made| format!("the laptop has {made}")),
+        );
+        reached.insert(format!("{} certificates are issued", made.certificates));
+        reached
+    }
+
+    /// Returns what the hosts and makers told the database, a line for each event of locket's own,
+    /// with the time since the world began at which the database had it.
+    pub(crate) async fn events(&self) -> Vec<(Duration, String)> {
+        let events =
+            self.read(|envelope: Envelope| format!("declaration {} is recorded", envelope.serial));
+        let mut events = events.await;
+        let statuses = self.read(|status: Status| {
+            let runs = |state: &State| *state == State::Running;
+            let not = status.components.iter().filter(|(_, state)| !runs(state));
+            let not: Vec<&str> = not.map(|(name, _)| name.as_str()).collect();
+            let serial = status.serial.unwrap_or_default();
+            format!(
+                "{} says it runs declaration {serial}, but for {not:?}",
+                status.host
+            )
+        });
+        events.extend(statuses.await);
+        let things = self.read(|thing: Thing| {
+            let does = match &thing.stage {
+                Stage::Settled => format!("settled for {}", thing.serial),
+                Stage::Making(_) => "being made".to_owned(),
+                Stage::Failing(_, why) => format!("failing: {why}"),
+                Stage::Refused(_, why) => format!("refused: {why}"),
+            };
+            format!("{} is {does}", thing.key)
+        });
+        events.extend(things.await);
+        let certificates =
+            self.read(|certificate: Certificate| format!("{} has a certificate", certificate.name));
+        events.extend(certificates.await);
+        events
+    }
+
+    /// Returns what `tell` says of each event of `E`'s topic, with its time since the world began.
+    async fn read<E: Event>(&self, tell: impl Fn(E) -> String) -> Vec<(Duration, String)> {
+        let kernel = self.hosts.kernel(&name(CLOUD)).expect("the database is on");
+        // A component that reads the database, as each maker does.
+        let database = kernel.database(&name("nixos"));
+        let mut pages = Pages::new(database, E::TOPIC, None, Start::All);
+        let held = pages.held().await.expect("the database answers");
+        let told = held.into_iter().filter_map(|record| {
+            let since = Duration::from_millis(record.time).saturating_sub(EPOCH);
+            Some((since, tell(schema::decode(&record.value?).ok()?)))
+        });
+        told.collect()
     }
 
     /// Returns the record that the owner wrote by hand, as [`Made::records`] names it.
@@ -674,6 +814,11 @@ pub(crate) struct Made {
     pub(crate) activations: usize,
     /// The number of certificates issued.
     pub(crate) certificates: usize,
+}
+
+/// Returns the name of the package at `path`.
+fn short(path: &StorePath) -> &str {
+    path.as_str().split_once('-').map_or("", |(_, name)| name)
 }
 
 /// Returns what `declaration` says of the files, but for bob's secret, which it has sealed.

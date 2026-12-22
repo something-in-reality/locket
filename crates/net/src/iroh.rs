@@ -108,6 +108,9 @@ pub(crate) struct Iroh {
     /// The message connection to each peer, connected or in progress, shared by all messages to
     /// that peer.
     peers: Mutex<HashMap<EndpointId, Connecting>>,
+    /// The addresses of [`Builder::addresses`].
+    #[cfg(feature = "test-utils")]
+    given: BTreeSet<IpAddr>,
 }
 
 impl fmt::Debug for Iroh {
@@ -274,6 +277,8 @@ impl Iroh {
             port,
             #[cfg(feature = "test-utils")]
             loopback,
+            #[cfg(feature = "test-utils")]
+            given,
         } = builder;
         let admission = Admission::default();
         let transport = QuicTransportConfig::builder()
@@ -298,7 +303,10 @@ impl Iroh {
                 source: Box::new(source),
             })?;
             loopback.lookup.add_endpoint_info(endpoint.addr());
-            return Ok(Iroh::new(endpoint, admission));
+            return Ok(Iroh {
+                given,
+                ..Iroh::new(endpoint, admission)
+            });
         }
         let relays = relays(relay.as_ref());
         let iroh = iroh
@@ -332,6 +340,8 @@ impl Iroh {
             inbox,
             admission,
             peers: Mutex::default(),
+            #[cfg(feature = "test-utils")]
+            given: BTreeSet::new(),
         }
     }
 
@@ -348,13 +358,26 @@ impl Iroh {
     /// Returns the endpoint's IP addresses: the addresses of its interfaces, and the addresses its
     /// relays observe it at.
     pub(crate) fn addresses(&self) -> BTreeSet<IpAddr> {
-        ips(&self.endpoint.addr())
+        self.ips()(&self.endpoint.addr())
     }
 
     /// Returns a stream of the endpoint's IP addresses: the current addresses, then each change.
     pub(crate) fn watch_addresses(&self) -> BoxStream<'static, BTreeSet<IpAddr>> {
         let addresses = self.endpoint.watch_addr().stream();
-        addresses.map(|addr| ips(&addr)).boxed()
+        let ips = self.ips();
+        addresses.map(move |addr| ips(&addr)).boxed()
+    }
+
+    /// Returns what reads the endpoint's IP addresses from what iroh says of it.
+    fn ips(&self) -> impl Fn(&EndpointAddr) -> BTreeSet<IpAddr> + Send + 'static {
+        #[cfg(feature = "test-utils")]
+        let given = self.given.clone();
+        move |addr| {
+            let addresses = addr.ip_addrs().map(SocketAddr::ip);
+            #[cfg(feature = "test-utils")]
+            let addresses = addresses.chain(given.iter().copied());
+            addresses.collect()
+        }
     }
 
     /// Closes the endpoint: its router stops accepting and ends the tasks of each connection it
@@ -1169,11 +1192,6 @@ impl Default for Loopback {
             lookup: address_lookup::memory::MemoryLookup::new(),
         }
     }
-}
-
-/// Returns the IP addresses of `addr`.
-fn ips(addr: &EndpointAddr) -> BTreeSet<IpAddr> {
-    addr.ip_addrs().map(SocketAddr::ip).collect()
 }
 
 #[cfg(test)]

@@ -11,6 +11,7 @@ use crate::files::{Files, LAPTOP};
 use crate::guarantees::{Broken, at_any_moment, in_the_end, once_mended, the_first_two};
 use crate::life::{LONG, Life};
 use crate::steps::{self, Step};
+use crate::world::Over;
 
 /// The number of edits of the files in a day, each of which is deployed.
 const EDITS: usize = 6;
@@ -38,7 +39,7 @@ fn a_deploy_a_restart_and_a_split_lose_nothing() {
     let mut before: Option<String> = None;
     for seed in again.into_iter().chain(seeds) {
         let now = RefCell::new(String::new());
-        let day = lived(seed, Files::new(), async |life| {
+        let day = lived(seed, Files::new(), Over::Memory, async |life| {
             for (number, step) in steps::short(seed).iter().enumerate() {
                 life.tell(format!("{}. {step}", number + 1));
                 step.take(life).await;
@@ -66,7 +67,7 @@ fn a_deploy_a_restart_and_a_split_lose_nothing() {
 
 /// Lives a day of `steps` in the world of `seed`. Returns what happened, if a guarantee was broken.
 fn day(seed: u64, steps: &[Step]) -> Result<(), String> {
-    lived(seed, Files::new(), async |life| {
+    lived(seed, Files::new(), Over::Memory, async |life| {
         for (number, step) in steps.iter().enumerate() {
             life.tell(format!("{}. {step}", number + 1));
             step.take(life).await;
@@ -126,25 +127,35 @@ pub(crate) fn seeds() -> Vec<u64> {
 pub(crate) fn live(files: Files, story: impl AsyncFn(&Life) -> Result<(), Broken>) {
     for seed in seeds() {
         let files = files.clone();
-        if let Err(failure) = lived(seed, files, &story) {
+        if let Err(failure) = lived(seed, files, Over::Memory, &story) {
             panic!("{failure}\n\nLOCKET_SEEDS={seed} runs it again");
         }
     }
 }
 
-/// Lives `story` with `files` in the world of `seed`. Returns what happened, if it went wrong.
+/// Lives `story` with `files` in the world of `seed`, whose hosts reach each other `over` a network:
+/// on the paused clock, or over iroh in real time. Returns what happened, if it went wrong.
 pub(crate) fn lived(
     seed: u64,
     files: Files,
+    over: Over,
     story: impl AsyncFn(&Life) -> Result<(), Broken>,
 ) -> Result<(), String> {
     let kept: Rc<RefCell<Option<Rc<Life>>>> = Rc::default();
     let run = async {
-        let life = Rc::new(Life::new(seed, files).await);
+        let life = Rc::new(Life::new(seed, files, over).await);
         *kept.borrow_mut() = Some(Rc::clone(&life));
         story(&life).await
     };
-    let run = AssertUnwindSafe(|| simulation::run(seed, LocalSet::new().run_until(run)));
+    let tasks = LocalSet::new();
+    let run = tasks.run_until(run);
+    let run = AssertUnwindSafe(|| match over {
+        Over::Memory => simulation::run(seed, run),
+        Over::Iroh => {
+            let mut runtime = tokio::runtime::Builder::new_multi_thread();
+            Ok(runtime.enable_all().build()?.block_on(run))
+        }
+    });
     let ended = std::panic::catch_unwind(run);
     let told = kept.borrow().as_ref().map(|life| life.told());
     let told = told.unwrap_or_default();

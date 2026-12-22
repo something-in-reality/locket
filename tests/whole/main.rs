@@ -10,6 +10,7 @@
 //! | [`stories`] | Whole lives of one thing, written out |
 //! | [`owner`] | What the owner alone decides, and can always do |
 //! | [`walls`] | An app that tries to reach what no app may |
+//! | [`waits`] | How long a deploy takes and what it waits for, also over iroh in real time |
 //! | [`tree`] | What the sources may not hold |
 //!
 //! [`world`], [`command`] and [`nix`] are all that knows how locket is made. `LOCKET_SEEDS` lists
@@ -56,5 +57,6 @@ mod owner;
 mod steps;
 mod stories;
 mod tree;
+mod waits;
 mod walls;
 mod world;
