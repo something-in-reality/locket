@@ -5,8 +5,7 @@ Read `locket.nix` first, then `wit/`.
 
 | File | What it holds |
 |---|---|
-| [`locket.nix`](locket.nix) | A whole locket: every word a locket's file has |
-| [`options.nix`](options.nix) | The options that file is checked against |
+| [`locket.nix`](locket.nix) | A whole locket: every word a person writes. `nix/options` checks it |
 | [`wit/kernel.wit`](wit/kernel.wit) | The types every interface shares, and the host's programs |
 | [`wit/deps/login.wit`](wit/deps/login.wit) | Getting into a machine: a shell, or a program run as a user |
 | [`wit/deps/database.wit`](wit/deps/database.wit) | Reading and writing events |
@@ -32,6 +31,12 @@ call that takes no name needs the connection `*`, which is every call. A connect
 admits nothing. `http/client` is connected for whole authorities or for `*`: a prefix such as
 `api.example.*` also begins `api.example.org.elsewhere.net`.
 
+A person writes no connection. A component's world says which interfaces it calls, and its
+`component.toml` the names its world cannot: another component's topics, a program, a web address.
+The topics it defines, its own secrets, its own directory and itself on another host need no line.
+The manifest makes the connections from those, and `locket diff` shows each one that is new, which
+is where a person agrees.
+
 This replaces the grants, the routes, the roles, the topic modes, the rule that an app may not have
 some grants, and the operator's exemption from all of them.
 
@@ -44,10 +49,28 @@ some grants, and the operator's exemption from all of them.
 | `nixos`, `nix-darwin` | any program and file; writes `locket.switch.*` and `locket.failure.*` |
 | `login` | the host's login program |
 | `cloudflare`, `github`, `google-cloud` | `http/client` for that vendor's addresses |
-| an app | what its owner lists, and nothing else |
+| `hypervisor` | the program `hypervisor` |
+| an app | its own topics, secrets and directory, and what its `component.toml` lists |
 
 A component connected for any program can do anything its host's user can. The connection says so in
 one place; it does not pretend to confine it.
+
+## Where each component runs
+
+| Component | Hosts |
+|---|---|
+| `kernel`, `edge`, and what switches the host's system | every host; the internet reaches the locket at the host `edge` names |
+| `database`, `builder` | the host the file names; a host of another platform builds its own system |
+| `cloudflare`, `github`, `google-cloud` | the builder's, each where its vendor has an account |
+| `hypervisor` | the Mac that a machine names |
+| an app | the host the file names |
+
+## How a machine is made
+
+A machine is an image, a credential, and joining, whoever makes it. The command has nix build the image
+of the machine's platform and derives the host's credential from the key. The vendor's provider makes the
+machine with both, through `locket:infrastructure/machine`, and the machine boots and joins. A cloud's
+provider asks the cloud; `hypervisor` runs the Mac's own, on the Mac that the machine names.
 
 ## How a machine is reached
 
@@ -113,4 +136,4 @@ already installed. Known answers in `identity` pin all three.
 - `the_release_calls_what_it_lists_and_nothing_else` holds the answers that the model of 2.0.0 gave
   for every call its components could make, and expects them of the connections.
 - `each_call_of_the_contract_takes_the_name_its_connection_limits_first` reads `wit/`.
-- `nix/checks.nix` evaluates `locket.nix` with `options.nix`.
+- `nix/checks.nix` evaluates `locket.nix`.

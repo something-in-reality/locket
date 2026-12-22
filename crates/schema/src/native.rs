@@ -16,8 +16,8 @@ use crate::{Event, Interface, Name, TopicName};
 /// The kernel, on every host.
 pub const KERNEL: Name = Name::from_static("kernel");
 
-/// The database, on every host: its primary on the host with the role `database`, a follower on
-/// a host with the role `replica`, and a client of the primary on any other.
+/// The database, on every host: its primary on the host the declaration names, and a client of the
+/// primary on any other.
 pub const DATABASE: Name = Name::from_static("database");
 
 /// The way into a host, on every host: it runs the host's own login.

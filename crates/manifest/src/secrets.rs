@@ -93,10 +93,9 @@ impl fmt::Display for Note {
 }
 
 impl Manifest<'_> {
-    /// Returns each secret that each host of `locket` in `files` reads, as `printed` contains it,
-    /// placed by the component of `release` on the host that places sealed files: each sealed
-    /// file, then each derived secret. Also returns a note for each owned secret that no file
-    /// contains and for each file that no host of any locket in `files` reads.
+    /// Returns each secret that each host reads, as nix evaluates it, placed by the component on the
+    /// host that places sealed files: each sealed file, then each derived secret. Also returns a
+    /// note for each owned secret that no file contains and for each file that no host reads.
     ///
     /// # Errors
     ///
@@ -107,11 +106,11 @@ impl Manifest<'_> {
     pub fn secrets(&self) -> Result<(Vec<Secret>, Vec<Note>), Error> {
         let Manifest {
             files,
-            locket,
             release,
             printed,
             ..
         } = *self;
+        let locket = &files.locket;
         let evaluations = declare::evaluations(locket, printed);
         let placed = declare::placements(locket, release);
         let mut secrets = Vec::new();
@@ -171,23 +170,12 @@ impl Manifest<'_> {
                 path,
             }));
         }
-        let mut read: BTreeSet<&SecretFile> = (secrets.iter())
+        let read: BTreeSet<&SecretFile> = (secrets.iter())
             .filter_map(|secret| match &secret.source {
                 Source::Sealed(file) => Some(file),
                 Source::Derived(_) => None,
             })
             .collect();
-        for other in files
-            .lockets
-            .values()
-            .filter(|other| other.name != locket.name)
-        {
-            for (name, host) in &other.hosts {
-                if let Some(evaluation) = printed.host(&other.name, name) {
-                    read.extend(reads(&files.sealed, host, &evaluation.secrets));
-                }
-            }
-        }
         notes.extend(
             files
                 .sealed
@@ -197,18 +185,6 @@ impl Manifest<'_> {
         );
         Ok((secrets, notes))
     }
-}
-
-/// Returns each file in `sealed` that the host declared as `host`, which reads `read`, may read
-/// ([`sources`]).
-fn reads<'a>(
-    sealed: &'a BTreeSet<SecretFile>,
-    host: &'a Host,
-    read: &'a BTreeMap<SecretName, Sealed>,
-) -> impl Iterator<Item = &'a SecretFile> {
-    (read.iter()).flat_map(move |(secret, Sealed { owner, .. })| {
-        sources(sealed, host, secret, owner.as_ref())
-    })
 }
 
 /// Returns the files in `sealed` that `secret`, owned by `owner`, may be read from on the host
@@ -377,8 +353,7 @@ mod tests {
             (CLOUDFLARE, "cloudflare-token".to_owned()),
             (Name::from_static("github"), "github-token".to_owned()),
         ]);
-        let locket = &fixture.files.lockets[&FIXTURE];
-        let run = command(locket, &fixture.release, &tokens).expect("the command's");
+        let run = command(&fixture.files.locket, &fixture.release, &tokens).expect("the command's");
         let tokened = run.iter().filter(|(_, component)| {
             component
                 .instance

@@ -507,7 +507,7 @@ fn table(rows: &[Vec<String>]) -> String {
 }
 
 /// Writes to `out` what each host of the running declaration runs, with its phase, for the
-/// locket `locket` that `within` finds from `machine`. With [`Shown::watch`], writes it again
+/// locket that `within` finds from `machine`. With [`Shown::watch`], writes it again
 /// on every change. Exits converged if every host runs the declaration, failed if one failed,
 /// and unfinished otherwise.
 ///
@@ -519,12 +519,11 @@ fn table(rows: &[Vec<String>]) -> String {
 pub(crate) async fn status(
     machine: &Machine,
     within: &Within,
-    locket: Option<&Name>,
     shown: Shown,
     out: &mut (dyn Write + Send),
 ) -> Result<Exit> {
     let root = key::read(machine)?;
-    let address = within.address(machine, locket).await?;
+    let address = within.address(machine).await?;
     let operator = Operator::new(&root, address, machine);
     let (local, declaration) = published(&operator).await?;
     let mut tables = reached(Tables::read(&local.database()))
@@ -677,8 +676,8 @@ fn line(query: &Query, event: &Record, now: Timestamp) -> Option<String> {
     })
 }
 
-/// Writes to `out` each line selected by `query` from the database of the locket `locket` that
-/// `within` finds from `machine`. With [`Query::follow`], then writes each new line as the database
+/// Writes to `out` each line selected by `query` from the database of the locket that `within`
+/// finds from `machine`. With [`Query::follow`], then writes each new line as the database
 /// appends it, until interrupted.
 ///
 /// # Errors
@@ -687,13 +686,12 @@ fn line(query: &Query, event: &Record, now: Timestamp) -> Option<String> {
 pub(crate) async fn logs(
     machine: &Machine,
     within: &Within,
-    locket: Option<&Name>,
     query: &Query,
     out: &mut (dyn Write + Send),
 ) -> Result<Exit> {
     use schema::Event as _;
     let root = key::read(machine)?;
-    let address = within.address(machine, locket).await?;
+    let address = within.address(machine).await?;
     let operator = Operator::new(&root, address, machine);
     let (local, _) = published(&operator).await?;
     let database = local.database();

@@ -69,13 +69,12 @@ fn install(relay: &str, credential: &Path) -> Result<()> {
 async fn declare(serial: u64, printed: &Path) -> Result<()> {
     let root = root()?;
     let printed: Printed = serde_json::from_slice(&std::fs::read(printed)?)?;
-    let files = Files::new(printed.lockets.clone(), [])?;
-    let locket = files.locket(None)?;
+    let files = Files::new(printed.locket.clone(), [])?;
     let components = std::env::var_os("LOCKET_COMPONENTS").context("no `LOCKET_COMPONENTS`")?;
     let components = components.into();
     let release = Release { components }.definitions()?;
     let apps = BTreeMap::new();
-    let manifest = Manifest::new(&files, locket, &release, &printed, &apps);
+    let manifest = Manifest::new(&files, &release, &printed, &apps);
     let declared = manifest.declare(&root, &BTreeMap::new())?;
     let mut declaration = declared.declaration(&root, &[])?;
     declaration.serial = serial;

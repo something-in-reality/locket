@@ -6,7 +6,7 @@
 
   hosts.vm = {
     platform = "aarch64-linux";
-    guest = {
+    machine.hypervisor = {
       host = "mac";
       memory = "4GiB";
       disk = "20GiB";

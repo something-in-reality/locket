@@ -75,16 +75,12 @@ pub struct Arguments {
 pub enum Verb {
     /// Deploy the locket
     Deploy {
-        /// Locket to deploy [default: the only one]
-        locket: Option<Name>,
         /// Apply the changes without asking
         #[arg(short, long)]
         yes: bool,
     },
     /// Run a deploy in a simulation and show what it does
     Diff {
-        /// Locket to compare [default: the only one]
-        locket: Option<Name>,
         /// Fail unless the change does what FILE expects, one expectation a line: a text to appear,
         /// `never TEXT`, `and nothing else`, or `get URL is STATUS`
         #[arg(long, value_name = "FILE")]
@@ -95,8 +91,6 @@ pub enum Verb {
     },
     /// Show the state of each host
     Status {
-        /// Locket to show [default: the only one]
-        locket: Option<Name>,
         /// Refresh as hosts report, until interrupted
         #[arg(long)]
         watch: bool,
@@ -141,8 +135,8 @@ pub enum Verb {
     },
     /// Print the standard error of a host's components
     Logs {
-        /// Host to read from: `[LOCKET/]HOST`
-        host: HostRef,
+        /// Host to read from
+        host: Name,
         /// Component to read from [default: all]
         component: Option<Name>,
         /// Print lines since TIME, an RFC 3339 timestamp or a span such as 1h
@@ -176,15 +170,15 @@ pub enum KeyAction {
     Import,
     /// Write a host's credential to a new file, for a machine you install yourself
     Credential {
-        /// Host: `[LOCKET/]HOST`
-        host: HostRef,
+        /// The host
+        host: Name,
         /// File to write
         path: PathBuf,
     },
     /// Print a secret that the key derives for a host, of `locket.derivedSecrets`
     Secret {
-        /// Host: `[LOCKET/]HOST` [default locket: the only one of the files]
-        host: HostRef,
+        /// The host
+        host: Name,
         /// Name of the secret
         name: SecretName,
     },
@@ -202,25 +196,17 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
     let mut out = machine.terminal.out();
     let out = &mut *out;
     match arguments.verb {
-        Verb::Deploy { locket, yes } => {
+        Verb::Deploy { yes } => {
             let consent = if yes { Consent::Yes } else { Consent::Ask };
-            deploy(machine, &within, locket.as_ref(), consent, out).await
+            deploy(machine, &within, consent, out).await
         }
-        Verb::Diff {
-            locket,
-            expect,
-            offline,
-        } => {
+        Verb::Diff { expect, offline } => {
             let options = Options { expect, offline };
-            diff(machine, &within, locket.as_ref(), &options, out).await
+            diff(machine, &within, &options, out).await
         }
-        Verb::Status {
-            locket,
-            watch,
-            long,
-        } => {
+        Verb::Status { watch, long } => {
             let shown = Shown { long, watch };
-            status(machine, &within, locket.as_ref(), shown, out).await
+            status(machine, &within, shown, out).await
         }
         Verb::Logs {
             host,
@@ -230,13 +216,13 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
             follow,
         } => {
             let query = Query {
-                host: host.host,
+                host,
                 component,
                 since,
                 until,
                 follow,
             };
-            watch::logs(machine, &within, host.locket.as_ref(), &query, out).await
+            watch::logs(machine, &within, &query, out).await
         }
         Verb::Run {
             recover,
@@ -261,44 +247,6 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
         Verb::Key {
             action: KeyAction::Secret { host, name },
         } => key::secret(machine, &within, &host, &name, out).await,
-    }
-}
-
-/// A host as named on the command line: `[LOCKET/]HOST`. The locket is needed where the files
-/// declare several lockets.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HostRef {
-    /// The locket, or `None` for the only locket the directory declares.
-    pub locket: Option<Name>,
-    /// The host.
-    pub host: Name,
-}
-
-impl std::str::FromStr for HostRef {
-    type Err = identity::Error;
-
-    /// Parses `[LOCKET/]HOST`.
-    fn from_str(text: &str) -> Result<HostRef, identity::Error> {
-        Ok(match text.split_once('/') {
-            Some((locket, host)) => HostRef {
-                locket: Some(locket.parse()?),
-                host: host.parse()?,
-            },
-            None => HostRef {
-                locket: None,
-                host: text.parse()?,
-            },
-        })
-    }
-}
-
-impl fmt::Display for HostRef {
-    /// Writes `[LOCKET/]HOST`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.locket {
-            Some(locket) => write!(f, "{locket}/{}", self.host),
-            None => write!(f, "{}", self.host),
-        }
     }
 }
 
@@ -357,9 +305,9 @@ impl From<&anyhow::Error> for Exit {
 mod tests {
     use std::assert_matches;
 
-    use schema::test::{CLOUD, LOCKET};
+    use schema::test::CLOUD;
 
-    use super::{Ended, Exit, HostRef};
+    use super::{Ended, Exit};
 
     #[test]
     fn exit_codes_are_0_1_2_75_130() {
@@ -378,23 +326,5 @@ mod tests {
         let ended = [Ended::Exited(7), Ended::Signaled(15)];
         let codes = ended.map(|ended| u8::from(Exit::Program(ended)));
         assert_eq!(codes, [7, 143]);
-    }
-
-    #[test]
-    fn a_host_ref_is_an_optional_locket_and_a_host() {
-        let named = HostRef {
-            locket: Some(LOCKET),
-            host: CLOUD,
-        };
-        let alone = HostRef {
-            locket: None,
-            host: CLOUD,
-        };
-        assert_eq!("test/cloud".parse::<HostRef>().ok(), Some(named));
-        assert_eq!("cloud".parse::<HostRef>().ok(), Some(alone));
-        assert_matches!(
-            "Test/cloud".parse::<HostRef>(),
-            Err(identity::Error::Value { .. })
-        );
     }
 }

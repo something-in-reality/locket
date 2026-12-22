@@ -259,7 +259,7 @@ version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae67d5c03ee972c101a1d8db3ddbf8a9c819ad1ea9d6fd9cd385605547b60edb"
 dependencies = [
- "nix 0.31.4",
+ "nix",
  "rand",
 ]
 
@@ -501,6 +501,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bf88ba1141d185c399bee5288d850d63b8369520c1eafc32a0430b5b6c287bf4"
 dependencies = [
  "tinyvec",
+]
+
+[[package]]
+name = "builder"
+version = "2.0.0"
+dependencies = [
+ "futures",
+ "locket",
+ "system",
+ "thiserror 2.0.21",
+ "wasip3",
+ "wit-bindgen",
+ "zeroize",
 ]
 
 [[package]]
@@ -3546,19 +3559,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nix"
-version = "2.0.0"
-dependencies = [
- "futures",
- "locket",
- "system",
- "thiserror 2.0.21",
- "wasip3",
- "wit-bindgen",
- "zeroize",
-]
-
-[[package]]
 name = "nix-darwin"
 version = "2.0.0"
 dependencies = [
@@ -3819,7 +3819,7 @@ dependencies = [
  "humantime",
  "hyper",
  "itertools 0.15.0",
- "nix 0.31.4",
+ "nix",
  "parking_lot",
  "percent-encoding",
  "quick-xml 0.41.0",
@@ -4695,7 +4695,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3aec6cb630dbe85d72ffd7bcd95f07e1bd69f9f270ee8adfa1afe443a6331438"
 dependencies = [
  "log",
- "nix 0.31.4",
+ "nix",
  "ssh-encoding",
  "windows-sys 0.61.2",
 ]

@@ -407,14 +407,15 @@ fn open() -> Open {
     }
 }
 
-// No files seal an item to an app, so the test signs a declaration that seals one to `probe` on
-// `cloud`, and asks each component that might open it.
+// No files seal an item to an app, or place an app on two hosts, so the test signs a declaration
+// that seals one to `probe` on `cloud` and places it on `guest` too, and asks each component that
+// might open it.
 #[test]
 fn an_item_sealed_by_a_declaration_alone_opens_only_for_its_component_on_its_host() {
     each_seed(async || {
         let mut placed = locket();
-        placed.apps.insert(PROBE, app([CLOUD, GUEST], []));
-        placed.apps.insert(OTHER, app([CLOUD], []));
+        placed.apps.insert(PROBE, app(CLOUD, []));
+        placed.apps.insert(OTHER, app(CLOUD, []));
         let opens = probing(&format!("\"key/open\" = [\"{ITEM}\"]"));
         let sim = Sim::builder(placed)
             .app("github:test/probe", "probe", &opens)
@@ -428,6 +429,7 @@ fn an_item_sealed_by_a_declaration_alone_opens_only_for_its_component_on_its_hos
             let probe = declaration.components.get_mut(&PROBE).expect("the probe");
             let item = Item(BTreeMap::from([(CLOUD, sealed)]));
             probe.sealed.insert(ITEM.to_owned(), item);
+            probe.hosts.push(GUEST);
         });
         let serial = handed.envelope.serial;
         let operator = sim.operator();

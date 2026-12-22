@@ -13,7 +13,6 @@ const FULL: &str = "No space left on device";
 
 /// `locket status`.
 const STATUS: Verb = Verb::Status {
-    locket: None,
     long: false,
     watch: false,
 };

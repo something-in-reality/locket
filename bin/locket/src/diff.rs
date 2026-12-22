@@ -51,7 +51,6 @@ pub(crate) struct Options {
 pub(crate) async fn diff(
     machine: &Machine,
     within: &Within,
-    locket: Option<&Name>,
     options: &Options,
     out: &mut (dyn Write + Send),
 ) -> Result<Exit> {
@@ -65,11 +64,14 @@ pub(crate) async fn diff(
         None => Expectations::default(),
     };
     let root = key::read(machine)?;
-    let prepared = Prepared::read(&root, within, locket, machine).await?;
-    let operator = Operator::new(&root, Address::from(&prepared.directory.locket), machine);
+    let prepared = Prepared::read(&root, within, machine).await?;
+    let operator = Operator::new(
+        &root,
+        Address::from(&prepared.directory.files.locket),
+        machine,
+    );
     let kept = operator.observed()?;
-    let evaluated = prepared.printed.hosts.get(&prepared.directory.locket.name);
-    let evaluated = evaluated.into_iter().flat_map(BTreeMap::values);
+    let evaluated = prepared.printed.hosts.values();
     let mut systems: BTreeSet<StorePath> =
         (evaluated.map(|host| host.system.derivation.clone())).collect();
     // What a system boots only adds restarts to the diff, which says where it is not known.
@@ -81,7 +83,7 @@ pub(crate) async fn diff(
     } else {
         let local = operator.kernel(prepared.command.clone()).await?;
         let observed = Observed::read(&operator, &local).await?;
-        let accounts = manifest::accounts(&prepared.directory.locket);
+        let accounts = manifest::accounts(&prepared.directory.files.locket);
         let providers = Providers {
             kernel: &local.kernel,
             command: &prepared.command,

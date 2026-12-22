@@ -20,22 +20,6 @@ pub const HOSTS: [Name; 3] = [LAPTOP, GUEST, CLOUD];
 /// The `component.toml` of an app that configures only its memory.
 pub const PLAIN: &str = "memory = \"64 MiB\"\n";
 
-/// The `component.toml` of the guest `run`, connected for its directory.
-pub const RUNS: &str = r#"
-memory = "64 MiB"
-
-[connect]
-"filesystem/preopens" = ["/state"]
-"#;
-
-/// The `component.toml` of the guest `verifier`, connected to `prover`.
-pub const VERIFIES: &str = r#"
-memory = "64 MiB"
-
-[connect]
-"prover/prover" = ["*"]
-"#;
-
 /// The flake of the guest `probe`, which calls each import that a connection limits.
 pub const PROBE: &str = "github:test/probe";
 
@@ -56,34 +40,27 @@ pub fn placed(component: &str, host: Name) -> Placement {
 }
 
 /// Returns the `component.toml` of the guest `probe`, connected as `connect`, the lines of its
-/// `[connect]` table, says. It lists each other import of locket's with no name.
+/// `[connect]` table, says, beside what is its own. It lists each other import of locket's whose
+/// calls take a name with none.
 #[must_use]
 pub fn probing(connect: &str) -> String {
-    let imports = [
-        "database/read",
-        "database/write",
-        "key/derive",
-        "key/open",
-        "key/token",
-    ];
+    let imports = ["database/read", "database/write", "key/token"];
     let unused = imports.map(|import| format!("\"{import}\" = "));
     let unused = unused.iter().filter(|line| !connect.contains(&**line));
     let unused: String = unused.map(|line| format!("{line}[]\n")).collect();
     format!("{PLAIN}\n[connect]\n{unused}{connect}\n")
 }
 
-/// Returns `locket` with each app of `apps`, given as its name and its hosts.
+/// Returns `locket` with each app of `apps`, given as its name and its host.
 ///
 /// # Panics
 ///
 /// Panics if an app's name is not a name.
 #[must_use]
-pub fn with_apps(mut locket: Locket, apps: &[(&str, &[Name])]) -> Locket {
-    for (name, hosts) in apps {
+pub fn with_apps(mut locket: Locket, apps: &[(&str, Name)]) -> Locket {
+    for (name, host) in apps {
         let name = name.parse().expect("an app's name");
-        locket
-            .apps
-            .insert(name, crate::app(hosts.iter().cloned(), []));
+        locket.apps.insert(name, crate::app(host.clone(), []));
     }
     locket
 }
@@ -142,7 +119,6 @@ pub fn newer() -> Boot {
 #[must_use]
 pub fn diff() -> Verb {
     Verb::Diff {
-        locket: None,
         expect: None,
         offline: false,
     }
@@ -151,10 +127,7 @@ pub fn diff() -> Verb {
 /// Returns `locket deploy --yes`.
 #[must_use]
 pub fn deploy() -> Verb {
-    Verb::Deploy {
-        locket: None,
-        yes: true,
-    }
+    Verb::Deploy { yes: true }
 }
 
 /// Returns the canonical locket with its edge, `cloud`, on a machine that a person installs.
@@ -174,10 +147,10 @@ pub fn installed() -> Locket {
 #[must_use]
 pub fn guested() -> Locket {
     let mut locket = crate::locket();
-    let mut vm = crate::host(Platform::Aarch64Linux, []);
-    vm.guest = Some(crate::guest(json!({
+    let mut vm = crate::host(Platform::Aarch64Linux);
+    vm.machine = Some(crate::machine(json!({ "hypervisor": {
         "host": "laptop", "memory": "4GiB", "disk": "20GiB",
-    })));
+    }})));
     locket.hosts.insert(VM, vm);
     locket
 }

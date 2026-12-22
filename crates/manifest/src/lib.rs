@@ -1,12 +1,11 @@
 //! A locket's directory as types, and the declaration computed from it.
 //!
-//! Nix evaluates the directory once, into [`Printed`]: each [`Locket`], whose shape locket's
+//! Nix evaluates the directory once, into [`Printed`]: the [`Locket`], whose shape locket's
 //! options have checked, and each host and app as they evaluate. [`Files`] adds the sealed
 //! files, and [`Definition::read`] each component's world and
 //! `component.toml`; [`Manifest`] computes from them, as pure functions that return an [`Error`]
 //! for what spans files or the world:
 //!
-//! - [`apps`]: the platform each app is built on.
 //! - [`command`]: the components the operator's kernel runs.
 //! - [`Manifest::secrets`]: the sealed files each host reads.
 //! - [`Manifest::declare`]: the declaration, with the machines and buckets each vendor provides.
@@ -39,44 +38,41 @@ mod secrets;
 pub mod test;
 
 pub use component::{Class, Component, Definition, Place, Runs};
-pub use connect::{Connect, Import, Missing, Unconnectable};
-pub use declare::{Declared, apps, command, copier};
+pub use connect::{Import, Unconnectable};
+pub use declare::{Declared, command, copier};
 pub use error::{Error, Need};
 pub use evaluated::{Bucket, Evaluation, Flake, Input, Printed, Record, Sealed, System};
 pub use files::{Account, Files, accounts};
 pub use host_file::HostFile;
-pub use locket::{App, BucketOptions, Guest, Host, Locket, Part, Provided, Role, Vendored};
+pub use locket::{App, At, Host, Locket, Machine, Part};
 pub use records::{Addressed, Pending};
 pub use schema::UserName;
 pub use secret::{SecretFile, SecretName};
 pub use secrets::{Note, Secret, Source};
 
-/// The locket `locket` of `files`, with its hosts as nix printed them (`printed`), its apps as nix
-/// built them (`apps`), and the definition of each component of locket's release (`release`).
+/// The locket of `files`, with its hosts as nix printed them (`printed`), its apps as nix built them
+/// (`apps`), and the definition of each component of locket's release (`release`).
 /// Its methods compute the decisions specified by the files.
 #[derive(Debug, Clone, Copy)]
 pub struct Manifest<'a> {
     files: &'a Files,
-    locket: &'a Locket,
     release: &'a BTreeMap<Name, Definition>,
     printed: &'a Printed,
     apps: &'a BTreeMap<Name, Flake>,
 }
 
 impl<'a> Manifest<'a> {
-    /// Creates the manifest of the locket `locket` of `files`, with its hosts from `printed`, its
-    /// apps from `apps`, and the definition of each component of locket's release from `release`.
+    /// Creates the manifest of the locket of `files`, with its hosts from `printed`, its apps from
+    /// `apps`, and the definition of each component of locket's release from `release`.
     #[must_use]
     pub fn new(
         files: &'a Files,
-        locket: &'a Locket,
         release: &'a BTreeMap<Name, Definition>,
         printed: &'a Printed,
         apps: &'a BTreeMap<Name, Flake>,
     ) -> Manifest<'a> {
         Manifest {
             files,
-            locket,
             release,
             printed,
             apps,

@@ -8,8 +8,7 @@
 #   component.sh packages <crate>[#<name>]...
 #       Prints cargo's `-p` of the package of each crate directory, by its path:
 #       `-p path+file://<directory>[#<name>]`, the name being the directory's own where none is
-#       given. A path names the workspace's package where a crate of the registry has its name,
-#       as `nix`.
+#       given. A path names the workspace's package where a crate of the registry has its name.
 #   component.sh layout <built> <name> <crate> <into>
 #       Lays out the package `name` of the crate directory `crate`, built for wasm32-wasip3 into the
 #       directory `built`, at `into`: `component.wasm`, and the crate's `world.wit` and its

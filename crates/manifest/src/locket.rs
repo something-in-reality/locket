@@ -1,19 +1,22 @@
-//! A locket's file, `locket.nix` or a chain's `chain/<name>.nix`, as nix evaluates it.
+//! A locket as its files configure it: `locket.nix`, each host's `hosts/<host>.nix` and each vendor's
+//! `accounts/<vendor>.nix`, which nix evaluates as one.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
-use bytesize::ByteSize;
 use identity::{Credential, Names, RelayUrl, Root, Seed};
 use schema::declaration::Platform;
 use schema::{Hostname, Name, ParseError};
 use serde::{Deserialize, Serialize};
 use serde_with::{DeserializeFromStr, DisplayFromStr, SerializeDisplay, serde_as};
 
-use crate::{Connect, Error, Import, UserName};
+use crate::UserName;
 
-/// A locket's file as nix evaluates it with locket's options, which have checked its shape.
+/// The options of a vendor, which only its provider reads, by name.
+type Options = serde_json::Map<String, serde_json::Value>;
+
+/// A locket's files as nix evaluates them with locket's options, which have checked their shape.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Locket {
@@ -21,9 +24,12 @@ pub struct Locket {
     pub name: Name,
     /// The hostname at which the locket's relay is served, or `None` to use only iroh's.
     pub relay: Option<Hostname>,
-    /// The bucket in which the database keeps bodies, or `None` for the disk of each host with
-    /// the role `database` or `replica`.
-    pub bucket: Option<Vendored<BucketOptions>>,
+    /// The host that makes what is declared: builds, machines and accounts.
+    pub builder: Option<Name>,
+    /// The host that keeps the locket's events.
+    pub database: Option<Name>,
+    /// The host that faces the internet.
+    pub edge: Option<Name>,
     /// Each host, by name.
     pub hosts: BTreeMap<Name, Host>,
     /// Each app, by name.
@@ -40,154 +46,81 @@ pub struct Host {
     /// The nix system the host runs.
     #[serde_as(as = "DisplayFromStr")]
     pub platform: Platform,
-    /// The vendor whose provider creates the host's machine, with its options, or `None` for a
-    /// machine a person installs or a guest.
-    pub machine: Option<Vendored<Provided>>,
-    /// The Mac whose hypervisor runs the host, with the guest's memory and disk, or `None` for a
-    /// host of its own machine.
-    pub guest: Option<Guest>,
-    /// The host's roles.
-    pub roles: BTreeSet<Role>,
-    /// The platforms the host builds where it has the role `builder`: its own, unless the file
-    /// configures others.
-    #[serde_as(as = "BTreeSet<DisplayFromStr>")]
-    pub builds: BTreeSet<Platform>,
+    /// What makes the host's machine, or `None` for a machine a person installs.
+    pub machine: Option<Machine>,
     /// The parts the host's system is composed of.
     pub modules: Vec<Part>,
     /// The host's users, each `users/<user>/`.
     pub users: Vec<UserName>,
 }
 
-/// One vendor's options, written `{ <vendor> = { … }; }`: a host's machine, or the locket's
-/// bucket.
+/// What makes a host's machine, written `{ <vendor> = { … }; }`: a vendor, and the vendor's
+/// options.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(
-    try_from = "BTreeMap<Name, T>",
-    into = "BTreeMap<Name, T>",
-    bound(serialize = "T: Clone + Serialize")
-)]
-pub struct Vendored<T> {
+#[serde(try_from = "BTreeMap<Name, Options>", into = "BTreeMap<Name, Options>")]
+pub struct Machine {
     /// The vendor, whose provider is the component of its name.
     pub vendor: Name,
-    /// The vendor's options.
-    pub options: T,
+    /// Where the vendor makes the machine.
+    pub at: At,
+    /// The vendor's other options.
+    pub settings: Options,
 }
 
-impl<T> TryFrom<BTreeMap<Name, T>> for Vendored<T> {
+/// Where a vendor makes a machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum At {
+    /// In an account of the vendor, the option `account`.
+    Account(String),
+    /// On a host of the locket, the option `host`.
+    Host(Name),
+}
+
+impl TryFrom<BTreeMap<Name, Options>> for Machine {
     type Error = ParseError;
 
-    /// Returns the one vendor's options of `vendors`.
+    /// Returns the machine that the one vendor of `vendors` makes.
     ///
     /// # Errors
     ///
-    /// Returns [`ParseError`] unless `vendors` has exactly one vendor.
-    fn try_from(vendors: BTreeMap<Name, T>) -> Result<Vendored<T>, ParseError> {
-        let names = vendors
-            .keys()
-            .map(Name::as_str)
-            .collect::<Vec<_>>()
-            .join(", ");
-        let refused = ParseError::new("vendors: exactly one", names);
-        let mut vendors = vendors.into_iter();
-        match (vendors.next(), vendors.next()) {
-            (Some((vendor, options)), None) => Ok(Vendored { vendor, options }),
-            _ => Err(refused),
-        }
-    }
-}
-
-impl<T> From<Vendored<T>> for BTreeMap<Name, T> {
-    fn from(vendored: Vendored<T>) -> BTreeMap<Name, T> {
-        BTreeMap::from([(vendored.vendor, vendored.options)])
-    }
-}
-
-/// A guest of a Mac, `hosts.<host>.guest`: the Mac, and the guest's memory and disk, which the
-/// Mac's own configuration lists and its hypervisor creates and runs. Its home and sound are the
-/// hypervisor's defaults.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Guest {
-    /// The Mac of the locket whose hypervisor runs the guest.
-    pub host: Name,
-    /// The guest's memory, written in a binary unit: `12GiB`.
-    #[serde(with = "size")]
-    pub memory: ByteSize,
-    /// The size of the guest's disk, written in a binary unit: `100GiB`.
-    #[serde(with = "size")]
-    pub disk: ByteSize,
-}
-
-/// A size as nix or `component.toml` writes it, `12GiB` or `64 MiB`, which is written back as its
-/// number of bytes, the form that reads back exactly.
-pub(crate) mod size {
-    use bytesize::ByteSize;
-    use schema::ParseError;
-    use serde::de::Error as _;
-    use serde::{Deserialize as _, Deserializer, Serializer};
-
-    /// Reads a size, such as `12GiB`, `64 MiB` or `12884901888`.
-    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<ByteSize, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        text.parse()
-            .map_err(|_| D::Error::custom(ParseError::new("size, as `64 MiB`", text)))
-    }
-
-    /// Writes `size` as its number of bytes.
-    pub(super) fn serialize<S: Serializer>(
-        size: &ByteSize,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(&size.as_u64())
-    }
-}
-
-/// A provider's machine: the account it is created in, and the vendor's other options, its
-/// settings.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Provided {
-    /// The account of `accounts.<vendor>` the machine is created in.
-    pub account: String,
-    /// The vendor's other options.
-    #[serde(flatten)]
-    pub settings: serde_json::Map<String, serde_json::Value>,
-}
-
-/// A bucket's options: the account it is created in, and its name.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BucketOptions {
-    /// The vendor's account in which the bucket is created.
-    pub account: String,
-    /// The bucket's name in the locket.
-    pub bucket: String,
-}
-
-/// The function of a host in the locket.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Role {
-    /// The host is the database's primary, which one host is.
-    Database,
-    /// The host follows the database's primary, keeps a copy of it that never blocks a write,
-    /// and can be declared the primary in its place.
-    Replica,
-    /// The host realises the derivations of its platform.
-    Builder,
-    /// The host is reachable from the internet and serves the locket's hostnames.
-    Edge,
-}
-
-impl fmt::Display for Role {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Role::Database => "database",
-            Role::Replica => "replica",
-            Role::Builder => "builder",
-            Role::Edge => "edge",
+    /// Returns [`ParseError`] unless `vendors` has exactly one vendor, whose options have either an
+    /// `account` or a `host`.
+    fn try_from(vendors: BTreeMap<Name, Options>) -> Result<Machine, ParseError> {
+        let refused = || {
+            let options = serde_json::to_string(&vendors).unwrap_or_default();
+            ParseError::new("machine: one vendor, with its `account` or `host`", options)
+        };
+        let mut entries = vendors.iter();
+        let (Some((vendor, options)), None) = (entries.next(), entries.next()) else {
+            return Err(refused());
+        };
+        let mut settings = options.clone();
+        let named = ["account", "host"].map(|option| match settings.remove(option) {
+            Some(serde_json::Value::String(name)) => Some(name),
+            _ => None,
+        });
+        let at = match named {
+            [Some(account), None] => At::Account(account),
+            [None, Some(host)] => At::Host(host.parse().map_err(|_| refused())?),
+            _ => return Err(refused()),
+        };
+        Ok(Machine {
+            vendor: vendor.clone(),
+            at,
+            settings,
         })
+    }
+}
+
+impl From<Machine> for BTreeMap<Name, Options> {
+    fn from(machine: Machine) -> BTreeMap<Name, Options> {
+        let mut options = machine.settings;
+        let (option, name) = match machine.at {
+            At::Account(account) => ("account", account),
+            At::Host(host) => ("host", host.to_string()),
+        };
+        options.insert(option.to_owned(), name.into());
+        BTreeMap::from([(machine.vendor, options)])
     }
 }
 
@@ -237,16 +170,14 @@ impl fmt::Display for Part {
     }
 }
 
-/// An app, `apps.<app>`: the flake input of its name, placed on hosts.
+/// An app, `apps.<app>`: the flake input of its name, on a host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct App {
-    /// The hosts the app runs on, with one instance on each.
-    pub hosts: Vec<Name>,
+    /// The host the app runs on.
+    pub host: Name,
     /// The hostnames the app serves.
     pub hostnames: Vec<Hostname>,
-    /// What the app is connected to: each interface it may call, and with which names.
-    pub connect: BTreeMap<Import, Connect>,
 }
 
 impl Locket {
@@ -257,8 +188,8 @@ impl Locket {
     }
 
     /// Returns the credential of the host `host`, derived from the root key `root`, with the
-    /// locket's relay: the credential a provider or a guest's hypervisor writes into the disk it
-    /// creates, and `locket key credential` writes for a machine a person installs.
+    /// locket's relay: the credential written into the disk of a machine as it is made, and that
+    /// `locket key credential` writes for a machine a person installs.
     #[must_use]
     pub fn credential(&self, root: &Seed<Root>, host: &Name) -> Credential<identity::Host> {
         let names = Names {
@@ -268,37 +199,28 @@ impl Locket {
         Credential::new(root, names, self.relay_url())
     }
 
-    /// Returns the names of the hosts with the role `role`.
-    pub fn with(&self, role: Role) -> impl Iterator<Item = &Name> {
-        let hosts = self.hosts.iter();
-        hosts
-            .filter(move |(_, host)| host.roles.contains(&role))
-            .map(|(name, _)| name)
-    }
-
-    /// Returns the Mac that runs `guest`, the machine of the host `host`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Unhosted`] if the guest's host is not a Mac of the locket.
-    pub(crate) fn mac(&self, host: &Name, guest: &Guest) -> Result<&Name, Error> {
-        let mac = self.hosts.get_key_value(&guest.host);
-        let mac = mac.filter(|(_, mac)| mac.platform == Platform::Aarch64Darwin);
-        let unhosted = || Error::Unhosted {
-            guest: host.clone(),
-            host: guest.host.clone(),
-        };
-        mac.map(|(name, _)| name).ok_or_else(unhosted)
+    /// Returns the Mac whose hypervisor runs the host `host`, or `None` for a host that is not a
+    /// guest.
+    #[must_use]
+    pub fn mac(&self, host: &Name) -> Option<&Name> {
+        match &self.hosts.get(host)?.machine.as_ref()?.at {
+            At::Host(mac) => Some(mac),
+            At::Account(_) => None,
+        }
     }
 
     /// Returns each guest of the Mac `mac`, by name.
     pub fn guests<'a>(&'a self, mac: &'a Name) -> impl Iterator<Item = &'a Name> + 'a {
-        let guest = |(_, host): &(&'a Name, &'a Host)| {
-            (host.guest.as_ref()).is_some_and(|guest| guest.host == *mac)
-        };
-        self.hosts.iter().filter(guest).map(|(name, _)| name)
+        let hosts = self.hosts.keys();
+        hosts.filter(move |host| self.mac(host) == Some(mac))
     }
 }
+
+/// The component that makes what is declared, by the name the locket's file gives its host.
+pub(crate) const BUILDER: Name = Name::from_static("builder");
+
+/// The component that faces the internet, by the name the locket's file gives its host.
+pub(crate) const EDGE: Name = Name::from_static("edge");
 
 /// Returns the URL of the relay served at `hostname`.
 pub(crate) fn relay(hostname: &Hostname) -> RelayUrl {
@@ -309,7 +231,8 @@ pub(crate) fn relay(hostname: &Hostname) -> RelayUrl {
 
 #[cfg(test)]
 mod tests {
-    use bytesize::ByteSize;
+    use std::assert_matches;
+
     use schema::Name;
     use serde_json::json;
 
@@ -332,30 +255,27 @@ mod tests {
     }
 
     #[test]
-    fn a_machine_is_a_vendors_account_and_other_options() {
-        let printed = json!({
-            "google-cloud": { "account": "acme", "zone": "australia-southeast1-b" },
-        });
-        let provided: Vendored<Provided> = serde_json::from_value(printed.clone()).expect("read");
-        assert_eq!(provided.vendor, "google-cloud");
-        assert_eq!(provided.options.account, "acme");
-        let settings: Vec<&String> = provided.options.settings.keys().collect();
-        assert_eq!(settings, ["zone"]);
-        assert_eq!(serde_json::to_value(&provided).expect("written"), printed);
-    }
-
-    #[test]
-    fn a_guests_sizes_are_read_in_a_binary_unit_and_read_back_as_written() {
-        let printed = json!({ "host": "laptop", "memory": "12GiB", "disk": "100GiB" });
-        let guest: Guest = serde_json::from_value(printed).expect("read");
-        let expected = Guest {
-            host: Name::from_static("laptop"),
-            memory: ByteSize::gib(12),
-            disk: ByteSize::gib(100),
-        };
-        assert_eq!(guest, expected);
-        let written = serde_json::to_value(&guest).expect("written");
-        let read: Guest = serde_json::from_value(written).expect("read back");
-        assert_eq!(read, guest);
+    fn a_machine_is_made_by_one_vendor_in_an_account_or_on_a_host() {
+        let account = json!({ "google-cloud": { "account": "acme", "disk": "50GiB" } });
+        let host = json!({ "hypervisor": { "host": "laptop", "memory": "12GiB" } });
+        let at = [
+            At::Account("acme".to_owned()),
+            At::Host(Name::from_static("laptop")),
+        ];
+        for ((printed, at), setting) in [account, host].into_iter().zip(at).zip(["disk", "memory"])
+        {
+            let machine: Machine = serde_json::from_value(printed.clone()).expect("read");
+            assert_eq!(machine.at, at);
+            assert_eq!(machine.settings.keys().collect::<Vec<_>>(), [setting]);
+            assert_eq!(serde_json::to_value(&machine).expect("written"), printed);
+        }
+        for refused in [
+            json!({}),
+            json!({ "hypervisor": { "memory": "12GiB" } }),
+            json!({ "hypervisor": { "host": "laptop", "account": "acme" } }),
+            json!({ "hypervisor": { "host": "laptop" }, "google-cloud": { "account": "acme" } }),
+        ] {
+            assert_matches!(serde_json::from_value::<Machine>(refused), Err(_));
+        }
     }
 }
