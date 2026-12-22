@@ -226,7 +226,7 @@ impl Change {
         };
         let opened = signed.open(&seed.id());
         let mut declaration = opened.context("failed to read the running declaration")?;
-        simulation::connect(&mut declaration, acme);
+        simulation::point(&mut declaration, acme);
         Ok(Some(declaration))
     }
 

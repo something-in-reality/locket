@@ -52,7 +52,7 @@ pub fn release(from: &Path, to: &Path, acme: &Directory) -> Result<()> {
             symlink(&fs_err::canonicalize(from.join(file))?, &to.join(file))?;
         }
         let text = fs_err::read_to_string(from.join(manifest::Component::FILE))?;
-        let text = connected(&text, acme).map_err(|source| Error::Release {
+        let text = pointed(&text, acme).map_err(|source| Error::Release {
             component: name,
             source: Box::new(source),
         })?;
@@ -67,7 +67,7 @@ pub fn release(from: &Path, to: &Path, acme: &Directory) -> Result<()> {
 /// # Errors
 ///
 /// Returns TOML's error if `text` is not TOML.
-fn connected(text: &str, acme: &Directory) -> Result<String, toml::de::Error> {
+fn pointed(text: &str, acme: &Directory) -> Result<String, toml::de::Error> {
     let mut table: Table = text.parse()?;
     let settings = table.get_mut("settings").and_then(Value::as_table_mut);
     if let Some(settings) = settings
@@ -80,9 +80,9 @@ fn connected(text: &str, acme: &Directory) -> Result<String, toml::de::Error> {
     Ok(table.to_string())
 }
 
-/// Connects the component of `declaration` with the settings `directory` and `roots` to the
-/// stand-in `acme`, as [`release`] connects the release's.
-pub fn connect(declaration: &mut Declaration, acme: &Directory) {
+/// Points the component of `declaration` with the settings `directory` and `roots` at the stand-in
+/// `acme`, as [`release`] points the release's.
+pub fn point(declaration: &mut Declaration, acme: &Directory) {
     for component in declaration.components.values_mut() {
         let settings = &mut component.instance.settings;
         if settings.contains_key(DIRECTORY) && settings.contains_key(ROOTS) {
@@ -102,12 +102,12 @@ mod tests {
     use crate::acme::First;
 
     #[test]
-    fn only_the_component_that_orders_certificates_is_connected_to_the_stand_in() {
+    fn only_the_component_that_orders_certificates_is_pointed_at_the_stand_in() {
         let epoch = Duration::from_secs(1_767_225_600);
         let acme = Directory::new(First::Lasting, &root(1), epoch);
         let orders = "[settings]\ndirectory = \"https://a\"\nport = \"1\"\nroots = \"\"\n";
-        let connected = |text| connected(text, &acme).expect("TOML").parse::<Table>();
-        let edited = connected(orders).expect("TOML");
+        let pointed = |text| pointed(text, &acme).expect("TOML").parse::<Table>();
+        let edited = pointed(orders).expect("TOML");
         let expected = Table::from_iter([
             (DIRECTORY.to_owned(), acme::url("directory").into()),
             ("port".to_owned(), "1".into()),
@@ -115,6 +115,6 @@ mod tests {
         ]);
         assert_eq!(edited["settings"].as_table(), Some(&expected));
         let other = "[settings]\ndirectory = \"/srv\"\n";
-        assert_eq!(connected(other), other.parse::<Table>());
+        assert_eq!(pointed(other), other.parse::<Table>());
     }
 }

@@ -37,6 +37,6 @@ pub use internet::{Dns, Net, Reach, SERVICES, Vendors};
 pub use machine::Machine;
 pub use nix::{Boot, Files, Nix};
 pub use programs::Programs;
-pub use release::{components, connect, release};
+pub use release::{components, point, release};
 pub use runtime::run;
 pub use tasks::Tasks;

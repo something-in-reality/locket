@@ -549,8 +549,8 @@ when interrupted; `ssh` exits with the remote command's status.
   the CA issues it*, a host that did not respond is warned about, and an app that is not built on the
   machine does not run its code. A diff evaluates only the files, since the running declaration needs
   no nix; what the old and the new systems boot, which decides whether a host restarts, comes from
-  their derivations, read by one `nix derivation show`. A stand-in that is kinder than its vendor makes a diff lie, so a rule
-  the vendor documents is one the stand-in has.
+  their derivations, read by one `nix derivation show`. A stand-in that is kinder than its vendor
+  makes a diff lie, so a rule the vendor documents is one the stand-in has.
 - The plan a person consents to is the providers' own, asked again by `deploy`: a provider applies
   only the exact change it plans again from the vendor's answers. A diff computes that plan too, and
   warns where the run's differs, which only a mistake of a stand-in causes.
