@@ -10,19 +10,50 @@
 //! and a stand-in connected in its place is held to the same names.
 //!
 //! An interface whose calls are limited takes the limited name as the first argument of each of
-//! its functions: the topic of `locket:database/write`, the name of `locket:key/derive`, the
-//! authority of a request of `wasi:http/client`. An interface whose calls take no name is connected
-//! for `*`, every call. One rule thus covers every interface.
+//! its functions, such as the topic of `locket:database/write` and the name of
+//! `locket:key/derive`. Three of WASI's have a name of another kind: `wasi:http/client` the
+//! [`authority`] of the request, `wasi:filesystem/preopens` the directory ([`STATE`] or [`ROOT`]),
+//! and `wasi:sockets` none. An interface whose calls take no name is connected for `*`, every
+//! call. One rule thus covers every interface.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 
+use http::uri::Authority;
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
 use crate::{Interface, Name, ParseError};
+
+/// The name of `wasi:filesystem/preopens` for the component's own directory, which its host
+/// persists.
+pub const STATE: &str = "/state";
+
+/// The name of `wasi:filesystem/preopens` for every file of the host.
+pub const ROOT: &str = "/";
+
+/// Returns the name of a request over `https` to `authority`, as a connection of
+/// `wasi:http/client` lists it: its host in lowercase, then its port unless that is 443.
+///
+/// # Examples
+///
+/// ```
+/// use schema::connection::authority;
+///
+/// assert_eq!(authority(&"API.example.org:443".parse()?), "api.example.org");
+/// assert_eq!(authority(&"api.example.org:8443".parse()?), "api.example.org:8443");
+/// # Ok::<(), http::uri::InvalidUri>(())
+/// ```
+#[must_use]
+pub fn authority(authority: &Authority) -> String {
+    let host = authority.host().to_ascii_lowercase();
+    match authority.port_u16() {
+        None | Some(443) => host,
+        Some(port) => format!("{host}:{port}"),
+    }
+}
 
 /// Who makes a call, as the kernel that delivers it has verified.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
@@ -83,6 +114,34 @@ impl Names {
             None => name == self.0,
         }
     }
+
+    /// Returns whether each name that `others` contain is one of the names.
+    #[must_use]
+    pub fn cover(&self, others: &Names) -> bool {
+        match (self.0.strip_suffix('*'), others.0.strip_suffix('*')) {
+            (Some(prefix), Some(others)) => others.starts_with(prefix),
+            (None, Some(_)) => false,
+            (_, None) => self.contain(&others.0),
+        }
+    }
+
+    /// Returns the one name, or `None` for the names with a prefix.
+    #[must_use]
+    pub fn one(&self) -> Option<&str> {
+        (!self.0.ends_with('*')).then_some(&*self.0)
+    }
+
+    /// Returns `name` as the names that are it alone.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseError`] for an empty name, or one with a `*`.
+    pub fn only(name: &str) -> Result<Names, ParseError> {
+        match name.parse::<Names>() {
+            Ok(names) if names.one().is_some() => Ok(names),
+            _ => Err(ParseError::new("a name without `*`", name)),
+        }
+    }
 }
 
 impl fmt::Display for Names {
@@ -122,7 +181,7 @@ impl Schema for Names {
 pub struct Connections(pub BTreeMap<Interface, BTreeMap<Name, Vec<Names>>>);
 
 /// Why a call is refused.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 pub enum Refused {
     /// The caller has no connection of the interface to the component.
     #[error("`{interface}` is not connected to `{target}`")]
@@ -166,6 +225,30 @@ impl Connections {
         self
     }
 
+    /// Returns each component to which `interface` is connected, with the names.
+    fn connected(&self, interface: &Interface) -> Option<&BTreeMap<Name, Vec<Names>>> {
+        let mut connections = self.0.iter();
+        let connected = connections.find(|(connected, _)| connected.serves(interface));
+        connected.map(|(_, targets)| targets)
+    }
+
+    /// Returns the component that answers `interface`, or `None` unless it is connected to one
+    /// alone.
+    #[must_use]
+    pub fn target(&self, interface: &Interface) -> Option<&Name> {
+        let mut targets = self.connected(interface)?.keys();
+        targets.next().filter(|_| targets.next().is_none())
+    }
+
+    /// Returns the names with which `interface` may be called of the component `target`, or none
+    /// if it is not connected to it.
+    #[must_use]
+    pub fn names(&self, interface: &Interface, target: &Name) -> &[Names] {
+        let targets = self.connected(interface);
+        let names = targets.and_then(|targets| targets.get(target));
+        names.map_or(&[], Vec::as_slice)
+    }
+
     /// Checks a call of `interface` to the component `target`, with `name` as its first argument
     /// if that is a string. A call without one needs the connection to be for every name.
     ///
@@ -179,10 +262,8 @@ impl Connections {
         target: &Name,
         name: Option<&str>,
     ) -> Result<(), Refused> {
-        let connected = (self.0.iter())
-            .filter(|(connected, _)| connected.serves(interface))
-            .find_map(|(_, targets)| targets.get(target));
-        let Some(names) = connected else {
+        let targets = self.connected(interface);
+        let Some(names) = targets.and_then(|targets| targets.get(target)) else {
             return Err(Refused::Unconnected {
                 interface: interface.clone(),
                 target: target.clone(),
@@ -280,7 +361,37 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_import_connected_to_several_components_has_no_one_target() {
+        let one = notes(DATABASE);
+        assert_eq!(one.target(&WRITE), Some(&DATABASE));
+        assert_eq!(one.target(&READ), None);
+        assert_eq!(one.names(&WRITE, &DATABASE).len(), 1);
+        assert!(one.names(&WRITE, &STAND_IN).is_empty());
+        let two = one.with(WRITE, STAND_IN, [Names::ALL]);
+        assert_eq!(two.target(&WRITE), None);
+    }
+
     proptest! {
+        // `cover` is exactly containment of the sets of names, which a name of one more letter than
+        // either prefix tells apart.
+        #[test]
+        fn names_cover_exactly_the_names_that_they_contain(
+            one in "[ab]{0,2}\\*?", two in "[ab]{0,2}\\*?",
+        ) {
+            prop_assume!(!one.is_empty() && !two.is_empty());
+            let (one, two): (Names, Names) = (
+                one.parse().expect("names"), two.parse().expect("names"),
+            );
+            let mut every = vec![String::new()];
+            for _ in 0..3 {
+                let longer = every.iter().flat_map(|name| ["a", "b", "c"].map(|l| name.clone() + l));
+                every = longer.chain([String::new()]).collect();
+            }
+            let within = every.iter().all(|name| !two.contain(name) || one.contain(name));
+            prop_assert_eq!(one.cover(&two), within, "{} covers {}", one, two);
+        }
+
         #[test]
         fn names_are_read_as_written(text in "[a-z.]{0,8}\\*?") {
             if let Ok(names) = text.parse::<Names>() {

@@ -11,9 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use identity::{NIX_CACHE, Root, Seed};
 
+use crate::connection::Connections;
 use crate::declaration::{
-    Builder, Built, Component, Declaration, Forward, Grants, Host, Instance, Platform, Source, Tls,
-    World,
+    Builder, Built, Component, Declaration, Forward, Host, Instance, Platform, Source, Tls, World,
 };
 use crate::interface::http::HANDLER as HTTP_HANDLER;
 use crate::kernel::{State, Status};
@@ -150,7 +150,7 @@ pub fn declaration() -> Declaration {
                 exports: vec![HTTP_HANDLER],
             },
             settings: BTreeMap::new(),
-            grants: Grants::default(),
+            connections: Connections::default(),
             memory: Some(MEMORY),
         },
         hosts: vec![CLOUD],
@@ -159,7 +159,7 @@ pub fn declaration() -> Declaration {
         sealed: BTreeMap::new(),
     };
     components.insert(SITE, site);
-    components.extend(native::components(&every));
+    components.extend(native::components(&every, &[SITE]));
     Declaration {
         locket: LOCKET,
         serial: 1,

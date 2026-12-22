@@ -15,7 +15,7 @@ use std::str::FromStr;
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
-use crate::declaration::{Declaration, Platform};
+use crate::declaration::Platform;
 use crate::kernel::Exit;
 use crate::{Event, Name, ParseError, Result, TopicName};
 
@@ -227,12 +227,6 @@ impl Event for Build {
     fn key(&self) -> StorePath {
         self.derivation.clone()
     }
-
-    /// Returns whether `host` builds the derivation `key`, that is, whether it is the first
-    /// builder for the platform of a derivation in the declaration ([`Declaration::builds`]).
-    fn writes(declaration: &Declaration, host: &Name, key: &StorePath) -> bool {
-        (declaration.builds(host)).any(|built| built.derivation.path == *key)
-    }
 }
 
 /// A host's switch to the declaration with `serial`: the host fetches its store paths, then
@@ -337,11 +331,6 @@ impl Event for Switch {
 
     fn key(&self) -> Name {
         self.host.clone()
-    }
-
-    /// Returns whether `host` is the host named by `key`: a host may only write its own switch.
-    fn writes(_: &Declaration, host: &Name, key: &Name) -> bool {
-        host == key
     }
 }
 

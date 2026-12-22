@@ -12,7 +12,6 @@ use std::net::IpAddr;
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
-use crate::declaration::Declaration;
 use crate::{Event, Name, TopicName};
 
 include!(concat!(env!("OUT_DIR"), "/kernel/host.rs"));
@@ -117,11 +116,6 @@ impl Event for Status {
 
     fn key(&self) -> Name {
         self.host.clone()
-    }
-
-    /// Returns whether `host` is the host named by `key`: a host may only write its own status.
-    fn writes(_: &Declaration, host: &Name, key: &Name) -> bool {
-        host == key
     }
 }
 

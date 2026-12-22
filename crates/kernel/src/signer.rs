@@ -7,8 +7,9 @@
 use std::sync::{Arc, Weak};
 
 use identity::{Claims, Component, Kind, Seed};
-use schema::Name;
 use schema::declaration::Item;
+use schema::interface::key;
+use schema::{Name, native};
 use wasmtime::component::{Accessor, HasData, Linker};
 use wasmtime_wasi::HostWallClock;
 
@@ -21,7 +22,7 @@ use crate::state::State;
 /// The keys and claims a component signs with: its seed, from which the P-256 key for its tokens
 /// and its named secrets are derived; the tokens' issuer; and its principal as the tokens'
 /// subject.
-/// A token may name any audience; the service that accepts it decides what its subject reaches.
+/// The service that accepts a token decides what its subject reaches.
 /// It also opens the items sealed to the component at its kernel's site.
 pub(crate) struct Signer {
     key: Arc<p256::ecdsa::SigningKey>,
@@ -110,22 +111,23 @@ impl Signer {
 ///
 /// Returns wasmtime's error if one is already defined.
 pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> {
-    derive::add_to_linker::<State, Served>(linker, |state: &mut State| &state.signer)?;
-    open::add_to_linker::<State, Served>(linker, |state: &mut State| &state.signer)?;
-    token::add_to_linker::<State, Served>(linker, |state: &mut State| &state.signer)
+    derive::add_to_linker::<State, Served>(linker, |state: &mut State| state)?;
+    open::add_to_linker::<State, Served>(linker, |state: &mut State| state)?;
+    token::add_to_linker::<State, Served>(linker, |state: &mut State| state)
 }
 
-/// `locket:key` as linked by bindgen, backed by the importer's [`Signer`].
+/// `locket:key` as linked by bindgen, backed by the importer's [`Signer`], for the names it is
+/// connected for ([`State::admits`]).
 struct Served;
 
 impl HasData for Served {
-    type Data<'a> = &'a Signer;
+    type Data<'a> = &'a mut State;
 }
 
 /// The return type of a function of `locket:key`.
 type Answer<T> = wasmtime::Result<schema::Result<T>>;
 
-impl derive::Host for &Signer {}
+impl derive::Host for &mut State {}
 
 impl<T> derive::HostWithStore<T> for Served {
     async fn derive(
@@ -133,7 +135,15 @@ impl<T> derive::HostWithStore<T> for Served {
         name: String,
         kind: derive::Kind,
     ) -> Answer<Vec<u8>> {
-        let seed = accessor.with(|mut access| Arc::clone(&access.get().seed));
+        let seed = accessor.with(|mut access| {
+            let state = access.get();
+            let admitted = state.admits(&key::DERIVE, &native::KERNEL, Some(&name));
+            admitted.map(|()| Arc::clone(&state.signer.seed))
+        });
+        let seed = match seed {
+            Ok(seed) => seed,
+            Err(refused) => return Ok(Err(refused)),
+        };
         let kind = match kind {
             derive::Kind::Ed25519 => Kind::Ed25519,
             derive::Kind::P256 => Kind::P256,
@@ -143,19 +153,27 @@ impl<T> derive::HostWithStore<T> for Served {
     }
 }
 
-impl open::Host for &Signer {}
+impl open::Host for &mut State {}
 
 impl<T> open::HostWithStore<T> for Served {
     async fn open(accessor: &Accessor<T, Self>, name: String) -> Answer<Option<Vec<u8>>> {
-        Ok(accessor.with(|mut access| access.get().open(&name)))
+        Ok(accessor.with(|mut access| {
+            let state = access.get();
+            state.admits(&key::OPEN, &native::KERNEL, Some(&name))?;
+            state.signer.open(&name)
+        }))
     }
 }
 
-impl token::Host for &Signer {}
+impl token::Host for &mut State {}
 
 impl<T> token::HostWithStore<T> for Served {
     async fn token(accessor: &Accessor<T, Self>, audience: String) -> Answer<String> {
-        Ok(accessor.with(|mut access| access.get().token(&audience)))
+        Ok(accessor.with(|mut access| {
+            let state = access.get();
+            state.admits(&key::TOKEN, &native::KERNEL, Some(&audience))?;
+            state.signer.token(&audience)
+        }))
     }
 }
 
@@ -166,7 +184,7 @@ mod tests {
 
     use identity::{NIX_CACHE, RelayUrl};
     use schema::test::{LOCKET, root};
-    use schema::{OPERATOR, Placement, Principal, Site, native};
+    use schema::{OPERATOR, Placement, Principal, Site};
 
     use super::*;
     use crate::Kernel;

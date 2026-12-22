@@ -14,8 +14,7 @@
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
-use crate::declaration::Declaration;
-use crate::{Event, Hostname, Name, TopicName};
+use crate::{Event, Hostname, TopicName};
 
 /// The certificate of a name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
@@ -34,11 +33,6 @@ impl Event for Certificate {
     fn key(&self) -> Hostname {
         self.name.clone()
     }
-
-    /// Returns whether `host` is the orderer: it alone writes certificates.
-    fn writes(declaration: &Declaration, host: &Name, _: &Hostname) -> bool {
-        crate::edge::orderer(declaration) == Some(host)
-    }
 }
 
 #[cfg(test)]
@@ -46,23 +40,6 @@ mod tests {
     use expect_test::expect;
 
     use super::*;
-    use crate::test::{CLOUD, GUEST, HOSTNAME, declaration};
-
-    #[test]
-    fn certificates_are_written_by_the_orderer_alone() {
-        let mut declaration = declaration();
-        let writes =
-            |declaration: &Declaration, host| Certificate::writes(declaration, &host, &HOSTNAME);
-        assert_eq!(
-            [CLOUD, GUEST].map(|host| writes(&declaration, host)),
-            [true, false]
-        );
-        declaration.edges = vec![GUEST, CLOUD];
-        assert_eq!(
-            [CLOUD, GUEST].map(|host| writes(&declaration, host)),
-            [false, true]
-        );
-    }
 
     #[test]
     fn schemas() {

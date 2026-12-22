@@ -4,8 +4,8 @@ use std::io;
 use std::time::Duration;
 
 use fjall::LsmError;
+use schema::connection;
 use schema::database::{Hash, Offset};
-use schema::declaration::Mode;
 use schema::{Name, Principal, TopicName, Transient};
 use serde::{Deserialize, Serialize};
 
@@ -53,15 +53,22 @@ pub enum Error {
 /// Why an instance refused an operation, as one instance tells another.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 pub enum Refused {
-    /// The author has no grant for the topic, or may not write the key or the value.
-    #[error("permission denied: {author} may not {how} `{topic}`")]
+    /// The declaration does not connect the author to the database for the topic.
+    #[error("permission denied to {author}")]
     Denied {
+        /// The principal refused.
+        author: Principal,
+        /// What the author has no connection for.
+        #[source]
+        refused: Box<connection::Refused>,
+    },
+    /// The topic is one of locket's own, and does not take the key or the value from the author.
+    #[error("permission denied: {author} may not write this key or value of `{topic}`")]
+    Untaken {
         /// The principal refused.
         author: Principal,
         /// The topic.
         topic: TopicName,
-        /// The access refused.
-        how: Mode,
     },
     /// A batch or a subscription is invalid.
     #[error("invalid request")]

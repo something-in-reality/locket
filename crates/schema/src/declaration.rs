@@ -9,12 +9,9 @@
 //! latest declaration that is signed by the locket's key and whose serial is greater than the one
 //! it has stored.
 //!
-//! The routes are computed from the declaration alone. A component's [`World`] lists the
-//! interfaces it imports and exports; [`route`] binds an import to the single component that
-//! exports it, and [`admits`] returns whether a principal may send a request for an interface to
-//! a component. Every kernel makes routing and admission decisions with these functions only.
-//!
-//! [`admits`]: Declaration::admits
+//! A component's [`World`] lists the interfaces it imports and exports, and its [`Connections`]
+//! the component that answers each import, with the names it may be called with. Every kernel
+//! decides by [`Declaration::admits`] alone whether a principal may make a call.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -23,21 +20,20 @@ use std::str::FromStr;
 use http::uri::Authority;
 use identity::{Format as _, Id, Locket, Sealed, Seed, Signature};
 use postcard_schema::Schema;
-use postcard_schema::schema::{DataModelType, NamedType, NamedValue};
 use serde::{Deserialize, Serialize};
-use serde_with::{DisplayFromStr, IfIsHumanReadable, serde_as};
 use zeroize::Zeroizing;
 
+use crate::connection::{Connections, Refused};
 use crate::database::{Hash, Put};
 use crate::edge::Destination;
 use crate::{
-    Event, Hostname, Interface, Name, ParseError, Placement, Principal, Result, Retention, Site,
-    TopicName, nix,
+    Event, Hostname, Interface, Name, ParseError, Principal, Result, Retention, Site, TopicName,
+    nix,
 };
 
 /// The format of the [`Declaration`] this crate reads and writes: the `format` of each
 /// [`Envelope`] it seals. A change to the declaration's shape is a new format.
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 
 /// What every version of locket reads of a declaration, the value of `locket.declaration.v8`
 /// whose body is the declaration: its serial, each host's system, the format of the body, the
@@ -224,15 +220,10 @@ impl Event for Envelope {
     type Key = ();
 
     fn key(&self) {}
-
-    /// Returns `false`: only the operator, the command, publishes a declaration.
-    fn writes(_: &Declaration, _: &Name, (): &()) -> bool {
-        false
-    }
 }
 
-/// The configuration of the whole system: hosts, components, topics, and, through the
-/// components' worlds, the routes.
+/// The configuration of the whole system: hosts, components, topics, and, for each component,
+/// what it is connected to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Declaration {
     /// The locket's name.
@@ -460,8 +451,8 @@ impl FromStr for Platform {
 }
 
 /// The provider that creates a host's machine: a component that exports
-/// `locket:infrastructure/machine`, the account in which it creates the machine, and the settings
-/// it creates the machine with.
+/// `locket:infrastructure/machine`, the account in which it creates the machine, and the settings it
+/// creates the machine with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Machine {
     /// The component, such as `google-cloud`.
@@ -483,8 +474,8 @@ pub struct Instance {
     pub world: World,
     /// The component's settings, plain values that it reads through `wasi:config`.
     pub settings: BTreeMap<String, String>,
-    /// What the component's imports may access.
-    pub grants: Grants,
+    /// The component that answers each of its imports, with the names it may be called with.
+    pub connections: Connections,
     /// The maximum memory of an instance, in bytes, or `None` for a native component, which uses
     /// the kernel's memory.
     pub memory: Option<u64>,
@@ -624,108 +615,6 @@ fn associated<'a>(component: &'a Name, item: &'a str) -> [&'a [u8]; 2] {
     [component.as_bytes(), item.as_bytes()]
 }
 
-/// What a component may reach outside itself. An import without a grant reaches nothing.
-///
-/// Two grants are escapes, which no app may have: `unsafe`, the host, and `sockets`, the host's
-/// network. The others are scoped. `component.toml` configures it as the table `grants`, with
-/// each mode as a word. The default grants allow no access.
-#[serde_as]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Grants {
-    /// The host: `locket:kernel/programs`, which runs any program as the kernel's user, and
-    /// `wasi:filesystem` of the host's whole filesystem at `/`, read and write.
-    pub r#unsafe: bool,
-    /// `wasi:sockets`: listening on any port and connecting to any address. Only `edge` has it.
-    pub sockets: bool,
-    /// `wasi:filesystem`: a private directory of the component at `/state`, which its host
-    /// persists.
-    pub state: bool,
-    /// `wasi:http/client`: the authorities that the component sends requests to, each over
-    /// `https`, at the specified port or at 443 if none is specified.
-    #[serde_as(as = "Vec<DisplayFromStr>")]
-    pub http: Vec<Authority>,
-    /// `locket:database`: the topics that the component reads or writes. Reading an event grants
-    /// reading its body.
-    #[serde_as(as = "BTreeMap<_, IfIsHumanReadable<DisplayFromStr>>")]
-    pub topics: BTreeMap<TopicName, Mode>,
-}
-
-impl Schema for Grants {
-    /// The schema that the derive would generate, with each authority of `http` as its text.
-    const SCHEMA: &'static NamedType = &NamedType {
-        name: "Grants",
-        ty: &DataModelType::Struct(&[
-            &NamedValue {
-                name: "unsafe",
-                ty: bool::SCHEMA,
-            },
-            &NamedValue {
-                name: "sockets",
-                ty: bool::SCHEMA,
-            },
-            &NamedValue {
-                name: "state",
-                ty: bool::SCHEMA,
-            },
-            &NamedValue {
-                name: "http",
-                ty: <Vec<String>>::SCHEMA,
-            },
-            &NamedValue {
-                name: "topics",
-                ty: <BTreeMap<TopicName, Mode>>::SCHEMA,
-            },
-        ]),
-    };
-}
-
-impl Grants {
-    /// Returns whether the grants allow the component to access `topic` with mode `how`. A read
-    /// grant allows reading, and a write grant allows reading and writing.
-    pub fn uses(&self, topic: &TopicName, how: Mode) -> bool {
-        (self.topics.get(topic)).is_some_and(|granted| {
-            matches!((granted, how), (Mode::Write, _) | (Mode::Read, Mode::Read))
-        })
-    }
-}
-
-/// The access mode of a component to a topic.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub enum Mode {
-    /// Read access.
-    Read,
-    /// Read and write access.
-    Write,
-}
-
-impl fmt::Display for Mode {
-    /// Writes the mode as a verb, `read` or `write`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Mode::Read => "read",
-            Mode::Write => "write",
-        })
-    }
-}
-
-impl FromStr for Mode {
-    type Err = ParseError;
-
-    /// Parses a mode in the form written by [`Display`](fmt::Display).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ParseError`] for any other word.
-    fn from_str(text: &str) -> Result<Mode, ParseError> {
-        match text {
-            "read" => Ok(Mode::Read),
-            "write" => Ok(Mode::Write),
-            _ => Err(ParseError::new("mode: `read` or `write`", text)),
-        }
-    }
-}
-
 impl Declaration {
     /// Returns the system of each host that has one, as its [`Envelope`] names it.
     pub fn systems(&self) -> BTreeMap<Name, System> {
@@ -813,63 +702,34 @@ impl Declaration {
             .filter(move |built| seen.insert(&built.path))
     }
 
-    /// Returns whether the declaration assigns the component of `placement` to its site.
-    pub fn places(&self, placement: &Placement) -> bool {
-        self.components
-            .get(&placement.component)
-            .is_some_and(|component| component.runs_at(&placement.site))
-    }
-
-    /// Returns whether `principal` may send a request for `interface` to the component `target`.
+    /// Checks a call by `principal` of `interface` of the component `target`, with `name` as its
+    /// first argument if that is a string.
     ///
-    /// The operator, the command, may send any request. A component may send it if the
-    /// declaration assigns the component to its site, its world imports `interface`, and
-    /// `target` exports it, that is, if a route binds its import to `target`. An interface that
-    /// `target` also imports at any version, such as `locket:database/peer`, is one between the
-    /// instances of `target`: only `target` itself may send it.
-    pub fn admits(&self, principal: &Principal, target: &Name, interface: &Interface) -> bool {
-        match principal {
-            Principal::Operator => true,
-            Principal::Component(placement) => {
-                let peers = |target: &Component| {
-                    let mut imports = target.instance.world.imports.iter();
-                    imports.any(|import| import.eq_ignore_version(interface))
-                };
-                self.places(placement)
-                    && routes(&self.components, &placement.component, interface).contains(&target)
-                    && (placement.component == *target
-                        || !self.components.get(target).is_some_and(peers))
-            }
+    /// The operator, the command, may make any call. A component may make it if the declaration
+    /// assigns the component to its site and its connections admit the call
+    /// ([`Connections::admits`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Refused`] for any other call.
+    pub fn admits(
+        &self,
+        principal: &Principal,
+        target: &Name,
+        interface: &Interface,
+        name: Option<&str>,
+    ) -> Result<(), Refused> {
+        let Principal::Component(placement) = principal else {
+            return Ok(());
+        };
+        let caller = self.components.get(&placement.component);
+        match caller.filter(|caller| caller.runs_at(&placement.site)) {
+            Some(caller) => caller.instance.connections.admits(interface, target, name),
+            None => Err(Refused::Unconnected {
+                interface: interface.clone(),
+                target: target.clone(),
+            }),
         }
-    }
-
-    /// Returns whether the component at `placement` is assigned to its site and has a grant to
-    /// access `topic` with mode `how`.
-    pub fn uses(&self, placement: &Placement, topic: &TopicName, how: Mode) -> bool {
-        self.places(placement)
-            && self
-                .components
-                .get(&placement.component)
-                .is_some_and(|component| component.instance.grants.uses(topic, how))
-    }
-
-    /// Returns whether `principal` may access `topic` with mode `how`: the operator may access
-    /// every topic, and a component as determined by [`Declaration::uses`].
-    pub fn grants(&self, principal: &Principal, topic: &TopicName, how: Mode) -> bool {
-        match principal {
-            Principal::Operator => true,
-            Principal::Component(placement) => self.uses(placement, topic, how),
-        }
-    }
-
-    /// Returns whether `principal` may append `put` to `topic`, given that it has a grant for the
-    /// topic. For one of locket's own topics, a put's value must be the topic's event and its key
-    /// the event's key, and a removal has no value; the operator may write any key, a component
-    /// on a host only a key that its host may write under the rule of the topic's event
-    /// ([`Event::writes`]), and a component at the operator's site none. A put to any other
-    /// topic is allowed.
-    pub fn writes<B>(&self, principal: &Principal, topic: &TopicName, put: &Put<B>) -> bool {
-        writes(self, principal, topic, put)
     }
 }
 
@@ -880,18 +740,17 @@ const PERIOD: u64 = 30 * 24 * 60 * 60;
 /// `locket.certificate.v4` keeps an event for this long.
 const LIFETIME: u64 = 90 * 24 * 60 * 60;
 
-/// Returns whether the declaration allows a put of the key and the value, or the removal of the
-/// key if there is no value, by a component on the host, or by the operator if there is no host.
-/// A value must be the postcard encoding of the topic's event, and the key must be that event's
-/// key, or none for an event without one. A component's key must parse as the event's key and be
-/// allowed by [`Event::writes`]; the operator may write any key.
-type Writes = fn(&Declaration, Option<&Name>, Option<&str>, Option<&[u8]>) -> bool;
-
-/// One of locket's own topics: its retention, and who may write each key.
+/// One of locket's own topics: its retention, and the puts it takes.
 struct Own {
     topic: TopicName,
     retention: Retention,
-    writes: Writes,
+    /// Whether the topic is keyed by host: a component writes only the keys of its own host.
+    hosted: bool,
+    /// Returns whether a component may write the key: one that parses as the key of the topic's
+    /// event, or `None` if the event has no key.
+    key: Option<fn(&str) -> bool>,
+    /// Returns whether the value is the postcard encoding of the topic's event, with that key.
+    event: fn(Option<&str>, &[u8]) -> bool,
 }
 
 impl Own {
@@ -903,18 +762,23 @@ impl Own {
         Own {
             topic: E::TOPIC,
             retention,
-            writes: |declaration, host, key, value| {
-                let Some(key) = key else {
-                    return false;
-                };
-                let valued = |value| {
-                    crate::decode::<E>(value).is_ok_and(|event| event.key().to_string() == key)
-                };
-                value.is_none_or(valued)
-                    && host.is_none_or(|host| {
-                        (key.parse()).is_ok_and(|key| E::writes(declaration, host, &key))
-                    })
+            hosted: false,
+            key: Some(|key| key.parse::<E::Key>().is_ok()),
+            event: |key, value| {
+                let event = crate::decode::<E>(value);
+                event.is_ok_and(|event| Some(event.key().to_string().as_str()) == key)
             },
+        }
+    }
+
+    /// Returns the topic of `E`, whose keys are each a host's name, or begin with one and `/`.
+    fn hosted<E: Event>(retention: Retention) -> Own
+    where
+        E::Key: FromStr + fmt::Display,
+    {
+        Own {
+            hosted: true,
+            ..Own::keyed::<E>(retention)
         }
     }
 
@@ -923,11 +787,9 @@ impl Own {
         Own {
             topic: E::TOPIC,
             retention,
-            writes: |declaration, host, key, value| {
-                key.is_none()
-                    && value.is_none_or(|value| crate::decode::<E>(value).is_ok())
-                    && host.is_none_or(|host| E::writes(declaration, host, &()))
-            },
+            hosted: false,
+            key: None,
+            event: |_, value| crate::decode::<E>(value).is_ok(),
         }
     }
 }
@@ -938,8 +800,8 @@ fn own() -> [Own; 6] {
     [
         Own::keyless::<Envelope>(Retention::Forever),
         Own::keyed::<nix::Build>(Retention::Period(PERIOD)),
-        Own::keyed::<nix::Switch>(Retention::Forever),
-        Own::keyed::<crate::kernel::Status>(Retention::Compact),
+        Own::hosted::<nix::Switch>(Retention::Forever),
+        Own::hosted::<crate::kernel::Status>(Retention::Compact),
         Own::keyless::<crate::kernel::Diagnostic>(Retention::Period(PERIOD)),
         Own::keyed::<crate::certificate::Certificate>(Retention::Period(LIFETIME)),
     ]
@@ -950,28 +812,36 @@ pub fn retention() -> [(TopicName, Retention); 6] {
     own().map(|own| (own.topic, own.retention))
 }
 
-/// Returns whether `declaration` allows `put` to `topic` by `principal`. For one of locket's own
-/// topics, the topic's [`Own::writes`] decides for the operator and for a component on a host, by
-/// its host; a component at the operator's site has no host, so it writes none of their keys. A put
-/// to any other topic is allowed.
-fn writes<B>(
-    declaration: &Declaration,
-    principal: &Principal,
-    topic: &TopicName,
-    put: &Put<B>,
-) -> bool {
+/// Returns whether `topic` takes `put` from `principal`, whose connections admit writing to the
+/// topic. For one of locket's own topics, a value must be the topic's event and the key that
+/// event's key. The operator may write any key. A component may write a key that parses as the
+/// event's; in a topic keyed by host, only one that is its own host's name, or begins with it and
+/// `/`, so a component at the operator's site none. Any other topic takes every put.
+pub fn takes<B>(principal: &Principal, topic: &TopicName, put: &Put<B>) -> bool {
     let mut own = own().into_iter();
     let Some(own) = own.find(|own| own.topic == *topic) else {
         return true;
     };
-    let host = match principal {
-        Principal::Operator => None,
-        Principal::Component(placement) => match &placement.site {
-            Site::Host(host) => Some(host),
-            Site::Operator => return false,
-        },
+    let (key, value) = (put.key.as_deref(), put.value.as_deref());
+    let writes = |key: &str| match principal {
+        Principal::Operator => true,
+        Principal::Component(placement) => {
+            own.key.is_some_and(|parses| parses(key))
+                && (!own.hosted || hosts(&placement.site, key))
+        }
     };
-    (own.writes)(declaration, host, put.key.as_deref(), put.value.as_deref())
+    key.is_some() == own.key.is_some()
+        && value.is_none_or(|value| (own.event)(key, value))
+        && key.is_none_or(writes)
+}
+
+/// Returns whether `key` is of the host of `site`: its name, or its name, `/`, and more.
+fn hosts(site: &Site, key: &str) -> bool {
+    let Site::Host(host) = site else {
+        return false;
+    };
+    key.strip_prefix(host.as_str())
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// Why a host has not exactly one component that exports an interface ([`exporter`]).
@@ -1029,50 +899,6 @@ pub fn exporter<'a>(
     }
 }
 
-/// Returns the components of `components` whose world exports `interface`.
-fn exporters<'a>(
-    components: &'a BTreeMap<Name, Component>,
-    interface: &Interface,
-) -> Vec<&'a Name> {
-    components
-        .iter()
-        .filter(|(_, component)| component.instance.world.exports(interface))
-        .map(|(name, _)| name)
-        .collect()
-}
-
-/// Returns the components of `components` to which a route may bind the import of `interface`
-/// by `component`: the components that export it, if `component`'s world imports it.
-fn routes<'a>(
-    components: &'a BTreeMap<Name, Component>,
-    component: &Name,
-    interface: &Interface,
-) -> Vec<&'a Name> {
-    let imports = |component: &Component| component.instance.world.imports.contains(interface);
-    if components.get(component).is_some_and(imports) {
-        exporters(components, interface)
-    } else {
-        Vec::new()
-    }
-}
-
-/// Returns the single component of `components` that serves `interface` to `component`, whose
-/// world imports it.
-///
-/// Returns `None` if the world does not import it, or if no component or several components
-/// export it. Among several exporters, a request's name, an event's topic or a provider's resource
-/// chooses.
-pub fn route<'a>(
-    components: &'a BTreeMap<Name, Component>,
-    component: &Name,
-    interface: &Interface,
-) -> Option<&'a Name> {
-    match routes(components, component, interface)[..] {
-        [exporter] => Some(exporter),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
@@ -1081,6 +907,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::Placement;
     use crate::certificate::Certificate;
     use crate::interface::{self, http::HANDLER as HTTP_HANDLER};
     use crate::kernel::{Diagnostic, Status};
@@ -1095,23 +922,6 @@ mod tests {
     /// Returns the seed of the locket `home` under the root seed of the simulation with `seed`.
     fn locket(seed: u8) -> Seed<Locket> {
         crate::test::root(seed.into()).child(&name("home"))
-    }
-
-    #[test]
-    fn the_grants_schema_names_each_field_of_the_grants() {
-        let Grants {
-            r#unsafe: _,
-            sockets: _,
-            state: _,
-            http: _,
-            topics: _,
-        } = Grants::default();
-        let DataModelType::Struct(fields) = Grants::SCHEMA.ty else {
-            panic!("the grants are a struct");
-        };
-        let names: Vec<&str> = fields.iter().map(|field| field.name).collect();
-        let expected = ["unsafe", "sockets", "state", "http", "topics"];
-        assert_eq!(names, expected);
     }
 
     /// The component that sends requests through `wasi:http/handler`, on `cloud` and `guest`.
@@ -1266,22 +1076,6 @@ mod tests {
     }
 
     #[test]
-    fn a_route_binds_an_import_to_its_one_exporter() {
-        let mut declaration = declaration();
-        let database = &interface::database::READ;
-        let routed = |declaration: &Declaration, component: &Name| -> Option<Name> {
-            route(&declaration.components, component, database).cloned()
-        };
-        assert_eq!(routed(&declaration, &KERNEL), Some(DATABASE));
-        assert_eq!(routed(&declaration, &SITE), None);
-        let exporter = declaration.components[&DATABASE].clone();
-        declaration
-            .components
-            .insert(Name::from_static("another"), exporter);
-        assert_eq!(routed(&declaration, &KERNEL), None);
-    }
-
-    #[test]
     fn a_hosts_exporter_of_an_interface_is_its_one_component_that_exports_it() {
         let shell = &interface::shell::SHELL;
         let mut declaration = declaration();
@@ -1307,101 +1101,49 @@ mod tests {
     }
 
     #[test]
-    fn a_route_binds_an_import_to_an_export_of_its_version_or_a_later_compatible_one() {
+    fn a_component_is_admitted_at_its_site_as_its_connections_say() {
         let mut declaration = declaration();
-        let imports = ["1.0.0", "1.2.0", "1.3.0", "2.0.0"].map(|at| {
-            let import = format!("test:x/y@{at}");
-            import.parse::<Interface>().expect("an interface")
-        });
-        let components = &mut declaration.components;
-        let exporter = components.get_mut(&DATABASE).expect("the database");
-        exporter.instance.world.exports = vec![Interface::from_static("test:x/y@1.2.0")];
-        let importer = components.get_mut(&SITE).expect("the app");
-        importer.instance.world.imports = imports.to_vec();
-        let routed = imports
-            .each_ref()
-            .map(|import| route(&declaration.components, &SITE, import));
-        let exporter = Some(&DATABASE);
-        assert_eq!(routed, [exporter, exporter, None, None]);
-    }
-
-    #[test]
-    fn a_component_is_admitted_by_its_import_at_its_site_to_a_component_that_exports_it() {
-        let mut declaration = declaration();
-        let database = &interface::database::READ;
-        let at = |site: Name| {
-            Principal::Component(Placement {
-                component: SITE,
-                site: Site::Host(site),
-            })
-        };
-        assert!(
-            !declaration.admits(&at(CLOUD), &DATABASE, database),
-            "not imported"
-        );
+        let read = &interface::database::READ;
+        let notes = "notes.*".parse().expect("names");
         let site = declaration.components.get_mut(&SITE).expect("the app");
-        site.instance.world.imports.push(database.clone());
-        assert!(declaration.admits(&at(CLOUD), &DATABASE, database));
-        assert!(
-            !declaration.admits(&at(LAPTOP), &DATABASE, database),
-            "not placed there"
-        );
-        assert!(
-            !declaration.admits(&at(CLOUD), &KERNEL, database),
-            "not exported"
-        );
-    }
-
-    #[test]
-    fn an_interface_its_target_also_imports_is_admitted_from_the_target_alone() {
-        let mut declaration = declaration();
-        let peer = &interface::database::PEER;
-        let site = declaration.components.get_mut(&SITE).expect("the app");
-        site.instance.world.imports.push(peer.clone());
-        let on_cloud = |component: Name| {
-            Principal::Component(Placement {
-                component,
-                site: Site::Host(CLOUD),
-            })
+        site.instance.connections = Connections::default().with(read.clone(), DATABASE, [notes]);
+        let admits = |component: Name, site: Site, target: &Name, name| {
+            let principal = Principal::Component(Placement { component, site });
+            declaration.admits(&principal, target, read, Some(name))
         };
-        assert!(!declaration.admits(&on_cloud(SITE), &DATABASE, peer));
-        assert!(declaration.admits(&on_cloud(DATABASE), &DATABASE, peer));
-        let database = &interface::database::READ;
-        assert!(declaration.admits(&on_cloud(KERNEL), &DATABASE, database));
-    }
-
-    #[test]
-    fn an_interface_its_target_also_imports_is_admitted_from_the_target_alone_at_any_version() {
-        let mut declaration = declaration();
-        let earlier = &interface::database::PEER;
-        let (name, at) = earlier
-            .split_once('@')
-            .expect("an interface with its version");
-        let mut version = semver::Version::parse(at).expect("a version");
-        version.patch += 1;
-        let later = &format!("{name}@{version}").parse::<Interface>();
-        let later = later.as_ref().expect("an interface");
-        let target = declaration
-            .components
-            .get_mut(&DATABASE)
-            .expect("the database");
-        let world = &mut target.instance.world;
-        for listed in [&mut world.imports, &mut world.exports] {
-            listed.retain(|listed| listed != earlier);
-            listed.push(later.clone());
+        let on = Site::Host;
+        assert_eq!(admits(SITE, on(CLOUD), &DATABASE, "notes.note.v1"), Ok(()));
+        assert_matches!(
+            admits(SITE, on(CLOUD), &DATABASE, "locket.switch.v4"),
+            Err(Refused::Name { .. })
+        );
+        for (component, site, target) in [
+            (SITE, on(LAPTOP), &DATABASE),
+            (SITE, Site::Operator, &DATABASE),
+            (SITE, on(CLOUD), &KERNEL),
+            (Name::from_static("absent"), on(CLOUD), &DATABASE),
+        ] {
+            assert_matches!(
+                admits(component, site, target, "notes.note.v1"),
+                Err(Refused::Unconnected { .. })
+            );
         }
-        let site = declaration.components.get_mut(&SITE).expect("the app");
-        site.instance.world.imports.push(earlier.clone());
-        let on_cloud = |component: Name| {
-            Principal::Component(Placement {
+    }
+
+    #[test]
+    fn an_instance_of_the_database_is_called_by_another_alone() {
+        let declaration = declaration();
+        let admits = |component: Name| {
+            let principal = Principal::Component(Placement {
                 component,
                 site: Site::Host(CLOUD),
-            })
+            });
+            let peer = &interface::database::PEER;
+            declaration.admits(&principal, &DATABASE, peer, None)
         };
-        let routed = route(&declaration.components, &SITE, earlier);
-        assert_eq!(routed, Some(&DATABASE));
-        assert!(!declaration.admits(&on_cloud(SITE), &DATABASE, earlier));
-        assert!(declaration.admits(&on_cloud(DATABASE), &DATABASE, later));
+        assert_eq!(admits(DATABASE), Ok(()));
+        assert_matches!(admits(KERNEL), Err(Refused::Unconnected { .. }));
+        assert_matches!(admits(SITE), Err(Refused::Unconnected { .. }));
     }
 
     #[test]
@@ -1410,12 +1152,11 @@ mod tests {
         for (target, component) in &declaration.components {
             let world = &component.instance.world;
             for interface in world.imports.iter().chain(&world.exports) {
-                assert!(declaration.admits(&Principal::Operator, target, interface));
-            }
-        }
-        for topic in declaration.topics.keys() {
-            for how in [Mode::Read, Mode::Write] {
-                assert!(declaration.grants(&Principal::Operator, topic, how));
+                for name in [None, Some("locket.switch.v4")] {
+                    let admitted =
+                        declaration.admits(&Principal::Operator, target, interface, name);
+                    assert_eq!(admitted, Ok(()));
+                }
             }
         }
     }
@@ -1483,7 +1224,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hosts_status_and_switch_are_written_by_that_host_alone() {
+    fn a_topic_keyed_by_host_takes_the_keys_of_the_writers_host_alone() {
         let declaration = crate::test::declaration();
         let switch = |host: &Name| Switch {
             host: host.clone(),
@@ -1503,11 +1244,31 @@ mod tests {
                     (Switch::TOPIC, Put::delete::<Switch>(&key)),
                 ];
                 for (topic, put) in &puts {
-                    let writes = declaration.writes(&kernel(&host), topic, put);
-                    assert_eq!(writes, host == key, "{host}: `{key}` of `{topic}`");
+                    let taken = takes(&kernel(&host), topic, put);
+                    assert_eq!(taken, host == key, "{host}: `{key}` of `{topic}`");
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_key_is_of_a_host_if_it_is_its_name_or_begins_with_it_and_a_slash() {
+        let guest = Site::Host(GUEST);
+        for key in ["guest", "guest/", "guest/postgresql.service"] {
+            assert!(hosts(&guest, key), "`{key}`");
+        }
+        for key in [
+            "",
+            "/",
+            "gues",
+            "guests",
+            "guest-2/unit",
+            "cloud/guest",
+            "Guest",
+        ] {
+            assert!(!hosts(&guest, key), "`{key}`");
+        }
+        assert!(!hosts(&Site::Operator, "guest"));
     }
 
     // A deploy of a declaration that has run for longer than a period reads how each host's switch
@@ -1520,46 +1281,34 @@ mod tests {
     }
 
     #[test]
-    fn a_build_is_written_by_the_first_builder_of_its_platform_alone() {
-        let mut declaration = crate::test::declaration();
-        let linux = built("system-cloud-1", Platform::Aarch64Linux)
-            .derivation
-            .path;
-        let darwin = built("system-laptop-1", Platform::Aarch64Darwin)
-            .derivation
-            .path;
-        let elsewhere = built("elsewhere", Platform::Aarch64Linux).derivation.path;
-        let writes = |declaration: &Declaration, host: &Name, key: &nix::StorePath| {
-            let build = Build {
-                derivation: key.clone(),
-                serial: declaration.serial,
-                stage: nix::BuildStage::Building,
-            };
-            declaration.writes(&kernel(host), &Build::TOPIC, &Put::<()>::set(&build))
-        };
-        for (host, key, written) in [
-            (GUEST, &linux, true),
-            (GUEST, &darwin, false),
-            (GUEST, &elsewhere, false),
-            (LAPTOP, &darwin, true),
-            (LAPTOP, &linux, false),
-            (CLOUD, &linux, false),
-        ] {
-            assert_eq!(writes(&declaration, &host, key), written, "{host}: `{key}`");
+    fn a_build_and_a_certificate_are_written_from_any_site() {
+        let derivation = built("system-cloud-1", Platform::Aarch64Linux).derivation;
+        let build = Put::<()>::set(&Build {
+            derivation: derivation.path,
+            serial: 1,
+            stage: nix::BuildStage::Building,
+        });
+        let certificate = Put::<()>::set(&Certificate {
+            name: crate::test::HOSTNAME,
+            chain: String::new(),
+        });
+        for principal in [kernel(&CLOUD), kernel(&LAPTOP), at_operators_site()] {
+            assert!(takes(&principal, &Build::TOPIC, &build), "{principal}");
+            let taken = takes(&principal, &Certificate::TOPIC, &certificate);
+            assert!(taken, "{principal}");
         }
-        let cloud = Builder {
-            host: CLOUD,
-            platforms: BTreeSet::from([Platform::Aarch64Linux]),
-            key: crate::test::cache_key(&CLOUD),
-        };
-        declaration.builders.insert(0, cloud);
-        assert!(writes(&declaration, &CLOUD, &linux));
-        assert!(!writes(&declaration, &GUEST, &linux));
+    }
+
+    /// Returns the component `kernel` as if it ran at the operator's site.
+    fn at_operators_site() -> Principal {
+        Principal::Component(Placement {
+            component: KERNEL,
+            site: Site::Operator,
+        })
     }
 
     #[test]
     fn a_key_that_does_not_parse_as_its_events_is_written_by_no_host() {
-        let declaration = crate::test::declaration();
         for (topic, key) in [
             (Status::TOPIC, "not a name"),
             (Build::TOPIC, "cloud"),
@@ -1568,11 +1317,11 @@ mod tests {
             (Diagnostic::TOPIC, ""),
         ] {
             assert!(
-                !declaration.writes(&kernel(&CLOUD), &topic, &put(Some(key), None)),
+                !takes(&kernel(&CLOUD), &topic, &put(Some(key), None)),
                 "`{key}` of `{topic}`"
             );
         }
-        assert!(declaration.writes(&kernel(&CLOUD), &Diagnostic::TOPIC, &put(None, None)));
+        assert!(takes(&kernel(&CLOUD), &Diagnostic::TOPIC, &put(None, None)));
     }
 
     #[test]
@@ -1586,10 +1335,7 @@ mod tests {
         });
         for principal in [kernel(&GUEST), Principal::Operator] {
             let honest = put(Some("guest"), Some(guest.clone()));
-            assert!(
-                declaration.writes(&principal, &Status::TOPIC, &honest),
-                "{principal}"
-            );
+            assert!(takes(&principal, &Status::TOPIC, &honest), "{principal}");
             for (topic, refused) in [
                 (Status::TOPIC, put(Some("cloud"), Some(guest.clone()))),
                 (Status::TOPIC, put(Some("guest"), Some(vec![0xff]))),
@@ -1597,79 +1343,33 @@ mod tests {
                 (Diagnostic::TOPIC, put(Some("guest"), Some(line.clone()))),
             ] {
                 assert!(
-                    !declaration.writes(&principal, &topic, &refused),
+                    !takes(&principal, &topic, &refused),
                     "{principal}: `{:?}` of `{topic}`",
                     refused.key,
                 );
             }
         }
         let published = put(None, Some(line));
-        assert!(declaration.writes(&kernel(&GUEST), &Diagnostic::TOPIC, &published));
+        assert!(takes(&kernel(&GUEST), &Diagnostic::TOPIC, &published));
     }
 
     #[test]
     fn the_operator_writes_any_key_and_a_component_any_key_of_a_topic_not_lockets() {
-        let declaration = crate::test::declaration();
         let notes = TopicName::from_static("site.notes.v1");
         for (topic, key) in [(Status::TOPIC, "guest"), (Build::TOPIC, "anything")] {
-            assert!(declaration.writes(&Principal::Operator, &topic, &put(Some(key), None)));
+            assert!(takes(&Principal::Operator, &topic, &put(Some(key), None)));
         }
         let note = put(Some("cloud"), Some(vec![1]));
-        assert!(declaration.writes(&kernel(&GUEST), &notes, &note));
+        assert!(takes(&kernel(&GUEST), &notes, &note));
     }
 
     #[test]
-    fn only_the_operator_publishes_a_declaration() {
+    fn a_component_at_the_operators_site_writes_no_key_of_a_host() {
         let declaration = crate::test::declaration();
-        let Signed { envelope, .. } =
-            Envelope::seal(&declaration, &crate::test::root(0).child(&LOCKET));
-        let (topic, published) = (Envelope::TOPIC, put(None, Some(crate::encode(&envelope))));
-        assert!(declaration.writes(&Principal::Operator, &topic, &published));
-        for host in [CLOUD, GUEST, LAPTOP] {
-            assert!(
-                !declaration.writes(&kernel(&host), &topic, &published),
-                "{host}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_component_at_the_operators_site_writes_no_key_of_lockets_topics() {
-        let declaration = crate::test::declaration();
-        let operators = Principal::Component(Placement {
-            component: KERNEL,
-            site: Site::Operator,
-        });
         let guest = crate::encode(&crate::test::status(&declaration, &GUEST));
-        for (topic, put) in [
-            (Status::TOPIC, put(Some("guest"), Some(guest))),
-            (Diagnostic::TOPIC, put(None, None)),
-            (Envelope::TOPIC, put(None, None)),
-        ] {
-            assert!(!declaration.writes(&operators, &topic, &put), "`{topic}`");
-            assert!(
-                declaration.writes(&Principal::Operator, &topic, &put),
-                "`{topic}`"
-            );
-        }
-        let notes = TopicName::from_static("site.notes.v1");
-        assert!(declaration.writes(&operators, &notes, &put(Some("a"), Some(vec![1]))));
-    }
-
-    #[test]
-    fn a_read_grant_reads_and_a_write_grant_reads_and_writes() {
-        let named = TopicName::from_static("site.uploads.v1");
-        let granted = |mode| BTreeMap::from([(named.clone(), mode)]);
-        let uses = |grants: Grants| [Mode::Read, Mode::Write].map(|how| grants.uses(&named, how));
-        for mode in [Mode::Read, Mode::Write] {
-            let topic = Grants {
-                topics: granted(mode),
-                ..Grants::default()
-            };
-            let expected = [true, mode == Mode::Write];
-            assert_eq!(uses(topic), expected);
-        }
-        assert_eq!(uses(Grants::default()), [false, false]);
+        let status = put(Some("guest"), Some(guest));
+        assert!(!takes(&at_operators_site(), &Status::TOPIC, &status));
+        assert!(takes(&Principal::Operator, &Status::TOPIC, &status));
     }
 
     #[test]
@@ -1744,7 +1444,7 @@ mod tests {
     /// Each format with the structural hash of the declaration's shape in it, from format 1. A
     /// changed shape is a new format: `FORMAT` is raised and its entry added, and no entry
     /// changes.
-    const SHAPES: [(u32, &str); 1] = [(1, "82f171a4dab817df")];
+    const SHAPES: [(u32, &str); 2] = [(1, "82f171a4dab817df"), (2, "4ec70d1e73355c66")];
 
     #[test]
     fn the_format_belongs_to_the_declarations_shape() {
@@ -1767,17 +1467,16 @@ mod tests {
         expect![[r#"
             Envelope 508384c7573d03f6
             System 041a81326827d4dc
-            Declaration 82f171a4dab817df
+            Declaration 4ec70d1e73355c66
             Host 3d9f505c5c9abad6
             Platform 4ca45adfd164c8cd
             Machine b8be30b0b91c6c78
-            Component e3bea7b397cfc708
-            Instance bc5994178a4ab93e
+            Component 0b9285957581acc2
+            Instance 3c89d946ddd5f359
             Source 7b97a36c0cd0e7c5
             World 8f906a1f47187c91
             Item 4c937fd54c0dc375
-            Grants 9a2bd8eac5e89a1f
-            Mode 1d104b3630824737
+            Connections 1c28417ded084cb0
             Forward 536f9e577be55cad
             Tls 768569c6ee8816d3
         "#]]
@@ -1793,8 +1492,7 @@ mod tests {
             Source,
             World,
             Item,
-            Grants,
-            Mode,
+            Connections,
             Forward,
             Tls,
         ));

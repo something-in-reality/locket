@@ -1,6 +1,6 @@
 //! The types that locket signs, logs and sends.
 //!
-//! This crate defines the [`Declaration`] and the routes derived from it, between the
+//! This crate defines the [`Declaration`] and the connections it lists, between the
 //! [`Interface`]s that components import and export ([`interface`]);
 //! the [`TopicName`]s of the database and the [`Retention`] of each; the [`Principal`] of a
 //! request; the database's values and its typed topics ([`database`]); the [`Event`]s of locket's
@@ -30,8 +30,6 @@ pub use identity::{self, Name};
 pub use interface::Interface;
 pub use report::Report;
 pub use topic::{Retention, TopicName};
-
-use declaration::Declaration;
 
 /// Returns the name and [`schema_hash`] of each type, one per line, for a test to pin.
 #[cfg(test)]
@@ -411,14 +409,6 @@ pub trait Event: Serialize + DeserializeOwned + Schema {
 
     /// Returns the event's key.
     fn key(&self) -> Self::Key;
-
-    /// Returns whether `declaration` allows a component on `host` to write `key`. For locket's
-    /// own topics, the database appends a component's put only if this returns `true`. By default any
-    /// host may write, and only the grant of the topic decides.
-    fn writes(declaration: &Declaration, host: &Name, key: &Self::Key) -> bool {
-        let _ = (declaration, host, key);
-        true
-    }
 }
 
 /// Returns the postcard encoding of `value`.

@@ -328,11 +328,11 @@ impl Subscription {
 
     /// Sends the subscription's items on `sender`: the stored events its start names, a bookmark,
     /// then each batch and its bookmark, until the reader drops them or a declaration withdraws
-    /// the author's grant.
+    /// the author's connection.
     ///
     /// # Errors
     ///
-    /// Returns [`Refused::Denied`] once a declaration withdraws the grant, and the store's failure.
+    /// Returns [`Refused::Denied`] once a declaration withdraws the connection, and the store's failure.
     async fn serve(&self, sender: &mpsc::Sender<Result<Item>>) -> Result<()> {
         let (mut stored, mut declarations, stopped, view) = {
             let member = self.member()?;

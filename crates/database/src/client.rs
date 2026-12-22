@@ -48,7 +48,7 @@ pub(crate) const WAITS: ExponentialBuilder = ExponentialBuilder::new()
 const BUFFERED: usize = 64;
 
 /// The database as one principal accesses it: every append is authored by the principal, and
-/// every read admitted by its grants.
+/// every read admitted by its connections.
 #[derive(Clone)]
 pub struct Client {
     shared: Arc<Shared>,

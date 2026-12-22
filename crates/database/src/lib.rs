@@ -24,7 +24,7 @@
 //! # Operations
 //!
 //! A [`Client`] is the database as one principal accesses it, through the operations of
-//! [`schema::database::Database`]: `append`, admitted by the primary by the author's grants;
+//! [`schema::database::Database`]: `append`, admitted by the primary by the author's connections;
 //! `subscribe`, served by the primary, so it holds every acknowledged append; and `read`, of a
 //! body named by an event the author may read, verified as it is read. The database serves
 //! `locket:database` to a component through a client of the component's principal: linked into

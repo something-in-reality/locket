@@ -1,14 +1,15 @@
-//! `wasi:sockets`: a grant, and the network that serves it.
+//! `wasi:sockets`: its connection, and the network that serves it.
 //!
-//! The `sockets` grant is the kernel's whole part: an instance whose component has it may open
-//! any TCP socket and resolve any name, and every other instance may do neither. UDP is refused to
-//! every instance. On a host, wasmtime-wasi serves the interface over the host's network, checking
-//! each use against the instance's WASI context, which the kernel builds from the grant.
+//! An instance whose component is connected for `wasi:sockets/types` may open any TCP socket, and
+//! one connected for `wasi:sockets/ip-name-lookup` may resolve any name; every other instance is
+//! refused. UDP is refused to every instance. On a host, wasmtime-wasi serves the interfaces over
+//! the host's network, checking each use against the instance's WASI context, which the kernel
+//! builds from the connections.
 //!
 //! An embedder that is not a host, such as a simulation, gives the kernel its own [`Network`]
 //! ([`Builder::network`](crate::Builder::network)): what a network does for `edge`. It listens and
 //! accepts, connects and resolves names, and each of its connections is a stream of bytes in each
-//! direction. The kernel serves `wasi:sockets` over it to each instance with the grant. A socket
+//! direction. The kernel serves `wasi:sockets` over it to each instance connected for it. A socket
 //! binds when it listens or connects. A connected socket's `receive` and `send` each take one
 //! direction of its connection; dropping the sent stream shuts down the connection's sending side,
 //! which the peer reads as its end.
@@ -24,6 +25,10 @@ use bytes::BytesMut;
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
+use schema::Interface;
+use schema::connection::Connections;
+use schema::interface::sockets::{IP_NAME_LOOKUP, TYPES};
+use schema::native::KERNEL;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::oneshot;
 use wasmtime::component::{
@@ -31,6 +36,8 @@ use wasmtime::component::{
     StreamConsumer, StreamProducer, StreamReader, StreamResult,
 };
 use wasmtime::{StoreContextMut, bail};
+use wasmtime_wasi::p3::bindings::sockets as wasi;
+use wasmtime_wasi::sockets::{WasiSockets, WasiSocketsView as _};
 
 use crate::state::State;
 
@@ -100,10 +107,10 @@ impl fmt::Debug for Connection {
     }
 }
 
-/// Defines `wasi:sockets` in `linker` for an instance of a component that has the `sockets`
-/// grant if `granted`: over `network` if the kernel was given one, and otherwise through
-/// wasmtime-wasi, over the host's network. An instance without the grant is linked to
-/// wasmtime-wasi's, whose every use its WASI context refuses.
+/// Defines `wasi:sockets` in `linker` for an instance of a component with `connections`: each
+/// interface it is connected for over `network`, if the kernel was given one, and otherwise through
+/// wasmtime-wasi, over the host's network. An interface it is not connected for is
+/// wasmtime-wasi's, whose every use the instance's WASI context refuses.
 ///
 /// # Errors
 ///
@@ -111,15 +118,25 @@ impl fmt::Debug for Connection {
 pub(crate) fn add_to_linker(
     linker: &mut Linker<State>,
     network: Option<&Arc<dyn Network>>,
-    granted: bool,
+    connections: &Connections,
 ) -> wasmtime::Result<()> {
-    match network {
-        Some(_) if granted => {
-            types::add_to_linker::<State, Sockets>(linker, State::network)?;
-            ip_name_lookup::add_to_linker::<State, Sockets>(linker, State::network)
-        }
-        _ => wasmtime_wasi::p3::sockets::add_to_linker(linker),
+    let ours = |interface: &Interface| network.is_some() && connected(connections, interface);
+    if ours(&TYPES) {
+        types::add_to_linker::<State, Sockets>(linker, State::network)?;
+    } else {
+        wasi::types::add_to_linker::<State, WasiSockets>(linker, State::sockets)?;
     }
+    if ours(&IP_NAME_LOOKUP) {
+        ip_name_lookup::add_to_linker::<State, Sockets>(linker, State::network)
+    } else {
+        wasi::ip_name_lookup::add_to_linker::<State, WasiSockets>(linker, State::sockets)
+    }
+}
+
+/// Returns whether `connections` admit the calls of `interface`, one of the two of `wasi:sockets`,
+/// whose calls take no name.
+pub(crate) fn connected(connections: &Connections, interface: &Interface) -> bool {
+    connections.admits(interface, &KERNEL, None).is_ok()
 }
 
 #[expect(

@@ -1,5 +1,5 @@
 //! The resources an instance of a component can access: its store's [`State`], built from its
-//! grants and naming its principal, and the linker for its imports.
+//! connections and naming its principal, and the linker for its imports.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -10,8 +10,11 @@ use std::task::{Context, Poll};
 
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
-use schema::declaration::Instance;
-use schema::{Interface, Name, Principal, interface};
+use schema::connection::{Connections, ROOT, STATE};
+use schema::declaration::{Component, Instance};
+use schema::interface::filesystem::PREOPENS;
+use schema::interface::sockets::{IP_NAME_LOOKUP, TYPES};
+use schema::{Interface, Name, Principal, native};
 use tokio::io::AsyncWrite;
 use wasmtime::component::{Linker, ResourceTable};
 use wasmtime::{ResourceLimiter, bail, format_err};
@@ -24,30 +27,33 @@ use crate::assignment::Assignment;
 use crate::inner::Inner;
 use crate::native::Natives;
 use crate::proc::Proc;
+use crate::refused::Refused;
 use crate::signer::{self, Signer};
 use crate::sockets::{self, Network};
 use crate::{engine, link, names, proc, web};
 
-/// The contents of an instance's store: its WASI context, limited by its grants; the table that
+/// The contents of an instance's store: its WASI context, limited by its connections; the table that
 /// contains its resources, including those of native components; and its principal
 /// ([`State::principal`]), as whom the functions of a native component it imports act.
 pub struct State {
     wasi: WasiCtx,
     pub(crate) table: ResourceTable,
     http: WasiHttpCtx,
-    /// The hooks of `wasi:http/client`, which admit the authorities listed in the grant.
+    /// The hooks of `wasi:http/client`, which admit the authorities it is connected for.
     client: web::Client,
     /// What `locket:kernel/apps` sends a request to an app through.
     pub(crate) apps: web::Apps,
     config: WasiConfigVariables,
     /// The principal of the instance's requests.
     principal: Principal,
+    /// What the instance is connected to, from the declaration it was created from.
+    connections: Connections,
     /// The signer of `locket:key`: the component's keys.
     pub(crate) signer: Signer,
-    /// The host's programs, which `locket:kernel/programs` runs for a component granted `unsafe`.
+    /// The host's programs, which `locket:kernel/programs` runs.
     pub(crate) proc: Arc<dyn Proc>,
-    /// The network that serves `wasi:sockets` to the instance, if its grant allows sockets and
-    /// the kernel was given one ([`Network`]).
+    /// The network that serves `wasi:sockets` to the instance, if the kernel was given one
+    /// ([`Network`]).
     network: Option<Arc<dyn Network>>,
     pub(crate) memory: Memory,
 }
@@ -55,7 +61,7 @@ pub struct State {
 /// An error that prevents an instance's state from being created.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
-    /// The host's root, which the grant `unsafe` opens at `/`, cannot be opened.
+    /// The host's root cannot be opened.
     #[error("failed to open the host's root")]
     Root(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The component's state directory cannot be created or opened.
@@ -77,13 +83,15 @@ impl State {
     ///
     /// # Errors
     ///
-    /// Returns an error if a grant's directory cannot be opened.
+    /// Returns an error if a directory the component is connected for cannot be opened.
     pub(crate) fn new(
         inner: &Arc<Inner>,
         name: &Name,
         instance: &Instance,
     ) -> Result<State, Error> {
-        let grants = &instance.grants;
+        let connections = &instance.connections;
+        let directories = connections.names(&PREOPENS, &native::KERNEL);
+        let opens = |directory| directories.iter().any(|names| names.contain(directory));
         let mut wasi = WasiCtx::builder();
         wasi.inherit_stdout();
         wasi.stderr(Diagnostics {
@@ -100,24 +108,22 @@ impl State {
         wasi.insecure_random_seed(u128::from_le_bytes(
             seed[..16].try_into().expect("16 bytes"),
         ));
-        if grants.r#unsafe {
-            wasi.preopened_dir(&inner.directories.root, "/", FsPerms::ReadWrite)
+        if opens(ROOT) {
+            wasi.preopened_dir(&inner.directories.root, ROOT, FsPerms::ReadWrite)
                 .map_err(|error| Error::Root(error.into()))?;
         }
-        let state = grants
-            .state
-            .then(|| inner.directories.state.join(name.as_str()));
+        let state = opens(STATE).then(|| inner.directories.state.join(name.as_str()));
         if let Some(directory) = &state {
             std::fs::create_dir_all(directory)
                 .map_err(|error: io::Error| Error::State(error.into()))?;
-            wasi.preopened_dir(directory, "/state", FsPerms::ReadWrite)
+            wasi.preopened_dir(directory, STATE, FsPerms::ReadWrite)
                 .map_err(|error| Error::State(error.into()))?;
         }
-        if grants.sockets {
+        if sockets::connected(connections, &TYPES) {
             wasi.inherit_network();
             wasi.allow_tcp(true);
-            wasi.allow_ip_name_lookup(true);
         }
+        wasi.allow_ip_name_lookup(sockets::connected(connections, &IP_NAME_LOOKUP));
         Ok(State {
             wasi: wasi.build(),
             table: ResourceTable::new(),
@@ -133,7 +139,8 @@ impl State {
             principal: inner.identity.principal(name),
             signer: Signer::of(inner, name),
             proc: inner.proc.clone(),
-            network: inner.network.clone().filter(|_| grants.sockets),
+            network: inner.network.clone(),
+            connections: connections.clone(),
             memory: Memory {
                 limit: (instance.memory).map_or(usize::MAX, |memory| {
                     usize::try_from(memory).unwrap_or(usize::MAX)
@@ -148,13 +155,33 @@ impl State {
         &self.principal
     }
 
+    /// Checks a call by the instance of `interface`, which the kernel or a native component links
+    /// into it, of the component `target`, with `name` as its first argument if that is a string.
+    /// Every function so linked asks this before it acts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`schema::Error::Reject`] if the component is not connected for the call.
+    pub fn admits(
+        &self,
+        interface: &Interface,
+        target: &Name,
+        name: Option<&str>,
+    ) -> schema::Result<()> {
+        let admitted = self.connections.admits(interface, target, name);
+        admitted.map_err(|refused| {
+            let principal = self.principal.clone();
+            Refused::Denied { principal, refused }.into()
+        })
+    }
+
     /// Returns what the kernel's `wasi:sockets` reaches of the instance: its resources, and the
     /// kernel's network.
     ///
     /// # Panics
     ///
-    /// Panics if the instance has no network: `wasi:sockets` is linked to the kernel's network
-    /// only for an instance with the grant on a kernel given one ([`sockets::add_to_linker`]).
+    /// Panics if the instance has no network: `wasi:sockets` is linked to the kernel's network only
+    /// on a kernel given one ([`sockets::add_to_linker`]).
     pub(crate) fn network(&mut self) -> sockets::View<'_> {
         let network = self.network.as_ref();
         sockets::View {
@@ -191,20 +218,18 @@ impl WasiHttpView for State {
 
 /// Returns the linker for the imports of `component`, the component `name` of `assignment` on
 /// `inner`'s host. An interface that contains only types is linked as an empty instance. Every
-/// other import must be in the component's world or belong to a package provided without a grant. A
-/// `wasi:` interface is linked to the kernel's implementation: `wasi:sockets` to the kernel's
-/// [`Network`] for a component with the grant on a kernel given one, and otherwise to
-/// wasmtime-wasi's, which refuse every use without the grant ([`sockets`]), and `wasi:http/client`
-/// to the exporter of `wasi:http/client` on this kernel. `locket:key` and `locket:kernel/apps` are
-/// the kernel's ([`names::served`]), as is `locket:kernel/programs`, which only a component granted
-/// `unsafe` links. An import routed to a registered native component is linked by that component.
-/// Any other import is linked to its route.
+/// other import must be in the component's world or belong to a package that needs no connection
+/// ([`names::ambient`]). A `wasi:` interface is linked to the kernel's implementation:
+/// `wasi:sockets` as [`sockets::add_to_linker`] chooses, and `wasi:http/client` to the component it
+/// is connected to on this kernel. `locket:key`, `locket:kernel/programs` and `locket:kernel/apps`
+/// are the kernel's ([`names::served`]). An import that a registered native component exports is
+/// linked by that component, unless it is connected to another. Any other import is linked to the
+/// component it is connected to when it is called. An import that is not connected is linked all
+/// the same, and each call of it is refused.
 ///
 /// # Errors
 ///
-/// Returns an error if an import is not in the component's world, no single component exports
-/// it, or it cannot be defined, and [`proc::Ungranted`] if the component imports
-/// `locket:kernel/programs` without the grant `unsafe`.
+/// Returns an error if an import is not in the component's world or cannot be defined.
 pub(crate) fn linker(
     inner: &Arc<Inner>,
     assignment: &Assignment,
@@ -221,38 +246,30 @@ pub(crate) fn linker(
     wasmtime_wasi_config::add_to_linker(&mut linker, State::config)?;
     signer::add_to_linker(&mut linker)?;
     web::add_to_linker(&mut linker)?;
-    for native in natives(inner, assignment, name).into_values() {
-        native.add_to_linker(&mut linker)?;
-    }
+    proc::add_to_linker(&mut linker)?;
     let declared = assignment
         .components
         .get(name)
         .map(|component| &component.instance)
         .ok_or_else(|| format_err!("no component `{name}`"))?;
-    if declared.grants.r#unsafe {
-        proc::add_to_linker(&mut linker)?;
+    let network = inner.network.as_ref();
+    sockets::add_to_linker(&mut linker, network, &declared.connections)?;
+    let linked = natives(inner, assignment, declared);
+    for native in linked.values() {
+        native.add_to_linker(&mut linker)?;
     }
-    sockets::add_to_linker(&mut linker, inner.network.as_ref(), declared.grants.sockets)?;
     for (imported, item) in component.component_type().imports(engine) {
         if link::types_only(&item.ty, engine) {
             linker.instance(imported)?;
             continue;
         }
         let import = (imported.parse::<Interface>().ok())
-            .filter(|import| names::ungranted(import) || declared.world.imports.contains(import));
+            .filter(|import| names::ambient(import) || declared.world.imports.contains(import));
         let Some(import) = import else {
             bail!("`{imported}` is not in its world");
         };
-        if import.eq_ignore_version(&interface::kernel::PROGRAMS) && !declared.grants.r#unsafe {
-            return Err(proc::Ungranted.into());
-        }
-        if names::served(&import) {
-            continue;
-        }
-        let route = assignment
-            .route(name, &import)
-            .ok_or_else(|| format_err!("no one component exports `{import}`"))?;
-        if inner.natives.contains_key(&route.target) {
+        let native = answering(inner, assignment, declared, &import);
+        if names::served(&import) || native.is_some_and(|native| linked.contains_key(native)) {
             continue;
         }
         link::link(&mut linker, component, &import, inner.route(name, &import))?;
@@ -260,18 +277,33 @@ pub(crate) fn linker(
     Ok(linker)
 }
 
-/// Returns the registered native components that `assignment` routes an import of the component
-/// `name` to, by name.
-fn natives(inner: &Inner, assignment: &Assignment, name: &Name) -> Natives {
-    let imports = (assignment.components.get(name))
-        .into_iter()
-        .flat_map(|component| &component.instance.world.imports);
-    let targets = imports.filter_map(|import| assignment.route(name, import));
-    let registered = targets.filter_map(|route| {
-        let native = inner.natives.get(&route.target)?;
-        Some((route.target.clone(), Arc::clone(native)))
-    });
-    registered.collect::<BTreeMap<_, _>>()
+/// Returns the native component that answers the import `import` of `instance`, if it is
+/// registered: the one the import is connected to, or for an import that is not connected, the one
+/// of `assignment` that exports it.
+fn answering<'a>(
+    inner: &Inner,
+    assignment: &'a Assignment,
+    instance: &'a Instance,
+    import: &Interface,
+) -> Option<&'a Name> {
+    let exports = |(name, component): (&'a Name, &Component)| {
+        component.instance.world.exports(import).then_some(name)
+    };
+    let registered = |name: &&Name| inner.natives.contains_key(*name);
+    match instance.connections.target(import) {
+        Some(target) => Some(target).filter(registered),
+        None => (assignment.components.iter())
+            .filter_map(exports)
+            .find(registered),
+    }
+}
+
+/// Returns the registered native components that answer an import of `instance`, by name.
+fn natives(inner: &Inner, assignment: &Assignment, instance: &Instance) -> Natives {
+    let imports = instance.world.imports.iter();
+    let answering = imports.filter_map(|import| answering(inner, assignment, instance, import));
+    let natives = answering.map(|name| (name.clone(), Arc::clone(&inner.natives[name])));
+    natives.collect::<BTreeMap<_, _>>()
 }
 
 /// Returns the randomness seed of a new instance of the component `name` on the kernel `inner`,

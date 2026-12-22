@@ -2,6 +2,7 @@
 //! ([`admit`]).
 
 use identity::EndpointId;
+use schema::connection;
 use schema::declaration::{Declaration, Unopened};
 use schema::kernel::State;
 use schema::{Interface, Name, Principal, Transient};
@@ -21,19 +22,18 @@ pub(crate) enum Refused {
     /// The sending peer is not a member of the locket that the kernel's declaration describes.
     #[error("`{0}` is not a member")]
     Stranger(EndpointId),
-    /// The declaration routes no request for the interface from the principal to the target.
-    #[error("permission denied: {principal} cannot send `{interface}` to `{target}`")]
+    /// The declaration does not connect the caller for the call.
+    #[error("permission denied to {principal}")]
     Denied {
-        /// The sender.
+        /// The caller.
         principal: Principal,
-        /// The interface of the request.
-        interface: Interface,
-        /// The component it is sent to.
-        target: Name,
+        /// What the caller has no connection for.
+        #[source]
+        refused: connection::Refused,
     },
-    /// No single component serves the import.
-    #[error("no route for `{interface}` from `{sender}`")]
-    Unrouted {
+    /// The import is connected to no component, or to several.
+    #[error("`{interface}` of `{sender}` is not connected to one component")]
+    Unconnected {
         /// The importing component.
         sender: Name,
         /// The import.
@@ -137,38 +137,46 @@ fn why(state: &State) -> String {
     }
 }
 
-/// Admits a request for `interface` from `principal` to `target`, by `declaration`, the one the
-/// kernel applies: the operator's, the command's, always, and a component's, at any site, along a
-/// route of the declaration ([`Declaration::admits`]).
+/// Admits a call by `principal` of `interface` of `target`, with `name` as its first argument if
+/// that is a string, by `declaration`, the one the kernel applies: the operator's, the command's,
+/// always, and a component's, at any site, as the declaration connects it
+/// ([`Declaration::admits`]).
 ///
 /// # Errors
 ///
-/// Returns [`Refused::Undeclared`] for a component's request where the kernel has no
-/// declaration, and [`Refused::Denied`] for one that the declaration routes nowhere.
+/// Returns [`Refused::Undeclared`] for a component's call where the kernel has no declaration, and
+/// [`Refused::Denied`] for one that the declaration does not connect.
 pub(crate) fn admit(
     declaration: Option<&Declaration>,
     principal: &Principal,
     target: &Name,
     interface: &Interface,
+    name: Option<&str>,
 ) -> Result<(), Refused> {
     if *principal == Principal::Operator {
         return Ok(());
     }
     let declaration = declaration.ok_or(Refused::Undeclared)?;
-    if declaration.admits(principal, target, interface) {
-        return Ok(());
-    }
-    Err(Refused::Denied {
+    let admitted = declaration.admits(principal, target, interface, name);
+    admitted.map_err(|refused| Refused::Denied {
         principal: principal.clone(),
-        interface: interface.clone(),
-        target: target.clone(),
+        refused,
     })
+}
+
+/// Returns the first argument of a call whose arguments are encoded as `value`, if it is a string:
+/// the name that a connection limits. The connection of an interface whose functions take another
+/// type first is for every name, so what is read from their arguments does not matter.
+pub(crate) fn name(value: &[u8]) -> Option<&str> {
+    let taken = postcard::take_from_bytes::<&str>(value);
+    taken.ok().map(|(name, _)| name)
 }
 
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
 
+    use schema::database::{Start, Subscribe};
     use schema::interface::database::READ;
     use schema::kernel::Ended;
     use schema::native::{DATABASE as DATABASE_COMPONENT, KERNEL};
@@ -188,7 +196,7 @@ mod tests {
     #[test]
     fn the_operator_is_admitted_with_no_declaration() {
         let database = DATABASE_COMPONENT;
-        let admitted = admit(None, &Principal::Operator, &database, &READ);
+        let admitted = admit(None, &Principal::Operator, &database, &READ, None);
         assert_matches!(admitted, Ok(()));
     }
 
@@ -196,7 +204,7 @@ mod tests {
     fn a_component_is_refused_for_now_until_its_kernel_has_a_declaration() {
         let kernel = on_cloud(KERNEL);
         let database = DATABASE_COMPONENT;
-        let refused = admit(None, &kernel, &database, &READ);
+        let refused = admit(None, &kernel, &database, &READ, None);
         assert_matches!(&refused, Err(Refused::Undeclared));
         assert!(refused.is_err_and(|refused| refused.is_transient()));
     }
@@ -264,12 +272,30 @@ mod tests {
     }
 
     #[test]
-    fn a_component_is_admitted_along_a_route_alone() {
+    fn a_component_is_admitted_for_the_first_argument_of_its_call_alone() {
         let declaration = declaration();
         let kernel = on_cloud(KERNEL);
+        let called = |target: &Name, topic: &str| {
+            let subscribe = Subscribe {
+                topic: topic.to_owned(),
+                key: Some("locket.status.v5".to_owned()),
+                start: Start::All,
+            };
+            let value = schema::encode(&subscribe);
+            admit(Some(&declaration), &kernel, target, &READ, name(&value))
+        };
         let database = DATABASE_COMPONENT;
-        assert_matches!(admit(Some(&declaration), &kernel, &database, &READ), Ok(()));
-        let refused = admit(Some(&declaration), &kernel, &SITE, &READ);
+        assert_matches!(called(&database, "locket.status.v5"), Ok(()));
+        let refused = called(&database, "locket.switch.v4").expect_err("not connected");
+        assert_eq!(
+            schema::Error::from(refused),
+            schema::Error::Reject(
+                "permission denied to component:kernel@cloud: `locket:database/read@3.0.0` is not \
+                 connected to `database` for `locket.switch.v4`"
+                    .to_owned()
+            )
+        );
+        let refused = called(&SITE, "locket.status.v5");
         assert_matches!(&refused, Err(Refused::Denied { .. }));
         assert!(refused.is_err_and(|refused| !refused.is_transient()));
     }

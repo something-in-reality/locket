@@ -1,7 +1,7 @@
 //! The database as a native component ([`kernel::Native`]): `locket:database/read` and
 //! `locket:database/write`, linked into an instance that imports them, where each call goes through
-//! a [`Client`] of the instance's principal, so its appends are authored by the component and its
-//! reads admitted by the component's grants; and the requests sent to `database`: those of
+//! a [`Client`] of the instance's principal, for the topics the component is connected for, so its
+//! appends are authored by the component; and the requests sent to `database`: those of
 //! `locket:database/peer` from another instance, and those of the other two, the operations of
 //! their sender.
 
@@ -13,6 +13,7 @@ use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use kernel::{Message, State};
 use schema::database::{Body, Expected, Hash, Item, Offset, Put, Record, Start};
+use schema::native::DATABASE;
 use schema::{Error, Interface, Principal, Site, TopicName, interface};
 use tokio::sync::{oneshot, watch};
 use wasmtime::StoreContextMut;
@@ -117,6 +118,21 @@ fn client(shared: &Arc<Shared>, accessor: &Accessor<State>) -> Client {
     Client::new(Arc::clone(shared), author)
 }
 
+/// Returns the topic `topic`, if the instance that `accessor` calls from is connected to the
+/// database for calls of `interface` with it.
+///
+/// # Errors
+///
+/// Returns [`Error::Reject`] if it is not, or `topic` is not a topic's name.
+fn admitted(
+    accessor: &Accessor<State>,
+    interface: &Interface,
+    topic: &str,
+) -> schema::Result<TopicName> {
+    accessor.with(|mut access| access.get().admits(interface, &DATABASE, Some(topic)))?;
+    Ok(topic.parse()?)
+}
+
 /// The return type of a function of `locket:database`.
 type Answer<T> = wasmtime::Result<schema::Result<T>>;
 
@@ -131,14 +147,14 @@ async fn append(
     topic: String,
     batch: Vec<write::Put>,
 ) -> Answer<Result<u64, write::Conflict>> {
-    let topic = match topic.parse::<TopicName>() {
+    let topic = match admitted(accessor, &interface::database::WRITE, &topic) {
         Ok(topic) => topic,
         Err(error) => {
             for (mut stream, mut end) in batch.into_iter().filter_map(|put| put.body) {
                 stream.close_with(accessor)?;
                 end.close_with(accessor)?;
             }
-            return Ok(Err(Error::from(error)));
+            return Ok(Err(error));
         }
     };
     let mut puts = Vec::with_capacity(batch.len());
@@ -179,9 +195,9 @@ async fn subscribe(
     key: Option<String>,
     start: read::Start,
 ) -> Answer<(StreamReader<read::Item>, FutureReader<Result<(), Error>>)> {
-    let topic = match topic.parse::<TopicName>() {
+    let topic = match admitted(accessor, &interface::database::READ, &topic) {
         Ok(topic) => topic,
-        Err(error) => return Ok(Err(Error::from(error))),
+        Err(error) => return Ok(Err(error)),
     };
     let start = match start {
         read::Start::All => Start::All,
@@ -217,11 +233,11 @@ async fn contents(
     topic: String,
     hash: Vec<u8>,
 ) -> Answer<Contents> {
-    let named =
-        (topic.parse::<TopicName>()).and_then(|topic| Ok((topic, Hash::try_from(&hash[..])?)));
+    let named = admitted(accessor, &interface::database::READ, &topic)
+        .and_then(|topic| Ok((topic, Hash::try_from(&hash[..])?)));
     let (topic, hash) = match named {
         Ok(named) => named,
-        Err(error) => return Ok(Err(Error::from(error))),
+        Err(error) => return Ok(Err(error)),
     };
     let contents = match schema::database::Database::read(&client, &topic, &hash).await {
         Ok(contents) => contents,

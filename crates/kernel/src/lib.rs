@@ -42,18 +42,19 @@
 //! A WebAssembly component is read from the file named by its [`Source`], under the kernel's
 //! release ([`Builder::release`]) or the host's root ([`Directories::root`]), and linked one import
 //! at a time. An import not listed in its world is rejected. The kernel implements `wasi:cli`,
-//! `wasi:clocks`, `wasi:random`, `wasi:filesystem` and `wasi:config` within the component's grants.
-//! `wasi:sockets` is a grant, which only `edge` has: an instance with it reaches the host's network
-//! through wasmtime-wasi, or the kernel's [`Network`] where it was given one, and every other
-//! instance is refused every socket. `locket:key` is the kernel's, as is `locket:kernel/programs`,
-//! which only an instance granted `unsafe` links. An interface routed to a registered native
-//! component is linked by it ([`Native::add_to_linker`]). Any other interface is linked to the
-//! target of its route ([`route`]), using only the component's types; a component that imports an
+//! `wasi:clocks`, `wasi:random` and `wasi:config` for every component. Every other interface it
+//! implements, and every one that another component answers, is refused unless the declaration
+//! connects the component for the call ([`Connections`](schema::connection::Connections)). It
+//! implements `wasi:filesystem`, for the directories a component is connected for; `wasi:sockets`,
+//! over the host's network through wasmtime-wasi, or the kernel's [`Network`] where it was given
+//! one; `locket:key`; and `locket:kernel/programs`. An interface that a registered native component
+//! exports is linked by it ([`Native::add_to_linker`]). Any other interface is linked to the
+//! component it is connected to, using only the importer's types; a component that imports an
 //! interface it exports reaches its own instance on the host that each request's first value names.
 //! `wasi:http` is carried, not sent: `locket:kernel/apps`, which a kernel serves to the components
 //! of its own host, reaches the `wasi:http/handler` of the app it names, and an imported
-//! `wasi:http/client`, within the component's `http` grant, reaches the exporter of
-//! `wasi:http/client` on its kernel, `edge`. The kernel has no HTTP client and no TLS.
+//! `wasi:http/client` reaches the component it is connected to on its kernel, `edge`. The kernel
+//! has no HTTP client and no TLS.
 //!
 //! # Instances
 //!
@@ -64,7 +65,7 @@
 //! a panic of the kernel's own code while it runs: its requests in flight fail with
 //! [`Error::Retry`](schema::Error::Retry), and a new instance starts after a wait that doubles with
 //! each consecutive trap, up to one minute. Each instance draws randomness of its own. When what a
-//! component's instances are created from changes (its source, world, settings, grants or memory),
+//! component's instances are created from changes (its source, world, settings, connections or memory),
 //! the component is replaced once its replacement is running: the new instance loads alongside the
 //! old one, which handles every request until then but one for an interface that only the new
 //! world exports, which is refused for now. A failed load is retried with the same backoff as a
@@ -167,7 +168,7 @@ pub enum Error {
 /// The directories where a kernel stores its files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Directories {
-    /// The directory that a component granted `unsafe` sees at `/`, and that store paths are
+    /// The directory that a component connected for the host's files sees at `/`, and that store paths are
     /// relative to: `/` on a host.
     pub root: PathBuf,
     /// The directory containing each component's `/state`, by component name. The kernel's own
@@ -365,7 +366,7 @@ impl Builder {
         }
     }
 
-    /// Runs the host's programs, for each component granted `unsafe`, through `proc`.
+    /// Runs the host's programs, for each component connected for them, through `proc`.
     pub fn proc(self, proc: impl Proc) -> Builder {
         Builder {
             proc: Arc::new(proc),

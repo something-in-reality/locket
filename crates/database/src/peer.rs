@@ -194,8 +194,8 @@ mod tests {
     use super::*;
 
     use schema::database::Hash;
-    use schema::declaration::Mode;
-    use schema::{Name, TopicName};
+    use schema::native::DATABASE;
+    use schema::{Interface, Name, TopicName, connection};
 
     use crate::admit::Invalid;
     use crate::error::Failed;
@@ -272,8 +272,15 @@ mod tests {
         let failures = [
             Refused::Denied {
                 author: Principal::Operator,
+                refused: Box::new(connection::Refused::Name {
+                    interface: Interface::from_static("test:x/y@1.0.0"),
+                    target: DATABASE,
+                    name: "a".to_owned(),
+                }),
+            },
+            Refused::Untaken {
+                author: Principal::Operator,
                 topic: topic.clone(),
-                how: Mode::Write,
             },
             Refused::Invalid(Invalid::Key),
             Refused::Unnamed(hash),
