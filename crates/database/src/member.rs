@@ -358,13 +358,20 @@ fn retain_topics(member: &Member) -> Result<()> {
     })
 }
 
-/// Deletes the bodies the member's store no longer holds, from the bucket only on the primary.
+/// Deletes the bodies the member's store no longer holds, from the bucket only on the primary, and
+/// there only once every follower answers it as its primary ([`Member::followers`]). A primary cut
+/// off while a newer declaration made a follower the primary holds none of the bodies the new one
+/// stores in the bucket. Those it lists before it asks are its own where every follower answers.
 async fn sweep_bodies(member: &Member) -> Result<()> {
     let place = member.place()?;
     if place.shared && member.role == Role::Follower {
         return Ok(());
     }
-    member.bodies.sweep(&place, &member.store).await
+    let kept = Bodies::list(&place).await?;
+    if place.shared {
+        member.followers().await?;
+    }
+    member.bodies.sweep(&place, kept, &member.store).await
 }
 
 #[cfg(test)]

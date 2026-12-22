@@ -41,7 +41,30 @@ impl Member {
         if self.store.offset() > Offset::ZERO {
             return Ok(());
         }
+        for (follower, offset) in self.followers().await? {
+            if offset > Offset::ZERO {
+                return Err(Refused::Behind {
+                    follower,
+                    offset,
+                    primary: Offset::ZERO,
+                }
+                .into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns each follower with the offset of its last event, once every follower answers. A
+    /// follower answers only the host that the declaration it applies makes the primary, so where
+    /// all do, none of them is the primary of a newer declaration.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unavailable`] if a follower does not answer, or refuses because it applies a
+    /// declaration of another primary.
+    pub(crate) async fn followers(&self) -> Result<Vec<(Name, Offset)>> {
         let declaration = self.declaration()?;
+        let mut followers = Vec::new();
         for follower in &declaration.replicas {
             let message = peer::message(&(), Vec::new());
             let response = self.kernel.request(follower, function::OFFSET, message);
@@ -50,16 +73,9 @@ impl Member {
                 Err(schema::Error::Retry(format!("no answer: {elapsed}")))
             });
             let (offset, _) = peer::answer::<Offset>(response, None)?;
-            if offset > Offset::ZERO {
-                return Err(Refused::Behind {
-                    follower: follower.clone(),
-                    offset,
-                    primary: Offset::ZERO,
-                }
-                .into());
-            }
+            followers.push((follower.clone(), offset));
         }
-        Ok(())
+        Ok(followers)
     }
 
     /// Appends `batch` by `author`: stores its bodies, notifying `stored` as their parts are

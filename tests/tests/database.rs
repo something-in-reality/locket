@@ -1375,14 +1375,57 @@ fn a_body_named_twice_is_kept_once() {
     });
 }
 
+/// Returns `locket` with a relay, which Google verifies the hosts' tokens at, and a bucket for its
+/// bodies.
+fn bucketed(locket: Locket) -> Locket {
+    let bucket = serde_json::json!({ "google-cloud": { "account": "acme", "bucket": "bodies" } });
+    Locket {
+        relay: Some(Hostname::from_static("relay.example.org")),
+        bucket: Some(serde_json::from_value(bucket).expect("a bucket")),
+        ..locket
+    }
+}
+
+#[test]
+fn a_primary_cut_off_while_its_follower_is_promoted_deletes_no_body_of_the_bucket() {
+    each_seed(async || {
+        let edges = |mut locket: Locket| {
+            for host in locket.hosts.values_mut() {
+                host.roles.insert(Role::Edge);
+            }
+            bucketed(locket)
+        };
+        let (sim, probe) = probed(edges(replicated()), GUEST, Mode::Write).await;
+        for site in [OPERATOR, GUEST] {
+            sim.partition(&CLOUD, &site);
+        }
+        sim.configure(|locket| {
+            let apps = std::mem::take(&mut locket.apps);
+            *locket = Locket {
+                apps,
+                ..edges(promoted())
+            };
+        });
+        let deploy = Verb::Deploy {
+            locket: None,
+            yes: true,
+        };
+        drop(sim.run(deploy).await);
+        let appended = sim.operator().call(&probe, attach("a", OLD)).await;
+        assert_matches!(appended, Ok(Ok(_)));
+        // Twice as long as a primary takes to delete the bodies its store does not hold.
+        tokio::time::sleep(Duration::from_secs(2 * 60 * 60)).await;
+        assert_eq!(
+            sim.operator().call(&probe, read(OLD)).await,
+            Ok(Ok(OLD.to_vec()))
+        );
+    });
+}
+
 #[test]
 fn the_lockets_bucket_keeps_its_bodies() {
     each_seed(async || {
-        let mut bucketed = locket();
-        bucketed.relay = Some(Hostname::from_static("relay.example.org"));
-        let bucket =
-            serde_json::json!({ "google-cloud": { "account": "acme", "bucket": "bodies" } });
-        bucketed.bucket = Some(serde_json::from_value(bucket).expect("a bucket"));
+        let mut bucketed = bucketed(locket());
         bucketed
             .apps
             .insert(Name::from_static("probe"), app([CLOUD], []));

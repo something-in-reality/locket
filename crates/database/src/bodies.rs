@@ -301,19 +301,24 @@ impl Bodies {
         Bodies::promote(place, &staged, &moving).await
     }
 
-    /// Deletes each body in `place` that `store` does not hold.
+    /// Returns the path of each body in `place`.
     ///
     /// # Errors
     ///
     /// Returns the store's failure.
-    pub(crate) async fn sweep(&self, place: &Place, store: &Store) -> Result<()> {
-        let kept: Vec<Path> = place
-            .store
-            .list(Some(&Path::from("bodies")))
-            .map_ok(|meta| meta.location)
-            .try_collect()
-            .await
-            .map_err(Error::from)?;
+    pub(crate) async fn list(place: &Place) -> Result<Vec<Path>> {
+        let listed = place.store.list(Some(&Path::from("bodies")));
+        let listed = listed.map_ok(|meta| meta.location).try_collect();
+        listed.await.map_err(Error::from)
+    }
+
+    /// Deletes each body of `kept`, paths that [`Bodies::list`] returned of `place`, that `store`
+    /// does not hold.
+    ///
+    /// # Errors
+    ///
+    /// Returns the store's failure.
+    pub(crate) async fn sweep(&self, place: &Place, kept: Vec<Path>, store: &Store) -> Result<()> {
         for kept in kept {
             let parts: Vec<_> = kept.parts().collect();
             let [_, hash] = &parts[..] else {
@@ -476,7 +481,8 @@ mod tests {
                 .await
                 .expect("kept");
         }
-        bodies.sweep(&place, &store).await.expect("swept");
+        let listed = Bodies::list(&place).await.expect("listed");
+        bodies.sweep(&place, listed, &store).await.expect("swept");
         assert!(Bodies::contains(&place, &kept).await.expect("listed"));
         assert!(!Bodies::contains(&place, &other).await.expect("listed"));
     }
