@@ -86,8 +86,6 @@ in
           path = [
             config.nix.package
             bless
-            # The `shell` component's `sshd`.
-            pkgs.openssh
           ];
           startLimitIntervalSec = 0;
           serviceConfig = {
@@ -101,10 +99,8 @@ in
               "--port ${toString cfg.port}"
             ];
             LoadCredential = [ "locket:${cfg.credential}" ];
-            # A user's sshd reads the authorized key under the state directory, so every user passes
-            # through it.
             StateDirectory = "locket";
-            StateDirectoryMode = "0711";
+            StateDirectoryMode = "0700";
             # wasmtime's cache of each component compiled: `$CACHE_DIRECTORY`, which the kernel reads.
             CacheDirectory = "locket";
             # The files of the current boot: the confirmation of a counted boot.
@@ -164,16 +160,6 @@ in
       # The host's own firewall admits its endpoint's port, so a peer reaches the endpoint directly
       # wherever the network before the host admits it.
       networking.firewall.allowedUDPPorts = [ cfg.port ];
-
-      # `ssh` runs `sshd -i` from locket's closure for each request: its privilege separation user,
-      # and PAM's `sshd` service opening a logind session for each login.
-      users.users.sshd = {
-        isSystemUser = true;
-        group = "sshd";
-        description = "SSH privilege separation user";
-      };
-      users.groups.sshd = { };
-      security.pam.services.sshd.startSession = true;
     })
 
     # The wait for a counted boot's confirmation, where systemd-boot counts boots.

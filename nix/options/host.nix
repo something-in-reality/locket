@@ -1,13 +1,8 @@
-# A host of the locket, `hosts.<host>`.
-{
-  config,
-  lib,
-  platforms,
-  ...
-}:
+# A host of the locket, `hosts.<host>`: its file `hosts/<host>.nix`.
+{ lib, platforms, ... }:
 let
   inherit (lib) mkOption types;
-  inherit (import ./types.nix lib) part user vendors;
+  inherit (import ./types.nix lib) part user vendor;
 in
 {
   options = {
@@ -18,40 +13,16 @@ in
     };
 
     machine = mkOption {
-      type = types.nullOr (types.attrTag (vendors "machine"));
+      type = types.nullOr (vendor "machine");
       default = null;
-      description = "The vendor whose provider creates the host's machine, with that vendor's options; null for a machine a person installs, or a guest.";
-    };
-
-    guest = mkOption {
-      type = types.nullOr (types.submodule ./guest.nix);
-      default = null;
-      description = "The host as a guest of a Mac of the locket: the Mac's configuration, which the Mac's hypervisor creates and runs; null for a host on a machine of its own.";
-    };
-
-    roles = mkOption {
-      type = types.listOf (
-        types.enum [
-          "database"
-          "replica"
-          "builder"
-          "edge"
-        ]
-      );
-      default = [ ];
-      example = [ "builder" ];
-      description = "The host's roles: `database` is the database's primary, which one host is, `replica` a follower that keeps a copy of it, never blocks a write, and can be declared the primary in its place, `builder` builds each app and the system of each host of its platform, which one host does, `edge` is reachable from the internet and serves the hostnames.";
-    };
-
-    builds = mkOption {
-      type = types.listOf (types.enum platforms);
-      default = [ config.platform ];
-      defaultText = lib.literalExpression "[ platform ]";
-      example = [
-        "aarch64-darwin"
-        "aarch64-linux"
-      ];
-      description = "The platforms the host builds where it has the role `builder`: its own, and any other whose builds nix's remote builders perform for it, as a Mac's `nix.linux-builder` does.";
+      example = {
+        hypervisor = {
+          host = "laptop";
+          memory = "12GiB";
+          disk = "100GiB";
+        };
+      };
+      description = "What makes the host's machine, by vendor, with that vendor's options: a cloud, or the hypervisor of a Mac of the locket; null for a machine a person installs.";
     };
 
     modules = mkOption {
@@ -68,7 +39,7 @@ in
       type = types.listOf user;
       default = [ ];
       example = [ "alice" ];
-      description = "The host's users, each `users/<user>/`.";
+      description = "The host's users, each `users/<user>/`. A host with none has nobody who acts from it.";
     };
   };
 }

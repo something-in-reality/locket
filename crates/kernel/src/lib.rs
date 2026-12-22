@@ -1,6 +1,6 @@
 //! The kernel: the only native program on a host, and a library used by the command.
 //!
-//! A kernel delivers a request from a principal to the component it is connected to. A request is a
+//! A kernel delivers a request from a caller to the component it is connected to. A request is a
 //! call of one function of an interface: its values, and a `BoxStream` for each stream among them
 //! ([`Message`]). It is handled by an instance's export on this kernel, by a native component, or
 //! by another kernel reached through the kernel's [`net::Endpoint`]. Every request is admitted by
@@ -10,7 +10,9 @@
 //! its sender is `kernel`, and is admitted; any other sender there is a component at the operator's
 //! site, admitted like any component. The kernel's endpoint accepts connections only from members:
 //! a host listed in the declaration, or the operator's kernel, which is the only member of a kernel
-//! that has no declaration. The response to a request is the `ok` value of its function's
+//! that has no declaration. A user of the host makes a call through its kernel
+//! ([`Kernel::answer`]), which vouches for the users that the declaration gives its host as it does
+//! for its components, and is held to connections of its own. The response to a request is the `ok` value of its function's
 //! `result<_, error>`, and the `error` value is the request's error.
 //!
 //! A native component is code in the program that runs the kernel, registered by name
@@ -111,7 +113,8 @@ use std::sync::Arc;
 use identity::{Credential, Host, Locket, RelayUrl, Seed};
 use schema::Request;
 use schema::declaration::{Component, Declaration, Signed};
-use schema::{Name, Result};
+use schema::{Name, Result, UserName};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::task::AbortOnDropHandle;
 use wasmtime_wasi::HostWallClock;
 
@@ -138,13 +141,14 @@ mod setting;
 mod signer;
 mod sockets;
 mod state;
+mod user;
 mod web;
 mod wire;
 
 pub use bindings::types;
 pub use native::{Handle, Native};
 pub use net::Message;
-pub use proc::{Command, Proc, Process, SystemProc};
+pub use proc::{Command, Proc, Process, Screen, Shown, SystemProc};
 pub use read::Read;
 pub use sockets::{Connection, Listener, Network};
 pub use state::State;
@@ -152,6 +156,7 @@ pub use web::{HttpRequest, HttpResponse};
 
 use clock::{Clock, SystemWall};
 use inner::{Identity, Inner};
+use wire::Sender;
 
 /// An error that prevents a kernel from starting.
 #[derive(Debug, thiserror::Error)]
@@ -275,10 +280,28 @@ impl Kernel {
         target: &Name,
         request: impl Into<Message<R>>,
     ) -> Result<Message<R::Response>> {
-        let head = (self.inner).head(sender.clone(), target.clone(), R::INTERFACE, R::FUNCTION);
+        let sender = Sender::Component(sender.clone());
+        let head = (self.inner).head(sender, target.clone(), R::INTERFACE, R::FUNCTION);
         let request = request.into().map(|value| schema::encode(&value));
         let response = self.inner.send(head, host, request).await?;
         Ok(response.try_map(|value| schema::decode(&value))?)
+    }
+
+    /// Answers the call that a program of `user`, a user of the kernel's host, makes on
+    /// `connection` ([`net::local`]): a [`Call`](schema::wire::Call), which the kernel makes as the
+    /// user if the declaration gives the host the user and connects the user for it. The caller of
+    /// this function vouches that the program runs as the user. Returns once the program closes the
+    /// connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Line::answer`](net::local::Line::answer), for a connection that
+    /// carries no call. A call that is refused is answered so.
+    pub async fn answer<C>(&self, user: UserName, connection: C) -> net::Result<()>
+    where
+        C: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    {
+        self.inner.answer(user, connection).await
     }
 
     /// Stops the kernel, as if its machine were powered off. Each running instance ends, and its

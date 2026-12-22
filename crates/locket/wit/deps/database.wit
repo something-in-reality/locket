@@ -37,12 +37,20 @@ interface types {
         site: site,
     }
 
+    /// A user on a host: whatever runs as that user there.
+    record user {
+        user: string,
+        host: string,
+    }
+
     /// Who an event is of.
-    variant principal {
+    variant caller {
         /// A component, at the site named.
         component(placement),
         /// The operator: the command itself.
         operator,
+        /// A user, on the host named.
+        user(user),
     }
 
     /// What an event says of its body.
@@ -60,7 +68,7 @@ interface types {
         /// The value; none for the key's removal.
         value: option<list<u8>>,
         body: option<body>,
-        author: principal,
+        author: caller,
         /// The database's time, never earlier than the event before.
         time: instant,
     }

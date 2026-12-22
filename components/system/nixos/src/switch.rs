@@ -7,12 +7,14 @@
 //! entry the profile installs counted for one boot.
 //!
 //! 1. `Fetching`: everything the host needs, including its system, is fetched. If the host is
-//!    then running the system, the switch's success is published. A system that
-//!    changes Linux or a filesystem ([`reboots`](Observed::reboots)) is switched to by rebooting:
-//!    `Rebooting` is published with the boot id the host reboots from, the profile is set, the
-//!    system's counted boot entry is installed, and the host reboots. Any other system is tried in
-//!    place: the transient timer [`TIMER`] is started, whose service [`REVERT`] activates the
-//!    system the profile points to after the [`ConfirmTimeout`], and `Switching` is published.
+//!    then running the system, the switch's success is published, unless the host would leave the
+//!    system, because a rollback's timer is running or the profile points to another system; then
+//!    `Confirming` is published. A system that changes Linux or a filesystem
+//!    ([`reboots`](Observed::reboots)) is switched to by rebooting: `Rebooting` is published with
+//!    the boot id the host reboots from, the profile is set, the system's counted boot entry is
+//!    installed, and the host reboots. Any other system is tried in place: the transient timer
+//!    [`TIMER`] is started, whose service [`REVERT`] activates the system the profile points to
+//!    after the [`ConfirmTimeout`], and `Switching` is published.
 //! 2. `Switching`: the system is activated with `switch-to-configuration test` in the transient
 //!    unit [`ACTIVATION`], which keeps running if the kernel restarts. A failed activation is
 //!    reverted immediately. Once the host is running the system, `Confirming` is published.
@@ -221,8 +223,10 @@ fn fetching(observed: &Observed, running: bool) -> Step<Act> {
         .collect();
     if !observed.fetched {
         Step::Fetch
-    } else if running {
+    } else if running && observed.timer == Unit::Inactive && observed.profile == observed.current {
         done(Ok(()))
+    } else if running {
+        Step::Publish(Stage::Confirming)
     } else if !failed.is_empty() {
         Step::Act(Act::Reset(failed))
     } else if observed.reboots {
@@ -406,6 +410,27 @@ mod tests {
             next(&new(), Some(&Fetching), &armed),
             Step::Publish(Switching)
         );
+    }
+
+    #[test]
+    fn a_host_that_runs_the_system_keeps_it() {
+        let running = Observed {
+            current: new(),
+            profile: new(),
+            ..observed()
+        };
+        let step = |observed: &Observed| next(&new(), Some(&Fetching), observed);
+        assert_eq!(step(&running), Step::Publish(Done(Ok(()))));
+        let trial = Observed {
+            timer: Unit::Active,
+            ..running.clone()
+        };
+        assert_eq!(step(&trial), Step::Publish(Confirming));
+        let uninstalled = Observed {
+            profile: path("system-old"),
+            ..running
+        };
+        assert_eq!(step(&uninstalled), Step::Publish(Confirming));
     }
 
     #[test]

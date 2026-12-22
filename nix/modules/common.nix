@@ -93,12 +93,6 @@ in
   };
 
   options.locket = {
-    roles = mkOption {
-      type = types.listOf types.str;
-      default = [ ];
-      description = "The host's roles, as its `hosts.<host>.roles` configures them.";
-    };
-
     users = mkOption {
       type = types.listOf types.str;
       default = [ ];

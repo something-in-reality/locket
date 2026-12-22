@@ -30,7 +30,7 @@ use locket::schema::{Name, Report, Transient as _};
 use locket::{Followed, Process, Topic, setting, sleep};
 
 use crate::store;
-use crate::{Due, Error, Result, due, holds};
+use crate::{Due, Error, Result, due};
 
 /// The delay before a round observes a host again while a unit or a job is changing it.
 const POLL: Duration = Duration::from_secs(5);

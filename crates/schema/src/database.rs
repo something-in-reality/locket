@@ -4,7 +4,7 @@
 //! [`Item`] of a subscription from a [`Start`], which a [`Table`] folds.
 //!
 //! [`Database`] is the database's operations, `append`, `subscribe` and `read`, as seen by one
-//! principal: the crate `database` implements it in a kernel, and the crate `locket` through
+//! caller: the crate `database` implements it in a kernel, and the crate `locket` through
 //! `locket:database` in a component. On top of it, a [`Topic`] is one of locket's topics, read and
 //! written as its event type; a [`Subscription`] is the state of the topic followed by its
 //! changes, which a [`Table`] folds; and [`Followed`] is a subscription with the table it folds.
@@ -29,7 +29,7 @@ use postcard_schema::Schema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::{ParseError, Principal, Result, TopicName, Transient};
+use crate::{Caller, ParseError, Result, TopicName, Transient};
 
 mod topic;
 
@@ -47,8 +47,8 @@ pub const KEY: usize = 1 << 10;
 /// The maximum number of puts in a batch.
 pub const BATCH: usize = 256;
 
-/// The database's operations, as seen by one principal: every append is authored by that
-/// principal, and every operation is admitted by the principal's connections.
+/// The database's operations, as one caller sees them: the caller is the author of every append, and
+/// its connections admit every operation.
 ///
 /// An append returns once and classifies its failure. A subscription waits for the database and
 /// resumes on its own while one primary serves it; reading a key's newest event folds the topic
@@ -261,8 +261,8 @@ pub struct Record<V = Vec<u8>> {
     pub value: Option<V>,
     /// The event's body, if it has one.
     pub body: Option<Body>,
-    /// The principal that appended the event, as named by the kernel.
-    pub author: Principal,
+    /// The caller that appended the event, as named by the kernel.
+    pub author: Caller,
     /// The database's time in milliseconds since the Unix epoch, never less than that of the
     /// event before.
     pub time: u64,
@@ -543,7 +543,7 @@ mod tests {
             key: Some(host.to_string()),
             value,
             body: None,
-            author: Principal::Operator,
+            author: Caller::Operator,
             time: 0,
         })
     }
@@ -572,7 +572,7 @@ mod tests {
             key: Some(CLOUD.to_string()),
             value: Some(cloud),
             body: None,
-            author: Principal::Operator,
+            author: Caller::Operator,
             time: 0,
         };
         assert_eq!(
@@ -619,7 +619,7 @@ mod tests {
     #[test]
     fn schemas() {
         expect![[r#"
-            Record ff2569093e377a25
+            Record 60cd0a465677fa09
             Put 8a24c1e1c46935ed
             Offset c10094b6072d260a
             Hash dd4363a16c5b5741
@@ -627,7 +627,7 @@ mod tests {
             Expected 7fbefeeb335a33d2
             Conflict c41715d7ecd23734
             Start 6c10467ae7591d8e
-            Item ec3b534adc2b8c95
+            Item 2d296078567bb3f0
             Append 249d6dc1bbf5ca60
             Subscribe f2550ca15b9bcd6b
             Read d4d0cdb719ad1807

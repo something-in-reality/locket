@@ -1,8 +1,9 @@
-//! `locketd`: the program a host runs. It runs the host's kernel, with the native component
-//! `database`, until a signal stops it.
+//! `locketd`: the program a host runs. It runs the host's kernel, with the native components
+//! `database` and `login`, until a signal stops it.
 //!
-//! The database keeps its files under `database` in the state directory. The endpoint binds the UDP port given by
-//! `--port`, or any port. The release is the directory named by `LOCKET_COMPONENTS`, taken from the
+//! The database keeps its files under `database` in the state directory. The endpoint binds the UDP
+//! port given by `--port`, or any port. The host's programs reach the kernel through the Unix socket
+//! at `--socket` ([`socket`]). The release is the directory named by `LOCKET_COMPONENTS`, taken from the
 //! build if set there, otherwise from the environment. It handles SIGINT and SIGTERM before it
 //! starts the kernel. Once the kernel has started, it notifies systemd that it is ready (`READY=1`)
 //! if systemd runs it, and from then on it stops the kernel before it exits. On failure it prints
@@ -16,8 +17,11 @@ use clap::Parser;
 use database::Database;
 use identity::{Credential, Host};
 use kernel::{Directories, Kernel};
+use login::Login;
 use schema::{Report, native};
 use tokio::signal::unix::{SignalKind, signal};
+
+mod socket;
 
 /// Runs a host's kernel until a signal.
 #[derive(Debug, Parser)]
@@ -33,6 +37,9 @@ struct Arguments {
     /// if not given.
     #[arg(long)]
     port: Option<u16>,
+    /// The Unix socket through which the host's programs reach the kernel.
+    #[arg(long, default_value = net::local::SOCKET)]
+    socket: PathBuf,
 }
 
 /// An error that stops the program.
@@ -51,6 +58,13 @@ enum Failure {
     /// The endpoint fails to bind.
     #[error("failed to bind the endpoint")]
     Endpoint(#[source] net::Error),
+    /// The socket fails to open.
+    #[error("failed to open the socket `{}`", path.display())]
+    Socket {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     /// The kernel fails to start.
     #[error("failed to start the kernel")]
     Start(#[source] kernel::Error),
@@ -101,15 +115,21 @@ async fn run(arguments: Arguments) -> Result<(), Failure> {
     };
     let kernel = Kernel::host(credential, endpoint, directories)
         .native(native::DATABASE, Database::new)
+        .native(native::LOGIN, Login::new)
         .release(release)
         .start()
         .await
         .map_err(Failure::Start)?;
+    let listener = socket::open(&arguments.socket).map_err(|source| Failure::Socket {
+        path: arguments.socket.clone(),
+        source,
+    })?;
     let ready = sd_notify::notify(&[sd_notify::NotifyState::Ready]).map_err(Failure::Ready);
     if ready.is_ok() {
         tokio::select! {
             _ = interrupt.recv() => {}
             _ = terminate.recv() => {}
+            () = socket::serve(listener, &kernel) => {}
         }
     }
     kernel.stop().await;

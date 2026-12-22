@@ -21,6 +21,7 @@ mod clock;
 mod error;
 mod hosts;
 mod internet;
+mod logins;
 pub mod machine;
 mod nix;
 mod programs;

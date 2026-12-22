@@ -1,4 +1,4 @@
-//! The kernel's guarantees: every request has a principal that cannot be forged, a component
+//! The kernel's guarantees: every request has a caller that cannot be forged, a component
 //! that fails is restarted, and a host runs exactly what the newest signed declaration specifies.
 
 use std::assert_matches;
@@ -9,7 +9,7 @@ use bytes::Bytes;
 use futures::StreamExt as _;
 use futures::stream;
 use kernel::Message;
-use manifest::{Locket, Role};
+use manifest::Locket;
 use schema::certificate::Certificate;
 use schema::database::{Hash, Start, Table};
 use schema::declaration::{Declaration, Envelope, Platform};
@@ -17,13 +17,13 @@ use schema::kernel::{Declare, Declared, Diagnostic, Ended, State, Status};
 use schema::native::{self, KERNEL};
 use schema::nix::{Serve, Stage, Switch};
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE};
-use schema::{Event as _, Hostname, Name, Placement, Principal, Site};
+use schema::{Caller, Event as _, Hostname, Name, Placement, Site};
 use tests::guests::probe::{Fold, WriteStderr};
 use tests::guests::prover::bindings::verify::prover::prover::{Proof, Workload};
 use tests::guests::prover::{Check, Prove};
 use tests::{
-    Exit, HOSTS, PLAIN, RUNS, Sim, VERIFIES, VM, app, deploy, each_seed, guested, host, kernel,
-    locket, placed, probed, probing, with_apps,
+    Exit, HOSTS, PLAIN, Sim, VM, app, deploy, each_seed, guested, host, kernel, locket, placed,
+    probed, probing, with_apps,
 };
 use tokio::time::timeout;
 
@@ -35,7 +35,7 @@ const STEP: Duration = Duration::from_secs(60);
 
 /// Returns the canonical locket with the app `prover`, of [`PROVER`], on `guest`.
 fn proving() -> Locket {
-    with_apps(locket(), &[("prover", &[GUEST])])
+    with_apps(locket(), &[("prover", GUEST)])
 }
 
 /// The component's directory, below a host's state directory, where the guest `run` appends a
@@ -114,7 +114,7 @@ async fn started(apps: &[(&str, &str)]) -> (Sim, Placement) {
 /// Starts the canonical locket with the app `run` on `guest`, connected for its directory.
 async fn running() -> Sim {
     let sim =
-        Sim::builder(with_apps(locket(), &[("run", &[GUEST])])).app("github:test/run", "run", RUNS);
+        Sim::builder(with_apps(locket(), &[("run", GUEST)])).app("github:test/run", "run", PLAIN);
     sim.start().await
 }
 
@@ -142,10 +142,10 @@ fn a_sender_is_admitted_only_where_placed_on_its_host() {
         let mut locket = proving();
         locket
             .apps
-            .insert(Name::from_static("verifier"), app([CLOUD], []));
+            .insert(Name::from_static("verifier"), app(CLOUD, []));
         let sim = Sim::builder(locket)
             .app(PROVER, "prover", PLAIN)
-            .app("github:test/verifier", "verifier", VERIFIES)
+            .app("github:test/verifier", "verifier", PLAIN)
             .start()
             .await;
         let prover = placed("prover", GUEST);
@@ -243,8 +243,8 @@ fn only_the_command_is_the_operator() {
             assert_matches!(refused, Err(schema::Error::Reject(_)));
         }
         let records = sim.records(&Envelope::TOPIC).await;
-        let authors: Vec<Principal> = records.into_iter().map(|record| record.author).collect();
-        assert_eq!(authors, [Principal::Operator]);
+        let authors: Vec<Caller> = records.into_iter().map(|record| record.author).collect();
+        assert_eq!(authors, [Caller::Operator]);
     });
 }
 
@@ -331,9 +331,7 @@ fn a_component_whose_file_has_not_arrived_is_missing_until_it_arrives() {
             .built()
             .cloned();
         let path = built.expect("the prover is built").path;
-        sim.configure(|configured| {
-            *configured = with_apps(locket(), &[("prover", &[GUEST, CLOUD])])
-        });
+        sim.configure(|configured| *configured = with_apps(locket(), &[("prover", CLOUD)]));
         sim.partition(&CLOUD, &GUEST);
         let on_cloud = placed("prover", CLOUD);
         let missing = async {
@@ -359,20 +357,17 @@ fn a_component_whose_file_has_not_arrived_is_missing_until_it_arrives() {
 }
 
 #[test]
-fn placing_an_app_on_a_new_host_replaces_none_of_its_instances_on_the_other_hosts() {
+fn adding_a_host_replaces_no_instance_on_the_other_hosts() {
     each_seed(async || {
         let sim = running().await;
         sim.configure(|locket| {
             let vm = guested().hosts.remove(&VM).expect("the guest");
             locket.hosts.insert(VM, vm);
-            let run = locket.apps.get_mut("run").expect("the app `run`");
-            run.hosts.push(VM);
         });
         // The Mac's system configures its new guest, which its hypervisor creates when it switches.
         sim.change(&LAPTOP);
         sim.deploy().await;
-        sim.until(async || (runs(&sim, &VM) == 1).then_some(()))
-            .await;
+        sim.settled().await;
         assert_eq!(runs(&sim, &GUEST), 1);
     });
 }
@@ -582,12 +577,11 @@ fn the_kernels_status_is_authored_by_the_kernel_through_its_route() {
         let sim = Sim::builder(locket()).start().await;
         sim.settled().await;
         let records = sim.records(&Status::TOPIC).await;
-        let authors: BTreeSet<(Option<String>, Principal)> = records
+        let authors: BTreeSet<(Option<String>, Caller)> = records
             .into_iter()
             .map(|record| (record.key, record.author))
             .collect();
-        let kernels =
-            HOSTS.map(|host| (Some(host.to_string()), Principal::Component(kernel(host))));
+        let kernels = HOSTS.map(|host| (Some(host.to_string()), Caller::Component(kernel(host))));
         assert_eq!(authors, kernels.into());
     });
 }
@@ -643,31 +637,6 @@ fn lines_written_faster_than_the_database_takes_them_are_dropped_and_counted_in_
         assert!(lost > 0, "a flood of {written} lines loses some");
         let taken = u64::try_from(lines.len()).expect("a count");
         assert_eq!(taken + lost, written + 1);
-    });
-}
-
-#[test]
-fn a_database_store_that_does_not_open_is_not_running_until_it_opens() {
-    each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        let guest = sim.host(&GUEST);
-        let store = guest.directories().state.join(native::DATABASE.as_str());
-        drop(std::fs::remove_dir_all(&store));
-        std::fs::write(&store, b"").expect("a file where the store's directory is");
-        sim.configure(|locket| {
-            let guest = locket.hosts.get_mut(&GUEST).expect("guest");
-            guest.roles.insert(Role::Replica);
-        });
-        let deployed = sim.run(deploy()).await;
-        assert_matches!(deployed.exit, Ok(Exit::Failed), "{}", deployed.text);
-        let restarting = async || {
-            let published = sim.status(&GUEST).await?;
-            let database = published.components.get(&native::DATABASE)?;
-            matches!(database, State::Restarting(_)).then_some(())
-        };
-        sim.until(restarting).await;
-        std::fs::remove_file(&store).expect("the file is removed");
-        sim.settled().await;
     });
 }
 
@@ -805,17 +774,10 @@ fn a_component_folds_a_topic_as_the_kernel_does() {
 fn a_component_restarted_refolds_and_acts_on_the_newest_declaration() {
     each_seed(async || {
         let store = Name::from_static("store");
-        let linux = |roles: &[Role]| host(Platform::Aarch64Linux, roles.iter().copied());
-        let logs = Locket {
-            hosts: BTreeMap::from([
-                (GUEST, linux(&[Role::Builder, Role::Database])),
-                (CLOUD, linux(&[Role::Replica])),
-                (store.clone(), linux(&[Role::Replica])),
-            ]),
-            apps: BTreeMap::new(),
-            ..locket()
-        };
-        let sim = Sim::new(logs).await;
+        let mut locket = locket();
+        let linux = host(Platform::Aarch64Linux);
+        locket.hosts.insert(store.clone(), linux);
+        let sim = Sim::new(locket).await;
         sim.host(&store).stop().await;
         let mut serials = Vec::new();
         for _ in 0..2 {

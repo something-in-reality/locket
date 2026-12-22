@@ -6,14 +6,13 @@
 //! flake of the form `github:<owner>/<repo>` ([`lock`]); a flake is a directory in the tree that
 //! contains its world and a built component ([`Flake::app`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use manifest::{Class, Evaluation, Input, Locket, Printed, Role, System};
+use manifest::{Class, Evaluation, Input, Locket, Printed, System};
 use parking_lot::Mutex;
 use schema::Name;
-use schema::declaration::Platform;
 use schema::nix::StorePath;
 use schema::provider::machine::Ports;
 use schema::test::path;
@@ -158,40 +157,30 @@ impl simulation::Files for Flake {
     ///
     /// # Panics
     ///
-    /// Panics if `flake.lock` is not valid JSON.
+    /// Panics if `flake.lock` is not valid JSON, or the locket names no builder, or one it does not
+    /// declare.
     fn printed(&self) -> Result<Printed, String> {
         let inputs = inputs(&self.directory);
         let mut state = self.state.lock();
         let locket = state.locket.clone();
-        let mut evaluated = BTreeMap::new();
-        let builders: BTreeSet<Platform> = (locket.with(Role::Builder))
-            .map(|host| locket.hosts[host].platform)
-            .collect();
-        // The host that serves the relay: lib.nix's `relayerOf`, the first edge that runs NixOS.
-        let relayer = (locket.relay.as_ref()).and_then(|_| {
-            let relays = |(_, host): &(&Name, &manifest::Host)| {
-                host.roles.contains(&Role::Edge) && Class::from(host.platform) == Class::Nixos
-            };
-            locket.hosts.iter().find(relays).map(|(name, _)| name)
-        });
-        for host in locket.hosts.keys() {
+        let mut hosts = BTreeMap::new();
+        for (host, declared) in &locket.hosts {
             let mut evaluation = state.evaluation(host).clone();
-            // The relay's passthrough, as `relay.nix` serves it.
-            if let Some(relay) = locket.relay.clone().filter(|_| relayer == Some(host)) {
+            // The relay's passthrough, as `relay.nix` serves it on the edge, if it runs NixOS.
+            let relays = locket.edge.as_ref() == Some(host);
+            let relays = relays && Class::from(declared.platform) == Class::Nixos;
+            if let Some(relay) = locket.relay.clone().filter(|_| relays) {
                 let forward = schema::test::RELAYING;
                 evaluation
                     .serve
                     .insert(relay, BTreeMap::from([(443, forward)]));
             }
             // Each guest's credential, at the path lib.nix's `credentialOf` names.
-            let guests = (locket.hosts.iter()).filter(|(_, guest)| {
-                let guest = guest.guest.as_ref();
-                guest.is_some_and(|guest| guest.host == *host)
-            });
+            let guests = locket.guests(host);
             evaluation.credentials = guests
-                .map(|(guest, _)| (guest.clone(), format!("{guest}.cred")))
+                .map(|guest| (guest.clone(), format!("{guest}.cred")))
                 .collect();
-            evaluated.insert(host.clone(), evaluation);
+            hosts.insert(host.clone(), evaluation);
         }
         let mut apps = BTreeMap::new();
         for app in locket.apps.keys() {
@@ -201,23 +190,23 @@ impl simulation::Files for Flake {
             if !state.apps.contains_key(reference) {
                 return Err(format!("error: cannot find flake '{reference}'"));
             }
-            let source = source(name(reference));
-            let packages = builders.iter().map(|platform| {
-                let built = schema::test::built(name(reference), *platform);
-                let system = System {
+            let builder = locket.builder.as_ref().expect("a builder");
+            let platform = locket.hosts[builder].platform;
+            let built = schema::test::built(name(reference), platform);
+            let input = Input {
+                source: source(name(reference)),
+                package: System {
                     path: built.path,
                     derivation: built.derivation.path,
-                };
-                (*platform, system)
-            });
-            let packages = packages.collect();
-            apps.insert(app.clone(), Input { source, packages });
+                },
+                platform,
+            };
+            apps.insert(app.clone(), input);
         }
-        let name = locket.name.clone();
         Ok(Printed {
-            hosts: BTreeMap::from([(name.clone(), evaluated)]),
-            apps: BTreeMap::from([(name.clone(), apps)]),
-            lockets: BTreeMap::from([(name, locket)]),
+            locket,
+            hosts,
+            apps,
         })
     }
 

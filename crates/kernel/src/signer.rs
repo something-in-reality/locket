@@ -1,4 +1,4 @@
-//! `locket:key`: each component's tokens, signed with the P-256 key of its principal ([`Signer`]).
+//! `locket:key`: each component's tokens, signed with its own P-256 key ([`Signer`]).
 //! Each key is derived from the component's seed, a child of the seed of its kernel's site: its
 //! host, or the operator's site. A secret of a name ([`Seed::derive`]) is derived from the same
 //! seed, and is all of it a component receives. An item the declaration seals to the component at
@@ -20,8 +20,8 @@ use crate::refused::Refused;
 use crate::state::State;
 
 /// The keys and claims a component signs with: its seed, from which the P-256 key for its tokens
-/// and its named secrets are derived; the tokens' issuer; and its principal as the tokens'
-/// subject.
+/// and its named secrets are derived; the tokens' issuer; and the component, as a
+/// caller is written, which is the tokens' subject.
 /// The service that accepts a token decides what its subject reaches.
 /// It also opens the items sealed to the component at its kernel's site.
 pub(crate) struct Signer {
@@ -59,7 +59,7 @@ impl Signer {
             key: Arc::new(seed.p256_key()),
             seed: Arc::new(seed),
             issuer: identity.relay().map(::identity::issuer),
-            subject: identity.principal(name).to_string(),
+            subject: identity.caller(name).to_string(),
             clock: clock.clone(),
             kernel,
             component: name.clone(),
@@ -92,7 +92,7 @@ impl Signer {
         Ok(Some(opened.to_vec()))
     }
 
-    /// Returns the principal's OIDC ID token for `audience`, issued now.
+    /// Returns the component's OIDC ID token for `audience`, issued now.
     ///
     /// # Errors
     ///
@@ -184,7 +184,7 @@ mod tests {
 
     use identity::RelayUrl;
     use schema::test::{LOCKET, root};
-    use schema::{OPERATOR, Placement, Principal, Site};
+    use schema::{Caller, OPERATOR, Placement, Site};
 
     use super::*;
     use crate::Kernel;
@@ -229,13 +229,13 @@ mod tests {
         let directory = tempfile::tempdir().expect("a directory");
         let kernel = operators(&relay(), &directory).await;
         let signer = Signer::of(&kernel.inner, &PROVIDER);
-        let principal = Principal::Component(Placement {
+        let caller = Caller::Component(Placement {
             component: PROVIDER,
             site: Site::Operator,
         });
-        assert_eq!(kernel.inner.identity.principal(&PROVIDER), principal);
-        let kernels = kernel.inner.identity.principal(&native::KERNEL);
-        assert_eq!(kernels, Principal::Operator);
+        assert_eq!(kernel.inner.identity.caller(&PROVIDER), caller);
+        let kernels = kernel.inner.identity.caller(&native::KERNEL);
+        assert_eq!(kernels, Caller::Operator);
         let key = root(0)
             .child(&LOCKET)
             .child(&OPERATOR)
@@ -243,7 +243,7 @@ mod tests {
             .p256_key();
         let claims = Claims::new(
             identity::issuer(&relay()),
-            principal.to_string(),
+            caller.to_string(),
             "https://example.org".to_owned(),
             NOW,
         );

@@ -25,7 +25,7 @@ use base64::engine::general_purpose::STANDARD;
 use manifest::{Locket, Printed, System};
 use parking_lot::Mutex;
 use schema::Name;
-use schema::declaration::{Built, Declaration, Platform};
+use schema::declaration::{Declaration, Platform};
 use schema::nix::{PublicKey, StorePath};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -220,17 +220,15 @@ impl Nix {
     /// Records each derivation of `printed`, the output of `#locket`, and the files of each app.
     fn register(&self, printed: &Printed) {
         let mut state = self.state.lock();
-        for evaluation in printed.hosts.values().flat_map(BTreeMap::values) {
+        for evaluation in printed.hosts.values() {
             instantiate(&mut state, &evaluation.system);
         }
-        for input in printed.apps.values().flat_map(BTreeMap::values) {
+        for input in printed.apps.values() {
             let source = Content::Source(self.files.source(&input.source));
             state.contents.insert(input.source.clone(), source);
-            for package in input.packages.values() {
-                instantiate(&mut state, package);
-                let build = Content::App(self.files.component(&package.path));
-                state.contents.insert(package.path.clone(), build);
-            }
+            instantiate(&mut state, &input.package);
+            let build = Content::App(self.files.component(&input.package.path));
+            state.contents.insert(input.package.path.clone(), build);
         }
     }
 
@@ -509,20 +507,15 @@ impl Nix {
         self.register(&printed);
         let json = match attribute {
             "locket" => serde_json::to_string(&printed),
-            "locket.lockets" => serde_json::to_string(&printed.lockets),
+            "locket.locket" => serde_json::to_string(&printed.locket),
             _ => return Ok(unprovided(flake, attribute)),
         };
         let derivations = printed
             .hosts
             .values()
-            .flat_map(BTreeMap::values)
             .map(|evaluation| evaluation.system.derivation.clone());
-        let inputs = printed.apps.values().flat_map(BTreeMap::values);
-        let fetched = inputs.flat_map(|input| {
-            let packages = input.packages.values();
-            let derivations = packages.map(|package| package.derivation.clone());
-            derivations.chain([input.source.clone()])
-        });
+        let fetched = (printed.apps.values())
+            .flat_map(|input| [input.package.derivation.clone(), input.source.clone()]);
         self.add(machine, derivations.chain(fetched).collect::<Vec<_>>())?;
         Ok(Output::ok(json.expect("what nix prints is JSON")))
     }
@@ -640,7 +633,11 @@ impl Nix {
             }
         };
         let references = state.references.get(&output).cloned().unwrap_or_default();
-        add(&mut state, machine, references.into_iter().chain([output.clone()]))?;
+        add(
+            &mut state,
+            machine,
+            references.into_iter().chain([output.clone()]),
+        )?;
         Ok(Output::ok(format!("{output}\n")))
     }
 

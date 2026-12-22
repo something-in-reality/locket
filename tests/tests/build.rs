@@ -247,11 +247,7 @@ fn two_hosts_copy_at_once() {
         let (deployed, ()) = tokio::join!(sim.run(deploy()), both);
         assert_matches!(deployed.exit, Ok(Exit::Converged));
         assert!(sim.nix().copied(&CLOUD).contains(&new[0].path));
-        assert!(
-            sim.nix()
-                .copied(&LAPTOP)
-                .contains(&new[1].derivation.path)
-        );
+        assert!(sim.nix().copied(&LAPTOP).contains(&new[1].derivation.path));
     });
 }
 

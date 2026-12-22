@@ -2,7 +2,7 @@
 //!
 //! The command uses nix to read what only the locket's files and this machine's store contain:
 //! - the attribute `locket` of the locket's flake, evaluated once ([`Nix::evaluate`]), or only
-//!   the files of its lockets ([`Nix::lockets`]);
+//!   the locket's files alone ([`Nix::locket`]);
 //! - each app's flake input, which that evaluation fetched, read from the store ([`Nix::app`]);
 //! - the derivations that the builder's nix copies from this machine's store ([`Nix::serve`]);
 //! - what a system boots, from its derivation, which exists before the system is built
@@ -19,10 +19,10 @@ use std::path::Path;
 use bytes::Bytes;
 use futures::stream::BoxStream;
 use kernel::{Command, Process};
-use manifest::{Definition, Flake, Locket, Printed};
+use manifest::{Definition, Flake, Input, Locket, Printed};
+use schema::Name;
 use schema::declaration::{Built, Platform};
 use schema::nix::{Derivation, Exited, StorePath};
-use schema::Name;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use simulation::Boot;
@@ -67,14 +67,6 @@ pub enum Error {
         #[source]
         source: serde_json::Error,
     },
-    /// The output of nix has no package of an app for the platform it is built on.
-    #[error("no package of the app `{app}` for {platform} in the output of nix")]
-    Unbuilt {
-        /// The app.
-        app: Name,
-        /// The platform the app is built on.
-        platform: Platform,
-    },
     /// An app's source does not define a component.
     #[error("invalid source of the app `{app}`")]
     Definition {
@@ -95,8 +87,8 @@ pub(crate) struct Nix<'a> {
 }
 
 impl Nix<'_> {
-    /// Returns the attribute `locket` of the flake in `directory`, evaluated once by nix: each
-    /// locket's file and each host's configuration.
+    /// Returns the attribute `locket` of the flake in `directory`, evaluated once by nix: the
+    /// locket's files, each host's configuration and each app's input.
     ///
     /// # Errors
     ///
@@ -106,39 +98,24 @@ impl Nix<'_> {
         self.json(nix(["eval", "--json", flake.as_str()])).await
     }
 
-    /// Returns each locket of the flake in `directory`, its file as nix evaluates it, without
+    /// Returns the locket of the flake in `directory`, its files as nix evaluates them, without
     /// evaluating any host.
     ///
     /// # Errors
     ///
     /// Same as [`Nix::evaluate`].
-    pub(crate) async fn lockets(self, directory: &Path) -> Result<BTreeMap<Name, Locket>, Error> {
-        let flake = format!("{}#locket.lockets", directory.display());
+    pub(crate) async fn locket(self, directory: &Path) -> Result<Locket, Error> {
+        let flake = format!("{}#locket.locket", directory.display());
         self.json(nix(["eval", "--json", flake.as_str()])).await
     }
 
-    /// Returns the app `name` of the locket `locket` from `printed`: the output and derivation of
-    /// its package `default` on `platform`, and the world and `component.toml` of its flake
-    /// input's source in the store.
+    /// Returns the app `name`, whose flake input is `input`: the output and derivation of its
+    /// package `default`, and the world and `component.toml` of the input's source in the store.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unbuilt`] if `printed` has no such package, and [`Error::Definition`] if
-    /// the source does not read ([`Definition::read`]).
-    pub(crate) fn app(
-        self,
-        printed: &Printed,
-        locket: &Name,
-        name: &Name,
-        platform: Platform,
-    ) -> Result<Flake, Error> {
-        let unbuilt = || Error::Unbuilt {
-            app: name.clone(),
-            platform,
-        };
-        let input = (printed.apps.get(locket)).and_then(|apps| apps.get(name));
-        let input = input.ok_or_else(unbuilt)?;
-        let package = input.packages.get(&platform).ok_or_else(unbuilt)?;
+    /// Returns [`Error::Definition`] if the source does not read ([`Definition::read`]).
+    pub(crate) fn app(self, name: &Name, input: &Input) -> Result<Flake, Error> {
         let directory = &self.machine.path(Path::new(input.source.as_str()));
         let definition = Definition::read(directory).map_err(|source| Error::Definition {
             app: name.clone(),
@@ -146,10 +123,10 @@ impl Nix<'_> {
         })?;
         Ok(Flake {
             built: Built {
-                path: package.path.clone(),
+                path: input.package.path.clone(),
                 derivation: Derivation {
-                    path: package.derivation.clone(),
-                    platform,
+                    path: input.package.derivation.clone(),
+                    platform: input.platform,
                 },
             },
             definition,

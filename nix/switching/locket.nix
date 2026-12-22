@@ -3,11 +3,8 @@
 {
   name = "switching";
 
-  hosts.machine = {
-    platform = "aarch64-linux";
-    roles = [
-      "database"
-      "builder"
-    ];
-  };
+  builder = "machine";
+  database = "machine";
+
+  hosts.machine.platform = "aarch64-linux";
 }

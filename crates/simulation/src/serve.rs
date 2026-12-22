@@ -12,9 +12,7 @@ use std::io;
 use schema::Name;
 use schema::nix::StorePath;
 use serde::{Deserialize, Serialize};
-use tokio::io::{
-    AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, DuplexStream, Lines,
-};
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, DuplexStream, Lines};
 
 use crate::nix::Nix;
 use crate::programs::Output;
@@ -127,8 +125,9 @@ pub(crate) async fn copy(
             return Ok(Output::failed(&changed, 1));
         }
         if !info.addressed && !trusted.is_some_and(|key| info.signers.contains(key)) {
-            let unsigned =
-                format!("error: cannot add path '{path}' because it lacks a signature by a trusted key");
+            let unsigned = format!(
+                "error: cannot add path '{path}' because it lacks a signature by a trusted key"
+            );
             return Ok(Output::failed(&unsigned, 1));
         }
         nix.copy(machine, info)?;

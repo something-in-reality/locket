@@ -2,8 +2,8 @@
 # daemon `locket` running as root with the umask 077, started at boot and again whenever it exits.
 # Importing the module changes nothing until `services.locket.enable` is set. Its credential is by
 # default `locket` in /Library/Application Support/locket, its state directory `state` beside it;
-# each activation creates the directory and the state directory, mode 0711, and the kernel's umask
-# makes each file it writes root's alone. Its standard error is /Library/Logs/locket.log.
+# each activation creates the directory and the state directory, root's alone, and the kernel's umask
+# makes each file it writes so. Its standard error is /Library/Logs/locket.log.
 #
 # The `nix-darwin` component writes each file of `locket.secrets` and `locket.derivedSecrets` at
 # its path below `locket.secretsDirectory`, root's and listed by root alone. It is below /run,
@@ -104,11 +104,8 @@ in
         name: restart: restarter "org.nixos.${name}" restart.units restart.path
       ) config.locket.restarts;
 
-      # The support and state directories are searched by every user, as a user's sshd reads the
-      # authorized key under the state directory; what the kernel writes there is its own alone.
       system.activationScripts.preActivation.text = ''
-        install -d -m 0711 "${support}" "${cfg.stateDirectory}"
-        install -d -m 0700 "${output}"
+        install -d -m 0700 "${support}" "${cfg.stateDirectory}" "${output}"
       '';
 
       launchd.daemons.locket = {
@@ -129,10 +126,9 @@ in
             exec ${kernel}
           '')
         ];
-        # nix and the `shell` component's `sshd`, before launchd's own PATH.
+        # nix, before launchd's own PATH.
         path = [
           config.nix.package
-          pkgs.openssh
           "/usr/bin"
           "/bin"
           "/usr/sbin"

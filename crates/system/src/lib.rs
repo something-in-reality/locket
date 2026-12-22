@@ -155,7 +155,7 @@ mod tests {
     use locket::schema::nix::Attempt;
     use locket::schema::test::{GUEST, LOCKET, declaration, path, root};
 
-    use super::{Due, builds, due, holds};
+    use super::{Due, due, holds};
 
     /// Returns the canonical declarations, where the kernel also stores the envelope of a
     /// declaration of serial 2 and a newer format that names `system` for `guest`.

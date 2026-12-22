@@ -68,25 +68,22 @@ pub(crate) struct Fixture {
 
 impl Fixture {
     /// Returns the fixture as nix prints it, with [`SEALED`], the relay [`RELAY`] served on
-    /// exeter, its first edge that runs NixOS, as `relay.nix` serves it, the app [`SITE`] on
-    /// exeter, and the release of `components/`.
+    /// exeter, its edge, as `relay.nix` serves it, the app [`SITE`] on exeter, and the release of
+    /// `components/`.
     pub(crate) fn new() -> Fixture {
         let mut printed: Printed = serde_json::from_str(PRINTED).expect("what nix prints");
-        let lockets = printed.lockets.clone();
-        let mut files = Files::new(lockets, SEALED).expect("its files");
-        let locket = files.lockets.get_mut(&FIXTURE).expect("the fixture");
-        locket.relay = Some(Hostname::from_static(RELAY));
+        let mut files = Files::new(printed.locket.clone(), SEALED).expect("its files");
+        files.locket.relay = Some(Hostname::from_static(RELAY));
         let relaying = schema::test::RELAYING;
-        let exeter = (printed.hosts.get_mut(&FIXTURE)).and_then(|hosts| hosts.get_mut(&EXETER));
+        let exeter = printed.hosts.get_mut(&EXETER);
         let exeter = exeter.expect("an evaluated host");
         let served = BTreeMap::from([(443, relaying)]);
         exeter.serve.insert(Hostname::from_static(RELAY), served);
         let app = App {
-            hosts: vec![EXETER],
+            host: EXETER,
             hostnames: vec![HOSTNAME],
-            connect: BTreeMap::new(),
         };
-        locket.apps.insert(SITE, app);
+        files.locket.apps.insert(SITE, app);
         let world = World {
             imports: Vec::new(),
             exports: vec![HTTP_HANDLER],
@@ -110,12 +107,12 @@ impl Fixture {
 
     /// Returns the fixture locket.
     pub(crate) fn locket(&mut self) -> &mut Locket {
-        self.files.lockets.get_mut(&FIXTURE).expect("the fixture")
+        &mut self.files.locket
     }
 
-    /// Returns the account `name` of `vendor` that the fixture locket configures.
+    /// Returns the account `name` of `vendor` that the fixture locket has.
     pub(crate) fn account(&self, vendor: &Name, name: &str) -> Account {
-        let accounts = accounts(&self.files.lockets[&FIXTURE]);
+        let accounts = accounts(&self.files.locket);
         let account = files::filed(&accounts, vendor, name).cloned();
         account.expect("an account of the fixture")
     }
@@ -130,22 +127,13 @@ impl Fixture {
 
     /// Returns `host` as nix evaluates it.
     pub(crate) fn evaluation(&mut self, host: &Name) -> &mut Evaluation {
-        let hosts = self.printed.hosts.get_mut(&FIXTURE);
-        hosts
-            .and_then(|hosts| hosts.get_mut(host))
-            .expect("an evaluated host")
+        let host = self.printed.hosts.get_mut(host);
+        host.expect("an evaluated host")
     }
 
     /// Returns the manifest of the fixture locket.
     pub(crate) fn manifest(&self) -> Manifest<'_> {
-        let locket = &self.files.lockets[&FIXTURE];
-        Manifest::new(
-            &self.files,
-            locket,
-            &self.release,
-            &self.printed,
-            &self.apps,
-        )
+        Manifest::new(&self.files, &self.release, &self.printed, &self.apps)
     }
 
     /// Returns the declaration computed from the fixture.
@@ -162,6 +150,24 @@ impl Fixture {
     /// Returns the seed of the fixture's host `host`.
     pub(crate) fn seed(&self, host: &Name) -> Seed<identity::Host> {
         self.root.child(&FIXTURE).child(host)
+    }
+}
+
+/// Returns the machine that the hypervisor of `host` runs as a guest.
+pub(crate) fn guest(host: Name) -> Machine {
+    Machine {
+        vendor: Name::from_static("hypervisor"),
+        at: At::Host(host),
+        settings: serde_json::Map::new(),
+    }
+}
+
+/// Returns the machine that Google Cloud makes in the project `acme`.
+pub(crate) fn cloud() -> Machine {
+    Machine {
+        vendor: GOOGLE_CLOUD,
+        at: At::Account("acme".to_owned()),
+        settings: serde_json::Map::new(),
     }
 }
 

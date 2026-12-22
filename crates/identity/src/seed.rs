@@ -167,8 +167,7 @@ impl<L: Level> Seed<L> {
     /// [`Seed::p256_key`], from the context of the seed's level, the seed, the length of `name` as
     /// 8 bytes little-endian, `name`, and a round byte. The round byte counts up from 0, and the
     /// first output that is a valid scalar of the curve, nonzero and below its order, is the key.
-    /// No name derives the key that signs the principal's tokens. [`SSH_HOST`] has a context of its
-    /// own, without the name.
+    /// No name derives the key that signs the principal's tokens.
     ///
     /// # Examples
     ///
@@ -186,9 +185,6 @@ impl<L: Level> Seed<L> {
     /// ```
     #[must_use]
     pub fn named_p256_key(&self, name: &str) -> p256::ecdsa::SigningKey {
-        if name == SSH_HOST {
-            return self.p256(SSH_HOST_KEY, &[]);
-        }
         let length = (name.len() as u64).to_le_bytes();
         self.p256(NAMED_P256_KEY, &[&length, name.as_bytes()])
     }
@@ -268,14 +264,14 @@ impl<L: Level> Seed<L> {
     /// # Examples
     ///
     /// ```
-    /// use identity::{Kind, Root, SSH_HOST, Seed};
+    /// use identity::{Kind, Root, Seed};
     ///
     /// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
-    /// let shell = host.component(&"shell".parse()?);
-    /// let scalar = shell.derive(SSH_HOST, Kind::P256);
+    /// let site = host.component(&"site".parse()?);
+    /// let scalar = site.derive("session", Kind::P256);
     /// let key = p256::ecdsa::SigningKey::from_slice(&scalar).expect("a scalar");
-    /// assert_eq!(key, shell.named_p256_key(SSH_HOST));
-    /// assert_ne!(scalar, shell.derive(SSH_HOST, Kind::Ed25519));
+    /// assert_eq!(key, site.named_p256_key("session"));
+    /// assert_ne!(scalar, site.derive("session", Kind::Ed25519));
     /// # Ok::<(), identity::Error>(())
     /// ```
     #[must_use]
@@ -414,15 +410,8 @@ const NAMED_ED25519_KEY: &str = "locket 2026-12-22 named ed25519 key";
 /// name are also part of the input.
 const EGRESS_TOKEN: &str = "locket 2026-12-20 egress token";
 
-/// The context of a seed's P-256 key [`SSH_HOST`]. The level's context and a round byte are also
-/// part of the input.
-const SSH_HOST_KEY: &str = "locket 2026-12-20 ssh host key";
-
 /// The context of a seed's passwords, but for a unit's.
 const PASSWORD: &str = "locket 2026-12-20 host secret";
-
-/// The name of the P-256 key that is the host key of a host's sshd.
-pub const SSH_HOST: &str = "ssh-host";
 
 /// What the name of a unit's password begins with ([`egress`]).
 const EGRESS: &str = "egress/";
@@ -878,8 +867,7 @@ mod tests {
     }
 
     // The secrets, derived from the known-answer root, pin each name's context and the encoding of
-    // its material, so that no change can re-key a unit's token or a host's
-    // sshd.
+    // its material, so that no change can re-key a unit's token.
     #[test]
     fn each_name_with_its_own_context_derives_its_known_secret() {
         let host = fixture::known_root()
@@ -894,10 +882,6 @@ mod tests {
             derived("edge", &egress(&name("stalwart")), Kind::Password),
             b"46fd3d3eb45f8632a0f0241ff3101b80d0939eafe5ac98b2579159aee6a9a556"
         );
-        assert_eq!(
-            hex::encode(derived("shell", SSH_HOST, Kind::P256)),
-            "c26b36d5cb46a57fd57dc696ad124f7e7575ac630f7b2cf805ff2faebfaf61f6"
-        );
     }
 
     proptest! {
@@ -908,12 +892,12 @@ mod tests {
             prop_assume!(one != two);
             let component = fixture::seed::<Component>(seed);
             let mut distinct = BTreeSet::new();
-            for named in [one.as_str(), two.as_str(), SSH_HOST] {
+            for named in [one.as_str(), two.as_str()] {
                 for kind in [Kind::Ed25519, Kind::P256, Kind::Password] {
                     distinct.insert(component.derive(named, kind).to_vec());
                 }
             }
-            let named = BTreeSet::from([one.as_str(), two.as_str(), SSH_HOST]);
+            let named = BTreeSet::from([one.as_str(), two.as_str()]);
             prop_assert_eq!(distinct.len(), 3 * named.len());
         }
     }

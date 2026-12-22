@@ -240,6 +240,7 @@ fn contents(child: Child, written: StreamReader<u8>) -> Contents {
 
 #[cfg(test)]
 mod tests {
+    use locket::schema::Name;
     use locket::schema::declaration::Envelope;
     use locket::schema::nix::BuildError;
     use locket::schema::test::{CLOUD, GUEST, LAPTOP, LOCKET, declaration, path, root};
@@ -292,7 +293,7 @@ mod tests {
             declaration: Arc::new(declaration.clone()),
         };
         let wanted = Wanted::of(&declared);
-        let of = |host| System::from(declaration.hosts[host].system.as_ref().expect("a system"));
+        let of = |host: &Name| declared.envelope.systems[host].clone();
         let builds = [of(&CLOUD), of(&GUEST), system("site")];
         assert_eq!(wanted.builds, builds.into());
         assert_eq!(wanted.derivations, [of(&LAPTOP).derivation].into());

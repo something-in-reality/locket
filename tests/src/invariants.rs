@@ -14,7 +14,7 @@ use database::Log;
 use schema::database::{Offset, Record};
 use schema::kernel::{Diagnostic, State};
 use schema::nix::{StorePath, Switch};
-use schema::{Name, Principal, Site};
+use schema::{Caller, Name, Site};
 use simulation::Applied;
 
 /// A rule that every simulation keeps, whatever its test does.
@@ -211,7 +211,7 @@ fn fork(log: &Log, primary: &Log) -> Option<Offset> {
 /// Returns a breach for each line of `diagnostics` in which a component of `release` panicked.
 pub(crate) fn panicked(diagnostics: &[Record], release: &[Name]) -> Vec<Breach> {
     let lines = diagnostics.iter().filter_map(|record| {
-        let Principal::Component(author) = &record.author else {
+        let Caller::Component(author) = &record.author else {
             return None;
         };
         let Site::Host(host) = &author.site else {
@@ -315,7 +315,7 @@ mod tests {
             key: Some(GUEST.to_string()),
             value: Some(schema::encode(&switch)),
             body: None,
-            author: Principal::Operator,
+            author: Caller::Operator,
             time,
         }
     }

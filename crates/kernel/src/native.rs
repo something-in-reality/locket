@@ -4,10 +4,11 @@
 //!
 //! The kernel creates each native component as it starts, from the [`Handle`] through which the
 //! component reaches the kernel: the declarations the kernel applies, requests to its own instance
-//! on another host, the kernel's clock, its tokens, and requests to the internet through `edge`, to
-//! the authorities it is connected for. A native component links each import it answers
+//! on another host, the host's programs, the kernel's clock, its tokens, and requests to the
+//! internet through `edge`, to the authorities it is connected for. A native component links each
+//! import it answers
 //! ([`Native::add_to_linker`]), whose functions ask [`State::admits`] whether the calling instance
-//! is connected for the call and find its principal with [`State::principal`], and handles each
+//! is connected for the call and find its caller with [`State::caller`], and handles each
 //! admitted request whose target is its name ([`Native::handle`]).
 
 use std::any::Any;
@@ -19,7 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use futures::future::BoxFuture;
 use schema::declaration::Declaration;
-use schema::{Error, Interface, Name, Principal, Site};
+use schema::{Caller, Error, Interface, Name, Site};
 use tokio::sync::watch;
 use wasmtime::component::Linker;
 use wasmtime_wasi::HostWallClock;
@@ -27,10 +28,12 @@ use wasmtime_wasi::HostWallClock;
 use crate::Message;
 use crate::clock::Clock;
 use crate::inner::{Identity, Inner};
+use crate::proc::Proc;
 use crate::refused::Refused;
 use crate::signer::Signer;
 use crate::state::State;
 use crate::web::{HttpRequest, HttpResponse};
+use crate::wire::Sender;
 
 /// A native component: code that the kernel runs in its own process, which serves the instances
 /// whose imports it answers and handles the requests sent to it.
@@ -39,7 +42,7 @@ use crate::web::{HttpRequest, HttpResponse};
 /// [`close`](Native::close) once, when it stops.
 pub trait Native: Any + Send + Sync {
     /// Defines in `linker` each interface the component serves to an instance that imports it.
-    /// Each function finds the principal of the calling instance with [`State::principal`].
+    /// Each function finds the caller of the calling instance with [`State::caller`].
     ///
     /// # Errors
     ///
@@ -50,7 +53,7 @@ pub trait Native: Any + Send + Sync {
     /// and the kernel admitted, and returns the response.
     fn handle(
         &self,
-        from: Principal,
+        from: Caller,
         interface: &Interface,
         function: &str,
         message: Message,
@@ -81,6 +84,7 @@ pub struct Handle {
     site: Site,
     directory: PathBuf,
     declarations: watch::Receiver<Option<Arc<Declaration>>>,
+    proc: Arc<dyn Proc>,
     signer: Arc<Signer>,
 }
 
@@ -95,12 +99,12 @@ impl fmt::Debug for Handle {
 
 impl Handle {
     /// Returns the handle of the native component `name` of the kernel `inner`, identified by
-    /// `identity`, whose clock is `clock`, whose state directory is `state`, and which applies
-    /// each declaration `declarations` receives.
+    /// `identity`, whose clock is `clock`, whose host's programs `proc` runs, whose state directory
+    /// is `state`, and which applies each declaration `declarations` receives.
     pub(crate) fn new(
         inner: &Weak<Inner>,
         identity: &Identity,
-        clock: &Clock,
+        (clock, proc): (&Clock, &Arc<dyn Proc>),
         state: &Path,
         declarations: watch::Receiver<Option<Arc<Declaration>>>,
         name: &Name,
@@ -111,6 +115,7 @@ impl Handle {
             site: identity.site(),
             directory: state.join(name.as_str()),
             declarations,
+            proc: Arc::clone(proc),
             signer: Arc::new(Signer::new(identity, clock, inner.clone(), name)),
         }
     }
@@ -132,6 +137,11 @@ impl Handle {
         self.declarations.clone()
     }
 
+    /// Returns the host's programs.
+    pub fn proc(&self) -> &Arc<dyn Proc> {
+        &self.proc
+    }
+
     /// Sends `message`, the values of the request `function` of `interface`, from this component
     /// to its own instance on `host`, and returns the response.
     ///
@@ -148,7 +158,7 @@ impl Handle {
     ) -> schema::Result<Message> {
         let inner = self.inner.upgrade().ok_or_else(stopped)?;
         let head = inner.head(
-            self.name.clone(),
+            Sender::Component(self.name.clone()),
             self.name.clone(),
             interface.clone(),
             function,
@@ -199,7 +209,7 @@ fn stopped() -> Error {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeMap;
 
     use parking_lot::Mutex;
@@ -212,7 +222,7 @@ mod tests {
     use crate::assignment::Assignment;
 
     /// The interface [`Echo`] serves.
-    const ECHO: Interface = Interface::from_static("test:echo/echo@1.0.0");
+    pub(crate) const ECHO: Interface = Interface::from_static("test:echo/echo@1.0.0");
 
     /// A component that imports [`ECHO`], whose `ping` answers a `u32`.
     const CALLER: &str = r#"
@@ -237,14 +247,14 @@ mod tests {
 
     /// A native component that serves [`ECHO`], keeps its handle, and answers each request it
     /// handles with the request's own values, recording who sent it.
-    struct Echo {
+    pub(crate) struct Echo {
         kernel: Handle,
-        handled: Mutex<Vec<(Principal, Interface, String)>>,
+        pub(crate) handled: Mutex<Vec<(Caller, Interface, String)>>,
     }
 
     impl Echo {
         /// Returns the component that reaches its kernel through `kernel`.
-        fn new(kernel: Handle) -> Echo {
+        pub(crate) fn new(kernel: Handle) -> Echo {
             Echo {
                 kernel,
                 handled: Mutex::default(),
@@ -260,7 +270,7 @@ mod tests {
 
         fn handle(
             &self,
-            from: Principal,
+            from: Caller,
             interface: &Interface,
             function: &str,
             message: Message,
@@ -280,13 +290,13 @@ mod tests {
     }
 
     /// Returns the name of [`Echo`].
-    fn echo() -> Name {
+    pub(crate) fn echo() -> Name {
         Name::from_static("echo")
     }
 
     /// Returns [`Echo`] as the declaration lists it: native on `hosts`, importing what it
     /// exports, connected to itself, so that it reaches its own instance on another host.
-    fn native(hosts: &[Name]) -> Component {
+    pub(crate) fn native(hosts: &[Name]) -> Component {
         Component {
             instance: Instance {
                 source: Source::Native,
@@ -390,7 +400,7 @@ mod tests {
 
         fn handle(
             &self,
-            _: Principal,
+            _: Caller,
             _: &Interface,
             _: &str,
             message: Message,
@@ -476,7 +486,7 @@ mod tests {
             response.map(|response| response.value).ok(),
             Some(vec![1, 2, 3])
         );
-        let from = Principal::Component(schema::Placement {
+        let from = Caller::Component(schema::Placement {
             component: echo(),
             site: Site::Host(CLOUD),
         });

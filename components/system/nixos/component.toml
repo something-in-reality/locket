@@ -7,11 +7,8 @@ runs = ["nixos"]
 confirm-timeout = "600"
 
 [connect]
-"builder/store" = ["*"]
 "database/read" = ["locket.build.v1", "locket.failure.v1", "locket.switch.v1"]
 "database/write" = ["locket.build.v1", "locket.failure.v1", "locket.switch.v1"]
 "filesystem/preopens" = ["/"]
-"kernel/host" = ["*"]
 "kernel/programs" = ["*"]
-"key/open" = ["secrets"]
 "key/token" = ["*"]

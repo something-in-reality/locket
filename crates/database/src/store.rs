@@ -34,7 +34,7 @@ use std::path::Path;
 use fjall::{Keyspace, KeyspaceCreateOptions, PersistMode, Readable as _};
 use parking_lot::Mutex;
 use schema::database::{Body, Conflict, Expected, Hash, Offset, Put, Record};
-use schema::{Principal, Retention, TopicName};
+use schema::{Caller, Retention, TopicName};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -71,7 +71,7 @@ pub(crate) struct Stored {
     pub(crate) key: Option<String>,
     pub(crate) value: Option<Vec<u8>>,
     pub(crate) body: Option<Body>,
-    pub(crate) author: Principal,
+    pub(crate) author: Caller,
     pub(crate) time: u64,
 }
 
@@ -135,7 +135,7 @@ pub(crate) type Logged = (TopicName, bool);
 #[derive(Debug, Clone, Copy)]
 enum Expiry<'a> {
     /// Appends a removal of the key by this author, under this epoch: the primary.
-    Remove(&'a Principal, Epoch),
+    Remove(&'a Caller, Epoch),
     /// Unbinds the key, whose removal the primary appends: a follower.
     Unbind,
 }
@@ -315,7 +315,7 @@ impl Store {
     pub(crate) fn append(
         &self,
         epoch: Epoch,
-        author: &Principal,
+        author: &Caller,
         time: u64,
         topic: &TopicName,
         batch: &[Put<Body>],
@@ -343,7 +343,7 @@ impl Store {
     /// `epoch`, and the store's failure.
     pub(crate) fn retain(
         &self,
-        author: &Principal,
+        author: &Caller,
         epoch: Epoch,
         time: u64,
         topics: &BTreeMap<TopicName, Retention>,
@@ -801,7 +801,7 @@ impl<'a> Change<'a> {
     fn append(
         &mut self,
         epoch: Epoch,
-        author: &Principal,
+        author: &Caller,
         time: u64,
         topic: &TopicName,
         batch: &[Put<Body>],
@@ -1111,7 +1111,7 @@ mod tests {
 
         /// Appends `batch` to [`NOTES`] at `time`, where topics keep every event.
         fn append(&self, time: u64, batch: &[Put<Body>]) -> Appended {
-            let author = Principal::Operator;
+            let author = Caller::Operator;
             let topics = BTreeMap::new();
             self.store
                 .append(Epoch(1), &author, time, &NOTES, batch, &topics)
@@ -1120,7 +1120,7 @@ mod tests {
 
         /// Applies the retention of `topics` at `time`.
         fn retain(&self, time: u64, topics: &BTreeMap<TopicName, Retention>) {
-            let author = Principal::Operator;
+            let author = Caller::Operator;
             self.store
                 .retain(&author, Epoch(1), time, topics)
                 .expect("retained");
@@ -1255,7 +1255,7 @@ mod tests {
     fn a_compacted_topic_drops_a_keys_older_event_as_the_newer_is_written() {
         let opened = Opened::new();
         let topics = BTreeMap::from([(NOTES, Retention::Compact)]);
-        let author = Principal::Operator;
+        let author = Caller::Operator;
         let batch = [note("a", Some(1)), note("b", Some(1))];
         let appended = opened
             .store
@@ -1284,7 +1284,7 @@ mod tests {
         assert_matches!(
             opened.store.append(
                 Epoch(1),
-                &Principal::Operator,
+                &Caller::Operator,
                 0,
                 &NOTES,
                 std::slice::from_ref(&named),
@@ -1359,7 +1359,7 @@ mod tests {
     fn each_offset_keeps_its_epoch_after_compaction_deletes_its_event() {
         let opened = Opened::new();
         let topics = BTreeMap::from([(NOTES, Retention::Compact)]);
-        let author = Principal::Operator;
+        let author = Caller::Operator;
         let append = |epoch, value| {
             let batch = [note("a", Some(value))];
             opened
@@ -1436,7 +1436,7 @@ mod tests {
             key: Some("a".to_owned()),
             value: Some(vec![1]),
             body: Some(body()),
-            author: Principal::Operator,
+            author: Caller::Operator,
             time: 1,
         };
         let logged: Logged = (NOTES, true);

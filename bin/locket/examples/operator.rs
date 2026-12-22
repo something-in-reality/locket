@@ -27,7 +27,7 @@ use schema::database::{Database as _, Item, Put, Start, Topic};
 use schema::declaration::Envelope;
 use schema::kernel::Declare;
 use schema::nix::{Stage, Switch};
-use schema::{Event as _, Principal, Transient as _, native};
+use schema::{Caller, Event as _, Transient as _, native};
 use tokio::time::{Instant, sleep};
 
 /// The operator's directory: the key, the relay, and the state of the operator's kernel, which
@@ -69,13 +69,12 @@ fn install(relay: &str, credential: &Path) -> Result<()> {
 async fn declare(serial: u64, printed: &Path) -> Result<()> {
     let root = root()?;
     let printed: Printed = serde_json::from_slice(&std::fs::read(printed)?)?;
-    let files = Files::new(printed.lockets.clone(), [])?;
-    let locket = files.locket(None)?;
+    let files = Files::new(printed.locket.clone(), [])?;
     let components = std::env::var_os("LOCKET_COMPONENTS").context("no `LOCKET_COMPONENTS`")?;
     let components = components.into();
     let release = Release { components }.definitions()?;
     let apps = BTreeMap::new();
-    let manifest = Manifest::new(&files, locket, &release, &printed, &apps);
+    let manifest = Manifest::new(&files, &release, &printed, &apps);
     let declared = manifest.declare(&root, &BTreeMap::new())?;
     let mut declaration = declared.declaration(&root, &[])?;
     declaration.serial = serial;
@@ -167,7 +166,7 @@ async fn operator(root: &Seed<Root>) -> Result<Kernel> {
 fn client(kernel: &Kernel) -> Result<Client> {
     let database = kernel.native::<Database>(&native::DATABASE);
     let database = database.context("the operator's kernel has no database")?;
-    Ok(database.client(Principal::Operator))
+    Ok(database.client(Caller::Operator))
 }
 
 /// Returns the result of `attempt`, made again each second for [`WITHIN`] while its error is

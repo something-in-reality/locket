@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use proptest::prelude::*;
 use proptest_state_machine::{ReferenceStateMachine, StateMachineTest, prop_state_machine};
 use schema::database::{Body, Conflict, Expected, Offset, Put};
-use schema::{Principal, Retention, TopicName};
+use schema::{Caller, Retention, TopicName};
 
 use super::{Appended, Epoch, Store};
 
@@ -234,7 +234,7 @@ impl StateMachineTest for Modelled {
     }
 
     fn apply(tested: Tested, model: &Model, transition: Transition) -> Tested {
-        let operator = Principal::Operator;
+        let operator = Caller::Operator;
         match transition {
             Transition::Append { topic, puts, .. } => {
                 let answer =
