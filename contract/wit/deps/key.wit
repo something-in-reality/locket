@@ -6,7 +6,7 @@
 package locket:key@1.0.0;
 
 interface derive {
-    use locket:kernel/types@4.0.0.{error};
+    use locket:kernel/types@3.0.0.{error};
 
     enum kind {
         /// An Ed25519 private key: its 32-byte seed.
@@ -23,14 +23,14 @@ interface derive {
 }
 
 interface open {
-    use locket:kernel/types@4.0.0.{error};
+    use locket:kernel/types@3.0.0.{error};
 
     /// Returns the value sealed to the caller as `name`; none where the declaration has none.
     open: async func(name: string) -> result<option<list<u8>>, error>;
 }
 
 interface token {
-    use locket:kernel/types@4.0.0.{error};
+    use locket:kernel/types@3.0.0.{error};
 
     /// Returns a token that proves to `audience` who the caller is, for an hour: a JWT signed
     /// with the caller's P-256 key, as OpenID Connect describes.

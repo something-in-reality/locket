@@ -1,4 +1,7 @@
-package locket:kernel@4.0.0;
+/// The kernel keeps the major version of 2.0.0: a deploy hands the declaration that installs the
+/// next kernel to the one that runs, through `host`, which answers no other. `host` and `apps`
+/// stay as the root has them.
+package locket:kernel@3.0.0;
 
 /// The types the interfaces of the locket share.
 interface types {
@@ -46,7 +49,7 @@ interface programs {
         directory: option<string>,
     }
 
-    /// Runs `program`, an absolute path, with `stdin`; returns its output, its errors and how it
+    /// Runs `program`, found on the host's path, with `stdin`; returns its output, its errors and how it
     /// ends. Dropping the streams ends it.
     run: async func(program: string, command: command, stdin: stream<u8>)
         -> result<tuple<stream<u8>, stream<u8>, future<exit>>, error>;

@@ -11,7 +11,8 @@
 //!
 //! An interface whose calls are limited takes the limited name as the first argument of each of
 //! its functions: the topic of `locket:database/write`, the name of `locket:key/derive`, the
-//! authority of a request of `wasi:http/client`. One rule thus covers every interface.
+//! authority of a request of `wasi:http/client`. An interface whose calls take no name is connected
+//! for `*`, every call. One rule thus covers every interface.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -112,7 +113,7 @@ impl Schema for Names {
 }
 
 /// The connections of one caller: for each interface it imports, each component that answers it,
-/// with the names it may be called with there; none for an interface whose calls take no name.
+/// with the names it may be called with there. One with no names admits no call.
 ///
 /// Most imports have one component. A caller that chooses among several, as an account's provider
 /// is chosen by its vendor, names the one it calls. A connection serves an import of the same
@@ -141,6 +142,14 @@ pub enum Refused {
         /// The name it was called with.
         name: String,
     },
+    /// The connection lists some names, and the call has none.
+    #[error("`{interface}` is connected to `{target}` for some names alone, and the call has none")]
+    Unnamed {
+        /// The interface called.
+        interface: Interface,
+        /// The component called.
+        target: Name,
+    },
 }
 
 impl Connections {
@@ -158,7 +167,7 @@ impl Connections {
     }
 
     /// Checks a call of `interface` to the component `target`, with `name` as its first argument
-    /// if the interface's calls take one.
+    /// if that is a string. A call without one needs the connection to be for every name.
     ///
     /// # Errors
     ///
@@ -180,12 +189,17 @@ impl Connections {
             });
         };
         match name {
-            Some(name) if !names.iter().any(|names| names.contain(name)) => Err(Refused::Name {
+            Some(name) if names.iter().any(|names| names.contain(name)) => Ok(()),
+            None if names.contains(&Names::ALL) => Ok(()),
+            Some(name) => Err(Refused::Name {
                 interface: interface.clone(),
                 target: target.clone(),
                 name: name.to_owned(),
             }),
-            _ => Ok(()),
+            None => Err(Refused::Unnamed {
+                interface: interface.clone(),
+                target: target.clone(),
+            }),
         }
     }
 }
@@ -229,6 +243,20 @@ mod tests {
             refused(READ, DATABASE, "notes.note.v1"),
             "`acme:store/read@3.0.0` is not connected to `database`"
         );
+    }
+
+    #[test]
+    fn a_call_with_no_name_is_admitted_only_by_a_connection_for_every_name() {
+        let connected = |names: &[&str]| {
+            let names = names.iter().map(|names| names.parse().expect("names"));
+            let connections = Connections::default().with(READ, DATABASE, names);
+            let named = connections.admits(&READ, &DATABASE, Some("notes.note.v1"));
+            let unnamed = connections.admits(&READ, &DATABASE, None);
+            [named.is_ok(), unnamed.is_ok()]
+        };
+        assert_eq!(connected(&["*"]), [true, true]);
+        assert_eq!(connected(&["notes.*"]), [true, false]);
+        assert_eq!(connected(&[]), [false, false]);
     }
 
     #[test]

@@ -10,7 +10,7 @@ package locket:database@3.0.0;
 /// Each function takes its topic first, and a caller calls it only with the topics its import is
 /// connected for.
 interface types {
-    use locket:kernel/types@4.0.0.{caller};
+    use locket:kernel/types@3.0.0.{caller};
     use wasi:clocks/system-clock@0.3.2.{instant};
 
     /// An event's place in the database; 0 is before every event.
@@ -41,7 +41,7 @@ interface types {
 
 /// Reading a topic.
 interface read {
-    use locket:kernel/types@4.0.0.{error, contents};
+    use locket:kernel/types@3.0.0.{error, contents};
     use types.{position, event};
 
     /// Where a page begins.
@@ -83,7 +83,7 @@ interface read {
 
 /// Writing a topic.
 interface write {
-    use locket:kernel/types@4.0.0.{error, contents};
+    use locket:kernel/types@3.0.0.{error, contents};
     use types.{position};
 
     /// The newest event the key must have for a put to be written.

@@ -19,7 +19,9 @@ let
   # names the component, as a test does to connect a stand-in.
   connect = option (types.attrsOf (types.either names (types.attrsOf names))) { } ''
     The connections: for each interface, by its package and name such as `database/write`, the
-    names it may be called with. An interface that is not listed is refused.
+    names it may be called with. An interface that is not listed is refused, and so is one listed
+    with no names. `*` is every call, and the only way to list an interface whose calls take no
+    name.
   '';
 in
 {

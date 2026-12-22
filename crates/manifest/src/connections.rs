@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use schema::connection::Connections;
+use schema::connection::{Connections, Names};
 use schema::declaration::{Declaration, Mode};
 use schema::native::DATABASE;
 use schema::{Interface, Name, Placement, Principal, Site};
@@ -50,7 +50,7 @@ fn translated(
             // An interface its exporter also imports is one between its own instances.
             let peers = world.imports.iter().any(|at| at.eq_ignore_version(import));
             if world.exports(import) && (target == component || !peers) {
-                connections = connections.with(import.clone(), target.clone(), []);
+                connections = connections.with(import.clone(), target.clone(), [Names::ALL]);
             }
         }
     }

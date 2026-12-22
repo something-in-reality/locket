@@ -22,7 +22,10 @@ A caller calls an interface of a component only if the declaration connects the 
 the names the connection lists. The caller is a person, a host's system or a component.
 
 The kernel checks this before the call arrives, so the component that answers checks nothing. A call
-takes the name it is limited by as its first argument: a topic, a secret, an audience, a program.
+takes the name it is limited by as its first argument: a topic, a secret, an audience, a program. A
+call that takes no name needs the connection `*`, which is every call. A connection with no names
+admits nothing. `http/client` is connected for whole authorities or for `*`: a prefix such as
+`api.example.*` also begins `api.example.org.elsewhere.net`.
 
 This replaces the grants, the routes, the roles, the topic modes, the rule that an app may not have
 some grants, and the operator's exemption from all of them.
