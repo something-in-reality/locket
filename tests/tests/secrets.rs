@@ -175,15 +175,12 @@ fn a_derived_secret_is_placed_on_its_host_as_locket_key_secret_prints_it() {
             .start()
             .await;
         let mut secrets = Vec::new();
-        for (host, named) in [
-            (CLOUD, "cloud".to_owned()),
-            (GUEST, format!("{LOCKET}/guest")),
-        ] {
+        for host in [CLOUD, GUEST] {
             let password = Path::new("rustic-password");
             let mut placed = placed(&sim, &host, |files| files.contains_key(password)).await;
             let secret = Verb::Key {
                 action: KeyAction::Secret {
-                    host: named.parse().expect("a host"),
+                    host: host.clone(),
                     name: "rustic-password".parse().expect("a name"),
                 },
             };

@@ -2,7 +2,7 @@
 //! that fails is restarted, and a host runs exactly what the newest signed declaration specifies.
 
 use std::assert_matches;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -14,7 +14,7 @@ use schema::certificate::Certificate;
 use schema::database::{Hash, Start, Table};
 use schema::declaration::{Declaration, Envelope, Platform};
 use schema::kernel::{Declare, Declared, Diagnostic, Ended, State, Status};
-use schema::native::{self, KERNEL};
+use schema::native::KERNEL;
 use schema::nix::{Narinfo, Stage, Switch};
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE};
 use schema::{Caller, Event as _, Hostname, Name, Placement, Site};

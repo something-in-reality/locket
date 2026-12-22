@@ -17,7 +17,6 @@ use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
 use http::Uri;
-use schema::Name;
 use schema::nix::StorePath;
 use tokio::time::Instant;
 

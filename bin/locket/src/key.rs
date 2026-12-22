@@ -15,6 +15,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result, bail};
 use identity::{Credential, Id, Root, Seed};
 use manifest::{Class, SecretName};
+use schema::Name;
 use zeroize::Zeroizing;
 
 use crate::line::Line;
