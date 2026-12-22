@@ -467,11 +467,11 @@ fn status_shows_each_hosts_serial_and_components() {
         assert_matches!(shown.exit, Ok(Exit::Converged));
         expect![[r#"
             HOST    VERSION  SERIAL  RUNNING
-            cloud   1.0.0    1       6/6
-            guest   1.0.0    1       6/6
-            laptop  1.0.0    1       6/6
+            cloud   x.y.z    1       6/6
+            guest   x.y.z    1       6/6
+            laptop  x.y.z    1       6/6
         "#]]
-        .assert_eq(&shown.text);
+        .assert_eq(&shown.text.replace(identity::VERSION, "x.y.z"));
     });
 }
 
