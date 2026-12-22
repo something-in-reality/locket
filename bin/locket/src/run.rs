@@ -282,7 +282,7 @@ impl Change {
             (name.clone(), machine)
         });
         let tokens = self.directory.tokens(&root)?;
-        let locket = &self.directory.locket;
+        let locket = &self.directory.files.locket;
         let (vendors, unmodelled) = Vendors::observed(acme, locket, &tokens, &observed.reads);
         let net = Net::default();
         net.place(CLIENT.0, BTreeSet::from([CLIENT.1.into()]));

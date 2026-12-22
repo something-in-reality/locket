@@ -893,7 +893,11 @@ impl Attempted for Switch {
 
 impl Attempted for Build {
     fn attempt(&self) -> Attempt {
-        Build::attempt(self)
+        // A build is published once it has ended.
+        Attempt {
+            serial: self.serial,
+            ended: true,
+        }
     }
 }
 
@@ -1598,7 +1602,7 @@ impl Sim {
             state: directory.join("state"),
         };
         let kernel = Kernel::host(credential, endpoint, directories)
-            .native(native::DATABASE, Database::new)
+            .native(native::DATABASE, database::Database::new)
             .clock(self.hosts.clock())
             .seed(self.seed)
             .ordered()
