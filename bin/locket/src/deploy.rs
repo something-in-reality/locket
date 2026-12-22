@@ -635,7 +635,7 @@ impl Following<'_> {
         for (name, _) in components.filter(|(_, component)| component.runs_on(host)) {
             match status.components.get(name) {
                 Some(State::Running) => {}
-                Some(State::Restarting(ended)) => {
+                Some(State::Restarting(ended) | State::Replacing(Some(ended))) => {
                     return Phase::Failed(format!("`{name}` does not start: {ended}"));
                 }
                 Some(State::Failed(why)) => return Phase::Failed(format!("`{name}`: {why}")),
