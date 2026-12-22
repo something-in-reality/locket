@@ -305,12 +305,13 @@ impl Builder {
 
 #[cfg(test)]
 #[cfg(feature = "test-utils")]
-mod tests {
+pub(crate) mod tests {
     use std::assert_matches;
+    use std::panic::Location;
     use std::time::Duration;
 
     use bytes::Bytes;
-    use futures::StreamExt as _;
+    use futures::{FutureExt as _, StreamExt as _};
     use identity::SecretKey;
     use tokio::time::timeout;
 
@@ -318,8 +319,16 @@ mod tests {
     use crate::iroh::{SLOT, WINDOW};
     use crate::{Error, FRAME, Network};
 
-    /// The longest a test waits on one step, in real time: a step on loopback takes milliseconds.
-    const STEP: Duration = Duration::from_secs(10);
+    /// Returns what `step` returns. Panics after ten seconds of real time, naming its caller: a step on
+    /// loopback takes milliseconds.
+    #[track_caller]
+    pub(crate) fn soon<F: Future>(step: F) -> impl Future<Output = F::Output> {
+        let caller = Location::caller();
+        let step = timeout(Duration::from_secs(10), step);
+        step.map(move |ended| {
+            ended.unwrap_or_else(|_| panic!("the step at {caller} takes too long"))
+        })
+    }
 
     /// Returns two endpoints of each network, in memory and on iroh over loopback, of which the
     /// second admits the first.
@@ -330,12 +339,8 @@ mod tests {
         let loopback = Loopback::default();
         let mut iroh = Vec::new();
         for byte in [1, 2] {
-            let bound = timeout(
-                STEP,
-                Endpoint::builder(key(byte)).loopback(&loopback).bind(),
-            );
-            let bound = bound.await.expect("the endpoint binds in time");
-            iroh.push(bound.expect("the endpoint binds"));
+            let builder = Endpoint::builder(key(byte)).loopback(&loopback);
+            iroh.push(soon(builder.bind()).await.expect("the endpoint binds"));
         }
         let [a, b] = memory;
         let [c, d]: [Endpoint; 2] = iroh.try_into().expect("two endpoints are bound");
@@ -365,21 +370,16 @@ mod tests {
                 let (a, b) = (a.clone(), b.id());
                 async move { a.call(b, Message::from(vec![1])).await }
             });
-            let incoming = timeout(STEP, b.accept()).await;
-            let mut incoming = incoming
-                .expect("the message arrives in time")
-                .expect("the message arrives");
+            let mut incoming = soon(b.accept()).await.expect("the message arrives");
             calling.abort();
-            let cancelled = timeout(STEP, incoming.responder.cancelled()).await;
-            cancelled.expect("the handler is cancelled in time");
+            soon(incoming.responder.cancelled()).await;
         }
     }
 
     #[tokio::test]
     async fn a_message_whose_head_is_longer_than_a_frame_is_refused() {
         for (a, b) in pairs().await {
-            let refused = timeout(STEP, a.call(b.id(), Message::from(vec![0; FRAME]))).await;
-            let refused = refused.expect("the message is refused in time");
+            let refused = soon(a.call(b.id(), Message::from(vec![0; FRAME]))).await;
             assert_matches!(refused, Err(Error::Limit { limit: FRAME }));
         }
     }
@@ -394,8 +394,7 @@ mod tests {
                     .map(|_| futures::stream::empty().boxed())
                     .collect(),
             };
-            let refused = timeout(STEP, a.call(b.id(), message)).await;
-            let refused = refused.expect("the message is refused in time");
+            let refused = soon(a.call(b.id(), message)).await;
             assert_matches!(refused, Err(Error::Limit { limit }) if limit == WINDOW as usize);
         }
     }
@@ -404,12 +403,10 @@ mod tests {
     async fn a_response_longer_than_a_frame_is_refused_for_good_and_none_ends_the_call_cut() {
         for (a, b) in pairs().await {
             answering(&b, |_| Some(Message::from(vec![0; FRAME])));
-            let long = timeout(STEP, a.call(b.id(), Message::from(vec![1]))).await;
-            let long = long.expect("the call ends in time");
+            let long = soon(a.call(b.id(), Message::from(vec![1]))).await;
             assert_matches!(long, Err(Error::Limit { limit: FRAME }));
             answering(&b, |_| None);
-            let none = timeout(STEP, a.call(b.id(), Message::from(vec![2]))).await;
-            let none = none.expect("the call ends in time");
+            let none = soon(a.call(b.id(), Message::from(vec![2]))).await;
             assert_matches!(none, Err(Error::Cut(_)));
         }
     }
@@ -433,12 +430,9 @@ mod tests {
                 value: Vec::new(),
                 streams: vec![futures::stream::iter(written).boxed()],
             };
-            let called = timeout(STEP, a.call(b.id(), message)).await;
-            assert_matches!(called, Ok(Ok(_)), "the call is answered in time");
-            let chunks = timeout(STEP, chunks).await;
-            let chunks = chunks
-                .expect("the stream is read in time")
-                .expect("the stream is read");
+            let called = soon(a.call(b.id(), message)).await;
+            assert_matches!(called, Ok(_));
+            let chunks = soon(chunks).await.expect("the stream is read");
             assert_eq!(chunks, [Ok(Bytes::from_static(b"before")), Err(ended)]);
         }
     }
@@ -447,11 +441,10 @@ mod tests {
     async fn an_endpoint_that_closed_reaches_no_peer_for_now() {
         for (a, b) in pairs().await {
             a.close().await;
-            let called = timeout(STEP, a.call(b.id(), Message::from(vec![1]))).await;
+            let called = soon(a.call(b.id(), Message::from(vec![1]))).await;
             assert_matches!(
                 called,
-                Ok(Err(error)) if schema::Transient::is_transient(&error),
-                "the call fails in time"
+                Err(error) if schema::Transient::is_transient(&error)
             );
         }
     }
@@ -472,10 +465,10 @@ mod tests {
                 value: Vec::new(),
                 streams: vec![idle.boxed()],
             };
-            let called = timeout(STEP, a.call(b.id(), message)).await;
-            assert_matches!(called, Ok(Ok(_)), "the call is answered in time");
-            let dropped = timeout(STEP, dropped).await;
-            assert_matches!(dropped, Ok(Err(_)), "the writer drops the stream in time");
+            let called = soon(a.call(b.id(), message)).await;
+            assert_matches!(called, Ok(_));
+            let dropped = soon(dropped).await;
+            assert_matches!(dropped, Err(_));
         }
     }
 
@@ -498,12 +491,9 @@ mod tests {
                 value: Vec::new(),
                 streams: vec![stream],
             };
-            let called = timeout(STEP, a.call(b.id(), message)).await;
-            assert_matches!(called, Ok(Ok(_)), "the call is answered in time");
-            let lengths = timeout(STEP, chunks).await;
-            let lengths = lengths
-                .expect("the stream is read in time")
-                .expect("the stream is read");
+            let called = soon(a.call(b.id(), message)).await;
+            assert_matches!(called, Ok(_));
+            let lengths = soon(chunks).await.expect("the stream is read");
             assert_eq!(lengths, [Ok(FRAME), Ok(1)]);
         }
     }

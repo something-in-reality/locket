@@ -51,4 +51,4 @@ pub use frame::{FRAME, framed, unframed};
 #[cfg(feature = "test-utils")]
 pub use iroh::Loopback;
 pub use memory::Network;
-pub use message::Message;
+pub use message::{Message, Pipe};

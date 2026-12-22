@@ -8,9 +8,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bytes::Bytes;
 use futures::StreamExt as _;
-use futures::stream::BoxStream;
 use identity::EndpointId;
 use parking_lot::Mutex;
 use rand::rngs::StdRng;
@@ -18,12 +16,10 @@ use rand::{RngExt as _, SeedableRng as _};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
-use schema::wire::MessageHead;
-
 use crate::endpoint::{Admission, Inbox, Incoming, Members, Responder};
-use crate::frame::{count, pieces};
+use crate::frame::pieces;
 use crate::iroh::framed;
-use crate::{Endpoint, Error, Message, Result};
+use crate::{Endpoint, Error, Message, Pipe, Result};
 
 /// Endpoints connected in memory, within one process.
 ///
@@ -112,19 +108,11 @@ fn reset() -> Error {
 ///
 /// # Errors
 ///
-/// The errors of [`count`] and [`framed`]: [`Error::Limit`] if the message carries more than
-/// `u32::MAX` streams, if its head is longer than a frame, or if its head and its streams exceed
-/// a connection's window.
+/// The errors of [`framed`]: [`Error::Limit`] if the message's head is longer than a frame, or if its
+/// head and its streams exceed a connection's window.
 fn fits(message: Message) -> Result<Message> {
-    let head = MessageHead {
-        value: message.value,
-        streams: count(&message.streams)?,
-    };
-    framed(&head)?;
-    Ok(Message {
-        value: head.value,
-        streams: message.streams,
-    })
+    framed(message.value.clone(), &message.streams)?;
+    Ok(message)
 }
 
 /// Returns the error for a stream ended by a partition.
@@ -314,8 +302,9 @@ impl Network {
                     shared.carried[side].send_modify(|carried| *carried += chunk.len() as u64);
                 }
             });
-            let pipe: BoxStream<'static, schema::Result<Bytes>> = Box::pin(
-                futures::stream::unfold(Some((counted, cut)), |state| async move {
+            let pipe: Pipe = Box::pin(futures::stream::unfold(
+                Some((counted, cut)),
+                |state| async move {
                     let (mut pipe, cut) = state?;
                     if cut.is_cancelled() {
                         return Some((Err(partitioned()), None));
@@ -328,8 +317,8 @@ impl Network {
                         }),
                         () = cut.cancelled() => Some((Err(partitioned()), None)),
                     }
-                }),
-            );
+                },
+            ));
             pipe
         });
         Message {
@@ -465,8 +454,7 @@ mod tests {
         let a = network.endpoint(SecretKey::from_bytes(&[1; 32]).public(), BTreeSet::new());
         let b = network.endpoint(SecretKey::from_bytes(&[2; 32]).public(), BTreeSet::new());
         b.admit(|_| true);
-        let streams: Vec<BoxStream<'static, schema::Result<Bytes>>> =
-            vec![Box::pin(futures::stream::pending())];
+        let streams: Vec<Pipe> = vec![Box::pin(futures::stream::pending())];
         let called = a.call(
             b.id(),
             Message {

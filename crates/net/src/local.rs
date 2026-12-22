@@ -15,25 +15,23 @@
 //! A [`Line`] bounds what the connections of one user cost.
 
 use std::future::poll_fn;
-use std::io;
 use std::sync::Arc;
 use std::task::{Poll, ready};
 
 use bytes::Bytes;
 use futures::StreamExt as _;
-use futures::stream::BoxStream;
-use schema::wire::{Answer, Call, MessageHead, StreamName};
+use schema::wire::{Answer, Call, StreamName};
 use schema::{Name, Request};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::JoinSet;
-use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
+use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
 use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt as _, TokioAsyncReadCompatExt as _};
 use tokio_util::task::AbortOnDropHandle;
 
-use crate::frame::{codec, count};
-use crate::iroh::{Heads, Read, WINDOW, framed, name, pipe, write_stream};
-use crate::{Error, Message, Result};
+use crate::frame::codec;
+use crate::iroh::{self, Heads, WINDOW, framed, name, pipe};
+use crate::{Error, Message, Pipe, Result};
 
 /// The Unix socket at which the kernel of a host answers its programs. Both NixOS and macOS have
 /// `/var/run`, which is emptied at each boot.
@@ -100,7 +98,7 @@ where
     let mut tasks = JoinSet::new();
     write(&mut tasks, &streams, message.streams);
     let answer = Heads::default().read(&mut stream).await;
-    let (answer, _window, _declared) = answer.map_err(unread)?;
+    let (answer, _window, _declared) = answer?;
     let pipes = receive(&mut tasks, arrived, answer.streams);
     let open = Arc::new((streams, tasks));
     let pipes = pipes.into_iter().map(|pipe| {
@@ -155,10 +153,10 @@ impl Line {
         let mut driver = AbortOnDropHandle::new(tokio::spawn(driver));
         let answered = async {
             let Some(mut stream) = arrived.recv().await else {
-                return Err(Error::cut(io::Error::from(io::ErrorKind::UnexpectedEof)));
+                return Err(Error::ended());
             };
             let read = self.heads.read(&mut stream).await;
-            let (message, window, _declared) = read.map_err(unread)?;
+            let (message, window, _declared) = read?;
             let mut tasks = JoinSet::new();
             let message = Message {
                 value: message.value,
@@ -184,22 +182,11 @@ impl Line {
 /// # Errors
 ///
 /// Returns [`Error::Limit`] if it is too long, or carries more streams than a connection.
-fn head(value: Vec<u8>, streams: &[BoxStream<'static, schema::Result<Bytes>>]) -> Result<Bytes> {
+fn head(value: Vec<u8>, streams: &[Pipe]) -> Result<Bytes> {
     if streams.len() >= STREAMS {
         return Err(Error::Limit { limit: STREAMS });
     }
-    framed(&MessageHead {
-        value,
-        streams: count(streams)?,
-    })
-}
-
-/// Returns the error of a head that was not read.
-fn unread(error: Read) -> Error {
-    match error {
-        Read::Cut(source) => Error::cut(source),
-        Read::Frame(error) => error,
-    }
+    framed(value, streams)
 }
 
 /// Opens the streams of a connection. The connection closes once each clone is dropped.
@@ -263,11 +250,7 @@ where
 
 /// Writes each of `pipes` on a stream of its own, in a task of `tasks`, until it ends or its reader
 /// drops it.
-fn write(
-    tasks: &mut JoinSet<()>,
-    streams: &Streams,
-    pipes: Vec<BoxStream<'static, schema::Result<Bytes>>>,
-) {
+fn write(tasks: &mut JoinSet<()>, streams: &Streams, pipes: Vec<Pipe>) {
     for (index, pipe) in (0..).zip(pipes) {
         let streams = streams.clone();
         tasks.spawn(async move {
@@ -275,25 +258,14 @@ fn write(
                 return;
             };
             let (mut reset, stream) = tokio::io::split(stream);
-            let mut frames = FramedWrite::new(stream, codec());
             let name = StreamName { message: 0, index };
-            let written = tokio::select! {
-                written = write_stream(&mut frames, name, pipe) => written.is_ok(),
-                _ = reset.read_u8() => false,
-            };
-            if written {
-                drop(frames.into_inner().shutdown().await);
-            }
+            iroh::write(stream, reset.read_u8(), name, pipe).await;
         });
     }
 }
 
 /// Returns a pipe of each of the `count` streams that a message carries, among those that arrive.
-fn receive(
-    tasks: &mut JoinSet<()>,
-    mut arrived: mpsc::Receiver<Stream>,
-    count: u32,
-) -> Vec<BoxStream<'static, schema::Result<Bytes>>> {
+fn receive(tasks: &mut JoinSet<()>, mut arrived: mpsc::Receiver<Stream>, count: u32) -> Vec<Pipe> {
     let (mut senders, receivers): (Vec<_>, Vec<_>) = (0..count)
         .map(|_| {
             let (sender, receiver) = oneshot::channel::<FramedRead<_, LengthDelimitedCodec>>();
@@ -330,15 +302,12 @@ mod tests {
     const BUFFER: usize = 64 << 10;
 
     /// Returns a stream of `count` chunks of 16 KiB.
-    fn chunks(count: usize) -> BoxStream<'static, schema::Result<Bytes>> {
+    fn chunks(count: usize) -> Pipe {
         stream::iter((0..count).map(|_| Ok(Bytes::from(vec![7; 16 << 10])))).boxed()
     }
 
     /// Returns a stream that never yields, and what ends once it is dropped.
-    fn endless() -> (
-        BoxStream<'static, schema::Result<Bytes>>,
-        oneshot::Receiver<()>,
-    ) {
+    fn endless() -> (Pipe, oneshot::Receiver<()>) {
         let (kept, dropped) = oneshot::channel::<()>();
         let pending = stream::poll_fn(move |_| {
             let _kept = &kept;
@@ -348,7 +317,7 @@ mod tests {
     }
 
     /// Returns the number of bytes `pipe` yields.
-    async fn length(mut pipe: BoxStream<'static, schema::Result<Bytes>>) -> usize {
+    async fn length(mut pipe: Pipe) -> usize {
         let mut length = 0;
         while let Some(chunk) = pipe.next().await {
             length += chunk.expect("a chunk").len();

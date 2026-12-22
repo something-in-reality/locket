@@ -1,5 +1,6 @@
 //! The crate's [`Error`].
 
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -83,5 +84,10 @@ impl Error {
     /// Returns the error for a connection or stream that was cut by `source`.
     pub(crate) fn cut(source: impl std::error::Error + Send + Sync + 'static) -> Error {
         Error::Cut(Box::new(source))
+    }
+
+    /// Returns the error for a stream that ended before what it should have carried.
+    pub(crate) fn ended() -> Error {
+        Error::cut(io::Error::from(io::ErrorKind::UnexpectedEof))
     }
 }

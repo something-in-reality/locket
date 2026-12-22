@@ -18,7 +18,7 @@ use tokio_util::codec::{
 };
 use tokio_util::io::StreamReader;
 
-use crate::Error;
+use crate::{Error, Pipe};
 
 /// The maximum length of a frame, in bytes: QUIC's receive window on a connection.
 pub const FRAME: usize = 64 << 20;
@@ -34,9 +34,7 @@ pub(crate) fn codec() -> LengthDelimitedCodec {
 
 /// Returns `values` as the bytes of a stream: the postcard encoding of each value, as one frame.
 /// A value whose encoding is longer than [`FRAME`] is replaced by [`schema::Error::Reject`].
-pub fn framed<T: Serialize + 'static>(
-    values: impl Stream<Item = T> + Send + 'static,
-) -> BoxStream<'static, schema::Result<Bytes>> {
+pub fn framed<T: Serialize + 'static>(values: impl Stream<Item = T> + Send + 'static) -> Pipe {
     let frames = values.map(|value| frame(&value).map_err(schema::Error::from));
     frames.boxed()
 }
@@ -49,7 +47,7 @@ pub fn framed<T: Serialize + 'static>(
 /// the postcard encoding of a `T`; or [`Error::Cut`] if `bytes` ends within a frame. Each `net`
 /// error is converted to a [`schema::Error`].
 pub fn unframed<T: DeserializeOwned + 'static>(
-    bytes: BoxStream<'static, schema::Result<Bytes>>,
+    bytes: Pipe,
 ) -> BoxStream<'static, schema::Result<T>> {
     let bytes = bytes.map(|chunk| chunk.map_err(io::Error::other));
     let frames = FramedRead::new(StreamReader::new(bytes), codec());
@@ -81,17 +79,6 @@ pub(crate) fn frame(value: &(impl Serialize + ?Sized)) -> Result<Bytes, Error> {
     Ok(frame.freeze())
 }
 
-/// Returns the number of `streams`, as the head of a message that carries them declares it.
-///
-/// # Errors
-///
-/// [`Error::Limit`] if there are more than `u32::MAX` streams.
-pub(crate) fn count(streams: &[BoxStream<'static, schema::Result<Bytes>>]) -> Result<u32, Error> {
-    u32::try_from(streams.len()).map_err(|_| Error::Limit {
-        limit: u32::MAX as usize,
-    })
-}
-
 /// Returns the frames that `chunk` of a stream crosses as: none if it is empty, and otherwise its
 /// bytes in order, each frame [`FRAME`] bytes long but the last.
 pub(crate) fn pieces(mut chunk: Bytes) -> impl Iterator<Item = Bytes> {
@@ -101,21 +88,13 @@ pub(crate) fn pieces(mut chunk: Bytes) -> impl Iterator<Item = Bytes> {
     })
 }
 
-/// Returns whether `error`, which reading a frame failed with, is a frame longer than [`FRAME`].
-pub(crate) fn too_long(error: &io::Error) -> bool {
-    error
-        .get_ref()
-        .is_some_and(|inner| inner.is::<LengthDelimitedCodecError>())
-}
-
 /// Returns the error for `error`, which reading a frame failed with: [`Error::Limit`] for a
 /// frame longer than [`FRAME`], and [`Error::Cut`] for a stream that failed or ended within a
 /// frame.
 pub(crate) fn unframing(error: io::Error) -> Error {
-    if too_long(&error) {
-        Error::Limit { limit: FRAME }
-    } else {
-        Error::cut(error)
+    match error.downcast::<LengthDelimitedCodecError>() {
+        Ok(_) => Error::Limit { limit: FRAME },
+        Err(error) => Error::cut(error),
     }
 }
 
