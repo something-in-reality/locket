@@ -184,8 +184,7 @@ impl Change {
         let mut did = Vec::new();
         for (host, ops) in self.operations(&hosts, running) {
             let earlier = before.get(&host).map_or(0, Vec::len);
-            let new = ops.iter().skip(earlier);
-            did.extend(new.filter_map(|op| operation(&host, op)));
+            did.extend(operations(&host, &ops, earlier));
         }
         let issued = match declared {
             Some(_) => certificates(&local.database()).await.unwrap_or_default(),
@@ -539,18 +538,33 @@ async fn begin(
     Ok(certificates(&local.database()).await?)
 }
 
-/// Returns the line of a diff for `op` of `host`, or `None` for one that only prepares or confirms
-/// a switch.
-fn operation(host: &Name, op: &Op) -> Option<Line> {
-    let text = match op {
-        Op::Activated(system) => {
-            format!("{host} switches to {system}, if it builds and activates")
+/// Returns the lines of a diff for what `host` did in `ops` after the first `earlier`: each system it
+/// activated, reverted to or restarted into. An operation that only prepares or confirms a switch has
+/// none.
+fn operations(host: &Name, ops: &[Op], earlier: usize) -> Vec<Line> {
+    let mut installed = None;
+    let mut lines = Vec::new();
+    for (at, op) in ops.iter().enumerate() {
+        let text = match (op, installed) {
+            (Op::Installed(system), _) => {
+                installed = Some(system);
+                continue;
+            }
+            (Op::Activated(system), _) => {
+                format!("{host} switches to {system}, if it builds and activates")
+            }
+            (Op::Reverted(system), _) => format!("{host} reverts to {system}"),
+            (Op::Rebooted, Some(system)) => {
+                format!("{host} restarts into {system}, if it builds and boots")
+            }
+            (Op::Rebooted, None) => format!("{host} restarts"),
+            (Op::Profile(_) | Op::Armed(_) | Op::Disarmed, _) => continue,
+        };
+        if at >= earlier {
+            lines.push(Line::change(Mark::Change, text));
         }
-        Op::Reverted(system) => format!("{host} reverts to {system}"),
-        Op::Rebooted => format!("{host} restarts"),
-        Op::Profile(_) | Op::Armed(_) | Op::Disarmed | Op::Installed(_) => return None,
-    };
-    Some(Line::change(Mark::Change, text))
+    }
+    lines
 }
 
 /// Returns each error and suggestion among the lines `shown` that the command printed.

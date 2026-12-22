@@ -9,10 +9,11 @@
 #
 # `workspace`, a module argument of each system, holds what dev.nix, the checks and an app's flake
 # build with: `toolchain`; `src`, the workspace's sources, and `vendor`, the registry's crates its
-# Cargo.lock names; `wasmEnv`, the C toolchain and rustc's flags of wasm32-wasip3; `component`,
-# the one build of a component; `wit`, the WIT packages an app's world resolves against; `app`,
-# an app's flake source built by it; and `deps`, the dependency builds of the package and the
-# release with what they build from, which the checks reuse from one commit to the next.
+# Cargo.lock names; `wasmEnv`, the C toolchain and rustc's flags of wasm32-wasip3; `nativeEnv`,
+# rustc's flags of this machine's target; `component`, the one build of a component; `wit`, the WIT
+# packages an app's world resolves against; `app`, an app's flake source built by it; and `deps`,
+# the dependency builds of the package and the release with what they build from, which the checks
+# reuse from one commit to the next.
 { inputs, ... }:
 {
   perSystem =

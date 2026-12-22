@@ -50,14 +50,17 @@ async fn expecting(sim: &Sim, text: &str) -> Shown {
     .await
 }
 
-/// Returns the systems that the hosts of `sim` activated since they had done `before` operations,
-/// each as a line of a diff.
+/// Returns the systems that the hosts of `sim` activated or restarted into since they had done
+/// `before` operations, each as a line of a diff.
 fn switched(sim: &Sim, before: &[usize; 3]) -> Vec<String> {
     let each = HOSTS.into_iter().zip(before).flat_map(|(host, before)| {
-        let ops = sim.host(&host).machine().ops().into_iter().skip(*before);
-        ops.filter_map(move |op| match op {
+        let ops = sim.host(&host).machine().ops().split_off(*before);
+        let restarts = ops.contains(&Op::Rebooted);
+        ops.into_iter().filter_map(move |op| match op {
             Op::Activated(system) => Some(format!("~ {host} switches to {system}, if")),
-            Op::Rebooted => Some(format!("~ {host} restarts")),
+            Op::Installed(system) if restarts => {
+                Some(format!("~ {host} restarts into {system}, if"))
+            }
             _ => None,
         })
     });
@@ -97,7 +100,7 @@ fn the_hosts_do_what_the_diff_shows_and_the_plan_of_the_deploy_is_the_diffs() {
             .collect();
         beyond.sort();
         assert_eq!(beyond, switched(&sim, &before));
-        assert!(beyond.contains(&"~ guest restarts".to_owned()));
+        assert!(beyond.contains(&format!("~ guest restarts into {}, if", restarted.path)));
         assert!(shown.contains(&format!("+ certificate for {NEW}, if the CA issues it")));
     });
 }
