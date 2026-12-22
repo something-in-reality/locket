@@ -1,8 +1,7 @@
-//! What the edges serve, computed from the declaration alone: the public ports and what each
-//! port's hostnames reach ([`Table`]), the host that orders the certificates ([`orderer`]), the
-//! hosts that hold a certificate's key ([`holders`]), and the host where the host software's
-//! proxy reaches the internet ([`exit`]), each [`Destination`] a unit of a host's software may
-//! reach through it, and whether an address is [`local`].
+//! What the edge serves, computed from the declaration alone: the public ports and what each port's
+//! hostnames reach ([`Table`]), the hosts that hold a certificate's key ([`holders`]), each
+//! [`Destination`] that a unit of a host's software may reach through the edge, and whether an address
+//! is [`local`].
 //!
 //! The `locket` command refuses a declaration whose table has a [`Conflict`], and `edge` serves
 //! the table of each declaration it applies.
@@ -28,8 +27,8 @@ pub const HTTP: u16 = 80;
 /// The port on which each app's hostnames are served.
 pub const HTTPS: u16 = 443;
 
-/// The public ports the edges serve, each with what it serves. Port [`HTTP`] is not in the table:
-/// every edge serves it, with a redirect to HTTPS for each hostname of the table.
+/// The public ports the edge serves, each with what it serves. Port [`HTTP`] is not in the table:
+/// the edge serves it with a redirect to HTTPS for each hostname of the table.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Table {
     /// Each public port, with what it serves.
@@ -168,8 +167,7 @@ impl Table {
     }
 }
 
-/// The item that holds the orderer's ACME account key, as PKCS #8 in PEM, sealed to the
-/// [`orderer`]'s edge.
+/// The item that holds the key of the edge's ACME account, as PKCS #8 in PEM, sealed to the edge.
 pub const ACCOUNT_KEY: &str = "account-key";
 
 /// Returns the item that holds the key of the certificate of `name`, `key:<name>`, sealed to the
@@ -179,26 +177,13 @@ pub fn certificate_key(name: &Hostname) -> String {
     format!("key:{name}")
 }
 
-/// Returns the orderer: the first edge of `declaration`, which orders every certificate and
-/// answers every ACME challenge. `None` for a locket with no edge.
-pub fn orderer(declaration: &Declaration) -> Option<&Name> {
-    declaration.edges.first()
-}
-
-/// Returns the hosts that hold the key of the certificate of `name`: every edge, which serves
-/// the name, and the host whose modules serve it, which receives it as files.
+/// Returns the hosts that hold the key of the certificate of `name`: the edge, which serves the name,
+/// and the host whose modules serve it, which receives it as files.
 pub fn holders<'a>(declaration: &'a Declaration, name: &Hostname) -> BTreeSet<&'a Name> {
     let server = (declaration.hosts.iter())
         .filter(|(_, host)| host.serve.contains_key(name))
         .map(|(host, _)| host);
-    declaration.edges.iter().chain(server).collect()
-}
-
-/// Returns the host where the proxy of the host software of `from` reaches the internet: `from`
-/// if it is an edge, otherwise the first edge. `None` for a locket with no edge.
-pub fn exit<'a>(declaration: &'a Declaration, from: &Name) -> Option<&'a Name> {
-    let edges = &declaration.edges;
-    edges.iter().find(|edge| *edge == from).or(edges.first())
+    declaration.edge.iter().chain(server).collect()
 }
 
 /// A destination on the internet of the proxy for host software: a DNS name or an IP address, and
@@ -593,26 +578,13 @@ mod tests {
     }
 
     #[test]
-    fn the_first_edge_orders_and_every_edge_and_the_server_hold_a_key() {
-        let mut declaration = serving(&[(25, forward(25, Tls::Raw))]);
-        assert_eq!(orderer(&declaration), Some(&CLOUD));
+    fn the_edge_and_the_server_hold_a_key() {
+        let declaration = serving(&[(25, forward(25, Tls::Raw))]);
         assert_eq!(
             holders(&declaration, &MAIL),
             BTreeSet::from([&CLOUD, &GUEST])
         );
         assert_eq!(holders(&declaration, &HOSTNAME), BTreeSet::from([&CLOUD]));
-        declaration.edges.clear();
-        assert_eq!(orderer(&declaration), None);
-    }
-
-    #[test]
-    fn the_proxy_exits_at_its_own_host_if_an_edge_and_else_at_the_first_edge() {
-        let mut declaration = declaration();
-        declaration.edges = vec![CLOUD, GUEST];
-        assert_eq!(exit(&declaration, &GUEST), Some(&GUEST));
-        assert_eq!(exit(&declaration, &LAPTOP), Some(&CLOUD));
-        declaration.edges.clear();
-        assert_eq!(exit(&declaration, &LAPTOP), None);
     }
 
     #[test]

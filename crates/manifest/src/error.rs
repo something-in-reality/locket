@@ -77,7 +77,7 @@ pub enum Error {
     /// may specify that.
     #[error("unexpected key `runs` in `component.toml` of app `{0}`")]
     Runs(Name),
-    /// The hostnames that the apps and the hosts' modules serve do not form the edges' port
+    /// The hostnames that the apps and the hosts' modules serve do not form the edge's port
     /// table: a hostname is served twice, on port 80, or raw on a port with another hostname.
     #[error(transparent)]
     Served(#[from] Conflict),
@@ -97,7 +97,7 @@ pub enum Error {
     },
     /// The locket configures a relay, which the edge serves where it runs NixOS, but it has no edge
     /// or a Mac is it.
-    #[error("relay `{0}` is served by an edge that runs NixOS, and the locket has none")]
+    #[error("relay `{0}` is served by the edge, and the locket has no edge that runs NixOS")]
     Unrelayed(Hostname),
     /// A module declares an address record for a served name. A served name's addresses are
     /// those of the edge.
@@ -168,9 +168,9 @@ pub enum Error {
         /// What the vendor's provider would create.
         need: Need,
     },
-    /// A host that is not NixOS has a `machine`, which is made from an image, and only a NixOS host
-    /// has one.
-    #[error("`{0}` is not NixOS, so nothing makes its `machine`")]
+    /// A host has a `machine`, which is made from its platform's image, and no image of the platform
+    /// is published.
+    #[error("no image is published for the platform of `{0}`, so nothing makes its `machine`")]
     Imageless(Name),
     /// A provider returned access to a bucket, or for a writer of it, that the declaration does
     /// not configure.
@@ -192,31 +192,15 @@ pub enum Error {
         /// The account named by the machine.
         account: String,
     },
-    /// A guest names as its host no Mac of its locket.
-    #[error("guest `{guest}` names `{host}`, which is no Mac of its locket")]
+    /// A machine is to run on a host that does not run the component that makes it.
+    #[error("`{host}` cannot run on `{on}`, which has no `{provider}`")]
     Unhosted {
-        /// The guest.
-        guest: Name,
-        /// The host it names.
+        /// The machine's host.
         host: Name,
-    },
-    /// The evaluation of a Mac names no path for the credential of one of its guests, where its
-    /// `nix-darwin` places it.
-    #[error("the evaluation of `{mac}` names no path for the credential of its guest `{guest}`")]
-    Uncredentialed {
-        /// The Mac.
-        mac: Name,
-        /// The guest.
-        guest: Name,
-    },
-    /// The locket's first deploy needs a guest that does not respond, as the database's host. The
-    /// guest's Mac creates it only when it switches, which needs the database.
-    #[error("a first deploy cannot create the guest `{guest}`, which the database needs")]
-    Uncreated {
-        /// The guest.
-        guest: Name,
-        /// The Mac that runs it.
-        mac: Name,
+        /// The host it is to run on.
+        on: Name,
+        /// The component that would make it.
+        provider: Name,
     },
     /// The files name another host for the database than the running declaration's, whose disk has
     /// the locket's events.
@@ -244,15 +228,10 @@ impl Error {
         match self {
             Error::NoDatabase => Some("name its host: `database = \"<host>\";`".to_owned()),
             Error::NoBuilder => Some("name its host: `builder = \"<host>\";`".to_owned()),
-            Error::Unhosted { guest, .. } => Some(format!(
-                "name a host of platform `aarch64-darwin` in `hosts.{guest}.machine.hypervisor.host`"
+            Error::Unhosted { host, provider, .. } => Some(format!(
+                "name a Mac of the locket in `hosts.{host}.machine.{provider}.host`"
             )),
             Error::Unrelayed(_) => Some("name a host of a Linux platform as the `edge`".to_owned()),
-            Error::Uncreated { guest, mac } => Some(format!(
-                "create `{guest}` first: on `{mac}`, run `locket key credential {guest} \
-                 <directory>`, install its `locket.cred` at `/run/secrets/{guest}.cred`, then \
-                 switch `{mac}`"
-            )),
             Error::Handler(_) => Some("send requests through `wasi:http/client`".to_owned()),
             _ => None,
         }

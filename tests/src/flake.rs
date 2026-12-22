@@ -13,8 +13,8 @@ use std::sync::Arc;
 use manifest::{Class, Evaluation, Input, Locket, Printed, System};
 use parking_lot::Mutex;
 use schema::Name;
+use schema::declaration::Ports;
 use schema::nix::StorePath;
-use schema::provider::machine::Ports;
 use schema::test::path;
 use serde_json::json;
 
@@ -60,11 +60,7 @@ impl State {
                 secrets: BTreeMap::new(),
                 derived: BTreeMap::new(),
                 buckets: BTreeMap::new(),
-                credentials: BTreeMap::new(),
-                firewall: Ports {
-                    tcp: Vec::new(),
-                    udp: Vec::new(),
-                },
+                firewall: Ports::default(),
             })
     }
 }
@@ -175,11 +171,6 @@ impl simulation::Files for Flake {
                     .serve
                     .insert(relay, BTreeMap::from([(443, forward)]));
             }
-            // Each guest's credential, at the path lib.nix's `credentialOf` names.
-            let guests = locket.guests(host);
-            evaluation.credentials = guests
-                .map(|guest| (guest.clone(), format!("{guest}.cred")))
-                .collect();
             hosts.insert(host.clone(), evaluation);
         }
         let mut apps = BTreeMap::new();
@@ -207,6 +198,7 @@ impl simulation::Files for Flake {
             locket,
             hosts,
             apps,
+            images: simulation::published(),
         })
     }
 

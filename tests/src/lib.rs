@@ -77,14 +77,14 @@ pub use client::{Held, Tcp, client_hello, leaf};
 pub use expect_test::expect;
 pub use faults::{Acknowledged, Fault, Faults, Ledger, Reached};
 pub use fixture::{
-    HOSTS, PLAIN, PROBE, VM, deploy, diff, guested, hand, installed, kernel, newer, placed, probed,
-    switch, with_apps,
+    HOSTS, PLAIN, PROBE, VM, configured, deploy, diff, guested, hand, installed, kernel, newer,
+    placed, probed, switch, with_apps,
 };
 pub use history::History;
 pub use host::Host;
 pub use invariants::Invariant;
 pub use simulation::machine::{FAILURE, Machine, Op};
-pub use simulation::{Dns, Line, Nix, SERVICES, acme, machine, vendors};
+pub use simulation::{Dns, Guest, Line, Nix, SERVICES, acme, machine, vendors};
 pub use workload::{Change, Workload};
 
 use crate::faults::{Appender, Counts};

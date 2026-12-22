@@ -5,12 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use identity::{Root, Seed};
 use p256::pkcs8::{EncodePrivateKey as _, LineEnding};
-use schema::declaration::{self, Declaration, File, Item, NAMESPACE};
+use schema::declaration::{self, Declaration, File, Item, NAMESPACE, Ports};
 use schema::dns::{Kind, Record};
 use schema::edge::{self, EDGE, Table};
 use schema::interface::{self, builder::STORE};
 use schema::nix::{PublicKey, SIGNER};
-use schema::provider::{bucket, machine};
+use schema::provider::bucket;
 use schema::{Hostname, Name, OPERATOR, Site, native, setting};
 use zeroize::Zeroizing;
 
@@ -18,24 +18,18 @@ use crate::files::filed;
 use crate::locket::BUILDER;
 use crate::secrets::{self, Note, Placed};
 use crate::{
-    Account, At, Class, Definition, Error, Evaluation, Locket, Manifest, Need, Place, Printed,
-    Runs, SecretFile, accounts,
+    Account, At, Class, Definition, Error, Evaluation, Locket, Machine, Manifest, Need, Place,
+    Printed, Runs, SecretFile, accounts,
 };
 
-/// The declaration without the buckets' access, with the machines and buckets each vendor must
-/// provide, the credentials of those machines' hosts, and the notes about the files for a person
-/// to read.
+/// The declaration without the buckets' access, with the buckets each vendor must provide and the
+/// notes about the files for a person to read.
 /// [`declaration`](Declared::declaration) completes it with the access the buckets' providers
 /// return.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declared {
     /// The declaration, without the buckets' access.
     declaration: Declaration,
-    /// The machines each account's provider must provide.
-    pub machines: BTreeMap<Account, Vec<machine::Machine>>,
-    /// The credential of each host whose machine a provider creates, which the apply that
-    /// creates the machine carries ([`machine::Provision`]).
-    pub credentials: BTreeMap<Name, Zeroizing<Vec<u8>>>,
     /// The buckets each account's provider must provide.
     pub buckets: BTreeMap<Account, Vec<bucket::Bucket>>,
     /// The notes about the files for a person to read.
@@ -152,11 +146,12 @@ impl Manifest<'_> {
     /// declaration's serial is 0; the command replaces it with the serial after the running
     /// declaration's, which it learns from the hosts.
     ///
-    /// Every key is derived from `root` by name: each host's credential, which is written into
-    /// the disk of a machine as it is made, and each item sealed to a host. Each sealed file a
-    /// host reads ([`secrets`](Manifest::secrets)) whose value `opened` contains, and the
-    /// credential of each guest of a Mac, is placed by the component that places the host's sealed
-    /// files (`Class::switcher`); [`declaration`](Declared::declaration) seals them to it.
+    /// Every key is derived from `root` by name: each host's credential, which is written on
+    /// the disk of its machine as that is made, and is sealed to the component that makes it
+    /// (`credentials`), and each item sealed to a host. Each sealed file a host reads
+    /// ([`secrets`](Manifest::secrets)) whose value `opened` contains is placed by the component
+    /// that places the host's sealed files (`Class::switcher`);
+    /// [`declaration`](Declared::declaration) seals them to it.
     ///
     /// Each host is declared with its system as nix evaluates it, a store path and the derivation
     /// that builds it. A host that nix did not evaluate runs its image, serves no hostname, and
@@ -165,7 +160,7 @@ impl Manifest<'_> {
     /// runs from its build's output on the host the locket's file names. Each native component
     /// runs on every host and at the operator's site. A host's `locket.serve` is its
     /// [`serve`](declaration::Host::serve), which the edge serves. The key of each served
-    /// hostname's certificate is sealed to its holders, and the ACME account's to the orderer, as
+    /// hostname's certificate is sealed to its holders, and the ACME account's to the edge, as
     /// items of `edge` (`certify`).
     ///
     /// # Errors
@@ -193,7 +188,7 @@ impl Manifest<'_> {
         let (builder, database) = named(locket)?;
         let (secrets, mut notes) = self.secrets()?;
         let seed = root.child(&locket.name);
-        let mut placed = secrets::placed(&secrets, opened, &seed);
+        let placed = secrets::placed(&secrets, opened, &seed);
         networks(locket, &evaluations)?;
         let placements = placements(locket, release);
         let components = self.components(&placements, database)?;
@@ -204,11 +199,7 @@ impl Manifest<'_> {
             placements: &placements,
             accounts: accounts(locket),
         };
-        let Hosts {
-            declared: hosts,
-            machines,
-            credentials,
-        } = hosts(root, &providers, &evaluations, &mut placed)?;
+        let hosts = hosts(&providers, &seed, printed)?;
         let (buckets, writers, paths) = buckets(&providers, &evaluations, &seed)?;
         let mut declaration = Declaration {
             locket: locket.name.clone(),
@@ -219,12 +210,13 @@ impl Manifest<'_> {
                 host: builder.clone(),
                 key: builder_key(&seed, locket, &components, builder)?,
             },
-            edges: locket.edge.iter().cloned().collect(),
+            edge: locket.edge.clone(),
             accounts: BTreeMap::new(),
             components,
         };
         let table = Table::of(&declaration)?;
         certify(&mut declaration, &table, &seed);
+        credentials(&mut declaration, locket, root);
         for Account {
             vendor,
             name,
@@ -249,8 +241,6 @@ impl Manifest<'_> {
         notes.sort();
         Ok(Declared {
             declaration,
-            machines,
-            credentials,
             buckets,
             notes,
             secrets: placed,
@@ -450,92 +440,29 @@ impl Providers<'_> {
     }
 }
 
-/// The hosts of a declaration, and what providers create for them.
-struct Hosts {
-    /// Each host, as the declaration lists it.
-    declared: BTreeMap<Name, declaration::Host>,
-    /// The machines each account's provider creates.
-    machines: BTreeMap<Account, Vec<machine::Machine>>,
-    /// The credential of each host whose machine a provider creates.
-    credentials: BTreeMap<Name, Zeroizing<Vec<u8>>>,
-}
-
-/// Returns each host of the providers' locket as the declaration lists it, as `evaluations`
-/// describes it, with the machines that the clouds' providers make and their hosts' credentials,
-/// derived from `root`. The credential of each guest is added to its Mac's sealed files in
-/// `placed`, at the path the Mac's evaluation names, which the component that switches the Mac
-/// places.
+/// Returns each host of the providers' locket, whose seed is `seed`, as the declaration lists it, as
+/// `printed` describes it.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Imageless`] for a machine of a host that is not NixOS, which has no image, and
-/// the errors of `guest` and of [`Providers::account`].
+/// Returns [`Error::Root`] for a host that lists `root` as a user, and the errors of `machine`.
 fn hosts(
-    root: &Seed<Root>,
     providers: &Providers<'_>,
-    evaluations: &BTreeMap<&Name, &Evaluation>,
-    placed: &mut BTreeMap<Name, Placed>,
-) -> Result<Hosts, Error> {
-    let locket = providers.locket;
-    let seed = root.child(&locket.name);
-    let mut hosts = Hosts {
-        declared: BTreeMap::new(),
-        machines: BTreeMap::new(),
-        credentials: BTreeMap::new(),
-    };
-    for (name, host) in &locket.hosts {
-        let evaluation = evaluations.get(name);
-        if host.machine.is_some() && Class::from(host.platform) != Class::Nixos {
-            return Err(Error::Imageless(name.clone()));
-        }
-        let credential = || locket.credential(root, name).to_bytes();
-        let mut machine = None;
-        match host.machine.as_ref().map(|machine| (&machine.at, machine)) {
-            None => {}
-            Some((At::Host(mac), _)) => {
-                let (component, path) = guest(providers, evaluations, name, mac)?;
-                let placed = placed.entry(mac.clone());
-                let placed = placed.or_insert_with(|| Placed::new(component));
-                (placed.files).insert(path.clone(), credential().to_vec());
-            }
-            Some((At::Account(account), configured)) => {
-                let vendor = &configured.vendor;
-                let account = providers.account(name, Need::Machine, vendor, account)?;
-                // For the edge, the vendor's firewall admits the same ports as the edge's own
-                // firewall. For any other host, it admits nothing.
-                let ports = match evaluation {
-                    Some(evaluation) if locket.edge.as_ref() == Some(name) => {
-                        evaluation.firewall.clone()
-                    }
-                    _ => machine::Ports {
-                        tcp: Vec::new(),
-                        udp: Vec::new(),
-                    },
-                };
-                let settings = serde_json::Value::Object(configured.settings.clone()).to_string();
-                machine = Some(declaration::Machine {
-                    provider: vendor.clone(),
-                    account: account.name.clone(),
-                    settings: settings.clone(),
-                });
-                let machines = hosts.machines.entry(account).or_default();
-                machines.push(machine::Machine {
-                    host: name.to_string(),
-                    platform: host.platform,
-                    settings,
-                    ports,
-                });
-                hosts.credentials.insert(name.clone(), credential());
-            }
-        }
+    seed: &Seed<identity::Locket>,
+    printed: &Printed,
+) -> Result<BTreeMap<Name, declaration::Host>, Error> {
+    let hosts = providers.locket.hosts.iter().map(|(name, host)| {
+        let evaluation = printed.hosts.get(name);
+        let machine = host.machine.as_ref();
+        let machine = machine.map(|configured| machine_of(providers, printed, name, configured));
         if host.users.iter().any(|user| user.as_str() == "root") {
             return Err(Error::Root(name.clone()));
         }
         let declared = declaration::Host {
             id: seed.child(name).id(),
             platform: host.platform,
-            system: evaluation.map(|evaluation| evaluation.built()),
-            machine,
+            system: evaluation.map(Evaluation::built),
+            machine: machine.transpose()?,
             serve: evaluation
                 .map(|evaluation| evaluation.serve.clone())
                 .unwrap_or_default(),
@@ -548,37 +475,82 @@ fn hosts(
             users: host.users.iter().cloned().collect(),
             files: BTreeMap::new(),
         };
-        hosts.declared.insert(name.clone(), declared);
-    }
-    Ok(hosts)
+        Ok((name.clone(), declared))
+    });
+    hosts.collect()
 }
 
-/// Returns the component that places the credential of the guest `name` of the Mac `mac`, and the
-/// path it is placed at.
+/// Returns the machine of `host` as the declaration lists it, made as `configured` from its
+/// platform's image in `printed`. The edge's network admits the ports that the edge's own firewall
+/// does, and any other host's none.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Unhosted`] if `mac` is no Mac of the locket, and [`Error::Uncredentialed`] if
-/// its evaluation names no path.
-fn guest<'a>(
-    providers: &Providers<'a>,
-    evaluations: &BTreeMap<&'a Name, &'a Evaluation>,
-    name: &Name,
-    mac: &Name,
-) -> Result<(Name, &'a String), Error> {
-    let platform = providers.locket.hosts.get(mac).map(|host| host.platform);
-    if platform.map(Class::from) != Some(Class::Darwin) {
-        return Err(Error::Unhosted {
-            guest: name.clone(),
-            host: mac.clone(),
-        });
+/// Returns [`Error::Imageless`] if the host's platform has no image, [`Error::Unhosted`] for a machine
+/// that is to run on a host without the component that makes it, and the errors of
+/// [`Providers::account`].
+fn machine_of(
+    providers: &Providers<'_>,
+    printed: &Printed,
+    host: &Name,
+    configured: &Machine,
+) -> Result<declaration::Machine, Error> {
+    let locket = providers.locket;
+    let image = printed.images.get(&locket.hosts[host].platform);
+    let image = image.ok_or_else(|| Error::Imageless(host.clone()))?;
+    let provider = &configured.vendor;
+    let place = match &configured.at {
+        At::Host(on) => {
+            let on_it = |hosts: &Vec<Name>| hosts.contains(on);
+            if !providers.placements.get(provider).is_some_and(on_it) {
+                return Err(Error::Unhosted {
+                    host: host.clone(),
+                    on: on.clone(),
+                    provider: provider.clone(),
+                });
+            }
+            on.to_string()
+        }
+        At::Account(account) => {
+            providers
+                .account(host, Need::Machine, provider, account)?
+                .name
+        }
+    };
+    let ports = match printed.hosts.get(host) {
+        Some(evaluation) if locket.edge.as_ref() == Some(host) => evaluation.firewall.clone(),
+        _ => Ports::default(),
+    };
+    Ok(declaration::Machine {
+        provider: provider.clone(),
+        place,
+        settings: serde_json::Value::Object(configured.settings.clone()).to_string(),
+        ports,
+        image: image.into(),
+    })
+}
+
+/// Seals the credential of each host of `locket` that has a machine to the component that makes it, on each
+/// host where that may be, as the item [`declaration::credential`].
+fn credentials(declaration: &mut Declaration, locket: &Locket, root: &Seed<Root>) {
+    let seed = root.child(&locket.name);
+    for (name, host) in &locket.hosts {
+        let Some(Machine { vendor, at, .. }) = &host.machine else {
+            continue;
+        };
+        let component = declaration.components.get_mut(vendor);
+        let component = component.expect("a machine's vendor is a component that is placed");
+        let on = match at {
+            At::Host(on) => vec![on.clone()],
+            At::Account(_) => component.hosts.clone(),
+        };
+        let item = declaration::credential(name);
+        let credential = locket.credential(root, name).to_bytes();
+        for on in on {
+            let sealed = Item::seal(&seed.child(&on), vendor, &item, &credential);
+            seal(component, item.clone(), on, sealed);
+        }
     }
-    let path = (evaluations.get(mac)).and_then(|mac| mac.credentials.get(name));
-    let path = path.ok_or_else(|| Error::Uncredentialed {
-        mac: mac.clone(),
-        guest: name.clone(),
-    })?;
-    Ok((Class::Darwin.switcher(), path))
 }
 
 /// The buckets each account's provider must provide, each of their writers by its tokens'
@@ -769,7 +741,7 @@ fn component(
 ///
 /// Returns [`Error::Edgeless`] for a hostname and [`Error::Unproxied`] for a unit of a host's
 /// `locket.egress` if the locket has no edge, [`Error::Unrelayed`] for the locket's relay if the
-/// edge does not serve it, as an edge that runs NixOS does, and [`Error::Addressed`] for an `A` or
+/// edge does not serve it, as one that runs NixOS does, and [`Error::Addressed`] for an `A` or
 /// `AAAA` record that a module declares for a served hostname.
 fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Result<(), Error> {
     let served = served(locket, evaluations);
@@ -804,9 +776,8 @@ fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Resu
 
 /// Seals to [`EDGE`] the key of the certificate of each hostname of `table`, on each of its
 /// [`holders`](edge::holders), as the item [`edge::certificate_key`], and the ACME account's key,
-/// on the [`orderer`](edge::orderer), as the item [`edge::ACCOUNT_KEY`]. Each key is derived from
-/// the locket's key by its name, `certificate <hostname>` or `acme`, and is encoded as PKCS #8 in
-/// PEM.
+/// on the edge, as the item [`edge::ACCOUNT_KEY`]. Each key is derived from the locket's key by its
+/// name, `certificate <hostname>` or `acme`, and is encoded as PKCS #8 in PEM.
 fn certify(declaration: &mut Declaration, table: &Table, locket: &Seed<identity::Locket>) {
     let pem = |key: p256::ecdsa::SigningKey| {
         let pem = key.to_pkcs8_pem(LineEnding::LF);
@@ -819,9 +790,9 @@ fn certify(declaration: &mut Declaration, table: &Table, locket: &Seed<identity:
             keys.push((edge::certificate_key(name), host.clone(), key.clone()));
         }
     }
-    if let Some(orderer) = edge::orderer(declaration) {
+    if let Some(edge) = &declaration.edge {
         let key = pem(locket.named_p256_key("acme"));
-        keys.push((edge::ACCOUNT_KEY.to_owned(), orderer.clone(), key));
+        keys.push((edge::ACCOUNT_KEY.to_owned(), edge.clone(), key));
     }
     for (item, host, key) in keys {
         let sealed = Item::seal(&locket.child(&host), &EDGE, &item, key.as_bytes());
@@ -838,14 +809,13 @@ mod tests {
 
     use identity::Credential;
     use p256::pkcs8::DecodePrivateKey as _;
-    use schema::declaration::{self, Declaration, File, Item, Platform, World};
+    use schema::declaration::{self, Declaration, File, Item, Platform, Ports, World};
     use schema::dns::{Kind, Record};
     use schema::edge::{self, ACCOUNT_KEY, Conflict, EDGE, Table, certificate_key};
     use schema::interface;
     use schema::interface::database::READ;
     use schema::nix::NIX_DARWIN;
     use schema::provider::bucket::BucketAccess;
-    use schema::provider::machine::Ports;
     use schema::{Hostname, Interface, Name, OPERATOR, Retention, TopicName, native, setting};
     use zeroize::Zeroizing;
 
@@ -873,7 +843,7 @@ mod tests {
     fn the_file_names_the_hosts_of_the_database_and_the_edge() {
         let declaration = Fixture::new().declaration();
         assert_eq!(declaration.database, EXETER);
-        assert_eq!(declaration.edges, [EXETER]);
+        assert_eq!(declaration.edge, Some(EXETER));
         assert_eq!(declaration.builder.host, ARM);
     }
 
@@ -884,20 +854,18 @@ mod tests {
         assert_eq!(own, [false, true, true]);
     }
 
-    // Nix computes the ports an edge's firewall admits, and the edge serves the ports of the
+    // Nix computes the ports the edge's firewall admits, and the edge serves the ports of the
     // declaration's table: the fixture's printed output is nix's, as a flake check pins it.
     #[test]
-    fn an_edges_firewall_admits_the_ports_of_the_table_http_and_https_and_no_other() {
+    fn the_edges_firewall_admits_the_ports_of_the_table_http_and_https_and_no_other() {
         let fixture = Fixture::new();
         let declaration = fixture.declaration();
         let table = Table::of(&declaration).expect("the fixture's port table");
         let mut served: BTreeSet<u16> = table.ports.keys().copied().collect();
         served.extend([edge::HTTP, edge::HTTPS]);
-        for name in &declaration.edges {
-            let evaluation = &fixture.printed.hosts[name];
-            let admitted: BTreeSet<u16> = evaluation.firewall.tcp.iter().copied().collect();
-            assert_eq!(admitted, served, "{name}");
-        }
+        let evaluation = &fixture.printed.hosts[&declaration.edge.expect("an edge")];
+        let admitted: BTreeSet<u16> = evaluation.firewall.tcp.iter().copied().collect();
+        assert_eq!(admitted, served);
     }
 
     #[test]
@@ -1153,12 +1121,22 @@ mod tests {
         let mut fixture = Fixture::new();
         fixture.evaluation(&EXETER).buckets.clear();
         fixture.locket().accounts.remove(&GOOGLE_CLOUD);
+        assert!(
+            fixture.declaration().components[&GOOGLE_CLOUD]
+                .hosts
+                .is_empty()
+        );
         fixture.host(&EXETER).machine = Some(cloud());
-        let declared = fixture.declare().expect("the fixture's declaration");
-        let accounts: Vec<String> = (declared.machines.keys())
-            .map(ToString::to_string)
-            .collect();
-        assert_eq!(accounts, ["google-cloud acme"]);
+        let images = &mut fixture.printed.images;
+        images.insert(
+            Platform::X8664Linux,
+            images[&Platform::Aarch64Linux].clone(),
+        );
+        let declaration = fixture.declaration();
+        let machine = declaration.hosts[&EXETER].machine.as_ref();
+        let account = machine.map(|machine| (&machine.provider, machine.place.as_str()));
+        assert_eq!(account, Some((&GOOGLE_CLOUD, "acme")));
+        assert_eq!(declaration.components[&GOOGLE_CLOUD].hosts, [ARM]);
     }
 
     #[test]
@@ -1213,7 +1191,8 @@ mod tests {
             (Name::from_static("builder"), (vec![ARM], false)),
             (CLOUDFLARE, (vec![ARM], false)),
             (EDGE, (vec![ARM, EXETER, MAC], true)),
-            (GOOGLE_CLOUD, (Vec::new(), true)),
+            (GOOGLE_CLOUD, (vec![ARM], true)),
+            (Name::from_static("hypervisor"), (vec![MAC], false)),
             (Name::from_static("nix-darwin"), (vec![MAC], false)),
             (NIXOS, (vec![ARM, EXETER], false)),
         ]);
@@ -1363,7 +1342,7 @@ mod tests {
     }
 
     #[test]
-    fn the_acme_accounts_key_is_sealed_to_the_orderer_alone() {
+    fn the_acme_accounts_key_is_sealed_to_the_edge_alone() {
         let fixture = Fixture::new();
         let locket = fixture.root.child(&FIXTURE);
         let declaration = fixture.declaration();
@@ -1449,29 +1428,6 @@ mod tests {
     }
 
     #[test]
-    fn the_declaration_lists_each_component_the_command_runs_at_the_operators_site() {
-        let fixture = Fixture::new();
-        let tokens = BTreeMap::from([(GOOGLE_CLOUD, "google-token".to_owned())]);
-        let run = command(&fixture.release, &tokens).expect("the command's");
-        let declaration = fixture.declaration();
-        let operators: Vec<&Name> = (declaration.components.iter())
-            .filter(|(_, component)| component.operator)
-            .map(|(name, _)| name)
-            .collect();
-        let kernel = native::KERNEL;
-        let mut expected: Vec<&Name> = run.keys().chain([&kernel]).collect();
-        expected.sort();
-        assert_eq!(operators, expected);
-        for (name, component) in &run {
-            let declared = &declaration.components[name];
-            let (declared, run) = (&declared.instance, &component.instance);
-            assert_eq!(declared.world, run.world);
-            assert!(!declared.settings.contains_key(setting::TOKEN), "`{name}`");
-        }
-        assert!(!declaration.components[&SITE].operator);
-    }
-
-    #[test]
     fn a_host_named_operator_is_refused() {
         let mut fixture = Fixture::new();
         let arm = fixture.locket().hosts[&ARM].clone();
@@ -1480,42 +1436,45 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_whose_macs_evaluation_names_no_path_for_its_credential_is_refused() {
+    fn a_guests_machine_is_made_by_its_mac_which_alone_opens_its_credential() {
         let mut fixture = Fixture::new();
         fixture.host(&ARM).machine = Some(guest(MAC));
-        assert_matches!(
-            fixture.declare(),
-            Err(Error::Uncredentialed { mac, guest }) if mac == MAC && guest == ARM
+        let declaration = fixture.declaration();
+        let machine = declaration.hosts[&ARM].machine.as_ref();
+        let machine = machine.expect("the guest's machine");
+        assert_eq!(
+            (&machine.provider, machine.place.as_str()),
+            (&HYPERVISOR, "mac")
         );
+        assert_eq!(
+            machine.image,
+            (&fixture.printed.images[&Platform::Aarch64Linux]).into()
+        );
+        let item = declaration::credential(&ARM);
+        let sealed = &declaration.components[&HYPERVISOR].sealed[&item].0;
+        assert_eq!(sealed.keys().collect::<Vec<_>>(), [&MAC]);
+        let opened = Item::open(&fixture.seed(&MAC), &HYPERVISOR, &item, &sealed[&MAC]);
+        let credential = opened.expect("it opens");
+        let credential = Credential::<identity::Host>::try_from(credential.as_slice());
+        let credential = credential.expect("the guest's credential, its encoding");
+        assert_eq!(credential.seed().id(), fixture.seed(&ARM).id());
     }
 
     #[test]
-    fn a_guests_credential_is_sealed_to_its_mac_alone_and_no_provider_creates_it() {
-        let mut fixture = Fixture::new();
-        fixture.host(&ARM).machine = Some(guest(MAC));
-        let path = "arm.cred";
-        (fixture.evaluation(&MAC).credentials).insert(ARM, path.to_owned());
-        let declared = fixture.declare().expect("the fixture's declaration");
-        assert!(declared.machines.is_empty(), "{:?}", declared.machines);
-        let declaration = fixture.declaration();
-        assert_eq!(declaration.hosts[&ARM].machine, None);
-        let item = &declaration.components[&NIX_DARWIN].sealed[path];
-        assert_eq!(item.0.keys().collect::<Vec<_>>(), [&MAC]);
-        let files = placed(&fixture, &declaration, &NIX_DARWIN, &MAC);
-        let credential = Credential::<identity::Host>::try_from(&files[path][..]);
-        let credential = credential.expect("the guest's credential, its encoding");
-        assert_eq!(credential.seed().id(), fixture.seed(&ARM).id());
-        for host in [EXETER, Name::from_static("studio")] {
-            fixture.host(&ARM).machine = Some(guest(host.clone()));
+    fn a_guest_of_a_host_that_makes_none_is_refused() {
+        for named in [EXETER, Name::from_static("studio")] {
+            let mut fixture = Fixture::new();
+            fixture.host(&ARM).machine = Some(guest(named.clone()));
             assert_matches!(
                 fixture.declare(),
-                Err(Error::Unhosted { guest, host: named }) if guest == ARM && named == host
+                Err(Error::Unhosted { host, on, provider })
+                    if host == ARM && on == named && provider == HYPERVISOR
             );
         }
     }
 
     #[test]
-    fn a_machine_is_made_for_a_nixos_host_alone() {
+    fn a_machine_is_made_only_for_a_platform_with_an_image() {
         for machine in [cloud(), guest(MAC)] {
             let mut fixture = Fixture::new();
             fixture.host(&MAC).machine = Some(machine);
@@ -1524,46 +1483,26 @@ mod tests {
     }
 
     #[test]
-    fn a_provided_hosts_credential_is_declared_apart_from_its_machine() {
-        let mut fixture = Fixture::new();
-        fixture.host(&EXETER).machine = Some(cloud());
-        fixture.host(&ARM).machine = Some(guest(MAC));
-        (fixture.evaluation(&MAC).credentials).insert(ARM, "arm.cred".to_owned());
-        let declared = fixture.declare().expect("the fixture's declaration");
-        let acme = fixture.account(&GOOGLE_CLOUD, "acme");
-        let machines = declared.machines[&acme].iter();
-        assert_eq!(
-            machines.map(|machine| &machine.host).collect::<Vec<_>>(),
-            ["exeter"]
-        );
-        assert_eq!(declared.credentials.keys().collect::<Vec<_>>(), [&EXETER]);
-        let credential =
-            Credential::<identity::Host>::try_from(declared.credentials[&EXETER].as_slice());
-        let credential = credential.expect("the host's credential");
-        assert_eq!(credential.seed().id(), fixture.seed(&EXETER).id());
-    }
-
-    #[test]
     fn only_the_edge_admits_ports_from_the_internet() {
         let mut fixture = Fixture::new();
         for host in [ARM, EXETER] {
             fixture.host(&host).machine = Some(cloud());
         }
-        let declared = fixture.declare().expect("the fixture's declaration");
-        let acme = fixture.account(&GOOGLE_CLOUD, "acme");
-        let machines = declared.machines[&acme].iter();
-        let ports: BTreeMap<&str, &Ports> = machines
-            .map(|machine| (machine.host.as_str(), &machine.ports))
-            .collect();
-        let closed = Ports {
-            tcp: Vec::new(),
-            udp: Vec::new(),
+        let images = &mut fixture.printed.images;
+        images.insert(
+            Platform::X8664Linux,
+            images[&Platform::Aarch64Linux].clone(),
+        );
+        let declaration = fixture.declaration();
+        let ports = |host: &Name| {
+            let machine = declaration.hosts[host].machine.as_ref();
+            machine.expect("a machine").ports.clone()
         };
         let edge = Ports {
-            tcp: vec![25, 80, 443, 8443],
-            udp: vec![23566],
+            tcp: BTreeSet::from([25, 80, 443, 8443]),
+            udp: BTreeSet::from([23566]),
         };
-        assert_eq!(ports, BTreeMap::from([("arm", &closed), ("exeter", &edge)]));
+        assert_eq!((ports(&ARM), ports(&EXETER)), (Ports::default(), edge));
     }
 
     #[test]
@@ -1584,7 +1523,12 @@ mod tests {
             account.prop_map(|account| At::Account(account.to_owned())),
             any_host_name().prop_map(At::Host),
         ];
-        let vendor = select(vec![GOOGLE_CLOUD, CLOUDFLARE, Name::from_static("github")]);
+        let vendor = select(vec![
+            GOOGLE_CLOUD,
+            HYPERVISOR,
+            CLOUDFLARE,
+            Name::from_static("github"),
+        ]);
         let machine = (vendor, at).prop_map(|(vendor, at)| Machine {
             vendor,
             at,

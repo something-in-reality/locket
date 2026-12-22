@@ -20,6 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use identity::{Format as _, Id, Level, Locket, Sealed, Seed, Signature};
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
@@ -286,10 +288,9 @@ pub struct Declaration {
     pub database: Name,
     /// The builder, which each other host copies its builds from.
     pub builder: Builder,
-    /// The edges, in order: the hosts that the locket's hostnames point to and on which `edge`
-    /// listens on the public ports ([`edge::Table`](crate::edge::Table)). The
-    /// first one orders the certificates ([`edge::orderer`](crate::edge::orderer)).
-    pub edges: Vec<Name>,
+    /// The edge, if the locket has one: the host that the locket's hostnames point to. There, `edge`
+    /// listens on the public ports ([`edge::Table`](crate::edge::Table)) and orders the certificates.
+    pub edge: Option<Name>,
     /// What the locket's file configures of each account of a vendor, by the component of the vendor's
     /// name, which makes it, and by the account's name: the account's options as JSON, which only that
     /// component reads.
@@ -321,14 +322,14 @@ pub struct Host {
     /// The system that the host's modules evaluate to, which `nixos` or `nix-darwin` fetches and
     /// switches the host to. `None` for a host that runs its image unchanged.
     pub system: Option<Built>,
-    /// The provider that creates the machine, or `None` for an existing machine.
+    /// The machine that a component makes, or `None` for one that a person installs.
     pub machine: Option<Machine>,
     /// The hostnames that the host's modules serve, as `locket.serve` configures them for its
-    /// system: each public port of each hostname, on which the edges serve it, with where on this
+    /// system: each public port of each hostname, on which the edge serves it, with where on this
     /// host and how the edge forwards it.
     pub serve: BTreeMap<Hostname, BTreeMap<u16, Forward>>,
     /// The DNS records that the host's modules declare, as `locket.hostnames` configures them for its
-    /// system. The records that point the hostnames at the edges are not among them.
+    /// system. The records that point the hostnames at the edge are not among them.
     pub records: BTreeMap<Hostname, Vec<Record>>,
     /// The units of the host's software that reach the internet through the edge's proxy, as
     /// `locket.egress` configures them for its system: each unit, by its name, with the
@@ -419,8 +420,18 @@ pub struct Built {
     pub derivation: nix::Derivation,
 }
 
-/// The platform of a host, as `locket:infrastructure/types` defines it.
-pub use crate::provider::types::Platform;
+/// The platform of a host.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema,
+)]
+pub enum Platform {
+    /// `aarch64-linux`.
+    Aarch64Linux,
+    /// `x86_64-linux`.
+    X8664Linux,
+    /// `aarch64-darwin`.
+    Aarch64Darwin,
+}
 
 impl Platform {
     /// Returns the nix name of the platform.
@@ -465,18 +476,78 @@ impl FromStr for Platform {
     }
 }
 
-/// The provider that creates a host's machine: a component that exports
-/// `locket:infrastructure/machine`, the account in which it creates the machine, and the settings
-/// it creates the machine with.
+/// The machine of a host, which a component makes of an image and the host's credential, and which
+/// then joins the locket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Machine {
-    /// The component, such as `google-cloud`.
+    /// The component that makes it, named after its vendor, such as `google-cloud`.
     pub provider: Name,
-    /// The account: a name of `accounts.<provider>`.
-    pub account: String,
-    /// The provider's settings for the machine, as JSON: the options of
-    /// `hosts.<host>.machine.<provider>` but its `account`, which only the provider reads.
+    /// Where the component makes it: an account of the vendor's, a name of `accounts.<provider>`,
+    /// or the host whose hypervisor runs it.
+    pub place: String,
+    /// The machine's settings, as JSON: the options of `hosts.<host>.machine.<provider>` but its
+    /// place, which only the component reads.
     pub settings: String,
+    /// The ports that the machine's network admits from any address.
+    pub ports: Ports,
+    /// The image that the machine's disk is made from.
+    pub image: Image,
+}
+
+/// Ports of a host, by protocol.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[serde(deny_unknown_fields)]
+pub struct Ports {
+    /// The TCP ports.
+    pub tcp: BTreeSet<u16>,
+    /// The UDP ports.
+    pub udp: BTreeSet<u16>,
+}
+
+impl Ports {
+    /// Returns whether there is no port.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.tcp.is_empty() && self.udp.is_empty()
+    }
+}
+
+/// The disk image of a platform, a zstd frame of a raw GPT disk, which every machine of the platform
+/// is made from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Image {
+    /// Where it is published.
+    pub url: String,
+    /// The digest of the frame.
+    pub digest: Digest,
+}
+
+/// A SHA-256 digest, written `sha256-<base64>`, as nix writes one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Digest(pub [u8; 32]);
+
+impl fmt::Display for Digest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "sha256-{}", STANDARD.encode(self.0))
+    }
+}
+
+impl FromStr for Digest {
+    type Err = ParseError;
+
+    fn from_str(text: &str) -> Result<Digest, ParseError> {
+        let digest = text.strip_prefix("sha256-");
+        let digest = digest.and_then(|digest| STANDARD.decode(digest).ok()?.try_into().ok());
+        let digest = digest.map(Digest);
+        digest.ok_or_else(|| ParseError::new("a SHA-256 digest: `sha256-<base64>`", text))
+    }
+}
+
+/// Returns the name of the item that is the credential of `host`, encoded, which the declaration
+/// seals to the component that makes the host's machine.
+#[must_use]
+pub fn credential(host: &Name) -> String {
+    format!("credential {host}")
 }
 
 /// What each instance of a component is created from. A kernel replaces a running instance only
@@ -1572,7 +1643,7 @@ mod tests {
             hosts: BTreeMap::new(),
             database: name("home"),
             builder: crate::test::declaration().builder,
-            edges: Vec::new(),
+            edge: None,
             accounts: BTreeMap::new(),
             components: BTreeMap::new(),
         }
@@ -1613,7 +1684,7 @@ mod tests {
     /// Each format with the structural hash of the declaration's shape in it, from format 1. A
     /// changed shape is a new format: `FORMAT` is raised and its entry added, and no entry
     /// changes.
-    const SHAPES: [(u32, &str); 1] = [(1, "7996e4065b3c163d")];
+    const SHAPES: [(u32, &str); 1] = [(1, "ad1bc4e9c95c5764")];
 
     #[test]
     fn the_format_belongs_to_the_declarations_shape() {
@@ -1636,10 +1707,12 @@ mod tests {
         expect![[r#"
             Envelope b93a32c69dd0cc80
             System 041a81326827d4dc
-            Declaration 7996e4065b3c163d
-            Host e395cb78376e4594
+            Declaration ad1bc4e9c95c5764
+            Host 74d079ed1c70ef05
             Platform 4ca45adfd164c8cd
-            Machine b8be30b0b91c6c78
+            Machine 317b7ea56b40e7be
+            Ports 74f31a34ee88ce01
+            Image eaea7755a2cabb1d
             Component 072051479e901a9e
             Instance 8c0b801005bcf71a
             Source 7b97a36c0cd0e7c5
@@ -1655,6 +1728,8 @@ mod tests {
             Host,
             Platform,
             Machine,
+            Ports,
+            Image,
             Component,
             Instance,
             Source,

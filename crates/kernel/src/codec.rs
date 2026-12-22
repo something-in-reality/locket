@@ -368,7 +368,6 @@ impl<'a, S: AsContextMut> Decoder<'a, S> {
 mod tests {
     use futures::stream::{self, StreamExt as _};
     use proptest::{prop_assert_eq, proptest};
-    use schema::provider::machine::Provision;
     use wasmtime::Store;
     use wasmtime::component::Component;
     use wasmtime::component::types::ComponentItem;
@@ -377,8 +376,8 @@ mod tests {
     use crate::engine::engine;
 
     /// A component that imports the function `zoo`, which takes one value of each type the codec
-    /// carries, other than a stream; and the function `create`, which takes the `provision` of
-    /// `locket:infrastructure/machine`'s `create`.
+    /// carries, other than a stream; and the function `put`, which takes a record that contains a
+    /// stream.
     const ZOO: &str = r#"
         (component
           (import "zoo" (instance
@@ -392,8 +391,8 @@ mod tests {
             (export "flags" (type $flags' (eq $flags)))
             (type $wide (flags "a" "b" "c" "d" "e" "f" "g" "h" "i" "j"))
             (export "wide" (type $wide' (eq $wide)))
-            (type $provision (record (field "image" (stream u8)) (field "credential" (list u8))))
-            (export "provision" (type $provision' (eq $provision)))
+            (type $file (record (field "content" (stream u8)) (field "name" string)))
+            (export "file" (type $file' (eq $file)))
             (export "zoo" (func
               (param "truth" bool)
               (param "s8" s8) (param "u8" u8) (param "s16" s16) (param "u16" u16)
@@ -411,7 +410,7 @@ mod tests {
               (param "empty" (result (error $variant')))
               (param "flags" $flags')
               (param "wide" $wide')))
-            (export "create" (func (param "provision" $provision'))))))
+            (export "put" (func (param "file" $file'))))))
     "#;
 
     /// The serde counterpart of the record of [`ZOO`].
@@ -605,19 +604,16 @@ mod tests {
     }
 
     #[test]
-    fn a_provision_is_the_bytes_postcard_writes_of_schemas_provision_beside_its_stream() {
-        let types = types("create");
+    fn a_record_is_the_bytes_postcard_writes_beside_its_stream() {
+        let types = types("put");
         let mut store = Store::new(engine(), ());
-        let provision = Provision {
-            credential: vec![7, 8, 9].into(),
-        };
-        let bytes = postcard::to_allocvec(&provision).expect("postcard encodes a provision");
+        let bytes = postcard::to_allocvec(&((), "disk")).expect("postcard encodes a tuple");
         let message = Message {
             value: bytes.clone(),
             streams: vec![stream::empty().boxed()],
         };
-        let decoded = decode(&mut store, message, &types).expect("a provision is decoded");
-        let encoded = encode(&mut store, &decoded, &types).expect("a provision is encoded");
+        let decoded = decode(&mut store, message, &types).expect("the record is decoded");
+        let encoded = encode(&mut store, &decoded, &types).expect("the record is encoded");
         assert_eq!((encoded.value, encoded.streams.len()), (bytes, 1));
     }
 }

@@ -1,2 +1,3 @@
 memory = "256 MiB"
-runs = ["command"]
+# The command's kernel asks it for buckets.
+runs = ["account", "command"]

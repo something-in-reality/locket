@@ -489,6 +489,9 @@ name = "bytesize"
 version = "2.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7354288c522e7e980fafd2075d63d1285794c3a6a16cdd492f189ea406e5f18b"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "cc"
@@ -1817,21 +1820,17 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "bytesize",
- "fatfs",
  "flate2",
- "gpt",
  "http",
  "infrastructure",
- "jiff 1.1.0",
  "locket",
+ "maker",
  "rustls-pki-types",
- "ruzstd",
  "serde",
  "serde_json",
  "serde_with",
  "tar",
  "thiserror 2.0.21",
- "tokio",
  "url",
  "wasip3",
  "wit-bindgen",
@@ -2100,6 +2099,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "hypervisor"
+version = "2.0.0"
+dependencies = [
+ "bytesize",
+ "futures",
+ "infrastructure",
+ "locket",
+ "maker",
+ "ruzstd",
+ "serde",
+ "serde_json",
+ "wasip3",
+ "wit-bindgen",
+]
+
+[[package]]
 name = "iana-time-zone"
 version = "0.1.65"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2322,13 +2337,18 @@ version = "2.0.0"
 dependencies = [
  "backon",
  "bytes",
+ "fatfs",
+ "futures",
+ "gpt",
  "http",
  "http-body-util",
  "locket",
  "maker",
  "proptest",
+ "ruzstd",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "thiserror 2.0.21",
  "tokio",
  "url",
@@ -4734,6 +4754,7 @@ dependencies = [
  "rand",
  "rcgen",
  "rustls",
+ "ruzstd",
  "schema",
  "serde",
  "serde_json",

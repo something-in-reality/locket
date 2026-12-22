@@ -1,7 +1,6 @@
-//! A host's credential on the disk a provider creates: the file `loader/credentials/locket.cred`
-//! on the disk's ESP, which systemd reads as the credential `locket` and the host's unit loads. A
-//! provider writes it as the disk's bytes pass through ([`Stamp`]); a person who sets up a
-//! machine themselves installs the same file.
+//! A host's credential on its machine's disk: the file `loader/credentials/locket.cred` on the ESP,
+//! which systemd reads as the credential `locket` and the host's unit loads. [`Stamp`] writes it as
+//! the disk's bytes pass; a person who sets up a machine themselves installs the same file.
 
 use std::collections::BTreeMap;
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
@@ -19,7 +18,7 @@ const FILE: &str = "locket.cred";
 const SECTOR: LogicalBlockSize = LogicalBlockSize::Lb512;
 
 /// The bytes of a disk at an offset.
-pub(crate) type Run = (u64, Vec<u8>);
+pub type Run = (u64, Vec<u8>);
 
 /// A raw GPT disk's bytes in order, with a credential written at [`FILE`] in [`DIRECTORIES`] of
 /// its ESP as they pass.
@@ -30,7 +29,7 @@ pub(crate) type Run = (u64, Vec<u8>);
 /// are returned, still without the blocks of zeros. Every other byte is returned as it arrives.
 /// The runs are returned in the disk's order.
 #[derive(Debug)]
-pub(crate) struct Stamp {
+pub(super) struct Stamp {
     credential: Vec<u8>,
     /// The bytes taken.
     taken: u64,
@@ -44,7 +43,7 @@ pub(crate) struct Stamp {
 
 impl Stamp {
     /// Returns the stamp of `credential`.
-    pub(crate) fn new(credential: &[u8]) -> Stamp {
+    pub(super) fn new(credential: &[u8]) -> Stamp {
         Stamp {
             credential: credential.to_vec(),
             taken: 0,
@@ -60,7 +59,7 @@ impl Stamp {
     ///
     /// Of kind [`InvalidData`](io::ErrorKind::InvalidData) where the partition table names no
     /// ESP; and where the ESP is no FAT volume.
-    pub(crate) fn take(&mut self, bytes: &[u8]) -> io::Result<Vec<Run>> {
+    pub(super) fn take(&mut self, bytes: &[u8]) -> io::Result<Vec<Run>> {
         let start = self.taken;
         self.taken += bytes.len() as u64;
         if self.esp.is_some() {
@@ -78,13 +77,13 @@ impl Stamp {
         }
     }
 
-    /// Ends the disk.
+    /// Checks that the disk may end here.
     ///
     /// # Errors
     ///
-    /// Of kind [`InvalidData`](io::ErrorKind::InvalidData) where it ended before its ESP did.
-    pub(crate) fn finish(self) -> io::Result<()> {
-        match self.esp {
+    /// Of kind [`InvalidData`](io::ErrorKind::InvalidData) where it ends before its ESP does.
+    pub(super) fn finish(&self) -> io::Result<()> {
+        match &self.esp {
             Some(esp) if self.taken >= esp.end => Ok(()),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -272,7 +271,7 @@ impl Seek for Blocks {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// The credential's file on the ESP, from its root.
@@ -283,7 +282,9 @@ mod tests {
 
     /// Returns the names at the root of the FAT volume `volume`, and the bytes at
     /// [`CREDENTIAL`], if any.
-    fn read<V: Read + Write + Seek>(volume: V) -> (Vec<String>, Option<Vec<u8>>) {
+    pub(in super::super) fn read<V: Read + Write + Seek>(
+        volume: V,
+    ) -> (Vec<String>, Option<Vec<u8>>) {
         let fat = fatfs::FileSystem::new(volume, fatfs::FsOptions::new()).expect("a FAT volume");
         let root = fat.root_dir();
         let mut names: Vec<String> = (root.iter())
@@ -300,7 +301,7 @@ mod tests {
 
     /// Returns a raw GPT disk of [`DISK`] bytes whose one partition, of `kind`, is a FAT volume
     /// holding a file `old` and the credential `stale`, and that partition's bytes.
-    fn disk(kind: gpt::partition_types::Type) -> (Vec<u8>, Range<u64>) {
+    pub(in super::super) fn disk(kind: gpt::partition_types::Type) -> (Vec<u8>, Range<u64>) {
         let mut disk = Cursor::new(vec![0; DISK as usize]);
         let table = gpt::GptConfig::new().writable(true);
         let mut table = table.create_from_device(&mut disk, None).expect("a table");

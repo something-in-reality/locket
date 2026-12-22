@@ -16,8 +16,8 @@ use serde_json::json;
 
 use crate::account::Buckets;
 use crate::error::{Error, Result};
-use crate::machine::{self, HOST, LOCKET, Locket};
-use crate::wire::{self, NewBucket};
+use crate::machine::{HOST, LOCKET, Locket};
+use crate::wire::{self, Enabled, IamConfiguration, NewBucket};
 
 /// The storage class of a bucket if the project's settings do not configure one.
 const STANDARD: &str = "STANDARD";
@@ -149,8 +149,10 @@ pub(crate) fn insert(bucket: &Stored, locket: &Locket) -> NewBucket {
         location: bucket.location.clone(),
         storage_class: Some(bucket.class.clone()),
         labels: BTreeMap::from([(LOCKET, locket.label())]),
-        iam_configuration: machine::private(),
-        soft_delete_policy: None,
+        iam_configuration: IamConfiguration {
+            uniform_bucket_level_access: Enabled { enabled: true },
+            public_access_prevention: "enforced",
+        },
     }
 }
 

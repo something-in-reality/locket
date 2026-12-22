@@ -60,16 +60,6 @@ let
 
   classOf = platform: if lib.hasSuffix "-darwin" platform then "darwin" else "nixos";
 
-  # The Mac whose hypervisor runs `host` as a guest, or null.
-  guestOf = host: host.machine.hypervisor.host or null;
-
-  # The guests of the host `name`, by name.
-  guestsOf = name: lib.filterAttrs (_: host: guestOf host == name) hosts;
-
-  # The path below `locket.secretsDirectory` at which a Mac's `nix-darwin` places the credential
-  # of its guest `guest`.
-  credentialOf = guest: "${guest}.cred";
-
   # A Linux platform's image.
   image = import ./image.nix { inherit self; };
 
@@ -145,28 +135,20 @@ let
     );
 
   # The system of the host `name`, configured as `host`: on NixOS the profile `host`, on a Mac the
-  # kernel's module, with the kernel enabled, and its name, users, locket and relay; on a Mac with
-  # guests, each guest as the hypervisor's `services.hypervisor.guests.<guest>`; on a guest, the
-  # hypervisor's guest module; on the edge, where it runs NixOS, the relay, and the firewall
-  # admitting HTTP, HTTPS and every host's `locket.serve` public ports; each part of its `modules`
-  # and of its users, refused by the module system where of another class; and, with users, hjem
-  # placing their parts' and their own `home/`.
-  #
-  # A guest's disk is created from its platform's image, and its credential is the systemd
-  # credential `locket` that its kernel loads from its ESP (nixos.nix). The command seals the
-  # credential to the Mac, whose `nix-darwin` places it at `credentialOf` in
-  # `locket.secretsDirectory`, as the Mac's `evaluated` names it. At each activation, the Mac's
-  # activation reads it as root and hands a copy to the hypervisor's user, and the hypervisor
-  # writes it on the ESP of a disk it creates.
+  # kernel's module, with the kernel enabled, and its name, users, locket and relay; on a Mac, the
+  # program `hypervisor`, which the component of its name runs, where the Mac has a primary user,
+  # whose guests they are; on a guest of a Mac, the hypervisor's guest module; on the edge, where it
+  # runs NixOS, the relay, and the firewall admitting HTTP, HTTPS and every host's `locket.serve`
+  # public ports; each part of its `modules` and of its users, refused by the module system where of
+  # another class; and, with users, hjem placing their parts' and their own `home/`.
   system =
     name: host:
     let
       class = classOf host.platform;
       # The file that a module of locket's own names in an error.
       file = "hosts/${name}.nix";
-      guests = guestsOf name;
       taken = lib.concatMap parts host.modules;
-      # The public ports of every host's served hostnames, which an edge serves.
+      # The public ports of every host's served hostnames, which the edge serves.
       forwarded = lib.concatMap (
         other:
         lib.concatMap (served: map lib.toInt (lib.attrNames served.tcp)) (
@@ -206,36 +188,19 @@ let
             );
           })
         ]
-        ++ lib.optionals (class == "darwin" && guests != { }) [
+        ++ lib.optionals (class == "darwin") [
           self.inputs.hypervisor.darwinModules.default
           (lib.setDefaultModuleLocation file (
             { config, ... }:
             {
-              assertions =
-                lib.concatMap
-                  (
-                    option:
-                    lib.mapAttrsToList (guest: _: {
-                      assertion = !(config.locket.${option} ? "${credentialOf guest}");
-                      message = "`locket.${option}.\"${credentialOf guest}\"` is where the credential of the guest `${guest}` is placed";
-                    }) guests
-                  )
-                  [
-                    "secrets"
-                    "derivedSecrets"
-                  ];
-              services.hypervisor = {
-                enable = true;
-                guests = lib.mapAttrs (guest: configured: {
-                  inherit (configured.machine.hypervisor) memory disk;
-                  image = "${image configured.platform}/base-${configured.platform}.raw.zst";
-                  credentials.locket = "${config.locket.secretsDirectory}/${credentialOf guest}";
-                }) guests;
-              };
+              services.hypervisor.enable = lib.mkDefault (config.system.primaryUser != null);
+              launchd.daemons.locket.path = lib.mkIf config.services.hypervisor.enable [
+                (dirOf config.services.hypervisor.command)
+              ];
             }
           ))
         ]
-        ++ lib.optional (class == "nixos" && guestOf host != null) self.inputs.hypervisor.nixosModules.guest
+        ++ lib.optional (class == "nixos" && host ? machine.hypervisor) self.inputs.hypervisor.nixosModules.guest
         ++ lib.optional (class == "nixos" && name == locket.edge or null) (
           lib.setDefaultModuleLocation file {
             networking.firewall.allowedTCPPorts = [
@@ -263,11 +228,10 @@ let
   # The host whose system is `system` as the command reads it: its system's store path and
   # derivation, its platform, the records of `locket.hostnames`, the forwards of `locket.serve`, the
   # destinations of each unit of `locket.egress`, each sealed file and each derived secret it reads
-  # with its owner, `locket.buckets`, the credential of each of its guests, and the ports its own
-  # firewall admits. Each file placed in `locket.secretsDirectory` is named by its path below it,
+  # with its owner, `locket.buckets`, and the ports its own firewall admits. Each file placed in `locket.secretsDirectory` is named by its path below it,
   # which the command uses as given.
   evaluated =
-    host: system:
+    system:
     let
       inherit (system) config;
       toplevel = config.system.build.toplevel;
@@ -303,7 +267,6 @@ let
         inherit (bucket) vendor account directory;
         path = below bucket.directory;
       }) config.locket.buckets;
-      credentials = lib.mapAttrs (guest: _: credentialOf guest) (guestsOf host);
       firewall = {
         tcp = ports (firewall.allowedTCPPorts or [ ]);
         udp = ports (firewall.allowedUDPPorts or [ ]);
@@ -335,10 +298,12 @@ in
   packages = lib.genAttrs (lib.filter (lib.hasSuffix "-linux") platforms) (system: {
     image = image system;
   });
-  # The locket as its files configure it, each host as evaluated, and each app's input.
+  # The locket as its files configure it, each host as evaluated, each app's input, and the
+  # published image of each platform, from which a machine is made.
   locket = {
     inherit locket;
-    hosts = lib.mapAttrs evaluated systems;
+    hosts = lib.mapAttrs (_: evaluated) systems;
     apps = lib.mapAttrs app locket.apps;
+    images = lib.importJSON ./images.json;
   };
 }

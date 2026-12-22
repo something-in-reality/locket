@@ -2,11 +2,11 @@
 //!
 //! `nix` and `nix-store` are run by [`Nix`](crate::Nix) against the machine's store, and a copy from
 //! another store, with the shell that joins it to its call, by [`serve`](crate::serve); and the
-//! programs of a switch by the machine's [`Machine`](crate::machine::Machine). A Mac's activation
-//! creates its guests, as its hypervisor's module does ([`Hosts::create_guests`]). A login is a
-//! [`Login`], the one program that runs on a terminal. Any other program is not found, and an
-//! invocation that a stand-in does not model exits unsuccessfully, as the real program would reject
-//! it.
+//! programs of a switch by the machine's [`Machine`](crate::machine::Machine). `hypervisor` is the
+//! machine's [`Hypervisor`](crate::Hypervisor), and `test -e` looks for a file below its root. A
+//! login is a [`Login`], the one program that runs on a terminal. Any other program is not found, and
+//! an invocation that a stand-in does not model exits unsuccessfully, as the real program would
+//! reject it.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -21,7 +21,6 @@ use unsafe_::{Proc, Process, Screen, Shown};
 
 use crate::hosts::Hosts;
 use crate::logins::Login;
-use crate::machine::Op;
 use crate::serve;
 
 /// The output of a program and its exit status.
@@ -89,6 +88,8 @@ impl Proc for Programs {
             "systemd-bless-boot",
             "journalctl",
             "launchctl",
+            "hypervisor",
+            "test",
         ];
         if !known.contains(&command.program.as_str()) {
             return Err(io::ErrorKind::NotFound.into());
@@ -113,7 +114,7 @@ impl Proc for Programs {
                     (program, words) => {
                         // Only a program that is told to reads its input, which may never end.
                         let mut read = Vec::new();
-                        if words.contains(&"/dev/stdin") {
+                        if words.contains(&"/dev/stdin") || words.contains(&"-") {
                             input.read_to_end(&mut read).await?;
                         }
                         run(&hosts, (&machine, &root), (program, words), read).await?
@@ -162,19 +163,17 @@ async fn run(
     Ok(match program {
         "nix" => hosts.nix().nix(machine, words, &stdin).await?,
         "nix-store" => hosts.nix().nix_store(machine, words),
+        "hypervisor" => hosts.hypervisor(machine).run(hosts, words, &stdin).await,
+        "test" => match words {
+            ["-e", path] if root.join(path.trim_start_matches('/')).exists() => Output::default(),
+            ["-e", _] => Output::failed("", 1),
+            _ => Output::failed("test: an expression that the stand-in does not model", 2),
+        },
         program => {
             let machined = hosts.machine(machine);
-            let activations = |ops: Vec<Op>| {
-                let activated = ops.iter().filter(|op| matches!(op, Op::Activated(_)));
-                activated.count()
-            };
-            let before = activations(machined.ops());
             let output = machined.run(program, words, root)?;
             if machined.rebooting()? {
                 hosts.rebooted(machine);
-            }
-            if activations(machined.ops()) > before {
-                hosts.create_guests(machine, root);
             }
             output
         }

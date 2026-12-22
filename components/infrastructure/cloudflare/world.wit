@@ -1,7 +1,7 @@
 package locket:cloudflare-component;
 
 /// Makes the locket's DNS records and what each zone's file configures. Its `run` follows its kernel's
-/// declarations, reads the edges' addresses from `locket.status.v1`, opens the token of the zones
+/// declarations, reads the edge's addresses from `locket.status.v1`, opens the token of the zones
 /// through `locket:key`, calls Cloudflare's API through `wasi:http/client`, and publishes what it finds
 /// and makes on `locket.thing.v1`.
 world cloudflare {

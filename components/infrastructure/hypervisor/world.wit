@@ -1,0 +1,20 @@
+package locket:hypervisor-component;
+
+/// Makes the guests of the Mac it runs on: its `run` follows its kernel's declarations through
+/// `locket:kernel/host`, and lists, defines and deletes guests with the program `hypervisor`, through
+/// `locket:programs/unsafe`. A new guest's disk is its platform's image, read through
+/// `wasi:http/client`, with its host's credential, which the declaration seals to this component and
+/// `locket:key/open` opens. It publishes what it finds and makes on `locket.thing.v1`.
+world hypervisor {
+    import wasi:clocks/system-clock@0.3.2;
+    import wasi:config/store@0.2.0-rc.1;
+    import wasi:http/client@0.3.2;
+    import locket:database/read@3.0.0;
+    import locket:database/write@3.0.0;
+    import locket:kernel/host@3.0.0;
+    import locket:programs/unsafe@3.0.0;
+    import locket:key/open@3.0.0;
+
+    export wasi:cli/run@0.3.2;
+    export locket:maker/look@3.0.0;
+}

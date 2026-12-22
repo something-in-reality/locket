@@ -1,5 +1,5 @@
 //! The component's run: the loopback services of its host, the declarations and certificates as
-//! they arrive, and, on the orderer, the orders.
+//! they arrive, and, on the edge, the orders.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -36,10 +36,10 @@ const ENDLESS: &str = "the declarations never end";
 /// The soonest a certificate issued due already is ordered again.
 const SOONEST: Duration = Duration::from_secs(60);
 
-/// The longest the orderer waits before it looks at its certificates again.
+/// The longest the edge waits before it looks at its certificates again.
 const LOOK: Duration = Duration::from_secs(60 * 60);
 
-/// The wait before the orderer looks again at a name that is due but resolves to no address: a
+/// The wait before the edge looks again at a name that is due but resolves to no address: a
 /// minute. A CA resolves the name before it validates the challenge, so an order placed before the
 /// name's records exist fails.
 const UNRESOLVED: Duration = Duration::from_secs(60);
@@ -52,8 +52,7 @@ const ORDERS: ExponentialBuilder = ExponentialBuilder::new()
     .without_max_times();
 
 /// Runs the component until it may no longer read the declarations: on a host, its loopback
-/// services, the public ports where it is an edge, the certificates, and the orders where it is
-/// the orderer. In the operator's kernel it only sends requests, through its exports.
+/// services, the certificates, and, where it is the edge, the public ports and the orders. In the operator's kernel it only sends requests, through its exports.
 ///
 /// Returns the error that ended it: the serving's or the orders', each of which follows the
 /// certificates, so that the kernel restarts the component and both follow them again.
@@ -184,7 +183,7 @@ async fn tokens(declaration: &Declaration, host: &Name) -> Tokens {
 }
 
 /// Returns each public port the host listens on while `served` is served, with how it listens:
-/// on an edge, port 80 and each port of the table; elsewhere, none.
+/// on the edge, port 80 and each port of the table; elsewhere, none.
 fn public(served: &Served) -> Vec<(u16, Listen)> {
     if !served.edge() {
         return Vec::new();
@@ -218,7 +217,7 @@ fn listen(ports: &[(u16, Listen)], listening: &mut BTreeSet<u16>) -> bool {
     all
 }
 
-/// Orders, on the orderer, each certificate that is due, and publishes its chain; follows the
+/// Orders, on the edge, each certificate that is due, and publishes its chain; follows the
 /// certificates for as long as the component runs, and looks again whenever `woken` yields, as it
 /// does for each declaration served.
 ///
@@ -233,7 +232,7 @@ async fn order(mut woken: Receiver<()>) -> Result<Infallible> {
     };
     loop {
         let wake = match state::served() {
-            Some(served) if served.orders() => orders.order(&served).await,
+            Some(served) if served.edge() => orders.order(&served).await,
             _ => SystemTime::now() + LOOK,
         };
         let wait = wake.duration_since(SystemTime::now()).unwrap_or_default();
@@ -251,7 +250,7 @@ fn due(renewal: SystemTime, again: Option<SystemTime>) -> SystemTime {
     renewal.max(again.unwrap_or(UNIX_EPOCH))
 }
 
-/// The orderer's account, the certificates, and each name whose last order failed.
+/// The edge's account, the certificates, and each name whose last order failed.
 struct Orders {
     account: Option<Account>,
     certificates: Followed<Certificate>,
@@ -351,7 +350,7 @@ async fn resolves(name: &Hostname) -> bool {
     resolved.is_ok_and(|addresses| !addresses.is_empty())
 }
 
-/// Waits until `followed` has read `appended`, the position of an event the orderer appended, or
+/// Waits until `followed` has read `appended`, the position of an event the edge appended, or
 /// reports why it was not appended or read.
 async fn reach<E: Event>(followed: &mut Followed<E>, appended: Result<Position>) {
     let reached = match appended {
@@ -367,16 +366,16 @@ async fn reach<E: Event>(followed: &mut Followed<E>, appended: Result<Position>)
     }
 }
 
-/// Why the orderer ordered no certificate.
+/// Why the edge ordered no certificate.
 #[derive(Debug, thiserror::Error)]
 enum Unordered {
-    /// A setting of the orderer's account is missing.
+    /// A setting of the edge's account is missing.
     #[error("failed to read the setting `{0}`")]
     Setting(&'static str, #[source] locket::Error),
-    /// An item of the orderer's account does not open.
+    /// An item of the edge's account does not open.
     #[error("failed to open the item `{0}`")]
     Item(&'static str, #[source] Error),
-    /// An item of the orderer's account is not sealed to this host.
+    /// An item of the edge's account is not sealed to this host.
     #[error("the item `{0}` is not sealed to this host")]
     Unsealed(&'static str),
     /// The order failed.

@@ -3,7 +3,6 @@
   "hosts": {
     "arm": {
       "buckets": {},
-      "credentials": {},
       "derived": {},
       "egress": {},
       "firewall": {
@@ -38,7 +37,6 @@
           "vendor": "google-cloud"
         }
       },
-      "credentials": {},
       "derived": {
         "backup-password": {
           "owner": null,
@@ -111,7 +109,6 @@
     },
     "mac": {
       "buckets": {},
-      "credentials": {},
       "derived": {},
       "egress": {},
       "firewall": {
@@ -135,6 +132,12 @@
         "derivation": "/nix/store/1ckb4y43h7b5n6i701ammp7w8n1w17mn-system-mac.drv",
         "path": "/nix/store/1ic134q3gdvdrcjw5z027fa322mfpbdz-system-mac"
       }
+    }
+  },
+  "images": {
+    "aarch64-linux": {
+      "hash": "sha256-VEyWITfd4RAxDTDi7zvafPPst8MOtcN3fJeQ5Izg/GY=",
+      "url": "https://github.com/something-in-reality/locket/releases/download/image-5/base-aarch64-linux.raw.zst"
     }
   },
   "locket": {

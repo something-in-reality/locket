@@ -239,6 +239,7 @@ impl<M: Maker, W: World> Following<'_, M, W> {
             from: None,
             to: Some(json!({ "declaration": serial }).to_string()),
             replaces: false,
+            loses: None,
         };
         let own = Thing {
             key: self.journal.maker().clone(),
@@ -531,6 +532,7 @@ fn written<S>(change: &Change<S>, state: Option<&Value>) -> thing::Change {
         from: from.map(|from| from.to_string()),
         to: change.to.as_ref().map(Value::to_string),
         replaces: change.replaces,
+        loses: change.loses.clone(),
     }
 }
 

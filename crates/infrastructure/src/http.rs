@@ -17,15 +17,16 @@ use std::time::Duration;
 
 use backon::{ExponentialBuilder, Retryable as _, Sleeper};
 use bytes::Bytes;
+use futures::{Stream, TryStreamExt as _};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, header};
-use http_body_util::{BodyExt as _, Full};
+use http_body_util::{BodyDataStream, BodyExt as _, Full};
 use maker::Permit;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use url::Url;
 use wasip3::http::types::ErrorCode;
-use wasip3::http_compat::{http_from_wasi_response, http_into_wasi_request};
+use wasip3::http_compat::{Response, http_from_wasi_response, http_into_wasi_request};
 
 use crate::Error;
 
@@ -207,7 +208,21 @@ where
 }
 
 /// Sends `request` once with [`USER_AGENT`] ([`send`]).
-async fn sent(mut request: Request<Bytes>) -> Result<Answer, Error> {
+async fn sent(request: Request<Bytes>) -> Result<Answer, Error> {
+    let (host, response) = opened(request).await?;
+    let (parts, body) = response.into_parts();
+    let body = body.collect().await;
+    Ok(Answer {
+        status: parts.status,
+        headers: parts.headers,
+        body: body.map_err(|source| unsent(&host, source))?.to_bytes(),
+        host,
+    })
+}
+
+/// Sends `request` once with [`USER_AGENT`], and returns its host and the response, whose body is not
+/// read yet.
+async fn opened(mut request: Request<Bytes>) -> Result<(String, Response), Error> {
     let host = request.uri().host().unwrap_or_default().to_owned();
     request
         .headers_mut()
@@ -221,14 +236,61 @@ async fn sent(mut request: Request<Bytes>) -> Result<Answer, Error> {
     let failed = |source: ErrorCode| unsent(&host, source);
     let response = wasip3::http::client::send(request).await.map_err(failed)?;
     let response = http_from_wasi_response(response).map_err(failed)?;
-    let (parts, body) = response.into_parts();
-    let body = body.collect().await.map_err(failed)?.to_bytes();
-    Ok(Answer {
-        host,
-        status: parts.status,
-        headers: parts.headers,
-        body,
-    })
+    Ok((host, response))
+}
+
+/// The most redirects that [`fetch`] follows.
+const REDIRECTS: usize = 5;
+
+/// Returns the bytes of the file at `url` as they arrive, after following redirects.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] if `url`, or a redirect's, is not a valid URI, [`Error::Unanswered`] if the
+/// host does not respond, and [`Error::Refused`] or [`Error::Status`] if it does not return the file. An
+/// item is the failure of the connection, [`Error::Unanswered`].
+///
+/// # Panics
+///
+/// Never panics: a status that is not a success is a failure.
+pub async fn fetch(
+    url: &str,
+) -> Result<impl Stream<Item = Result<Bytes, Error>> + Unpin + use<>, Error> {
+    let invalid = |uri: &str, source: url::ParseError| Error::Invalid {
+        uri: uri.to_owned(),
+        source: source.into(),
+    };
+    let mut url = Url::parse(url).map_err(|source| invalid(url, source))?;
+    let mut redirects = 0;
+    loop {
+        let request = request(Method::GET, url.as_str(), None, Bytes::new())?;
+        let (host, response) = opened(request).await?;
+        let (parts, body) = response.into_parts();
+        if parts.status.is_success() {
+            let body = BodyDataStream::new(body);
+            return Ok(body.map_err(move |source| unsent(&host, source)));
+        }
+        let location = parts.headers.get(header::LOCATION);
+        let location = location.and_then(|location| location.to_str().ok());
+        match location {
+            Some(location) if parts.status.is_redirection() && redirects < REDIRECTS => {
+                url = url
+                    .join(location)
+                    .map_err(|source| invalid(location, source))?;
+                redirects += 1;
+            }
+            _ => {
+                let answer = Answer {
+                    host,
+                    status: parts.status,
+                    headers: parts.headers,
+                    body: Bytes::new(),
+                };
+                let failure = answer.failure(|_| None);
+                return Err(failure.expect("a status that is not a success is a failure"));
+            }
+        }
+    }
 }
 
 /// Returns the error for a request to `host` that `wasi:http` did not send, or whose response

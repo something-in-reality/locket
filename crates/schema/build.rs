@@ -54,11 +54,6 @@ const TYPES: requests::Types<'static> = requests::Types {
         ),
         ("locket:kernel/host", "signed", "crate::declaration::Signed"),
         (
-            "locket:infrastructure/machine",
-            "provision",
-            "crate::provider::machine::Provision",
-        ),
-        (
             "locket:database/types",
             "position",
             "crate::database::Position",

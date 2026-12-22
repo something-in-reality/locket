@@ -2,8 +2,8 @@
 //!
 //! The edge that accepts a connection decides where it goes (`locket:edge`'s [`Target`]) and which
 //! PROXY protocol header it begins with ([`header`]); the edge of the target's host checks the target against
-//! its own declaration (`accept`): a port must be one its host's hostnames are forwarded to, the
-//! challenge needs this host to be the orderer, and the internet needs it to be an edge.
+//! its own declaration (`accept`): a port must be one its host's hostnames are forwarded to, and the
+//! internet needs it to be the edge.
 
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -25,8 +25,6 @@ use crate::state::{self, Served};
 pub(crate) enum Opened {
     /// A socket of this host.
     Socket(Tcp),
-    /// The ACME responder of this host.
-    Challenge,
     /// The streams of a connection another host's edge serves.
     Carried(Duplex),
 }
@@ -99,9 +97,9 @@ pub(crate) async fn open(host: &Name, target: Target, header: Option<Vec<u8>>) -
 ///
 /// # Errors
 ///
-/// Returns [`Refusal::Unforwarded`], [`Refusal::Unordering`] or [`Refusal::Inland`] for a target
-/// `served` does not allow, [`Refusal::Unreached`] for one that does not answer, and
-/// [`Refusal::Cut`] if the header cannot be written.
+/// Returns [`Refusal::Unforwarded`] or [`Refusal::Inland`] for a target `served` does not allow,
+/// [`Refusal::Unreached`] for one that does not answer, and [`Refusal::Cut`] if the header cannot be
+/// written.
 async fn open_here(
     served: &Served,
     target: Target,
@@ -123,8 +121,6 @@ async fn open_here(
             Ok(Opened::Socket(socket))
         }
         Target::Port(port) => Err(Refusal::Unforwarded(port)),
-        Target::Challenge if served.orders() => Ok(Opened::Challenge),
-        Target::Challenge => Err(Refusal::Unordering),
         Target::Internet((name, port)) if served.edge() => {
             let socket = crate::out::connect(&name, port).await;
             let socket = socket.map_err(|code| Refusal::Unreached {
@@ -149,7 +145,6 @@ where
     match opened {
         Opened::Socket(socket) => crate::io::splice(io, socket).await,
         Opened::Carried(carried) => crate::io::splice(io, carried).await,
-        Opened::Challenge => crate::acme::respond(io).await,
     }
 }
 
@@ -173,7 +168,7 @@ pub(crate) async fn accept(
     }
     let count = match target {
         Target::Internet(..) => &OWN,
-        Target::Port(_) | Target::Challenge => &PUBLIC,
+        Target::Port(_) => &PUBLIC,
     };
     let counted = count.one().ok_or(Refusal::Busy)?;
     let opened = open_here(&served, target, header.as_deref()).await?;

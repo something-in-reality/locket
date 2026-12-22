@@ -56,10 +56,19 @@ some grants, and the operator's exemption from all of them.
 
 ## How a machine is made
 
-A machine is an image, a credential, and joining, whoever makes it. The command has nix build the image
-of the machine's platform and derives the host's credential from the key. The vendor's provider makes the
-machine with both, through `locket:infrastructure/machine`, and the machine boots and joins. A cloud's
-provider asks the cloud; `hypervisor` runs the Mac's own, on the Mac that the machine names.
+A machine is an image, a credential, and joining, whoever makes it. A release publishes one image of each
+platform, and a declaration names it by its address and digest. The host's credential derives from the key,
+and is an item sealed to the maker of the vendor's machines. That maker reads the image, writes the
+credential on it as it passes, and gives the vendor the disk. The machine boots, reads its credential, and
+joins; its own system comes after, as any change of it does.
+
+Google's machines are made on the builder's host. A guest is made by `hypervisor`, on the Mac that the
+machine names, which runs the program of that name and never a guest's own host. Neither waits for the
+database, which may be on the machine they make.
+
+A machine that exists is adopted, not made: a cloud's by the locket's label, and a guest by its name.
+One that no file configures any more is deleted, and one that moves to another place is made again.
+`locket diff` then says that everything on its disk is deleted.
 
 ## How a machine is reached
 

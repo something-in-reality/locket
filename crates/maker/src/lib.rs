@@ -217,8 +217,11 @@ pub struct Change<S> {
     pub thing: String,
     /// What the declaration configures of it, or `None` where it is deleted.
     pub to: Option<Value>,
-    /// Whether it is deleted and created again, and loses what it holds.
+    /// Whether it is deleted and created again.
     pub replaces: bool,
+    /// What is deleted with it and cannot be made again, which a person reads before they agree to the
+    /// change.
+    pub loses: Option<String>,
     /// The steps, or why the change cannot be made.
     pub steps: Result<Vec<S>, String>,
 }
@@ -234,6 +237,7 @@ impl<S> Change<S> {
             thing: thing.into(),
             to: Some(serde_json::to_value(to).expect("what is wanted serializes to JSON")),
             replaces: false,
+            loses: None,
             steps: Ok(steps),
         }
     }
@@ -244,6 +248,7 @@ impl<S> Change<S> {
             thing: thing.into(),
             to: None,
             replaces: false,
+            loses: None,
             steps: Ok(steps),
         }
     }
@@ -253,6 +258,15 @@ impl<S> Change<S> {
     pub fn replacing(self) -> Change<S> {
         Change {
             replaces: true,
+            ..self
+        }
+    }
+
+    /// Returns the change as one that deletes `what` with the thing, such as `everything on its disk`.
+    #[must_use]
+    pub fn losing(self, what: impl Into<String>) -> Change<S> {
+        Change {
+            loses: Some(what.into()),
             ..self
         }
     }

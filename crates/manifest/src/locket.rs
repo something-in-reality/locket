@@ -198,22 +198,6 @@ impl Locket {
         };
         Credential::new(root, names, self.relay_url())
     }
-
-    /// Returns the Mac whose hypervisor runs the host `host`, or `None` for a host that is not a
-    /// guest.
-    #[must_use]
-    pub fn mac(&self, host: &Name) -> Option<&Name> {
-        match &self.hosts.get(host)?.machine.as_ref()?.at {
-            At::Host(mac) => Some(mac),
-            At::Account(_) => None,
-        }
-    }
-
-    /// Returns each guest of the Mac `mac`, by name.
-    pub fn guests<'a>(&'a self, mac: &'a Name) -> impl Iterator<Item = &'a Name> + 'a {
-        let hosts = self.hosts.keys();
-        hosts.filter(move |host| self.mac(host) == Some(mac))
-    }
 }
 
 /// The component that makes what is declared, by the name the locket's file gives its host.

@@ -145,8 +145,23 @@ pub struct Change {
     pub from: Option<String>,
     /// What the declaration configures, as JSON.
     pub to: Option<String>,
-    /// Whether the thing is deleted and created again, and loses what it holds.
+    /// Whether the thing is deleted and created again.
     pub replaces: bool,
+    /// What is deleted with the thing and cannot be made again, such as `everything on its disk`.
+    pub loses: Option<String>,
+}
+
+impl Change {
+    /// Returns what a line that shows the change ends with: what is deleted with the thing, if
+    /// anything is.
+    #[must_use]
+    pub fn loss(&self) -> String {
+        match (&self.loses, &self.to) {
+            (None, _) => String::new(),
+            (Some(loses), None) => format!(", and {loses}"),
+            (Some(loses), Some(_)) => format!(", which deletes {loses}"),
+        }
+    }
 }
 
 impl Stage {
@@ -173,15 +188,16 @@ impl Event for Thing {
 
 impl fmt::Display for Change {
     /// Writes `+` and what is created, `-` and what is deleted, `~` and what changes in place, or
-    /// `±` and what is deleted and created again.
+    /// `±` and what is deleted and created again, then what is lost with it.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let sign = if self.replaces { '±' } else { '~' };
         match (&self.from, &self.to) {
-            (Some(from), Some(to)) => write!(f, "{sign} {from} -> {to}"),
-            (None, Some(to)) => write!(f, "+ {to}"),
-            (Some(from), None) => write!(f, "- {from}"),
-            (None, None) => f.write_str("-"),
+            (Some(from), Some(to)) => write!(f, "{sign} {from} -> {to}")?,
+            (None, Some(to)) => write!(f, "+ {to}")?,
+            (Some(from), None) => write!(f, "- {from}")?,
+            (None, None) => f.write_str("-")?,
         }
+        f.write_str(&self.loss())
     }
 }
 
@@ -213,7 +229,7 @@ mod tests {
     #[test]
     fn schemas() {
         expect![[r#"
-            Thing 5a55bdd337eb9073
+            Thing 2e2a0d9b3f273a2e
         "#]]
         .assert_eq(&schemas!(Thing));
     }
@@ -223,6 +239,25 @@ mod tests {
         fn a_key_parses_as_it_is_written(key: Key) {
             prop_assert_eq!(key.to_string().parse::<Key>().ok(), Some(key));
         }
+    }
+
+    #[test]
+    fn a_change_that_loses_something_says_what() {
+        let deletes = Change {
+            from: Some("vm".to_owned()),
+            loses: Some("everything on its disk".to_owned()),
+            ..Change::default()
+        };
+        assert_eq!(deletes.to_string(), "- vm, and everything on its disk");
+        let replaces = Change {
+            to: Some("another".to_owned()),
+            replaces: true,
+            ..deletes
+        };
+        assert_eq!(
+            replaces.to_string(),
+            "± vm -> another, which deletes everything on its disk"
+        );
     }
 
     #[test]

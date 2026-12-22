@@ -12,11 +12,8 @@ interface edge {
         /// A port of the host's loopback address that a hostname the host's modules serve is
         /// forwarded to.
         port(u16),
-        /// The responder of the ACME challenges in progress: the bytes are a TLS connection whose
-        /// ClientHello offers `acme-tls/1`. Only the orderer has one.
-        challenge,
         /// A host on the internet, as a DNS name or an address, and its port: the exit of the host
-        /// software's proxy, on an edge. Its addresses must not be local.
+        /// software's proxy, on the edge. Its addresses must not be local.
         internet(tuple<string, u16>),
     }
 

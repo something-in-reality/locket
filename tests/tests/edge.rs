@@ -1,9 +1,9 @@
 //! The edge: the locket's one door to the internet, in both directions. `edge` ends TLS for an
-//! app's hostname with a certificate the first edge orders over ACME, redirects HTTP to HTTPS,
+//! app's hostname with a certificate it orders over ACME, redirects HTTP to HTTPS,
 //! carries a module's hostname to the module's port behind a PROXY header, on its own host or on
 //! another, writes a module's certificate to files on the module's host, answers the relay's
 //! access check, and lets each unit of a host's software that its host lists reach the
-//! destinations listed for it through its proxy, from an edge.
+//! destinations listed for it through its proxy.
 
 use std::assert_matches;
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,7 +40,7 @@ const RELAY_ACCESS: u16 = 7841;
 /// `proxy`.
 const PROXY: u16 = 7840;
 
-/// The most connections from the internet that an edge serves at once.
+/// The most connections from the internet that the edge serves at once.
 const MOST: usize = 1024;
 
 /// A module's hostname, served by `host` on `public`, forwarded to `port` with `tls`, behind a

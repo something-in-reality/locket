@@ -8,9 +8,10 @@ use manifest::Locket;
 use schema::declaration::{Declaration, Platform};
 use schema::nix::Systems;
 use schema::test::{CLOUD, GUEST, LAPTOP};
-use schema::{Name, Placement, Site, native};
+use schema::{Hostname, Name, Placement, Site, native};
 use serde_json::json;
 use simulation::Boot;
+use simulation::vendors::PROJECT;
 
 use crate::Sim;
 
@@ -131,7 +132,7 @@ pub fn installed() -> Locket {
 }
 
 /// Returns the canonical locket with [`VM`], a guest of `laptop`, which the Mac's hypervisor
-/// creates when the Mac switches to a system that configures it.
+/// makes.
 #[must_use]
 pub fn guested() -> Locket {
     let mut locket = crate::locket();
@@ -140,5 +141,22 @@ pub fn guested() -> Locket {
         "host": "laptop", "memory": "4GiB", "disk": "20GiB",
     }})));
     locket.hosts.insert(VM, vm);
+    locket
+}
+
+/// Returns the canonical locket with `cloud` in the zone `zone` and a relay, which bucket access
+/// is federated from.
+///
+/// # Panics
+///
+/// Panics if the canonical locket has no host `cloud`.
+#[must_use]
+pub fn configured(zone: &str) -> Locket {
+    let mut locket = crate::locket();
+    locket.relay = Some(Hostname::from_static("relay.example.org"));
+    let cloud = locket.hosts.get_mut(&CLOUD).expect("cloud");
+    cloud.machine = Some(crate::machine(json!({ "google-cloud": {
+        "account": PROJECT, "zone": zone, "machine-type": "c4a-standard-1",
+    }})));
     locket
 }

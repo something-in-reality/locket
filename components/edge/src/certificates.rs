@@ -1,8 +1,8 @@
 //! The certificates of the locket's hostnames: the keys sealed to this host, the chains of
-//! `locket.certificate.v1`, when the orderer orders each one, and the files a host's modules read.
+//! `locket.certificate.v1`, when the edge orders each one, and the files a host's modules read.
 //!
 //! The command derives each hostname's key from the locket's key and seals it, as the item
-//! [`item`] of the hostname, to every edge and to the host whose modules serve it. A chain is
+//! [`item`] of the hostname, to the edge and to the host whose modules serve it. A chain is
 //! used only with the key it certifies. The edge of the host whose modules serve a hostname
 //! writes `certificates/<hostname>/key.pem`, then `chain.pem`, under its state directory, each
 //! whole, whenever the chain changes; a unit of the module restarts on the change of `chain.pem`.
@@ -158,7 +158,7 @@ pub(crate) fn chains(table: &Table<Certificate>) -> BTreeMap<Hostname, Chain> {
         .collect()
 }
 
-/// Serves the chains of `table` on this host, as `served` declares it: an edge ends TLS for each
+/// Serves the chains of `table` on this host, as `served` declares it: the edge ends TLS for each
 /// hostname whose chain certifies the key it holds, and the host whose modules serve a hostname
 /// writes its key and chain to files.
 pub(crate) async fn apply(served: &Served, table: &Table<Certificate>) {

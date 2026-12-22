@@ -1,8 +1,8 @@
-//! ACME (RFC 8555) on the orderer: ordering a hostname's certificate for its derived key with the
+//! ACME (RFC 8555) on the edge: ordering a hostname's certificate for its derived key with the
 //! TLS-ALPN-01 challenge (RFC 8737), and answering that challenge.
 //!
-//! The orderer's account key is the item [`ACCOUNT_KEY`](locket::schema::edge::ACCOUNT_KEY), derived from the locket's key by the
-//! command and sealed to the orderer alone; the directory is the setting [`DIRECTORY`]. Its
+//! The edge's account key is the item [`ACCOUNT_KEY`](locket::schema::edge::ACCOUNT_KEY), derived from the locket's key by the
+//! command and sealed to the edge alone; the directory is the setting [`DIRECTORY`]. Its
 //! requests go out through the edge's own [`out::fetch`](crate::out::fetch). While an order is in
 //! progress, the challenge's response is a certificate signed by the hostname's own key, so no key
 //! is generated on a host; any edge that receives the CA's connection carries it here.
@@ -83,7 +83,7 @@ pub(crate) enum Error {
     Unissued(Hostname),
 }
 
-/// Returns the orderer's ACME account at `directory`, created from the account key in `pem` if the
+/// Returns the edge's ACME account at `directory`, created from the account key in `pem` if the
 /// CA has none of it.
 ///
 /// # Errors

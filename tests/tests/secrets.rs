@@ -9,15 +9,15 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use identity::{Claims, Credential};
+use identity::Claims;
 use manifest::{Bucket, Evaluation, Locket, Sealed};
 use schema::declaration::Item;
 use schema::kernel::State;
-use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET};
+use schema::test::{CLOUD, GUEST, LOCKET};
 use schema::{Hostname, Name};
 use tests::guests::probe::Open;
 use tests::vendors::PROJECT;
-use tests::{Builder, Exit, KeyAction, PLAIN, Sim, VM, Verb, app, each_seed, guested, locket};
+use tests::{Builder, Exit, KeyAction, PLAIN, Sim, Verb, app, each_seed, locket};
 
 /// The component that places a NixOS host's sealed files.
 const NIXOS: Name = Name::from_static("nixos");
@@ -450,18 +450,5 @@ fn an_item_sealed_by_a_declaration_alone_opens_only_for_its_component_on_its_hos
             let opened = operator.call(&elsewhere, open()).await;
             assert_eq!(opened, Ok(None), "{elsewhere:?}");
         }
-    });
-}
-
-#[test]
-fn a_guests_credential_is_placed_as_its_encoding() {
-    each_seed(async || {
-        let sim = Sim::builder(guested()).start().await;
-        let file = PathBuf::from(format!("{VM}.cred"));
-        let placed = placed(&sim, &LAPTOP, |files| files.contains_key(&file)).await;
-        let credential = Credential::<identity::Host>::try_from(&placed[&file][..]);
-        let credential = credential.expect("a host's credential, as its encoding");
-        let vm = schema::test::root(sim.seed()).child(&LOCKET).child(&VM);
-        assert_eq!(credential.seed().id(), vm.id());
     });
 }

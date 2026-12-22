@@ -61,65 +61,6 @@ interface types {
         left(string),
     }
 
-    // `machine`: a host's machine as the locket configures it, and as it exists in an account.
-
-    /// The platform of a host, in nix's names.
-    enum platform {
-        /// `aarch64-linux`.
-        aarch64-linux,
-
-        /// `x86_64-linux`.
-        x86-64-linux,
-
-        /// `aarch64-darwin`.
-        aarch64-darwin,
-    }
-
-    /// The ports a machine admits from anywhere, by protocol.
-    record ports {
-        /// The TCP ports.
-        tcp: list<u16>,
-
-        /// The UDP ports.
-        udp: list<u16>,
-    }
-
-    /// A host's machine, as the locket configures it.
-    ///
-    /// A provider creates its disk from the `provision` of the request that creates it
-    /// (`locket:infrastructure/machine`): the image, with the host's credential written on its
-    /// ESP, which the image's system reads, so the machine boots as the host.
-    record machine {
-        /// The host's name.
-        host: string,
-
-        /// The host's platform.
-        platform: platform,
-
-        /// The provider's settings for it: the options of `hosts.<host>.machine.<provider>` less
-        /// its `account`, as the JSON nix writes them,
-        /// `{"machine-type":"c4a-standard-1","zone":"us-central1-a"}`. The provider alone reads
-        /// it.
-        settings: string,
-
-        /// The ports its firewall admits from anywhere, as the host's system states them: on the
-        /// edge, HTTP, HTTPS, each port the edge forwards and the endpoint's UDP port; none
-        /// elsewhere.
-        ports: ports,
-    }
-
-    /// A machine as it exists in the account.
-    record existing {
-        /// The host's name.
-        host: string,
-
-        /// The external addresses the account assigned it.
-        external: list<string>,
-
-        /// The internal address the account assigned it, where it has one.
-        internal: option<string>,
-    }
-
     // `bucket`: a bucket a host's services write, and what they write it with.
 
     /// The host whose services write a bucket, and where it places the bucket's files.
@@ -179,46 +120,6 @@ interface types {
         /// The files the environment names, by name in the bucket's directory.
         files: list<tuple<string, string>>,
     }
-}
-
-/// The machines hosts run on, which a provider creates in its account: plan, then apply each
-/// change.
-///
-/// A provider changes only what it created for this locket.
-interface machine {
-    use locket:kernel/types@3.0.0.{error};
-    use types.{account, change, outcome, machine, existing};
-
-    /// What a `create` or `replace` creates a machine's disk from. Only `create` carries it, so
-    /// no plan carries a credential.
-    record provision {
-        /// The release's image of the machine's platform: a raw disk compressed as one zstd frame
-        /// (RFC 8878) that states the disk's size.
-        image: stream<u8>,
-
-        /// The host's credential, which a provider writes on the disk's ESP; it leaves the
-        /// process of the host that makes the machine only inside the machine.
-        credential: list<u8>,
-    }
-
-    /// Reads what `account` holds and returns the changes that make it hold `machines`: every
-    /// machine configured, and none the provider created for this locket that is not. Returns none
-    /// where it holds what is configured.
-    plan: async func(account: account, machines: list<machine>) -> result<list<change>, error>;
-
-    /// Plans `machines` again and makes `consented`, an `update` or `delete`, where the plan
-    /// holds it as consented; answers `left` where it does not. Answers `reject` to a `create` or
-    /// `replace`, which only `create` makes.
-    apply: async func(account: account, machines: list<machine>, consented: change) -> result<outcome, error>;
-
-    /// Plans `machines` again and makes `consented`, a `create` or `replace`, where the plan holds
-    /// it as consented, creating the machine's disk from `provision`; answers `left` where it
-    /// does not. `provision` is unread if `consented` creates no machine.
-    create: async func(account: account, machines: list<machine>, consented: change, provision: provision) -> result<outcome, error>;
-
-    /// Returns each machine the provider created for this locket in `account`, with the
-    /// addresses the account assigned it.
-    machines: async func(account: account) -> result<list<existing>, error>;
 }
 
 /// The buckets of object storage a provider creates in its account for hosts' services: plan,

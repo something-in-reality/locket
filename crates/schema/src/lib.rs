@@ -4,7 +4,7 @@
 //! the [`Interface`]s that components import and export ([`interface`]);
 //! the [`TopicName`]s of the database and the [`Retention`] of each; the [`Caller`] of a
 //! request; the database's values and its typed topics ([`database`]); the [`Event`]s of locket's
-//! topics ([`certificate`], [`kernel`], [`nix`], [`thing`]); what the edges serve ([`edge`]); the calls
+//! topics ([`certificate`], [`kernel`], [`nix`], [`thing`]); what the edge serves ([`edge`]); the calls
 //! that run a program on a host ([`programs`]); the requests
 //! that native components send each other ([`native`]), and the messages two kernels exchange to
 //! carry them ([`wire`]); a host's sealed files

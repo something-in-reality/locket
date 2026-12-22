@@ -234,15 +234,15 @@ impl Following {
 
     /// Folds in `phases`, read `quiet` after any host last changed. Returns a line for each
     /// host whose phase changed, and how following ends, or `None` while a host is pending.
-    /// A host in `uncreated` counts as failed and gets no line. Following ends unfinished once
+    /// A host in `unmade` counts as failed and gets no line. Following ends unfinished once
     /// [`QUIET`] passes with no host changing.
     pub(crate) fn fold(
         &mut self,
         phases: &BTreeMap<Name, Phase>,
-        uncreated: &BTreeSet<Name>,
+        unmade: &BTreeSet<Name>,
         quiet: Duration,
     ) -> (Vec<Line>, Option<Exit>) {
-        let followed = phases.iter().filter(|(host, _)| !uncreated.contains(*host));
+        let followed = phases.iter().filter(|(host, _)| !unmade.contains(*host));
         let mut lines = Vec::new();
         for (host, phase) in followed.clone() {
             if self.shown.get(host) != Some(phase) {
@@ -251,7 +251,7 @@ impl Following {
             }
         }
         let progress = followed.map(|(_, phase)| phase.progress());
-        let progress = progress.chain(uncreated.iter().map(|_| Progress::Failed));
+        let progress = progress.chain(unmade.iter().map(|_| Progress::Failed));
         let exit = match verdict(progress) {
             None if lines.is_empty() && quiet >= QUIET => Some(Exit::Unfinished),
             exit => exit,
@@ -284,14 +284,15 @@ pub(crate) fn made(thing: &Thing) -> Option<Line> {
             return Some(Line::error(format!("{subject} was refused: {reason}")));
         }
     };
+    let loss = change.loss();
     Some(match (&change.from, &change.to) {
         (Some(_), Some(_)) if of_a_host(thing) => Line::change(Mark::Change, subject),
         (Some(from), Some(to)) if change.replaces => {
-            Line::change(Mark::Replace, format!("{subject} {from} -> {to}"))
+            Line::change(Mark::Replace, format!("{subject} {from} -> {to}{loss}"))
         }
         (Some(from), Some(to)) => Line::change(Mark::Change, format!("{subject} {from} -> {to}")),
         (None, Some(to)) => Line::change(Mark::New, format!("{subject}{}", state(to))),
-        (_, None) => Line::change(Mark::Remove, subject),
+        (_, None) => Line::change(Mark::Remove, format!("{subject}{loss}")),
     })
 }
 
@@ -377,7 +378,7 @@ impl Tables {
 }
 
 /// Follows the hosts of `declaration` on the database of `local`, counting each host in
-/// `uncreated` as failed. Writes each line [`Following::fold`] returns to `out`, until it returns
+/// `unmade` as failed. Writes each line [`Following::fold`] returns to `out`, until it returns
 /// how following ends. If the tables cannot be read within [`QUIET`] after a host last changed,
 /// following ends unfinished.
 ///
@@ -387,7 +388,7 @@ impl Tables {
 pub(crate) async fn follow(
     local: &Local,
     declaration: &Declaration,
-    uncreated: &BTreeSet<Name>,
+    unmade: &BTreeSet<Name>,
     out: &mut (dyn Write + Send),
 ) -> Result<Exit> {
     let mut following = Following::default();
@@ -407,7 +408,7 @@ pub(crate) async fn follow(
             if !lines.is_empty() {
                 moved = Instant::now();
             }
-            let (shown, exit) = following.fold(&phases, uncreated, moved.elapsed());
+            let (shown, exit) = following.fold(&phases, unmade, moved.elapsed());
             lines.extend(shown);
             if !lines.is_empty() {
                 moved = Instant::now();
@@ -711,6 +712,7 @@ mod tests {
             from: None,
             to: None,
             replaces: false,
+            loses: None,
         };
         let why = "activation failed".to_owned();
         let status = schema::test::status(&declaration, &GUEST);

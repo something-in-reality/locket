@@ -1,4 +1,4 @@
-//! The public ports of an edge: each connection, routed by the table of the declaration served.
+//! The public ports of the edge: each connection, routed by the table of the declaration served.
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, OnceLock};
@@ -53,7 +53,7 @@ fn accept(port: u16, listener: Listener) {
 ///
 /// A connection whose client fails, by sending no ClientHello or completing no handshake within
 /// [`HELLO`] each, or by closing, ends quietly: the internet holds many such clients. A host that
-/// is no edge serves no connection.
+/// is not the edge serves no connection.
 ///
 /// # Errors
 ///
@@ -82,12 +82,9 @@ async fn route(port: u16, mut connection: Tcp) -> Result<()> {
     };
     connection.unread(&hello.read);
     if hello.challenge() {
-        let orderer = locket::schema::edge::orderer(&served.declaration).cloned();
-        let orderer = orderer.ok_or(Refusal::Edgeless)?;
-        let opened = carry::open(&orderer, Target::Challenge, None).await?;
         carry::ended(
             "a challenge's connection",
-            carry::join(connection, opened).await,
+            crate::acme::respond(connection).await,
         );
         return Ok(());
     }

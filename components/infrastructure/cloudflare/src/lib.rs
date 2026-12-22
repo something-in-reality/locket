@@ -11,13 +11,13 @@
 //! | `setting <id>` | A setting of the zone that its file configures | The zone's: never created or deleted |
 //! | `bot-management` | The fields of the bot management that its file configures | The zone's |
 //!
-//! Each hostname that an app or a module serves points at the public addresses of the edges, which
-//! [`edges`] reads from what their kernels publish. A module's own records are the declaration's. A
+//! Each hostname that an app or a module serves points at the public addresses of the edge, which
+//! [`edge`] reads from what its kernel publishes. A module's own records are the declaration's. A
 //! record is made in the zone with the longest name that its own ends with.
 
 mod client;
 mod dns;
-mod edges;
+mod edge;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,7 +40,7 @@ use serde_json::{Map, Value, json};
 
 use crate::client::Client;
 use crate::dns::{Set, Stored, thing};
-use crate::edges::Edges;
+use crate::edge::Edge;
 
 /// The name of a zone's bot management as a thing.
 const BOTS: &str = "bot-management";
@@ -65,7 +65,7 @@ impl look::Guest for Component {
 /// The maker of the zones.
 #[derive(Debug, Default)]
 struct Cloudflare {
-    edges: Edges,
+    edge: Edge,
     /// The id of each zone, by its name, as it was last found.
     zones: RefCell<BTreeMap<String, String>>,
 }
@@ -111,10 +111,9 @@ impl Maker for Cloudflare {
     async fn wanted(&self, declared: &Declared) -> Result<BTreeMap<String, Zone>> {
         let declaration = &declared.declaration;
         let served = served(declaration)?;
-        let addresses = if served.is_empty() {
-            BTreeSet::new()
-        } else {
-            self.edges.addresses(&declaration.edges).await?
+        let addresses = match &declaration.edge {
+            Some(edge) if !served.is_empty() => self.edge.addresses(edge).await?,
+            _ => BTreeSet::new(),
         };
         zones(declaration, &served, &addresses, &infrastructure::mark()?)
     }
@@ -188,7 +187,7 @@ impl Maker for Cloudflare {
     }
 
     async fn changed(&self) -> Position {
-        self.edges.changed().await
+        self.edge.changed().await
     }
 }
 

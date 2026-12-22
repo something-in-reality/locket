@@ -20,7 +20,7 @@ use bytes::Bytes;
 use futures::stream::BoxStream;
 use manifest::{Definition, Flake, Input, Locket, Printed};
 use schema::Name;
-use schema::declaration::{Built, Platform};
+use schema::declaration::Built;
 use schema::nix::{Derivation, Exited, StorePath};
 use schema::programs::Command;
 use serde::Deserialize;
@@ -49,16 +49,6 @@ pub enum Error {
     /// A program exited unsuccessfully.
     #[error(transparent)]
     Exited(#[from] Exited),
-    /// A program printed output that does not parse.
-    #[error("expected {what} from `{command}`, found `{printed}`")]
-    Printed {
-        /// The command.
-        command: String,
-        /// The kind of output expected.
-        what: &'static str,
-        /// The output it printed.
-        printed: String,
-    },
     /// nix printed JSON that is not of the type the command reads.
     #[error("failed to read the output of `{command}`")]
     Json {
@@ -182,27 +172,6 @@ impl Nix<'_> {
         Ok(process.output(asked))
     }
 
-    /// Realises the base image for `platform` specified by the flake in `directory`, its
-    /// package `image`, in this machine's store, and returns its directory.
-    ///
-    /// # Errors
-    ///
-    /// Returns nix's error, or [`Error::Printed`] if it does not print a store path.
-    pub(crate) async fn image(
-        self,
-        directory: &Path,
-        platform: Platform,
-    ) -> Result<StorePath, Error> {
-        let installable = format!("{}#packages.{platform}.image", directory.display());
-        let command = nix([
-            "build",
-            "--no-link",
-            "--print-out-paths",
-            installable.as_str(),
-        ]);
-        self.path(command).await
-    }
-
     /// Instantiates the flake template `template`, a flake reference and its output, in
     /// `directory`, as `nix flake init` does.
     ///
@@ -223,19 +192,6 @@ impl Nix<'_> {
         serde_json::from_slice(&printed).map_err(|source| Error::Json {
             command: shown,
             source,
-        })
-    }
-
-    /// Returns the store path `command` prints on its first line.
-    async fn path(self, command: Command) -> Result<StorePath, Error> {
-        let shown = shown(&command);
-        let (printed, _) = self.run(command).await?;
-        let printed = String::from_utf8_lossy(&printed);
-        let first = printed.lines().next().unwrap_or_default().trim();
-        first.parse().map_err(|_| Error::Printed {
-            command: shown,
-            what: "store path",
-            printed: first.to_owned(),
         })
     }
 

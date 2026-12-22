@@ -1,7 +1,7 @@
-# The locket's relay: iroh's `iroh-relay`, run at that name on the first edge that runs NixOS, by
-# name, of a locket that configures `relay`, where lib.outputs sets `locket.relaying`.
+# The locket's relay: iroh's `iroh-relay`, run at the name that the locket configures as `relay`, on
+# its edge, where lib.outputs sets `locket.relaying`.
 #
-# It is host software served like any other through `locket.serve`: the edges pass each
+# It is host software served like any other through `locket.serve`: the edge passes each
 # connection whose ClientHello names the relay, bytes untouched, to the relay's HTTPS on a loopback
 # address, without a PROXY header, which iroh-relay does not read. `edge` writes the relay's
 # certificate and key at `locket.serve.<relay>.certificate`, which the relay reloads. The relay
@@ -22,7 +22,7 @@ let
   # The edge's settings, from its `component.toml`.
   settings = (lib.importTOML ../../components/edge/component.toml).settings;
   name = config.locket.relay;
-  # The relay's HTTPS, on the loopback address, which the edges forward the relay's name to.
+  # The relay's HTTPS, on the loopback address, which the edge forwards the relay's name to.
   https = 7843;
   # The UDP port of QUIC address discovery, on every address.
   quic = 7842;
@@ -53,7 +53,7 @@ in
   options.locket.relaying = lib.mkOption {
     type = lib.types.bool;
     default = false;
-    description = "Whether the host serves the locket's relay: lib.outputs sets it on the locket's first edge that runs NixOS, by name.";
+    description = "Whether the host serves the locket's relay: lib.outputs sets it on the locket's edge, which runs NixOS.";
   };
 
   config = lib.mkIf runs {
@@ -75,7 +75,7 @@ in
         ExecStart = "${
           lib.getExe self.packages.${pkgs.stdenv.hostPlatform.system}.iroh-relay
         } --config-path ${configuration}";
-        # Its certificate is written once the orderer has one; until then it does not start.
+        # Its certificate is written once the edge has one; until then it does not start.
         Restart = "always";
         RestartSec = "10s";
         CapabilityBoundingSet = "";

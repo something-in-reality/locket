@@ -1,10 +1,10 @@
 package locket:edge-component;
 
-/// The locket's one door to the internet, in both directions, on every host. Where its host is an
+/// The locket's one door to the internet, in both directions, on every host. Where its host is the
 /// edge it listens on the public ports of the declaration's hostnames: it ends TLS for an app's
 /// hostname and sends each request to the app by name through `locket:kernel/apps`, and carries
 /// each connection for a module's hostname to the edge of the host that serves it, through
-/// `locket:edge`. The first edge orders each certificate over ACME and publishes its chain on
+/// `locket:edge`. The edge orders each certificate over ACME and publishes its chain on
 /// `locket.certificate.v1`. On every host it opens the certificates' keys sealed to it through
 /// `locket:key`, writes the certificates of its modules' hostnames to files, follows
 /// its kernel's declarations through `locket:kernel/host`, answers the relay's

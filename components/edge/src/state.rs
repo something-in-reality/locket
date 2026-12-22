@@ -1,5 +1,6 @@
 //! What the component's tasks and requests share: the newest declaration, its table and the
-//! tokens of this host's units, the certified keys of the hostnames this host ends TLS for, and the orderer's challenge responses.
+//! tokens of this host's units, the certified keys of the hostnames this host ends TLS for, and
+//! the edge's challenge responses.
 //! Each is a static, because each component-model task has its own thread locals.
 
 use std::collections::BTreeMap;
@@ -29,15 +30,9 @@ pub(crate) struct Served {
 }
 
 impl Served {
-    /// Returns whether this host is an edge of the declaration.
+    /// Returns whether this host is the edge of the declaration.
     pub(crate) fn edge(&self) -> bool {
-        self.declaration.edges.contains(&self.host)
-    }
-
-    /// Returns whether this host is the orderer.
-    pub(crate) fn orders(&self) -> bool {
-        let orderer = locket::schema::edge::orderer(&self.declaration);
-        orderer == Some(&self.host)
+        self.declaration.edge.as_ref() == Some(&self.host)
     }
 
     /// Returns whether this host's modules serve `name`.
@@ -63,7 +58,7 @@ static SERVED: Mutex<Option<Arc<Served>>> = Mutex::new(None);
 /// The certified key of each hostname this host ends TLS for.
 static CERTIFIED: Mutex<BTreeMap<Hostname, Arc<CertifiedKey>>> = Mutex::new(BTreeMap::new());
 
-/// On the orderer, the TLS-ALPN-01 response of each hostname whose order is in progress.
+/// On the edge, the TLS-ALPN-01 response of each hostname whose order is in progress.
 static CHALLENGES: Mutex<BTreeMap<Hostname, Arc<CertifiedKey>>> = Mutex::new(BTreeMap::new());
 
 /// Returns the declaration served, or `None` before the first one.

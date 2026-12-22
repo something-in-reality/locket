@@ -29,6 +29,7 @@ use wasmtime_wasi::HostWallClock as _;
 
 use crate::clock::Paused;
 use crate::error::{Error, Result};
+use crate::hypervisor::Hypervisor;
 use crate::internet::{Internet, Net, OPERATOR, Reach, Vendors};
 use crate::machine::Machine;
 use crate::nix::Nix;
@@ -116,6 +117,8 @@ pub struct Hosts {
     installed: BTreeMap<Name, Installed>,
     internet: Internet,
     machines: Mutex<BTreeMap<Name, Machine>>,
+    /// Each Mac's hypervisor.
+    hypervisors: Mutex<BTreeMap<Name, Arc<Hypervisor>>>,
     /// Each running host's kernel.
     running: Mutex<BTreeMap<Name, Kernel>>,
     /// What each host's kernel has been seen to apply, in order.
@@ -235,6 +238,7 @@ impl Hosts {
                 net: parts.net,
             },
             machines: Mutex::default(),
+            hypervisors: Mutex::default(),
             running: Mutex::default(),
             applied: Mutex::default(),
             lines: Arc::default(),
@@ -326,6 +330,13 @@ impl Hosts {
             )
         });
         machine.clone()
+    }
+
+    /// Returns the hypervisor of the Mac `mac`, which has no guest on first use.
+    #[must_use]
+    pub fn hypervisor(&self, mac: &Name) -> Arc<Hypervisor> {
+        let mut hypervisors = self.hypervisors.lock();
+        Arc::clone(hypervisors.entry(mac.clone()).or_default())
     }
 
     /// Returns the kernel of `host`, or `None` if it is not running.
@@ -628,6 +639,17 @@ impl Hosts {
     ///
     /// Returns [`Error::Files`] if its files are not removed, and the errors of [`Hosts::start`].
     pub async fn lose(&self, host: &Name) -> Result<()> {
+        self.deleted(host).await?;
+        self.start(host).await
+    }
+
+    /// Stops `host`, and empties its directories, its bodies and its machine, as when its machine is
+    /// deleted.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Files`] if its files are not removed.
+    pub(crate) async fn deleted(&self, host: &Name) -> Result<()> {
         self.stop(host).await;
         self.applied
             .lock()
@@ -637,21 +659,7 @@ impl Hosts {
         fs_err::remove_dir_all(self.directory.join("hosts").join(host.as_str()))?;
         self.machines.lock().remove(host);
         self.nix.forget(host);
-        self.start(host).await
-    }
-
-    /// Creates each guest of the Mac `mac`, whose root is `root`, as its hypervisor's module does at
-    /// an activation: a guest that does not run and whose credential the Mac's `nix-darwin` placed
-    /// as `/run/secrets/<guest>.cred` starts with that credential on its ESP. A guest whose
-    /// credential is not placed is not created.
-    pub(crate) fn create_guests(&self, mac: &Name, root: &Path) {
-        let locket = self.nix.locket();
-        for guest in locket.guests(mac) {
-            let placed = root.join("run/secrets").join(format!("{guest}.cred"));
-            if let Ok(credential) = std::fs::read(placed) {
-                self.joined(guest, credential);
-            }
-        }
+        Ok(())
     }
 
     /// Starts `host` in a task of the simulation, as a machine starts once it is created with

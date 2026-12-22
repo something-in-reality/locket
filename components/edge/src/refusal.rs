@@ -23,11 +23,8 @@ pub(crate) enum Refusal {
     /// No hostname of this host is forwarded to the port.
     #[error("no hostname of this host is forwarded to port {0}")]
     Unforwarded(u16),
-    /// This host is not the orderer, which alone answers a challenge.
-    #[error("this host orders no certificate")]
-    Unordering,
-    /// This host is not an edge, the only host that reaches the internet.
-    #[error("this host is not an edge")]
+    /// This host is not the edge, the only host that reaches the internet.
+    #[error("this host is not the edge")]
     Inland,
     /// The target did not accept the connection.
     #[error("failed to connect to {target}")]
@@ -80,7 +77,6 @@ impl Transient for Refusal {
             Refusal::Edgeless
             | Refusal::Elsewhere(_)
             | Refusal::Unforwarded(_)
-            | Refusal::Unordering
             | Refusal::Inland
             | Refusal::Unsupported
             | Refusal::Uncredentialed

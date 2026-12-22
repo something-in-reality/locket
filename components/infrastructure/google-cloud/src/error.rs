@@ -3,11 +3,9 @@
 use std::io;
 
 use aws_lc_rs::error::{KeyRejected, Unspecified};
-use bytesize::ByteSize;
 use http::uri::InvalidUri;
-use jiff::SignedDuration;
 use locket::schema::Transient;
-use locket::schema::provider::machine::Platform;
+use locket::schema::declaration::Platform;
 use rustls_pki_types::pem;
 
 use crate::TOKEN;
@@ -83,70 +81,27 @@ pub(crate) enum Error {
         /// The bucket's name.
         bucket: String,
     },
-    /// The machine's image could not be read from the request's stream.
-    #[error("failed to read the image of `{image}`")]
+    /// The disk of a new machine cannot be made of its image.
+    #[error("failed to make the disk of `{host}`")]
     Image {
-        /// The name of the boot image created from it.
-        image: String,
-        /// Why it could not be read.
+        /// The machine's host.
+        host: String,
+        /// Why.
         #[source]
-        source: crate::image::Error,
+        source: infrastructure::disk::Error,
     },
-    /// The archive of a disk could not be written, or the credential could not be written on
-    /// its ESP.
+    /// The credential of a machine's host could not be opened.
+    #[error(transparent)]
+    Open(#[from] locket::schema::Error),
+    /// The declaration seals no credential of a machine's host to the component.
+    #[error("the declaration has no credential of `{0}`")]
+    Uncredentialed(String),
+    /// The archive of a disk could not be written.
     #[error("failed to archive a disk")]
     Archive(#[source] io::Error),
-    /// A period of a snapshot schedule is not a span, or is a span of months or years.
-    #[error("expected `{name}` to be a period such as `1d`, found `{found}`")]
-    Period {
-        /// The period's name in the settings: `every` or `keep`.
-        name: &'static str,
-        /// The text found.
-        found: String,
-        /// Why it is not a period.
-        #[source]
-        source: jiff::Error,
-    },
-    /// A snapshot schedule's `every` is neither a whole number of hours that divides a day nor a
-    /// day.
-    #[error(
-        "expected `every` to be a whole number of hours that divides a day, or a day, found `{0:#}`"
-    )]
-    Every(SignedDuration),
-    /// A snapshot schedule's `keep` is not a positive whole number of days.
-    #[error("expected `keep` to be a whole number of days, found `{0:#}`")]
-    Keep(SignedDuration),
     /// A machine's platform is one Compute Engine does not run.
     #[error("platform `{0}` does not run on Compute Engine")]
     Platform(Platform),
-    /// A machine's disk would shrink.
-    #[error("cannot shrink the disk of machine `{host}` from {from} to {to}")]
-    Shrink {
-        /// The machine's host.
-        host: String,
-        /// The disk's size.
-        from: ByteSize,
-        /// The configured size.
-        to: ByteSize,
-    },
-    /// A machine's configured machine type takes another type of boot disk than the one the
-    /// machine has, so Compute Engine cannot set it on the machine.
-    #[error(
-        "cannot change the machine type of machine `{host}` from `{from}` to `{to}`: its boot disk \
-         is `{disk}`, and `{to}` takes `{taken}`"
-    )]
-    Retype {
-        /// The machine's host.
-        host: String,
-        /// The machine's machine type.
-        from: String,
-        /// The configured machine type.
-        to: String,
-        /// The type of the machine's boot disk.
-        disk: &'static str,
-        /// The type of boot disk the configured machine type takes.
-        taken: &'static str,
-    },
     /// A bucket is configured, and the project's settings have no `buckets`.
     #[error("no `buckets` in the settings of project `{project}` for bucket `{bucket}`")]
     NoBuckets {
@@ -188,24 +143,21 @@ impl Transient for Error {
     fn is_transient(&self) -> bool {
         match self {
             Error::Infrastructure(error) => error.is_transient(),
+            Error::Image { source, .. } => source.is_transient(),
+            Error::Open(error) => error.is_transient(),
             Error::Partial { .. } | Error::Unaddressed { .. } | Error::Unbucketed { .. } => true,
             Error::Key(_)
             | Error::Pem(_)
             | Error::Rsa(_)
             | Error::Sign(_)
             | Error::Url { .. }
-            | Error::Image { .. }
+            | Error::Uncredentialed(_)
             | Error::Operation(_)
             | Error::Unfinished(_)
             | Error::Session { .. }
             | Error::Project { .. }
             | Error::Archive(_)
-            | Error::Period { .. }
-            | Error::Every(_)
-            | Error::Keep(_)
             | Error::Platform(_)
-            | Error::Shrink { .. }
-            | Error::Retype { .. }
             | Error::NoBuckets { .. }
             | Error::Relocate { .. }
             | Error::Issuers { .. }

@@ -80,12 +80,14 @@ files ──nix──▶ evaluation ──manifest──▶ declaration ──ho
 2. `manifest`, a pure function, computes the declaration from nix's output, or returns an error.
 3. The command shows what will change and each provider's plan. Nothing outside the locket
    changes until a person approves.
-4. Providers apply their plans: machines, buckets, DNS records, then accounts.
+4. Providers create the buckets.
 5. The command gives the declaration to the kernel of its own host, which signs it with the host's
    key, runs it, and hands it to every other host. No host needs the database for it.
 6. The builder builds what each host of its platform needs, and a host of another platform its own
    system. Each host copies what it lacks from the builder and switches to its system. Each kernel loads the components assigned to its host.
-7. Every step is recorded as an event. The command follows the events until every host runs the
+7. Makers make what the declaration configures at each vendor: machines, records and accounts. A new
+   machine joins, and is a host from then on.
+8. Every step is recorded as an event. The command follows the events until every host runs the
    declaration.
 
 ## The locket's files
@@ -131,8 +133,9 @@ A locket is a directory that is also a standard flake.
   where (`runs`), and the file lists none of it.
 - The builder builds each app, and each system of its platform. A host of another platform, as a Mac
   is, builds its own system.
-- A machine that a vendor makes is `machine.<vendor>`, one vendor's alone; a host without one is a
-  machine that a person installs. An account that a machine names needs no line in `accounts`.
+- A machine that a vendor makes is `machine.<vendor>`, one vendor's alone: `google-cloud`, in an
+  account, or `hypervisor`, on a Mac. A host without one is a machine that a person installs. An
+  account that a machine names needs no line in `accounts`.
 - `nix build .#options` renders the reference of `locket.nix`,
   of `services.locket`, and of the `locket.<attr>` options through which a module tells locket
   everything: its hostnames, what it serves (`serve`), what its units reach (`egress`), its sealed
@@ -155,11 +158,11 @@ A locket is a directory that is also a standard flake.
   configured in the file of the thing it belongs to.
 - The flake output `locket` contains the locket's files as nix evaluates them; for each host, its
   system, platform, hostnames, what its modules serve, its egress, secrets, derived secrets,
-  buckets, its guests' credentials and firewall, each file of the secrets directory with its path
-  there, which the command uses as given; and each app's source and package. The command reads this
-  output, and builds the image of a machine it creates. The other outputs are nix's standard
-  `nixosConfigurations` and `darwinConfigurations`, and each Linux platform's image as
-  `packages.<platform>.image`, which nix's own tools can build without locket.
+  buckets and firewall, each file of the secrets directory with its path there, which the command
+  uses as given; each app's source and package; and the release's image of each platform, by its
+  address and digest (`nix/images.json`). The command reads this output. The other outputs are nix's
+  standard `nixosConfigurations` and `darwinConfigurations`, and each Linux platform's image as
+  `packages.<platform>.image`, which a release publishes.
 - Locket's flake exports three modules. `nixosModules.locket` is the kernel as a NixOS service,
   which changes nothing until `services.locket.enable` is set. `nixosModules.host` is the profile
   of a NixOS host: a tmpfs root, its disk, systemd-boot with boot counting, and impermanence; it
@@ -187,7 +190,7 @@ A locket is a directory that is also a standard flake.
 `schema::Declaration` contains a serial number; each host with its key, platform, system (a store
 path and its derivation), machine, what its modules serve and what its units reach (egress); the
 database's host, the builder with the public key of what it builds, and the
-edges; each component with its instance (what each of its instances is created from: its source,
+edge; each component with its instance (what each of its instances is created from: its source,
 world, settings and memory), its hosts, whether it runs at the operator's site, its hostnames, its
 items, and its topics with their retention. The components at the operator's site
 are those the command runs, listed by the rule that chooses them, and the native components; the
@@ -426,7 +429,7 @@ before the copy began.
 | `locket.thing.v1` | A maker, and a thing it makes at a place | How the thing was last found, and what the maker does about it: a build, an app, a host's system, each of its files | Forever | Each maker |
 | `locket.status.v1` | A host | What its kernel runs, and its addresses | Compacted | `kernel` |
 | `locket.failure.v1` | A host and its unit | Why a unit failed, how many times since its last event, the last lines it wrote, and the place of its record in the host's journal | A period | `nixos` |
-| `locket.certificate.v1` | A hostname | Its certificate chain | A certificate's lifetime | `edge` on the first edge |
+| `locket.certificate.v1` | A hostname | Its certificate chain | A certificate's lifetime | `edge` on the edge |
 
 ## Convergence
 
@@ -483,30 +486,26 @@ declaration. The unit that activates a system writes its output to `/var/log/loc
 failed activation's last lines are read.
 
 **The edge.** `edge` is the only component with sockets, on every host and in the operator's kernel.
-On an edge it listens on port 80, which redirects to HTTPS, and on each port of the declaration's
+On the host that the file names as the edge it listens on port 80, which redirects to HTTPS, and on each port of the declaration's
 table (`schema::edge::Table`): 443 for each app's hostname, and each public port a module serves
 through `locket.serve`, as `terminate` (TLS ends at the edge), `passthrough` (routed by SNI) or
 `raw` (bytes untouched, for STARTTLS). It ends TLS for an app's hostname and sends each request
 through `locket:kernel/apps` to the app's `wasi:http/handler`; it carries every module's connection,
 behind a PROXY v2 header where the module's `serve` asks for one (with the SSL TLV where it ended
 TLS), to the edge of the module's host
-through `locket:edge`, which connects to the port on its loopback address. The first edge is the one
-ACME client: it orders each hostname's certificate over TLS-ALPN-01, any edge carrying the CA's
-connection to it, and publishes the chain. It orders a name only once the name resolves, and
+through `locket:edge`, which connects to the port on its loopback address. The edge is the one
+ACME client: it orders each hostname's certificate over TLS-ALPN-01, and publishes the chain. It orders a name only once the name resolves, and
 looks again a minute later while it does not, so a name whose records a deploy writes late fails
 no order. A name whose order failed is ordered again after a wait that doubles with each failure
 in a row, which the instance keeps in memory. Each
-certificate's key is derived from the locket's key by the command and sealed to every edge and to
+certificate's key is derived from the locket's key by the command and sealed to the edge and to
 the host whose modules serve the name,
 whose edge writes the key and chain to files and whose `certificate.restartUnits` restart on
 renewal. Out, `edge` exports `wasi:http/client`: it resolves, refuses every local address, and
 sends over TLS. On every host it runs a `CONNECT` and SOCKS5 proxy for host software on the
-loopback address, which reaches the internet from its own host if that host is an edge, and otherwise from the first
-edge, and answers the relay's
-access check. The relay, where the locket configures one, is iroh's, served by the locket's first
-edge that runs NixOS, by name, which nix chooses and the files read from what that host serves.
-Every edge forwards the relay's name, but its DNS records point at that host alone, which alone
-answers QUIC address discovery.
+loopback address, which reaches the internet from the edge, and answers the relay's
+access check. The relay, where the locket configures one, is iroh's, served by the edge, which then
+runs NixOS.
 
 **Secrets.** Each sealed file and derived secret of a host is an item of its own, sealed to the
 component that switches the host: `nixos` on NixOS and `nix-darwin` on a Mac. Each is a thing,
@@ -516,30 +515,29 @@ every other file there. What is published says whether a file is as declared, an
 A bucket's plain files and its token's audience are in the declaration as they are, and the component
 writes the token again every half hour. A change of items replaces no instance.
 
-**Guests.** A guest of a Mac, `machine.hypervisor = { host, memory, disk }`, is no provider's
-machine but the Mac's configuration: lib.nix sets it as the Mac's
-`services.hypervisor.guests.<guest>`, with its platform's image, and the hypervisor's own module
-applies it at each activation. Its home and sound are the hypervisor's defaults. The command
-seals the guest's credential, its encoding, among the Mac's sealed files, and the Mac's
-`nix-darwin` places it at `/run/secrets/<guest>.cred`. Only while the guest has no disk, the Mac's
-activation reads it as root and hands a copy to the hypervisor's user, in a directory under `/tmp`
-that only that user reads and that the activation removes after; the hypervisor writes it on the
-ESP of the disk it creates as the systemd credential `locket`. The credential is opened on the
-Mac alone, is in no plan and no store path, and the hypervisor knows nothing of locket.
+**Machines.** A machine is an image, a credential and joining, whoever makes it. The image is the
+release's, one for each platform, and holds nothing of a locket. The credential is the host's, a systemd
+credential that the image's system reads at `/loader/credentials/locket.cred` on its ESP. The command
+derives it from the key, and the declaration seals it to the component that makes the machine:
+`google-cloud` on the builder's host, or `hypervisor` on the Mac that the machine names. Each is a maker.
+For a machine that does not exist, it fetches the image, whose digest the declaration gives, writes the
+credential on the ESP as the bytes pass (`infrastructure::disk`), and gives the vendor the disk: a
+staging bucket of Google's, or the standard input of the Mac's program `hypervisor`. The machine boots,
+reads its credential and joins; its own system comes after, as each of its changes does. No machine waits
+for the database, which may be on it. One that exists is adopted by its label, or a guest without one by
+its name, and is changed in place where its vendor can; its disk is never written again. A machine that
+no file configures is deleted, with its disk, and the command names it in its question first.
 
 **Providers.** A *provider* is a component for one vendor; each request names one of the vendor's
-*accounts*. Every resource interface of `locket:infrastructure` (`machine`, `dns`, `bucket`,
-`account`) has the same shape: `plan` returns the changes, computed by one diff of the configured
+*accounts*. The interface `locket:infrastructure/bucket` has the shape of a plan: `plan` returns the changes, computed by one diff of the configured
 resources against the existing ones; `apply` plans again and makes one change that a person
 approved, or leaves it if the account changed since the plan, and a change the account refuses is an
 error. A request the vendor refused before acting on it, for its rate or as unavailable, is sent
 again after the vendor's `Retry-After` or a backoff, for up to a minute; no other request is sent
-again, since the vendor may have acted on it. A change that creates a machine is applied by
-`machine`'s `create`, which receives its *provision*: the platform's image, as a stream, and the
-host's credential, which no plan carries. A provider has only what it needs to reach its vendor: `wasi:http`
-and its token. A `machine`, `dns` or `bucket` provider records itself
-as the *owner* of each resource it creates and changes nothing it does not own; an `account`
-provider changes what the account's settings configure. A bucket's access is federated where the
+again, since the vendor may have acted on it. A provider has only what it needs to reach its vendor:
+`wasi:http` and its token. It records the locket as the *owner* of each machine,
+record and bucket it creates, and changes none it does not own; of an account, it changes what the
+account's settings configure. A bucket's access is federated where the
 vendor supports it: the vendor exchanges the token of the component that writes the bucket, issued
 by the locket's relay, and admits that component's key only for its own subject, so no vendor key is
 stored and no writer reaches another's bucket.
@@ -563,17 +561,11 @@ when interrupted. `run` ends with the code of the program it ran.
 - The declaration is computed before the operator's kernel starts, so an error at that stage
   changes nothing; the buckets' access and the serial are added once the providers and the
   hosts answer.
-- A deploy applies its plan in a fixed sequence: machines, buckets, records and accounts; then the
-  declaration is signed, published where the database answers, which reserves its serial, and sent
-  to each host. A zone with a name whose edge's addresses are not yet known is *late*: the person
-  consents to what it names, and once the hosts have the declaration it plans once and applies only
-  creating or updating what was consented, refusing the rest. Then the declaration is published if it
-  was not. A guest that did not accept it is created when its Mac switches to the published
-  declaration, so it is sent the declaration again, for as long as creating a machine takes. Then the
-  derivations are copied to the builder, which may be such a guest, and the hosts are followed. A
-  failed action stops only the actions that need it: a host whose machine was not created is not sent
-  the declaration. A failed copy to the builder fails the deploy, and the hosts that accepted the
-  declaration are still followed.
+- A deploy acts in a fixed sequence: the buckets are created; the declaration is signed, and sent to
+  each host; and the derivations are copied to the builder, whose machine may only then exist. A host
+  that never ran is sent the declaration for as long as making its machine takes. Then the hosts are
+  followed. A failed action stops no other. A failed copy to the builder fails the deploy, and the
+  hosts that accepted the declaration are still followed.
 - `diff` runs a deploy of the files in the simulation, inside the command's own process, and prints
   what it does; with `--expect FILE` the same run is a test, which fails where a line of the file is
   not met. It starts from an *observation*: the running declaration, the hosts' serials, statuses,
@@ -592,21 +584,12 @@ when interrupted. `run` ends with the code of the program it ran.
 - The plan a person consents to is the providers' own, asked again by `deploy`: a provider applies
   only the exact change it plans again from the vendor's answers. A diff computes that plan too, and
   warns where the run's differs, which only a mistake of a stand-in causes.
-- A Mac creates a guest only when it switches, and a deploy follows its hosts through the database. So a locket's first deploy is
-  refused before anything changes while a guest that is the database's host does not respond. A person
-  creates such a guest first, as any machine no provider creates: its credential goes at
-  `/run/secrets/<guest>.cred` on its Mac, and the Mac's next switch creates it.
-- Where the database does not answer, a declaration is sent to each host before it is published: on
-  a first deploy, no host has a database until it has a declaration. Each host responds with its
-  addresses, which is how the command learns the address of an edge that a person installed.
+- Each host that is sent a declaration responds with its addresses, which is how the command learns the
+  address of an edge that a person installed.
 - A failed build fails the deploy, and no host switches to a system that did not build. A deploy ends converged, or unfinished
   when no host has changed for twenty minutes, which is twice the time a switch waits for
   confirmation.
-- A machine's image is built by nix when a plan creates the machine, and is sent with the change
-  that creates it, together with the host's credential. The image is generic. A host's
-  credential is a systemd credential stored in one place, `/loader/credentials/locket.cred` on
-  its ESP. The provider, or a guest's hypervisor, writes it into the disk it creates.
-- A machine no provider creates, a Mac among them, is one a person installs:
+- A machine that no component makes, a Mac among them, is one a person installs:
   `locket key credential <host> <directory>` writes its first files. `locket.cred`, its
   credential, goes on its ESP or, on a Mac, at `/Library/Application Support/locket/locket`.
   `declarations`, the files' declaration signed with the locket's key, goes in its state directory
@@ -620,7 +603,7 @@ bin/locket  bin/locketd  bin/launcher
 crates/{identity, schema, locket, net, kernel, database, unsafe, manifest, simulation, maker, infrastructure, system}
 components/edge
 components/system/{builder, nixos, nix-darwin}
-components/infrastructure/{cloudflare, github, google-cloud}
+components/infrastructure/{cloudflare, github, google-cloud, hypervisor}
 tests  tests/guests/*  fuzz/  nix/
 ```
 

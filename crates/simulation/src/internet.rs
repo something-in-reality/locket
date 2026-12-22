@@ -29,6 +29,7 @@ use wasmtime_wasi::HostWallClock as _;
 
 use crate::acme::{ACME, Directory};
 use crate::hosts::Hosts;
+use crate::image;
 use crate::tasks::Tasks;
 use crate::vendors::{Cloudflare, Failures, Github, Google, Read, Vendor as _, read};
 
@@ -47,10 +48,12 @@ pub(crate) const OPERATING: IpAddr = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1));
 pub(crate) const INTERNET: &str = "internet";
 
 /// The names the internet's services answer at [`SERVICES`], each on port 443.
-const SERVED: [&str; 4] = [
+const SERVED: [&str; 6] = [
     ACME,
     "api.cloudflare.com",
     "api.github.com",
+    image::RELEASES[0],
+    image::RELEASES[1],
     "*.googleapis.com",
 ];
 
@@ -170,6 +173,7 @@ enum Vendor {
     Cloudflare,
     Github,
     Google,
+    Releases,
 }
 
 impl Vendor {
@@ -180,6 +184,7 @@ impl Vendor {
             "api.cloudflare.com" => Some(Vendor::Cloudflare),
             "api.github.com" => Some(Vendor::Github),
             host if host.ends_with(".googleapis.com") => Some(Vendor::Google),
+            host if image::RELEASES.contains(&host) => Some(Vendor::Releases),
             _ => None,
         }
     }
@@ -433,6 +438,7 @@ impl Internet {
                 let answer = github.answer(request, now);
                 Some(delivered(answer, request, github.failures_mut()))
             }
+            Vendor::Releases => Some(image::answer(request)),
             Vendor::Google => {
                 let mut google = vendors.google.lock();
                 let instances = |google: &Google| -> Vec<String> {

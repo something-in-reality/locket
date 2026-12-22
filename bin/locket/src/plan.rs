@@ -9,15 +9,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use anyhow::Result;
-use bytes::Bytes;
-use futures::stream::BoxStream;
 use identity::{Root, Seed};
 use kernel::{Kernel, Message};
 use manifest::{Account, Declared, Note};
 use schema::Request;
-use schema::declaration::{Built, Component, Declaration, Forward, Host, Platform, Source};
-use schema::interface::infrastructure::{BUCKET, MACHINE};
-use schema::provider::{self, Change, Resources, Update, bucket, machine};
+use schema::declaration::{Built, Component, Declaration, Forward, Host, Source};
+use schema::interface::infrastructure::BUCKET;
+use schema::provider::{self, Change, bucket};
 use schema::{Interface, Name, Retention};
 use serde::Serialize;
 
@@ -41,24 +39,13 @@ pub(crate) fn accounts(
         .collect()
 }
 
-/// The resources the files configure in an account, through one interface of
-/// `locket:infrastructure`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Configured {
-    /// Its machines, through `machine`.
-    Machines(Vec<machine::Machine>),
-    /// Its buckets, through `bucket`.
-    Buckets(Vec<bucket::Bucket>),
-}
-
-/// An account's plan for the resources configured in it, or the error its provider returned
-/// instead.
+/// An account's plan for the buckets configured in it, or the error its provider returned instead.
 #[derive(Debug, Clone)]
 pub(crate) struct Planned {
     /// The account.
     pub(crate) asked: Account,
-    /// The resources configured in it.
-    pub(crate) configured: Configured,
+    /// The buckets configured in it.
+    pub(crate) buckets: Vec<bucket::Bucket>,
     /// The provider's plan, or the error it returned instead.
     pub(crate) plan: schema::Result<Vec<Change>>,
 }
@@ -93,48 +80,35 @@ impl Providers<'_> {
         send(self.kernel, None, &asked.vendor, message, ASK).await
     }
 
-    /// Returns the plan of each account in `configured` for the resources configured in it.
-    pub(crate) async fn plan(&self, configured: Vec<(Account, Configured)>) -> Vec<Planned> {
+    /// Returns the plan of each account in `configured` for the buckets configured in it.
+    async fn plan(&self, configured: Vec<(Account, Vec<bucket::Bucket>)>) -> Vec<Planned> {
         let mut plans = Vec::with_capacity(configured.len());
-        for (asked, configured) in configured {
-            let account = asked.provided();
-            let plan = match configured.clone() {
-                Configured::Machines(machines) => self.ask(&asked, &machines.plan(account)).await,
-                Configured::Buckets(buckets) => self.ask(&asked, &buckets.plan(account)).await,
+        for (asked, buckets) in configured {
+            let request = bucket::Plan {
+                account: asked.provided(),
+                buckets: buckets.clone(),
             };
+            let plan = self.ask(&asked, &request).await;
             plans.push(Planned {
                 asked,
-                configured,
+                buckets,
                 plan,
             });
         }
         plans
     }
 
-    /// Returns each account in `configured` with the resources configured in it, and each other
-    /// account whose vendor's component in the command exports `interface`, with none.
-    fn configured<T: Clone>(
+    /// Returns each account in `configured` with the buckets configured in it, and each other
+    /// account whose vendor's component in the command exports [`BUCKET`], with none.
+    fn configured(
         &self,
-        interface: &Interface,
-        configured: &BTreeMap<Account, Vec<T>>,
-    ) -> Vec<(Account, Vec<T>)> {
-        let listed = accounts(self.command, self.accounts, interface).into_iter();
-        let mut resources: BTreeMap<Account, Vec<T>> =
+        configured: &BTreeMap<Account, Vec<bucket::Bucket>>,
+    ) -> Vec<(Account, Vec<bucket::Bucket>)> {
+        let listed = accounts(self.command, self.accounts, &BUCKET).into_iter();
+        let mut buckets: BTreeMap<Account, Vec<bucket::Bucket>> =
             listed.map(|asked| (asked, Vec::new())).collect();
-        resources.extend(configured.clone());
-        resources.into_iter().collect()
-    }
-
-    /// Returns each of `configured`, an account and the resources configured in it, as one of
-    /// `kind`'s.
-    fn of<T>(
-        configured: Vec<(Account, T)>,
-        kind: impl Fn(T) -> Configured,
-    ) -> Vec<(Account, Configured)> {
-        let configured = configured.into_iter();
-        configured
-            .map(|(asked, resources)| (asked, kind(resources)))
-            .collect()
+        buckets.extend(configured.clone());
+        buckets.into_iter().collect()
     }
 
     /// Returns `declared` as a declaration of serial 0, completed with the access that each
@@ -149,7 +123,7 @@ impl Providers<'_> {
         root: &Seed<Root>,
         declared: &Declared,
     ) -> Result<(Declaration, Vec<(Account, schema::Error)>), Refusal> {
-        let configured = self.configured(&BUCKET, &declared.buckets);
+        let configured = self.configured(&declared.buckets);
         let (accessed, unaccessed) = self.access(&configured).await;
         let declaration = declared.declaration(root, &accessed);
         Ok((declaration.map_err(Refusal::Manifest)?, unaccessed))
@@ -176,49 +150,19 @@ impl Providers<'_> {
         (accessed, unaccessed)
     }
 
-    /// Asks the provider of `planned`'s account to plan again and apply `change`, which creates
-    /// no machine, and returns its answer.
+    /// Asks the provider of `planned`'s account to plan again and apply `change`, and returns its
+    /// answer.
     pub(crate) async fn apply(
         &self,
         planned: &Planned,
         change: &Change,
     ) -> schema::Result<provider::Outcome> {
-        let Planned {
-            asked, configured, ..
-        } = planned;
-        let (account, consented) = (asked.provided(), change.clone());
-        match configured.clone() {
-            Configured::Machines(machines) => {
-                self.ask(asked, &machines.apply(account, consented)).await
-            }
-            Configured::Buckets(buckets) => {
-                self.ask(asked, &buckets.apply(account, consented)).await
-            }
-        }
-    }
-
-    /// Asks the provider of `asked` to plan `machines` again and apply `change`, which creates
-    /// or replaces a machine, with `provision`, sending the image returned by `image` as the
-    /// stream of each attempt of the request. Returns the provider's answer.
-    pub(crate) async fn create(
-        &self,
-        asked: &Account,
-        machines: &[machine::Machine],
-        change: &Change,
-        provision: machine::Provision,
-        image: impl Fn() -> BoxStream<'static, schema::Result<Bytes>>,
-    ) -> schema::Result<provider::Outcome> {
-        let request = machine::Create {
-            account: asked.provided(),
-            machines: machines.to_vec(),
+        let request = bucket::Apply {
+            account: planned.asked.provided(),
+            buckets: planned.buckets.clone(),
             consented: change.clone(),
-            provision,
         };
-        let message = || Message {
-            value: request.clone(),
-            streams: vec![image()],
-        };
-        send(self.kernel, None, &asked.vendor, message, ASK).await
+        self.ask(&planned.asked, &request).await
     }
 }
 
@@ -231,7 +175,7 @@ pub(crate) struct Plan {
     pub(crate) running: Option<Declaration>,
     /// The new declaration.
     pub(crate) declaration: Declaration,
-    /// Each provider's plan, in the order they are applied: the machines', then the buckets'.
+    /// Each provider's plan of an account's buckets.
     pub(crate) planned: Vec<Planned>,
     /// Each account whose provider returned an error for its buckets' access, with the error.
     pub(crate) unaccessed: Vec<(Account, schema::Error)>,
@@ -252,51 +196,21 @@ impl Plan {
         observed: &Observed,
         prepared: &Prepared,
     ) -> Result<Plan, Refusal> {
-        let responded = observed.serials.keys().cloned().collect();
         (prepared.directory.files.locket)
-            .continues(observed.declaration(), &responded)
+            .continues(observed.declaration())
             .map_err(Refusal::Manifest)?;
         let declared = &prepared.declared;
-        let machines = providers.configured(&MACHINE, &declared.machines);
-        let machines = providers
-            .plan(Providers::of(machines, Configured::Machines))
-            .await;
-        let configured = providers.configured(&BUCKET, &declared.buckets);
-        let buckets = providers
-            .plan(Providers::of(configured, Configured::Buckets))
-            .await;
+        let configured = providers.configured(&declared.buckets);
+        let planned = providers.plan(configured).await;
         let (mut declaration, unaccessed) = providers.declaration(root, declared).await?;
         declaration.serial = (observed.declaration()).map_or(1, |running| running.serial + 1);
-        let planned = [machines, buckets].into_iter().flatten();
         Ok(Plan {
             notes: declared.notes.clone(),
             running: observed.declaration().cloned(),
             declaration,
-            planned: planned.collect(),
+            planned,
             unaccessed,
         })
-    }
-
-    /// Returns each host whose machine the plan creates or replaces, with the change that
-    /// creates it.
-    #[must_use]
-    pub(crate) fn creates(&self) -> BTreeMap<Name, Creates<'_>> {
-        creates(&self.planned)
-    }
-
-    /// Returns each machine provider's plan.
-    pub(crate) fn machines(&self) -> impl Iterator<Item = &Planned> {
-        let machines = |planned: &&Planned| matches!(planned.configured, Configured::Machines(_));
-        self.planned.iter().filter(machines)
-    }
-
-    /// Returns the platform of the host whose machine `change` creates, which is the platform of
-    /// the image sent with the change; the files give a provider's machine only to a NixOS host.
-    /// Returns `None` if the change creates no host's machine.
-    #[must_use]
-    pub(crate) fn image(&self, change: &Change) -> Option<Platform> {
-        let host = self.declaration.hosts.get(&created(change)?)?;
-        Some(host.platform)
     }
 
     /// Returns whether the declaration differs from the one the hosts run, ignoring the serial.
@@ -324,24 +238,31 @@ impl Plan {
         !self.unaccessed.is_empty() || self.planned.iter().any(|planned| planned.plan.is_err())
     }
 
-    /// Returns the confirmation question for the plan, naming each machine it deletes or
-    /// replaces.
+    /// Returns the confirmation question for the plan, naming each machine that a host no longer has,
+    /// or has elsewhere.
     #[must_use]
     pub(crate) fn question(&self) -> String {
-        let deleted: Vec<String> = self
-            .machines()
-            .flat_map(Planned::changes)
-            .filter_map(|change| match change {
-                Change::Delete(resource) | Change::Replace(Update { from: resource, .. }) => {
-                    Some(format!("`{}`", resource.name))
-                }
-                Change::Create(_) | Change::Update(_) => None,
-            })
-            .collect();
+        let running = self.running.iter().flat_map(|running| &running.hosts);
+        let deleted = running.filter(|(name, host)| {
+            let place = |host: &Host| {
+                let machine = host.machine.as_ref()?;
+                Some((
+                    machine.provider.clone(),
+                    machine.place.clone(),
+                    host.platform,
+                ))
+            };
+            let (before, after) = (
+                place(host),
+                self.declaration.hosts.get(*name).and_then(place),
+            );
+            before.is_some() && before != after
+        });
+        let deleted: Vec<String> = deleted.map(|(name, _)| format!("`{name}`")).collect();
         match deleted.as_slice() {
             [] => "apply these changes?".to_owned(),
             deleted => format!(
-                "apply these changes and delete the machines {}?",
+                "apply these changes and delete the machines {}, with their disks?",
                 deleted.join(", ")
             ),
         }
@@ -393,37 +314,6 @@ pub(crate) fn planned(planned: &Planned) -> Vec<Line> {
             })
             .collect(),
         Err(error) => vec![Line::error(format!("failed to plan {account}: {error}"))],
-    }
-}
-
-/// A change of a machine provider's plan that creates or replaces a host's machine: the
-/// account, the machines configured in it, and the change.
-pub(crate) type Creates<'p> = (&'p Account, &'p [machine::Machine], &'p Change);
-
-/// Returns each host whose machine one of the machine providers' plans in `planned` creates or
-/// replaces, with the change that creates it.
-pub(crate) fn creates(planned: &[Planned]) -> BTreeMap<Name, Creates<'_>> {
-    let machines = planned
-        .iter()
-        .filter_map(|planned| match &planned.configured {
-            Configured::Machines(machines) => Some((planned, machines.as_slice())),
-            _ => None,
-        });
-    let created = machines.flat_map(|(planned, machines)| {
-        let changes = planned.changes().iter();
-        let creates = move |change| Some((created(change)?, (&planned.asked, machines, change)));
-        changes.filter_map(creates)
-    });
-    created.collect()
-}
-
-/// Returns the host whose machine `change` creates or replaces.
-pub(crate) fn created(change: &Change) -> Option<Name> {
-    match change {
-        Change::Create(resource) | Change::Replace(Update { to: resource, .. }) => {
-            resource.name.parse().ok()
-        }
-        Change::Update(_) | Change::Delete(_) => None,
     }
 }
 
@@ -572,7 +462,7 @@ impl Part {
 }
 
 /// Returns each part of `declaration` that a plan shows, by kind and name: each host, component,
-/// account of a vendor and topic; the hosts of the database, the builder and the edges; and each
+/// account of a vendor and topic; the hosts of the database, the builder and the edge; and each
 /// hostname a host serves, named with its host.
 fn parts(declaration: &Declaration) -> BTreeMap<(Kind, String), Part> {
     let mut parts = BTreeMap::new();
@@ -613,18 +503,20 @@ fn parts(declaration: &Declaration) -> BTreeMap<(Kind, String), Part> {
             Part::text(retention(&kept)),
         );
     }
-    let named = |hosts: &[Name]| hosts.iter().map(ToString::to_string).collect::<Vec<_>>();
     let places = [
-        ("database", vec![declaration.database.to_string()]),
-        ("builder", vec![declaration.builder.host.to_string()]),
-        ("edges", named(&declaration.edges)),
+        ("database", Some(&declaration.database)),
+        ("builder", Some(&declaration.builder.host)),
+        ("edge", declaration.edge.as_ref()),
     ];
-    for (place, hosts) in places.into_iter().filter(|(_, hosts)| !hosts.is_empty()) {
-        parts.insert(
+    let placed = places
+        .into_iter()
+        .filter_map(|(place, host)| Some((place, host?)));
+    parts.extend(placed.map(|(place, host)| {
+        (
             (Kind::Place, place.to_owned()),
-            Part::text(hosts.join(", ")),
-        );
-    }
+            Part::text(host.to_string()),
+        )
+    }));
     parts
 }
 
@@ -658,8 +550,8 @@ fn host_summary(host: &Host) -> String {
     let Some(machine) = &host.machine else {
         return platform.to_owned();
     };
-    let (provider, account) = (&machine.provider, &machine.account);
-    format!("{platform} on {provider} {account} {}", machine.settings)
+    let (provider, place) = (&machine.provider, &machine.place);
+    format!("{platform} on {provider} {place} {}", machine.settings)
 }
 
 /// Returns where a new component runs: on its hosts, and at the operator's site.

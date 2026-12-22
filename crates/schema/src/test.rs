@@ -153,7 +153,7 @@ pub fn declaration() -> Declaration {
         hosts,
         database: CLOUD,
         builder: builder(),
-        edges: vec![CLOUD],
+        edge: Some(CLOUD),
         accounts: BTreeMap::new(),
         components,
     }

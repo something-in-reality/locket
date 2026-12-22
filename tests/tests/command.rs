@@ -10,7 +10,7 @@ use manifest::{Bucket, Locket};
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use schema::database::Record;
-use schema::declaration::{Envelope, Item};
+use schema::declaration::Envelope;
 use schema::kernel::Status;
 use schema::nix::StorePath;
 use schema::test::{CLOUD, GUEST, HOSTNAME, LAPTOP};
@@ -18,8 +18,8 @@ use schema::{Event as _, Hostname, Name};
 use serde_json::{Value, json};
 use tests::vendors::{OWNER, PROJECT, Vendor as _};
 use tests::{
-    Exit, HOSTS, Op, Refusal, Sim, VM, Verb, app, deploy, diff, each_seed, expect, guested,
-    installed, kernel, locket,
+    Exit, HOSTS, Op, Refusal, Sim, Verb, app, deploy, diff, each_seed, expect, installed, kernel,
+    locket,
 };
 
 /// The twenty minutes of the design, the command's `QUIET`: a deploy in which no host changes for
@@ -393,7 +393,7 @@ fn the_plan_shows_each_part_and_each_providers_changes() {
             + topic locket.switch.v1: kept forever
             + builders: guest (aarch64-linux), laptop (aarch64-darwin)
             + database: cloud
-            + edges: cloud
+            + edge: cloud
             + google-cloud acme: machine cloud aarch64-linux {"zone":"australia-southeast1-b","machine-type":"c4a-standard-1"}
             + cloudflare example.org: example.org (planned after the hosts receive the declaration)
             + build app site: /nix/store/dpwr4m3frkjnzy0n4bmcyrd66kr74cgc-site.drv on aarch64-linux
@@ -432,62 +432,6 @@ fn status_shows_each_hosts_serial_and_components() {
             laptop  x.y.z    1       4/4
         "#]]
         .assert_eq(&shown.text.replace(identity::VERSION, "x.y.z"));
-    });
-}
-
-#[test]
-fn a_macs_guest_is_created_when_the_mac_switches_and_then_receives_the_declaration() {
-    each_seed(async || {
-        let sim = Sim::builder(guested()).undeclared().start().await;
-        let shown = sim.deploy().await;
-        let line = "+ host vm: aarch64-linux";
-        assert!(
-            shown.text.lines().any(|shown| shown == line),
-            "{}",
-            shown.text
-        );
-        let declared = sim.host(&VM).declaration();
-        assert_eq!(declared.map(|declaration| declaration.serial), Some(1));
-        let placer = &sim.declaration().components[&Name::from_static("nix-darwin")];
-        let Some(Item(sealed)) = placer.sealed.get(&format!("{VM}.cred")) else {
-            panic!("the guest's credential is no item: {:?}", placer.sealed);
-        };
-        assert_eq!(sealed.keys().collect::<Vec<_>>(), [&LAPTOP]);
-    });
-}
-
-/// Returns [`guested`] with the database on [`VM`].
-fn storing() -> Locket {
-    Locket {
-        database: Some(VM),
-        ..guested()
-    }
-}
-
-#[test]
-fn a_first_deploy_is_refused_before_anything_changes_while_the_databases_guest_does_not_respond() {
-    each_seed(async || {
-        let sim = Sim::builder(storing()).undeclared().start().await;
-        let shown = sim.run(deploy()).await;
-        assert_matches!(
-            shown.exit,
-            Err(Refusal::Manifest(manifest::Error::Uncreated { guest, .. })) if guest == VM
-        );
-        assert_eq!(sim.google().writes(), []);
-        for host in [LAPTOP, GUEST] {
-            assert!(sim.host(&host).declaration().is_none(), "{host}");
-        }
-    });
-}
-
-#[test]
-fn a_first_deploy_whose_database_is_on_a_guest_converges_once_the_guest_runs() {
-    each_seed(async || {
-        let sim = Sim::builder(storing()).undeclared().start().await;
-        sim.host(&VM).start().await;
-        sim.deploy().await;
-        let declared = sim.host(&VM).declaration();
-        assert_eq!(declared.map(|declaration| declaration.serial), Some(1));
     });
 }
 

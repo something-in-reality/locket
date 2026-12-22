@@ -1,83 +1,39 @@
-//! A machine's settings: its options of `machine.nix` ([`Settings`]), with its zone ([`Zone`])
-//! and the snapshot schedule of its boot disk ([`Schedule`]).
-//!
-//! ```nix
-//! machine.google-cloud = {
-//!   account = "acme";
-//!   zone = "us-central1-a";
-//!   machine-type = "c4a-standard-1";
-//!   disk = "50GiB";
-//!   snapshots = { every = "1d"; keep = "14d"; };
-//! };
-//! ```
+//! A machine's settings, the options of `machine.nix` less its account ([`Settings`]).
 
 use std::fmt;
 use std::str::FromStr;
 
 use bytesize::ByteSize;
-use jiff::{SignedDuration, Span, SpanRelativeTo, SpanRound, Unit};
 use locket::schema::ParseError;
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
-use crate::error::{Error, Result};
-
-/// A machine's settings: the `zone` and `machine-type` of its instance, the size of its boot
-/// `disk`, and the `snapshots` of its boot disk. An unknown field is rejected.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The settings of a machine: `{ zone = "us-central1-a"; machine-type = "c4a-standard-1"; disk = "50GiB"; }`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct Settings {
     /// The zone of the instance.
     pub(crate) zone: Zone,
-    /// The instance's machine type, as Compute Engine names it: `c4a-standard-1`.
+    /// The instance's machine type, as Compute Engine names it.
     pub(crate) machine_type: String,
-    /// The size of the boot disk, a whole number of GiB. If `None`, the image's size is used.
-    #[serde(default, with = "gib", skip_serializing_if = "Option::is_none")]
-    pub(crate) disk: Option<ByteSize>,
-    /// The snapshot schedule of the boot disk, or `None` if the disk is not snapshotted.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) snapshots: Option<Schedule>,
+    /// The size of the boot disk in GiB, or `None` for the image's.
+    #[serde(default, deserialize_with = "gib")]
+    pub(crate) disk: Option<u64>,
 }
 
-impl Settings {
-    /// Returns the size of the boot disk in GiB, if one is configured.
-    pub(crate) fn disk_gib(&self) -> Option<u64> {
-        self.disk.map(|disk| disk.as_u64() / gib::GIB)
-    }
-}
-
-/// Reads a boot disk's size as a whole number of GiB in bytesize's format (`50GiB`), and writes
-/// it in GiB: `50 GiB`.
-mod gib {
-    use bytesize::ByteSize;
-    use serde::de::Error as _;
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    /// A GiB, the unit Compute Engine sizes a disk in.
-    pub(super) const GIB: u64 = 1 << 30;
-
-    /// Reads a size that is a positive whole number of GiB.
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Option<ByteSize>, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        match text.parse::<ByteSize>() {
-            Ok(size) if size.as_u64() > 0 && size.as_u64().is_multiple_of(GIB) => Ok(Some(size)),
-            _ => Err(D::Error::custom(format!(
-                "expected a disk of a whole number of GiB, as `50GiB`, found `{text}`"
-            ))),
-        }
-    }
-
-    /// Writes a size in whole GiB.
-    pub(super) fn serialize<S: Serializer>(
-        size: &Option<ByteSize>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        match size {
-            Some(size) => serializer.serialize_str(&format!("{} GiB", size.as_u64() / GIB)),
-            None => serializer.serialize_none(),
-        }
+/// Reads a size that is a positive whole number of GiB, the unit in which Compute Engine sizes a disk, or
+/// null.
+fn gib<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    const GIB: u64 = 1 << 30;
+    let Some(text) = Option::<String>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    match text.parse::<ByteSize>().map(|size| size.as_u64()) {
+        Ok(size) if size > 0 && size.is_multiple_of(GIB) => Ok(Some(size / GIB)),
+        _ => Err(D::Error::custom(format!(
+            "expected a disk of a whole number of GiB, as `50GiB`, found `{text}`"
+        ))),
     }
 }
 
@@ -135,104 +91,5 @@ impl fmt::Display for Zone {
     /// Writes the zone's name.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
-    }
-}
-
-/// A boot disk's snapshot schedule: a snapshot every `every` from midnight UTC, each kept for
-/// `keep`.
-///
-/// Its settings configure it as `{ every, keep }`, each a period in jiff's span format. `every` is a
-/// whole number of hours that divides a day, or a day (`4h`, `1d`); `keep` is a whole number of
-/// days (`14d`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "Table", into = "Table")]
-pub(crate) struct Schedule {
-    every: SignedDuration,
-    keep: SignedDuration,
-}
-
-/// A schedule as its settings configure it.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Table {
-    every: String,
-    keep: String,
-}
-
-/// The number of hours in a day.
-const DAY: i64 = 24;
-
-impl Schedule {
-    /// Returns the schedule of a snapshot every `every`, each kept for `keep`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Every`] if `every` is neither a whole number of hours that divides a day
-    /// nor a day, and [`Error::Keep`] if `keep` is not a positive whole number of days.
-    pub(crate) fn new(every: SignedDuration, keep: SignedDuration) -> Result<Schedule> {
-        let hours = every.as_hours();
-        if !(hours > 0 && DAY % hours == 0 && every == SignedDuration::from_hours(hours)) {
-            return Err(Error::Every(every));
-        }
-        let days = keep.as_hours() / DAY;
-        let whole = keep == SignedDuration::from_hours(days * DAY);
-        if !(days > 0 && whole && u32::try_from(days).is_ok()) {
-            return Err(Error::Keep(keep));
-        }
-        Ok(Schedule { every, keep })
-    }
-
-    /// Returns the hours between snapshots: 24 for a daily schedule.
-    pub(crate) fn hours(self) -> u32 {
-        u32::try_from(self.every.as_hours()).expect("a schedule's hours divide a day")
-    }
-
-    /// Returns the number of days each snapshot is kept.
-    pub(crate) fn days(self) -> u32 {
-        u32::try_from(self.keep.as_hours() / DAY).expect("a schedule's days are a `u32`")
-    }
-}
-
-/// Parses `text`, the period `name` of a schedule, as a period in jiff's span format, with days
-/// of 24 hours.
-///
-/// # Errors
-///
-/// Returns [`Error::Period`] if `text` is not a span, or is a span of months or years.
-fn period(name: &'static str, text: &str) -> Result<SignedDuration> {
-    let refused = |source| Error::Period {
-        name,
-        found: text.to_owned(),
-        source,
-    };
-    let span: Span = text.parse().map_err(refused)?;
-    span.to_duration(SpanRelativeTo::days_are_24_hours())
-        .map_err(refused)
-}
-
-/// Formats `period` as a jiff span in its largest units, with days of 24 hours: `1d`, `4h`.
-fn written(period: SignedDuration) -> String {
-    let largest = SpanRound::new().largest(Unit::Day).days_are_24_hours();
-    let span = Span::try_from(period).and_then(|span| span.round(largest));
-    format!(
-        "{:#}",
-        span.expect("a schedule's periods are whole hours that a span holds")
-    )
-}
-
-impl TryFrom<Table> for Schedule {
-    type Error = Error;
-
-    fn try_from(Table { every, keep }: Table) -> Result<Schedule> {
-        Schedule::new(period("every", &every)?, period("keep", &keep)?)
-    }
-}
-
-impl From<Schedule> for Table {
-    fn from(schedule: Schedule) -> Table {
-        Table {
-            every: written(schedule.every),
-            keep: written(schedule.keep),
-        }
     }
 }

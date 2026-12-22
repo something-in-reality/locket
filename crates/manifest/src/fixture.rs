@@ -50,6 +50,7 @@ pub(crate) const HOSTNAME: Hostname = Hostname::from_static("example.org");
 pub(crate) const NIXOS: Name = Name::from_static("nixos");
 pub(crate) const CLOUDFLARE: Name = Name::from_static("cloudflare");
 pub(crate) const GOOGLE_CLOUD: Name = Name::from_static("google-cloud");
+pub(crate) const HYPERVISOR: Name = Name::from_static("hypervisor");
 
 /// The fixture locket as a deploy reads it.
 pub(crate) struct Fixture {
@@ -108,13 +109,6 @@ impl Fixture {
         &mut self.files.locket
     }
 
-    /// Returns the account `name` of `vendor` that the fixture locket has.
-    pub(crate) fn account(&self, vendor: &Name, name: &str) -> Account {
-        let accounts = accounts(&self.files.locket);
-        let account = files::filed(&accounts, vendor, name).cloned();
-        account.expect("an account of the fixture")
-    }
-
     /// Returns `host` as the fixture's file declares it.
     pub(crate) fn host(&mut self, host: &Name) -> &mut Host {
         self.locket()
@@ -154,7 +148,7 @@ impl Fixture {
 /// Returns the machine that the hypervisor of `host` runs as a guest.
 pub(crate) fn guest(host: Name) -> Machine {
     Machine {
-        vendor: Name::from_static("hypervisor"),
+        vendor: HYPERVISOR,
         at: At::Host(host),
         settings: serde_json::Map::new(),
     }

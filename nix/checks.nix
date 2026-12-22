@@ -228,27 +228,28 @@ in
               ];
             inherit got;
           };
-        "a Mac's guest is its `services.hypervisor.guests`: memory, disk, image and credential, which the flake's `locket` names below the secrets directory" =
+        "a Mac with a primary user runs the hypervisor, which `locketd` finds, and a guest its module" =
           let
             guested = self.lib.outputs { self = ./checks/guest; };
-            guest = guested.darwinConfigurations.mac.config.services.hypervisor.guests.vm;
+            systems = guested.darwinConfigurations // guested.nixosConfigurations;
+            mac = systems.mac.config;
             got = {
-              inherit (guest) memory disk credentials;
-              image = builtins.unsafeDiscardStringContext guest.image;
-              module = guested.nixosConfigurations.vm.options ? hypervisor;
-              named = guested.locket.hosts.mac.credentials;
+              inherit (mac.services.hypervisor) enable guests;
+              found = lib.elem (dirOf mac.services.hypervisor.command) (
+                lib.splitString ":" mac.launchd.daemons.locket.path
+              );
+              without = systems.other.config.services.hypervisor.enable;
+              module = systems.vm.options ? hypervisor;
             };
-            image = guested.packages.aarch64-linux.image;
           in
           {
             holds =
               got == {
-                memory = "4GiB";
-                disk = "20GiB";
-                credentials.locket = "/run/secrets/vm.cred";
-                image = builtins.unsafeDiscardStringContext "${image}/base-aarch64-linux.raw.zst";
+                enable = true;
+                guests = { };
+                found = true;
+                without = false;
                 module = true;
-                named.vm = "vm.cred";
               };
             inherit got;
           };

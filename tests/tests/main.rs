@@ -10,6 +10,7 @@ mod failures;
 mod kernel;
 mod login;
 mod r#loop;
+mod machines;
 mod permissions;
 mod providers;
 mod secrets;

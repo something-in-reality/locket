@@ -30,26 +30,5 @@ in
       example = "50GiB";
       description = "The size of the boot disk, a whole number of GiB; null for the image's.";
     };
-
-    snapshots = mkOption {
-      type = types.nullOr (
-        types.submodule {
-          options = {
-            every = mkOption {
-              type = types.str;
-              example = "1d";
-              description = "How often the boot disk is snapshotted.";
-            };
-            keep = mkOption {
-              type = types.str;
-              example = "14d";
-              description = "How long each snapshot is kept.";
-            };
-          };
-        }
-      );
-      default = null;
-      description = "The schedule the boot disk is snapshotted on; null for none.";
-    };
   };
 }

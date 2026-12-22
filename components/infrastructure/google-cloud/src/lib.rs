@@ -1,99 +1,137 @@
-//! `google-cloud`: creates machines and buckets in a Google Cloud project.
+//! `google-cloud`: makes the machines of the locket's Google Cloud projects, and buckets in them.
 //!
-//! It exports `locket:infrastructure/machine` and `locket:infrastructure/bucket`. Its account is a
-//! project, `accounts.google-cloud.<project>`, whose settings name the location where buckets are
-//! created (`Settings`). It calls Google's APIs through `wasi:http/client`, as the service account
-//! whose JSON key is stored in the setting [`TOKEN`]; the service account needs Compute Admin and
-//! Storage Admin in each project. It obtains the service account's access token for each request. A
-//! machine is created from the provision of the request that creates it: its image, as the
-//! request's stream, and its host's credential.
+//! It is a [`Maker`] whose place is a project, `accounts.google-cloud.<project>`, and whose things are
+//! the machines of the hosts whose `machine.google-cloud.account` is the project, and the locket's
+//! network there ([`machine`]). It runs on the builder's host, and calls Google's APIs through
+//! `wasi:http/client` as the service account whose JSON key the declaration seals to it, which needs
+//! Compute Admin and Storage Admin in each project. It obtains the service account's access token for each
+//! step.
 //!
-//! A machine is a Compute Engine instance, `<locket>-<host>`, on the locket's network,
-//! `<locket>`, in auto mode with an MTU of 1500, created before the locket's first machine and
-//! deleted after its last, with the static external address `<locket>-<host>` of its region,
-//! reserved before it is created and released after it is deleted. Its settings are its options in
-//! `machine.nix`: `zone`, `machine-type`, `disk` and `snapshots = { every, keep }`. Its boot
-//! disk's snapshot schedule is the resource policy `<locket>-<host>` of its region, created after
-//! the instance, attached to its boot disk, changed in place, and deleted after the instance. A
-//! machine whose zone or platform changes is replaced: its instance is deleted, then created again
-//! with the address of its region. Its boot disk is created from its image, imported as the image
-//! `<locket>-<host>-boot`, with the provision's credential written on its ESP
-//! (`disk::Stamp`).
-//! The image is imported through a staging bucket, `<project>-<locket>-<host>`; the image and the
-//! bucket are deleted once the instance is created, with each other image the locket labelled; a
-//! plan changes a machine whose image or staging bucket remains, and the change deletes them. Its
-//! ports are admitted from anywhere by its firewall rule, `<locket>-<host>`. A host's bucket is a
-//! Cloud Storage bucket, `<project>-<locket>-<host>-<name>`. What the provider creates is labelled
-//! `locket` with the locket's id in z-base-32, its setting `locket-id`, or names the locket as its
-//! [owner](infrastructure::owner) in its description: what carries it is what a plan compares,
-//! and a configured name that exists in the project without it is refused.
+//! A new machine's disk is its platform's image with its host's credential written on it
+//! ([`infrastructure::disk`]). The instance boots, reads its credential, and joins the locket.
+//!
+//! It also exports `locket:infrastructure/bucket`, for the command's kernel, where it makes nothing. A
+//! host's bucket is a Cloud Storage bucket, `<project>-<locket>-<host>-<name>`.
+//!
+//! What it makes is labelled `locket` with the locket's id in z-base-32, or names the locket as its
+//! [owner](infrastructure::owner) in its description. A name that it needs and that exists in the project
+//! without the mark is someone else's, which it never changes.
+
+use std::collections::BTreeMap;
 
 use bindings::exports::locket::infrastructure::bucket::Guest as Buckets;
-use bindings::exports::locket::infrastructure::machine::{Guest as Machines, Provision};
-use locket::schema::Result;
+use bindings::exports::locket::maker::look;
+use bindings::exports::wasi::cli::run;
 use locket::schema::provider::bucket::{Bucket, BucketAccess};
-use locket::schema::provider::machine::{self as machines, Existing};
 use locket::schema::provider::{Account, Change, Outcome};
-use locket::schema::setting::TOKEN;
-use locket::setting;
-use locket::types;
+use locket::schema::setting::{HOST, TOKEN};
+use locket::schema::{Name, Report, Result};
+use locket::{Declared, setting, types};
+use maker::{Maker, Permit, Things};
 
 use crate::account::Settings;
 use crate::bucket::Stored;
+use crate::client::Client;
 use crate::error::Error;
-use crate::machine::{Locket, Machine};
-use crate::project::{Instances, Project, Stores};
+use crate::machine::{Listed, Locket, Making, State, Step, Wanted};
+use crate::project::{Project, Stores};
 
 mod account;
 mod archive;
 mod auth;
 mod bucket;
 mod client;
-mod disk;
 mod error;
-mod image;
 mod machine;
 mod pool;
 mod project;
 mod settings;
 mod wire;
 
-/// The component, which exports `locket:infrastructure/machine` and `locket:infrastructure/bucket`.
+/// The component: the maker of the projects' machines, and `locket:infrastructure/bucket`.
 struct Component;
 
-impl Machines for Component {
-    async fn plan(
-        account: Account,
-        machines: Vec<machines::Machine>,
-    ) -> std::result::Result<Vec<Change>, types::Error> {
-        let machines = configured(&machines)?;
-        infrastructure::plan::<Instances>(&project(&account)?, &machines).await
+impl run::Guest for Component {
+    async fn run() -> std::result::Result<(), ()> {
+        if setting::<String>(HOST).is_err() {
+            // The command's kernel is no host. It only calls `locket:infrastructure/bucket`.
+            return std::future::pending().await;
+        }
+        let Err(error) = maker::run(GoogleCloud).await;
+        eprintln!("google-cloud stopped: {}", Report::new(&error));
+        Err(())
+    }
+}
+
+impl look::Guest for Component {
+    async fn look(declaration: Vec<u8>) -> Result<Vec<Vec<u8>>> {
+        maker::look(GoogleCloud, declaration).await
+    }
+}
+
+/// The maker of the projects' machines.
+struct GoogleCloud;
+
+impl Maker for GoogleCloud {
+    const NAME: Name = Name::from_static("google-cloud");
+
+    /// A machine may be the database's host.
+    const WAITS: bool = false;
+
+    type Wanted = BTreeMap<String, Wanted>;
+    type State = State;
+    type Step = Step;
+
+    /// Returns the machines that `declared` places in each project, by host.
+    async fn wanted(&self, declared: &Declared) -> Result<BTreeMap<String, Self::Wanted>> {
+        let declaration = &declared.declaration;
+        let projects = declaration.accounts.get(&Self::NAME).into_iter().flatten();
+        let mut wanted: BTreeMap<String, Self::Wanted> = projects
+            .map(|(project, _)| (project.clone(), BTreeMap::new()))
+            .collect();
+        for (host, declared) in &declaration.hosts {
+            let machine = declared.machine.as_ref();
+            let Some(machine) = machine.filter(|machine| machine.provider == Self::NAME) else {
+                continue;
+            };
+            let made = Wanted {
+                platform: declared.platform,
+                settings: infrastructure::settings(
+                    &format!("machine `{host}`"),
+                    &machine.settings,
+                )?,
+                ports: machine.ports.clone(),
+                image: machine.image.clone(),
+            };
+            let project = wanted.entry(machine.place.clone()).or_default();
+            project.insert(host.to_string(), made);
+        }
+        Ok(wanted)
     }
 
-    async fn apply(
-        account: Account,
-        machines: Vec<machines::Machine>,
-        consented: Change,
-    ) -> std::result::Result<Outcome, types::Error> {
-        let machines = configured(&machines)?;
-        let project = project(&account)?;
-        infrastructure::change::<Instances>(&project, &machines, &consented).await
+    async fn find(&self, project: &str, wanted: &Self::Wanted) -> Result<Things<State>> {
+        let listed = Listed::read(&client(project).await?).await?;
+        Ok(machine::found(&listed, &locket()?, wanted.keys()))
     }
 
-    async fn create(
-        account: Account,
-        machines: Vec<machines::Machine>,
-        consented: Change,
-        provision: Provision,
-    ) -> std::result::Result<Outcome, types::Error> {
-        let machines = configured(&machines)?;
-        let project = project(&account)?;
-        infrastructure::apply::<Instances>(&project, &machines, &consented, provision).await
+    fn plan(wanted: &Self::Wanted, found: &Things<State>) -> Vec<maker::Change<Step>> {
+        machine::plan(wanted, found)
     }
 
-    async fn machines(account: Account) -> std::result::Result<Vec<Existing>, types::Error> {
-        Ok(project(&account)?.machines().await?)
+    async fn make(&self, project: &str, step: &Step, _: &Permit) -> Result<()> {
+        let (client, locket) = (client(project).await?, locket()?);
+        let making = Making {
+            client: &client,
+            locket: &locket,
+        };
+        Ok(making.make(step).await?)
     }
+}
+
+/// Returns a client of `project`, as the service account whose key the declaration seals to the component.
+async fn client(project: &str) -> Result<Client> {
+    let key = auth::key(&infrastructure::token().await?)?;
+    Ok(Client::new(project.to_owned(), key))
 }
 
 impl Buckets for Component {
@@ -144,16 +182,6 @@ fn locket() -> Result<Locket> {
 fn project(account: &Account) -> Result<Project> {
     let key = auth::key(&setting::<String>(TOKEN)?)?;
     Ok(Project::new(account.name.clone(), key, locket()?))
-}
-
-/// Returns `machines` with their settings parsed ([`machine::configured`]), as a plan compares
-/// them.
-///
-/// # Errors
-///
-/// Returns the error of the first machine that [`machine::configured`] refuses.
-fn configured(machines: &[machines::Machine]) -> std::result::Result<Vec<Machine>, Error> {
-    machines.iter().map(machine::configured).collect()
 }
 
 /// Returns the project `account`, and what it needs for `buckets`: the Cloud Storage bucket for
@@ -209,6 +237,11 @@ mod bindings {
         world: "locket:google-cloud-component/google-cloud",
         with: {
             "locket:kernel/types@3.0.0": ::locket::types,
+            "locket:kernel/host@3.0.0": ::locket::host,
+            "locket:database/types@3.0.0": ::locket::database::types,
+            "locket:database/read@3.0.0": ::locket::database::read,
+            "locket:database/write@3.0.0": ::locket::database::write,
+            "locket:key/open@3.0.0": ::locket::key::open,
             "locket:infrastructure/types@3.0.0": ::locket::schema::provider::types,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,

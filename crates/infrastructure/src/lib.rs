@@ -25,6 +25,7 @@
 //! A provider sends requests to a vendor's API through [`http`], with a bearer token and JSON
 //! bodies; a request the vendor refused without acting on it is sent again after the vendor's
 //! `Retry-After` or a backoff. Each failure is an [`Error`], transient or not.
+//! [`disk`] is a new machine's disk: its platform's image with its host's credential.
 
 use locket::key;
 use locket::schema::identity::{Id, Locket};
@@ -36,6 +37,7 @@ use serde::de::DeserializeOwned;
 
 pub use crate::error::Error;
 
+pub mod disk;
 mod error;
 pub mod http;
 

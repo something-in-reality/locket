@@ -331,8 +331,6 @@ fn adding_a_host_replaces_no_instance_on_the_other_hosts() {
             let vm = guested().hosts.remove(&VM).expect("the guest");
             locket.hosts.insert(VM, vm);
         });
-        // The Mac's system configures its new guest, which its hypervisor creates when it switches.
-        sim.change(&LAPTOP);
         sim.deploy().await;
         sim.settled().await;
         assert_eq!(runs(&sim, &GUEST), 1);

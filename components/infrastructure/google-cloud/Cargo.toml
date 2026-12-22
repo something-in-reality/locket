@@ -16,13 +16,13 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 locket.workspace = true
 infrastructure.workspace = true
+maker.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_with.workspace = true
 thiserror.workspace = true
 backon.workspace = true
 bytesize.workspace = true
-jiff.workspace = true
 bytes.workspace = true
 http.workspace = true
 url.workspace = true
@@ -33,12 +33,3 @@ flate2.workspace = true
 tar.workspace = true
 wasip3.workspace = true
 wit-bindgen.workspace = true
-# A machine's image, decompressed from the request that creates it.
-ruzstd.workspace = true
-# A credential written on a disk's ESP as the disk passes.
-fatfs.workspace = true
-gpt.workspace = true
-
-[dev-dependencies]
-# The runtime of the tests of an image.
-tokio = { workspace = true, features = ["macros", "rt"] }

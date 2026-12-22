@@ -12,10 +12,10 @@ use manifest::{Bucket, Locket};
 use parking_lot::MutexGuard;
 use schema::provider::{Account, bucket};
 use schema::test::{CLOUD, GUEST};
-use schema::{Hostname, Name, Placement, Site};
+use schema::{Name, Placement, Site};
 use serde_json::{Value, json};
 use tests::vendors::{Cloudflare, Failing, OWNER, PROJECT, Vendor, ZONE};
-use tests::{Builder, Exit, Sim, deploy, diff, each_seed, locket, machine};
+use tests::{Builder, Exit, Sim, configured, deploy, diff, each_seed, locket};
 
 /// Longer than a maker goes without a look at its account.
 const LOOKED: Duration = Duration::from_secs(20 * 60);
@@ -39,18 +39,6 @@ fn accounts(mut locket: Locket) -> Builder {
         accounts.insert(name.to_owned(), settings);
     }
     Sim::builder(locket)
-}
-
-/// Returns the canonical locket with `cloud` in the zone `zone` and a relay, which bucket access
-/// is federated from.
-fn configured(zone: &str) -> Locket {
-    let mut locket = locket();
-    locket.relay = Some(Hostname::from_static("relay.example.org"));
-    let cloud = locket.hosts.get_mut(&CLOUD).expect("cloud");
-    cloud.machine = Some(machine(json!({ "google-cloud": {
-        "account": PROJECT, "zone": zone, "machine-type": "c4a-standard-1",
-    }})));
-    locket
 }
 
 /// The things in the accounts that the locket did not create: a record of the zone, and an
@@ -151,32 +139,6 @@ fn what_someone_changes_of_what_the_files_configure_is_changed_back_without_a_de
         tokio::time::sleep(LOOKED).await;
         assert_eq!(sim.cloudflare().things(), things);
         assert!(sim.github().owner().repositories.contains_key("site"));
-    });
-}
-
-// A deletion that fails after it deletes a machine's instance leaves the machine's other
-// resources: here the address of a host `old` that the files no longer configure.
-#[test]
-fn what_remains_of_a_machine_whose_instance_is_gone_is_deleted_by_the_next_deploy() {
-    each_seed(async || {
-        let sim = accounts(configured("australia-southeast1-b"))
-            .undeclared()
-            .start()
-            .await;
-        sim.deploy().await;
-        let address = sim.google().resource("addresses", "test-cloud").cloned();
-        let mut address = address.expect("the address of cloud's machine");
-        address["name"] = json!("test-old");
-        (sim.google().compute.entry("addresses".to_owned()))
-            .or_default()
-            .insert("test-old".to_owned(), address);
-        let diff = sim.run(diff()).await;
-        let deleted = "- google-cloud acme: machine old remains: address";
-        let planned = diff.text.lines().any(|line| line == deleted);
-        assert!(planned, "{}", diff.text);
-        sim.deploy().await;
-        assert_eq!(sim.google().resource("addresses", "test-old"), None);
-        assert!(sim.google().resource("addresses", "test-cloud").is_some());
     });
 }
 

@@ -11,7 +11,7 @@
 //! - nothing is substituted.
 //!
 //! Each path in a store is realised under each root of the machine: a system's bootspec and
-//! fstab, an app's `component.wasm`, a source's world, or an image's disk.
+//! fstab, an app's `component.wasm`, or a source's world.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -71,8 +71,6 @@ enum Content {
     /// An app's source, containing its world, the `deps/` of its own packages, and
     /// `component.toml`.
     Source(PathBuf),
-    /// The release's image for a platform.
-    Image(Platform),
     /// A derivation.
     Derivation,
 }
@@ -416,7 +414,7 @@ impl Nix {
 
     /// Runs `nix` with `words` on `machine`, where its standard input is `stdin`. The modelled
     /// invocations, each after nix's global options, are `eval --json` on the locket's flake,
-    /// `build --no-link` on a derivation's outputs or on an image, `build --out-link` on a path in
+    /// `build --no-link` on a derivation's outputs, `build --out-link` on a path in
     /// the store, `store sign` of a path's closure with the key on standard input, and `derivation
     /// show`. Any other invocation exits unsuccessfully.
     ///
@@ -558,31 +556,12 @@ impl Nix {
     }
 
     /// Realises `installable` and prints its output, as `nix build --no-link --print-out-paths`
-    /// does. `installable` is either the image of a platform declared by the locket's flake, or
-    /// the outputs of a derivation, as `<derivation>^*` or `^out`.
+    /// does. `installable` is the outputs of a derivation, as `<derivation>^*` or `^out`.
     ///
     /// # Errors
     ///
     /// Returns the error of a file that cannot be written.
     async fn realise(&self, machine: &Name, installable: &str) -> io::Result<Output> {
-        if let Some((flake, attribute)) = installable.split_once('#') {
-            if self.directory != Path::new(flake) {
-                return Ok(unknown(flake));
-            }
-            let platform = (attribute.strip_prefix("packages."))
-                .and_then(|image| image.strip_suffix(".image"))
-                .and_then(|platform| platform.parse().ok());
-            let Some(platform) = platform else {
-                return Ok(unprovided(flake, attribute));
-            };
-            let image = path(&format!("image-{platform}"));
-            self.state
-                .lock()
-                .contents
-                .insert(image.clone(), Content::Image(platform));
-            self.add(machine, [image.clone()])?;
-            return Ok(Output::ok(format!("{image}\n")));
-        }
         let derivation = (installable.strip_suffix("^*"))
             .or_else(|| installable.strip_suffix("^out"))
             .filter(|derivation| derivation.ends_with(".drv"));
@@ -819,11 +798,6 @@ fn realise(state: &State, root: &Path, path: &StorePath) -> io::Result<()> {
                 fs_err::create_dir_all(parent)?;
             }
             symlink(source, &directory)
-        }
-        Some(Content::Image(platform)) => {
-            fs_err::create_dir_all(&directory)?;
-            let disk = crate::vendors::frame(&crate::vendors::disk());
-            fs_err::write(directory.join(format!("base-{platform}.raw.zst")), disk)
         }
         Some(Content::Derivation) => {
             if let Some(parent) = directory.parent() {

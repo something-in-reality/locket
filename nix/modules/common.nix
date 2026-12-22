@@ -167,7 +167,7 @@ in
                     tls = "terminate";
                   };
                 };
-                description = "Each public port the edges serve the hostname on, with how they forward it to the host.";
+                description = "Each public port the edge serves the hostname on, with how it forwards it to the host.";
               };
               certificate = {
                 restartUnits = mkOption {
@@ -209,7 +209,7 @@ in
           certificate.restartUnits = [ "stalwart.service" ];
         };
       };
-      description = "The hostnames the host's modules serve through the edges, by hostname.";
+      description = "The hostnames the host's modules serve through the edge, by hostname.";
     };
 
     proxy = mkOption {
@@ -217,7 +217,7 @@ in
       readOnly = true;
       default = "127.0.0.1:${edge.proxy}";
       defaultText = lib.literalExpression ''"127.0.0.1:<proxy>"'';
-      description = "The address of the edge's proxy for host software, HTTP `CONNECT` and SOCKS5 on the host's loopback, which reaches the internet through an edge for each unit of `egress`.";
+      description = "The address of the edge's proxy for host software, HTTP `CONNECT` and SOCKS5 on the host's loopback, which reaches the internet through the edge for each unit of `egress`.";
     };
 
     egress = mkOption {

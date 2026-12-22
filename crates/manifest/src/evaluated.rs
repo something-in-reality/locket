@@ -3,11 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use schema::declaration::{Built, Forward, Platform};
+use schema::declaration::{self, Built, Digest, Forward, Platform, Ports};
 use schema::dns::Record;
 use schema::edge::Destination;
 use schema::nix::{Derivation, StorePath};
-use schema::provider::machine::Ports;
 use schema::{Hostname, Name};
 use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, serde_as};
@@ -15,6 +14,7 @@ use serde_with::{DisplayFromStr, serde_as};
 use crate::{Definition, Locket, SecretName, UserName};
 
 /// The attribute `locket` of the locket's flake, as `nix eval --json` prints it.
+#[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Printed {
@@ -24,6 +24,30 @@ pub struct Printed {
     pub hosts: BTreeMap<Name, Evaluation>,
     /// Each app's flake input, by the app's name.
     pub apps: BTreeMap<Name, Input>,
+    /// The published image of each platform that has one, by its nix system string.
+    #[serde_as(as = "BTreeMap<DisplayFromStr, _>")]
+    pub images: BTreeMap<Platform, Image>,
+}
+
+/// The published image of a platform, as the locket's release locks it.
+#[serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Image {
+    /// Where it is published.
+    pub url: String,
+    /// Its digest.
+    #[serde_as(as = "DisplayFromStr")]
+    pub hash: Digest,
+}
+
+impl From<&Image> for declaration::Image {
+    fn from(image: &Image) -> declaration::Image {
+        declaration::Image {
+            url: image.url.clone(),
+            digest: image.hash,
+        }
+    }
 }
 
 /// An app's flake input, as `lib.outputs` evaluates it.
@@ -54,7 +78,7 @@ pub struct Evaluation {
     /// The records of the host's `locket.hostnames`, keyed by hostname.
     pub hostnames: BTreeMap<Hostname, Vec<Record>>,
     /// The host's `locket.serve`: each hostname its modules serve, with each public port on which
-    /// the edges serve it and how they forward it.
+    /// the edge serves it and how it forwards it.
     #[serde_as(as = "BTreeMap<_, BTreeMap<DisplayFromStr, _>>")]
     pub serve: BTreeMap<Hostname, BTreeMap<u16, Forward>>,
     /// The host's `locket.egress`: each unit of its software that reaches the internet through
@@ -68,9 +92,6 @@ pub struct Evaluation {
     pub derived: BTreeMap<SecretName, Sealed>,
     /// The host's `locket.buckets`, keyed by name.
     pub buckets: BTreeMap<String, Bucket>,
-    /// The path below the secrets directory at which the host's `nix-darwin` places the
-    /// credential of each of its guests, keyed by the guest.
-    pub credentials: BTreeMap<Name, String>,
     /// The ports the host's own firewall admits from any address.
     pub firewall: Ports,
 }

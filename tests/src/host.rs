@@ -9,7 +9,7 @@ use std::time::Duration;
 use kernel::{Directories, Kernel};
 use schema::Name;
 use schema::declaration::Declaration;
-use simulation::{Hosts, Machine};
+use simulation::{Hosts, Hypervisor, Machine};
 
 /// A host of a simulation. A test can stop, start, reboot and lose its kernel, read and write its
 /// disk, and read the kernel's status.
@@ -65,6 +65,12 @@ impl Host {
     #[must_use]
     pub fn machine(&self) -> Machine {
         self.hosts.machine(&self.name)
+    }
+
+    /// Returns the hypervisor of the host, a Mac.
+    #[must_use]
+    pub fn hypervisor(&self) -> Arc<Hypervisor> {
+        self.hosts.hypervisor(&self.name)
     }
 
     /// Returns the directories in which the host's kernel keeps its files: the root, under which each path on the host lives (`/run/secrets` is
