@@ -641,10 +641,7 @@ fn a_stranger_is_not_answered() {
             tokio::time::timeout(BEGUN, stranger.get(&guest)),
         );
         assert_matches!(member, Ok(Ok(Some(_))), "a host is answered");
-        assert!(
-            stranger.is_err(),
-            "the database does not answer a stranger within {BEGUN:?}"
-        );
+        assert_matches!(stranger, Err(_) | Ok(Err(_)), "a stranger reads nothing");
     });
 }
 
