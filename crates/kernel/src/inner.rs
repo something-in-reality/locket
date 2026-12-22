@@ -1,5 +1,5 @@
 //! [`Inner`]: a kernel's state, and the kernel's single operation: delivering a request from a
-//! principal to a component's export if the declaration admits it.
+//! caller to a component's export if the declaration admits it.
 //!
 //! A kernel runs the components of its [`Assignment`], each acting as itself at the kernel's site
 //! ([`Identity`]), and admits requests by its membership, the declaration it applies. A host's
@@ -21,7 +21,7 @@ use schema::declaration::{Declaration, Envelope, Signed, Source, Unopened};
 use schema::interface::http::{CLIENT as HTTP_CLIENT, HANDLER as HTTP_HANDLER};
 use schema::kernel::{Ended, State, Status};
 use schema::native;
-use schema::{Error, Interface, Name, OPERATOR, Placement, Principal, Result, Site};
+use schema::{Error, Interface, Name, OPERATOR, Placement, Caller, Result, Site};
 use tokio::sync::{Notify, watch};
 
 use crate::assignment::{Assignment, At};
@@ -97,11 +97,11 @@ impl Identity {
         }
     }
 
-    /// Returns the principal the component `component` of this kernel acts as: the component at
+    /// Returns the caller the component `component` of this kernel acts as: the component at
     /// the kernel's site, or, for the operator's kernel's own component `kernel`, the operator.
-    pub(crate) fn principal(&self, component: &Name) -> Principal {
+    pub(crate) fn caller(&self, component: &Name) -> Caller {
         match self {
-            Identity::Host(_) => Principal::Component(Placement {
+            Identity::Host(_) => Caller::Component(Placement {
                 component: component.clone(),
                 site: self.site(),
             }),
@@ -151,14 +151,14 @@ impl Identity {
     }
 }
 
-/// Returns the principal of the component `component` of the operator's kernel: the operator for
+/// Returns the caller of the component `component` of the operator's kernel: the operator for
 /// the kernel's own component, `kernel`, which sends the command's requests, and otherwise the
 /// component at the operator's site.
-fn operators(component: &Name) -> Principal {
+fn operators(component: &Name) -> Caller {
     if *component == native::KERNEL {
-        Principal::Operator
+        Caller::Operator
     } else {
-        Principal::Component(Placement {
+        Caller::Component(Placement {
             component: component.clone(),
             site: Site::Operator,
         })
@@ -547,9 +547,9 @@ impl Inner {
     }
 
     /// Handles `request` from the endpoint `peer`, a member, and returns the response. The
-    /// request's principal is its sender on the host the declaration lists with the peer's key,
+    /// request's caller is its sender on the host the declaration lists with the peer's key,
     /// or, if the peer's key is the locket's key, the sender of the operator's kernel
-    /// ([`Inner::principal`]).
+    /// ([`Inner::caller`]).
     ///
     /// # Errors
     ///
@@ -560,19 +560,19 @@ impl Inner {
         request: Head,
         message: Raw,
     ) -> Result<Raw> {
-        let principal = self.principal(peer, &request.sender);
-        let principal = principal.ok_or(Refused::Stranger(peer))?;
-        self.deliver(principal, request, message).await
+        let caller = self.caller(peer, &request.sender);
+        let caller = caller.ok_or(Refused::Stranger(peer))?;
+        self.deliver(caller, request, message).await
     }
 
-    /// Returns the principal of `component` at the endpoint `peer`, if the peer is a member: the
+    /// Returns the caller of `component` at the endpoint `peer`, if the peer is a member: the
     /// component on the host the declaration lists with the peer's key, or, if the peer's key is
     /// the locket's key, the operator for its component `kernel` and the component at the
     /// operator's site for any other. The only member of a kernel that has no declaration is the
     /// operator's kernel.
-    pub(crate) fn principal(&self, peer: EndpointId, component: &Name) -> Option<Principal> {
+    pub(crate) fn caller(&self, peer: EndpointId, component: &Name) -> Option<Caller> {
         match self.host_of(peer) {
-            Some(host) => Some(Principal::Component(Placement {
+            Some(host) => Some(Caller::Component(Placement {
                 component: component.clone(),
                 site: Site::Host(host),
             })),
@@ -580,19 +580,19 @@ impl Inner {
         }
     }
 
-    /// Admits `request` from `principal`, whose arguments are encoded as `value`, if the principal
+    /// Admits `request` from `caller`, whose arguments are encoded as `value`, if the caller
     /// is the operator, the command, or if the applied declaration connects it for the call.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Retry`] if the kernel has no declaration to admit the request by, and
     /// [`Error::Reject`] if the request is not admitted.
-    fn admit(&self, principal: &Principal, request: &Head, value: &[u8]) -> Result<()> {
+    fn admit(&self, caller: &Caller, request: &Head, value: &[u8]) -> Result<()> {
         let declaration = self.declaration();
         let (target, interface) = (&request.target, &request.interface);
         Ok(refused::admit(
             declaration.as_deref(),
-            principal,
+            caller,
             target,
             interface,
             refused::name(value),
@@ -621,11 +621,11 @@ impl Inner {
             sender: sender.clone(),
             interface: interface.clone(),
         })?;
-        let principal = self.identity.principal(sender);
-        if principal != Principal::Operator {
+        let caller = self.identity.caller(sender);
+        if caller != Caller::Operator {
             let connections = &assignment.components[sender].instance.connections;
             let admitted = connections.admits(interface, target, refused::name(&message.value));
-            admitted.map_err(|refused| Refused::Denied { principal, refused })?;
+            admitted.map_err(|refused| Refused::Denied { caller, refused })?;
         }
         if target == sender {
             return Ok((target.clone(), Some(self.peer(sender, message)?)));
@@ -669,8 +669,8 @@ impl Inner {
         message: Raw,
     ) -> Result<Raw> {
         let Some(host) = host.filter(|host| self.identity.host() != Some(*host)) else {
-            let principal = self.identity.principal(&request.sender);
-            return self.deliver(principal, request, message).await;
+            let caller = self.identity.caller(&request.sender);
+            return self.deliver(caller, request, message).await;
         };
         let declaration = self.declaration();
         let Some(peer) = self.identity.peer(declaration.as_deref(), host) else {
@@ -682,20 +682,20 @@ impl Inner {
         wire::call(&self.endpoint, peer, request, message).await
     }
 
-    /// Delivers `message` from `principal` as `request` to its target on this kernel, if the
+    /// Delivers `message` from `caller` as `request` to its target on this kernel, if the
     /// declaration admits it: to the kernel's own interface, to the native component registered
     /// under the target's name, or to the export of the target's instance.
-    async fn deliver(&self, principal: Principal, request: Head, message: Raw) -> Result<Raw> {
+    async fn deliver(&self, caller: Caller, request: Head, message: Raw) -> Result<Raw> {
         if self.stopped.load(Ordering::SeqCst) {
             return Err(Refused::Stopped.into());
         }
-        self.admit(&principal, &request, &message.value)?;
+        self.admit(&caller, &request, &message.value)?;
         if request.target == native::KERNEL {
             return crate::own::handle(self, &request, message).await;
         }
         if let Some(native) = self.natives.get(&request.target) {
             let (interface, function) = (&request.interface, &request.function);
-            return native.handle(principal, interface, function, message).await;
+            return native.handle(caller, interface, function, message).await;
         }
         let jobs = self.jobs(&request.target, &request.interface)?;
         if request.interface == HTTP_HANDLER {
@@ -983,7 +983,7 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         let head = (kernel.inner).head(native::KERNEL, SITE, EXPORT, "call");
         let answered = (kernel.inner)
-            .deliver(Principal::Operator, head, Raw::from(Vec::new()))
+            .deliver(Caller::Operator, head, Raw::from(Vec::new()))
             .await;
         assert_matches!(answered, Err(Error::Retry(_)));
     }

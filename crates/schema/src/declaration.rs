@@ -11,7 +11,7 @@
 //!
 //! A component's [`World`] lists the interfaces it imports and exports, and its [`Connections`]
 //! the component that answers each import, with the names it may be called with. Every kernel
-//! decides by [`Declaration::admits`] alone whether a principal may make a call.
+//! decides by [`Declaration::admits`] alone whether a caller may make a call.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -26,7 +26,7 @@ use crate::connection::{Connections, Refused};
 use crate::database::{Hash, Put};
 use crate::edge::Destination;
 use crate::{
-    Event, Hostname, Interface, Name, ParseError, Principal, Result, Retention, Site, TopicName,
+    Event, Hostname, Interface, Name, ParseError, Caller, Result, Retention, Site, TopicName,
     nix,
 };
 
@@ -668,7 +668,7 @@ impl Declaration {
             .filter(move |built| seen.insert(&built.path))
     }
 
-    /// Checks a call by `principal` of `interface` of the component `target`, with `name` as its
+    /// Checks a call by `caller` of `interface` of the component `target`, with `name` as its
     /// first argument if that is a string.
     ///
     /// The operator, the command, may make any call. A component may make it if the declaration
@@ -680,12 +680,12 @@ impl Declaration {
     /// Returns [`Refused`] for any other call.
     pub fn admits(
         &self,
-        principal: &Principal,
+        caller: &Caller,
         target: &Name,
         interface: &Interface,
         name: Option<&str>,
     ) -> Result<(), Refused> {
-        let Principal::Component(placement) = principal else {
+        let Caller::Component(placement) = caller else {
             return Ok(());
         };
         let caller = self.components.get(&placement.component);
@@ -778,20 +778,20 @@ pub fn retention() -> [(TopicName, Retention); 6] {
     own().map(|own| (own.topic, own.retention))
 }
 
-/// Returns whether `topic` takes `put` from `principal`, whose connections admit writing to the
+/// Returns whether `topic` takes `put` from `caller`, whose connections admit writing to the
 /// topic. For one of locket's own topics, a value must be the topic's event and the key that
 /// event's key. The operator may write any key. A component may write a key that parses as the
 /// event's; in a topic keyed by host, only one that is its own host's name, or begins with it and
 /// `/`, so a component at the operator's site none. Any other topic takes every put.
-pub fn takes<B>(principal: &Principal, topic: &TopicName, put: &Put<B>) -> bool {
+pub fn takes<B>(caller: &Caller, topic: &TopicName, put: &Put<B>) -> bool {
     let mut own = own().into_iter();
     let Some(own) = own.find(|own| own.topic == *topic) else {
         return true;
     };
     let (key, value) = (put.key.as_deref(), put.value.as_deref());
-    let writes = |key: &str| match principal {
-        Principal::Operator => true,
-        Principal::Component(placement) => {
+    let writes = |key: &str| match caller {
+        Caller::Operator => true,
+        Caller::Component(placement) => {
             own.key.is_some_and(|parses| parses(key))
                 && (!own.hosted || hosts(&placement.site, key))
         }
@@ -1087,8 +1087,8 @@ mod tests {
         let site = declaration.components.get_mut(&SITE).expect("the app");
         site.instance.connections = Connections::default().with(read.clone(), DATABASE, [notes]);
         let admits = |component: Name, site: Site, target: &Name, name| {
-            let principal = Principal::Component(Placement { component, site });
-            declaration.admits(&principal, target, read, Some(name))
+            let caller = Caller::Component(Placement { component, site });
+            declaration.admits(&caller, target, read, Some(name))
         };
         let on = Site::Host;
         assert_eq!(admits(SITE, on(CLOUD), &DATABASE, "notes.note.v1"), Ok(()));
@@ -1117,7 +1117,7 @@ mod tests {
             for interface in world.imports.iter().chain(&world.exports) {
                 for name in [None, Some("locket.switch.v4")] {
                     let admitted =
-                        declaration.admits(&Principal::Operator, target, interface, name);
+                        declaration.admits(&Caller::Operator, target, interface, name);
                     assert_eq!(admitted, Ok(()));
                 }
             }
@@ -1169,8 +1169,8 @@ mod tests {
     }
 
     /// Returns the component `kernel` on `host`.
-    fn kernel(host: &Name) -> Principal {
-        Principal::Component(Placement {
+    fn kernel(host: &Name) -> Caller {
+        Caller::Component(Placement {
             component: KERNEL,
             site: Site::Host(host.clone()),
         })
@@ -1255,16 +1255,16 @@ mod tests {
             name: crate::test::HOSTNAME,
             chain: String::new(),
         });
-        for principal in [kernel(&CLOUD), kernel(&LAPTOP), at_operators_site()] {
-            assert!(takes(&principal, &Build::TOPIC, &build), "{principal}");
-            let taken = takes(&principal, &Certificate::TOPIC, &certificate);
-            assert!(taken, "{principal}");
+        for caller in [kernel(&CLOUD), kernel(&LAPTOP), at_operators_site()] {
+            assert!(takes(&caller, &Build::TOPIC, &build), "{caller}");
+            let taken = takes(&caller, &Certificate::TOPIC, &certificate);
+            assert!(taken, "{caller}");
         }
     }
 
     /// Returns the component `kernel` as if it ran at the operator's site.
-    fn at_operators_site() -> Principal {
-        Principal::Component(Placement {
+    fn at_operators_site() -> Caller {
+        Caller::Component(Placement {
             component: KERNEL,
             site: Site::Operator,
         })
@@ -1293,9 +1293,9 @@ mod tests {
         let guest = crate::encode(&crate::test::status(&declaration, &GUEST));
         let Signed { envelope, .. } = Envelope::seal(&declaration, &canonical());
         let envelope = crate::encode(&envelope);
-        for principal in [kernel(&GUEST), Principal::Operator] {
+        for caller in [kernel(&GUEST), Caller::Operator] {
             let honest = put(Some("guest"), Some(guest.clone()));
-            assert!(takes(&principal, &Status::TOPIC, &honest), "{principal}");
+            assert!(takes(&caller, &Status::TOPIC, &honest), "{caller}");
             for (topic, refused) in [
                 (Status::TOPIC, put(Some("cloud"), Some(guest.clone()))),
                 (Status::TOPIC, put(Some("guest"), Some(vec![0xff]))),
@@ -1303,21 +1303,21 @@ mod tests {
                 (Envelope::TOPIC, put(Some("guest"), Some(envelope.clone()))),
             ] {
                 assert!(
-                    !takes(&principal, &topic, &refused),
-                    "{principal}: `{:?}` of `{topic}`",
+                    !takes(&caller, &topic, &refused),
+                    "{caller}: `{:?}` of `{topic}`",
                     refused.key,
                 );
             }
         }
         let published = put(None, Some(envelope));
-        assert!(takes(&Principal::Operator, &Envelope::TOPIC, &published));
+        assert!(takes(&Caller::Operator, &Envelope::TOPIC, &published));
     }
 
     #[test]
     fn the_operator_writes_any_key_and_a_component_any_key_of_a_topic_not_lockets() {
         let notes = TopicName::from_static("site.notes.v1");
         for (topic, key) in [(Status::TOPIC, "guest"), (Build::TOPIC, "anything")] {
-            assert!(takes(&Principal::Operator, &topic, &put(Some(key), None)));
+            assert!(takes(&Caller::Operator, &topic, &put(Some(key), None)));
         }
         let note = put(Some("cloud"), Some(vec![1]));
         assert!(takes(&kernel(&GUEST), &notes, &note));
@@ -1329,7 +1329,7 @@ mod tests {
         let guest = crate::encode(&crate::test::status(&declaration, &GUEST));
         let status = put(Some("guest"), Some(guest));
         assert!(!takes(&at_operators_site(), &Status::TOPIC, &status));
-        assert!(takes(&Principal::Operator, &Status::TOPIC, &status));
+        assert!(takes(&Caller::Operator, &Status::TOPIC, &status));
     }
 
     #[test]

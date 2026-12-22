@@ -12,7 +12,7 @@
 //! [`Machine`], the vendors' APIs ([`vendors`]) and the ACME directory ([`acme`]). A test changes
 //! a stand-in's state and inspects what was done; it does not install any program.
 //!
-//! A test sends requests as a principal ([`Sim::operator`], [`Sim::component`],
+//! A test sends requests as a caller ([`Sim::operator`], [`Sim::component`],
 //! [`Sim::stranger`]), acts on a host as its machine ([`Sim::host`]), and reads the database
 //! ([`Sim::records`], [`Sim::table`], [`Sim::ended`]).
 //!
@@ -64,7 +64,7 @@ use schema::database::{Database as _, Pages, Position, Put, Record, Start, Topic
 use schema::declaration::{Built, Declaration, Envelope, Platform, Signed};
 use schema::kernel::{Declare, State, Status};
 use schema::nix::{Attempt, Build, Switch};
-use schema::{Event, Hostname, Name, Placement, Principal, Site, TopicName};
+use schema::{Event, Hostname, Name, Placement, Caller, Site, TopicName};
 use schema::{Request, native};
 use simulation::acme::{Directory, First};
 use simulation::client::Trusted;
@@ -794,7 +794,7 @@ impl fmt::Debug for Sim {
     }
 }
 
-/// A principal in a simulation that sends requests to the locket: the operator
+/// A caller in a simulation that sends requests to the locket: the operator
 /// ([`Sim::operator`]), a component on its host ([`Sim::component`]), or a stranger
 /// ([`Sim::stranger`]). It sends from its own kernel, which identifies it to the receiving kernel.
 #[derive(Debug, Clone)]
@@ -1444,11 +1444,11 @@ impl Sim {
         if *site == schema::OPERATOR {
             let database = self.operator.database(&native::KERNEL);
             return (
-                Principal::Operator,
+                Caller::Operator,
                 Box::new(move || Some(database.clone())),
             );
         }
-        let author = Principal::Component(Placement {
+        let author = Caller::Component(Placement {
             component: component.clone(),
             site: Site::Host(site.clone()),
         });
@@ -1554,8 +1554,8 @@ impl Sim {
     }
 
     /// Starts the kernel of a machine that has the locket's key but whose host the declaration
-    /// does not list, gives it the running declaration, and returns the kernel as a principal.
-    /// This principal is a stranger, not a member, and each host it connects to rejects the
+    /// does not list, gives it the running declaration, and returns the kernel as a caller.
+    /// This caller is a stranger, not a member, and each host it connects to rejects the
     /// connection.
     ///
     /// # Panics

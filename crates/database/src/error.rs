@@ -4,7 +4,7 @@
 use std::io;
 
 use schema::database::Position;
-use schema::{Interface, Principal, TopicName, Transient};
+use schema::{Interface, Caller, TopicName, Transient};
 
 use crate::admit::Invalid;
 
@@ -25,7 +25,7 @@ pub(crate) enum Error {
         /// The topic.
         topic: TopicName,
         /// The writer.
-        by: Principal,
+        by: Caller,
     },
     /// The read begins after a position that this database never gave, as one does after the
     /// database is restored from an older copy.

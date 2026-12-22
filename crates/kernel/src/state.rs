@@ -1,5 +1,5 @@
 //! The resources an instance of a component can access: its store's [`State`], built from its
-//! connections and naming its principal, and the linker for its imports.
+//! connections and naming its caller, and the linker for its imports.
 
 use std::fmt;
 use std::io;
@@ -13,7 +13,7 @@ use schema::connection::{Connections, ROOT, STATE};
 use schema::declaration::Instance;
 use schema::interface::filesystem::PREOPENS;
 use schema::interface::sockets::{IP_NAME_LOOKUP, TYPES};
-use schema::{Interface, Name, Principal, native};
+use schema::{Interface, Name, Caller, native};
 use tokio::io::AsyncWrite;
 use wasmtime::component::{Linker, ResourceTable};
 use wasmtime::{ResourceLimiter, bail, format_err};
@@ -31,7 +31,7 @@ use crate::sockets::{self, Network};
 use crate::{Output, engine, link, names, proc, web};
 
 /// The contents of an instance's store: its WASI context, limited by its connections; the table
-/// that contains its resources; and its principal, as whom it is refused.
+/// that contains its resources; and its caller, as whom it is refused.
 pub(crate) struct State {
     wasi: WasiCtx,
     pub(crate) table: ResourceTable,
@@ -41,8 +41,8 @@ pub(crate) struct State {
     /// What `locket:kernel/apps` sends a request to an app through.
     pub(crate) apps: web::Apps,
     config: WasiConfigVariables,
-    /// The principal of the instance's requests.
-    principal: Principal,
+    /// The caller of the instance's requests.
+    caller: Caller,
     /// What the instance is connected to, from the declaration it was created from.
     connections: Connections,
     /// The signer of `locket:key`: the component's keys.
@@ -134,7 +134,7 @@ impl State {
                 inner: Arc::downgrade(inner),
             },
             config: crate::setting::variables(&inner.identity, instance, state.as_deref()),
-            principal: inner.identity.principal(name),
+            caller: inner.identity.caller(name),
             signer: Signer::of(inner, name),
             proc: inner.proc.clone(),
             network: inner.network.clone(),
@@ -163,8 +163,8 @@ impl State {
     ) -> schema::Result<()> {
         let admitted = self.connections.admits(interface, target, name);
         admitted.map_err(|refused| {
-            let principal = self.principal.clone();
-            Refused::Denied { principal, refused }.into()
+            let caller = self.caller.clone();
+            Refused::Denied { caller, refused }.into()
         })
     }
 

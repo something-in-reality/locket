@@ -15,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use futures::future::BoxFuture;
 use schema::declaration::Declaration;
-use schema::{Interface, Name, Principal, Site};
+use schema::{Interface, Name, Caller, Site};
 use tokio::sync::watch;
 use wasmtime_wasi::HostWallClock;
 
@@ -33,7 +33,7 @@ pub trait Native: Any + Send + Sync {
     /// and the kernel admitted, and returns the response.
     fn handle(
         &self,
-        from: Principal,
+        from: Caller,
         interface: &Interface,
         function: &str,
         message: Message,
@@ -155,13 +155,13 @@ mod tests {
     /// sent it.
     #[derive(Default)]
     struct Echo {
-        handled: Mutex<Vec<(Principal, Interface, String)>>,
+        handled: Mutex<Vec<(Caller, Interface, String)>>,
     }
 
     impl Native for Echo {
         fn handle(
             &self,
-            from: Principal,
+            from: Caller,
             interface: &Interface,
             function: &str,
             message: Message,
@@ -227,7 +227,7 @@ mod tests {
     impl Native for Panicking {
         fn handle(
             &self,
-            _: Principal,
+            _: Caller,
             _: &Interface,
             _: &str,
             _: Message,
@@ -303,7 +303,7 @@ mod tests {
             let native = kernels[host].native::<Echo>(&echo()).expect("registered");
             native.handled.lock().clone()
         };
-        let from = Principal::Component(schema::Placement {
+        let from = Caller::Component(schema::Placement {
             component: caller(),
             site: Site::Host(CLOUD),
         });

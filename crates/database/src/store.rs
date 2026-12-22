@@ -28,7 +28,7 @@ use std::sync::Arc;
 use kernel::blocking;
 use parking_lot::{Mutex, RwLock};
 use schema::database::{Conflict, Expected, File, Hash, Page, Position, Put, Record, Start};
-use schema::{Principal, Retention, TopicName};
+use schema::{Caller, Retention, TopicName};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -86,7 +86,7 @@ impl Head {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Batch {
     topic: TopicName,
-    by: Principal,
+    by: Caller,
     /// In milliseconds since the Unix epoch.
     time: u64,
     cause: Option<Position>,
@@ -298,7 +298,7 @@ impl Store {
     /// again.
     pub(crate) fn append(
         &self,
-        by: Principal,
+        by: Caller,
         time: u64,
         topic: &TopicName,
         puts: Vec<Put>,
@@ -392,7 +392,7 @@ impl Store {
     /// Returns the disk's error, before which events may have been deleted.
     pub(crate) fn retain(
         &self,
-        by: &Principal,
+        by: &Caller,
         time: u64,
         retention: impl Fn(&TopicName) -> Retention,
     ) -> Result<(), Error> {
@@ -711,12 +711,12 @@ mod tests {
 
     /// Appends `puts` to [`NOTES`] as the operator, at time 1000.
     fn append(store: &Store, puts: Vec<Put>) -> Result<Appended, Error> {
-        store.append(Principal::Operator, 1000, &NOTES, puts, None)
+        store.append(Caller::Operator, 1000, &NOTES, puts, None)
     }
 
     /// Applies the retention `retention` to `store` at time 1000.
     fn retain(store: &Store, retention: Retention) -> Result<(), Error> {
-        store.retain(&Principal::Operator, 1000, |_| retention)
+        store.retain(&Caller::Operator, 1000, |_| retention)
     }
 
     /// Returns each value that the store in `directory`, opened, holds of [`NOTES`], in order.
@@ -873,7 +873,7 @@ mod tests {
             ..note("a", [1])
         };
         let cause = Some(Position::from(7));
-        let appended = store.append(Principal::Operator, 1000, &NOTES, vec![put], cause);
+        let appended = store.append(Caller::Operator, 1000, &NOTES, vec![put], cause);
         assert_matches!(appended, Ok(Ok(_)));
         let file = fs::read(directory.path().join("events")).expect("the file");
         // A change of this is a new `FORMAT`.

@@ -388,7 +388,7 @@ mod tests {
     use futures::executor::block_on;
 
     use super::*;
-    use crate::Principal;
+    use crate::Caller;
     use crate::kernel::Status;
     use crate::test::{CLOUD, GUEST, declaration, status};
 
@@ -450,7 +450,7 @@ mod tests {
                     key: put.key,
                     value: put.value,
                     file: None,
-                    by: Principal::Operator,
+                    by: Caller::Operator,
                     time: 0,
                     cause,
                 });

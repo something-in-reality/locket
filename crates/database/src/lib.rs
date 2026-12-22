@@ -34,7 +34,7 @@ use parking_lot::Mutex;
 use schema::database::{Append, File, Next, Page, Position, Put, ReadFile, Start};
 use schema::declaration::Declaration;
 use schema::kernel::{Ended, State};
-use schema::{Interface, Name, Placement, Principal, Request, Retention, Site, TopicName, native};
+use schema::{Interface, Name, Placement, Caller, Request, Retention, Site, TopicName, native};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -131,7 +131,7 @@ impl Database {
 impl kernel::Native for Database {
     fn handle(
         &self,
-        from: Principal,
+        from: Caller,
         interface: &Interface,
         function: &str,
         message: Message,
@@ -162,7 +162,7 @@ impl Shared {
     /// for its topic.
     async fn answer(
         &self,
-        by: Principal,
+        by: Caller,
         interface: Interface,
         function: String,
         message: Message,
@@ -214,7 +214,7 @@ impl Shared {
     /// errors of [`admit::append`], [`Files::stage`] and [`Store::append`].
     async fn append(
         &self,
-        by: Principal,
+        by: Caller,
         topic: &TopicName,
         puts: Vec<Put<Contents>>,
         cause: Option<Position>,
@@ -390,7 +390,7 @@ impl Shared {
                 Arc::new(Open::new(directory, self.now())?)
             }
         };
-        let by = Principal::Component(Placement {
+        let by = Caller::Component(Placement {
             component: native::DATABASE,
             site: Site::Host(host.clone()),
         });
@@ -427,7 +427,7 @@ mod tests {
     use futures::stream;
     use parking_lot::Mutex;
     use schema::database::{Hash, Put, Record, Start};
-    use schema::{Principal, Retention, TopicName};
+    use schema::{Caller, Retention, TopicName};
 
     use super::Open;
 
@@ -477,13 +477,13 @@ mod tests {
             let append = |topic: TopicName, put| {
                 let appended = open
                     .store
-                    .append(Principal::Operator, 0, &topic, vec![put], None);
+                    .append(Caller::Operator, 0, &topic, vec![put], None);
                 appended.expect("appended").expect("no conflict");
             };
             append(NOTES, put(note.clone().into_bytes(), Some(file)));
             acknowledged.lock().push(note);
             append(FILLER, put(vec![0; 300 << 10], None));
-            let retained = open.store.retain(&Principal::Operator, 0, retention);
+            let retained = open.store.retain(&Caller::Operator, 0, retention);
             retained.expect("retained");
             thread::sleep(Duration::from_millis(2));
         }

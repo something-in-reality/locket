@@ -289,7 +289,7 @@ mod tests {
     impl crate::Native for Published {
         fn handle(
             &self,
-            _: schema::Principal,
+            _: schema::Caller,
             _: &schema::Interface,
             function: &str,
             _: Message,
@@ -305,7 +305,7 @@ mod tests {
                             hash: Hash::of(&body),
                             size: u64::try_from(body.len()).expect("a file's size fits a u64"),
                         }),
-                        by: schema::Principal::Operator,
+                        by: schema::Caller::Operator,
                         time: 0,
                         cause: None,
                     };

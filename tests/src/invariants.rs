@@ -13,7 +13,7 @@ use std::time::Duration;
 use schema::database::Record;
 use schema::kernel::State;
 use schema::nix::{StorePath, Switch};
-use schema::{Name, Principal};
+use schema::{Name, Caller};
 use simulation::{Applied, Line};
 
 /// A rule that every simulation keeps, whatever its test does.
@@ -233,7 +233,7 @@ mod tests {
             key: Some(GUEST.to_string()),
             value: Some(schema::encode(&switch)),
             file: None,
-            by: Principal::Operator,
+            by: Caller::Operator,
             time,
             cause: None,
         }

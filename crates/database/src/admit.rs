@@ -3,7 +3,7 @@
 
 use schema::database::{BATCH, KEY, Put, VALUE};
 use schema::declaration::takes;
-use schema::{Principal, TopicName};
+use schema::{Caller, TopicName};
 
 use crate::error::Error;
 
@@ -36,7 +36,7 @@ pub(crate) enum Invalid {
 ///
 /// Returns [`Error::Invalid`] for a batch past a limit or a removal with a file, and
 /// [`Error::Untaken`] for a key or value that the topic does not take from the writer ([`takes`]).
-pub(crate) fn append<B>(by: &Principal, topic: &TopicName, batch: &[Put<B>]) -> Result<(), Error> {
+pub(crate) fn append<B>(by: &Caller, topic: &TopicName, batch: &[Put<B>]) -> Result<(), Error> {
     if batch.is_empty() || batch.len() > BATCH {
         return Err(Invalid::Puts.into());
     }
@@ -103,17 +103,17 @@ mod tests {
             (vec![large], Invalid::Value),
             (vec![note(None, Some(()))], Invalid::Removal),
         ] {
-            let refused = append(&Principal::Operator, &NOTES, &batch);
+            let refused = append(&Caller::Operator, &NOTES, &batch);
             assert_matches!(refused, Err(Error::Invalid(found)) if found == invalid);
         }
         let batch = [valued(), note(None, None)];
-        assert_matches!(append(&Principal::Operator, &NOTES, &batch), Ok(()));
+        assert_matches!(append(&Caller::Operator, &NOTES, &batch), Ok(()));
     }
 
     #[test]
     fn a_host_writes_only_its_own_status() {
         let kernel = |host: Name| {
-            Principal::Component(Placement {
+            Caller::Component(Placement {
                 component: native::KERNEL,
                 site: Site::Host(host),
             })

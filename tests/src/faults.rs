@@ -15,7 +15,7 @@ use parking_lot::Mutex;
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use schema::database::{Database as _, Put, Record};
-use schema::{Name, OPERATOR, Principal, TopicName};
+use schema::{Name, OPERATOR, Caller, TopicName};
 use simulation::Hosts;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -337,12 +337,12 @@ fn database(hosts: &Hosts) -> Option<Name> {
 
 /// The author that appends from a site, and what returns the database it appends through before
 /// each append, if any.
-pub(crate) type Appender = (Principal, Box<dyn Fn() -> Option<Database> + Send>);
+pub(crate) type Appender = (Caller, Box<dyn Fn() -> Option<Database> + Send>);
 
 /// Appends the numbers from 0 on to a topic from one site, one every 100 ms, while a scenario runs,
 /// and records each acknowledged append.
 pub struct Ledger {
-    author: Principal,
+    author: Caller,
     acknowledged: Arc<Mutex<Vec<u64>>>,
     _appending: AbortOnDropHandle<()>,
 }
@@ -410,7 +410,7 @@ impl std::fmt::Debug for Ledger {
 /// The numbers of a stopped [`Ledger`] that the database acknowledged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Acknowledged {
-    author: Principal,
+    author: Caller,
     /// Each acknowledged number, in the order of their appends.
     pub counts: Vec<u64>,
 }

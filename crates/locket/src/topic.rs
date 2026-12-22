@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBuilder};
 use schema::database::{Conflict, Expected, File, Hash, Page, Position, Put, Record, Start};
-use schema::{Placement, Principal, Site, TopicName};
+use schema::{Placement, Caller, Site, TopicName};
 use wit_bindgen::{FutureReader, FutureWriter, StreamReader, StreamWriter};
 
 use crate::bindings::{wit_future, wit_stream};
@@ -227,14 +227,14 @@ fn page_of(page: read::Page) -> schema::Result<Page> {
 /// range.
 fn record_of(event: types::Event) -> schema::Result<Record> {
     let by = match event.by {
-        types::Caller::Component(placement) => Principal::Component(Placement {
+        types::Caller::Component(placement) => Caller::Component(Placement {
             component: placement.component.parse()?,
             site: match placement.site {
                 types::Site::Host(host) => Site::Host(host.parse()?),
                 types::Site::Operator => Site::Operator,
             },
         }),
-        types::Caller::Operator => Principal::Operator,
+        types::Caller::Operator => Caller::Operator,
     };
     let file = match event.file {
         Some(file) => Some(File {
@@ -288,7 +288,7 @@ mod tests {
             key: None,
             value: None,
             file: Some(File { hash, size: 1 }),
-            by: Principal::Operator,
+            by: Caller::Operator,
             time: 2250,
             cause: Some(Position::from(2)),
         };

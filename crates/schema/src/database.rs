@@ -26,7 +26,7 @@ use postcard_schema::Schema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::{ParseError, Principal, Result, TopicName, Transient};
+use crate::{ParseError, Caller, Result, TopicName, Transient};
 
 mod topic;
 
@@ -240,7 +240,7 @@ pub struct Record<V = Vec<u8>> {
     /// The event's file, if it has one.
     pub file: Option<File>,
     /// Who wrote the event, as named by the kernel.
-    pub by: Principal,
+    pub by: Caller,
     /// The database's time in milliseconds since the Unix epoch, never less than that of the
     /// event before.
     #[serde(with = "instant")]
@@ -568,7 +568,7 @@ mod tests {
             key: Some(host.to_string()),
             value,
             file: None,
-            by: Principal::Operator,
+            by: Caller::Operator,
             time: 0,
             cause: None,
         }

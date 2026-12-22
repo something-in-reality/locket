@@ -23,7 +23,7 @@ use schema::kernel::{Status, host as reported};
 use schema::native;
 use schema::nix::{Build, BuildError, BuildStage, Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, HOSTNAME};
-use schema::{Error, Event as _, Interface, Name, OPERATOR, Placement, Principal, Site, TopicName};
+use schema::{Error, Event as _, Interface, Name, OPERATOR, Placement, Caller, Site, TopicName};
 use tests::guests::probe::bindings::test::probe::probe as guest;
 use tests::guests::probe::{Append, File as ReadFile};
 use tests::{Reached, Sim, app, each_seed, host, kernel, locket, placed, probing, with_apps};
@@ -379,7 +379,7 @@ fn a_batch_is_appended_whole_or_not_at_all() {
 /// Returns whether `error` is that `caller` is not connected to the database for a call of
 /// `interface`.
 fn withheld(error: &Error, caller: &Placement, interface: &Interface) -> bool {
-    let caller = Principal::Component(caller.clone());
+    let caller = Caller::Component(caller.clone());
     let unconnected = format!("`{interface}` is not connected to `database`");
     let Error::Reject(reason) = error else {
         return false;
@@ -505,7 +505,7 @@ fn an_event_says_who_wrote_it_when_and_what_caused_it() {
         let appended = database.append(&NOTES, vec![keyless], Some(cause)).await;
         assert_matches!(appended, Ok(Ok(_)));
         let records = sim.records(&NOTES).await;
-        let writer = Principal::Component(writer);
+        let writer = Caller::Component(writer);
         let said = |record: &Record| (record.key.clone(), record.by.clone(), record.cause);
         let said: Vec<_> = records.iter().map(said).collect();
         let expected = [
@@ -726,7 +726,7 @@ async fn write(sim: &Sim, by: &Placement, topic: &TopicName, put: &Put<()>) -> s
 /// Returns whether `written` is refused because `topic` does not take the event from `by`, which is
 /// connected to write it.
 fn untaken(written: &schema::Result<()>, by: &Placement, topic: &TopicName) -> bool {
-    let by = Principal::Component(by.clone());
+    let by = Caller::Component(by.clone());
     let refused = format!("`{topic}` does not take this event from {by}");
     matches!(written, Err(Error::Reject(reason)) if reason.contains(&refused))
 }

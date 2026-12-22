@@ -19,7 +19,7 @@ use schema::declaration::Declaration;
 use schema::interface::{filesystem, kernel};
 use schema::native::KERNEL;
 use schema::test::GUEST;
-use schema::{Hostname, Name, Placement, Principal};
+use schema::{Hostname, Name, Placement, Caller};
 use serde_json::json;
 use tests::guests::probe::bindings::wasi::filesystem::types::ErrorCode as FilesystemError;
 use tests::guests::probe::bindings::wasi::http::types::ErrorCode as HttpError;
@@ -283,7 +283,7 @@ fn a_token_carries_the_callers_principal_for_each_audience_it_is_connected_for()
         let operator = sim.operator();
         let key = seed(&sim, &probe).p256_key();
         let guest = sim.host(&GUEST);
-        let subject = Principal::Component(probe.clone()).to_string();
+        let subject = Caller::Component(probe.clone()).to_string();
         for audience in [AUDIENCE, "https://other.example.org"] {
             let token = Token {
                 audience: audience.to_owned(),
