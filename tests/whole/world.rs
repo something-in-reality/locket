@@ -643,6 +643,7 @@ impl World {
             database::cut::succeed();
             let directory = self.database(host);
             let left = self.directory.path().join("left");
+            drop(std::fs::remove_dir_all(&left));
             database::cut::power(&directory, &left);
             tear(&directory.join("events"), &left.join("events"), torn);
             replace(&left, &directory);
@@ -927,7 +928,7 @@ fn tear(whole: &Path, left: &Path, torn: u8) {
     }
 }
 
-/// Replaces the directory `to` with a copy of `from`.
+/// Replaces the database's directory `to` with a copy of `from`.
 fn replace(from: &Path, to: &Path) {
     drop(std::fs::remove_dir_all(to));
     std::fs::create_dir_all(to).expect("a directory");
@@ -936,6 +937,7 @@ fn replace(from: &Path, to: &Path) {
         std::fs::create_dir_all(file.parent().expect("a directory")).expect("a directory");
         std::fs::copy(&path, &file).expect("copied");
     }
+    database::cut::record_from(to);
 }
 
 /// Returns each file below `directory`, in order.

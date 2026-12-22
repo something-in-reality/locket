@@ -81,6 +81,31 @@ pub mod cut {
         RECORDS.set(true);
     }
 
+    /// [Records](record) from now on, where `directory` was just written from outside and is on the disk
+    /// as it is. Its files have other inodes than before, and what is recorded goes by them.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a file cannot be read.
+    pub fn record_from(directory: &Path) {
+        record();
+        written(directory).expect("read");
+    }
+
+    /// Records the names in `directory` and below it, and the bytes of each file.
+    fn written(directory: &Path) -> io::Result<()> {
+        listed(directory)?;
+        for entry in fs::read_dir(directory)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                written(&path)?;
+            } else {
+                synced(&File::open(path)?)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Makes the step after the next `steps` on this thread fail, and each after it.
     pub fn fail(steps: usize) {
         FAILS.set(Some(steps));
