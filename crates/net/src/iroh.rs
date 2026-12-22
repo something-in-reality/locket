@@ -1,6 +1,6 @@
 //! [`Iroh`], an endpoint on iroh. [`schema::wire`] says how messages and their streams cross it.
 //!
-//! What a member makes the endpoint keep is bounded: [`CONNECTIONS`] connections, and on each,
+//! What a member makes the endpoint keep is bounded: [`CONNECTIONS`] that carry nothing, and on each,
 //! [`STREAMS`] streams in each direction, [`WINDOW`] bytes received and unread, the heads of its
 //! messages ([`Heads`]), and one frame of each stream that is being read.
 //!
@@ -88,13 +88,12 @@ const NAME: usize = 15;
 /// The QUIC error code used to close a connection from a peer that is not a member.
 const REFUSED: VarInt = VarInt::from_u32(1);
 
-/// The maximum number of connections a member can have open to the endpoint at a time. This leaves ample room for a person's concurrent commands under the locket's key, and
-/// for a kernel's connection together with the connection that replaces it when it reconnects.
-/// The resources a member can make the endpoint keep are at most this many times those of one
-/// connection.
+/// The number of connections that a member can have open to the endpoint before the endpoint closes the
+/// oldest that carries nothing. A member replaces a connection on which the endpoint did not answer in
+/// time, and one that still carries a shell or a build stays for as long as that takes.
 const CONNECTIONS: usize = 8;
 
-/// The QUIC error code used to close a member's oldest connection once the member opens one beyond
+/// The QUIC error code used to close a member's connection once the member opens one beyond
 /// [`CONNECTIONS`].
 const EVICTED: VarInt = VarInt::from_u32(2);
 
@@ -407,6 +406,9 @@ impl Iroh {
             let connection = connect(&endpoint, id).await?;
             Ok(Arc::new(Peer::new(connection)))
         };
+        // A task, so that a caller that stops waiting leaves no connection half made for the next.
+        let connect = tokio::spawn(connect);
+        let connect = connect.map(|made| made.unwrap_or(Err(Unconnected::TimedOut)));
         let connecting = connect.boxed().shared();
         peers.insert(id, connecting.clone());
         connecting
@@ -452,8 +454,8 @@ fn refuse(connection: &Connection) {
     connection.close(REFUSED, b"no member");
 }
 
-/// The connections each member has open to the endpoint, oldest first, at most [`CONNECTIONS`]
-/// per member, each with its tasks. Clones share the connections.
+/// The connections each member has open to the endpoint, oldest first, each with its tasks. Clones share
+/// the connections.
 #[derive(Clone, Default)]
 struct Accepted(Arc<Mutex<HashMap<EndpointId, VecDeque<Open>>>>);
 
@@ -467,20 +469,21 @@ impl fmt::Debug for Accepted {
 }
 
 impl Accepted {
-    /// Adds `connection`, whose tasks are `tasks`, to its peer's connections, and closes the
-    /// oldest with [`EVICTED`] if there are more than [`CONNECTIONS`]. The connection is tracked
-    /// until the returned [`Tracked`] is dropped.
+    /// Adds `connection`, whose tasks are `tasks`, to its peer's connections. If the peer has
+    /// [`CONNECTIONS`] already, closes the oldest that carries nothing with [`EVICTED`]. The connection
+    /// is tracked until the returned [`Tracked`] is dropped.
     fn track(&self, connection: &Connection, tasks: &Tasks) -> Tracked {
         let key = connection.remote_id();
         let evicted = {
             let mut accepted = self.0.lock();
             let connections = accepted.entry(key).or_default();
-            connections.push_back((connection.clone(), tasks.clone()));
-            if connections.len() > CONNECTIONS {
-                connections.pop_front()
-            } else {
-                None
+            let mut idle = None;
+            if connections.len() >= CONNECTIONS {
+                idle = connections.iter().position(|(_, tasks)| tasks.are_idle());
             }
+            let idle = idle.and_then(|at| connections.remove(at));
+            connections.push_back((connection.clone(), tasks.clone()));
+            idle
         };
         if let Some((evicted, _)) = evicted {
             evicted.close(EVICTED, b"evicted");
@@ -1047,6 +1050,14 @@ impl Tasks {
         }
     }
 
+    /// Returns whether none runs but the one that accepts streams: the connection carries nothing.
+    fn are_idle(&self) -> bool {
+        self.0.lock().as_mut().is_none_or(|tasks| {
+            while tasks.try_join_next().is_some() {}
+            tasks.len() <= 1
+        })
+    }
+
     /// Aborts every task and waits for each to end. A task spawned later is dropped.
     async fn close(&self) {
         let tasks = self.0.lock().take();
@@ -1433,26 +1444,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_members_connection_past_the_bound_closes_its_oldest() {
+    async fn a_connection_past_the_bound_closes_the_members_oldest_that_carries_nothing() {
         let loopback = Loopback::default();
-        let (a, b) = pair(&loopback).await;
-        let first = connected(&a, b.id()).await;
+        let a = bound(&loopback, 1, |_| false).await;
+        let member = a.id();
+        let b = Arc::new(bound(&loopback, 2, move |peer| peer == member).await);
+        let at = b.id();
+        let (holds, held) = oneshot::channel();
+        // Answers every message but the one that has no byte.
+        tokio::spawn(async move {
+            let (mut holds, mut unanswered) = (Some(holds), Vec::new());
+            while let Some(incoming) = b.accept().await {
+                if incoming.message.value.is_empty() {
+                    unanswered.push(incoming);
+                    holds.take().map(|holds| holds.send(()));
+                } else {
+                    let value = incoming.message.value;
+                    incoming.responder.respond(Message::from(value));
+                }
+            }
+        });
+        let busy = connected(&a, at).await;
+        let shell = busy.clone();
+        let shell = tokio::spawn(async move { shell.call(Message::from(Vec::new())).await });
+        soon(held).await.expect("the message arrives");
+        let idle = another(&a, at).await;
         let mut others = Vec::new();
-        for _ in 0..CONNECTIONS {
-            others.push(another(&a, b.id()).await);
+        for _ in 1..CONNECTIONS {
+            others.push(another(&a, at).await);
         }
-        let closed = soon(first.connection.closed()).await;
+        let closed = soon(idle.connection.closed()).await;
         assert_matches!(
             closed,
             ConnectionError::ApplicationClosed(close) if close.error_code == EVICTED
         );
-        assert!(
-            others
-                .iter()
-                .all(|other| other.connection.close_reason().is_none())
-        );
-        let called = soon(a.call(b.id(), Message::from(vec![5]))).await;
-        assert_matches!(called, Ok(Message { value, .. }) if value == [5]);
+        let open = |peer: &Arc<Peer>| peer.connection.close_reason().is_none();
+        assert!(open(&busy) && others.iter().all(open));
+        assert!(!shell.is_finished());
     }
 
     #[tokio::test]

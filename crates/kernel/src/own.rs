@@ -16,10 +16,10 @@ use schema::declaration::{Envelope, Signed};
 use schema::kernel::{Answered, Declare, Declared, Deploy, Status};
 use schema::{Caller, Error, Interface, Name, Request, Result, native};
 use tokio::sync::{Notify, watch};
-use tokio::time::MissedTickBehavior;
+use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::inner::Inner;
-use crate::instance::WAITS;
+use crate::instance::{LONGEST, WAITS};
 use crate::refused::Refused;
 use crate::stored::Stored;
 use crate::wire::{Head, Sender};
@@ -139,13 +139,20 @@ async fn keep(inner: &Weak<Inner>, host: &Name, declarations: Vec<Signed>) {
         };
         let kept = async {
             inner.declare(ask(Declare::INTERFACE, Declare::FUNCTION, &handed).await?)?;
-            waits = WAITS.build();
             ask(Declared::INTERFACE, Declared::FUNCTION, &another).await
         };
-        if let Err(error) = kept.await {
-            tracing::debug!("`{host}` does not say that it keeps the declaration: {error}");
+        let asked = Instant::now();
+        match kept.await {
+            Ok(_) => {}
+            Err(Error::Reject(why)) => {
+                tracing::warn!("`{host}` does not agree with this host on a declaration: {why}");
+            }
+            Err(Error::Retry(why)) => tracing::debug!("`{host}` is asked again: {why}"),
         }
         drop(inner);
+        if asked.elapsed() > LONGEST {
+            waits = WAITS.build();
+        }
         tokio::time::sleep(waits.next().expect("the waits are without end")).await;
     }
 }
@@ -232,7 +239,7 @@ pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, dat
     let statuses = Topic::<Status, Database>::from(database);
     let mut logged: Option<Followed<Status, Database>> = None;
     let mut published: Option<(Position, Status)> = None;
-    let mut every = tokio::time::interval_at(tokio::time::Instant::now() + STATUS, STATUS);
+    let mut every = tokio::time::interval_at(Instant::now() + STATUS, STATUS);
     every.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut due = true;
     let mut waits = WAITS.build();

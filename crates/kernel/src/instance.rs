@@ -60,7 +60,7 @@ use crate::{engine, link, state};
 
 /// The longest wait between two instances. If an instance ran longer than this, [`WAITS`]
 /// starts over.
-const LONGEST: Duration = Duration::from_secs(60);
+pub(crate) const LONGEST: Duration = Duration::from_secs(60);
 
 /// The waits after consecutive failures: starting at one second, doubling up to [`LONGEST`],
 /// with no limit on the number of retries.
