@@ -10,6 +10,7 @@ Read `locket.nix` first, then `wit/`.
 | [`wit/kernel.wit`](wit/kernel.wit) | The types every interface shares, and the host's programs |
 | [`wit/deps/terminal.wit`](wit/deps/terminal.wit) | Running a program as a user, on a terminal or not |
 | [`wit/deps/database.wit`](wit/deps/database.wit) | Reading and writing events |
+| [`builder.wit`](../crates/locket/wit/deps/builder.wit) | Copying a build from the builder, and derivations to it |
 | [`key.wit`](../crates/locket/wit/deps/key.wit) | Derived secrets, sealed secrets, and tokens |
 | [`connection.rs`](../crates/schema/src/connection.rs) | Who may call what: the one rule |
 | [`service.rs`](../crates/schema/src/service.rs) | A new event: a failed service |
@@ -39,8 +40,8 @@ some grants, and the operator's exemption from all of them.
 | Component | Connections |
 |---|---|
 | `edge` | the network; its own directory; `key/open` for certificates; writes `locket.certificate.*` |
-| `builder` | any program; writes `locket.build.*` |
-| `nixos`, `nix-darwin` | any program and file; writes `locket.switch.*` and `locket.failure.*` |
+| `builder` | any program; its signing key; writes `locket.build.*` |
+| `nixos`, `nix-darwin` | any program and file; `builder/store`; writes `locket.build.*`, `locket.switch.*` and `locket.failure.*` |
 | `terminal` | the host's login program |
 | `cloudflare`, `github`, `google-cloud` | `http/client` for that vendor's addresses; `key/open` for its token |
 | any maker | reads and writes `locket.thing.v1` |
@@ -74,6 +75,14 @@ A file in the database is kept as long as its event. A build is not one. The dec
 each build and the event says it is ready, so a host copies it from the builder: nix's own protocol,
 read only, carried by a call to `builder`. The builder keeps what the newest declaration names. A host
 that was away asks only for the newest.
+
+The builder builds each app and the system of each host of its own platform. A host of another
+platform, as a Mac is, builds its own system and publishes the same event. Whoever deploys copies the
+derivations to the builder, over the same protocol with the sides exchanged, and such a host copies
+its own from there.
+
+Each path that a host copies is signed by the builder's key, whose public half the declaration names.
+nix checks it, and nothing of ours signs or parses a path.
 
 So facts go through the database, and bytes move by a call.
 

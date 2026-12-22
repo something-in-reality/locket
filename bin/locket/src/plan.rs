@@ -762,11 +762,10 @@ fn parts(declaration: &Declaration) -> BTreeMap<(Kind, String), Part> {
         );
     }
     let named = |hosts: &[Name]| hosts.iter().map(ToString::to_string).collect::<Vec<_>>();
-    let builders = (declaration.builders.iter()).map(ToString::to_string);
     let roles = [
         ("database", vec![declaration.database.to_string()]),
         ("replicas", named(&declaration.replicas)),
-        ("builders", builders.collect()),
+        ("builder", vec![declaration.builder.host.to_string()]),
         ("edges", named(&declaration.edges)),
     ];
     for (role, hosts) in roles.into_iter().filter(|(_, hosts)| !hosts.is_empty()) {
@@ -864,7 +863,6 @@ mod tests {
     use manifest::Account;
     use schema::Name;
     use schema::connection::{Connections, Names};
-    use schema::declaration::{Builder, Platform};
     use schema::interface::database::WRITE;
     use schema::interface::filesystem::PREOPENS;
     use schema::interface::kernel::PROGRAMS;
@@ -872,7 +870,7 @@ mod tests {
     use schema::kernel::Status;
     use schema::native::{DATABASE, KERNEL};
     use schema::provider::{Change, Resource, Update};
-    use schema::test::{CLOUD, GUEST, LAPTOP, SITE, cache_key};
+    use schema::test::{CLOUD, GUEST, LAPTOP, SITE};
 
     use super::{Late, addresses, changes, connected, unconfined};
     use crate::deploy::Observed;
@@ -921,18 +919,14 @@ mod tests {
         let mut declaration = running.clone();
         let guest = declaration.hosts.get_mut(&GUEST).expect("guest");
         guest.system = None;
-        declaration.builders = vec![Builder {
-            host: LAPTOP,
-            platforms: BTreeSet::from([Platform::Aarch64Darwin]),
-            key: cache_key(&LAPTOP),
-        }];
+        declaration.builder.host = LAPTOP;
         let lines = changes(Some(&running), &declaration);
         let changed: Vec<&Line> = (lines.iter())
             .filter(|line| !matches!(line, Line::Change(Mark::Same, _)))
             .collect();
         let expected = [
             Line::change(Mark::Change, "host guest: system"),
-            Line::change(Mark::Change, "builders: laptop (aarch64-darwin)"),
+            Line::change(Mark::Change, "builder: laptop"),
         ];
         assert_eq!(changed, expected.iter().collect::<Vec<_>>());
     }

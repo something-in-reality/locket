@@ -1,7 +1,7 @@
 //! Code shared by `nixos` and `nix-darwin` for switching a host to the declaration: the round
 //! that performs the switch ([`switch`]) on a [`Platform`], the switch's target and the stage it
 //! has reached, the commands that set the system profile and read the system the host runs, the
-//! roots for the host's apps, and the host's switches on `locket.switch.v4`.
+//! roots for the host's apps, and the host's switches on `locket.switch.v1`.
 //!
 //! Each switch belongs to a declaration's serial. A switch at an older serial that has fetched
 //! and not ended is finished first, because it is changing the host. Otherwise, [`due`] decides
@@ -25,7 +25,6 @@ use std::time::Duration;
 
 use locket::Command;
 use locket::Declared;
-use locket::schema::nix::narinfo::CacheKey;
 use locket::schema::nix::{Stage, StorePath, Switch};
 use locket::schema::{Name, Report, Transient as _};
 use locket::{Followed, Process, Topic, setting, sleep};
@@ -288,19 +287,16 @@ fn changing(switch: &Switch) -> bool {
     )
 }
 
-/// Fetches the paths `declared` assigns to `host` ([`holds`]) with [`store::fetch`], trusting the
-/// key of each builder of the declaration it reads. Where it reads the newest declaration, adds a
-/// root under [`APPS`] for each of the host's apps, and removes the links of all other apps.
+/// Fetches what `declared` assigns to `host` ([`fetch`](crate::fetch())).
+/// Where it reads the newest declaration, adds a root under [`APPS`] for each of the host's apps,
+/// and removes the links of all other apps.
 ///
 /// # Errors
 ///
-/// As [`store::fetch`] and [`store::keep`].
+/// As [`fetch`](crate::fetch()) and [`store::keep`].
 async fn fetch(declared: &Declared, host: &Name) -> Result<()> {
     let declaration = &declared.declaration;
-    let keys: Vec<CacheKey> = (declaration.builders.iter())
-        .map(|builder| builder.key.clone())
-        .collect();
-    store::fetch(declared.envelope.serial, &holds(declared, host), &keys).await?;
+    crate::fetch(declared, host).await?;
     if declared.unread() {
         return Ok(());
     }
@@ -392,7 +388,7 @@ impl Links {
     }
 }
 
-/// The host's switches on `locket.switch.v4`, folded as they change. The fold keeps the host's
+/// The host's switches on `locket.switch.v1`, folded as they change. The fold keeps the host's
 /// newest switch, on which the next published switch is conditional.
 #[derive(Debug)]
 struct Switches {
@@ -406,7 +402,7 @@ impl Switches {
     /// # Errors
     ///
     /// Returns [`Error::Locket`] if the database cannot respond, or the component is not connected
-    /// to read `locket.switch.v4`.
+    /// to read `locket.switch.v1`.
     async fn read(host: &Name) -> Result<Switches> {
         Ok(Switches {
             host: host.clone(),
@@ -427,7 +423,7 @@ impl Switches {
     /// # Errors
     ///
     /// Returns [`Error::Locket`] if the database cannot accept it because no member answers,
-    /// or the component is not connected to write `locket.switch.v4`.
+    /// or the component is not connected to write `locket.switch.v1`.
     async fn publish(&mut self, target: &Target, stage: Stage) -> Result<()> {
         let switch = Switch {
             host: self.host.clone(),

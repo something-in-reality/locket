@@ -288,6 +288,10 @@ impl Workload {
                 let placements = Workload::placements(&locket);
                 let (host, placed) = self.pick(&placements);
                 let held = locket.hosts[&host].roles.contains(&placed);
+                if placed == Role::Builder {
+                    let builder = locket.with(Role::Builder).next().cloned();
+                    role(&mut locket, &builder.expect("a builder"), placed, false);
+                }
                 role(&mut locket, &host, placed, !held);
             }
             Change::Replicated | Change::Rejoined => {
@@ -359,20 +363,18 @@ impl Workload {
         [SITE, PROVER].into_iter()
     }
 
-    /// Returns each role of a Linux host that can be added or removed: the role `builder` or
+    /// Returns each role that a Linux host can get or give up: `builder`, which moves to it, and
     /// `edge`, added, or removed while another Linux host keeps it.
     fn placements(locket: &Locket) -> Vec<(Name, Role)> {
         let having = |host: &Name, role: Role| locket.hosts[host].roles.contains(&role);
-        let placeable = |role: Role| {
-            let held = LINUX.iter().filter(|host| having(host, role)).count();
-            let hosts = LINUX.into_iter();
-            hosts
-                .filter(move |host| !having(host, role) || held > 1)
-                .map(move |host| (host, role))
-        };
-        placeable(Role::Builder)
-            .chain(placeable(Role::Edge))
-            .collect()
+        let edges = LINUX.iter().filter(|host| having(host, Role::Edge)).count();
+        let builder = |host: &Name| !having(host, Role::Builder);
+        let edge = |host: &Name| !having(host, Role::Edge) || edges > 1;
+        let builders = LINUX.into_iter().filter(builder);
+        let builders = builders.map(|host| (host, Role::Builder));
+        let edges = LINUX.into_iter().filter(edge);
+        let edges = edges.map(|host| (host, Role::Edge));
+        builders.chain(edges).collect()
     }
 
     /// Returns each Linux host that can become a replica, neither the primary nor a replica,

@@ -106,11 +106,9 @@ in
 
       # The support and state directories are searched by every user, as a user's sshd reads the
       # authorized key under the state directory; what the kernel writes there is its own alone.
-      # The system components write binary caches to /var/cache/locket/nix, from which `nix copy`
-      # adds what the Mac fetches or the operator copies to it.
       system.activationScripts.preActivation.text = ''
         install -d -m 0711 "${support}" "${cfg.stateDirectory}"
-        install -d -m 0700 "${output}" /var/cache/locket/nix
+        install -d -m 0700 "${output}"
       '';
 
       launchd.daemons.locket = {

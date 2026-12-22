@@ -56,19 +56,17 @@ pub enum Error {
     /// primary; the hosts it declares with the role.
     #[error("expected one host with the role `database`, found {}", found(.0))]
     Databases(Vec<Name>),
-    /// A host's platform has no builder, so its system is not built.
-    #[error("no builder for the platform of `{0}`")]
-    Unbuildable(Name),
-    /// The locket has apps but no builder.
-    #[error("apps are configured but no host has the role `builder`")]
-    NoBuilder,
-    /// A builder has not exactly one component that serves its builds, which exports
-    /// `locket:nix/cache`.
+    /// The locket declares no host, or more than one, with the role `builder`, which builds the
+    /// apps; the hosts it declares with the role.
+    #[error("expected one host with the role `builder`, found {}", found(.0))]
+    Builders(Vec<Name>),
+    /// The builder has not exactly one component that serves its builds, which exports
+    /// `locket:builder/store`.
     #[error("failed to find the one component that serves the builds of `{host}`")]
-    Uncached {
+    Unserved {
         /// The builder.
         host: Name,
-        /// Whether none or several export `locket:nix/cache`.
+        /// Whether none or several export `locket:builder/store`.
         #[source]
         source: Box<schema::declaration::Unexported>,
     },

@@ -40,7 +40,7 @@ in
       );
       default = [ ];
       example = [ "builder" ];
-      description = "The host's roles: `database` is the database's primary, which one host is, `replica` a follower that keeps a copy of it, never blocks a write, and can be declared the primary in its place, `builder` builds the platforms of `builds` (the first by name, where a platform has several builders), `edge` is reachable from the internet and serves the hostnames.";
+      description = "The host's roles: `database` is the database's primary, which one host is, `replica` a follower that keeps a copy of it, never blocks a write, and can be declared the primary in its place, `builder` builds each app and the system of each host of its platform, which one host does, `edge` is reachable from the internet and serves the hostnames.";
     };
 
     builds = mkOption {

@@ -10,7 +10,7 @@ use serde_json::json;
 use crate::{App, Guest, Host, Locket, Provided, Role, Vendored};
 
 /// Returns the canonical locket: `laptop`, a Mac that builds its own system; `guest`, a Linux
-/// machine that builds the Linux systems and the app; and `cloud`, a machine the stand-in Google
+/// machine and the builder; and `cloud`, a machine the stand-in Google
 /// Cloud creates in the project `acme`, which creates buckets in `australia-southeast1`, with the
 /// roles `database` and `edge`. The app `site`
 /// runs on `cloud` at `example.org`, the stand-in Cloudflare's zone.
@@ -29,7 +29,7 @@ pub fn locket() -> Locket {
         relay: None,
         bucket: None,
         hosts: BTreeMap::from([
-            (LAPTOP, host(Platform::Aarch64Darwin, [Role::Builder])),
+            (LAPTOP, host(Platform::Aarch64Darwin, [])),
             (GUEST, host(Platform::Aarch64Linux, [Role::Builder])),
             (CLOUD, cloud),
         ]),

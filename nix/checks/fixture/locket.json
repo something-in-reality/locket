@@ -181,8 +181,7 @@
           "platform": "x86_64-linux",
           "roles": [
             "database",
-            "edge",
-            "builder"
+            "edge"
           ],
           "users": [
             "alice"
@@ -196,9 +195,7 @@
             "base/host"
           ],
           "platform": "aarch64-darwin",
-          "roles": [
-            "builder"
-          ],
+          "roles": [],
           "users": [
             "alice"
           ]

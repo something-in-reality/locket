@@ -1,6 +1,7 @@
 //! [`Programs`]: the programs of a machine, run by stand-ins.
 //!
-//! `nix` and `nix-store` are run by [`Nix`](crate::Nix) against the machine's store; the programs
+//! `nix` and `nix-store` are run by [`Nix`](crate::Nix) against the machine's store, and a copy from
+//! another store, with the shell that joins it to its call, by [`serve`](crate::serve); the programs
 //! of a switch are run by the machine's [`Machine`](crate::machine::Machine); and `sshd -i` with
 //! a configuration echoes its standard input. A Mac's activation creates its guests, as its
 //! hypervisor's module does ([`Hosts::create_guests`]). Any other program is not found, and an invocation
@@ -18,6 +19,7 @@ use tokio::sync::oneshot;
 
 use crate::hosts::Hosts;
 use crate::machine::Op;
+use crate::serve;
 
 /// The output of a program and its exit status.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -71,6 +73,7 @@ impl Proc for Programs {
     fn spawn(&self, command: Command) -> io::Result<Process> {
         let hosts = self.hosts.upgrade().ok_or(io::ErrorKind::NotFound)?;
         let known = [
+            "/bin/sh",
             "nix",
             "nix-store",
             "nix-env",
@@ -94,12 +97,20 @@ impl Proc for Programs {
         let owner = Arc::clone(&hosts);
         owner.tasks().spawn(async move {
             let running = async {
-                let mut read = Vec::new();
-                input.read_to_end(&mut read).await?;
-                let ran = if command.program == "sshd" {
-                    sshd_i(&command.arguments, read)
-                } else {
-                    run(&hosts, &machine, &root, &command).await?
+                let nix = hosts.nix();
+                let words: Vec<&str> = command.arguments.iter().map(String::as_str).collect();
+                let ran = match (command.program.as_str(), &words[..]) {
+                    ("/bin/sh", words) => {
+                        serve::copy(nix, &machine, words, input, &mut output).await?
+                    }
+                    ("nix-store", ["--serve"]) => {
+                        serve::serve(nix, &machine, input, &mut output).await?
+                    }
+                    (program, words) => {
+                        let mut read = Vec::new();
+                        input.read_to_end(&mut read).await?;
+                        run(&hosts, (&machine, &root), (program, words), read).await?
+                    }
                 };
                 let (out, err) =
                     tokio::join!(output.write_all(&ran.stdout), error.write_all(&ran.stderr));
@@ -122,17 +133,23 @@ impl Proc for Programs {
     }
 }
 
-/// Runs `command` on `machine`, whose store's files are under `root`.
+/// Runs `program` with `words` on `machine`, whose store's files are under `root`, once it has read
+/// `stdin`.
 ///
 /// # Errors
 ///
 /// Returns the error of a file of the simulation that is not read or written.
-async fn run(hosts: &Hosts, machine: &Name, root: &Path, command: &Command) -> io::Result<Output> {
-    let words: Vec<&str> = command.arguments.iter().map(String::as_str).collect();
-    Ok(match command.program.as_str() {
-        "nix" => hosts.nix().nix(machine, root, &words).await?,
-        "nix-store" => hosts.nix().nix_store(machine, &words)?,
-        "chmod" => chmod(&words),
+async fn run(
+    hosts: &Hosts,
+    (machine, root): (&Name, &Path),
+    (program, words): (&str, &[&str]),
+    stdin: Vec<u8>,
+) -> io::Result<Output> {
+    Ok(match program {
+        "nix" => hosts.nix().nix(machine, words, &stdin).await?,
+        "nix-store" => hosts.nix().nix_store(machine, words),
+        "sshd" => sshd_i(words, stdin),
+        "chmod" => chmod(words),
         program => {
             let machined = hosts.machine(machine);
             let activations = |ops: Vec<Op>| {
@@ -140,7 +157,7 @@ async fn run(hosts: &Hosts, machine: &Name, root: &Path, command: &Command) -> i
                 activated.count()
             };
             let before = activations(machined.ops());
-            let output = machined.run(program, &words, root)?;
+            let output = machined.run(program, words, root)?;
             if machined.rebooting()? {
                 hosts.rebooted(machine);
             }
@@ -154,9 +171,9 @@ async fn run(hosts: &Hosts, machine: &Name, root: &Path, command: &Command) -> i
 
 /// Runs `sshd` with `arguments`. The only modelled invocation is `-i -e -f <config>`, which
 /// serves one connection on the standard streams by echoing its input.
-fn sshd_i(arguments: &[String], stdin: Vec<u8>) -> Output {
-    match arguments {
-        [i, e, f, _] if i == "-i" && e == "-e" && f == "-f" => Output::ok(stdin),
+fn sshd_i(words: &[&str], stdin: Vec<u8>) -> Output {
+    match words {
+        ["-i", "-e", "-f", _] => Output::ok(stdin),
         _ => Output::failed("sshd: an invocation not modelled", 255),
     }
 }

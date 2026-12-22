@@ -5,14 +5,15 @@
 //! declaration that becomes the newest, it switches the Mac with [`host::switch`] on the
 //! platform `Darwin`. It observes the system the Mac is running and the activation's launchd
 //! job, performs the step returned by `switch::next` through `proc`, and observes again, until
-//! no step remains. It first fetches what the declaration installs on the Mac (its system and
-//! each app) from nix's substituters, then from the builder. The activation runs as the launchd
+//! no step remains. It first puts what the declaration installs on the Mac (its system and
+//! each app) in its store ([`system::fetch`]): a copy from the builder, or where the builder is of
+//! another platform, its own build of its system. The activation runs as the launchd
 //! job `LABEL`, which the host's module loads, so it survives a reload of the kernel's own job.
 //! `launchctl kickstart` starts the job and `launchctl print` observes it; the reason for a failed
 //! run is the last lines of the output the job writes. A step that fails permanently fails the
-//! switch, which is published with the last output of the program. A fetch that fails transiently
-//! is retried after a backoff, with the switch still `Fetching`; a rejection from the builder ends
-//! the switch.
+//! switch, which is published with the last output of the program. A copy that fails is
+//! attempted again after a backoff, with the switch still `Fetching`; a build that failed ends the
+//! switch.
 //!
 //! Each round first places the Mac's sealed files, a guest's credential among them, and their
 //! token files are kept fresh beside the rounds ([`system::secrets`]).
@@ -128,6 +129,7 @@ mod bindings {
         world: "locket:nix-darwin-component/nix-darwin",
         with: {
             "locket:kernel/types@3.0.0": ::locket::types,
+            "locket:builder/store@3.0.0": ::system::builder::store,
             "locket:database/types@3.0.0": ::locket::database::types,
             "locket:database/read@3.0.0": ::locket::database::read,
             "locket:database/write@3.0.0": ::locket::database::write,
@@ -135,7 +137,6 @@ mod bindings {
             "locket:key/open@1.0.0": ::locket::key::open,
             "locket:key/token@1.0.0": ::locket::key::token,
             "locket:kernel/programs@3.0.0": ::locket::programs,
-            "locket:nix/cache@4.1.0": ::system::store::nix::cache,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,

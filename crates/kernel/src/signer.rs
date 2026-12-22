@@ -182,7 +182,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::time::Duration;
 
-    use identity::{NIX_CACHE, RelayUrl};
+    use identity::RelayUrl;
     use schema::test::{LOCKET, root};
     use schema::{OPERATOR, Placement, Principal, Site};
 
@@ -259,7 +259,7 @@ mod tests {
         let locket = root(0).child(&LOCKET);
         let seed = locket.child(&OPERATOR).component(&PROVIDER);
         assert_eq!(signer.seed.id(), seed.id());
-        let derived = signer.seed.derive(NIX_CACHE, Kind::Ed25519);
-        assert_eq!(*derived, *seed.derive(NIX_CACHE, Kind::Ed25519));
+        let derived = signer.seed.derive("named", Kind::Ed25519);
+        assert_eq!(*derived, *seed.derive("named", Kind::Ed25519));
     }
 }

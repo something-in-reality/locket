@@ -1,12 +1,12 @@
 //! Code shared by the system components, `builder`, `nixos` and `nix-darwin`: running nix and
-//! reading its log, moving store paths between hosts as a nix binary cache does, switching a
-//! host to the declaration, and placing its sealed files.
+//! reading its log, copying store paths between hosts, switching a host to the declaration, and
+//! placing its sealed files.
 //!
-//! - [`store`]: access to the host's store through `nix-store`, which `locket:nix/cache` and
-//!   `locket:nix/copy` serve; fetching paths through a builder's cache; and the links that act as
-//!   GC roots for the paths a component keeps.
-//! - [`cache`]: a binary cache in a directory of the host, from which `nix copy` adds what a host
-//!   fetches or the operator copies.
+//! - [`store`]: access to the host's store through nix: the paths it lacks, copying them from
+//!   another store, signing them, and the links that act as GC roots for the paths a component keeps.
+//! - [`build`](build()): realising a build on the host that builds it, and publishing how it ended.
+//! - [`fetch`](fetch()): putting what a declaration assigns to a host in its store, from the
+//!   builder's or by building it.
 //! - [`log`]: nix's command line, and reading its standard error under
 //!   `--log-format internal-json` for the cause of a failure.
 //! - [`host`]: switching a host to the declaration, as one round that combines each
@@ -15,27 +15,12 @@
 //!   declaration they follow, and whose token files they keep fresh.
 //! - [`reconcile`]: a controller's `wasi:cli/run`, which runs a round of work toward each
 //!   declaration once it becomes the newest. A declaration whose format this version does not
-//!   read is known only by its envelope, which names each host's system: [`holds`] and
-//!   [`builds`] then return those systems, built by the builders of the declaration it reads, so
-//!   that this version installs the next.
-//!
-//! # Examples
-//!
-//! Fetch a host's system for the declaration of serial 2, first from nix's substituters and then
-//! from the host's builder, whose narinfos `key` signs:
-//!
-//! ```no_run
-//! use locket::schema::nix::StorePath;
-//! use locket::schema::nix::narinfo::CacheKey;
-//!
-//! # async fn fetched(system: StorePath, key: CacheKey) -> system::Result<()> {
-//! system::store::fetch(2, &[system], &[key]).await?;
-//! # Ok(())
-//! # }
-//! ```
+//!   read is known only by its envelope, which names each host's system: [`holds`] then returns
+//!   that system, so that this version installs the next.
 
-pub mod cache;
+mod build;
 mod error;
+mod fetch;
 pub mod host;
 pub mod log;
 pub mod secrets;
@@ -46,16 +31,16 @@ use std::future::{Future, pending};
 use std::pin::pin;
 use std::sync::Arc;
 
-use std::collections::BTreeSet;
-
 use futures::StreamExt as _;
 use futures::future::{Either, select};
-use locket::schema::declaration::Built;
-use locket::schema::nix::{Attempt, Derivation, StorePath};
+use locket::schema::declaration::{Component, System};
+use locket::schema::nix::Attempt;
 use locket::schema::{Name, Report};
 use locket::{Declared, declarations, retry};
 
+pub use build::build;
 pub use error::{Error, Result};
+pub use fetch::{builder, fetch};
 
 /// The invariant of following the declarations: their stream never ends.
 const ENDLESS: &str = "the declarations never end";
@@ -101,52 +86,23 @@ where
     }
 }
 
-/// Returns the store paths that `host` holds under `declared`: those its declaration assigns to
-/// it ([`Declaration::holds`]), or, where only the envelope of the newest declaration is read,
-/// the system it names for `host`.
-///
-/// [`Declaration::holds`]: locket::schema::declaration::Declaration::holds
-pub fn holds(declared: &Declared, host: &Name) -> Vec<StorePath> {
-    if declared.unread() {
-        let system = declared.envelope.systems.get(host);
-        return system
-            .map(|system| system.path.clone())
-            .into_iter()
-            .collect();
-    }
-    let holds = declared.declaration.holds(host);
-    holds.map(|built| built.path.clone()).collect()
+/// Returns what `host` holds under `declared`: the system that the newest envelope names for it,
+/// and, where its declaration is read, each app that runs on it.
+pub fn holds(declared: &Declared, host: &Name) -> Vec<System> {
+    let system = declared.envelope.systems.get(host).cloned();
+    let apps = apps(declared, |component| component.runs_on(host));
+    system.into_iter().chain(apps).collect()
 }
 
-/// Returns what the builder `host` builds under `declared`: what its declaration assigns to it
-/// ([`Declaration::builds`]), or, where only the envelope of the newest declaration is read, each
-/// system the envelope names whose host's platform the declaration has `host` build.
-///
-/// [`Declaration::builds`]: locket::schema::declaration::Declaration::builds
-pub fn builds(declared: &Declared, host: &Name) -> Vec<Built> {
-    let declaration = &declared.declaration;
-    if !declared.unread() {
-        return declaration.builds(host).cloned().collect();
-    }
-    let mut seen = BTreeSet::new();
-    let systems = declared
-        .envelope
-        .systems
-        .iter()
-        .filter_map(|(name, system)| {
-            let platform = declaration.hosts.get(name)?.platform;
-            let builder = declaration.builder(platform)?;
-            (builder.host == *host).then(|| Built {
-                path: system.path.clone(),
-                derivation: Derivation {
-                    path: system.derivation.clone(),
-                    platform,
-                },
-            })
-        });
-    systems
-        .filter(|built| seen.insert(built.path.clone()))
-        .collect()
+/// Returns the build of each app of `declared` that `placed` returns true for, or none where only
+/// the envelope of the newest declaration is read.
+pub fn apps(
+    declared: &Declared,
+    placed: impl Fn(&Component) -> bool,
+) -> impl Iterator<Item = System> {
+    let components = declared.declaration.components.values();
+    let apps = components.filter(move |component| !declared.unread() && placed(component));
+    apps.filter_map(|component| component.built().map(System::from))
 }
 
 /// The next step for work specified by a declaration.
@@ -166,8 +122,8 @@ pub enum Due {
 /// If there is no attempt or the attempt is for an older serial, a new attempt begins. An attempt
 /// at this serial that has not ended is resumed. An attempt at this serial that has ended is final
 /// until a declaration with a newer serial, for as long as its outcome is present: a failure's
-/// always is, and a success's while its effect remains, such as the system a host switched to or
-/// the path a builder built. Otherwise a new attempt begins. A transient failure within an attempt
+/// always is, and a success's while its effect remains, such as the system a host switched to.
+/// Otherwise a new attempt begins. A transient failure within an attempt
 /// is retried and never ends the attempt.
 ///
 /// # Examples
@@ -197,7 +153,7 @@ mod tests {
     use locket::Declared;
     use locket::schema::declaration::{Declaration, Envelope, FORMAT, System};
     use locket::schema::nix::Attempt;
-    use locket::schema::test::{CLOUD, GUEST, LAPTOP, LOCKET, declaration, path, root};
+    use locket::schema::test::{GUEST, LOCKET, declaration, path, root};
 
     use super::{Due, builds, due, holds};
 
@@ -227,8 +183,11 @@ mod tests {
 
     #[test]
     fn a_host_holds_only_the_system_an_unread_envelope_names() {
-        let declared = unread("system-guest-2");
-        assert_eq!(holds(&declared, &GUEST), [path("system-guest-2")]);
+        let paths = |declared: &Declared| -> Vec<_> {
+            let held = holds(declared, &GUEST).into_iter();
+            held.map(|system| system.path).collect()
+        };
+        assert_eq!(paths(&unread("system-guest-2")), [path("system-guest-2")]);
         let read = Declared {
             envelope: Envelope::seal(&declaration(), &root(0).child(&LOCKET)).envelope,
             declaration: Arc::new(declaration()),
@@ -236,36 +195,7 @@ mod tests {
         let expected: Vec<_> = (declaration().holds(&GUEST))
             .map(|built| built.path.clone())
             .collect();
-        assert_eq!(holds(&read, &GUEST), expected);
-    }
-
-    #[test]
-    fn an_unread_envelopes_system_is_built_by_its_hosts_builder_in_the_read_declaration() {
-        let declared = unread("system-guest-2");
-        let platform = declaration().hosts[&GUEST].platform;
-        let builder = declaration()
-            .builder(platform)
-            .expect("a builder")
-            .host
-            .clone();
-        let built = builds(&declared, &builder);
-        let guest = built
-            .iter()
-            .find(|built| built.path == path("system-guest-2"));
-        let guest = guest.expect("the guest's system is built");
-        assert_eq!(guest.derivation.path, path("system-guest-2.drv"));
-        assert_eq!(guest.derivation.platform, platform);
-        let others = [CLOUD, GUEST, LAPTOP]
-            .into_iter()
-            .filter(|host| *host != builder);
-        for other in others {
-            let built = builds(&declared, &other);
-            assert!(
-                built
-                    .iter()
-                    .all(|built| built.path != path("system-guest-2"))
-            );
-        }
+        assert_eq!(paths(&read), expected);
     }
 
     #[test]

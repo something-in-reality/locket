@@ -4,9 +4,7 @@
 //! - the attribute `locket` of the locket's flake, evaluated once ([`Nix::evaluate`]), or only
 //!   the files of its lockets ([`Nix::lockets`]);
 //! - each app's flake input, which that evaluation fetched, read from the store ([`Nix::app`]);
-//! - the derivations a builder is missing, their closure ([`Nix::requisites`]), each one's
-//!   registration in the store as a narinfo ([`Nix::registrations`]) and its NAR
-//!   ([`Nix::dump`]);
+//! - the derivations that the builder's nix copies from this machine's store ([`Nix::serve`]);
 //! - what a system boots, from its derivation, which exists before the system is built
 //!   ([`Nix::boots`]).
 //!
@@ -23,9 +21,8 @@ use futures::stream::BoxStream;
 use kernel::{Command, Process};
 use manifest::{Definition, Flake, Locket, Printed};
 use schema::declaration::{Built, Platform};
-use schema::nix::narinfo::NarInfo;
 use schema::nix::{Derivation, Exited, StorePath};
-use schema::{Name, ParseError};
+use schema::Name;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use simulation::Boot;
@@ -61,9 +58,6 @@ pub enum Error {
         /// The output it printed.
         printed: String,
     },
-    /// `nix-store --dump-db` printed a registration that does not parse.
-    #[error("failed to read the registrations printed by `nix-store --dump-db`")]
-    Registration(#[from] ParseError),
     /// nix printed JSON that is not of the type the command reads.
     #[error("failed to read the output of `{command}`")]
     Json {
@@ -190,61 +184,24 @@ impl Nix<'_> {
         Ok(boots.collect())
     }
 
-    /// Returns the closure of `paths` in this machine's store, as
-    /// `nix-store --query --requisites` prints it.
-    ///
-    /// # Errors
-    ///
-    /// Returns nix's error, or [`Error::Printed`] for a line that is not a store path.
-    pub(crate) async fn requisites(self, paths: &[StorePath]) -> Result<Vec<StorePath>, Error> {
-        let arguments = ["--query", "--requisites"].into_iter().map(str::to_owned);
-        let arguments = arguments.chain(paths.iter().map(ToString::to_string));
-        let command = program("nix-store", arguments);
-        let shown = shown(&command);
-        let (printed, _) = self.run(command).await?;
-        let printed = String::from_utf8_lossy(&printed);
-        let parsed = printed.lines().map(|line| {
-            line.parse().map_err(|_| Error::Printed {
-                command: shown.clone(),
-                what: "store path",
-                printed: line.to_owned(),
-            })
-        });
-        parsed.collect()
-    }
-
-    /// Returns the narinfo of each of `paths` in this machine's store, as the store registers it
-    /// ([`NarInfo::registrations`]).
-    ///
-    /// # Errors
-    ///
-    /// Returns nix's error, or [`Error::Registration`] if its output does not parse.
-    pub(crate) async fn registrations(self, paths: &[StorePath]) -> Result<Vec<NarInfo>, Error> {
-        let dump = async |arguments| {
-            let (printed, _) = self.run(program("nix-store", arguments)).await?;
-            Ok(printed)
-        };
-        NarInfo::registrations(paths, dump).await
-    }
-
-    /// Returns the NAR of `path` in this machine's store, as `nix-store --dump` writes it. The
-    /// stream ends with an error if the program exits unsuccessfully.
+    /// Serves this machine's store to the nix that writes `asked`, as `nix-store --serve` does,
+    /// which reads the store and refuses every write. The stream ends with an error if the program
+    /// exits unsuccessfully.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Run`] if the program does not start.
-    pub(crate) fn dump(
+    pub(crate) fn serve(
         self,
-        path: &StorePath,
+        asked: BoxStream<'static, schema::Result<Bytes>>,
     ) -> Result<BoxStream<'static, schema::Result<Bytes>>, Error> {
-        let arguments = ["--dump".to_owned(), path.to_string()];
-        let command = program("nix-store", arguments);
+        let command = program("nix-store", ["--serve".to_owned()]);
         let shown = shown(&command);
         let process = (self.machine.proc.spawn(command)).map_err(|source| Error::Run {
             command: shown,
             source,
         })?;
-        Ok(process.output(Box::pin(futures::stream::empty())))
+        Ok(process.output(asked))
     }
 
     /// Realises the base image for `platform` specified by the flake in `directory`, its

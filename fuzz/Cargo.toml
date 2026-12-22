@@ -53,13 +53,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "narinfo"
-path = "fuzz_targets/narinfo.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "streams"
 path = "fuzz_targets/streams.rs"
 test = false

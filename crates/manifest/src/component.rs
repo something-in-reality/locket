@@ -646,7 +646,7 @@ mod tests {
         }
         for unnamed in [
             kernel::HOST,
-            interface::nix::CACHE,
+            interface::builder::STORE,
             sockets::TYPES,
             sockets::IP_NAME_LOOKUP,
         ] {

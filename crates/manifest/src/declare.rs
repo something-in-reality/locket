@@ -3,15 +3,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use identity::{NIX_CACHE, Root, Seed};
+use identity::{Root, Seed};
 use p256::pkcs8::{EncodePrivateKey as _, LineEnding};
 use schema::certificate::Certificate;
 use schema::connection::{self, Connections, Names};
 use schema::declaration::{self, Declaration, Item, Platform};
 use schema::edge::{self, Table};
-use schema::interface::{self, nix::CACHE};
-use schema::nix::Switch;
-use schema::nix::narinfo::CacheKey;
+use schema::interface::{self, builder::STORE};
+use schema::nix::{PublicKey, SIGNER, Switch};
 use schema::provider::dns::Kind;
 use schema::provider::{bucket, machine};
 use schema::secrets::ITEM;
@@ -65,28 +64,31 @@ struct Writer {
     component: Name,
 }
 
-/// Returns the platform each app of `locket` is built on, keyed by the app's name: the first
-/// platform of a builder, in [`Platform`]'s order.
+/// Returns the platform each app of `locket` is built on, keyed by the app's name: the builder's.
 ///
 /// # Errors
 ///
-/// Returns [`Error::NoBuilder`] if the locket has apps but no builder.
+/// As `builder`, if the locket has apps.
 pub fn apps(locket: &Locket) -> Result<BTreeMap<Name, Platform>, Error> {
-    let builders = platforms(locket);
     let mut apps = BTreeMap::new();
     for name in locket.apps.keys() {
-        let platform = *builders.first().ok_or(Error::NoBuilder)?;
+        let platform = locket.hosts[builder(locket)?].platform;
         apps.insert(name.clone(), platform);
     }
     Ok(apps)
 }
 
-/// Returns the platforms that `locket`'s builders build.
-fn platforms(locket: &Locket) -> BTreeSet<Platform> {
-    let builders = locket.with(Role::Builder);
-    (builders.flat_map(|name| &locket.hosts[name].builds))
-        .copied()
-        .collect()
+/// Returns the host with the role `builder`.
+///
+/// # Errors
+///
+/// Returns [`Error::Builders`] unless exactly one host has the role.
+fn builder(locket: &Locket) -> Result<&Name, Error> {
+    let builders: Vec<&Name> = locket.with(Role::Builder).collect();
+    match builders[..] {
+        [builder] => Ok(builder),
+        _ => Err(Error::Builders(builders.into_iter().cloned().collect())),
+    }
 }
 
 /// Returns the components that the operator's kernel runs, each at the operator's site. These
@@ -225,8 +227,8 @@ impl Manifest<'_> {
     /// # Errors
     ///
     /// Returns [`Error::ReservedHost`] for a host named [`OPERATOR`], [`Error::Databases`] unless
-    /// exactly one host has the role `database`, [`Error::Unbuildable`] for a host whose platform
-    /// has no builder, [`Error::Reserved`] for an app with the name of a component of locket,
+    /// exactly one host has the role `database`, [`Error::Builders`] unless exactly one has the role
+    /// `builder`, [`Error::Reserved`] for an app with the name of a component of locket,
     /// [`Error::Runs`] for an app whose `component.toml` sets `runs`, [`Error::Unconnected`] for an
     /// app that uses more than the locket's file connects it for, [`Error::Unconnectable`] for a
     /// component that cannot be connected as the files say, the errors of `networks` for the served
@@ -251,12 +253,7 @@ impl Manifest<'_> {
         }
         let databases: Vec<Name> = locket.with(Role::Database).cloned().collect();
         let [database] = <[Name; 1]>::try_from(databases).map_err(Error::Databases)?;
-        let builders = platforms(locket);
-        if let Some((name, _)) =
-            (locket.hosts.iter()).find(|(_, host)| !builders.contains(&host.platform))
-        {
-            return Err(Error::Unbuildable(name.clone()));
-        }
+        let builder = builder(locket)?;
         let evaluations = evaluations(locket, printed);
         let (secrets, mut notes) = self.secrets()?;
         let seed = root.child(&locket.name);
@@ -342,16 +339,10 @@ impl Manifest<'_> {
                 .collect(),
             database,
             bucket: None,
-            builders: (locket.with(Role::Builder))
-                .map(|name| {
-                    Ok(declaration::Builder {
-                        host: name.clone(),
-                        platforms: locket.hosts[name].builds.clone(),
-                        key: cache_key(&seed, locket, &components, name)?,
-                    })
-                })
-                .collect::<Result<_, Error>>()?,
-            operator_key: CacheKey::of(format!("{}-{OPERATOR}", locket.name), &copier(&seed)),
+            builder: declaration::Builder {
+                host: builder.clone(),
+                key: builder_key(&seed, locket, &components, builder)?,
+            },
             edges: locket.with(Role::Edge).cloned().collect(),
             components,
             topics,
@@ -373,15 +364,6 @@ impl Manifest<'_> {
     }
 }
 
-/// Returns the secret of the key with which the command signs each store object it adds to a
-/// builder's store through `locket:nix/copy`: the key that `kernel`, the command, derives at the
-/// operator's site for [`NIX_CACHE`]. The declaration names its public half
-/// (`Declaration::operator_key`).
-pub fn copier(seed: &Seed<identity::Locket>) -> Zeroizing<[u8; 32]> {
-    let site = seed.child(&OPERATOR);
-    site.component(&native::KERNEL).named_ed25519_key(NIX_CACHE)
-}
-
 /// Returns the hostnames that the modules of the hosts `evaluations` describes serve on a port.
 fn modules<'a>(evaluations: &BTreeMap<&'a Name, &'a Evaluation>) -> Vec<&'a Hostname> {
     let serve = evaluations
@@ -401,28 +383,28 @@ pub(crate) fn served<'a>(
     apps.chain(modules(evaluations)).collect()
 }
 
-/// Returns the key of the cache of the builder `host`: the public half of the key that the one
-/// component of `components` exporting `locket:nix/cache` on `host` derives for
-/// [`NIX_CACHE`], named `<locket>-<host>`.
+/// Returns the key that signs what the builder `host` builds: the public half of the key that the
+/// one component of `components` exporting `locket:builder/store` on `host` derives for
+/// [`SIGNER`], named `<locket>-<host>`.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Uncached`] unless exactly one component on `host` exports
-/// `locket:nix/cache` ([`declaration::exporter`]).
-fn cache_key(
+/// Returns [`Error::Unserved`] unless exactly one component on `host` exports
+/// `locket:builder/store` ([`declaration::exporter`]).
+fn builder_key(
     seed: &Seed<identity::Locket>,
     locket: &Locket,
     components: &BTreeMap<Name, declaration::Component>,
     host: &Name,
-) -> Result<CacheKey, Error> {
+) -> Result<PublicKey, Error> {
     let name =
-        declaration::exporter(components, host, &CACHE).map_err(|source| Error::Uncached {
+        declaration::exporter(components, host, &STORE).map_err(|source| Error::Unserved {
             host: host.clone(),
             source: Box::new(source),
         })?;
-    let nix = seed.child(host).component(name);
-    let secret = nix.named_ed25519_key(NIX_CACHE);
-    Ok(CacheKey::of(format!("{}-{host}", locket.name), &secret))
+    let component = seed.child(host).component(name);
+    let secret = component.named_ed25519_key(SIGNER);
+    Ok(PublicKey::of(format!("{}-{host}", locket.name), &secret))
 }
 
 /// The providers of a locket's vendors, which create its machines and buckets: the components of
@@ -1069,15 +1051,7 @@ mod tests {
         let exeter = vec![EXETER];
         assert_eq!(declaration.database, EXETER);
         assert_eq!(roles, [&vec![], &exeter]);
-        let builders: Vec<(&Name, Vec<Platform>)> = (declaration.builders.iter())
-            .map(|builder| (&builder.host, builder.platforms.iter().copied().collect()))
-            .collect();
-        let builds = [
-            (&ARM, vec![Platform::Aarch64Linux]),
-            (&EXETER, vec![Platform::X8664Linux]),
-            (&MAC, vec![Platform::Aarch64Darwin]),
-        ];
-        assert_eq!(builders, builds);
+        assert_eq!(declaration.builder.host, ARM);
         assert_eq!((declaration.locket, declaration.serial), (FIXTURE, 0));
     }
 
@@ -1118,28 +1092,27 @@ mod tests {
     }
 
     #[test]
-    fn each_hosts_platform_needs_a_builder() {
+    fn a_locket_has_one_builder() {
         let mut fixture = Fixture::new();
-        fixture.host(&MAC).roles.remove(&Role::Builder);
-        assert_matches!(fixture.declare(), Err(Error::Unbuildable(host)) if host == MAC);
+        fixture.host(&ARM).roles.remove(&Role::Builder);
+        assert_matches!(fixture.declare(), Err(Error::Builders(hosts)) if hosts.is_empty());
+        assert_matches!(apps(fixture.locket()), Err(Error::Builders(_)));
+        let mut fixture = Fixture::new();
+        fixture.host(&MAC).roles.insert(Role::Builder);
+        assert_matches!(
+            fixture.declare(),
+            Err(Error::Builders(hosts)) if hosts == [ARM, MAC]
+        );
     }
 
     #[test]
-    fn apps_need_a_builder() {
-        let mut fixture = Fixture::new();
-        for host in [ARM, EXETER, MAC] {
-            fixture.host(&host).roles.remove(&Role::Builder);
-        }
-        assert_matches!(apps(fixture.locket()), Err(Error::NoBuilder));
-    }
-
-    #[test]
-    fn an_app_is_built_on_the_first_platform_of_a_builder() {
+    fn an_app_is_built_on_the_builders_platform() {
         let mut fixture = Fixture::new();
         let built = |platform| BTreeMap::from([(SITE, platform)]);
         let apps = |fixture: &mut Fixture| apps(fixture.locket()).expect("a builder");
         assert_eq!(apps(&mut fixture), built(Platform::Aarch64Linux));
         fixture.host(&ARM).roles.remove(&Role::Builder);
+        fixture.host(&EXETER).roles.insert(Role::Builder);
         assert_eq!(apps(&mut fixture), built(Platform::X8664Linux));
     }
 
@@ -1233,7 +1206,7 @@ mod tests {
 
     #[test]
     fn an_app_gets_what_the_lockets_file_lists_and_no_more() {
-        let topic = "\"database/read\" = [\"locket.switch.v4\"]\n";
+        let topic = "\"database/read\" = [\"locket.switch.v1\"]\n";
         let listed = json!({ "database/read": ["locket.switch.*"] });
         let declared = using(
             &[READ, WRITE],
@@ -1250,19 +1223,19 @@ mod tests {
 
     #[test]
     fn an_app_that_uses_more_than_the_file_lists_is_refused_with_the_lines_to_add() {
-        let uses = "\"database/read\" = [\"locket.switch.v4\", \"locket.build.v3\"]\n\
+        let uses = "\"database/read\" = [\"locket.switch.v1\", \"locket.build.v1\"]\n\
                     \"kernel/programs\" = [\"nix\"]\n";
         let imports = [READ, interface::kernel::PROGRAMS];
-        let listed = json!({ "locket:database/read": ["locket.build.v3"] });
+        let listed = json!({ "locket:database/read": ["locket.build.v1"] });
         let refused = using(&imports, uses, listed).declare();
         let refused = refused.expect_err("refused");
         assert_eq!(
             refused.to_string(),
-            "app `site` uses `database/read` for `locket.switch.v4` and `kernel/programs` for \
+            "app `site` uses `database/read` for `locket.switch.v1` and `kernel/programs` for \
              `nix`, which the locket does not connect it for"
         );
-        let help = "add `apps.site.connect.\"locket:database/read\" = [ \"locket.build.v3\" \
-                    \"locket.switch.v4\" ];` and `apps.site.connect.\"kernel/programs\" = [ \
+        let help = "add `apps.site.connect.\"locket:database/read\" = [ \"locket.build.v1\" \
+                    \"locket.switch.v1\" ];` and `apps.site.connect.\"kernel/programs\" = [ \
                     \"nix\" ];` to the locket's file";
         assert_eq!(refused.help().as_deref(), Some(help));
     }

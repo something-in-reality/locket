@@ -1,7 +1,6 @@
-# The fixture locket: exeter, the host of the database and the edge and the builder of
-# x86_64-linux, serving mail, every part of the module `mail`; arm, the builder of aarch64-linux,
-# serving a site; and a Mac, the builder of aarch64-darwin. exeter and the Mac have the user
-# alice. The zone example.org holds the records, and the project acme exeter's bucket `backup`.
+# The fixture locket: exeter, the host of the database and the edge, serving mail, every part of the
+# module `mail`; arm, the builder, serving a site; and a Mac. exeter and the Mac have the user alice. The
+# zone example.org holds the records, and the project acme exeter's bucket `backup`.
 {
   name = "fixture";
 
@@ -10,7 +9,6 @@
     roles = [
       "database"
       "edge"
-      "builder"
     ];
     modules = [
       "base/host"
@@ -31,7 +29,6 @@
 
   hosts.mac = {
     platform = "aarch64-darwin";
-    roles = [ "builder" ];
     modules = [ "base/host" ];
     users = [ "alice" ];
   };

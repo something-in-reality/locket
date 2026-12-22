@@ -164,9 +164,8 @@ impl simulation::Files for Flake {
         let mut state = self.state.lock();
         let locket = state.locket.clone();
         let mut evaluated = BTreeMap::new();
-        let builders: BTreeSet<Platform> = (locket.hosts.values())
-            .filter(|host| host.roles.contains(&Role::Builder))
-            .flat_map(|host| host.builds.iter().copied())
+        let builders: BTreeSet<Platform> = (locket.with(Role::Builder))
+            .map(|host| locket.hosts[host].platform)
             .collect();
         // The host that serves the relay: lib.nix's `relayerOf`, the first edge that runs NixOS.
         let relayer = (locket.relay.as_ref()).and_then(|_| {

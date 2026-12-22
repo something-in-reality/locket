@@ -24,22 +24,20 @@ pub enum Error {
         /// The value.
         value: String,
     },
-    /// The host's store failed to add a fetched path: a substitution or a copy failed. A fetch
-    /// does not change anything the host runs, so it is retried.
+    /// Copying from the builder failed. A copy does not change anything the host runs, so it is
+    /// attempted again.
     #[error("failed to fetch")]
     Fetch(#[source] Box<Error>),
-    /// The host's builder has no narinfo of a path the host needs: it neither holds nor builds
-    /// it.
-    #[error("no builder has `{0}`")]
-    Uncached(StorePath),
+    /// The build of a path the host needs failed: the builder published why.
+    #[error("the build of `{0}` failed")]
+    Unbuilt(StorePath),
+    /// A derivation has no output at the path that the declaration names beside it.
+    #[error("the derivation does not build `{0}`")]
+    Unnamed(StorePath),
     /// A derivation to build is not in the builder's store yet: the command copies it to the
     /// builder after it sends the builder the declaration, so the build is attempted again.
     #[error("derivation `{0}` is not in the store yet")]
     Uncopied(StorePath),
-    /// A builder's narinfo of a path that is not content-addressed carries no signature by a
-    /// key the declaration trusts, so nix would refuse it.
-    #[error("narinfo of `{0}` has no signature by a trusted key")]
-    Unsigned(StorePath),
 }
 
 impl schema::Transient for Error {
@@ -50,7 +48,7 @@ impl schema::Transient for Error {
         match self {
             Error::Locket(error) => error.is_transient(),
             Error::Fetch(_) | Error::Uncopied(_) => true,
-            Error::Exited(_) | Error::Invalid { .. } | Error::Uncached(_) | Error::Unsigned(_) => {
+            Error::Exited(_) | Error::Invalid { .. } | Error::Unbuilt(_) | Error::Unnamed(_) => {
                 false
             }
         }
@@ -113,8 +111,8 @@ impl From<Error> for SwitchError {
                 printed: value,
             },
             Error::Fetch(error) => SwitchError::from(*error),
-            Error::Uncached(path) => SwitchError::Uncached { path },
-            error @ (Error::Uncopied(_) | Error::Unsigned(_)) => {
+            Error::Unbuilt(path) => SwitchError::Unbuilt { path },
+            error @ (Error::Uncopied(_) | Error::Unnamed(_)) => {
                 SwitchError::Rejected(error.to_string())
             }
         }
@@ -126,9 +124,9 @@ impl From<Error> for BuildError {
     fn from(error: Error) -> BuildError {
         match error {
             error @ (Error::Locket(_)
-            | Error::Uncached(_)
+            | Error::Unbuilt(_)
             | Error::Uncopied(_)
-            | Error::Unsigned(_)) => BuildError::Rejected(error.to_string()),
+            | Error::Unnamed(_)) => BuildError::Rejected(error.to_string()),
             Error::Exited(exited) => BuildError::Exited(exited),
             Error::Invalid { what, value } => BuildError::Unreadable {
                 what: what.to_owned(),

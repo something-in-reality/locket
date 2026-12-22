@@ -1,13 +1,12 @@
 package locket:builder-component;
 
-/// Builds what the declaration assigns to its builder's platforms: its `run` follows its kernel's
-/// declarations through `locket:kernel/host`, realises each store path the builder builds and its
-/// store lacks through `locket:kernel/programs`, roots it, and publishes each build on
-/// `locket.build.v3` through `locket:database`. It serves its store as a binary cache through
-/// `locket:nix/cache` to the hosts that fetch from it, each narinfo signed by the key it derives
-/// through `locket:key`, and takes what the operator copies to it through `locket:nix/copy`. What
-/// its store lacks and it does not build, it asks of the builder of each other platform through
-/// `locket:nix/peer`, which it serves to them in turn from its own store.
+/// Builds each app that the declaration names, and the system of each host of its own platform, and
+/// lets each host copy them. Its `run` follows its kernel's declarations through
+/// `locket:kernel/host`; realises each store path through `locket:kernel/programs`, signs it with the
+/// key it derives through `locket:key`, and roots it; and publishes on `locket.build.v1`, through
+/// `locket:database`, that the build is ready or why it failed. A host copies from its store through
+/// `locket:builder/store`, and a machine that deploys copies derivations to it through
+/// `locket:builder/derivations`.
 world builder {
     import wasi:filesystem/preopens@0.3.2;
     import wasi:config/store@0.2.0-rc.1;
@@ -16,10 +15,8 @@ world builder {
     import locket:kernel/host@3.0.0;
     import locket:kernel/programs@3.0.0;
     import locket:key/derive@1.0.0;
-    import locket:nix/peer@4.1.0;
 
     export wasi:cli/run@0.3.2;
-    export locket:nix/cache@4.1.0;
-    export locket:nix/copy@4.1.0;
-    export locket:nix/peer@4.1.0;
+    export locket:builder/derivations@3.0.0;
+    export locket:builder/store@3.0.0;
 }
