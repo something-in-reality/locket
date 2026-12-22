@@ -438,8 +438,8 @@ impl Hosts {
 
     /// Returns the IP addresses of the machine of `host`. For a machine created by a vendor's
     /// stand-in, this is the address the stand-in lists for it. For a machine installed by a
-    /// person, they are those of [`Parts::installed`], or the address in [`INSTALLED`] whose low 17 bits are taken from the first bytes
-    /// of the endpoint id derived from the host's credential.
+    /// person, they are those of [`Parts::installed`], or the address in 198.18.0.0/15 whose low 17
+    /// bits are taken from the first bytes of the endpoint id derived from the host's credential.
     #[must_use]
     pub fn addresses(&self, host: &Name) -> BTreeSet<IpAddr> {
         let instance = format!("{}-{host}", self.locket);

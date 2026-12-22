@@ -11,8 +11,8 @@
 //! wrote, and connects to port 443 of each address over the simulation's network, retrying for
 //! [`VALIDATING`]. It issues certificates from a CA whose Ed25519 key is derived from the locket's
 //! root key, so a chain depends only on the key, the time the simulation begins at and the
-//! request. The same CA issues the certificate of the internet's services
-//! ([`Directory::server`]), which the edge trusts through its setting `roots`.
+//! request. The same CA issues the certificate of the internet's services, which the edge trusts
+//! through its setting `roots`.
 
 use std::collections::BTreeSet;
 use std::fmt;

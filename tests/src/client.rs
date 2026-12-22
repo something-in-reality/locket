@@ -44,7 +44,8 @@ pub fn client_hello(name: &str) -> Vec<u8> {
     hello
 }
 
-/// A port of a host's loopback address that a test holds ([`Sim::hold`]), until it is dropped.
+/// A port of a host's loopback address that a test holds ([`crate::Sim::hold`]), until it is
+/// dropped.
 pub struct Held {
     pub(crate) _listener: kernel::Listener,
 }
@@ -55,9 +56,9 @@ impl fmt::Debug for Held {
     }
 }
 
-/// A connection on the simulation's network, either from a client to the edge ([`Sim::tcp`])
-/// or from the edge to a module's service ([`Sim::backend`]). It runs over TLS once [`Tcp::tls`]
-/// opens it.
+/// A connection on the simulation's network, either from a client to the edge ([`crate::Sim::tcp`])
+/// or from the edge to a module's service ([`crate::Sim::backend`]). It runs over TLS once
+/// [`Tcp::tls`] opens it.
 pub struct Tcp {
     stream: Box<dyn Stream>,
     local: SocketAddr,

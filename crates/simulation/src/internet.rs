@@ -136,7 +136,7 @@ impl Vendors {
 
     /// Returns the addresses `name` resolves to on the internet: those configured for it
     /// ([`Dns::names`]); [`SERVICES`] for a name a stand-in serves; and otherwise the addresses of
-    /// its records in the Cloudflare account's zones ([`Cloudflare::resolve`]).
+    /// its records in the Cloudflare account's zones.
     ///
     /// # Errors
     ///
