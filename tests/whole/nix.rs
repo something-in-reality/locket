@@ -154,6 +154,8 @@ fn locket(files: &Files) -> Value {
         let app = json!({ "host": app.host, "hostnames": [App::hostname(name)] });
         (name.clone(), app)
     });
+    let buckets = json!({ "location": "australia-southeast1", "storage-class": null });
+    let buckets = files.backups.then_some(buckets);
     json!({
         "name": NAME,
         "relay": files.backups.then_some(RELAY),
@@ -164,7 +166,7 @@ fn locket(files: &Files) -> Value {
         "apps": apps.collect::<serde_json::Map<_, _>>(),
         "accounts": {
             "cloudflare": { ZONE: {} },
-            "google-cloud": { "acme": {} },
+            "google-cloud": { "acme": { "buckets": buckets } },
         },
     })
 }
