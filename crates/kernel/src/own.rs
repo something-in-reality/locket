@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use backon::BackoffBuilder as _;
+use backon::{BackoffBuilder as _, ExponentialBuilder};
 use futures::StreamExt as _;
 use identity::{Format as _, Sealed};
 use schema::database::{Followed, Position, Table, Topic};
@@ -29,6 +29,14 @@ use crate::{Database, Message};
 
 /// The interval at which a host's kernel publishes its status while nothing changes.
 const STATUS: Duration = Duration::from_secs(60);
+
+/// The waits between the calls that keep another host at the newest declaration: one second after the
+/// first, doubled up to five. One that somebody just made knows no other host, and starts with what it
+/// is handed.
+const CALLS: ExponentialBuilder = ExponentialBuilder::new()
+    .with_min_delay(Duration::from_secs(1))
+    .with_max_delay(Duration::from_secs(5))
+    .without_max_times();
 
 /// Handles `message`, the values of `request` of `caller` to `kernel`: a [`Declare`]
 /// ([`Inner::declare`]), a [`Deploy`] ([`Inner::deploy`]), a [`Seal`] or a [`Reseal`]
@@ -144,7 +152,7 @@ async fn keep(inner: &Weak<Inner>, host: &Name, declarations: Vec<Signed>) {
         .map(|newest| newest.envelope.digest.clone());
     let handed = schema::encode(&Declare { declarations });
     let another = schema::encode(&Declared { after });
-    let mut waits = WAITS.build();
+    let mut waits = CALLS.build();
     loop {
         let Some(inner) = inner.upgrade().filter(|inner| !inner.is_stopped()) else {
             return;
@@ -172,7 +180,7 @@ async fn keep(inner: &Weak<Inner>, host: &Name, declarations: Vec<Signed>) {
         }
         drop(inner);
         if asked.elapsed() > LONGEST {
-            waits = WAITS.build();
+            waits = CALLS.build();
         }
         tokio::time::sleep(waits.next().expect("the waits are without end")).await;
     }

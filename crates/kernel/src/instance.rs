@@ -10,7 +10,7 @@
 //! own bindings. A trap ends the instance, as does a panic of the kernel's code while it runs.
 //! The jobs in flight are dropped, so their requests fail with [`Error::Retry`], and a new
 //! instance starts after the next wait from [`WAITS`]. A failed load is also retried after the
-//! next wait.
+//! next wait, but a file that is not on the host yet is no failure: it is looked for every [`LOOKS`].
 //!
 //! The slot of a newer declaration loads alongside the serving slot, which handles every request
 //! until the newer slot's instance is running, but one for an interface that only the newer
@@ -68,6 +68,9 @@ pub(crate) const WAITS: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_secs(1))
     .with_max_delay(LONGEST)
     .without_max_times();
+
+/// The time between two looks for a component's file while it is on its way to the host.
+const LOOKS: Duration = Duration::from_secs(1);
 
 /// A change a kernel applies to a component to run the components the declaration assigns to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -424,8 +427,11 @@ impl Task {
             let loaded = match self.load().await {
                 Ok(loaded) => loaded,
                 Err(state) => {
+                    let wait = match state {
+                        kernel::State::Missing { .. } => LOOKS,
+                        _ => waits.next().expect("the waits are without end"),
+                    };
                     self.ended("loading failed", state);
-                    let wait = waits.next().expect("the waits are without end");
                     self.refusing(tokio::time::sleep(wait)).await;
                     continue;
                 }
