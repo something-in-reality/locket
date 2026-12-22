@@ -724,5 +724,7 @@ diagnostics, and the standard library's documentation.
   both with skewed clocks, failing where they never reached a state they count; it prints the
   seeds of a run that fails. Then each fuzz target runs beyond its corpus.
 - `nix build .#default` builds the package (`locket`, `locketd`, the release).
+- `nix build .#switching` boots the image as a real machine, switches it, and reverts a switch whose
+  activation fails. Run it before a release and after a change to switching; the gate does not.
 - The journal is under `~/notes/transcripts/003-locket/claude/`: the newest numbered file is the
   checkpoint, and briefs and reports are under `agents/`.

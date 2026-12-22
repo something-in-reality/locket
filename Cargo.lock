@@ -674,7 +674,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "cli"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "anstream",
  "anstyle",
@@ -706,7 +706,7 @@ dependencies = [
 
 [[package]]
 name = "cloudflare"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "bytes",
  "http",
@@ -1237,7 +1237,7 @@ dependencies = [
 
 [[package]]
 name = "database"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "async-trait",
  "backon",
@@ -1502,7 +1502,7 @@ dependencies = [
 
 [[package]]
 name = "edge"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "aws-lc-rs",
  "backon",
@@ -1947,7 +1947,7 @@ dependencies = [
 
 [[package]]
 name = "github"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "bytes",
  "expect-test",
@@ -1976,7 +1976,7 @@ dependencies = [
 
 [[package]]
 name = "google-cloud"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "aws-lc-rs",
  "backon",
@@ -2028,7 +2028,7 @@ dependencies = [
 
 [[package]]
 name = "guest-probe"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "futures",
  "locket",
@@ -2038,28 +2038,28 @@ dependencies = [
 
 [[package]]
 name = "guest-prover"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "wit-bindgen",
 ]
 
 [[package]]
 name = "guest-run"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "wasip3",
 ]
 
 [[package]]
 name = "guest-verifier"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "wasip3",
 ]
 
 [[package]]
 name = "guest-web"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "wasip3",
 ]
@@ -2404,7 +2404,7 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
 name = "identity"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "aes",
  "aes-siv",
@@ -2502,7 +2502,7 @@ dependencies = [
 
 [[package]]
 name = "infrastructure"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "backon",
  "bytes",
@@ -3003,7 +3003,7 @@ dependencies = [
 
 [[package]]
 name = "kernel"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "atomic-write-file",
  "backon",
@@ -3091,7 +3091,7 @@ dependencies = [
 
 [[package]]
 name = "locket"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "backon",
  "futures",
@@ -3105,7 +3105,7 @@ dependencies = [
 
 [[package]]
 name = "locketd"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "clap",
  "database",
@@ -3208,7 +3208,7 @@ checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 
 [[package]]
 name = "manifest"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "bytesize",
  "identity",
@@ -3402,7 +3402,7 @@ checksum = "27b02d87554356db9e9a873add8782d4ea6e3e58ea071a9adb9a2e8ddb884a8b"
 
 [[package]]
 name = "net"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "bytes",
  "futures",
@@ -3540,7 +3540,7 @@ dependencies = [
 
 [[package]]
 name = "nix"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "futures",
  "locket",
@@ -3553,7 +3553,7 @@ dependencies = [
 
 [[package]]
 name = "nix-darwin"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "locket",
  "system",
@@ -3563,7 +3563,7 @@ dependencies = [
 
 [[package]]
 name = "nixos"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "locket",
  "serde",
@@ -4890,7 +4890,7 @@ dependencies = [
 
 [[package]]
 name = "schema"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "base64 0.23.1",
  "blake3",
@@ -5250,7 +5250,7 @@ dependencies = [
 
 [[package]]
 name = "shell"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "futures",
  "locket",
@@ -5400,7 +5400,7 @@ checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
 
 [[package]]
 name = "ssh"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "identity",
  "p256",
@@ -5564,7 +5564,7 @@ dependencies = [
 
 [[package]]
 name = "system"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "anstream",
  "futures",
@@ -5638,7 +5638,7 @@ dependencies = [
 
 [[package]]
 name = "tests"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "anstream",
  "anyhow",
