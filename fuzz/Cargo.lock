@@ -1094,7 +1094,7 @@ dependencies = [
 
 [[package]]
 name = "edge"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "aws-lc-rs",
  "backon",
@@ -1814,7 +1814,7 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
 name = "identity"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "aes",
  "aes-siv",
@@ -2340,7 +2340,7 @@ dependencies = [
 
 [[package]]
 name = "kernel"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "atomic-write-file",
  "backon",
@@ -2436,7 +2436,7 @@ dependencies = [
 
 [[package]]
 name = "locket"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "backon",
  "futures",
@@ -2636,7 +2636,7 @@ checksum = "27b02d87554356db9e9a873add8782d4ea6e3e58ea071a9adb9a2e8ddb884a8b"
 
 [[package]]
 name = "net"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "bytes",
  "futures",
@@ -3715,7 +3715,7 @@ dependencies = [
 
 [[package]]
 name = "schema"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "base64 0.23.1",
  "blake3",
