@@ -27,10 +27,11 @@ use crate::certificates::{self, Chain, Key};
 /// The longest the edge waits before it looks at its certificates again.
 pub(crate) const LOOK: Duration = Duration::from_secs(60 * 60);
 
-/// The wait before a name that is due but resolves to no address is looked at again: a minute. A CA
-/// resolves the name before it validates the challenge, so an order placed before the name's records
-/// exist fails.
-const UNRESOLVED: Duration = Duration::from_secs(60);
+/// The wait before a name that is due but resolves to no address is looked at again. A CA resolves the
+/// name before it validates the challenge, so an order placed before the name's records exist fails. A
+/// deploy that adds a name makes its records within seconds, and nobody reaches the name until it has
+/// its certificate.
+const UNRESOLVED: Duration = Duration::from_secs(5);
 
 /// The waits after the failed orders of a name, one after each failure in a row: a minute, three
 /// times as long after each further failure, up to a day. Let's Encrypt refuses a name after five
@@ -333,7 +334,7 @@ mod tests {
     }
 
     #[test]
-    fn a_name_that_does_not_resolve_waits_a_minute_and_counts_no_failure() {
+    fn a_name_that_does_not_resolve_is_looked_at_again_and_counts_no_failure() {
         let mut orders = Orders::default();
         for _ in 0..3 {
             orders.record(NAME, Ended::Unresolved, UNIX_EPOCH);
