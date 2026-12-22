@@ -127,9 +127,7 @@ pub fn diff() -> Verb {
 /// Returns `locket deploy --yes`.
 #[must_use]
 pub fn deploy() -> Verb {
-    Verb::Deploy {
-        yes: true,
-    }
+    Verb::Deploy { yes: true }
 }
 
 /// Returns the canonical locket with its edge, `cloud`, on a machine that a person installs.

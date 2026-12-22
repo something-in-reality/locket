@@ -156,11 +156,10 @@ A locket is a directory that is also a standard flake.
 - The flake output `locket` contains the locket's files as nix evaluates them; for each host, its
   system, platform, hostnames, what its modules serve, its egress, secrets, derived secrets,
   buckets, its guests' credentials and firewall, each file of the secrets directory with its path
-  there, which the command uses as given; and each app's source and package. The command reads this output, and builds the
-  image of a machine it creates.
-  The other outputs are nix's standard `nixosConfigurations` and `darwinConfigurations`, and each
-  Linux platform's image as `packages.<platform>.image`, which nix's own tools can build without
-  locket.
+  there, which the command uses as given; and each app's source and package. The command reads this
+  output, and builds the image of a machine it creates. The other outputs are nix's standard
+  `nixosConfigurations` and `darwinConfigurations`, and each Linux platform's image as
+  `packages.<platform>.image`, which nix's own tools can build without locket.
 - Locket's flake exports three modules. `nixosModules.locket` is the kernel as a NixOS service,
   which changes nothing until `services.locket.enable` is set. `nixosModules.host` is the profile
   of a NixOS host: a tmpfs root, its disk, systemd-boot with boot counting, and impermanence; it
@@ -179,9 +178,9 @@ A locket is a directory that is also a standard flake.
 - `locket new` and `locket new app` instantiate locket's flake templates `locket` and `app`
   (`nix flake init`). A locket adds an app as the flake input of the app's name and
   `apps.<name>`, its host and hostnames. `locket diff` shows what the app is connected for, and what
-  a later revision asks for, which is where a person agrees to it. `flake.lock` pins the app's revision, and only
-  `nix flake update` moves it.
-  Evaluation fails for an app with no input of its name.
+  a later revision asks for, which is where a person agrees to it. `flake.lock` pins the app's
+  revision, and only `nix flake update` moves it. Evaluation fails for an app with no input of its
+  name.
 
 ## The declaration
 
@@ -248,10 +247,10 @@ same style.
   (`schema::connection`). The caller's kernel asks it before it sends a call, and the target's
   before it delivers one, so the component that answers checks nothing.
 - A person writes no connection. What is a component's own needs no line: the topics it defines, its
-  secrets, its directory, and an interface whose calls take no name. `component.toml` lists in
-  `[connect]` the names its world cannot say: another component's topics, a program, a web address.
-  An import that needs such names and has no line is refused before anything changes, but for one of
-  WASI's, which a language's own library may import and never call.
+  secrets, its directory, itself on another host, and an interface whose calls take no name.
+  `component.toml` lists in `[connect]` the names its world cannot say: another component's topics,
+  a program, a web address. An import that needs such names and has no line is refused before
+  anything changes, but for one of WASI's, which a language's own library may import and never call.
 - An import is connected to the one component that exports the interface, locket's own before an
   app's.
 

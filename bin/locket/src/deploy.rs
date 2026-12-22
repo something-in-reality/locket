@@ -78,7 +78,11 @@ pub(crate) async fn deploy(
     let started = Instant::now();
     let root = key::read(machine)?;
     let prepared = Prepared::read(&root, within, machine).await?;
-    let operator = Operator::new(&root, Address::from(&prepared.directory.files.locket), machine);
+    let operator = Operator::new(
+        &root,
+        Address::from(&prepared.directory.files.locket),
+        machine,
+    );
     let _locked = operator.lock()?;
     let local = operator.kernel(prepared.command.clone()).await?;
     let observed = Observed::read(&operator, &local).await?;
@@ -157,14 +161,9 @@ impl Prepared {
         }
         let release = machine.release.clone()?.definitions()?;
         let tokens = directory.tokens(root)?;
-        let command =
-            manifest::command(&directory.files.locket, &release, &tokens).map_err(Refusal::Manifest)?;
-        let manifest = Manifest::new(
-            &directory.files,
-            &release,
-            &printed,
-            &apps,
-        );
+        let command = manifest::command(&directory.files.locket, &release, &tokens)
+            .map_err(Refusal::Manifest)?;
+        let manifest = Manifest::new(&directory.files, &release, &printed, &apps);
         let (secrets, _) = manifest.secrets().map_err(Refusal::Manifest)?;
         let opened = (secrets.iter())
             .filter_map(|secret| match &secret.source {
@@ -190,12 +189,7 @@ impl Prepared {
     /// Returns the manifest of the files.
     pub(crate) fn manifest(&self) -> Manifest<'_> {
         let files = &self.directory.files;
-        Manifest::new(
-            files,
-            &self.release,
-            &self.printed,
-            &self.apps,
-        )
+        Manifest::new(files, &self.release, &self.printed, &self.apps)
     }
 }
 

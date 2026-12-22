@@ -65,7 +65,11 @@ pub(crate) async fn diff(
     };
     let root = key::read(machine)?;
     let prepared = Prepared::read(&root, within, machine).await?;
-    let operator = Operator::new(&root, Address::from(&prepared.directory.files.locket), machine);
+    let operator = Operator::new(
+        &root,
+        Address::from(&prepared.directory.files.locket),
+        machine,
+    );
     let kept = operator.observed()?;
     let evaluated = prepared.printed.hosts.values();
     let mut systems: BTreeSet<StorePath> =

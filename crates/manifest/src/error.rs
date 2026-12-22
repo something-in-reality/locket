@@ -3,7 +3,6 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use schema::declaration::Platform;
 use schema::edge::Conflict;
 use schema::{Hostname, Name, ParseError, TopicName};
 

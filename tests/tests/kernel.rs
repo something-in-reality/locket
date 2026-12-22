@@ -22,8 +22,8 @@ use tests::guests::probe::{Fold, WriteStderr};
 use tests::guests::prover::bindings::verify::prover::prover::{Proof, Workload};
 use tests::guests::prover::{Check, Prove};
 use tests::{
-    Exit, HOSTS, PLAIN, Sim, PLAIN, VM, app, deploy, each_seed, guested, host, kernel,
-    locket, placed, probed, probing, with_apps,
+    Exit, HOSTS, PLAIN, Sim, VM, app, deploy, each_seed, guested, host, kernel, locket, placed,
+    probed, probing, with_apps,
 };
 use tokio::time::timeout;
 
@@ -330,9 +330,7 @@ fn a_component_whose_file_has_not_arrived_is_missing_until_it_arrives() {
             .built()
             .cloned();
         let path = built.expect("the prover is built").path;
-        sim.configure(|configured| {
-            *configured = with_apps(locket(), &[("prover", CLOUD)])
-        });
+        sim.configure(|configured| *configured = with_apps(locket(), &[("prover", CLOUD)]));
         sim.partition(&CLOUD, &GUEST);
         let on_cloud = placed("prover", CLOUD);
         let missing = async {

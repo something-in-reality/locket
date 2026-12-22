@@ -11,7 +11,7 @@ use schema::{Hostname, Name, ParseError};
 use serde::{Deserialize, Serialize};
 use serde_with::{DeserializeFromStr, DisplayFromStr, SerializeDisplay, serde_as};
 
-use crate::{Error, UserName};
+use crate::UserName;
 
 /// The options of a vendor, which only its provider reads, by name.
 type Options = serde_json::Map<String, serde_json::Value>;
@@ -121,32 +121,6 @@ impl From<Machine> for BTreeMap<Name, Options> {
         };
         options.insert(option.to_owned(), name.into());
         BTreeMap::from([(machine.vendor, options)])
-    }
-}
-
-/// A size as nix or `component.toml` writes it, `12GiB` or `64 MiB`, which is written back as its
-/// number of bytes, the form that reads back exactly.
-pub(crate) mod size {
-    use bytesize::ByteSize;
-    use schema::ParseError;
-    use serde::de::Error as _;
-    use serde::{Deserialize as _, Deserializer, Serializer};
-
-    /// Reads a size, such as `12GiB`, `64 MiB` or `12884901888`.
-    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<ByteSize, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        text.parse()
-            .map_err(|_| D::Error::custom(ParseError::new("size, as `64 MiB`", text)))
-    }
-
-    /// Writes `size` as its number of bytes.
-    pub(super) fn serialize<S: Serializer>(
-        size: &ByteSize,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(&size.as_u64())
     }
 }
 

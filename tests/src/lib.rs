@@ -77,8 +77,8 @@ pub use client::{Held, Tcp, client_hello, leaf};
 pub use expect_test::expect;
 pub use faults::{Acknowledged, Fault, Faults, Ledger, Reached};
 pub use fixture::{
-    HOSTS, PLAIN, PROBE, PLAIN, VM, deploy, diff, guested, hand, installed, kernel, newer,
-    placed, probed, probing, switch, with_apps,
+    HOSTS, PLAIN, PROBE, VM, deploy, diff, guested, hand, installed, kernel, newer, placed, probed,
+    probing, switch, with_apps,
 };
 pub use history::History;
 pub use host::Host;
@@ -1224,9 +1224,7 @@ impl Sim {
     /// Panics if the deploy does not converge. A test of a deploy with a different outcome runs
     /// [`Verb::Deploy`] with [`Sim::run`].
     pub async fn deploy(&self) -> Shown {
-        let deploy = Verb::Deploy {
-            yes: true,
-        };
+        let deploy = Verb::Deploy { yes: true };
         let shown = self.run(deploy).await;
         assert!(
             matches!(shown.exit, Ok(Exit::Converged)),

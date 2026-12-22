@@ -171,11 +171,7 @@ fn a_refusal_changes_nothing() {
 fn a_deploy_without_a_terminal_needs_yes() {
     each_seed(async || {
         let sim = Sim::builder(locket()).undeclared().start().await;
-        let shown = sim
-            .run(Verb::Deploy {
-                yes: false,
-            })
-            .await;
+        let shown = sim.run(Verb::Deploy { yes: false }).await;
         assert_matches!(shown.exit, Err(Refusal::Unasked));
     });
 }
@@ -186,11 +182,7 @@ fn a_deploy_the_person_declines_changes_nothing() {
         let sim = unconsented().await;
         let started = outside(&sim).await;
         sim.type_line("n");
-        let shown = sim
-            .run(Verb::Deploy {
-                yes: false,
-            })
-            .await;
+        let shown = sim.run(Verb::Deploy { yes: false }).await;
         assert_matches!(shown.exit, Err(Refusal::Cancelled));
         tokio::time::sleep(Duration::from_secs(60)).await;
         assert_eq!(outside(&sim).await, started);

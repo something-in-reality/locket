@@ -7,6 +7,7 @@ use std::io;
 use std::path::Path;
 use std::str::FromStr;
 
+use bytesize::ByteSize;
 use schema::connection;
 use schema::declaration::{Platform, World};
 use schema::interface::database;
@@ -18,7 +19,6 @@ use wit_parser::{
     Package, PackageName, Resolve, SourceMap, Type, UnresolvedPackageGroup, WorldId, WorldItem,
 };
 
-use crate::locket::size;
 use crate::{Error, Import, parse};
 
 #[path = "../../schema/world.rs"]
@@ -462,9 +462,13 @@ impl FromStr for Component {
     }
 }
 
-/// Reads a component's `memory`, a size, as a number of bytes.
+/// Reads a component's `memory`, a size such as `64 MiB`, as a number of bytes.
 fn memory<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
-    size::deserialize(deserializer).map(|size| size.as_u64())
+    let text = String::deserialize(deserializer)?;
+    match text.parse::<ByteSize>() {
+        Ok(size) => Ok(size.as_u64()),
+        Err(_) => Err(de::Error::custom(ParseError::new("size, as `64 MiB`", text))),
+    }
 }
 
 /// Reads a component's `topics`: each topic it produces, with its retention. A topic sets exactly

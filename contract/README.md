@@ -29,9 +29,10 @@ admits nothing. `http/client` is connected for whole authorities or for `*`: a p
 `api.example.*` also begins `api.example.org.elsewhere.net`.
 
 A person writes no connection. A component's world says which interfaces it calls, and its
-`component.toml` the names its world cannot: another component's topics, a program, a web address. The
-topics it defines, its own secrets and its own directory need no line. The manifest makes the
-connections from those, and `locket diff` shows each one that is new, which is where a person agrees.
+`component.toml` the names its world cannot: another component's topics, a program, a web address.
+The topics it defines, its own secrets, its own directory and itself on another host need no line.
+The manifest makes the connections from those, and `locket diff` shows each one that is new, which
+is where a person agrees.
 
 This replaces the grants, the routes, the roles, the topic modes, the rule that an app may not have
 some grants, and the operator's exemption from all of them.

@@ -207,17 +207,15 @@ impl Nix {
     /// Records each derivation of `printed`, the output of `#locket`, and the files of each app.
     fn register(&self, printed: &Printed) {
         let mut state = self.state.lock();
-        for evaluation in printed.hosts.values().flat_map(BTreeMap::values) {
+        for evaluation in printed.hosts.values() {
             instantiate(&mut state, &evaluation.system);
         }
-        for input in printed.apps.values().flat_map(BTreeMap::values) {
+        for input in printed.apps.values() {
             let source = Content::Source(self.files.source(&input.source));
             state.contents.insert(input.source.clone(), source);
-            for package in input.packages.values() {
-                instantiate(&mut state, package);
-                let build = Content::App(self.files.component(&package.path));
-                state.contents.insert(package.path.clone(), build);
-            }
+            instantiate(&mut state, &input.package);
+            let build = Content::App(self.files.component(&input.package.path));
+            state.contents.insert(input.package.path.clone(), build);
         }
     }
 
@@ -452,12 +450,8 @@ impl Nix {
             .hosts
             .values()
             .map(|evaluation| evaluation.system.derivation.clone());
-        let inputs = printed.apps.values().flat_map(BTreeMap::values);
-        let fetched = inputs.flat_map(|input| {
-            let packages = input.packages.values();
-            let derivations = packages.map(|package| package.derivation.clone());
-            derivations.chain([input.source.clone()])
-        });
+        let fetched = (printed.apps.values())
+            .flat_map(|input| [input.package.derivation.clone(), input.source.clone()]);
         self.add(machine, derivations.chain(fetched).collect::<Vec<_>>())?;
         Ok(Output::ok(json.expect("what nix prints is JSON")))
     }

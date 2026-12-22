@@ -761,7 +761,10 @@ fn parts(declaration: &Declaration) -> BTreeMap<(Kind, String), Part> {
         ("edges", named(&declaration.edges)),
     ];
     for (place, hosts) in places.into_iter().filter(|(_, hosts)| !hosts.is_empty()) {
-        parts.insert((Kind::Place, place.to_owned()), Part::text(hosts.join(", ")));
+        parts.insert(
+            (Kind::Place, place.to_owned()),
+            Part::text(hosts.join(", ")),
+        );
     }
     let bucket = declaration.bucket.as_ref();
     let bodies = bucket.map_or("each member's disk", |bucket| bucket.url.as_str());

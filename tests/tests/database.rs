@@ -843,14 +843,11 @@ const NEW: &[u8] = b"changed";
 /// Starts `locket` with the app `probe` on `host`, which declares, reads and writes [`NOTES`], and
 /// the app `stranger` beside it, connected for nothing. Returns the simulation and the probe.
 async fn probed(locket: Locket, host: Name) -> (Sim, Placement) {
-    let sim = Sim::builder(with_apps(
-        locket,
-        &[("stranger", host.clone())],
-    ))
-    .probe(&host, &noting(WRITES, PRODUCES))
-    .app("github:test/stranger", "probe", &probing(""))
-    .start()
-    .await;
+    let sim = Sim::builder(with_apps(locket, &[("stranger", host.clone())]))
+        .probe(&host, &noting(WRITES, PRODUCES))
+        .app("github:test/stranger", "probe", &probing(""))
+        .start()
+        .await;
     (sim, placed("probe", host))
 }
 
@@ -1037,4 +1034,3 @@ fn a_body_named_twice_is_kept_once() {
         assert_eq!(kept(&sim, &CLOUD).await.len(), before + 1);
     });
 }
-

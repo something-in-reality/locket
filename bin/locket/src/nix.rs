@@ -21,7 +21,7 @@ use std::path::Path;
 use bytes::Bytes;
 use futures::stream::BoxStream;
 use kernel::{Command, Process};
-use manifest::{Definition, Flake, Locket, Printed};
+use manifest::{Definition, Flake, Input, Locket, Printed};
 use schema::declaration::{Built, Platform};
 use schema::nix::narinfo::NarInfo;
 use schema::nix::{Derivation, Exited, StorePath};
@@ -72,14 +72,6 @@ pub enum Error {
         /// Where and why the JSON does not read.
         #[source]
         source: serde_json::Error,
-    },
-    /// The output of nix has no package of an app for the platform it is built on.
-    #[error("no package of the app `{app}` for {platform} in the output of nix")]
-    Unbuilt {
-        /// The app.
-        app: Name,
-        /// The platform the app is built on.
-        platform: Platform,
     },
     /// An app's source does not define a component.
     #[error("invalid source of the app `{app}`")]

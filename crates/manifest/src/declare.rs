@@ -7,7 +7,7 @@ use identity::{NIX_CACHE, Root, Seed};
 use p256::pkcs8::{EncodePrivateKey as _, LineEnding};
 use schema::certificate::Certificate;
 use schema::connection::{Connections, Names};
-use schema::declaration::{self, Declaration, Item, Platform};
+use schema::declaration::{self, Declaration, Item};
 use schema::edge::{self, Table};
 use schema::interface::{self, nix::CACHE};
 use schema::nix::Switch;

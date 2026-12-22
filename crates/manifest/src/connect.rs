@@ -1,7 +1,8 @@
 //! What a component calls: the interfaces its world imports, each with the names it is called with.
 //!
 //! The world says the interfaces, and what is the component's own needs no line: the topics it
-//! defines, its secrets and its directory, and every call of an interface whose calls take no name.
+//! defines, its secrets and its directory, itself on another host, and every call of an interface
+//! whose calls take no name.
 //! `component.toml` lists, in `[connect]`, the names that the world cannot say: another component's
 //! topics, a program, a web address. The declaration connects a component for both and for nothing
 //! else, and `locket diff` shows each connection that is new.
@@ -120,7 +121,7 @@ fn callable(definition: &Definition, interface: &Interface, names: &Names) -> bo
 }
 
 /// Returns the names with which a component defined by `definition` calls `interface` without a line
-/// of `component.toml`: those of what is its own.
+/// of `component.toml`: those of what is its own, which includes itself on another host.
 fn own(definition: &Definition, interface: &Interface) -> Vec<Names> {
     let is = |other: &Interface| interface.eq_ignore_version(other);
     let only = |name: &str| Names::only(name).expect("a topic and a directory are names");
@@ -133,7 +134,8 @@ fn own(definition: &Definition, interface: &Interface) -> Vec<Names> {
     }
     // WASI's are the host's network, which is no component's own.
     let nameless = definition.nameless.contains(interface) && interface.namespace() != "wasi";
-    if nameless || is(&key::DERIVE) || is(&key::OPEN) {
+    let itself = definition.world.exports(interface);
+    if nameless || itself || is(&key::DERIVE) || is(&key::OPEN) {
         return vec![Names::ALL];
     }
     Vec::new()
