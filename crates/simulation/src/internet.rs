@@ -35,23 +35,19 @@ use crate::hosts::Hosts;
 use crate::tasks::Tasks;
 use crate::vendors::{Cloudflare, Failures, Github, Google, Vendor as _};
 
-/// The address that a name served by a stand-in resolves to if the test configures none. It is
+/// The address that a name served by a stand-in resolves to if no other is configured. It is
 /// in TEST-NET-1 (RFC 5737) and is not a local address. The internet's services listen on it, as
 /// on every address no machine of the simulation has.
 pub const SERVICES: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
 
-/// The address of a client on the internet that a test connects from, in TEST-NET-2, apart from
-/// the addresses the Google stand-in reserves in TEST-NET-3.
-pub const CLIENT: IpAddr = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7));
+/// The place of the machine the command runs on.
+pub(crate) const OPERATOR: &str = "operator";
 
 /// The address of the machine the command runs on, in TEST-NET-2.
-pub(crate) const OPERATOR: IpAddr = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1));
+pub(crate) const OPERATING: IpAddr = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1));
 
 /// The place of the internet's services on the network.
 pub(crate) const INTERNET: &str = "internet";
-
-/// The place of a test's client on the network.
-pub(crate) const CLIENTS: &str = "client";
 
 /// The names the internet's services answer at [`SERVICES`], each on port 443.
 const SERVED: [&str; 4] = [
@@ -69,21 +65,26 @@ const EPHEMERAL: u16 = 49_152;
 
 /// The stand-ins for the services a kernel connects to on the internet.
 #[derive(Debug)]
-pub(crate) struct Vendors {
-    pub(crate) dns: Mutex<Dns>,
-    pub(crate) cloudflare: Mutex<Cloudflare>,
-    pub(crate) google: Mutex<Google>,
-    pub(crate) github: Mutex<Github>,
-    pub(crate) acme: Arc<Directory>,
+pub struct Vendors {
+    /// DNS.
+    pub dns: Mutex<Dns>,
+    /// The Cloudflare account.
+    pub cloudflare: Mutex<Cloudflare>,
+    /// The Google Cloud projects.
+    pub google: Mutex<Google>,
+    /// GitHub.
+    pub github: Mutex<Github>,
+    /// The ACME directory.
+    pub acme: Arc<Directory>,
 }
 
-/// The stand-in for DNS. A name resolves to the addresses the test configures for it; otherwise
+/// The stand-in for DNS. A name resolves to the addresses configured for it; otherwise
 /// to [`SERVICES`] if a stand-in serves it; and otherwise to the addresses of its `A` and `AAAA`
 /// records in the zones of the Cloudflare account, as the locket's providers write them. It also
 /// records each connection the internet's services accepted.
 #[derive(Debug, Default)]
 pub struct Dns {
-    /// The addresses of each name the test configures, which take the place of any other.
+    /// The addresses of each name configured, which take the place of any other.
     pub names: BTreeMap<String, Vec<IpAddr>>,
     /// Each connection the internet's services accepted, in order, as the name its ClientHello
     /// asked for and the address it was sent to.
@@ -91,14 +92,36 @@ pub struct Dns {
 }
 
 impl Vendors {
-    /// Returns the addresses `name` resolves to on the internet: those the test configures for it
+    /// Returns the stand-ins with `acme` as the ACME directory, and empty accounts whose vendors
+    /// draw their failures from `seed`.
+    #[must_use]
+    pub fn new(seed: u64, acme: Directory) -> Vendors {
+        Vendors {
+            dns: Mutex::default(),
+            cloudflare: Mutex::new(Cloudflare {
+                failures: Failures::new(seed, "cloudflare"),
+                ..Cloudflare::default()
+            }),
+            google: Mutex::new(Google {
+                failures: Failures::new(seed, "google"),
+                ..Google::default()
+            }),
+            github: Mutex::new(Github {
+                failures: Failures::new(seed, "github"),
+                ..Github::default()
+            }),
+            acme: Arc::new(acme),
+        }
+    }
+
+    /// Returns the addresses `name` resolves to on the internet: those configured for it
     /// ([`Dns::names`]); [`SERVICES`] for a name a stand-in serves; and otherwise the addresses of
     /// its records in the Cloudflare account's zones ([`Cloudflare::resolve`]).
     ///
     /// # Errors
     ///
     /// Returns [`io::ErrorKind::NotFound`] if `name` resolves to nothing.
-    pub(crate) fn resolve(&self, name: &str) -> io::Result<Vec<IpAddr>> {
+    pub fn resolve(&self, name: &str) -> io::Result<Vec<IpAddr>> {
         if let Some(addresses) = self.dns.lock().names.get(name) {
             return Ok(addresses.clone());
         }
@@ -137,7 +160,7 @@ impl Vendor {
 
 /// The network in memory: each place's addresses and listeners.
 #[derive(Debug, Default)]
-pub(crate) struct Net {
+pub struct Net {
     places: Mutex<BTreeMap<String, Place>>,
     /// The number of ports places have connected or listened from.
     ephemeral: AtomicU16,
@@ -175,7 +198,7 @@ impl Place {
 
 impl Net {
     /// Sets the addresses of the place `place`, creating it.
-    pub(crate) fn place(&self, place: &str, addresses: BTreeSet<IpAddr>) {
+    pub fn place(&self, place: &str, addresses: BTreeSet<IpAddr>) {
         let mut places = self.places.lock();
         places.entry(place.to_owned()).or_default().addresses = addresses;
     }
@@ -186,7 +209,7 @@ impl Net {
     ///
     /// Returns [`io::ErrorKind::AddrNotAvailable`] for an address the place does not have, and
     /// [`io::ErrorKind::AddrInUse`] for a port another listener of the place holds.
-    pub(crate) fn listen(&self, place: &str, address: SocketAddr) -> io::Result<Listener> {
+    pub fn listen(&self, place: &str, address: SocketAddr) -> io::Result<Listener> {
         let mut places = self.places.lock();
         let at = places.entry(place.to_owned()).or_default();
         let ip = address.ip().to_canonical();
@@ -224,7 +247,7 @@ impl Net {
     /// # Errors
     ///
     /// Returns [`io::ErrorKind::ConnectionRefused`] if nothing listens there.
-    pub(crate) fn connect(&self, place: &str, address: SocketAddr) -> io::Result<Connection> {
+    pub fn connect(&self, place: &str, address: SocketAddr) -> io::Result<Connection> {
         let mut places = self.places.lock();
         let ip = address.ip().to_canonical();
         let source = if ip.is_loopback() {
@@ -275,7 +298,7 @@ fn connection(io: DuplexStream, local: SocketAddr, peer: SocketAddr) -> Connecti
 /// The network as one place sees it: the [`kernel::Network`] of the kernel of the place, whose
 /// names resolve on the internet ([`Vendors::resolve`]).
 #[derive(Debug, Clone)]
-pub(crate) struct Reach {
+pub struct Reach {
     pub(crate) net: Arc<Net>,
     pub(crate) place: String,
     pub(crate) vendors: Arc<Vendors>,
@@ -321,9 +344,13 @@ impl Internet {
             while let Some(Ok(connection)) = listener.accepted.next().await {
                 if let Some(hosts) = self.hosts.upgrade() {
                     let served = self.clone().connection(connection, Arc::clone(&tls));
-                    hosts.tasks.spawn(served);
+                    hosts.tasks().spawn(async move {
+                        served.await;
+                        Ok(())
+                    });
                 }
             }
+            Ok(())
         });
     }
 
@@ -375,9 +402,9 @@ impl Internet {
     fn answer(&self, request: &http::Request<Bytes>) -> Option<http::Response<Bytes>> {
         let vendors = &self.vendors;
         let hosts = self.hosts.upgrade()?;
-        let now = hosts.clock.now();
+        let now = hosts.clock().now();
         match Vendor::of(request.uri().host()?)? {
-            Vendor::Acme => Some(Arc::clone(&vendors.acme).answer(request, self, &hosts.tasks)),
+            Vendor::Acme => Some(Arc::clone(&vendors.acme).answer(request, self, hosts.tasks())),
             Vendor::Cloudflare => {
                 let mut cloudflare = vendors.cloudflare.lock();
                 let answer = cloudflare.answer(request, now);
@@ -396,7 +423,7 @@ impl Internet {
                 };
                 let before = instances(&google);
                 let answer = google.answer(request, now);
-                let prefix = format!("{}-", hosts.locket);
+                let prefix = format!("{}-", hosts.locket());
                 let after = instances(&google);
                 let created = after.iter().filter(|instance| !before.contains(instance));
                 for instance in created {

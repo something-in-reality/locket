@@ -31,12 +31,14 @@ mod nix;
 mod operator;
 mod plan;
 mod release;
+mod simulated;
 mod ssh;
 mod watch;
 
 pub use crate::error::{Refusal, report};
 pub use crate::machine::{Kernels, Machine, OperatorKernel, Terminal, Unset};
 pub use crate::release::Release;
+pub use crate::simulated::Simulated;
 pub use crate::watch::Moment;
 
 use crate::deploy::{Consent, deploy};

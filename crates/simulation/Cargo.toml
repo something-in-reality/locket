@@ -1,0 +1,68 @@
+[package]
+name = "simulation"
+description = "A locket in one process, with a stand-in for each system outside it"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+identity.workspace = true
+schema.workspace = true
+# The network in memory between the kernels.
+net.workspace = true
+kernel.workspace = true
+database.workspace = true
+# What nix evaluates the locket's directory to.
+manifest.workspace = true
+thiserror.workspace = true
+fs-err.workspace = true
+parking_lot.workspace = true
+bytes.workspace = true
+futures.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+# The internet's services, over TLS and HTTP/1.1.
+hyper = { workspace = true, features = ["server", "http1"] }
+hyper-util.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+# The digest of an ACME challenge's key authorization, and the SHA-256 of each NAR.
+aws-lc-rs.workspace = true
+rcgen = { workspace = true, features = ["x509-parser"] }
+base64.workspace = true
+# A request's query and path, as the vendors' stand-ins read them.
+url.workspace = true
+percent-encoding.workspace = true
+# Cloud Storage's XML API.
+quick-xml.workspace = true
+# The certificate the edge presents, as the ACME directory validates it.
+x509-parser.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# `edge`'s `component.toml`, as the simulation releases it.
+toml.workspace = true
+# Each host's bodies, in memory, counting each read.
+object_store.workspace = true
+async-trait.workspace = true
+# The vendors' failures and the hosts' skews, drawn from the seed.
+rand.workspace = true
+# The clock the kernels read.
+wasmtime-wasi.workspace = true
+# The image a machine is made from, and where its credential is stamped.
+gpt.workspace = true
+fatfs.workspace = true
+# The archive a provider stages a credential's volume in.
+flate2.workspace = true
+tar.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
+# The timer that a stopped machine drops.
+tokio-util = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+# The canonical locket as values.
+schema = { workspace = true, features = ["test-utils"] }

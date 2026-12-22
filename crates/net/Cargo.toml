@@ -11,8 +11,8 @@ publish.workspace = true
 workspace = true
 
 [features]
-# The network in memory, and endpoints on loopback that find each other in process.
-test-utils = ["dep:rand"]
+# Endpoints on loopback that find each other in process.
+test-utils = []
 
 [dependencies]
 parking_lot.workspace = true
@@ -30,7 +30,7 @@ serde.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
 # The drops and the delays of the network in memory.
-rand = { workspace = true, optional = true }
+rand.workspace = true
 # Every frame, and the partitions of the network in memory.
 tokio-util = { workspace = true, features = ["codec"] }
 

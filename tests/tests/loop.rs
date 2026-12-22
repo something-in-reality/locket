@@ -47,7 +47,7 @@ fn a_deploy_switches_only_hosts_whose_system_changed() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let started = [LAPTOP, CLOUD].map(|host| sim.host(&host).machine().ops());
-        let new = sim.nix().change(&GUEST);
+        let new = sim.change(&GUEST);
         sim.deploy().await;
         let ops = sim.host(&GUEST).machine().ops();
         assert!(ops.contains(&Op::Activated(new.path)));
@@ -153,7 +153,7 @@ struct Recorded {
 async fn recorded() -> Recorded {
     let sim = Sim::new(locket()).await;
     let faults = sim.faults(&[OPERATOR, GUEST, CLOUD]);
-    sim.nix().change(&GUEST);
+    sim.change(&GUEST);
     let before = StdRng::seed_from_u64(sim.seed()).random_range(Duration::ZERO..BEFORE);
     let deployed = async {
         tokio::time::sleep(before).await;

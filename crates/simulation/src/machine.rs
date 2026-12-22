@@ -12,6 +12,7 @@
 //! whose name is loaded, as systemd does: the rollback's timer while it is armed, and the
 //! activation while it runs, or after it failed until its failure is reset.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -23,6 +24,7 @@ use tokio_util::task::AbortOnDropHandle;
 use wasmtime_wasi::HostWallClock as _;
 
 use crate::clock::Paused;
+use crate::error::Result;
 use crate::hosts::Hosts;
 use crate::programs::Output;
 
@@ -261,7 +263,8 @@ impl Machine {
 
     /// Returns whether the rollback timer is armed, as it is while a switch in place awaits its
     /// confirmation.
-    pub(crate) fn armed(&self) -> bool {
+    #[must_use]
+    pub fn armed(&self) -> bool {
         self.inner.lock().timer.is_some()
     }
 
@@ -284,10 +287,15 @@ impl Machine {
     }
 
     /// Ends the paused activation, and stops pausing later ones.
-    pub fn finish(&self) {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Files`](crate::Error::Files) if the output of a failing activation cannot
+    /// be written.
+    pub fn finish(&self) -> Result<()> {
         let mut inner = self.inner.lock();
         inner.holding = false;
-        end(&mut inner);
+        Ok(end(&mut inner)?)
     }
 
     /// Makes each activation from now on fail and write [`FAILURE`].
@@ -304,33 +312,39 @@ impl Machine {
     /// starts the kernel again. If counted boots fail ([`Machine::fail_boots`]), boots the system
     /// that was running instead. The boot empties `/run`, and on NixOS each path the host's
     /// profile does not persist.
-    pub async fn boot(&self) {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Files`](crate::Error::Files) if a file cannot be removed, and the errors
+    /// of [`Hosts::start`].
+    pub async fn boot(&self) -> Result<()> {
         let hosts = self.hosts.upgrade();
         if let Some(hosts) = &hosts {
             hosts.stop(&self.host).await;
         }
-        reboot(&mut self.inner.lock());
-        self.empty();
-        if let Some(hosts) = &hosts {
-            hosts.start(&self.host).await;
+        reboot(&mut self.inner.lock())?;
+        self.empty()?;
+        match &hosts {
+            Some(hosts) => hosts.start(&self.host).await,
+            None => Ok(()),
         }
     }
 
     /// Empties the files a boot does not keep: `/run`, and on NixOS each path below the root
     /// that [`PERSISTED`] does not name.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if a file cannot be removed.
-    pub(crate) fn empty(&self) {
+    /// Returns the error of a file that cannot be removed.
+    pub(crate) fn empty(&self) -> io::Result<()> {
         let (root, nixos) = {
             let inner = self.inner.lock();
             (inner.root.clone(), inner.nixos)
         };
         if nixos {
-            emptied(&root, Path::new(""));
+            emptied(&root, Path::new(""))
         } else {
-            removed(&root.join(RUN));
+            removed(&root.join(RUN))
         }
     }
 
@@ -343,19 +357,27 @@ impl Machine {
 
     /// Boots the system named by the profile from its counted entry if the machine was told to
     /// reboot and has not booted since. Returns whether it booted.
-    pub(crate) fn rebooting(&self) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of a file that cannot be removed.
+    pub(crate) fn rebooting(&self) -> io::Result<bool> {
         let mut inner = self.inner.lock();
         let rebooting = std::mem::take(&mut inner.rebooting);
         if rebooting {
-            reboot(&mut inner);
+            reboot(&mut inner)?;
         }
-        rebooting
+        Ok(rebooting)
     }
 
     /// Runs `program` with the arguments `words` on the machine. `root` is the host's root.
-    pub(crate) fn run(&self, program: &str, words: &[&str], root: &Path) -> Output {
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of a file that cannot be written.
+    pub(crate) fn run(&self, program: &str, words: &[&str], root: &Path) -> io::Result<Output> {
         let mut inner = self.inner.lock();
-        match (program, words) {
+        Ok(match (program, words) {
             ("readlink", ["-f", CURRENT, PROFILE]) => Output::ok(format!(
                 "{}\n{}\n",
                 inner.state.current, inner.state.profile
@@ -370,10 +392,8 @@ impl Machine {
             ),
             ("nix-env", ["--profile", PROFILE, "--set", system]) => {
                 let Ok(system) = system.parse::<StorePath>() else {
-                    return Output::failed(
-                        &format!("error: path '{system}' is not in the Nix store"),
-                        1,
-                    );
+                    let message = format!("error: path '{system}' is not in the Nix store");
+                    return Ok(Output::failed(&message, 1));
                 };
                 inner.state.profile = system.clone();
                 inner.ops.push(Op::Profile(system));
@@ -413,10 +433,10 @@ impl Machine {
                 };
                 Output::ok(format!("{assessment}\n"))
             }
-            ("systemd-run", _) => self.transient(&mut inner, words),
+            ("systemd-run", _) => self.transient(&mut inner, words)?,
             ("launchctl", ["kickstart", JOB]) => {
                 if inner.failing {
-                    written(&root.join(LOGS).join(OUTPUT));
+                    written(&root.join(LOGS).join(OUTPUT))?;
                     inner.exited = Some(1);
                 } else {
                     let profile = inner.state.profile.clone();
@@ -435,15 +455,19 @@ impl Machine {
                 ))
             }
             _ => Output::failed("no such program", 127),
-        }
+        })
     }
 
     /// Runs `systemd-run` with `words`, which starts the rollback timer, an activation, or the
     /// installation of a boot entry, and refuses a unit whose name is loaded. An activation
     /// writes its output to the file in [`LOGS`] named after its unit where its options name that
     /// file for both its standard output and its standard error.
-    fn transient(&self, inner: &mut Inner, words: &[&str]) -> Output {
-        let refused = || Output::failed("systemd-run: an invocation not modelled", 1);
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of a file that cannot be written.
+    fn transient(&self, inner: &mut Inner, words: &[&str]) -> io::Result<Output> {
+        let refused = || Ok(Output::failed("systemd-run: an invocation not modelled", 1));
         let [options @ .., switch, action] = words else {
             return refused();
         };
@@ -490,7 +514,7 @@ impl Machine {
             let message = format!(
                 "Failed to start transient unit: Unit {unit} was already loaded or has a fragment file."
             );
-            return Output::failed(&message, 1);
+            return Ok(Output::failed(&message, 1));
         }
         match (unit, after) {
             (ROLLBACK, Some(seconds)) => {
@@ -516,12 +540,12 @@ impl Machine {
                 inner.activating = system;
                 inner.log = log;
                 if !inner.holding {
-                    end(inner);
+                    end(inner)?;
                 }
             }
             _ => return refused(),
         }
-        Output::ok(String::new())
+        Ok(Output::ok(String::new()))
     }
 }
 
@@ -535,21 +559,23 @@ fn revert(inner: &mut Inner) {
 
 /// Ends the running activation. The machine then runs the activated system, unless activations
 /// are set to fail, in which case the activation is marked failed.
-fn end(inner: &mut Inner) {
+///
+/// # Errors
+///
+/// Returns the error of an activation's output that cannot be written.
+fn end(inner: &mut Inner) -> io::Result<()> {
     if inner.activation != Activation::Running {
-        return;
+        return Ok(());
     }
     if inner.failing {
         inner.activation = Activation::Failed;
-        if let Some(log) = &inner.log {
-            written(log);
-        }
-        return;
+        return inner.log.as_deref().map_or(Ok(()), written);
     }
     let system = inner.activating.clone();
     inner.state.current = system.clone();
     inner.activation = Activation::Inactive;
     activated(inner, system);
+    Ok(())
 }
 
 /// Records that `inner` activated `system`, now.
@@ -561,40 +587,43 @@ fn activated(inner: &mut Inner, system: StorePath) {
 
 /// Boots `inner` into the system named by its profile from its counted entry. If counted boots
 /// fail, boots the system that was running from the previously blessed entry instead.
-fn reboot(inner: &mut Inner) {
+///
+/// # Errors
+///
+/// Returns the errors of [`booted`].
+fn reboot(inner: &mut Inner) -> io::Result<()> {
     if inner.failing_boots {
-        booted(inner, false);
-        return;
+        return booted(inner, false);
     }
     inner.state.current = inner.state.profile.clone();
-    booted(inner, true);
+    booted(inner, true)
 }
 
 /// Starts a boot of `inner`, counted if `counted` is true, with no transient units and no file
 /// that confirms it.
-fn booted(inner: &mut Inner, counted: bool) {
+///
+/// # Errors
+///
+/// Returns the error of a file that cannot be removed.
+fn booted(inner: &mut Inner, counted: bool) -> io::Result<()> {
     inner.timer = None;
     inner.activation = Activation::Inactive;
     inner.counted = counted;
-    match std::fs::remove_file(inner.root.join(CONFIRMED)) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            panic!("the boot's confirmation is not removed: {error}")
-        }
-        Ok(()) | Err(_) => {}
-    }
+    removed(&inner.root.join(CONFIRMED))?;
     inner.state.boots += 1;
     inner.state.boot_id = boot_id(inner.state.boots);
+    Ok(())
 }
 
 /// Removes each path below `root.join(below)` that [`PERSISTED`] does not name, keeping each
 /// directory that contains a path it names.
 ///
-/// # Panics
+/// # Errors
 ///
-/// Panics if a file cannot be removed.
-fn emptied(root: &Path, below: &Path) {
+/// Returns the error of a file that cannot be removed.
+fn emptied(root: &Path, below: &Path) -> io::Result<()> {
     let Ok(entries) = std::fs::read_dir(root.join(below)) else {
-        return;
+        return Ok(());
     };
     for entry in entries.flatten() {
         let path = below.join(entry.file_name());
@@ -603,25 +632,25 @@ fn emptied(root: &Path, below: &Path) {
             continue;
         }
         if kept.into_iter().any(|kept| kept.starts_with(&path)) {
-            emptied(root, &path);
+            emptied(root, &path)?;
         } else {
-            removed(&root.join(path));
+            removed(&root.join(path))?;
         }
     }
+    Ok(())
 }
 
 /// Removes the file or directory `path`, if it exists.
 ///
-/// # Panics
+/// # Errors
 ///
-/// Panics if it exists and cannot be removed.
-fn removed(path: &Path) {
-    let removal = match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_dir() => std::fs::remove_dir_all(path),
-        Ok(_) => std::fs::remove_file(path),
-        Err(_) => return,
-    };
-    removal.unwrap_or_else(|error| panic!("`{}` is not removed: {error}", path.display()));
+/// Returns the error if it exists and cannot be removed.
+fn removed(path: &Path) -> io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => fs_err::remove_dir_all(path),
+        Ok(_) => fs_err::remove_file(path),
+        Err(_) => Ok(()),
+    }
 }
 
 /// Returns the output of `systemctl show` for the rollback units and the activation unit.
@@ -656,9 +685,13 @@ fn output(option: &str) -> [Option<&str>; 2] {
 }
 
 /// Writes [`FAILURE`] as the last line of the file `log`, as a failing activation does.
-fn written(log: &Path) {
+///
+/// # Errors
+///
+/// Returns the error of the file.
+fn written(log: &Path) -> io::Result<()> {
     if let Some(directory) = log.parent() {
-        std::fs::create_dir_all(directory).expect("the log's directory is created");
+        fs_err::create_dir_all(directory)?;
     }
-    std::fs::write(log, format!("{FAILURE}\n")).expect("the log is written");
+    fs_err::write(log, format!("{FAILURE}\n"))
 }

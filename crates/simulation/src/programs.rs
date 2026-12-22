@@ -52,10 +52,19 @@ impl Output {
 /// The programs of `machine`, which is either a host or the machine the command runs on; the
 /// latter is the Mac of that name if the locket declares one. The files of the machine's store
 /// are under `root`.
-pub(crate) struct Programs {
+pub struct Programs {
     pub(crate) machine: Name,
     pub(crate) root: PathBuf,
     pub(crate) hosts: Weak<Hosts>,
+}
+
+impl std::fmt::Debug for Programs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Programs")
+            .field("machine", &self.machine)
+            .field("root", &self.root)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Proc for Programs {
@@ -82,14 +91,14 @@ impl Proc for Programs {
         let (mut error, stderr) = tokio::io::duplex(1 << 16);
         let (exited, ran) = oneshot::channel();
         let owner = Arc::clone(&hosts);
-        owner.tasks.spawn(async move {
+        owner.tasks().spawn(async move {
             let running = async {
                 let mut read = Vec::new();
                 input.read_to_end(&mut read).await?;
                 let ran = if command.program == "sshd" {
                     sshd_i(&command.arguments, read)
                 } else {
-                    run(&hosts, &machine, &root, &command).await
+                    run(&hosts, &machine, &root, &command).await?
                 };
                 let (out, err) =
                     tokio::join!(output.write_all(&ran.stdout), error.write_all(&ran.stderr));
@@ -98,6 +107,7 @@ impl Proc for Programs {
                 io::Result::Ok(Exit::Exited(ran.status))
             };
             drop(exited.send(running.await));
+            Ok(())
         });
         Ok(Process {
             stdin: Box::pin(stdin),
@@ -112,11 +122,15 @@ impl Proc for Programs {
 }
 
 /// Runs `command` on `machine`, whose store's files are under `root`.
-async fn run(hosts: &Hosts, machine: &Name, root: &Path, command: &Command) -> Output {
+///
+/// # Errors
+///
+/// Returns the error of a file of the simulation that is not read or written.
+async fn run(hosts: &Hosts, machine: &Name, root: &Path, command: &Command) -> io::Result<Output> {
     let words: Vec<&str> = command.arguments.iter().map(String::as_str).collect();
-    match command.program.as_str() {
-        "nix" => hosts.nix.nix(machine, root, &words).await,
-        "nix-store" => hosts.nix.nix_store(machine, &words),
+    Ok(match command.program.as_str() {
+        "nix" => hosts.nix().nix(machine, root, &words).await?,
+        "nix-store" => hosts.nix().nix_store(machine, &words)?,
         "chmod" => chmod(&words),
         program => {
             let machined = hosts.machine(machine);
@@ -125,8 +139,8 @@ async fn run(hosts: &Hosts, machine: &Name, root: &Path, command: &Command) -> O
                 activated.count()
             };
             let before = activations(machined.ops());
-            let output = machined.run(program, &words, root);
-            if machined.rebooting() {
+            let output = machined.run(program, &words, root)?;
+            if machined.rebooting()? {
                 hosts.rebooted(machine);
             }
             if activations(machined.ops()) > before {
@@ -134,7 +148,7 @@ async fn run(hosts: &Hosts, machine: &Name, root: &Path, command: &Command) -> O
             }
             output
         }
-    }
+    })
 }
 
 /// Runs `sshd` with `arguments`. The only modelled invocation is `-i -e -f <config>`, which

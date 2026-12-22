@@ -87,14 +87,14 @@ async fn unconsented() -> Sim {
         .or_default()
         .insert(OWNER.to_owned(), owner("the site"));
     let sim = Sim::new(locket).await;
-    sim.nix().change(&GUEST);
+    sim.change(&GUEST);
     let backups = Bucket {
         vendor: Name::from_static("google-cloud"),
         account: PROJECT.to_owned(),
         directory: "/run/secrets/buckets/backups".to_owned(),
         path: "buckets/backups".to_owned(),
     };
-    sim.nix().evaluate(&CLOUD, |evaluation| {
+    sim.evaluate(&CLOUD, |evaluation| {
         evaluation.buckets.insert("backups".to_owned(), backups);
     });
     sim.configure(|locket| {
@@ -267,7 +267,7 @@ fn a_failed_build_fails_the_deploy_and_switches_no_host() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let ops = HOSTS.map(|host| sim.host(&host).machine().ops());
-        let new = sim.nix().change(&GUEST);
+        let new = sim.change(&GUEST);
         sim.nix().fail(&new.derivation.path);
         let deployed = sim.run(deploy()).await;
         assert_matches!(deployed.exit, Ok(Exit::Failed));
@@ -279,7 +279,7 @@ fn a_failed_build_fails_the_deploy_and_switches_no_host() {
 fn a_deploy_in_which_no_host_changes_for_twenty_minutes_is_unfinished() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        sim.nix().change(&GUEST);
+        sim.change(&GUEST);
         sim.nix().hold();
         let started = tokio::time::Instant::now();
         let deployed = sim.run(deploy()).await;
@@ -306,7 +306,7 @@ fn a_diff_runs_beside_a_deploy() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let serial = sim.declaration().serial;
-        sim.nix().change(&GUEST);
+        sim.change(&GUEST);
         sim.nix().hold();
         let diffed = async {
             sim.until(async || (sim.declaration().serial > serial).then_some(()))
@@ -328,7 +328,7 @@ fn a_failed_copy_to_a_builder_still_follows_the_hosts_that_accepted_the_declarat
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         sim.host(&LAPTOP).stop().await;
-        sim.nix().change(&CLOUD);
+        sim.change(&CLOUD);
         let deployed = sim.run(deploy()).await;
         assert_matches!(deployed.exit, Ok(Exit::Failed));
         for host in [CLOUD, GUEST] {
@@ -345,7 +345,7 @@ fn a_deploy_reserves_its_serial_before_it_hands_any_host_its_declaration() {
         let serial = sim.declaration().serial + 1;
         let guest = sim.host(&GUEST);
         guest.stop().await;
-        sim.nix().change(&CLOUD);
+        sim.change(&CLOUD);
         let handed = async {
             let cloud = sim.host(&CLOUD);
             sim.until(async || (cloud.serial() == Some(serial)).then_some(()))
@@ -392,7 +392,7 @@ fn the_command_learns_from_the_hosts_a_declaration_handed_to_them_alone() {
             let taken = sim.operator().call(&kernel(host), hand).await;
             assert_matches!(taken, Ok(_));
         }
-        sim.nix().change(&GUEST);
+        sim.change(&GUEST);
         sim.deploy().await;
         assert_eq!(sim.declaration().serial, running + 1);
     });
@@ -549,7 +549,7 @@ fn a_change_that_fails_stops_only_what_follows_from_it() {
         for bucket in sim.google().buckets.values_mut() {
             bucket["location"] = json!("US");
         }
-        sim.nix().change(&GUEST);
+        sim.change(&GUEST);
         let deployed = sim.run(deploy()).await;
         assert_matches!(deployed.exit, Ok(Exit::Failed));
         let declaration = sim.declaration();

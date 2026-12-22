@@ -38,7 +38,6 @@ mod frame;
 #[cfg(fuzzing)]
 pub mod fuzz;
 mod iroh;
-#[cfg(feature = "test-utils")]
 mod memory;
 mod message;
 
@@ -47,6 +46,5 @@ pub use error::{Error, Result};
 pub use frame::{FRAME, framed, unframed};
 #[cfg(feature = "test-utils")]
 pub use iroh::Loopback;
-#[cfg(feature = "test-utils")]
 pub use memory::Network;
 pub use message::Message;

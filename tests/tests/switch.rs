@@ -34,7 +34,7 @@ fn a_kernel_installs_a_declaration_whose_format_it_cannot_read_through_the_syste
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let first = sim.declaration().systems()[&GUEST].clone();
-        sim.nix().change(&GUEST);
+        sim.change(&GUEST);
         sim.deploy().await;
         let running = sim.declaration();
         let mut systems = running.systems();
@@ -87,11 +87,11 @@ fn an_unconfirmed_switch_reverts_by_itself() {
         let guest = sim.host(&GUEST).machine();
         let old = guest.state().current;
         guest.hold();
-        sim.nix().change(&GUEST);
+        sim.change(&GUEST);
         let reverts = async {
             sim.until(async || guest.state().activating).await;
             sim.partition(&GUEST, &CLOUD);
-            guest.finish();
+            guest.finish().expect("the activation ends");
             let reverted = Op::Reverted(old.clone());
             sim.until(async || guest.ops().contains(&reverted).then_some(()))
                 .await;
@@ -128,7 +128,7 @@ fn a_system_changing_linux_reboots_and_confirms() {
         let sim = Sim::new(locket()).await;
         let guest = sim.host(&GUEST).machine();
         let (from, started) = (guest.state().boot_id, guest.ops());
-        let new = sim.nix().change(&GUEST);
+        let new = sim.change(&GUEST);
         sim.nix().kernel(&new.path, NEW_LINUX);
         sim.deploy().await;
         let switch = sim.ended::<Switch>(&GUEST, sim.declaration().serial).await;
@@ -150,10 +150,10 @@ fn the_first_boot_of_a_system_switched_to_in_place_is_confirmed() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let guest = sim.host(&GUEST).machine();
-        let new = sim.nix().change(&GUEST);
+        let new = sim.change(&GUEST);
         sim.deploy().await;
         assert_eq!(guest.state().profile, new.path);
-        guest.boot().await;
+        guest.boot().await.expect("the machine boots");
         sim.until(async || guest.state().confirmed.then_some(()))
             .await;
     });
@@ -166,7 +166,7 @@ fn a_boot_that_fails_falls_back_and_is_published() {
         let guest = sim.host(&GUEST).machine();
         let old = guest.state().current;
         guest.fail_boots();
-        let new = sim.nix().change(&GUEST);
+        let new = sim.change(&GUEST);
         sim.nix().kernel(&new.path, NEW_LINUX);
         let deployed = sim.run(deploy()).await;
         assert_matches!(deployed.exit, Ok(Exit::Failed));
@@ -186,7 +186,7 @@ fn a_host_already_running_its_system_switches_without_activating() {
         let sim = Sim::new(locket()).await;
         let guest = sim.host(&GUEST).machine();
         let started = guest.ops();
-        sim.nix().change(&CLOUD);
+        sim.change(&CLOUD);
         sim.deploy().await;
         let switch = sim.ended::<Switch>(&GUEST, sim.declaration().serial).await;
         assert_eq!(switch.stage, Done(Ok(())));
@@ -201,11 +201,11 @@ fn a_restarted_nixos_resumes_its_switch() {
         let host = sim.host(&GUEST);
         let guest = host.machine();
         guest.hold();
-        let new = sim.nix().change(&GUEST);
+        let new = sim.change(&GUEST);
         let restarted = async {
             sim.until(async || guest.state().activating).await;
             host.reboot().await;
-            guest.finish();
+            guest.finish().expect("the activation ends");
         };
         let (deployed, ()) = tokio::join!(sim.run(deploy()), restarted);
         assert_matches!(deployed.exit, Ok(Exit::Converged));
@@ -259,7 +259,7 @@ fn a_host_with_no_system_fetches_its_apps_and_runs_its_image() {
 fn a_builders_refusal_ends_the_switch() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let new = sim.nix().change(&GUEST);
+        let new = sim.change(&GUEST);
         sim.nix().fail(&new.derivation.path);
         let deployed = sim.run(deploy()).await;
         assert_matches!(deployed.exit, Ok(Exit::Failed));
@@ -273,7 +273,7 @@ fn an_unreached_builder_leaves_the_switch_fetching() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         sim.partition(&CLOUD, &GUEST);
-        sim.nix().change(&CLOUD);
+        sim.change(&CLOUD);
         let serial = sim.declaration().serial + 1;
         let fetching = async {
             tokio::time::sleep(Duration::from_secs(60)).await;

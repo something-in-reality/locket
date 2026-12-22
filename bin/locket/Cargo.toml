@@ -28,6 +28,8 @@ manifest.workspace = true
 net.workspace = true
 database.workspace = true
 ssh.workspace = true
+# The machine the command runs on in a simulation.
+simulation.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 # The sealed files `seal` writes, each written whole.

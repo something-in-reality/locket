@@ -5,18 +5,18 @@ use std::time::Duration;
 
 use wasmtime_wasi::HostWallClock;
 
-/// A clock driven by tokio's time, which a test pauses. The wall clock reads
-/// [`EPOCH`](crate::EPOCH) when the simulation starts. Every kernel of a simulation reads the same
-/// clock, a host's wall clock perhaps skewed ([`Paused::skewed`]).
+/// A clock driven by tokio's time, which the runtime of a simulation pauses. Every kernel of a
+/// simulation reads the same clock, a host's wall clock perhaps skewed ([`Paused::skewed`]).
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Paused {
+pub struct Paused {
     epoch: Duration,
     start: tokio::time::Instant,
 }
 
 impl Paused {
     /// Creates a clock whose wall clock currently reads `epoch` since the Unix epoch.
-    pub(crate) fn new(epoch: Duration) -> Paused {
+    #[must_use]
+    pub fn new(epoch: Duration) -> Paused {
         Paused {
             epoch,
             start: tokio::time::Instant::now(),
@@ -25,7 +25,8 @@ impl Paused {
 
     /// Returns this clock with its wall clock `offset` milliseconds ahead, or behind if `offset`
     /// is negative.
-    pub(crate) fn skewed(self, offset: i64) -> Paused {
+    #[must_use]
+    pub fn skewed(self, offset: i64) -> Paused {
         let by = Duration::from_millis(offset.unsigned_abs());
         let epoch = match offset < 0 {
             true => self.epoch - by,

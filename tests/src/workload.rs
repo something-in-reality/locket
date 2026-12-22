@@ -218,7 +218,7 @@ impl Workload {
             sim.host(&host).machine().succeed();
         }
         for host in std::mem::take(&mut self.unbuilt) {
-            sim.nix().change(&host);
+            sim.change(&host);
         }
     }
 
@@ -243,20 +243,20 @@ impl Workload {
             Change::System => {
                 let host = self.pick(&hosts);
                 eprintln!("note: {change:?} on {host}");
-                sim.nix().change(&host);
+                sim.change(&host);
                 self.unbuilt.remove(&host);
             }
             Change::BuildFailed => {
                 let host = self.pick(&hosts);
                 eprintln!("note: {change:?} on {host}");
-                let built = sim.nix().change(&host);
+                let built = sim.change(&host);
                 sim.nix().fail(&built.derivation.path);
                 self.unbuilt.insert(host);
             }
             Change::ActivationFailed => {
                 let host = self.pick(&hosts);
                 eprintln!("note: {change:?} on {host}");
-                sim.nix().change(&host);
+                sim.change(&host);
                 self.unbuilt.remove(&host);
                 sim.host(&host).machine().fail();
                 self.failing.insert(host);

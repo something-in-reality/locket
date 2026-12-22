@@ -94,7 +94,7 @@ pub async fn hand(sim: &Sim, host: &Name, edit: impl FnOnce(&mut Declaration)) {
 /// Changes a module of `host` and deploys. Returns how the deploy ended and, once it has ended,
 /// `host`'s switch to the signed declaration.
 pub async fn switch(sim: &Sim, host: &Name) -> (Result<Exit, Refusal>, Switch) {
-    sim.nix().change(host);
+    sim.change(host);
     let deployed = sim.run(deploy()).await;
     let switch = sim.ended::<Switch>(host, sim.declaration().serial).await;
     (deployed.exit, switch)

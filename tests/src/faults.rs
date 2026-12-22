@@ -17,9 +17,9 @@ use rand::{RngExt as _, SeedableRng as _};
 use schema::database::{Record, Topic};
 use schema::kernel::Diagnostic;
 use schema::{Name, OPERATOR, Principal};
+use simulation::Hosts;
 use tokio_util::task::AbortOnDropHandle;
 
-use crate::hosts::Hosts;
 use crate::workload::Change;
 
 /// The component named by a ledger's lines.
@@ -158,6 +158,7 @@ pub enum Fault {
 /// the schedule partitions but never stops.
 pub struct Faults {
     hosts: Arc<Hosts>,
+    network: net::Network,
     ids: BTreeMap<Name, EndpointId>,
     applied: Arc<Mutex<Vec<Fault>>>,
     _schedule: AbortOnDropHandle<()>,
@@ -172,10 +173,10 @@ impl std::fmt::Debug for Faults {
 }
 
 impl Faults {
-    /// Starts the schedule over the sites in `ids`, drawn from `seed`, which counts the rare
-    /// states it reaches in `counts`.
+    /// Starts the schedule over the sites in `ids` of `hosts`, whose kernels are on `network`,
+    /// drawn from `seed`, which counts the rare states it reaches in `counts`.
     pub(crate) fn new(
-        hosts: Arc<Hosts>,
+        (hosts, network): (Arc<Hosts>, net::Network),
         ids: BTreeMap<Name, EndpointId>,
         seed: u64,
         counts: Arc<Counts>,
@@ -183,12 +184,14 @@ impl Faults {
         let applied: Arc<Mutex<Vec<Fault>>> = Arc::default();
         let schedule = Schedule {
             hosts: Arc::clone(&hosts),
+            network: network.clone(),
             ids: ids.clone(),
             applied: Arc::clone(&applied),
             counts,
         };
         Faults {
             hosts,
+            network,
             ids,
             applied,
             _schedule: AbortOnDropHandle::new(tokio::spawn(schedule.run(seed))),
@@ -197,9 +200,14 @@ impl Faults {
 
     /// Ends the schedule: heals every partition between its sites, delays and drops no message,
     /// and starts each host it stopped. Returns the applied faults, in order.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a host does not start.
     pub async fn end(self) -> Vec<Fault> {
         let Faults {
             hosts,
+            network,
             ids,
             applied,
             _schedule,
@@ -207,14 +215,15 @@ impl Faults {
         drop(_schedule);
         for a in ids.values() {
             for b in ids.values() {
-                hosts.network.heal(*a, *b);
+                network.heal(*a, *b);
             }
         }
-        hosts.network.delay(Duration::ZERO..Duration::ZERO);
-        hosts.network.loss(0.0);
+        network.delay(Duration::ZERO..Duration::ZERO);
+        network.loss(0.0);
         for host in ids.keys().filter(|site| **site != OPERATOR) {
             if hosts.kernel(host).is_none() {
-                hosts.start(host).await;
+                let started = hosts.start(host).await;
+                started.expect("the host starts");
             }
         }
         applied.lock().clone()
@@ -224,6 +233,7 @@ impl Faults {
 /// The state of a running schedule of faults.
 struct Schedule {
     hosts: Arc<Hosts>,
+    network: net::Network,
     ids: BTreeMap<Name, EndpointId>,
     applied: Arc<Mutex<Vec<Fault>>>,
     counts: Arc<Counts>,
@@ -243,7 +253,7 @@ impl Schedule {
         let mut partitioned: Vec<(Name, Name)> = Vec::new();
         let mut stopped: Option<Name> = None;
         let (mut delayed, mut lossy) = (false, false);
-        let network = &self.hosts.network;
+        let network = &self.network;
         loop {
             let wait = random.random_range(200..2_000);
             tokio::time::sleep(Duration::from_millis(wait)).await;
@@ -275,7 +285,8 @@ impl Schedule {
                     let host = stopped.take().expect("a host is stopped");
                     // A host lost or rebooted since it stopped has started again by itself.
                     if self.hosts.kernel(&host).is_none() {
-                        self.hosts.start(&host).await;
+                        let started = self.hosts.start(&host).await;
+                        started.expect("the host starts");
                     }
                     Some(Fault::Start(host))
                 }

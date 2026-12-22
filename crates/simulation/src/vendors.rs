@@ -37,15 +37,17 @@ const GITHUB_TOKEN: &str = "github-token";
 /// The endpoint at which Google exchanges a service account's assertion for an access token.
 const TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
 
-/// Returns the email of the test's service account, which its key asserts.
-pub(crate) fn service_account() -> String {
+/// Returns the email of the stand-in's service account, which its key asserts.
+#[must_use]
+pub fn service_account() -> String {
     format!("locket@{PROJECT}.iam.gserviceaccount.com")
 }
 
 /// Returns each vendor's token, as stored in its `accounts/<vendor>/token.secret`, for each
 /// vendor that `locket` configures an account of. The tokens are Cloudflare's and GitHub's API
 /// tokens, and the key of Google's service account in the format Google writes.
-pub(crate) fn tokens(locket: &manifest::Locket) -> BTreeMap<Name, String> {
+#[must_use]
+pub fn tokens(locket: &manifest::Locket) -> BTreeMap<Name, String> {
     let google = json!({
         "type": "service_account",
         "client_email": service_account(),
@@ -76,7 +78,7 @@ pub(crate) fn bearer(request: &http::Request<Bytes>) -> Option<&str> {
 /// The address Compute Engine assigns an instance.
 pub(crate) const ADDRESS: &str = "203.0.113.7";
 
-/// The private key of the test's service account, generated only for the tests.
+/// The private key of the stand-in's service account, generated only for the simulation.
 pub(crate) const SERVICE_ACCOUNT_KEY: &str = "-----BEGIN PRIVATE KEY-----
 MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDZWtayhqClF476
 aAQcWPIO39lTG3xov4fwStgAeRUdHVP/YmIaT/TQakxV/N6DU54IUaChSucUnTsk
@@ -150,7 +152,7 @@ fn numbered(request: &http::Request<Bytes>, name: &str) -> Option<usize> {
 }
 
 /// A vendor's stand-in: the account it serves over the vendor's API, the requests it records,
-/// and how it fails, which a test sets ([`Failing`]).
+/// and how it fails ([`Failing`]).
 pub trait Vendor {
     /// Returns the stand-in's failures.
     fn failures(&self) -> &Failures;

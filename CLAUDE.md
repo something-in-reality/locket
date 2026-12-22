@@ -549,7 +549,7 @@ when interrupted; `ssh` exits with the remote command's status.
 
 ```
 bin/locket  bin/locketd  bin/launcher
-crates/{identity, schema, locket, net, kernel, database, manifest, infrastructure, system, ssh}
+crates/{identity, schema, locket, net, kernel, database, manifest, simulation, infrastructure, system, ssh}
 components/edge  components/shell
 components/system/{nix, nixos, nix-darwin}
 components/infrastructure/{cloudflare, github, google-cloud}
@@ -577,12 +577,13 @@ peer. A type that postcard decodes needs none.
 | `crates/database` | The database, a native component: events, bodies, a primary and its followers | `schema`, `net`, `kernel` |
 | `crates/ssh` | The remote shell's client: SSH over a session that `shell` opens | `identity` |
 | `crates/manifest` | Nix's output as types, and the declaration computed from it | `identity`, `schema` |
+| `crates/simulation` | A locket in one process: its kernels, with a typed stand-in for each system outside it | `identity`, `schema`, `net`, `kernel`, `database`, `manifest` |
 | `crates/infrastructure`, `crates/system` | Code shared by the infrastructure components; code shared by the system components | `locket` |
 | `components/edge`, `components/shell` | One WebAssembly component each: `world.wit`, `component.toml`, `src/lib.rs` | `locket` |
 | `components/infrastructure/*`, `components/system/*` | The components of an area | `locket`, and the area's crate |
-| `bin/locket` | The command, package `cli` | `identity`, `schema`, `net`, `database`, `ssh`, `kernel`, `manifest` |
+| `bin/locket` | The command, package `cli` | `identity`, `schema`, `net`, `database`, `ssh`, `kernel`, `manifest`, `simulation` |
 | `bin/locketd` | `locketd`, a `main` over `kernel` that registers `database` | `identity`, `schema`, `net`, `kernel`, `database` |
-| `tests` | A locket in one process, and the tests that involve more than one component | Any |
+| `tests` | The tests that involve more than one component, over `simulation` and the command | Any |
 | `tests/guests/*` | The components the tests run, built by `tests/guests/build` | `locket` |
 
 - A crate's interface is what its `lib.rs` exports. If a caller needs more, the interface is wrong.
@@ -673,7 +674,8 @@ diagnostics, and the standard library's documentation.
   | `` `{0}`'s platform has no builder `` | `` no builder for the platform of `{0}` `` |
 
 **Tests.**
-- Tests run in-process only. `tests::Sim` is a locket in one process: a test gives it the locket
+- Tests run in-process only. `tests::Sim` is a locket in one process, the hosts and stand-ins of
+  `crates/simulation` with the command beside them: a test gives it the locket
   as nix evaluates `locket.nix`, a typed value (the canonical one is `manifest::test::locket`),
   as it gives a host's evaluation, and the `Sim` starts with the command's own deploy. Nix, each
   machine, the internet, each vendor and ACME are typed stand-ins that are always present; a test
