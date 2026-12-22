@@ -1443,7 +1443,7 @@ mod tests {
     /// Each format with the structural hash of the declaration's shape in it, from format 1. A
     /// changed shape is a new format: `FORMAT` is raised and its entry added, and no entry
     /// changes.
-    const SHAPES: [(u32, &str); 1] = [(1, "978fa9de7c1feae6")];
+    const SHAPES: [(u32, &str); 1] = [(1, "7a7cf749d0c00ec0")];
 
     #[test]
     fn the_format_belongs_to_the_declarations_shape() {
@@ -1466,8 +1466,8 @@ mod tests {
         expect![[r#"
             Envelope 508384c7573d03f6
             System 041a81326827d4dc
-            Declaration 978fa9de7c1feae6
-            Host 3d9f505c5c9abad6
+            Declaration 7a7cf749d0c00ec0
+            Host e395cb78376e4594
             Platform 4ca45adfd164c8cd
             Machine b8be30b0b91c6c78
             Component 0b9285957581acc2

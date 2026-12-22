@@ -722,10 +722,15 @@ mod tests {
     /// Returns each value that the store in `directory`, opened, holds of [`NOTES`], in order.
     fn values(directory: &Path) -> Vec<Vec<u8>> {
         let store = Store::open(directory, 1000).expect("the store opens");
-        let page = store.page(&NOTES, None, Start::All).expect("a page");
-        assert!(page.last, "a page holds every event");
-        let values = page.events.into_iter().filter_map(|event| event.value);
-        values.collect()
+        let (mut values, mut start) = (Vec::new(), Start::All);
+        loop {
+            let page = store.page(&NOTES, None, start).expect("a page");
+            values.extend(page.events.into_iter().filter_map(|event| event.value));
+            if page.last {
+                return values;
+            }
+            start = Start::After(page.next);
+        }
     }
 
     /// Returns a directory whose store holds the notes 0 to 3, one append each, and the file.
@@ -796,8 +801,13 @@ mod tests {
             .collect();
         for length in ends[0]..=file.len() {
             for torn in [&b""[..], b"\x01", b"torn\0", b"\0\0"] {
-                fs::write(&path, [&file[..length], torn].concat()).expect("written");
-                let whole = ends[1..].iter().filter(|end| **end <= length).count();
+                let bytes = [&file[..length], torn].concat();
+                fs::write(&path, &bytes).expect("written");
+                // A 0 after a frame that lacks only its last byte, which is one, makes it whole.
+                let whole = ends[1..]
+                    .iter()
+                    .filter(|end| bytes.starts_with(&file[..**end]));
+                let whole = whole.count();
                 let whole = u8::try_from(whole).expect("four events");
                 let mut expected: Vec<Vec<u8>> = (0..whole).map(|value| vec![value]).collect();
                 assert_eq!(values(directory.path()), expected, "{length} {torn:?}");
@@ -877,7 +887,7 @@ mod tests {
         assert_matches!(appended, Ok(Ok(_)));
         let file = fs::read(directory.path().join("events")).expect("the file");
         // A change of this is a new `FORMAT`.
-        expect![[""]].assert_eq(&blake3::hash(&file).to_string());
+        expect!["b3dca863ef4133650afa52810df2a4a412df530dc31d91a9508e0131ad445c02"].assert_eq(&blake3::hash(&file).to_string());
     }
 
     #[test]

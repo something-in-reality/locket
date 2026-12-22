@@ -278,8 +278,8 @@ mod tests {
 
     use super::*;
 
-    /// A database that has published `published` as the newest declaration, and fails the first
-    /// read of its file, as one whose host stops does.
+    /// A database whose one event is `published`, the newest declaration, and which fails the first
+    /// read of its file, as one whose host stops does. A read after the event waits.
     struct Published {
         published: Signed,
         /// The number of reads of the file so far.
@@ -292,8 +292,14 @@ mod tests {
             _: schema::Caller,
             _: &schema::Interface,
             function: &str,
-            _: Message,
+            message: Message,
         ) -> BoxFuture<'static, Result<Message>> {
+            if function == Next::FUNCTION {
+                let Next { topic, start, .. } = schema::decode(&message.value).expect("a read");
+                if topic != *Envelope::TOPIC || matches!(start, Start::After(_)) {
+                    return Box::pin(std::future::pending());
+                }
+            }
             let Signed { envelope, body } = self.published.clone();
             let answered = match function {
                 Next::FUNCTION => {

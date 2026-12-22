@@ -283,7 +283,9 @@ impl Shared {
                 biased;
                 _ = open.changed() => return Err(Error::Closed),
                 Ok(()) = stored.changed() => {}
-                _ = declarations.changed() => return Ok(page),
+                changed = declarations.changed() => {
+                    return changed.map(|()| page).map_err(|_| Error::Closed);
+                }
                 () = &mut waited => return Ok(page),
             }
         }
