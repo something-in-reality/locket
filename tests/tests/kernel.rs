@@ -22,8 +22,8 @@ use tests::guests::probe::{Fold, WriteStderr};
 use tests::guests::prover::bindings::verify::prover::prover::{Proof, Workload};
 use tests::guests::prover::{Check, Prove};
 use tests::{
-    Exit, HOSTS, KeyAction, PLAIN, Sim, VM, Verb, app, deploy, each_seed, guested, host, kernel, locket,
-    placed, probed, probing, with_apps,
+    Exit, HOSTS, KeyAction, PLAIN, Sim, VM, Verb, app, deploy, each_seed, guested, host, kernel,
+    locket, placed, probed, probing, with_apps,
 };
 use tokio::time::timeout;
 
@@ -517,14 +517,16 @@ fn a_host_starts_alone_from_the_first_files_that_the_command_writes_for_it() {
             };
             let ran = sim.run(credential).await;
             assert_matches!(ran.exit, Ok(Exit::Converged), "{}", ran.text);
-            ["locket.cred", "declarations"].map(|file| {
-                std::fs::read(directory.join(file)).expect("the file is written")
-            })
+            ["locket.cred", "declarations"]
+                .map(|file| std::fs::read(directory.join(file)).expect("the file is written"))
         };
         let [credential, declarations] = written(&CLOUD).await;
         let minted = locket().credential(&schema::test::root(sim.seed()), &CLOUD);
         assert!(credential == *minted.to_bytes(), "another credential");
-        assert!(written(&GUEST).await[1] == declarations, "another declaration");
+        assert!(
+            written(&GUEST).await[1] == declarations,
+            "another declaration"
+        );
         for host in [&GUEST, &CLOUD] {
             sim.host(host).stop().await;
         }

@@ -205,7 +205,8 @@ mod tests {
     fn schemas() {
         expect![[r#"
             Thing 27910f5e8bb400a4
-        "#]].assert_eq(&schemas!(Thing));
+        "#]]
+        .assert_eq(&schemas!(Thing));
     }
 
     proptest! {

@@ -9,7 +9,7 @@
 //! which needs the key and the names of the locket, the host and the secret alone, so it is read
 //! again on any machine, such as to restore a host's backup elsewhere.
 
-use std::io::{self, Write};
+use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -77,7 +77,7 @@ pub(crate) fn ensure(machine: &Machine) -> Result<()> {
 ///
 /// Returns an error if the files cannot be read or the locket declares no host `host`, if a
 /// bucket's provider does not say how the bucket is accessed, and an I/O error of kind
-/// [`AlreadyExists`](io::ErrorKind::AlreadyExists) if the directory has either file.
+/// [`AlreadyExists`](std::io::ErrorKind::AlreadyExists) if the directory has either file.
 pub(crate) async fn credential(
     machine: &Machine,
     within: &Within,
@@ -124,7 +124,10 @@ pub(crate) async fn credential(
         format!("first files of {host} in {}", directory.display()),
     );
     let (at, state) = match Class::from(configured.platform) {
-        Class::Darwin => (Credential::<Host>::DARWIN_PATH, "/Library/Application Support/locket"),
+        Class::Darwin => (
+            Credential::<Host>::DARWIN_PATH,
+            "/Library/Application Support/locket",
+        ),
         Class::Nixos => (Credential::<Host>::PATH, "/var/lib/locket"),
     };
     let installed = format!(
