@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kernel::{Directories, Kernel};
+use schema::Name;
 use schema::declaration::Declaration;
-use schema::{Name, native};
 use simulation::{Hosts, Machine};
 
 /// A host of a simulation. A test can stop, start, reboot and lose its kernel, read and write its

@@ -10,10 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Duration;
 
-use schema::database::Record;
-use schema::kernel::State;
-use schema::nix::{StorePath, Switch};
 use schema::{Caller, Name};
+use schema::database::Record;
+use schema::nix::{StorePath, Switch};
 use simulation::{Applied, Line};
 
 /// A rule that every simulation keeps, whatever its test does.
