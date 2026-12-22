@@ -427,6 +427,10 @@ struct Cooked(Termios);
 impl Drop for Cooked {
     fn drop(&mut self) {
         // The terminal may be gone, and then has no mode.
-        drop(termios::tcsetattr(io::stdin(), OptionalActions::Drain, &self.0));
+        drop(termios::tcsetattr(
+            io::stdin(),
+            OptionalActions::Drain,
+            &self.0,
+        ));
     }
 }

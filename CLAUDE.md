@@ -590,10 +590,11 @@ when interrupted. `run` ends with the code of the program it ran.
   credential is a systemd credential stored in one place, `/loader/credentials/locket.cred` on
   its ESP. The provider, or a guest's hypervisor, writes it into the disk it creates.
 - A machine no provider creates, a Mac among them, is one a person installs:
-  `locket key credential <host> <file>` writes its credential, which goes on its ESP or, on a
-  Mac, at `/Library/Application Support/locket/locket`; then its first `nixos-rebuild` or
-  `darwin-rebuild switch --flake .#<host>` installs its system. A deploy then sends it the
-  declaration like any host.
+  `locket key credential <host> <directory>` writes its first files. `locket.cred`, its
+  credential, goes on its ESP or, on a Mac, at `/Library/Application Support/locket/locket`.
+  `declarations`, the files' declaration signed with the locket's key, goes in its state directory
+  as `kernel/declarations`, so the host starts with nobody to ask. Then its first `nixos-rebuild`
+  or `darwin-rebuild switch --flake .#<host>` installs its system.
 
 ## The tree
 

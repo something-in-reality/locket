@@ -97,7 +97,10 @@ async fn recovery(machine: &Machine, within: &Within, host: &Name) -> Result<Ker
     let address = within.address(machine, None).await?;
     let line = Line::status(
         "Recovering",
-        format!("{host}: logging in as root, by the key of the locket {}", address.locket),
+        format!(
+            "{host}: logging in as root, by the key of the locket {}",
+            address.locket
+        ),
     );
     writeln!(machine.terminal.err(), "{line}")?;
     let operator = Operator::new(&root, address, machine);
