@@ -65,7 +65,8 @@ impl FromStr for Import {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Connect {
-    /// The names it may be called with, of the one component that answers it ([`exporter`]).
+    /// The names it may be called with, of the one component that exports it, locket's own before an
+    /// app's.
     Names(Vec<Names>),
     /// The names it may be called with, of a component the file names.
     Component(BTreeMap<Name, Vec<Names>>),

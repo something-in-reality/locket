@@ -473,18 +473,24 @@ async fn log(sim: &Sim) -> Vec<Record> {
 #[test]
 fn a_read_sees_every_acknowledged_append() {
     each_seed(async || {
-        let sim = Sim::new(replicated()).await;
-        for (a, b) in [(GUEST, CLOUD), (CLOUD, GUEST)] {
-            let certificate = Certificate {
-                name: HOSTNAME,
-                chain: b.to_string(),
-            };
-            let written = sim.component(&placed("edge", a)).topic::<Certificate>();
-            let offset = written.set(&certificate).await.expect("acknowledged");
-            let read = sim.component(&placed("edge", b)).topic::<Certificate>();
-            let newest = read.get(&HOSTNAME).await.expect("the database answers");
-            let newest = newest.map(|record| (record.offset, record.value));
-            assert_eq!(newest, Some((offset, Some(certificate))));
+        let hosts: &[Name] = &[CLOUD, GUEST];
+        let sim = Sim::builder(with_apps(replicated(), &[("both", hosts)]))
+            .app("github:test/both", "probe", &noting(WRITES, PRODUCES))
+            .start()
+            .await;
+        for (value, (a, b)) in [(1, (GUEST, CLOUD)), (2, (CLOUD, GUEST))] {
+            let writer = sim.component(&placed("both", a)).database();
+            let put = note("a", Some(vec![value]));
+            let appended = writer.append(&NOTES, vec![put]).await;
+            let appended = appended.expect("acknowledged");
+            let offset = appended.expect("no conflict");
+            let reader = sim.component(&placed("both", b)).database();
+            let items = Subscription::new(&reader, &NOTES, Some("a"), Start::Newest).await;
+            let mut table = Table::<u8>::default();
+            let changed = items.expect("admitted").changed(&mut table).await;
+            changed.expect("the database answers");
+            let newest = table.get("a").map(|record| (record.offset, record.value));
+            assert_eq!(newest, Some((offset, Some(value))));
         }
     });
 }
@@ -1053,7 +1059,7 @@ fn a_hosts_component_cannot_write_another_hosts_switch() {
 fn a_build_and_a_certificate_are_written_by_the_component_connected_for_each_alone() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        let (edge, nix) = (placed("edge", GUEST), placed("nix", GUEST));
+        let (edge, nix) = (placed("edge", CLOUD), placed("nix", GUEST));
         let declaration = sim.declaration();
         let system = declaration.hosts[&CLOUD].system.as_ref().expect("a system");
         let build = Put::set(&Build {

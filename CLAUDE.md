@@ -139,7 +139,7 @@ A locket is a directory that is also a standard flake.
   `users/<user>/secrets/`, `accounts/<vendor>/`); a `.secret` file anywhere else is refused. A
   derived secret is one that no person chooses, such as a backup's password: a module names it in
   `locket.derivedSecrets`, and the command derives it from the key, the host's name and its own
-  (`Seed::secret`), so `locket key secret HOST NAME` prints it from the key alone. A host reads a
+  (`Seed::password`), so `locket key secret HOST NAME` prints it from the key alone. A host reads a
   name of one kind only. Each deploy encrypts each secret again for each host that reads it.
   Two other keys reach a host's software, through `edge`'s state directory rather than
   `/run/secrets`: a certificate's key, for the host whose modules serve its name, and each

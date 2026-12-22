@@ -1,7 +1,7 @@
 //! The types that locket signs, logs and sends.
 //!
-//! This crate defines the [`Declaration`] and the connections it lists, between the
-//! [`Interface`]s that components import and export ([`interface`]);
+//! This crate defines the [`Declaration`](declaration::Declaration) and the connections it lists
+//! ([`connection`]), between the [`Interface`]s that components import and export ([`interface`]);
 //! the [`TopicName`]s of the database and the [`Retention`] of each; the [`Principal`] of a
 //! request; the database's values and its typed topics ([`database`]); the [`Event`]s of locket's
 //! topics ([`certificate`], [`kernel`], [`nix`]); what the edges serve ([`edge`]); the requests

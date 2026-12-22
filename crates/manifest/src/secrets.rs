@@ -5,7 +5,7 @@
 //! `modules/<module>/<part>/secrets/<name>.secret`; with an owner, the owner's own file,
 //! `users/<owner>/secrets/<name>.secret`, or otherwise a part's file with that name. A secret of
 //! `locket.derivedSecrets` is the host's secret of its name, which the key derives
-//! ([`Seed::secret`]). The component on the host that places sealed files (`placer`) places each
+//! ([`Seed::password`]). The component on the host that places sealed files (`placer`) places each
 //! secret at the path below the host's secrets directory that the host's evaluation names. A
 //! host's files are one item of that component, sealed to the host ([`Secrets`]).
 
@@ -38,7 +38,7 @@ pub struct Secret {
 pub enum Source {
     /// The sealed file that contains it, which the command opens with the key.
     Sealed(SecretFile),
-    /// The key, which derives the host's secret of this name ([`Seed::secret`]).
+    /// The key, which derives the host's secret of this name ([`Seed::password`]).
     Derived(SecretName),
 }
 
