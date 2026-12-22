@@ -12,17 +12,16 @@
 use std::io::Write;
 use std::path::Path;
 
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Context as _, Result, bail};
 use identity::{Credential, Host, Id, Root, Seed};
 use manifest::{Class, SecretName};
-use schema::declaration::Envelope;
+use schema::declaration::{Declaration, Envelope};
 use schema::{Name, native};
 use zeroize::Zeroizing;
 
 use crate::deploy::Prepared;
 use crate::line::Line;
 use crate::operator::{Address, Operator, Within};
-use crate::plan::Providers;
 use crate::{Exit, Machine};
 
 /// The file of a host's credential among its first files.
@@ -75,9 +74,8 @@ pub(crate) fn ensure(machine: &Machine) -> Result<()> {
 ///
 /// # Errors
 ///
-/// Returns an error if the files cannot be read or the locket declares no host `host`, if a
-/// bucket's provider does not say how the bucket is accessed, and an I/O error of kind
-/// [`AlreadyExists`](std::io::ErrorKind::AlreadyExists) if the directory has either file.
+/// Returns an error if the files cannot be read or the locket declares no host `host`, and an I/O error of
+/// kind [`AlreadyExists`](std::io::ErrorKind::AlreadyExists) if the directory has either file.
 pub(crate) async fn credential(
     machine: &Machine,
     within: &Within,
@@ -91,18 +89,10 @@ pub(crate) async fn credential(
         bail!("no host `{host}` in locket `{}`", locket.name);
     };
     let operator = Operator::new(&root, Address::from(locket), machine);
-    let local = operator.kernel(prepared.command.clone()).await?;
-    let accounts = manifest::accounts(locket);
-    let providers = Providers {
-        kernel: &local.kernel,
-        command: &prepared.command,
-        accounts: &accounts,
+    let declaration = Declaration {
+        serial: 1,
+        ..prepared.declared.declaration.clone()
     };
-    let (mut declaration, unaccessed) = providers.declaration(&root, &prepared.declared).await?;
-    if let Some((account, error)) = unaccessed.into_iter().next() {
-        return Err(anyhow!(error).context(format!("failed to read the buckets of {account}")));
-    }
-    declaration.serial = 1;
     let signed = Envelope::seal(&declaration, &operator.seed());
     let credential = locket.credential(&root, host);
     let directory = machine.working.join(directory);

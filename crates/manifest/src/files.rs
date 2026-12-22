@@ -28,17 +28,6 @@ pub struct Account {
     pub settings: String,
 }
 
-impl Account {
-    /// Returns the account as its provider receives it.
-    #[must_use]
-    pub fn provided(&self) -> schema::provider::Account {
-        schema::provider::Account {
-            name: self.name.clone(),
-            settings: self.settings.clone(),
-        }
-    }
-}
-
 impl fmt::Display for Account {
     /// Writes the vendor and the account: `cloudflare example.org`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

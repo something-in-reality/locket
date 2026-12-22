@@ -1,4 +1,4 @@
-//! [`Error`]: why a provider did not read or change a vendor's account.
+//! [`Error`]: why a maker did not read or change a vendor's account.
 
 use std::time::Duration;
 
@@ -8,22 +8,10 @@ use wasip3::http::types::ErrorCode;
 
 use crate::http::Reason;
 
-/// Why a provider did not read or change a vendor's account: a plan the account refuses,
-/// settings that do not parse, a request to the vendor's API that failed, or a response that is
-/// an error.
+/// Why a maker did not read or change a vendor's account: settings that do not parse, a request to the
+/// vendor's API that failed, or a response that is an error.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// The account contains a thing with the name of a configured thing, and the locket does not
-    /// own it.
-    #[error("{kind} `{name}` is not owned by this locket: {found}")]
-    Unowned {
-        /// The thing's kind.
-        kind: String,
-        /// The thing's name.
-        name: String,
-        /// The state of the thing the account contains.
-        found: String,
-    },
     /// Settings that do not parse as the vendor's type.
     #[error("invalid settings for {what}")]
     Settings {
@@ -88,16 +76,12 @@ pub enum Error {
 
 impl Transient for Error {
     /// Returns whether the same request may succeed later: the host did not respond, it refused
-    /// the request, or it failed (5xx). The same plan of the same things, and the same settings,
-    /// are refused again.
+    /// the request, or it failed (5xx).
     fn is_transient(&self) -> bool {
         match self {
             Error::Unanswered { .. } | Error::Refused { .. } => true,
             Error::Status { status, .. } => status.is_server_error(),
-            Error::Unowned { .. }
-            | Error::Settings { .. }
-            | Error::Invalid { .. }
-            | Error::Decode { .. } => false,
+            Error::Settings { .. } | Error::Invalid { .. } | Error::Decode { .. } => false,
         }
     }
 }

@@ -13,11 +13,11 @@
 //!    the database ([`Operator::running`]). It also reads each host's status, and whether an attempt
 //!    at the running declaration's serial was rejected. The new declaration gets the serial after the
 //!    running one.
-//! 3. [`Plan::ask`]: the provider of the buckets is asked for its plan, and the [`Plan`] is shown.
-//! 4. [`Deploy::run`]: applies the plan, unless a provider returned no plan. It runs the actions of
-//!    an [`Order`], in which a failed action stops no other, and records how each ended in a
-//!    [`Report`], which shows each as it ends and decides how the deploy ends. The hosts, and the makers on them,
-//!    are followed until each has made what the declaration says.
+//! 3. [`Plan::of`]: the [`Plan`] is computed from both, and shown.
+//! 4. [`Deploy::run`]: applies the plan. It runs the actions of an [`Order`], in which a failed action
+//!    stops no other, and records how each ended in a [`Report`], which shows each as it ends and
+//!    decides how the deploy ends. The hosts, and the makers on them, are followed until each has made
+//!    what the declaration says.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -41,7 +41,7 @@ use crate::line::{Line, elapsed};
 use crate::nix::Nix;
 use crate::operator::{self, ASK, HANDED, reached, retried};
 use crate::operator::{Local, Running};
-use crate::plan::{Plan, Providers};
+use crate::plan::Plan;
 use crate::watch::{self, QUIET, Tables};
 use crate::{Address, Exit, Machine, Operator, Refusal, Within, key};
 
@@ -81,27 +81,16 @@ pub(crate) async fn deploy(
     let _locked = operator.lock()?;
     let local = operator.kernel(prepared.command.clone()).await?;
     let observed = Observed::read(&operator, &local).await?;
-    let accounts = manifest::accounts(&prepared.directory.files.locket);
-    let providers = Providers {
-        kernel: &local.kernel,
-        command: &prepared.command,
-        accounts: &accounts,
-    };
-    let plan = Plan::ask(providers, &root, &observed, &prepared).await?;
+    let plan = Plan::of(&observed, &prepared)?;
     write!(out, "{}", shown(&plan, &observed))?;
     let mut deploy = Deploy {
         local: &local,
         operator: &operator,
         plan,
         observed: &observed,
-        providers,
         running: observed.running.clone(),
     };
-    let exit = if deploy.plan.failed() {
-        Exit::Failed
-    } else {
-        deploy.run(consent, out).await?
-    };
+    let exit = deploy.run(consent, out).await?;
     let line = match exit {
         Exit::Converged => Line::status(
             "Finished",
@@ -151,7 +140,7 @@ impl Prepared {
         }
         let release = machine.release.clone()?.definitions()?;
         let tokens = directory.tokens(root)?;
-        let command = manifest::command(&release, &tokens).map_err(Refusal::Manifest)?;
+        let command = manifest::command(&release).map_err(Refusal::Manifest)?;
         let manifest = Manifest::new(&directory.files, &release, &printed, &apps);
         let (secrets, _) = manifest.secrets().map_err(Refusal::Manifest)?;
         let mut opened = (secrets.iter())
@@ -245,8 +234,6 @@ struct Deploy<'a> {
     plan: Plan,
     /// The state the plan was computed from.
     observed: &'a Observed,
-    /// The providers the operator's kernel asks.
-    providers: Providers<'a>,
     /// The declaration the hosts are moved to: the running one, until the plan's is signed.
     running: Option<Running>,
 }
@@ -264,7 +251,7 @@ impl Deploy<'_> {
     /// and the errors of the kernel and `out`.
     async fn run(&mut self, consent: Consent, out: &mut (dyn Write + Send)) -> Result<Exit> {
         let again = again(&self.plan, self.observed);
-        if consent == Consent::Ask && (self.plan.changes() || again.is_some()) {
+        if consent == Consent::Ask && (self.plan.declares() || again.is_some()) {
             self.ask().await?;
         }
         let order = self.order();
@@ -284,7 +271,7 @@ impl Deploy<'_> {
     fn order(&self) -> Order {
         let (moved, observed) = (self.moved(), self.observed);
         let handed = behind(moved, &observed.serials).collect();
-        Order::of(&self.plan, moved, self.signing(), &handed)
+        Order::of(moved, self.signing(), &handed)
     }
 
     /// Returns how the deploy signs the declaration: the plan's if it [`signs`] it, and otherwise
@@ -345,11 +332,6 @@ impl Deploy<'_> {
     /// Returns the kernel's error if it rejects the declaration.
     async fn perform(&mut self, action: &Action) -> Result<Outcome> {
         Ok(match action {
-            Action::Apply(index, change) => {
-                let planned = &self.plan.planned[*index];
-                let answer = self.providers.apply(planned, change).await;
-                Outcome::applied(&planned.asked, change, answer)
-            }
             Action::Sign => {
                 self.sign();
                 Outcome::Done
@@ -609,8 +591,7 @@ mod tests {
     use crate::operator::Running;
     use crate::plan::Plan;
 
-    /// The plan of the canonical declaration at `serial`, replacing `running`, with no account
-    /// changes.
+    /// The plan of the canonical declaration at `serial`, replacing `running`.
     fn plan(running: Option<&Declaration>, serial: u64) -> Plan {
         Plan {
             notes: Vec::new(),
@@ -619,8 +600,6 @@ mod tests {
                 serial,
                 ..schema::test::declaration()
             },
-            planned: Vec::new(),
-            unaccessed: Vec::new(),
         }
     }
 

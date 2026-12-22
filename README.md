@@ -36,8 +36,8 @@ derived from it.
   confirmed.
 - One host, the *edge*, faces the internet: it serves your apps' *hostnames* over HTTPS, and
   obtains their certificates.
-- A *provider* manages one vendor *account* to match your files. It shows a plan, applies it
-  when you approve, and changes only resources it created.
+- A *provider* manages one vendor *account* to match your files, and changes only resources it
+  created.
 - You, the *operator*, run everything through one command, `locket`.
 
 ## Layout

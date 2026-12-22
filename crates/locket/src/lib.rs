@@ -2,9 +2,10 @@
 //!
 //! A component is defined by its world: the interfaces it imports and exports, as typed WIT in
 //! the style of WASI 0.3. Locket's WIT is one root, `wit/`: the package `locket:kernel` (the
-//! `error` and `contents` of `types` that every request shares, and the kernel's own `host`) in `wit/kernel.wit`, and in `wit/deps/` the packages it and every
-//! component resolve against: `locket:database`, which `database` serves, the providers'
-//! `locket:infrastructure`, locket's other packages, and WASI. Every generator reads this root.
+//! `error` and `contents` of `types` that every request shares, and the kernel's own `host`) in
+//! `wit/kernel.wit`, and in `wit/deps/` the packages it and every component resolve against:
+//! `locket:database`, which `database` serves, locket's other packages, and WASI. Every generator
+//! reads this root.
 //! The types that a component signs, logs or sends are defined in [`schema`], which this crate
 //! re-exports.
 //!

@@ -7,10 +7,8 @@
 //! topics ([`certificate`], [`kernel`], [`nix`], [`thing`]); what the edge serves ([`edge`]); the calls
 //! that run a program on a host ([`programs`]); the requests
 //! that native components send each other ([`native`]), and the messages two kernels exchange to
-//! carry them ([`wire`]); a host's sealed files
-//! ([`secrets`]); and the values of the provider interfaces ([`provider`]).
-//! Each is encoded as postcard on the wire and at rest, and a test next to each
-//! pins its [`schema_hash`].
+//! carry them ([`wire`]); and a host's sealed files ([`secrets`]). Each is encoded as postcard on the
+//! wire and at rest, and a test next to each pins its [`schema_hash`].
 //!
 //! The [`Name`]s of lockets, hosts and components, and the ids and seeds that sign the
 //! declaration and seal its items, are defined in [`identity`].
@@ -57,7 +55,6 @@ pub mod kernel;
 pub mod native;
 pub mod nix;
 pub mod programs;
-pub mod provider;
 mod report;
 pub mod service;
 #[cfg(any(test, feature = "test-utils"))]

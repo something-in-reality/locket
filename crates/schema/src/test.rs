@@ -117,6 +117,7 @@ pub fn declaration() -> Declaration {
             serve: BTreeMap::new(),
             records: BTreeMap::new(),
             egress: BTreeMap::new(),
+            buckets: BTreeMap::new(),
             users: BTreeSet::new(),
             files: BTreeMap::new(),
         };

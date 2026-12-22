@@ -1,20 +1,18 @@
 //! Secrets: the kernel opens the items sealed to a component on its host, and the component
-//! that places a host's sealed files writes each of them in `/run/secrets` and keeps each
-//! bucket's token file up to date.
+//! that places a host's sealed files writes each of them in `/run/secrets`.
 
 use std::assert_matches;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use identity::Claims;
 use manifest::{Bucket, Evaluation, Locket, Sealed};
-use schema::declaration::Item;
+use schema::declaration::{Item, Writer};
 use schema::kernel::State;
 use schema::test::{CLOUD, GUEST, LOCKET};
+use schema::thing::{Key, Stage, Thing};
 use schema::{Hostname, Name};
+use serde_json::{Value, json};
 use tests::guests::probe::Open;
 use tests::vendors::PROJECT;
 use tests::{Builder, Exit, KeyAction, PLAIN, Sim, Verb, app, each_seed, locket};
@@ -30,16 +28,6 @@ const RESEND_KEY: &str = "modules/base/host/secrets/resend-key.secret";
 
 /// Alice's secret `token`.
 const ALICE_TOKEN: &str = "users/alice/secrets/token.secret";
-
-/// How often `nixos` rewrites each token, as `system::secrets::REFRESH` sets it: twice per
-/// token lifetime of one hour.
-const REFRESH: Duration = Duration::from_secs(30 * 60);
-
-/// The path of a bucket's token file, as `manifest` names it for the bucket `backups`.
-const TOKEN: &str = "buckets/backups/token";
-
-/// The project number of the Google stand-in's project, which IAM uses to name it.
-const NUMBER: &str = "123456789";
 
 /// Returns a builder of the canonical locket in which `cloud` reads the module secret `resend-key`,
 /// sealed as `re_1`, and alice's `token`, sealed as `alice_1`.
@@ -195,67 +183,25 @@ fn a_derived_secret_is_placed_on_its_host_as_locket_key_secret_prints_it() {
     });
 }
 
-#[test]
-fn a_buckets_token_file_is_kept_fresh() {
-    each_seed(async || {
-        let relayed = Locket {
-            relay: Some(Hostname::from_static("relay.example.org")),
-            ..locket()
-        };
-        let sim = Sim::builder(relayed)
-            .evaluate(&CLOUD, |evaluation| {
-                evaluation.buckets.insert("backups".to_owned(), backups());
-            })
-            .start()
-            .await;
-        let locket = schema::test::root(sim.seed()).child(&LOCKET);
-        let pool = &format!("locket-{}", locket.id().to_z32())[..32];
-        let providers = format!(
-            "//iam.googleapis.com/projects/{NUMBER}/locations/global/workloadIdentityPools/{pool}/providers/"
-        );
-        let claims = |token: &[u8]| -> serde_json::Value {
-            let claims = token
-                .split(|&byte| byte == b'.')
-                .nth(1)
-                .expect("a token's claims");
-            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(claims).expect("base64url"))
-                .expect("JSON")
-        };
-        let cloud = sim.host(&CLOUD);
-        let token = || cloud.files(RUN_SECRETS).remove(Path::new(TOKEN));
-        let first = sim.until(async || token()).await;
-        tokio::time::sleep(REFRESH).await;
-        let second = sim
-            .until(async || token().filter(|token| *token != first))
-            .await;
-        let (first, second) = (claims(&first), claims(&second));
-        let audience = first["aud"].as_str().expect("an audience");
-        assert!(audience.starts_with(&providers), "{audience}");
-        assert_eq!(first["iss"], "https://relay.example.org");
-        assert!(
-            second["iat"].as_u64() > first["iat"].as_u64(),
-            "{first} then {second}"
-        );
-    });
-}
-
 /// The bucket `backups` in the Google Cloud project.
 fn backups() -> Bucket {
     Bucket {
         vendor: Name::from_static("google-cloud"),
         account: PROJECT.to_owned(),
-        directory: "/run/secrets/buckets/backups".to_owned(),
-        path: "buckets/backups".to_owned(),
     }
 }
 
-/// Starts the locket with a relay, whose hosts `cloud` and `guest` both write [`backups`].
-async fn two_writers() -> Sim {
-    let relayed = Locket {
+/// Returns the canonical locket with a relay, which issues the tokens of a bucket's writer.
+fn relayed() -> Locket {
+    Locket {
         relay: Some(Hostname::from_static("relay.example.org")),
         ..locket()
-    };
-    let mut builder = Sim::builder(relayed);
+    }
+}
+
+/// Starts the locket [`relayed`], whose hosts `cloud` and `guest` both write [`backups`].
+async fn two_writers() -> Sim {
+    let mut builder = Sim::builder(relayed());
     for host in [CLOUD, GUEST] {
         builder = builder.evaluate(&host, |evaluation| {
             evaluation.buckets.insert("backups".to_owned(), backups());
@@ -265,55 +211,178 @@ async fn two_writers() -> Sim {
 }
 
 #[test]
-fn a_writers_key_mints_no_token_for_another_writer() {
+fn a_bucket_admits_its_own_writer_alone_for_the_audience_that_its_event_gives() {
     each_seed(async || {
         let sim = two_writers().await;
-        // Each writer's provider, by the writer's subject: its audience and issuer.
-        let providers = || -> BTreeMap<String, (String, String)> {
-            let google = sim.google();
-            let providers = google.providers.values().filter_map(|provider| {
-                let condition = provider["attributeCondition"].as_str()?;
-                let subject = condition
-                    .strip_prefix("assertion.sub == '")?
-                    .strip_suffix('\'')?;
-                let audience = format!("//iam.googleapis.com/{}", provider["name"].as_str()?);
-                let issuer = provider["oidc"]["issuerUri"].as_str()?.to_owned();
-                Some((subject.to_owned(), (audience, issuer)))
-            });
-            providers.collect()
-        };
-        let providers = sim
-            .until(async || Some(providers()).filter(|providers| providers.len() == 2))
-            .await;
+        let declaration = sim.declaration();
         let locket = schema::test::root(sim.seed()).child(&LOCKET);
-        let key = |subject: &str| {
-            let (component, host) = subject
-                .strip_prefix("component:")
-                .and_then(|placed| placed.split_once('@'))
-                .expect("a writer's subject names its component and host");
-            let component: Name = component.parse().expect("a component's name");
-            let host: Name = host.parse().expect("a host's name");
-            locket.child(&host).component(&component).p256_key()
+        // The writer of the bucket of a host, its key, and the audience that the bucket's event gives.
+        let access = async |host: Name| {
+            let bucket = &declaration.hosts[&host].buckets["backups"];
+            let name = format!("bucket {}", bucket.name);
+            let made = async || {
+                let mut things = sim.table::<Thing>().await.into_iter();
+                things.find_map(|(key, thing)| {
+                    let made = key.thing.is_some_and(|at| at.name == name);
+                    thing.outputs.get("audience").filter(|_| made).cloned()
+                })
+            };
+            let audience = sim.until(made).await;
+            let key = locket.child(&host).component(&NIXOS).p256_key();
+            (bucket.writer.clone(), key, audience)
         };
-        let mut writers = providers.iter();
-        let (ours, (our_audience, issuer)) = writers.next().expect("two providers");
-        let (theirs, (their_audience, _)) = writers.next().expect("two providers");
+        let (ours, our_key, our_audience) = access(CLOUD).await;
+        let (theirs, their_key, their_audience) = access(GUEST).await;
         let now = sim.now();
-        let token = |signer: &str, subject: &str, audience: &str| {
-            let (subject, audience) = (subject.to_owned(), audience.to_owned());
-            let claims = Claims::new(issuer.clone(), subject, audience, now.as_secs());
-            identity::token(&key(signer), &claims)
+        let claims = |writer: &Writer, audience: &str| {
+            let (issuer, subject) = (writer.issuer.clone(), writer.subject.clone());
+            Claims::new(issuer, subject, audience.to_owned(), now.as_secs())
         };
         let google = sim.google();
-        let own = token(theirs, theirs, their_audience);
-        assert_eq!(
-            google.admits(their_audience, &own, now),
-            Some(theirs.clone())
-        );
-        for audience in [their_audience, our_audience] {
-            let forged = token(ours, theirs, audience);
+        for (writer, key, audience) in [
+            (&ours, &our_key, &our_audience),
+            (&theirs, &their_key, &their_audience),
+        ] {
+            let own = identity::token(key, &claims(writer, audience));
+            let admitted = google.admits(audience, &own, now);
+            assert_eq!(admitted.as_ref(), Some(&writer.subject));
+        }
+        for audience in [&their_audience, &our_audience] {
+            let forged = identity::token(&our_key, &claims(&theirs, audience));
             assert_eq!(google.admits(audience, &forged, now), None, "{audience}");
         }
+    });
+}
+
+// The project has the bucket before a file names it: with objects, with what a person set on it, and with
+// the locket's pool, whose one provider `locket` admits another component as the bucket's writer. At last no
+// file names the bucket, which still has objects.
+#[test]
+fn a_bucket_that_exists_keeps_its_objects_retention_soft_delete_versions_and_a_strangers_member() {
+    each_seed(async || {
+        let sim = Sim::builder(relayed()).start().await;
+        let locket = schema::test::root(sim.seed()).child(&LOCKET);
+        let id = locket.id().to_z32();
+        let pool = format!("locket-{id}")[..32].to_owned();
+        let bucket = format!("{PROJECT}-{LOCKET}-{CLOUD}-backups");
+        let writers = locket.child(&CLOUD);
+        let old_key = writers.component(&Name::from_static("secrets")).p256_key();
+        let new_key = writers.component(&NIXOS).p256_key();
+        let (old, new) = ("component:secrets@cloud", "component:nixos@cloud");
+        let issuer = "https://relay.example.org";
+        let pooled = {
+            let mut google = sim.google();
+            let number = google.number.clone();
+            let pooled = format!(
+                "iam.googleapis.com/projects/{number}/locations/global/workloadIdentityPools/{pool}"
+            );
+            let owned = json!({ "description": format!("locket {id}"), "state": "ACTIVE" });
+            google.pools.insert(pool.clone(), owned);
+            let key: Value = serde_json::from_str(&identity::jwk(&old_key)).expect("a JWK");
+            let provider = json!({
+                "name": format!("projects/{number}/locations/global/workloadIdentityPools/{pool}/providers/locket"),
+                "state": "ACTIVE",
+                "oidc": { "issuerUri": issuer, "jwksJson": json!({ "keys": [key] }).to_string() },
+                "attributeMapping": { "google.subject": "assertion.sub" },
+            });
+            (google.providers).insert((pool.clone(), "locket".to_owned()), provider);
+            let configured = json!({
+                "name": bucket,
+                "location": "AUSTRALIA-SOUTHEAST1",
+                "storageClass": "STANDARD",
+                "labels": { "locket": id },
+                "retentionPolicy": { "retentionPeriod": "2592000", "isLocked": false },
+                "softDeletePolicy": { "retentionDurationSeconds": "604800" },
+                "versioning": { "enabled": true },
+            });
+            google.buckets.insert(bucket.clone(), configured);
+            let writer = format!("principal://{pooled}/subject/{old}");
+            let policy = json!({
+                "etag": "CAI=",
+                "bindings": [{
+                    "role": "roles/storage.objectAdmin",
+                    "members": [writer, "user:alice@example.org"],
+                }],
+            });
+            google.iam.insert(bucket.clone(), policy);
+            let snapshot = (bucket.clone(), "snapshots/1".to_owned());
+            google.objects.insert(snapshot, b"a snapshot".to_vec());
+            pooled
+        };
+        // The bucket, its objects, and the provider that it had.
+        let kept = || {
+            let google = sim.google();
+            let objects = google.objects.iter().filter(|((of, _), _)| *of == bucket);
+            let objects: Vec<(String, Vec<u8>)> = objects
+                .map(|((_, name), bytes)| (name.clone(), bytes.clone()))
+                .collect();
+            let provider = (pool.clone(), "locket".to_owned());
+            (
+                google.buckets.get(&bucket).cloned(),
+                objects,
+                google.providers.get(&provider).cloned(),
+            )
+        };
+        // Each member of the bucket's policy.
+        let members = || -> Vec<String> {
+            let google = sim.google();
+            let bindings = google.iam[&bucket]["bindings"].as_array().cloned();
+            let bindings = bindings.unwrap_or_default().into_iter();
+            let members = bindings
+                .flat_map(|binding| binding["members"].as_array().cloned().unwrap_or_default());
+            members
+                .filter_map(|member| member.as_str().map(str::to_owned))
+                .collect()
+        };
+        let before = kept();
+        // The locket's writer alone, of its pool, beside the stranger.
+        let granted = [
+            "user:alice@example.org".to_owned(),
+            format!("principal://{pooled}/subject/{new}"),
+        ];
+        // The newest event of the bucket.
+        let thing = async || {
+            let mut things = sim.table::<Thing>().await.into_iter();
+            let named = |key: &Key| {
+                let at = key.thing.as_ref();
+                at.is_some_and(|at| at.name == format!("bucket {bucket}"))
+            };
+            things.find_map(|(key, thing)| named(&key).then_some(thing))
+        };
+        sim.evaluate(&CLOUD, |evaluation| {
+            evaluation.buckets.insert("backups".to_owned(), backups());
+        });
+        sim.deploy().await;
+        let made = sim
+            .until(async || {
+                thing().await.filter(|thing| {
+                    thing.stage == Stage::Settled && thing.outputs.contains_key("audience")
+                })
+            })
+            .await;
+        assert_eq!(made.outputs["url"], format!("gs://{bucket}"));
+        assert_eq!(kept(), before);
+        assert_eq!(members(), granted);
+        let now = sim.now();
+        let audience = &made.outputs["audience"];
+        let claims = Claims::new(
+            issuer.to_owned(),
+            new.to_owned(),
+            audience.clone(),
+            now.as_secs(),
+        );
+        let token = identity::token(&new_key, &claims);
+        let admitted = sim.google().admits(audience, &token, now);
+        assert_eq!(admitted.as_deref(), Some(new));
+        sim.evaluate(&CLOUD, |evaluation| {
+            evaluation.buckets.remove("backups");
+        });
+        let shown = sim.run(Verb::Deploy { yes: true }).await;
+        assert_matches!(shown.exit, Ok(Exit::Failed));
+        let refused = thing().await.expect("the bucket's event");
+        assert_matches!(refused.stage, Stage::Refused(..));
+        assert_eq!(kept(), before);
+        assert_eq!(members(), granted);
     });
 }
 
@@ -359,9 +428,8 @@ fn a_locket_whose_buckets_are_removed_and_added_again_has_its_deleted_pool_undel
         // The state of the pool, and of each of its providers by id.
         let states = || -> (Vec<String>, BTreeMap<String, String>) {
             let google = sim.google();
-            let state = |resource: &serde_json::Value| {
-                resource["state"].as_str().unwrap_or_default().to_owned()
-            };
+            let state =
+                |resource: &Value| resource["state"].as_str().unwrap_or_default().to_owned();
             let pools = google.pools.values().map(state).collect();
             let providers = google.providers.iter();
             let providers = providers.map(|((_, id), provider)| (id.clone(), state(provider)));

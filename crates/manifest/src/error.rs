@@ -172,15 +172,6 @@ pub enum Error {
     /// is published.
     #[error("no image is published for the platform of `{0}`, so nothing makes its `machine`")]
     Imageless(Name),
-    /// A provider returned access to a bucket, or for a writer of it, that the declaration does
-    /// not configure.
-    #[error("unknown bucket `{bucket}` in the access returned by its provider")]
-    UnknownBucket {
-        /// The host the access names.
-        host: String,
-        /// The bucket the access names.
-        bucket: String,
-    },
     /// A host's bucket names an account that is not an account of `accounts.<vendor>`, nor that of
     /// a machine.
     #[error("unknown account `{vendor} {account}` for `{host}`")]

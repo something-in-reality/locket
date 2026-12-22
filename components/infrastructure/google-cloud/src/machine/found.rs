@@ -10,7 +10,8 @@ use locket::schema::declaration::{Platform, Ports};
 use locket::schema::identity::{self, Id};
 use maker::{Found, Things};
 
-use super::{Instance, Machine, NETWORK, Staged, State, thing};
+use super::{Instance, Machine, NETWORK, Staged, thing};
+use crate::State;
 use crate::client::{Client, STORAGE};
 use crate::error::Result;
 use crate::wire::{self, Aggregated};

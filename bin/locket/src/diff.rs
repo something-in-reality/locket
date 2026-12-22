@@ -2,14 +2,12 @@
 //! locket, and prints what it does ([`diff()`]).
 //!
 //! Observing reads what a deploy reads before it asks for consent, and changes nothing: the
-//! running declaration, the hosts' statuses, systems and certificates, and what each provider reads
-//! of its accounts to plan. The [`Observation`] is kept in the locket's state on this machine, from
-//! which `--offline` runs again.
+//! running declaration, and the hosts' statuses, systems and certificates. The [`Observation`] is
+//! kept in the locket's state on this machine, from which `--offline` runs again.
 //!
-//! The plan that a person consents to is still the one [`deploy`](crate::deploy) asks the providers
-//! for, because a provider applies only the exact changes that it plans again from the vendor's
-//! answers. The run's plan comes from the same providers and the same answers, so a difference
-//! between the two is a mistake of a stand-in, which is shown as a warning.
+//! The plan that a person consents to is the one that [`deploy`](crate::deploy) computes from the
+//! same observation, so a difference between the two is a mistake of a stand-in, which is shown as a
+//! warning.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -25,7 +23,7 @@ use crate::expect::{Expectations, changes};
 use crate::line::{Line, elapsed};
 use crate::observation::{Observation, derivations};
 use crate::operator::{Address, Operator, Within};
-use crate::plan::{Plan, Providers};
+use crate::plan::Plan;
 use crate::run::{Change, Ran, plain};
 use crate::{Exit, Machine, key};
 
@@ -82,17 +80,7 @@ pub(crate) async fn diff(
     } else {
         let local = operator.kernel(prepared.command.clone()).await?;
         let observed = Observed::read(&operator, &local).await?;
-        let accounts = manifest::accounts(&prepared.directory.files.locket);
-        let providers = Providers {
-            kernel: &local.kernel,
-            command: &prepared.command,
-            accounts: &accounts,
-        };
-        let plan = Plan::ask(providers, &root, &observed, &prepared).await?;
-        if plan.failed() {
-            write!(out, "{plan}")?;
-            return Ok(Exit::Failed);
-        }
+        let plan = Plan::of(&observed, &prepared)?;
         systems.extend(observed.declaration().into_iter().flat_map(derivations));
         let boots = boots(systems).await;
         let observation = Observation::of(&observed, &local, &boots).await?;

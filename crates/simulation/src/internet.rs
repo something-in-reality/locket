@@ -124,12 +124,13 @@ impl Vendors {
         tokens: &BTreeMap<Name, String>,
         reads: &[Read],
     ) -> (Vendors, BTreeSet<String>) {
-        let ((mut cloudflare, mut github, google), unmodelled) = read::entered(tokens, reads);
+        let ((mut cloudflare, mut github, mut google), unmodelled) = read::entered(tokens, reads);
         for (vendor, accounts) in &locket.accounts {
             for account in accounts.keys() {
                 match vendor.as_str() {
                     "cloudflare" => cloudflare.open(account),
                     "github" => github.open(account),
+                    "google-cloud" => google.open(account),
                     _ => {}
                 }
             }

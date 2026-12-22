@@ -1,5 +1,6 @@
 //! Calls to Google's APIs with the service account's access token: the JSON APIs of Compute
-//! Engine and Cloud Storage, and Cloud Storage's resumable upload.
+//! Engine and Cloud Storage, and Cloud Storage's resumable upload. Each that writes takes the [`Permit`]
+//! of the maker's loop.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -11,7 +12,8 @@ use bytes::Bytes;
 use http::{HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use infrastructure::http::Answer;
 use locket::schema::Transient as _;
-use serde::de::DeserializeOwned;
+use maker::Permit;
+use serde::de::{DeserializeOwned, IgnoredAny};
 
 use crate::auth;
 use crate::error::{Error, Result};
@@ -195,13 +197,20 @@ impl Client {
     ///
     /// Returns [`Error::Infrastructure`] if the request fails, or the response is an error or not JSON of
     /// type `T`.
-    pub(crate) async fn call<T: DeserializeOwned>(
+    async fn call<T: DeserializeOwned>(&self, method: Method, url: &str, body: Bytes) -> Result<T> {
+        Ok(self.api().await?.call(method, url, body).await?)
+    }
+
+    /// Writes `body`, JSON or empty, to `url` with `method`.
+    pub(crate) async fn write(
         &self,
+        _: &Permit,
         method: Method,
         url: &str,
         body: Bytes,
-    ) -> Result<T> {
-        Ok(self.api().await?.call(method, url, body).await?)
+    ) -> Result<()> {
+        let _: IgnoredAny = self.call(method, url, body).await?;
+        Ok(())
     }
 
     /// Returns the object at `url`, or `None` if it does not exist.
@@ -210,7 +219,7 @@ impl Client {
     }
 
     /// Deletes `url`. Succeeds if it does not exist.
-    pub(crate) async fn remove(&self, url: &str) -> Result<()> {
+    pub(crate) async fn remove(&self, _: &Permit, url: &str) -> Result<()> {
         Ok(self.api().await?.remove(url).await?)
     }
 
@@ -218,6 +227,7 @@ impl Client {
     /// ([`Client::finish`]).
     pub(crate) async fn operate<O: Running>(
         &self,
+        _: &Permit,
         method: Method,
         url: &str,
         body: Bytes,
@@ -227,7 +237,7 @@ impl Client {
 
     /// Deletes the Compute Engine object at `url` and waits for the operation to finish. Succeeds
     /// if the object does not exist.
-    pub(crate) async fn delete(&self, url: &str) -> Result<()> {
+    pub(crate) async fn delete(&self, _: &Permit, url: &str) -> Result<()> {
         let answer = (self.api().await?)
             .send(Method::DELETE, url, Bytes::new())
             .await?;
@@ -299,6 +309,7 @@ impl Client {
     /// Returns [`Error::Session`] if Cloud Storage answers without a session URL that is a URI.
     pub(crate) async fn upload(
         &self,
+        _: &Permit,
         bucket: &str,
         object: &str,
         media_type: &str,

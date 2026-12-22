@@ -8,6 +8,7 @@ use infrastructure::http::json;
 use locket::key;
 use locket::schema::declaration::{Ports, credential};
 use locket::schema::{self, Name};
+use maker::Permit;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 
@@ -31,6 +32,7 @@ const CHUNK: usize = 32 * Upload::QUANTUM;
 pub(crate) struct Making<'a> {
     pub(crate) client: &'a Client,
     pub(crate) locket: &'a Locket,
+    pub(crate) permit: &'a Permit,
 }
 
 impl Making<'_> {
@@ -66,11 +68,14 @@ impl Making<'_> {
             Step::Stage { host, wanted } => self.stage(host, wanted).await,
             Step::Unstage { host } => {
                 let bucket = self.locket.staging(self.client.project(), host);
-                self.delete(&self.boot(host)).await?;
                 self.client
-                    .remove(&format!("{STORAGE}b/{bucket}/o/{ARCHIVE}"))
+                    .remove(self.permit, &format!("{STORAGE}b/{bucket}/o/{ARCHIVE}"))
                     .await?;
-                self.client.remove(&format!("{STORAGE}b/{bucket}")).await
+                self.client
+                    .remove(self.permit, &format!("{STORAGE}b/{bucket}"))
+                    .await?;
+                // Last, so that a failure of the others does not repeat it.
+                self.delete(&self.boot(host)).await
             }
             Step::Insert { host, wanted } => self.insert(host, wanted).await,
             Step::Delete { host, zone } => self.delete(&self.instance(host, zone.as_str())).await,
@@ -108,7 +113,7 @@ impl Making<'_> {
                 if *exists {
                     let url = self.client.compute(&self.firewall(host));
                     (self.client)
-                        .operate::<Operation>(Method::PATCH, &url, json(&rule))
+                        .operate::<Operation>(self.permit, Method::PATCH, &url, json(&rule))
                         .await
                 } else {
                     self.post("global/firewalls", &rule).await
@@ -154,12 +159,14 @@ impl Making<'_> {
             .is_none()
         {
             let buckets = format!("{STORAGE}b?project={}", self.client.project());
-            let _: IgnoredAny = self
-                .client
-                .call(Method::POST, &buckets, json(&body))
+            self.client
+                .write(self.permit, Method::POST, &buckets, json(&body))
                 .await?;
         }
-        let upload = self.client.upload(&bucket, ARCHIVE, MEDIA_TYPE).await?;
+        let upload = self
+            .client
+            .upload(self.permit, &bucket, ARCHIVE, MEDIA_TYPE)
+            .await?;
         let archive = Archive::new(disk.size()).map_err(Error::Archive)?;
         let mut staged = Staged {
             upload,
@@ -284,13 +291,15 @@ impl Making<'_> {
         };
         let url = self.client.compute(path);
         self.client
-            .operate::<Operation>(Method::POST, &url, body)
+            .operate::<Operation>(self.permit, Method::POST, &url, body)
             .await
     }
 
     /// Deletes `path` of the project, if it is there, and waits for the operation that it begins.
     async fn delete(&self, path: &str) -> Result<()> {
-        self.client.delete(&self.client.compute(path)).await
+        self.client
+            .delete(self.permit, &self.client.compute(path))
+            .await
     }
 }
 

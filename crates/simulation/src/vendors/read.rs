@@ -209,6 +209,11 @@ impl Google {
         }
     }
 
+    /// Makes this the project `project`, which it is already if anything was read of it.
+    pub(crate) fn open(&mut self, project: &str) {
+        project.clone_into(&mut self.project);
+    }
+
     /// Adds what `body` contains, the response of the API `host` for `path`. Returns whether the
     /// project models it.
     fn enter(&mut self, host: &str, path: &[&str], body: &Value) -> bool {

@@ -8,7 +8,7 @@
 //!
 //! - [`command`]: the components the operator's kernel runs.
 //! - [`Manifest::secrets`]: the sealed files each host reads.
-//! - [`Manifest::declare`]: the declaration, with the machines and buckets each vendor provides.
+//! - [`Manifest::declare`]: the declaration, with each host's machine and buckets.
 //! - [`Locket::continues`]: whether a deploy keeps the database's one history from the
 //!   declaration the hosts run.
 

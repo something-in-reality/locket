@@ -1,16 +1,15 @@
-//! The declaration computed from the files, nix's evaluation and the root key; the resources each
-//! provider must provide; and the components the operator's kernel runs.
+//! The declaration computed from the files, nix's evaluation and the root key, and the components the
+//! operator's kernel runs.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use identity::{Root, Seed};
 use p256::pkcs8::{EncodePrivateKey as _, LineEnding};
-use schema::declaration::{self, Declaration, File, Item, NAMESPACE, Ports};
+use schema::declaration::{self, Declaration, Item, NAMESPACE, Ports};
 use schema::dns::{Kind, Record};
 use schema::edge::{self, EDGE, Table};
 use schema::interface::{self, builder::STORE};
 use schema::nix::{PublicKey, SIGNER};
-use schema::provider::bucket;
 use schema::{Hostname, Name, OPERATOR, Site, native, setting};
 use zeroize::Zeroizing;
 
@@ -22,49 +21,31 @@ use crate::{
     Printed, Runs, SecretFile, accounts,
 };
 
-/// The declaration without the buckets' access, with the buckets each vendor must provide and the
-/// notes about the files for a person to read.
-/// [`declaration`](Declared::declaration) completes it with the access the buckets' providers
-/// return.
+/// The declaration of the files, and what a person should know of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declared {
-    /// The declaration, without the buckets' access.
-    declaration: Declaration,
-    /// The buckets each account's provider must provide.
-    pub buckets: BTreeMap<Account, Vec<bucket::Bucket>>,
+    /// The declaration.
+    pub declaration: Declaration,
     /// The notes about the files for a person to read.
     pub notes: Vec<Note>,
-    /// The sealed files of each host that reads any, without the buckets' access, by host, with
-    /// the component that places them.
-    secrets: BTreeMap<Name, Placed>,
-    /// Each writer of a bucket of [`buckets`](Declared::buckets), by its tokens' subject.
-    writers: BTreeMap<String, Name>,
-    /// The path below its host's secrets directory of each host's bucket, by host and bucket,
-    /// where the bucket's access is placed.
-    paths: BTreeMap<(Name, String), String>,
 }
 
 /// Returns the components that the operator's kernel runs, each at the operator's site. These
 /// are each component of `release` that lists `command`; the declaration lists each of them there
-/// too. A component receives its vendor's token from `tokens` as its setting
-/// `token`, which no declaration contains.
+/// too.
 ///
 /// # Errors
 ///
 /// Returns the errors of `component`.
 pub fn command(
     release: &BTreeMap<Name, Definition>,
-    tokens: &BTreeMap<Name, String>,
 ) -> Result<BTreeMap<Name, declaration::Component>, Error> {
     let mut command = BTreeMap::new();
     for (name, definition) in release {
         if !commands(definition) {
             continue;
         }
-        let mut values = definition.component.settings.clone();
-        if let Some(token) = tokens.get(name) {
-            values.insert(setting::TOKEN.to_owned(), token.clone());
-        }
+        let values = definition.component.settings.clone();
         let source = declaration::Source::Release;
         let component = component(name, definition, source, (Vec::new(), true), values)?;
         command.insert(name.clone(), component);
@@ -195,12 +176,10 @@ impl Manifest<'_> {
         answered(&components)?;
         let providers = Providers {
             locket,
-            release,
             placements: &placements,
             accounts: accounts(locket),
         };
         let hosts = hosts(&providers, &seed, printed)?;
-        let (buckets, writers, paths) = buckets(&providers, &evaluations, &seed)?;
         let mut declaration = Declaration {
             locket: locket.name.clone(),
             serial: 0,
@@ -238,15 +217,9 @@ impl Manifest<'_> {
                 seal(maker, setting::TOKEN.to_owned(), host, sealed);
             }
         }
+        place(&mut declaration, placed, &seed);
         notes.sort();
-        Ok(Declared {
-            declaration,
-            buckets,
-            notes,
-            secrets: placed,
-            writers,
-            paths,
-        })
+        Ok(Declared { declaration, notes })
     }
 
     /// Returns each component the declaration lists, with the components of the release placed as
@@ -402,7 +375,6 @@ fn builder_key(
 /// `release` that the operator's kernel or a host runs, and the locket's accounts.
 struct Providers<'a> {
     locket: &'a Locket,
-    release: &'a BTreeMap<Name, Definition>,
     placements: &'a BTreeMap<Name, Vec<Name>>,
     accounts: BTreeSet<Account>,
 }
@@ -422,9 +394,8 @@ impl Providers<'_> {
         vendor: &Name,
         account: &str,
     ) -> Result<Account, Error> {
-        let commanded = self.release.get(vendor).is_some_and(commands);
         let placed = (self.placements.get(vendor)).is_some_and(|hosts| !hosts.is_empty());
-        if !commanded && !placed {
+        if !placed {
             return Err(Error::Unprovided {
                 host: host.clone(),
                 vendor: vendor.clone(),
@@ -445,7 +416,8 @@ impl Providers<'_> {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Root`] for a host that lists `root` as a user, and the errors of `machine`.
+/// Returns [`Error::Root`] for a host that lists `root` as a user, and the errors of `machine_of` and
+/// `buckets`.
 fn hosts(
     providers: &Providers<'_>,
     seed: &Seed<identity::Locket>,
@@ -472,6 +444,10 @@ fn hosts(
             egress: evaluation
                 .map(|evaluation| evaluation.egress.clone())
                 .unwrap_or_default(),
+            buckets: match evaluation {
+                Some(evaluation) => buckets(providers, seed, name, evaluation)?,
+                None => BTreeMap::new(),
+            },
             users: host.users.iter().cloned().collect(),
             files: BTreeMap::new(),
         };
@@ -530,6 +506,23 @@ fn machine_of(
     })
 }
 
+/// Seals each file of each host of `placed` to the component that places it there, with the host's child
+/// of `seed`, as an item named by the file's path.
+fn place(
+    declaration: &mut Declaration,
+    placed: BTreeMap<Name, Placed>,
+    seed: &Seed<identity::Locket>,
+) {
+    for (host, Placed { component, files }) in placed {
+        let switcher = declaration.components.get_mut(&component);
+        let switcher = switcher.expect("the component that switches a host is declared");
+        for (path, value) in files {
+            let sealed = Item::seal(&seed.child(&host), &component, &path, &value);
+            seal(switcher, path, host.clone(), sealed);
+        }
+    }
+}
+
 /// Seals the credential of each host of `locket` that has a machine to the component that makes it, on each
 /// host where that may be, as the item [`declaration::credential`].
 fn credentials(declaration: &mut Declaration, locket: &Locket, root: &Seed<Root>) {
@@ -553,137 +546,44 @@ fn credentials(declaration: &mut Declaration, locket: &Locket, root: &Seed<Root>
     }
 }
 
-/// The buckets each account's provider must provide, each of their writers by its tokens'
-/// subject, and the path below its host's secrets directory of each host's bucket, by host and
-/// bucket.
-type Buckets = (
-    BTreeMap<Account, Vec<bucket::Bucket>>,
-    BTreeMap<String, Name>,
-    BTreeMap<(Name, String), String>,
-);
-
-/// Returns each bucket that the hosts of the providers' locket write, keyed by its vendor and its
-/// account, and each of its writers by its tokens' subject: each bucket in a host's
-/// `locket.buckets`, written by the component that switches the host (`Class::switcher`).
-/// Each bucket names its writer with the JWK of its P-256 key, and the issuer of their tokens,
-/// which is the locket's relay as computed by [`identity::issuer`]. A bucket's access is placed at
-/// the path its host's evaluation names.
+/// Returns the buckets of `host`, whose seed is a child of `seed`, by the names that its `evaluation` gives
+/// them in `locket.buckets`. Each is written by the component that switches the host (`Class::switcher`),
+/// with the tokens that the locket's relay issues ([`identity::issuer`]).
 ///
 /// # Errors
 ///
-/// Returns the errors of [`Providers::account`] for each bucket, and [`Error::Unissued`] if a host
-/// writes to a bucket and the locket declares no relay.
+/// Returns the errors of [`Providers::account`] for each bucket, and [`Error::Unissued`] if the locket
+/// declares no relay.
 fn buckets(
     providers: &Providers<'_>,
-    evaluations: &BTreeMap<&Name, &Evaluation>,
     seed: &Seed<identity::Locket>,
-) -> Result<Buckets, Error> {
+    host: &Name,
+    evaluation: &Evaluation,
+) -> Result<BTreeMap<String, declaration::Bucket>, Error> {
     let locket = providers.locket;
     let relay = locket.relay_url().as_ref().map(identity::issuer);
-    let mut buckets: BTreeMap<Account, Vec<bucket::Bucket>> = BTreeMap::new();
-    let mut writers = BTreeMap::new();
-    let mut paths = BTreeMap::new();
-    let configured = (evaluations.iter()).flat_map(|(&host, evaluation)| {
-        let buckets = evaluation.buckets.iter();
-        buckets.map(move |(bucket, options)| (host, bucket, options))
-    });
-    for (host, name, options) in configured {
-        let need = || Need::Bucket(name.clone());
-        let component = Class::from(locket.hosts[host].platform).switcher();
-        let account = providers.account(host, need(), &options.vendor, &options.account)?;
+    let component = Class::from(locket.hosts[host].platform).switcher();
+    let buckets = evaluation.buckets.iter().map(|(name, options)| {
+        let need = Need::Bucket(name.clone());
+        let place = (providers.account(host, need, &options.vendor, &options.account)?).name;
         let placement = schema::Placement {
             component: component.clone(),
             site: Site::Host(host.clone()),
         };
-        let subject = schema::Caller::Component(placement).to_string();
-        writers.insert(subject.clone(), host.clone());
-        let issuer = relay.clone().ok_or_else(|| Error::Unissued(host.clone()));
-        buckets.entry(account).or_default().push(bucket::Bucket {
-            host: bucket::BucketHost {
-                name: host.to_string(),
-                directory: options.directory.clone(),
-            },
-            name: name.clone(),
-            writers: vec![bucket::Writer {
-                subject,
-                key: identity::jwk(&seed.child(host).component(&component).p256_key()),
-            }],
-            issuer: issuer?,
-        });
-        paths.insert((host.clone(), name.clone()), options.path.clone());
-    }
-    Ok((buckets, writers, paths))
-}
-
-impl Declared {
-    /// Returns the names of the declaration's hosts.
-    pub fn hosts(&self) -> impl Iterator<Item = &Name> {
-        self.declaration.hosts.keys()
-    }
-
-    /// Returns the declaration with `accessed`, the access that the buckets' providers returned
-    /// for each bucket's writer, and each host's sealed files sealed under the root key `root`.
-    /// Each bucket becomes [files](declaration::Host::files) of its host, placed by its writer in
-    /// the directory the host's evaluation names: `url`, `environment` with one `KEY=value` line per
-    /// variable, each file the vendor names, and the token file `token` for the writer's audience.
-    /// Each sealed file of a host is an item of the component that places it, named by the file's
-    /// path.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::UnknownBucket`] for an access to a bucket that
-    /// [`buckets`](Declared::buckets) does not list, or for a writer it does not list.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the component that switches a host is not in the declaration, as each of the
-    /// release is.
-    pub fn declaration(
-        &self,
-        root: &Seed<Root>,
-        accessed: &[bucket::BucketAccess],
-    ) -> Result<Declaration, Error> {
-        let mut declaration = self.declaration.clone();
-        let seed = root.child(&declaration.locket);
-        for access in accessed {
-            let unknown = || Error::UnknownBucket {
-                host: access.host.clone(),
-                bucket: access.name.clone(),
-            };
-            let host = self.writers.get(&access.writer).ok_or_else(unknown)?;
-            let path = self.paths.get(&(host.clone(), access.name.clone()));
-            let directory = path.ok_or_else(unknown)?;
-            if access.host != host.as_str() {
-                return Err(unknown());
-            }
-            let environment: String = access
-                .environment
-                .iter()
-                .map(|(key, value)| format!("{key}={value}\n"))
-                .collect();
-            let files = [
-                ("url".to_owned(), access.url.clone()),
-                ("environment".to_owned(), environment),
-            ]
-            .into_iter()
-            .chain(access.files.iter().cloned());
-            let files = files.map(|(file, value)| (file, File::Text(value)));
-            let token = ("token".to_owned(), File::Token(access.audience.clone()));
-            let files = files.chain([token]);
-            let files = files.map(|(file, held)| (format!("{directory}/{file}"), held));
-            let host = declaration.hosts.get_mut(host).ok_or_else(unknown)?;
-            host.files.extend(files);
-        }
-        for (host, Placed { component, files }) in &self.secrets {
-            let switcher = declaration.components.get_mut(component);
-            let switcher = switcher.expect("the component that switches a host is declared");
-            for (path, value) in files {
-                let sealed = Item::seal(&seed.child(host), component, path, value);
-                seal(switcher, path.clone(), host.clone(), sealed);
-            }
-        }
-        Ok(declaration)
-    }
+        let writer = declaration::Writer {
+            issuer: relay.clone().ok_or_else(|| Error::Unissued(host.clone()))?,
+            subject: schema::Caller::Component(placement).to_string(),
+            key: identity::jwk(&seed.child(host).component(&component).p256_key()),
+        };
+        let bucket = declaration::Bucket {
+            provider: options.vendor.clone(),
+            name: format!("{place}-{}-{host}-{name}", locket.name),
+            place,
+            writer,
+        };
+        Ok((name.clone(), bucket))
+    });
+    buckets.collect()
 }
 
 /// Adds `sealed`, sealed to `host`, to the item `item` of `component`.
@@ -809,13 +709,12 @@ mod tests {
 
     use identity::Credential;
     use p256::pkcs8::DecodePrivateKey as _;
-    use schema::declaration::{self, Declaration, File, Item, Platform, Ports, World};
+    use schema::declaration::{self, Declaration, Item, Platform, Ports, World};
     use schema::dns::{Kind, Record};
     use schema::edge::{self, ACCOUNT_KEY, Conflict, EDGE, Table, certificate_key};
     use schema::interface;
     use schema::interface::database::READ;
     use schema::nix::NIX_DARWIN;
-    use schema::provider::bucket::BucketAccess;
     use schema::{Hostname, Interface, Name, OPERATOR, Retention, TopicName, native, setting};
     use zeroize::Zeroizing;
 
@@ -1121,11 +1020,6 @@ mod tests {
         let mut fixture = Fixture::new();
         fixture.evaluation(&EXETER).buckets.clear();
         fixture.locket().accounts.remove(&GOOGLE_CLOUD);
-        assert!(
-            fixture.declaration().components[&GOOGLE_CLOUD]
-                .hosts
-                .is_empty()
-        );
         fixture.host(&EXETER).machine = Some(cloud());
         let images = &mut fixture.printed.images;
         images.insert(
@@ -1191,7 +1085,7 @@ mod tests {
             (Name::from_static("builder"), (vec![ARM], false)),
             (CLOUDFLARE, (vec![ARM], false)),
             (EDGE, (vec![ARM, EXETER, MAC], true)),
-            (GOOGLE_CLOUD, (vec![ARM], true)),
+            (GOOGLE_CLOUD, (vec![ARM], false)),
             (Name::from_static("hypervisor"), (vec![MAC], false)),
             (Name::from_static("nix-darwin"), (vec![MAC], false)),
             (NIXOS, (vec![ARM, EXETER], false)),
@@ -1211,6 +1105,7 @@ mod tests {
             serve: BTreeMap::new(),
             records: BTreeMap::new(),
             egress: BTreeMap::new(),
+            buckets: BTreeMap::new(),
             users: BTreeSet::new(),
             files: BTreeMap::new(),
         };
@@ -1220,11 +1115,23 @@ mod tests {
     }
 
     #[test]
-    fn a_bucket_writer_is_issued_tokens_at_the_lockets_relay() {
-        let declared = Fixture::new().declare().expect("the fixture's declaration");
-        let buckets = declared.buckets.values().flatten();
-        let issuers: BTreeSet<&str> = buckets.map(|bucket| bucket.issuer.as_str()).collect();
-        assert_eq!(issuers, BTreeSet::from(["https://relay.example.org"]));
+    fn a_hosts_bucket_is_written_with_the_tokens_of_the_component_that_places_its_files() {
+        let fixture = Fixture::new();
+        let hosts = fixture.declaration().hosts;
+        let key = fixture.seed(&EXETER).component(&NIXOS).p256_key();
+        let backup = declaration::Bucket {
+            provider: GOOGLE_CLOUD,
+            place: "acme".to_owned(),
+            name: "acme-fixture-exeter-backup".to_owned(),
+            writer: declaration::Writer {
+                issuer: "https://relay.example.org".to_owned(),
+                subject: "component:nixos@exeter".to_owned(),
+                key: identity::jwk(&key),
+            },
+        };
+        let buckets = BTreeMap::from([("backup".to_owned(), backup)]);
+        assert_eq!(hosts[&EXETER].buckets, buckets);
+        assert_eq!(hosts[&ARM].buckets, BTreeMap::new());
     }
 
     /// Returns the item `item` of `edge` in `declaration`, sealed to each host.
@@ -1258,7 +1165,7 @@ mod tests {
     }
 
     #[test]
-    fn each_sealed_file_is_an_item_of_the_component_that_places_it_and_a_buckets_are_not_sealed() {
+    fn each_sealed_file_is_an_item_of_the_component_that_places_it() {
         let fixture = Fixture::new();
         let (secrets, _) = fixture.manifest().secrets().expect("the secrets");
         let opened = (secrets.iter())
@@ -1272,18 +1179,7 @@ mod tests {
             .collect();
         let declared = fixture.manifest().declare(&fixture.root, &opened);
         let declared = declared.expect("the fixture's declaration");
-        let audience = "https://iam.googleapis.com/fixture";
-        let access = BucketAccess {
-            host: EXETER.to_string(),
-            name: "backup".to_owned(),
-            writer: format!("component:{NIXOS}@exeter"),
-            url: "gs://acme-fixture-exeter-backup".to_owned(),
-            audience: audience.to_owned(),
-            environment: vec![("KEY".to_owned(), "value".to_owned())],
-            files: vec![("credentials.json".to_owned(), "{}".to_owned())],
-        };
-        let declaration = declared.declaration(&fixture.root, &[access]);
-        let declaration = declaration.expect("the declaration");
+        let declaration = declared.declaration;
         let file = |path: &str, value: &str| (path.to_owned(), value.as_bytes().to_vec());
         let password = fixture.seed(&EXETER).password("backup-password");
         let expected = [
@@ -1294,22 +1190,6 @@ mod tests {
         ];
         let sealed = placed(&fixture, &declaration, &NIXOS, &EXETER);
         assert_eq!(sealed, expected.into());
-        let text = |file: &str, text: &str| {
-            let path = format!("buckets/backup/{file}");
-            (path, File::Text(text.to_owned()))
-        };
-        let token = File::Token(audience.to_owned());
-        let expected = [
-            text("credentials.json", "{}"),
-            text("environment", "KEY=value\n"),
-            ("buckets/backup/token".to_owned(), token),
-            text("url", "gs://acme-fixture-exeter-backup"),
-        ];
-        assert_eq!(declaration.hosts[&EXETER].files, expected.into());
-        let writers = declared.buckets.values().flatten();
-        let writers = writers.flat_map(|bucket| &bucket.writers);
-        let writers: Vec<&str> = writers.map(|writer| writer.subject.as_str()).collect();
-        assert_eq!(writers, [format!("component:{NIXOS}@exeter")]);
         let mac = placed(&fixture, &declaration, &NIX_DARWIN, &MAC);
         assert_eq!(mac.keys().collect::<Vec<_>>(), ["alice/token", "sync-key"]);
     }
@@ -1366,25 +1246,6 @@ mod tests {
     }
 
     #[test]
-    fn an_access_to_a_bucket_not_declared_is_refused() {
-        let fixture = Fixture::new();
-        let declared = fixture.declare().expect("the fixture's declaration");
-        let access = BucketAccess {
-            host: EXETER.to_string(),
-            name: "elsewhere".to_owned(),
-            writer: format!("component:{NIXOS}@exeter"),
-            url: "gs://elsewhere".to_owned(),
-            audience: "https://iam.googleapis.com/fixture".to_owned(),
-            environment: Vec::new(),
-            files: Vec::new(),
-        };
-        assert_matches!(
-            declared.declaration(&fixture.root, &[access]),
-            Err(Error::UnknownBucket { host, bucket }) if host == "exeter" && bucket == "elsewhere"
-        );
-    }
-
-    #[test]
     fn the_builder_makes_each_vendors_accounts() {
         let fixture = Fixture::new();
         let declaration = fixture.declaration();
@@ -1425,6 +1286,26 @@ mod tests {
             &sealed[&ARM],
         );
         assert_eq!(*token.expect("its maker"), b"cloudflare-token");
+    }
+
+    #[test]
+    fn the_declaration_lists_each_component_the_command_runs_at_the_operators_site() {
+        let fixture = Fixture::new();
+        let run = command(&fixture.release).expect("the command's");
+        let declaration = fixture.declaration();
+        let operators: Vec<&Name> = (declaration.components.iter())
+            .filter(|(_, component)| component.operator)
+            .map(|(name, _)| name)
+            .collect();
+        let kernel = native::KERNEL;
+        let mut expected: Vec<&Name> = run.keys().chain([&kernel]).collect();
+        expected.sort();
+        assert_eq!(operators, expected);
+        for (name, component) in &run {
+            let declared = &declaration.components[name];
+            assert_eq!(declared.instance.world, component.instance.world);
+        }
+        assert!(!declaration.components[&SITE].operator);
     }
 
     #[test]
@@ -1560,27 +1441,6 @@ mod tests {
         })
     }
 
-    /// Returns any access a provider may return for a bucket, named by any host, for any writer.
-    fn any_access() -> impl Strategy<Value = BucketAccess> {
-        let host = select(vec!["exeter", "arm", "studio", "no host"]);
-        let name = select(vec!["backup", "elsewhere", "store"]);
-        let writer = select(vec![
-            "component:nixos@exeter",
-            "component:database@arm",
-            "component:database@exeter",
-            "component:nixos@studio",
-        ]);
-        (host, name, writer).prop_map(|(host, name, writer)| BucketAccess {
-            host: host.to_owned(),
-            name: name.to_owned(),
-            writer: writer.to_owned(),
-            url: "gs://bucket".to_owned(),
-            audience: "https://iam.googleapis.com/fixture".to_owned(),
-            environment: Vec::new(),
-            files: Vec::new(),
-        })
-    }
-
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(64))]
 
@@ -1591,7 +1451,6 @@ mod tests {
             named in vec(proptest::option::of(any_host_name()), 3),
             app in any_host_name(),
             vendors in btree_set(select(vec![GOOGLE_CLOUD, CLOUDFLARE]), 0..=2),
-            accessed in vec(any_access(), 0..3),
         ) {
             let mut fixture = Fixture::new();
             for (name, shape) in [ARM, EXETER, MAC].into_iter().zip(shapes) {
@@ -1611,10 +1470,7 @@ mod tests {
             locket.apps.get_mut(&SITE).expect("the app").host = app;
             locket.accounts.retain(|vendor, _| vendors.contains(vendor));
             if let Ok(declared) = fixture.declare() {
-                prop_assert_eq!(declared.hosts().count(), 3);
-                let completed = declared.declaration(&fixture.root, &accessed);
-                let refused_only_by_bucket = matches!(completed, Ok(_) | Err(Error::UnknownBucket { .. }));
-                prop_assert!(refused_only_by_bucket);
+                prop_assert_eq!(declared.declaration.hosts.len(), 3);
             }
         }
     }

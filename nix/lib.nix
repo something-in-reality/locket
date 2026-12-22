@@ -228,8 +228,8 @@ let
   # The host whose system is `system` as the command reads it: its system's store path and
   # derivation, its platform, the records of `locket.hostnames`, the forwards of `locket.serve`, the
   # destinations of each unit of `locket.egress`, each sealed file and each derived secret it reads
-  # with its owner, `locket.buckets`, and the ports its own firewall admits. Each file placed in `locket.secretsDirectory` is named by its path below it,
-  # which the command uses as given.
+  # with its owner, `locket.buckets`, and the ports its own firewall admits. Each file placed in
+  # `locket.secretsDirectory` is named by its path below it, which the command uses as given.
   evaluated =
     system:
     let
@@ -264,8 +264,7 @@ let
         path = below secret.path;
       }) config.locket.derivedSecrets;
       buckets = lib.mapAttrs (_: bucket: {
-        inherit (bucket) vendor account directory;
-        path = below bucket.directory;
+        inherit (bucket) vendor account;
       }) config.locket.buckets;
       firewall = {
         tcp = ports (firewall.allowedTCPPorts or [ ]);

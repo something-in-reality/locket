@@ -1,8 +1,8 @@
 //! Providers: each vendor's account becomes what the files configure, whatever fails on the way; a
 //! second look changes nothing; and nothing that the locket does not own is ever changed.
 //!
-//! Cloudflare and GitHub are makers, which run on the first builder's host and look at their accounts
-//! again on their own. Google Cloud plans and applies when the command asks it to.
+//! Each vendor's component is a maker, which runs on the builder's host and looks at its accounts again on
+//! its own.
 
 use std::assert_matches;
 use std::time::Duration;
@@ -10,9 +10,8 @@ use std::time::Duration;
 use http::Method;
 use manifest::{Bucket, Locket};
 use parking_lot::MutexGuard;
-use schema::provider::{Account, bucket};
+use schema::Name;
 use schema::test::{CLOUD, GUEST};
-use schema::{Name, Placement, Site};
 use serde_json::{Value, json};
 use tests::vendors::{Cloudflare, Failing, OWNER, PROJECT, Vendor, ZONE};
 use tests::{Builder, Exit, Sim, configured, deploy, diff, each_seed, locket};
@@ -65,8 +64,6 @@ fn a_plan_after_a_deploy_is_empty_and_nothing_foreign_changes() {
         let backup = Bucket {
             vendor: GOOGLE.clone(),
             account: PROJECT.to_owned(),
-            directory: "/run/secrets/buckets/backup".to_owned(),
-            path: "buckets/backup".to_owned(),
         };
         let sim = accounts(configured("australia-southeast1-b"))
             .evaluate(&CLOUD, move |evaluation| {
@@ -139,28 +136,6 @@ fn what_someone_changes_of_what_the_files_configure_is_changed_back_without_a_de
         tokio::time::sleep(LOOKED).await;
         assert_eq!(sim.cloudflare().things(), things);
         assert!(sim.github().owner().repositories.contains_key("site"));
-    });
-}
-
-#[test]
-fn a_project_with_no_bucket_is_asked_nothing_of_resource_manager() {
-    each_seed(async || {
-        let sim = accounts(locket()).start().await;
-        let operator = sim.operator();
-        let access = bucket::Access {
-            account: Account {
-                name: PROJECT.into(),
-                settings: r#"{"buckets":{"location":"australia-southeast1"}}"#.into(),
-            },
-            buckets: Vec::new(),
-        };
-        let google = Placement {
-            component: GOOGLE.clone(),
-            site: Site::Operator,
-        };
-        let access = operator.request::<bucket::Access>(&google, access);
-        assert_eq!(access.await.expect("no access").value, Vec::new());
-        assert_eq!(sim.google().numbered, 0);
     });
 }
 
@@ -270,13 +245,11 @@ fn a_deploy_through_githubs_failures_converges_and_writes_only_its_plan() {
 fn a_deploy_through_googles_failures_converges_and_writes_only_its_plan() {
     each_seed(async || {
         converges_through(Sim::google, true, async || {
-            let bucket = |name: &str| Bucket {
+            let bucket = Bucket {
                 vendor: GOOGLE.clone(),
                 account: PROJECT.to_owned(),
-                directory: format!("/run/secrets/buckets/{name}"),
-                path: format!("buckets/{name}"),
             };
-            let (backup, archive) = (bucket("backup"), bucket("archive"));
+            let (backup, archive) = (bucket.clone(), bucket);
             let sim = accounts(configured("australia-southeast1-b"))
                 .evaluate(&CLOUD, move |evaluation| {
                     evaluation.buckets.insert("backup".to_owned(), backup);
@@ -370,8 +343,6 @@ fn a_deploy_through_googles_lost_answers_makes_each_change_once_and_converges() 
             let backup = Bucket {
                 vendor: GOOGLE.clone(),
                 account: PROJECT.to_owned(),
-                directory: "/run/secrets/buckets/backup".to_owned(),
-                path: "buckets/backup".to_owned(),
             };
             accounts(configured("australia-southeast1-b"))
                 .evaluate(&CLOUD, move |evaluation| {

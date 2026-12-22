@@ -133,10 +133,10 @@ impl Fixture {
         self.manifest().declare(&self.root, &BTreeMap::new())
     }
 
-    /// Returns the declaration computed from the fixture, with no bucket's access.
+    /// Returns the declaration computed from the fixture.
     pub(crate) fn declaration(&self) -> Declaration {
         let declared = self.declare().expect("the fixture's declaration");
-        (declared.declaration(&self.root, &[])).expect("the declaration")
+        declared.declaration
     }
 
     /// Returns the seed of the fixture's host `host`.

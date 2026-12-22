@@ -663,8 +663,6 @@ pub struct Google {
     pub compute: BTreeMap<String, BTreeMap<String, Value>>,
     /// Each request to Compute Engine's API, as its method and path.
     pub requests: Vec<(Method, String)>,
-    /// The number of times Resource Manager was asked for the project's number.
-    pub numbered: usize,
     /// Each bucket, by name.
     pub buckets: BTreeMap<String, Value>,
     /// Each bucket's IAM policy, if one is set, by the bucket's name.
@@ -699,7 +697,6 @@ impl Default for Google {
             account: ServiceAccount::default(),
             compute: BTreeMap::new(),
             requests: Vec::new(),
-            numbered: 0,
             buckets: BTreeMap::new(),
             iam: BTreeMap::new(),
             objects: BTreeMap::new(),
@@ -1008,7 +1005,6 @@ impl Google {
             "cloudresourcemanager.googleapis.com"
                 if path == format!("/v3/projects/{}", self.project) =>
             {
-                self.numbered += 1;
                 let name = format!("projects/{}", self.number);
                 answer(
                     StatusCode::OK,

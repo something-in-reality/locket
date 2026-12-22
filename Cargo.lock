@@ -2343,7 +2343,6 @@ dependencies = [
  "http-body-util",
  "locket",
  "maker",
- "proptest",
  "ruzstd",
  "serde",
  "serde_json",

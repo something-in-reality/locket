@@ -8,14 +8,12 @@ use locket::schema::Transient;
 use locket::schema::declaration::Platform;
 use rustls_pki_types::pem;
 
-use crate::TOKEN;
-
 /// Why the provider did not read or change the project. Each failure is classified as transient
 /// where it is detected ([`Transient`]); a request returns it as a `locket:kernel/types` error.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
-    /// The setting [`TOKEN`] is not a service account's key in the JSON format Google writes.
-    #[error("setting `{}` is not a service account key", TOKEN)]
+    /// The vendor's sealed token is not a service account's key in the JSON format Google writes.
+    #[error("the token of `google-cloud` is not a service account key")]
     Key(#[source] serde_json::Error),
     /// The service account's private key is not in PKCS #8 PEM.
     #[error("service account private key is not PKCS #8 PEM")]
@@ -75,12 +73,6 @@ pub(crate) enum Error {
         /// The address's name.
         address: String,
     },
-    /// A bucket whose policy is changed does not exist yet.
-    #[error("bucket `{bucket}` does not exist yet")]
-    Unbucketed {
-        /// The bucket's name.
-        bucket: String,
-    },
     /// The disk of a new machine cannot be made of its image.
     #[error("failed to make the disk of `{host}`")]
     Image {
@@ -102,38 +94,9 @@ pub(crate) enum Error {
     /// A machine's platform is one Compute Engine does not run.
     #[error("platform `{0}` does not run on Compute Engine")]
     Platform(Platform),
-    /// A bucket is configured, and the project's settings have no `buckets`.
-    #[error("no `buckets` in the settings of project `{project}` for bucket `{bucket}`")]
-    NoBuckets {
-        /// The project's id.
-        project: String,
-        /// The bucket's name.
-        bucket: String,
-    },
-    /// A bucket's location would change. A bucket's location is fixed when it is created.
-    #[error("cannot move bucket `{bucket}` from {from} to {to}")]
-    Relocate {
-        /// The bucket's name in Cloud Storage.
-        bucket: String,
-        /// Its location.
-        from: String,
-        /// The configured location.
-        to: String,
-    },
-    /// The buckets name more than one issuer of their writers' tokens.
-    #[error("buckets use different issuers: `{first}` and `{other}`")]
-    Issuers {
-        /// The first bucket's issuer.
-        first: String,
-        /// Another bucket's issuer.
-        other: String,
-    },
     /// A writer's key is not a JWK.
     #[error("invalid JWK for a writer's key")]
     Jwk(#[source] serde_json::Error),
-    /// A writer's key has no `kid`.
-    #[error("missing `kid` in a writer's key")]
-    Kid,
 }
 
 impl Transient for Error {
@@ -145,7 +108,7 @@ impl Transient for Error {
             Error::Infrastructure(error) => error.is_transient(),
             Error::Image { source, .. } => source.is_transient(),
             Error::Open(error) => error.is_transient(),
-            Error::Partial { .. } | Error::Unaddressed { .. } | Error::Unbucketed { .. } => true,
+            Error::Partial { .. } | Error::Unaddressed { .. } => true,
             Error::Key(_)
             | Error::Pem(_)
             | Error::Rsa(_)
@@ -158,11 +121,7 @@ impl Transient for Error {
             | Error::Project { .. }
             | Error::Archive(_)
             | Error::Platform(_)
-            | Error::NoBuckets { .. }
-            | Error::Relocate { .. }
-            | Error::Issuers { .. }
-            | Error::Jwk(_)
-            | Error::Kid => false,
+            | Error::Jwk(_) => false,
         }
     }
 }

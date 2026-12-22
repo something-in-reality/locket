@@ -7,7 +7,7 @@ use std::marker::PhantomData;
 
 use infrastructure::http::{Answer, Means, Reason};
 use serde::de::{self, DeserializeOwned, IgnoredAny};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer};
 
 /// A service account's key, in the JSON format Google writes.
 #[derive(Deserialize)]
@@ -290,32 +290,4 @@ pub(crate) struct Bucket {
     pub(crate) storage_class: String,
     #[serde(default)]
     pub(crate) labels: BTreeMap<String, String>,
-}
-
-/// The body that creates a Cloud Storage bucket whose objects are accessible only through IAM.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct NewBucket {
-    pub(crate) name: String,
-    pub(crate) location: String,
-    /// The default storage class, or Cloud Storage's default if `None`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) storage_class: Option<String>,
-    pub(crate) labels: BTreeMap<&'static str, String>,
-    pub(crate) iam_configuration: IamConfiguration,
-}
-
-/// A bucket's access: uniform, through IAM alone, and never public.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct IamConfiguration {
-    pub(crate) uniform_bucket_level_access: Enabled,
-    /// `enforced`.
-    pub(crate) public_access_prevention: &'static str,
-}
-
-/// Whether a feature is enabled.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub(crate) struct Enabled {
-    pub(crate) enabled: bool,
 }

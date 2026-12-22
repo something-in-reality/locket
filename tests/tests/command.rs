@@ -91,8 +91,6 @@ async fn unconsented() -> Sim {
     let backups = Bucket {
         vendor: Name::from_static("google-cloud"),
         account: PROJECT.to_owned(),
-        directory: "/run/secrets/buckets/backups".to_owned(),
-        path: "buckets/backups".to_owned(),
     };
     sim.evaluate(&CLOUD, |evaluation| {
         evaluation.buckets.insert("backups".to_owned(), backups);
@@ -441,8 +439,6 @@ fn a_change_that_fails_stops_only_what_follows_from_it() {
         let backup = Bucket {
             vendor: Name::from_static("google-cloud"),
             account: "acme".to_owned(),
-            directory: "/run/secrets/buckets/backup".to_owned(),
-            path: "buckets/backup".to_owned(),
         };
         let sim = Sim::builder(relayed())
             .evaluate(&CLOUD, move |evaluation| {

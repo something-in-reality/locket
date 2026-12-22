@@ -155,6 +155,14 @@ The event also has the thing's *outputs*: the few facts that only the vendor kno
 such as a machine's address. A host that needs one, as to reach its bucket, waits for the event and
 says so. None is a secret.
 
+A host's bucket is a thing of its vendor's maker. The declaration names it, as
+`<account>-<locket>-<host>-<bucket>`, and its *writer*: the component of the host whose tokens the vendor
+exchanges for access, with the public key that signs them. The maker makes the bucket and admits that
+writer to it alone. Its outputs are the `url` of the bucket and the `audience` of the tokens, from which
+the host writes the files that its programs read. Of a bucket that exists, the maker changes the storage
+class of new objects and the members of the locket's own pool, and nothing else: not how long it keeps an
+object, nor whom a person let in. A bucket that still has objects is never deleted.
+
 A thing that someone else made is never changed. One of a kind that carries no mark, as a repository,
 is the locket's from when a declaration first names it.
 

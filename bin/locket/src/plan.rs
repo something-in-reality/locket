@@ -1,170 +1,20 @@
-//! [`Plan`]: the changes a deploy will make, shown to the person before consent, and the
-//! providers' changes it applies after consent.
+//! [`Plan`]: the changes a deploy will make, shown to the person before consent.
 //!
-//! A plan contains the declaration's changes from the one the hosts run, every connection, each
-//! provider's plan for the machines and buckets the files configure in its accounts, and each store
-//! path a builder will build. The plan's [`Display`](fmt::Display) output is what the person reads.
+//! A plan contains the declaration's changes from the one the hosts run, every connection, and each
+//! store path a builder will build. The plan's [`Display`](fmt::Display) output is what the person reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use anyhow::Result;
-use identity::{Root, Seed};
-use kernel::{Kernel, Message};
-use manifest::{Account, Declared, Note};
-use schema::Request;
+use manifest::Note;
 use schema::declaration::{Built, Component, Declaration, Forward, Host, Source};
-use schema::interface::infrastructure::BUCKET;
-use schema::provider::{self, Change, bucket};
-use schema::{Interface, Name, Retention};
+use schema::{Name, Retention};
 use serde::Serialize;
 
 use crate::Refusal;
 use crate::deploy::{Observed, Prepared};
 use crate::line::{Line, Mark, counted};
-use crate::operator::{ASK, send};
-
-/// Returns each account in `accounts` whose vendor's component in `command` exports `interface`.
-pub(crate) fn accounts(
-    command: &BTreeMap<Name, Component>,
-    accounts: &BTreeSet<Account>,
-    interface: &Interface,
-) -> Vec<Account> {
-    let exports = |vendor: &Name| {
-        (command.get(vendor)).is_some_and(|component| component.instance.world.exports(interface))
-    };
-    (accounts.iter())
-        .filter(|account| exports(&account.vendor))
-        .cloned()
-        .collect()
-}
-
-/// An account's plan for the buckets configured in it, or the error its provider returned instead.
-#[derive(Debug, Clone)]
-pub(crate) struct Planned {
-    /// The account.
-    pub(crate) asked: Account,
-    /// The buckets configured in it.
-    pub(crate) buckets: Vec<bucket::Bucket>,
-    /// The provider's plan, or the error it returned instead.
-    pub(crate) plan: schema::Result<Vec<Change>>,
-}
-
-impl Planned {
-    /// Returns the changes of the plan: none if the provider returned an error instead.
-    pub(crate) fn changes(&self) -> &[Change] {
-        self.plan.as_deref().unwrap_or_default()
-    }
-}
-
-/// The providers the operator's kernel asks: the kernel, the components it runs, and the
-/// accounts the locket configures.
-#[derive(Clone, Copy)]
-pub(crate) struct Providers<'a> {
-    /// The operator's kernel.
-    pub(crate) kernel: &'a Kernel,
-    /// The components it runs.
-    pub(crate) command: &'a BTreeMap<Name, Component>,
-    /// Each account the locket configures.
-    pub(crate) accounts: &'a BTreeSet<Account>,
-}
-
-impl Providers<'_> {
-    /// Returns the response of the provider of `asked` to `request`.
-    async fn ask<R: Request + Clone>(
-        &self,
-        asked: &Account,
-        request: &R,
-    ) -> schema::Result<R::Response> {
-        let message = || Message::from(request.clone());
-        send(self.kernel, None, &asked.vendor, message, ASK).await
-    }
-
-    /// Returns the plan of each account in `configured` for the buckets configured in it.
-    async fn plan(&self, configured: Vec<(Account, Vec<bucket::Bucket>)>) -> Vec<Planned> {
-        let mut plans = Vec::with_capacity(configured.len());
-        for (asked, buckets) in configured {
-            let request = bucket::Plan {
-                account: asked.provided(),
-                buckets: buckets.clone(),
-            };
-            let plan = self.ask(&asked, &request).await;
-            plans.push(Planned {
-                asked,
-                buckets,
-                plan,
-            });
-        }
-        plans
-    }
-
-    /// Returns each account in `configured` with the buckets configured in it, and each other
-    /// account whose vendor's component in the command exports [`BUCKET`], with none.
-    fn configured(
-        &self,
-        configured: &BTreeMap<Account, Vec<bucket::Bucket>>,
-    ) -> Vec<(Account, Vec<bucket::Bucket>)> {
-        let listed = accounts(self.command, self.accounts, &BUCKET).into_iter();
-        let mut buckets: BTreeMap<Account, Vec<bucket::Bucket>> =
-            listed.map(|asked| (asked, Vec::new())).collect();
-        buckets.extend(configured.clone());
-        buckets.into_iter().collect()
-    }
-
-    /// Returns `declared` as a declaration of serial 0, completed with the access that each
-    /// bucket's provider returns for its writers, and each account whose provider returned an
-    /// error, with the error.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Refusal::Manifest`] if the access does not complete the declaration.
-    pub(crate) async fn declaration(
-        &self,
-        root: &Seed<Root>,
-        declared: &Declared,
-    ) -> Result<(Declaration, Vec<(Account, schema::Error)>), Refusal> {
-        let configured = self.configured(&declared.buckets);
-        let (accessed, unaccessed) = self.access(&configured).await;
-        let declaration = declared.declaration(root, &accessed);
-        Ok((declaration.map_err(Refusal::Manifest)?, unaccessed))
-    }
-
-    /// Returns the access each bucket's writer needs, for each account in `buckets` that
-    /// configures a bucket, and each account whose provider returned an error, with the error.
-    async fn access(
-        &self,
-        buckets: &[(Account, Vec<bucket::Bucket>)],
-    ) -> (Vec<bucket::BucketAccess>, Vec<(Account, schema::Error)>) {
-        let mut accessed = Vec::new();
-        let mut unaccessed = Vec::new();
-        for (asked, buckets) in buckets.iter().filter(|(_, buckets)| !buckets.is_empty()) {
-            let request = bucket::Access {
-                account: asked.provided(),
-                buckets: buckets.clone(),
-            };
-            match self.ask(asked, &request).await {
-                Ok(access) => accessed.extend(access),
-                Err(error) => unaccessed.push((asked.clone(), error)),
-            }
-        }
-        (accessed, unaccessed)
-    }
-
-    /// Asks the provider of `planned`'s account to plan again and apply `change`, and returns its
-    /// answer.
-    pub(crate) async fn apply(
-        &self,
-        planned: &Planned,
-        change: &Change,
-    ) -> schema::Result<provider::Outcome> {
-        let request = bucket::Apply {
-            account: planned.asked.provided(),
-            buckets: planned.buckets.clone(),
-            consented: change.clone(),
-        };
-        self.ask(&planned.asked, &request).await
-    }
-}
 
 /// The changes a deploy will make, shown to the person before consent.
 #[derive(Debug, Clone)]
@@ -175,41 +25,25 @@ pub(crate) struct Plan {
     pub(crate) running: Option<Declaration>,
     /// The new declaration.
     pub(crate) declaration: Declaration,
-    /// Each provider's plan of an account's buckets.
-    pub(crate) planned: Vec<Planned>,
-    /// Each account whose provider returned an error for its buckets' access, with the error.
-    pub(crate) unaccessed: Vec<(Account, schema::Error)>,
 }
 
 impl Plan {
-    /// Returns the plan for the files `prepared` and the state `observed`, with the root key
-    /// `root`, asking each provider through `providers`.
+    /// Returns the plan for the files `prepared` and the state `observed`.
     ///
     /// # Errors
     ///
-    /// Returns [`Refusal::Manifest`] before any provider is asked if the files do not continue
-    /// the database's history ([`Locket::continues`](manifest::Locket::continues)), and if the
-    /// buckets' access does not complete the declaration.
-    pub(crate) async fn ask(
-        providers: Providers<'_>,
-        root: &Seed<Root>,
-        observed: &Observed,
-        prepared: &Prepared,
-    ) -> Result<Plan, Refusal> {
+    /// Returns [`Refusal::Manifest`] if the files do not continue the database's history
+    /// ([`Locket::continues`](manifest::Locket::continues)).
+    pub(crate) fn of(observed: &Observed, prepared: &Prepared) -> Result<Plan, Refusal> {
         (prepared.directory.files.locket)
             .continues(observed.declaration())
             .map_err(Refusal::Manifest)?;
-        let declared = &prepared.declared;
-        let configured = providers.configured(&declared.buckets);
-        let planned = providers.plan(configured).await;
-        let (mut declaration, unaccessed) = providers.declaration(root, declared).await?;
+        let mut declaration = prepared.declared.declaration.clone();
         declaration.serial = (observed.declaration()).map_or(1, |running| running.serial + 1);
         Ok(Plan {
-            notes: declared.notes.clone(),
+            notes: prepared.declared.notes.clone(),
             running: observed.declaration().cloned(),
             declaration,
-            planned,
-            unaccessed,
         })
     }
 
@@ -220,22 +54,6 @@ impl Plan {
             .running
             .as_ref()
             .is_some_and(|running| same(running, &self.declaration))
-    }
-
-    /// Returns whether the plan changes anything: the declaration, or a provider's account.
-    #[must_use]
-    pub(crate) fn changes(&self) -> bool {
-        self.declares()
-            || self
-                .planned
-                .iter()
-                .any(|planned| !planned.changes().is_empty())
-    }
-
-    /// Returns whether a provider failed to return a plan or a bucket's access.
-    #[must_use]
-    pub(crate) fn failed(&self) -> bool {
-        !self.unaccessed.is_empty() || self.planned.iter().any(|planned| planned.plan.is_err())
     }
 
     /// Returns the confirmation question for the plan, naming each machine that a host no longer has,
@@ -270,9 +88,8 @@ impl Plan {
 }
 
 impl fmt::Display for Plan {
-    /// Writes the plan, one item per line: the notes from the files, each component that
-    /// becomes `root` on its hosts, the declaration's changes, each provider's changes or its
-    /// error, and each store path a builder will build.
+    /// Writes the plan, one item per line: the notes from the files, each component that becomes `root`
+    /// on its hosts, the declaration's changes, and each store path a builder will build.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut lines: Vec<Line> = self
             .notes
@@ -281,39 +98,11 @@ impl fmt::Display for Plan {
             .collect();
         lines.extend(roots(self.running.as_ref(), &self.declaration));
         lines.extend(changes(self.running.as_ref(), &self.declaration));
-        lines.extend(self.unaccessed.iter().map(|(asked, error)| {
-            Line::error(format!("failed to get bucket access in {asked}: {error}"))
-        }));
-        lines.extend(self.planned.iter().flat_map(planned));
         lines.extend(builds(self.running.as_ref(), &self.declaration));
         for line in lines {
             writeln!(f, "{line}")?;
         }
         Ok(())
-    }
-}
-
-/// Returns a line for each change in `planned`, or one line with its provider's error.
-pub(crate) fn planned(planned: &Planned) -> Vec<Line> {
-    let account = planned.asked.to_string();
-    match &planned.plan {
-        Ok(changes) => changes
-            .iter()
-            .map(|change| {
-                let (mark, subject) = match change {
-                    Change::Create(resource) => (Mark::New, resource.to_string()),
-                    Change::Update(update) => {
-                        (Mark::Change, format!("{} -> {}", update.from, update.to))
-                    }
-                    Change::Replace(update) => {
-                        (Mark::Replace, format!("{} -> {}", update.from, update.to))
-                    }
-                    Change::Delete(resource) => (Mark::Remove, resource.to_string()),
-                };
-                Line::change(mark, format!("{account}: {subject}"))
-            })
-            .collect(),
-        Err(error) => vec![Line::error(format!("failed to plan {account}: {error}"))],
     }
 }
 

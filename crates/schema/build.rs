@@ -23,14 +23,7 @@ mod requests;
 mod world;
 
 /// The packages of the root whose functions are requests that the crate carries.
-const REQUESTS: [&str; 6] = [
-    "kernel",
-    "database",
-    "infrastructure",
-    "maker",
-    "programs",
-    "builder",
-];
+const REQUESTS: [&str; 5] = ["kernel", "database", "maker", "programs", "builder"];
 
 /// The function of each native component, and the crate directory that holds its `world.wit`.
 const NATIVE: [(&str, &str); 3] = [
@@ -39,13 +32,12 @@ const NATIVE: [(&str, &str); 3] = [
     ("unsafe_", "../unsafe"),
 ];
 
-/// Where the requests find their types: each record, variant, enum and flags is wit-bindgen's,
-/// in `crate::provider::bindings`, except the types `schema` defines itself. A put's file is
+/// Where the requests find their types, each of which `schema` defines itself. A put's file is
 /// carried beside the request's value, as each `stream` is.
 const TYPES: requests::Types<'static> = requests::Types {
     request: "crate::Request",
     interface: "crate::Interface",
-    bindings: "crate::provider::bindings",
+    bindings: None,
     own: &[
         (
             "locket:kernel/host",

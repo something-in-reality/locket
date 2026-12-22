@@ -498,13 +498,12 @@ impl Builder {
         for (path, contents) in &self.written {
             command.write(path, contents).await;
         }
-        let tokens = vendors::tokens(&configured);
-        for (vendor, token) in &tokens {
+        for (vendor, token) in vendors::tokens(&configured) {
             command
-                .write(&format!("accounts/{vendor}/token.secret"), token)
+                .write(&format!("accounts/{vendor}/token.secret"), &token)
                 .await;
         }
-        let operator = command.kernel(&locket, configured.relay_url(), &tokens);
+        let operator = command.kernel(&locket, configured.relay_url());
         let operator = operator.await;
         let sim = Sim {
             seed,
@@ -653,19 +652,13 @@ impl Command {
 
     /// Returns the operator's kernel for the locket `locket`, started the way the command starts
     /// its own. The kernel is not a host; it uses the locket's key and the relay `relay`, and runs
-    /// the components the command's kernel runs for the locket's accounts with the vendors' tokens
-    /// `tokens`. Its state is in `operator` under the machine's root, separate from any run's
-    /// state.
+    /// the components the command's kernel runs. Its state is in `operator` under the machine's root,
+    /// separate from any run's state.
     ///
     /// # Panics
     ///
     /// Panics if the release declares no components, or the kernel does not start.
-    async fn kernel(
-        &self,
-        locket: &Name,
-        relay: Option<RelayUrl>,
-        tokens: &BTreeMap<Name, String>,
-    ) -> Kernel {
+    async fn kernel(&self, locket: &Name, relay: Option<RelayUrl>) -> Kernel {
         let hosts = &self.on.hosts;
         let release = cli::Release {
             components: hosts.release().to_owned(),
@@ -673,7 +666,7 @@ impl Command {
         let release = release
             .definitions()
             .expect("the release defines its components");
-        let components = manifest::command(&release, tokens).expect("the components");
+        let components = manifest::command(&release).expect("the components");
         let key = Seed::<Root>::read(self.on.root.join(KEY)).expect("the key is read");
         let directories = Directories {
             root: self.on.root.clone(),

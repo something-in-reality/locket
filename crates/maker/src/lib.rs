@@ -253,6 +253,20 @@ impl<S> Change<S> {
         }
     }
 
+    /// Returns the change with each of its steps as `step` makes it another's, as where a maker's plan is
+    /// put together from the plans of several kinds of things.
+    pub fn map<T>(self, step: impl FnMut(S) -> T) -> Change<T> {
+        Change {
+            thing: self.thing,
+            to: self.to,
+            replaces: self.replaces,
+            loses: self.loses,
+            steps: self
+                .steps
+                .map(|steps| steps.into_iter().map(step).collect()),
+        }
+    }
+
     /// Returns the change as one that deletes the thing and creates it again.
     #[must_use]
     pub fn replacing(self) -> Change<S> {

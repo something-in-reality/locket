@@ -19,8 +19,9 @@ pub(crate) struct Types<'a> {
     pub(crate) request: &'a str,
     /// The type `Interface`.
     pub(crate) interface: &'a str,
-    /// The module in which bindgen generates the types of the WIT.
-    pub(crate) bindings: &'a str,
+    /// The module in which bindgen generates the types of the WIT, or `None` where each that a request
+    /// carries is one of [`own`](Types::own).
+    pub(crate) bindings: Option<&'a str>,
     /// The WIT types defined elsewhere, by interface at any version and name, with the Rust type
     /// of each.
     pub(crate) own: &'a [(&'a str, &'a str, &'a str)],
@@ -164,11 +165,12 @@ impl Types<'_> {
         let (TypeOwner::Interface(owner), Some(name)) = (owner, name) else {
             panic!("a type of no interface is not carried");
         };
+        let bindings = (self.bindings).unwrap_or_else(|| panic!("`{name}` has no Rust type"));
         let interface = &resolve.interfaces[owner];
         let package = &resolve.packages[interface.package.expect("an interface of a package")].name;
         format!(
             "{}::{}::{}::{}::{}",
-            self.bindings,
+            bindings,
             package.namespace.to_snake_case(),
             package.name.to_snake_case(),
             (interface.name.as_deref())

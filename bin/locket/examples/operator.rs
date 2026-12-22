@@ -72,7 +72,7 @@ async fn declare(serial: u64, printed: &Path) -> Result<()> {
     let apps = BTreeMap::new();
     let manifest = Manifest::new(&files, &release, &printed, &apps);
     let declared = manifest.declare(&root, &BTreeMap::new())?;
-    let mut declaration = declared.declaration(&root, &[])?;
+    let mut declaration = declared.declaration;
     declaration.serial = serial;
     let signed = Envelope::seal(&declaration, &root.child(&declaration.locket));
 

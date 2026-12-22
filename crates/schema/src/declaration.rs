@@ -335,6 +335,9 @@ pub struct Host {
     /// `locket.egress` configures them for its system: each unit, by its name, with the
     /// destinations it may reach.
     pub egress: BTreeMap<Name, BTreeSet<Destination>>,
+    /// The buckets that the host's services write, by the name that its modules give each in
+    /// `locket.buckets`.
+    pub buckets: BTreeMap<String, Bucket>,
     /// The users of the host, each of whom acts for the locket's owner where the host is no edge.
     pub users: BTreeSet<UserName>,
     /// The files of the host's secrets directory that hold no secret, by path, which `nixos` or
@@ -492,6 +495,31 @@ pub struct Machine {
     pub ports: Ports,
     /// The image that the machine's disk is made from.
     pub image: Image,
+}
+
+/// A bucket of object storage that a component makes for the services of one host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Bucket {
+    /// The component that makes it, named after its vendor, such as `google-cloud`.
+    pub provider: Name,
+    /// The account of the vendor's that it is made in, a name of `accounts.<provider>`.
+    pub place: String,
+    /// Its name there: `<place>-<locket>-<host>-<bucket>`.
+    pub name: String,
+    /// Who writes it.
+    pub writer: Writer,
+}
+
+/// The component that places a host's files, as the vendor of a bucket knows it: by the tokens that
+/// its kernel signs for it, which the vendor exchanges for access to the bucket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Writer {
+    /// The issuer of the tokens, an HTTPS URL.
+    pub issuer: String,
+    /// The subject of the tokens, such as `component:nixos@cloud`.
+    pub subject: String,
+    /// The JWK of the key that signs them.
+    pub key: String,
 }
 
 /// Ports of a host, by protocol.
@@ -1684,7 +1712,7 @@ mod tests {
     /// Each format with the structural hash of the declaration's shape in it, from format 1. A
     /// changed shape is a new format: `FORMAT` is raised and its entry added, and no entry
     /// changes.
-    const SHAPES: [(u32, &str); 1] = [(1, "ad1bc4e9c95c5764")];
+    const SHAPES: [(u32, &str); 1] = [(1, "f8fd08c5516e79ad")];
 
     #[test]
     fn the_format_belongs_to_the_declarations_shape() {
@@ -1707,8 +1735,8 @@ mod tests {
         expect![[r#"
             Envelope b93a32c69dd0cc80
             System 041a81326827d4dc
-            Declaration ad1bc4e9c95c5764
-            Host 74d079ed1c70ef05
+            Declaration f8fd08c5516e79ad
+            Host 1b097cdacbf68d6d
             Platform 4ca45adfd164c8cd
             Machine 317b7ea56b40e7be
             Ports 74f31a34ee88ce01

@@ -107,8 +107,7 @@ pub struct Sealed {
     pub path: String,
 }
 
-/// A bucket in `locket.buckets`: the vendor whose provider creates it, the account it is created
-/// in, and the directory from which the host's services read its access.
+/// A bucket in `locket.buckets`: the vendor whose component makes it, and the account it is made in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bucket {
@@ -116,10 +115,6 @@ pub struct Bucket {
     pub vendor: Name,
     /// The account of the vendor.
     pub account: String,
-    /// The directory in which `nixos` or `nix-darwin` places the bucket's access.
-    pub directory: String,
-    /// The directory's path below the secrets directory.
-    pub path: String,
 }
 
 /// A store path and the derivation that builds it: a system's toplevel, or an app's package.

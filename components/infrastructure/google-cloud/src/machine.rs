@@ -19,6 +19,7 @@ use locket::schema::declaration::{Image, Platform, Ports};
 use maker::{Change, Found, Things, Whose};
 use serde::{Deserialize, Serialize};
 
+use crate::State;
 use crate::settings::{Settings, Zone};
 
 mod found;
@@ -38,16 +39,6 @@ pub(crate) struct Wanted {
     pub(crate) ports: Ports,
     /// The image its disk is made from, if it is made.
     pub(crate) image: Image,
-}
-
-/// What a project has of the locket's machines.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum State {
-    /// The locket's network.
-    Network,
-    /// A host's machine, or what is left of one.
-    Machine(Machine),
 }
 
 /// What a project has of a host's machine.
@@ -110,7 +101,7 @@ pub(crate) enum Step {
     Release { host: String, region: String },
     /// Imports the boot image that the instance's disk is made from.
     Stage { host: String, wanted: Wanted },
-    /// Deletes the boot image and the staging bucket.
+    /// Deletes the staging bucket and the boot image.
     Unstage { host: String },
     /// Makes the instance, with its disk from the boot image.
     Insert { host: String, wanted: Wanted },

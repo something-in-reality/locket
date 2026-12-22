@@ -32,8 +32,6 @@
       "buckets": {
         "backup": {
           "account": "acme",
-          "directory": "/run/secrets/buckets/backup",
-          "path": "buckets/backup",
           "vendor": "google-cloud"
         }
       },
