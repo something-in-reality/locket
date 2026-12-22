@@ -284,17 +284,19 @@ impl Failed {
 
     /// Returns whether the store may succeed if asked again: where a file operation may
     /// ([`Transient` for `io::Error`](schema::Transient)); where fjall's database is locked by
-    /// another opening; and where the bucket did not answer, or did not yet admit the token
-    /// federated for it, which the vendor accepts only once it learns of a new writer. A poisoned
-    /// or damaged database, an unusable bucket, a request the bucket refuses as invalid and an
-    /// unreadable store fail again.
+    /// another opening, or poisoned until the member opens it again; and where the bucket did not
+    /// answer, or did not yet admit the token federated for it, which the vendor accepts only once
+    /// it learns of a new writer. A damaged database, an unusable bucket, a request the bucket
+    /// refuses as invalid and an unreadable store fail again.
     fn is_transient(&self) -> bool {
         match &self.0 {
             Cause::Io(error)
             | Cause::Events(fjall::Error::Io(error) | fjall::Error::Storage(LsmError::Io(error))) => {
                 error.is_transient()
             }
-            Cause::Events(error) => matches!(error, fjall::Error::Locked),
+            Cause::Events(error) => {
+                matches!(error, fjall::Error::Locked | fjall::Error::Poisoned)
+            }
             Cause::Bodies(error) => matches!(
                 error,
                 object_store::Error::Generic { .. }
@@ -304,6 +306,13 @@ impl Failed {
             ),
             Cause::Bucket { .. } | Cause::Unreadable(_) => false,
         }
+    }
+
+    /// Returns whether fjall refuses every further write of the database as opened, because it
+    /// failed to write or sync its journal, as on a full disk. Opened again, it takes writes from
+    /// the last batch its journal holds whole.
+    pub(crate) fn is_poisoned(&self) -> bool {
+        matches!(self.0, Cause::Events(fjall::Error::Poisoned))
     }
 
     /// Returns whether the store failed in its files rather than in what they contain: a file
@@ -381,7 +390,7 @@ mod tests {
         let events = |error| Error::Store(Failed(Cause::Events(error)));
         assert!(events(fjall::Error::Locked).is_transient());
         assert!(events(fjall::Error::Io(io::ErrorKind::Interrupted.into())).is_transient());
-        assert!(!events(fjall::Error::Poisoned).is_transient());
+        assert!(events(fjall::Error::Poisoned).is_transient());
         let generic = object_store::Error::Generic {
             store: "GCS",
             source: "connection reset".into(),

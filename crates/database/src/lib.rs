@@ -432,6 +432,30 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_member_whose_store_failed_a_write_opens_it_again_and_takes_the_next() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let network = net::Network::new(0);
+        let (kernel, database) = started(&network, directory.path(), CLOUD, memory()).await;
+        kernel
+            .declare(signed(&declaration()))
+            .expect("the declaration applies");
+        let client = database.client(Principal::Operator);
+        let append = |text: &str| client.append(vec![Put::publish(&line(text))]);
+        let before = append("before").await.expect("appended");
+        let member = database.shared.member().expect("the primary");
+        member.store.poisoned.store(true, SeqCst);
+        drop(member);
+        let failed = append("while it fails").await;
+        assert!(
+            failed.as_ref().is_err_and(schema::Transient::is_transient),
+            "{failed:?}"
+        );
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let after = append("after").await.expect("appended");
+        assert!(after.expect("no conflict") > before.expect("no conflict"));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_follower_stops_following_a_primary_its_declaration_no_longer_names() {
         let directory = tempfile::tempdir().expect("a directory");
         let network = net::Network::new(0);

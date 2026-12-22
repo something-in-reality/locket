@@ -55,7 +55,8 @@ impl Role {
 
 /// Starts and stops the member of the instance `shared` as the declarations it applies make its
 /// host the primary, a follower, or neither, and replaces a follower once a declaration names
-/// another primary. Returns once the instance is dropped.
+/// another primary, and a member whose store takes no further write ([`Member::poisoned`]) with
+/// one over the store opened again. Returns once the instance is dropped.
 pub(crate) async fn supervise(shared: Weak<Shared>) {
     let Some(mut declarations) = shared.upgrade().map(|shared| shared.declarations()) else {
         return;
@@ -74,7 +75,12 @@ pub(crate) async fn supervise(shared: Weak<Shared>) {
         });
         let mut retry = None;
         let running = instance.member();
-        let current = (running.as_ref()).map(|member| (member.role, &member.primary));
+        let poisoned = |member: &Arc<Member>| member.poisoned.is_cancelled();
+        if running.as_ref().is_some_and(poisoned) {
+            store = None;
+        }
+        let current = (running.as_ref()).filter(|member| !poisoned(member));
+        let current = current.map(|member| (member.role, &member.primary));
         if current != wanted.as_ref().map(|(role, primary, _)| (*role, primary)) {
             if let Some(member) = running {
                 instance.member.send_replace(None);
@@ -102,7 +108,14 @@ pub(crate) async fn supervise(shared: Weak<Shared>) {
                 }
             }
         }
+        let poisoned = instance.member().map(|member| member.poisoned.clone());
         drop(instance);
+        let poisoned = async {
+            match poisoned {
+                Some(poisoned) => poisoned.cancelled_owned().await,
+                None => std::future::pending().await,
+            }
+        };
         let retried = async {
             match retry {
                 Some(wait) => tokio::time::sleep(wait).await,
@@ -114,6 +127,7 @@ pub(crate) async fn supervise(shared: Weak<Shared>) {
                 return;
             },
             () = retried => {}
+            () = poisoned => {}
         }
     }
 }
@@ -134,6 +148,9 @@ pub(crate) struct Member {
     tasks: Mutex<Vec<AbortOnDropHandle<()>>>,
     /// Cancelled when the member stops, which ends the streams it serves.
     pub(crate) stopped: CancellationToken,
+    /// Cancelled once the store takes no further write until it is opened again
+    /// ([`Failed::is_poisoned`](crate::error::Failed::is_poisoned)).
+    poisoned: CancellationToken,
     /// Locked by each write of the store ([`Member::write`]) and by [`Member::shutdown`], so no
     /// write runs once the member has stopped.
     writing: Mutex<()>,
@@ -210,6 +227,7 @@ impl Member {
             store,
             tasks: Mutex::new(Vec::new()),
             stopped: CancellationToken::new(),
+            poisoned: CancellationToken::new(),
             writing: Mutex::new(()),
         });
         if role == Role::Primary {
@@ -251,13 +269,20 @@ impl Member {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unavailable`] once the member has stopped, and the error of `write`.
+    /// Returns [`Error::Unavailable`] once the member has stopped, and the error of `write`. An
+    /// error that poisons the store has the member replaced ([`supervise`]).
     pub(crate) fn write<T>(&self, write: impl FnOnce(&Store) -> Result<T>) -> Result<T> {
         let _writing = self.writing.lock();
         if self.stopped.is_cancelled() {
             return Err(Error::unavailable(Unanswered::Stopped));
         }
-        crate::blocking(|| write(&self.store))
+        let written = crate::blocking(|| write(&self.store));
+        if let Err(Error::Store(failed)) = &written
+            && failed.is_poisoned()
+        {
+            self.poisoned.cancel();
+        }
+        written
     }
 
     /// Returns the declaration the member applies.

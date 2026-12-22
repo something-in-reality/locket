@@ -157,6 +157,9 @@ pub(crate) struct Store {
     stored: watch::Sender<Offset>,
     /// [`WRITTEN`], rewritten after each write.
     written: std::fs::File,
+    /// Whether a test makes each write fail, as fjall does once it is poisoned.
+    #[cfg(test)]
+    pub(crate) poisoned: std::sync::atomic::AtomicBool,
 }
 
 impl std::fmt::Debug for Store {
@@ -210,6 +213,8 @@ impl Store {
             writing: Mutex::new(()),
             stored: watch::Sender::new(Offset::ZERO),
             written,
+            #[cfg(test)]
+            poisoned: std::sync::atomic::AtomicBool::new(false),
         };
         match store.get::<u32>(&store.meta, FORMAT_KEY)? {
             Some(FORMAT) => {}
@@ -278,6 +283,10 @@ impl Store {
     /// reader sees it, so no reader, a follower among them, sees an event a crash then loses.
     fn write<T>(&self, f: impl FnOnce(&mut Change<'_>) -> Result<T>) -> Result<T> {
         let _writing = self.writing.lock();
+        #[cfg(test)]
+        if self.poisoned.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(fjall::Error::Poisoned.into());
+        }
         let mut change = Change::new(self, self.position()?);
         let answer = f(&mut change)?;
         let offset = change.position.map_or(Offset::ZERO, |at| at.offset);
