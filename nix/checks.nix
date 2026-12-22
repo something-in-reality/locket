@@ -141,9 +141,9 @@ in
               ];
             inherit got;
           };
-        "the contract's locket evaluates" =
+        "a locket with every word a person writes evaluates" =
           let
-            got = configured ../contract/locket.nix;
+            got = configured ./checks/locket.nix;
           in
           {
             holds = got.success;

@@ -1,4 +1,4 @@
-# A whole locket, as 3.0.0 reads it: every word a person writes, once. `nix/options` checks it. Each
+# A whole locket: every word a person writes, once. `nix/options` checks it. Each
 # host is usually a file of its own, `hosts/<host>.nix`, and each vendor's accounts
 # `accounts/<vendor>.nix`; here they are inline.
 {
