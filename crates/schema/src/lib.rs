@@ -47,6 +47,7 @@ macro_rules! schemas {
 }
 
 pub mod certificate;
+pub mod connection;
 pub mod database;
 pub mod declaration;
 pub mod edge;
@@ -57,9 +58,11 @@ pub mod interface;
 pub mod kernel;
 pub mod native;
 pub mod nix;
+pub mod proposal;
 pub mod provider;
 mod report;
 pub mod secrets;
+pub mod service;
 pub mod shell;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test;

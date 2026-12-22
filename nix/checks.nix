@@ -143,6 +143,41 @@ in
               ];
             inherit got;
           };
+        "the contract's locket evaluates, and a key or a name that its options refuse does not" =
+          let
+            evaluates =
+              file:
+              (builtins.tryEval (
+                builtins.deepSeq
+                  (lib.evalModules {
+                    modules = [
+                      ../contract/options.nix
+                      file
+                    ];
+                  }).config
+                  null
+              )).success;
+            got = map evaluates [
+              ../contract/locket.nix
+              {
+                name = "home";
+                components.notes.grants.unsafe = true;
+              }
+              {
+                name = "home";
+                components.notes.connect."database/write" = [ "notes*.v1" ];
+              }
+            ];
+          in
+          {
+            holds =
+              got == [
+                true
+                false
+                false
+              ];
+            inherit got;
+          };
         "a key that no option declares is refused, in a vendor's options, an account's and a guest's too" =
           let
             got = map (file: (configured file).success) [

@@ -20,6 +20,8 @@ use schema::Name;
 use serde::de::DeserializeOwned;
 
 mod component;
+#[cfg(test)]
+mod connections;
 mod declare;
 mod error;
 mod evaluated;

@@ -1,0 +1,53 @@
+package locket:kernel@4.0.0;
+
+/// The types the interfaces of the locket share.
+interface types {
+    /// Why a call failed. The text is for a person to read.
+    variant error {
+        /// The same call may succeed later.
+        retry(string),
+        /// The same call fails until something changes.
+        reject(string),
+    }
+
+    /// Who makes a call.
+    variant caller {
+        /// A person, or a program with a key of its own that a person has declared.
+        person(string),
+        /// The system of a host, by the host.
+        host(string),
+        component(component),
+    }
+
+    /// A component on a host.
+    record component {
+        component: string,
+        host: string,
+    }
+
+    /// Bytes, and how their stream ended.
+    type contents = tuple<stream<u8>, future<result<_, error>>>;
+}
+
+/// The programs of the host. What a program does is the host's to limit, not the kernel's: a
+/// component connected for any program can do anything the host's user can.
+interface programs {
+    use types.{error, contents};
+
+    /// How a program ended.
+    variant exit {
+        exited(u8),
+        signaled(u8),
+    }
+
+    record command {
+        arguments: list<string>,
+        environment: list<tuple<string, string>>,
+        directory: option<string>,
+    }
+
+    /// Runs `program`, an absolute path, with `stdin`; returns its output, its errors and how it
+    /// ends. Dropping the streams ends it.
+    run: async func(program: string, command: command, stdin: stream<u8>)
+        -> result<tuple<stream<u8>, stream<u8>, future<exit>>, error>;
+}

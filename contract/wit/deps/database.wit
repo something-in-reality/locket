@@ -1,0 +1,122 @@
+package locket:database@3.0.0;
+
+/// The database: topics of events, each of which may have a file.
+///
+/// An event has a position, one sequence across every topic from 1, so a topic's positions have
+/// gaps. It has a key, or none; a value, or none for the key's removal; who wrote it; the
+/// database's time; and the event that caused it, if its writer named one. A key's newest event
+/// is its value.
+///
+/// Each function takes its topic first, and a caller calls it only with the topics its import is
+/// connected for.
+interface types {
+    use locket:kernel/types@4.0.0.{caller};
+    use wasi:clocks/system-clock@0.3.2.{instant};
+
+    /// An event's place in the database; 0 is before every event.
+    type position = u64;
+
+    /// What an event says of its file.
+    record file {
+        /// The BLAKE3 hash of its bytes: 32 bytes.
+        hash: list<u8>,
+        /// Its number of bytes.
+        size: u64,
+    }
+
+    /// One event of a topic.
+    record event {
+        position: position,
+        key: option<string>,
+        value: option<list<u8>>,
+        file: option<file>,
+        /// Who wrote it, as the kernel that sent it names them.
+        by: caller,
+        /// The database's time, never earlier than the event before.
+        time: instant,
+        /// The event that this one answers or results from.
+        cause: option<position>,
+    }
+}
+
+/// Reading a topic.
+interface read {
+    use locket:kernel/types@4.0.0.{error, contents};
+    use types.{position, event};
+
+    /// Where a page begins.
+    variant start {
+        /// The first event the topic holds.
+        all,
+        /// The first event that is the newest of its key and has a value.
+        newest,
+        /// The first event after the position: the `next` of the page before.
+        after(position),
+    }
+
+    /// Some of a topic's events, in order.
+    record page {
+        /// The events: at most 256 of them, or 1 MiB of their values.
+        events: list<event>,
+        /// Where the next page begins.
+        next: position,
+        /// Whether the topic had no later event when the page was read.
+        last: bool,
+    }
+
+    /// Returns the next page of `topic`, or of its key `key` alone. It waits for an event only
+    /// where there is none to return, and then for at most a minute, after which the page is
+    /// empty. A reader that reads each page from the `next` of the one before misses no event and
+    /// sees none twice, whichever host answers.
+    ///
+    /// `retry` where no host with the database answers. `reject` where `after` is a position the
+    /// database does not have, as after it is restored from an older copy: the reader starts
+    /// again.
+    next: async func(topic: string, key: option<string>, start: start) -> result<page, error>;
+
+    /// Returns the bytes of the file of the event of `topic` at `position`, verified against its
+    /// hash as they are read: the future resolves `reject` where they do not match.
+    ///
+    /// `reject` where the event has no file, or the database no longer keeps it.
+    file: async func(topic: string, position: position) -> result<contents, error>;
+}
+
+/// Writing a topic.
+interface write {
+    use locket:kernel/types@4.0.0.{error, contents};
+    use types.{position};
+
+    /// The newest event the key must have for a put to be written.
+    variant expected {
+        /// The key has no value.
+        absent,
+        /// The key's newest event has a value, and is at this position.
+        newest(position),
+    }
+
+    /// One event to write.
+    record put {
+        /// The key; none for an event without one. In a topic keyed by host, the key is the
+        /// writer's host, or begins with it and `/`; the database refuses any other.
+        key: option<string>,
+        /// The value; none removes the key.
+        value: option<list<u8>>,
+        /// The file. The event is written only if the future resolves `ok`.
+        file: option<contents>,
+        expected: option<expected>,
+    }
+
+    /// Why nothing was written: the `expected` of one put did not hold.
+    record conflict {
+        /// The put, by its place in the list.
+        index: u32,
+        /// The position of the key's newest event, if that event has a value.
+        newest: option<position>,
+    }
+
+    /// Writes `puts` to `topic`, all of them or none, and returns the position of the first.
+    ///
+    /// `retry` where the database did not answer: the events may have been written.
+    append: async func(topic: string, puts: list<put>, cause: option<position>)
+        -> result<result<position, conflict>, error>;
+}

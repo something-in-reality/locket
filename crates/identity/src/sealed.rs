@@ -152,6 +152,22 @@ mod tests {
         assert_eq!(*opened.expect("its seed and parts"), PLAINTEXT);
     }
 
+    // The expected bytes were computed with Python's `blake3` and `cryptography`, framed as above.
+    // They pin the root's sealing key context and the path a file is bound to, so that no change
+    // can make a file `locket key seal` has written unreadable.
+    #[test]
+    fn a_file_sealed_to_the_root_is_the_known_answer() {
+        const FILE: &[u8] = b"users/dyl/.netrc.secret";
+        let root = fixture::known_root();
+        let sealed = root.seal(&[FILE], b"hunter2");
+        assert_eq!(
+            hex::encode(sealed.encode()),
+            "0017688316bd53faddf2f548dcf7a1b7a28670e9b824538250"
+        );
+        let opened = root.open(&[FILE], &sealed);
+        assert_eq!(*opened.expect("its seed and path"), b"hunter2");
+    }
+
     #[test]
     fn debug_writes_the_length_alone() {
         let sealed = known_host().seal(&[SOURCE], PLAINTEXT);
