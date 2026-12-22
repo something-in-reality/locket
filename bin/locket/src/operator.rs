@@ -15,21 +15,24 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use backon::{ExponentialBuilder, Retryable as _};
 use bytes::Bytes;
 use database::Database;
-use futures::TryStreamExt as _;
+use futures::stream::{self, StreamExt as _, TryStreamExt as _};
 use identity::{Id, Locket, RelayUrl, Root, Seed};
 use kernel::{Directories, Kernel, Message};
 use manifest::HostFile;
-use schema::database::{Database as _, Expected, Offset, Topic};
+use parking_lot::Mutex;
+use schema::database::{Conflict, Database as _, Expected, Offset, Put, Topic};
 use schema::declaration::{Component, Declaration, Envelope, Signed};
 use schema::kernel::{Declare, Declared};
-use schema::{Name, Principal, Transient as _};
+use schema::{Event as _, Name, Principal, Transient as _};
 use schema::{Request, native};
+use simulation::vendors::Read;
 
 use crate::Refusal;
 use crate::files::Directory;
@@ -56,6 +59,9 @@ pub(crate) const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
 
 /// The file in a locket's state that a deploy locks.
 const LOCK: &str = "lock";
+
+/// The file in a locket's state that holds its last [`Observation`](crate::observation::Observation).
+const OBSERVED: &str = "observed";
 
 /// Where a command finds the locket: the directory passed with `-C`, otherwise the working
 /// directory. The command that reads it resolves it.
@@ -267,8 +273,17 @@ impl<'a> Operator<'a> {
         };
         let bound = self.machine.kernels.bind(kernel).await;
         let builder = bound.context("failed to bind the endpoint")?;
-        let builder =
-            (builder.release(&release.components)).native(native::DATABASE, Database::new);
+        let reads = Arc::<Mutex<Vec<Read>>>::default();
+        let builder = builder
+            .release(&release.components)
+            .native(native::DATABASE, Database::new)
+            .reads({
+                let reads = Arc::clone(&reads);
+                move |read| {
+                    let read = Read::new(read.uri.to_string(), read.status, &read.body);
+                    reads.lock().push(read);
+                }
+            });
         let kernel = builder
             .start()
             .await
@@ -277,7 +292,22 @@ impl<'a> Operator<'a> {
         let database = database
             .expect("the kernel runs the database it creates")
             .clone();
-        Ok(Local { kernel, database })
+        Ok(Local {
+            kernel,
+            database,
+            reads,
+        })
+    }
+
+    /// Returns the path of the file that holds the locket's last
+    /// [`Observation`](crate::observation::Observation) on the machine.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Unset::State`](crate::machine::Unset::State) if the machine has no state
+    /// directory configured.
+    pub(crate) fn observed(&self) -> Result<PathBuf> {
+        Ok(self.directories()?.state.join(OBSERVED))
     }
 
     /// Locks the locket's state for the duration of a deploy. Returns the locked file; the lock
@@ -376,9 +406,15 @@ pub(crate) async fn stored(kernel: &Kernel, host: Option<&Name>) -> Option<Optio
 pub(crate) struct Local {
     pub(crate) kernel: Kernel,
     database: Database,
+    reads: Arc<Mutex<Vec<Read>>>,
 }
 
 impl Local {
+    /// Returns each response that a component of the kernel has read from the internet, in order.
+    pub(crate) fn reads(&self) -> Vec<Read> {
+        self.reads.lock().clone()
+    }
+
     /// Returns the database as the operator accesses it.
     pub(crate) fn database(&self) -> database::Client {
         self.database.client(Principal::Operator)
@@ -425,6 +461,32 @@ pub(crate) async fn published(local: &Local) -> std::result::Result<Published, d
         after,
         signed: Some(Signed { envelope, body }),
     })
+}
+
+/// Appends the declaration `signed` to `locket.declaration.v8` through `local`'s database, if the
+/// topic's newest event is as `expected`: its envelope as the value, and its body.
+///
+/// # Errors
+///
+/// Returns the database's error, and [`Conflict`] if the newest event is another.
+pub(crate) async fn publish(
+    local: &Local,
+    signed: &Signed,
+    expected: Expected,
+) -> std::result::Result<std::result::Result<(), Conflict>, database::Error> {
+    let database = local.database();
+    let appended = || {
+        let body = Bytes::from(signed.body.clone());
+        database.append(vec![Put {
+            topic: Envelope::TOPIC,
+            key: None,
+            value: Some(schema::encode(&signed.envelope)),
+            body: Some(stream::iter([Ok(body)]).boxed()),
+            expected: Some(expected),
+        }])
+    };
+    let appended = retried(REACH, database::Error::is_transient, appended).await?;
+    Ok(appended.map(drop))
 }
 
 /// Returns the declaration the hosts run, and the serial of the declaration (if any) each host in

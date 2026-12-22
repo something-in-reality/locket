@@ -21,16 +21,20 @@ use schema::Name;
 
 mod action;
 mod deploy;
+mod diff;
 mod error;
+mod expect;
 mod files;
 mod key;
 mod line;
 mod machine;
 mod new;
 mod nix;
+mod observation;
 mod operator;
 mod plan;
 mod release;
+mod run;
 mod simulated;
 mod ssh;
 mod watch;
@@ -42,6 +46,7 @@ pub use crate::simulated::Simulated;
 pub use crate::watch::Moment;
 
 use crate::deploy::{Consent, deploy};
+use crate::diff::{Options, diff};
 use crate::operator::{Address, Operator, Within};
 use crate::watch::{Query, Shown, status};
 
@@ -73,10 +78,17 @@ pub enum Verb {
         #[arg(short, long)]
         yes: bool,
     },
-    /// Show what would change
+    /// Run a deploy in a simulation and show what it does
     Diff {
         /// Locket to compare [default: the only one]
         locket: Option<Name>,
+        /// Fail unless the change does what FILE expects, one expectation a line: a text to appear,
+        /// `never TEXT`, `and nothing else`, or `get URL is STATUS`
+        #[arg(long, value_name = "FILE")]
+        expect: Option<PathBuf>,
+        /// Run from what the last diff observed, and contact no host and no vendor
+        #[arg(long)]
+        offline: bool,
     },
     /// Show the state of each host
     Status {
@@ -199,8 +211,13 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
             let consent = if yes { Consent::Yes } else { Consent::Ask };
             deploy(machine, &within, locket.as_ref(), consent, out).await
         }
-        Verb::Diff { locket } => {
-            deploy(machine, &within, locket.as_ref(), Consent::Diff, out).await
+        Verb::Diff {
+            locket,
+            expect,
+            offline,
+        } => {
+            let options = Options { expect, offline };
+            diff(machine, &within, locket.as_ref(), &options, out).await
         }
         Verb::Status {
             locket,

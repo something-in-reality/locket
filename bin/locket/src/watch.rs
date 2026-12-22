@@ -297,6 +297,16 @@ impl Tables {
         statuses.collect()
     }
 
+    /// Returns each host's newest switch.
+    pub(crate) fn switches(&self) -> BTreeMap<Name, Switch> {
+        let switches = self.switches.table().iter();
+        let switches = switches.filter_map(|(_, event)| {
+            let switch = event.value.clone()?;
+            Some((switch.host.clone(), switch))
+        });
+        switches.collect()
+    }
+
     /// Returns each host of `declaration` with its phase and its status.
     fn phases(&self, declaration: &Declaration) -> BTreeMap<Name, (Phase, Option<Status>)> {
         let (statuses, switches) = (self.statuses.table(), self.switches.table());

@@ -46,6 +46,12 @@ anstyle.workspace = true
 futures.workspace = true
 # The times `logs` selects by.
 jiff.workspace = true
+# The responses a kernel read, shared with it.
+parking_lot.workspace = true
+# The URLs and statuses that `diff --expect` names.
+http.workspace = true
+# The files of a simulated run.
+tempfile.workspace = true
 rpassword.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -59,6 +65,5 @@ tokio-util.workspace = true
 # The canonical locket as values.
 schema = { workspace = true, features = ["test-utils"] }
 manifest = { workspace = true, features = ["test-utils"] }
-tempfile.workspace = true
 # Retries over tokio's paused clock.
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }

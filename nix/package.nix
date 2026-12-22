@@ -118,6 +118,13 @@
         CARGO_TARGET_WASM32_WASIP3_RUSTFLAGS = "-C target-feature=+simd128";
       };
 
+      # rustc's flags for this machine's target: tokio's unstable interfaces, with which the runtime of
+      # a simulation draws its randomness from a seed (`runtime::Builder::rng_seed`).
+      nativeEnv = {
+        "CARGO_TARGET_${pkgs.stdenv.hostPlatform.rust.cargoEnvVarTarget}_RUSTFLAGS" =
+          "--cfg tokio_unstable";
+      };
+
       # The components of the Cargo source `src`: each package of `crates`, a directory of `src` by
       # its package's name, built for wasm32-wasip3 in release against the registry's crates
       # `cargoVendorDir`, and laid out by nix/scripts/component.sh at the directory `into` gives of its
@@ -236,13 +243,14 @@
         cargoVendorDir = vendor;
         doCheck = false;
         cargoExtraArgs = "--locked -p cli -p locketd";
+        env = nativeEnv;
       };
 
       locket = craneLib.buildPackage (
         native
         // {
           cargoArtifacts = craneLib.buildDepsOnly native;
-          env = {
+          env = nativeEnv // {
             LOCKET_COMPONENTS = "${placeholder "out"}/share/locket/release";
           };
           nativeBuildInputs = [ pkgs.installShellFiles ];
@@ -273,6 +281,7 @@
           src
           vendor
           wasmEnv
+          nativeEnv
           component
           wit
           app

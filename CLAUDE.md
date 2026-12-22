@@ -524,6 +524,22 @@ when interrupted; `ssh` exits with the remote command's status.
   the actions that need it: a host whose machine was not created is not sent the declaration, and
   a failed copy to a builder stops the publish and the guests' second sending, but the hosts that
   accepted the declaration are still followed.
+- `diff` runs a deploy of the files in the simulation, inside the command's own process, and prints
+  what it does; with `--expect FILE` the same run is a test, which fails where a line of the file is
+  not met. It starts from an *observation*: the running declaration, the hosts' serials, statuses,
+  switches and certificates, and each response a provider read from its vendor to plan, which the
+  operator's kernel passes on (`Builder::reads`). The stand-ins answer from those responses, each host
+  starts on the system it was observed to run, and the person's own key opens what is sealed. The run
+  is a function of the files, the observation and one seed; the observation is one value, kept in the
+  locket's state on the machine, from which `--offline` runs again. It reaches nothing outside the
+  process, and its hosts' files are in a temporary directory that is removed when it ends.
+- A diff says what it assumed: a switch happens *if it builds and activates*, a certificate comes *if
+  the CA issues it*, a host that did not respond is warned about, and an app that is not built on the
+  machine does not run its code. A stand-in that is kinder than its vendor makes a diff lie, so a rule
+  the vendor documents is one the stand-in has.
+- The plan a person consents to is the providers' own, asked again by `deploy`: a provider applies
+  only the exact change it plans again from the vendor's answers. A diff computes that plan too, and
+  warns where the run's differs, which only a mistake of a stand-in causes.
 - An empty primary begins only once its followers respond, and a Mac creates a guest only when it
   switches, which needs the database. So a locket's first deploy is refused before anything
   changes while a guest that is the database's host or a replica does not respond. A person

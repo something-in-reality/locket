@@ -4,6 +4,7 @@
 mod build;
 mod command;
 mod database;
+mod diff;
 mod edge;
 mod grants;
 mod kernel;

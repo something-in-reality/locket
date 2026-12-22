@@ -16,8 +16,7 @@
 //! 3. [`Plan::ask`]: each provider is asked for its plan, except a zone with a name whose edge's
 //!    addresses are not yet known; that zone is asked after the hosts receive the declaration.
 //!    The [`Plan`] is shown.
-//! 4. [`Deploy::run`]: applies the plan, unless the command is `diff` or a provider returned no
-//!    plan. It runs the actions of an [`Order`], in which a failed action stops only the actions
+//! 4. [`Deploy::run`]: applies the plan, unless a provider returned no plan. It runs the actions of an [`Order`], in which a failed action stops only the actions
 //!    that need it ([`Step::decide`](crate::action::Step::decide)), and records how each ended in
 //!    a [`Report`], which shows each as it ends and decides how the deploy ends.
 
@@ -32,13 +31,12 @@ use futures::stream::{self, BoxStream, StreamExt as _, TryStreamExt as _};
 use identity::{Root, Seed};
 use kernel::{Kernel, Message};
 use manifest::{Flake, Manifest, Printed, Source};
-use schema::database::{Database as _, Put};
 use schema::declaration::{self, Component, Declaration, Envelope, Platform};
 use schema::interface::nix::COPY;
 use schema::kernel::Status;
-use schema::nix::{Add, Missing, StorePath};
+use schema::nix::{Add, Missing, StorePath, Switch};
 use schema::provider::{Change, machine};
-use schema::{Event as _, Name, Transient as _, native};
+use schema::{Name, Transient as _, native};
 use tokio::time::Instant;
 use tokio_util::io::ReaderStream;
 
@@ -46,7 +44,7 @@ use crate::action::{self, Action, Decision, Failure, Order, Outcome, Report, Sig
 use crate::files::Directory;
 use crate::line::{Line, elapsed};
 use crate::nix::Nix;
-use crate::operator::{self, ASK, HANDED, REACH, reached, retried, send};
+use crate::operator::{self, ASK, HANDED, reached, retried, send};
 use crate::operator::{Local, Running};
 use crate::plan::{self, Configured, Late, Plan, Providers};
 use crate::watch::{self, QUIET, Tables};
@@ -55,8 +53,6 @@ use crate::{Address, Exit, Machine, Operator, Refusal, Within, key};
 /// How a person consents to a deploy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Consent {
-    /// Shows what would change, and changes nothing: `diff`.
-    Diff,
     /// Asks at the terminal before anything changes.
     Ask,
     /// Applies the changes as shown without asking: `--yes`.
@@ -66,8 +62,8 @@ pub(crate) enum Consent {
 /// Deploys the locket `locket` from the files `within` finds, or the only locket they declare,
 /// from `machine` using its root key. Computes the declaration and shows the plan. If `consent`
 /// allows, applies the plan and follows every host until it runs the declaration. Writes output
-/// to `out` and asks for confirmation at `machine`'s terminal. A deploy, but not `diff`, takes
-/// the lock on the locket's state ([`Operator::lock`]) before it reads the state.
+/// to `out` and asks for confirmation at `machine`'s terminal. Takes the lock on the locket's state
+/// ([`Operator::lock`]) before it reads the state.
 ///
 /// # Errors
 ///
@@ -85,9 +81,7 @@ pub(crate) async fn deploy(
     let root = key::read(machine)?;
     let prepared = Prepared::read(&root, within, locket, machine).await?;
     let operator = Operator::new(&root, Address::from(&prepared.directory.locket), machine);
-    let _locked = (consent != Consent::Diff)
-        .then(|| operator.lock())
-        .transpose()?;
+    let _locked = operator.lock()?;
     let local = operator.kernel(prepared.command.clone()).await?;
     let observed = Observed::read(&operator, &local).await?;
     let accounts = manifest::accounts(&prepared.directory.locket);
@@ -97,14 +91,7 @@ pub(crate) async fn deploy(
         accounts: &accounts,
     };
     let plan = Plan::ask(providers, &root, &observed, &prepared).await?;
-    write!(out, "{plan}")?;
-    if let Some(again) = again(&plan, &observed) {
-        let text = format!(
-            "{again}; signing the declaration again as serial {}",
-            plan.declaration.serial,
-        );
-        writeln!(out, "{}", Line::note(text))?;
-    }
+    write!(out, "{}", shown(&plan, &observed))?;
     let mut deploy = Deploy {
         local: &local,
         operator: &operator,
@@ -118,25 +105,21 @@ pub(crate) async fn deploy(
     };
     let exit = if deploy.plan.failed() {
         Exit::Failed
-    } else if consent == Consent::Diff {
-        Exit::Converged
     } else {
         deploy.run(consent, out).await?
     };
-    if consent != Consent::Diff {
-        let line = match exit {
-            Exit::Converged => Line::status(
-                "Finished",
-                format!("deploy in {}", elapsed(started.elapsed())),
-            ),
-            Exit::Unfinished => Line::warning(format!(
-                "deploy unfinished: no host changed for {}",
-                elapsed(QUIET)
-            )),
-            _ => Line::error("deploy failed"),
-        };
-        writeln!(out, "{line}")?;
-    }
+    let line = match exit {
+        Exit::Converged => Line::status(
+            "Finished",
+            format!("deploy in {}", elapsed(started.elapsed())),
+        ),
+        Exit::Unfinished => Line::warning(format!(
+            "deploy unfinished: no host changed for {}",
+            elapsed(QUIET)
+        )),
+        _ => Line::error("deploy failed"),
+    };
+    writeln!(out, "{line}")?;
     Ok(exit)
 }
 
@@ -146,10 +129,10 @@ pub(crate) async fn deploy(
 #[derive(Debug)]
 pub(crate) struct Prepared {
     pub(crate) directory: Directory,
-    printed: Printed,
+    pub(crate) printed: Printed,
     apps: BTreeMap<Name, Flake>,
     release: BTreeMap<Name, manifest::Definition>,
-    command: BTreeMap<Name, Component>,
+    pub(crate) command: BTreeMap<Name, Component>,
     pub(crate) declared: manifest::Declared,
 }
 
@@ -161,7 +144,7 @@ impl Prepared {
     ///
     /// Returns [`Refusal::Nix`] if nix fails and [`Refusal::Manifest`] if the files are invalid,
     /// and the errors of the release and of opening the sealed files.
-    async fn read(
+    pub(crate) async fn read(
         root: &Seed<Root>,
         within: &Within,
         locket: Option<&Name>,
@@ -224,8 +207,8 @@ impl Prepared {
 }
 
 /// The state of the locket that a deploy reads before planning: the running declaration, the
-/// serial each responding host has stored, each host's latest status, and whether an attempt at
-/// the running serial was rejected.
+/// serial each responding host has stored, each host's latest status and switch, and whether an
+/// attempt at the running serial was rejected.
 #[derive(Debug)]
 pub(crate) struct Observed {
     /// The running declaration; `None` before the locket's first deploy.
@@ -234,6 +217,8 @@ pub(crate) struct Observed {
     pub(crate) serials: BTreeMap<Name, Option<u64>>,
     /// Each host's latest status in the database.
     pub(crate) statuses: BTreeMap<Name, Status>,
+    /// Each host's latest switch in the database.
+    pub(crate) switches: BTreeMap<Name, Switch>,
     /// Whether the database records a rejected attempt at the running declaration's serial: a build
     /// of a store path that a host has, or a host's switch.
     pub(crate) rejected: bool,
@@ -248,24 +233,26 @@ impl Observed {
     ///
     /// Returns the errors of [`Operator::running`], and [`Refusal::Unreachable`] if the database
     /// does not respond.
-    async fn read(operator: &Operator<'_>, local: &Local) -> Result<Observed> {
+    pub(crate) async fn read(operator: &Operator<'_>, local: &Local) -> Result<Observed> {
         let (running, serials) = operator.running(local).await?;
         let read = running
             .as_ref()
             .filter(|running| running.published.is_some());
-        let (statuses, rejected) = match read {
+        let (statuses, switches, rejected) = match read {
             Some(running) => {
                 let tables = reached(Tables::read(&local.database()))
                     .await
                     .map_err(Refusal::Unreachable)?;
-                (tables.statuses(), tables.rejected(&running.declaration))
+                let rejected = tables.rejected(&running.declaration);
+                (tables.statuses(), tables.switches(), rejected)
             }
-            None => (BTreeMap::new(), false),
+            None => (BTreeMap::new(), BTreeMap::new(), false),
         };
         Ok(Observed {
             running,
             serials,
             statuses,
+            switches,
             rejected,
         })
     }
@@ -520,21 +507,9 @@ impl Deploy<'_> {
             Some(published) => operator::after(&id, current, published)?,
             None => read().await?,
         };
-        let database = self.local.database();
         while let Some(at) = expected {
-            let put = || {
-                let body = Bytes::from(current.signed.body.clone());
-                Put {
-                    topic: Envelope::TOPIC,
-                    key: None,
-                    value: Some(schema::encode(&current.signed.envelope)),
-                    body: Some(stream::iter([Ok(body)]).boxed()),
-                    expected: Some(at),
-                }
-            };
-            let appended = || database.append(vec![put()]);
-            match retried(REACH, database::Error::is_transient, appended).await {
-                Ok(Ok(_)) => return Ok(Outcome::Published(current.declaration.serial)),
+            match operator::publish(self.local, &current.signed, at).await {
+                Ok(Ok(())) => return Ok(Outcome::Published(current.declaration.serial)),
                 Ok(Err(_)) => expected = read().await?,
                 Err(error) if error.is_transient() => {
                     return Err(Refusal::Unreachable(error).into());
@@ -737,6 +712,17 @@ fn signs(plan: &Plan, observed: &Observed) -> bool {
     plan.declares() || again(plan, observed).is_some()
 }
 
+/// Returns `plan` as a person reads it, with a note if the running declaration, which it does not
+/// change, is signed again.
+pub(crate) fn shown(plan: &Plan, observed: &Observed) -> String {
+    let again = again(plan, observed).map(|again| {
+        let serial = plan.declaration.serial;
+        let text = format!("{again}; signing the declaration again as serial {serial}");
+        format!("{}\n", Line::note(text))
+    });
+    format!("{plan}{}", again.unwrap_or_default())
+}
+
 /// Returns why the running declaration, which `plan` does not change, is signed again as the next
 /// serial, or `None` if it is not. A host's attempt at a serial is the one the database records,
 /// so each host attempts a new serial where those records do not say what it runs:
@@ -917,6 +903,7 @@ mod tests {
                 published: None,
             }),
             statuses: BTreeMap::new(),
+            switches: BTreeMap::new(),
             rejected: false,
         }
     }

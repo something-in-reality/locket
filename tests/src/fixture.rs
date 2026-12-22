@@ -109,6 +109,16 @@ pub fn kernel(host: Name) -> Placement {
     }
 }
 
+/// Returns `locket diff`.
+#[must_use]
+pub fn diff() -> Verb {
+    Verb::Diff {
+        locket: None,
+        expect: None,
+        offline: false,
+    }
+}
+
 /// Returns `locket deploy --yes`.
 #[must_use]
 pub fn deploy() -> Verb {

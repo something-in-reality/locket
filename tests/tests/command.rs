@@ -18,8 +18,8 @@ use schema::{Event as _, Hostname, Name};
 use serde_json::{Value, json};
 use tests::vendors::{OWNER, PROJECT, Vendor as _};
 use tests::{
-    Exit, HOSTS, Op, Refusal, Sim, VM, Verb, app, deploy, each_seed, expect, guested, installed,
-    kernel, locket,
+    Exit, HOSTS, Op, Refusal, Sim, VM, Verb, app, deploy, diff, each_seed, expect, guested,
+    installed, kernel, locket,
 };
 
 /// The twenty minutes of the design, the command's `QUIET`: a deploy in which no host changes for
@@ -133,7 +133,7 @@ fn nothing_outside_the_locket_changes_before_consent() {
     each_seed(async || {
         let sim = unconsented().await;
         let started = outside(&sim).await;
-        let diff = sim.run(Verb::Diff { locket: None }).await;
+        let diff = sim.run(diff()).await;
         assert_matches!(diff.exit, Ok(Exit::Converged));
         tokio::time::sleep(Duration::from_secs(60)).await;
         assert_eq!(outside(&sim).await, started);
@@ -311,7 +311,7 @@ fn a_diff_runs_beside_a_deploy() {
         let diffed = async {
             sim.until(async || (sim.declaration().serial > serial).then_some(()))
                 .await;
-            let diffed = sim.run(Verb::Diff { locket: None }).await;
+            let diffed = sim.run(diff()).await;
             sim.nix().release();
             diffed
         };
@@ -402,7 +402,7 @@ fn the_command_learns_from_the_hosts_a_declaration_handed_to_them_alone() {
 fn the_plan_shows_every_grant_and_each_providers_changes() {
     each_seed(async || {
         let sim = Sim::builder(locket()).undeclared().start().await;
-        let shown = sim.run(Verb::Diff { locket: None }).await;
+        let shown = sim.run(diff()).await;
         assert_matches!(shown.exit, Ok(Exit::Converged));
         expect![[r#"
             warning: `nix` is granted `unsafe`: it can do anything its hosts can
@@ -446,6 +446,12 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             + build system for cloud: /nix/store/3j66va3v1jai8v16s7jh0hr3y56ryh5m-system-cloud-1.drv on aarch64-linux
             + build system for guest: /nix/store/3ld4qmacqz88jyindxdp4pz1w3smmhl6-system-guest-1.drv on aarch64-linux
             + build system for laptop: /nix/store/pc38ikzx72b0vzymvh9f7qv9nxpca5q1-system-laptop-1.drv on aarch64-darwin
+            ~ cloud switches to /nix/store/kp4aprva622n91mjpqfanb6d32wamv47-system-cloud-1, if it builds and activates
+            ~ guest switches to /nix/store/nfw3nlqnlqmlr2mmlb6zmlm85pczig53-system-guest-1, if it builds and activates
+            ~ laptop switches to /nix/store/z7asrw9nsykr0jl7ahp73ii7pkv8h4bl-system-laptop-1, if it builds and activates
+            + certificate for example.org, if the CA issues it
+            note: `site` is not built on this machine: the diff does not run its code
+                Finished diff in 0.00s
         "#]]
         .assert_eq(&shown.text);
     });

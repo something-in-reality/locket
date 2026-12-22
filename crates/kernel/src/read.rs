@@ -63,3 +63,36 @@ impl Reads {
         Ok(HttpResponse::from_parts(parts, body.boxed_unsync()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use parking_lot::Mutex;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn the_response_to_a_get_is_passed_on_whole_and_no_other_is() {
+        let passed = Arc::new(Mutex::new(Vec::new()));
+        let reads = Reads({
+            let passed = Arc::clone(&passed);
+            Arc::new(move |read| passed.lock().push(read))
+        });
+        let provider = Name::from_static("provider");
+        let uri = Uri::from_static("https://api.example.org/things?page=2");
+        for method in [Method::GET, Method::POST, Method::DELETE] {
+            let body = Full::new(Bytes::from_static(b"[1]")).map_err(|never| match never {});
+            let response = HttpResponse::new(body.boxed_unsync());
+            let asked = (method, uri.clone());
+            let seen = reads.seen(&provider, asked, response).await;
+            let body = seen.expect("the response").into_body().collect().await;
+            assert_eq!(body.expect("the body").to_bytes(), "[1]");
+        }
+        let read = Read {
+            component: provider,
+            uri,
+            status: StatusCode::OK,
+            body: Bytes::from_static(b"[1]"),
+        };
+        assert_eq!(*passed.lock(), [read]);
+    }
+}
