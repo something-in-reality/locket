@@ -10,8 +10,8 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
-use schema::database::{Database as _, Expected, Position, Put, Record};
 use schema::TopicName;
+use schema::database::{Database as _, Expected, Position, Put, Record};
 use tokio::time::Instant;
 use tokio_util::task::AbortOnDropHandle;
 

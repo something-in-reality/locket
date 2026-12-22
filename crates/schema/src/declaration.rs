@@ -1,4 +1,4 @@
-//! `locket.declaration.v8`: the configuration of the whole system, signed by the locket's key.
+//! `locket.declaration.v1`: the configuration of the whole system, signed by the locket's key.
 //!
 //! A [`Declaration`] is the locket's file and the worlds, evaluated and built: every host, every
 //! component, every topic, and what each component may access. The `locket` command publishes it
@@ -34,7 +34,7 @@ use crate::{
 /// [`Envelope`] it seals. A change to the declaration's shape is a new format.
 pub const FORMAT: u32 = 2;
 
-/// What every version of locket reads of a declaration, the value of `locket.declaration.v8`
+/// What every version of locket reads of a declaration, the value of `locket.declaration.v1`
 /// whose body is the declaration: its serial, each host's system, the format of the body, the
 /// body's BLAKE3 hash, and the locket's key's signature of them. Its layout never changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
@@ -215,7 +215,7 @@ impl Envelope {
 }
 
 impl Event for Envelope {
-    const TOPIC: TopicName = TopicName::from_static("locket.declaration.v8");
+    const TOPIC: TopicName = TopicName::from_static("locket.declaration.v1");
     type Key = ();
 
     fn key(&self) {}
@@ -703,7 +703,7 @@ impl Declaration {
 const PERIOD: u64 = 30 * 24 * 60 * 60;
 
 /// The lifetime, in seconds, of a certificate issued by an ACME CA: ninety days.
-/// `locket.certificate.v4` keeps an event for this long.
+/// `locket.certificate.v1` keeps an event for this long.
 const LIFETIME: u64 = 90 * 24 * 60 * 60;
 
 /// One of locket's own topics: its retention, and the puts it takes.

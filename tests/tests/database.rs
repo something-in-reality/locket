@@ -23,9 +23,7 @@ use schema::kernel::{Status, host as reported};
 use schema::native;
 use schema::nix::{Build, BuildError, BuildStage, Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, HOSTNAME};
-use schema::{
-    Error, Event as _, Interface, Name, OPERATOR, Placement, Principal, Site, TopicName,
-};
+use schema::{Error, Event as _, Interface, Name, OPERATOR, Placement, Principal, Site, TopicName};
 use tests::guests::probe::bindings::test::probe::probe as guest;
 use tests::guests::probe::{Append, File as ReadFile};
 use tests::{Reached, Sim, app, each_seed, host, kernel, locket, placed, probing, with_apps};
@@ -219,8 +217,7 @@ fn a_topic_read_page_by_page_misses_and_repeats_no_event_while_hosts_stop() {
         assert_eq!(found(), acknowledged.counts);
         let read = read.lock().clone();
         assert!(
-            read.windows(2)
-                .all(|two| two[0].position < two[1].position),
+            read.windows(2).all(|two| two[0].position < two[1].position),
             "no event is repeated"
         );
     });
@@ -936,10 +933,7 @@ fn a_file_is_read_only_through_an_event_its_reader_may_read() {
         let position = attached(&sim, &probe, "a", OLD).await;
         let stranger = placed("stranger", CLOUD);
         assert_matches!(read(&sim, &stranger, position).await, Err(_));
-        let fileless = append(
-            &sim.operator().database(),
-            vec![note("b", Some(vec![1]))],
-        );
+        let fileless = append(&sim.operator().database(), vec![note("b", Some(vec![1]))]);
         let fileless = read(&sim, &probe, fileless.await.into()).await;
         assert_matches!(fileless, Err(Error::Reject(_)));
         let operator = sim.operator().database();

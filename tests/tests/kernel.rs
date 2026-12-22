@@ -594,7 +594,10 @@ fn a_component_that_ends_says_why_in_its_hosts_output_and_its_status() {
         let lines = lines(&sim, &GUEST, &run.component);
         let panicked = lines.iter().any(|line| line.contains("the run traps"));
         assert!(panicked, "{lines:?}");
-        assert!(lines.contains(&format!("instance ended: {ended}")), "{lines:?}");
+        assert!(
+            lines.contains(&format!("instance ended: {ended}")),
+            "{lines:?}"
+        );
     });
 }
 

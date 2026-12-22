@@ -282,14 +282,14 @@ mod tests {
         let called = |target: &Name, topic: &str| {
             let next = Next {
                 topic: topic.to_owned(),
-                key: Some("locket.status.v5".to_owned()),
+                key: Some("locket.status.v1".to_owned()),
                 start: Start::All,
             };
             let value = schema::encode(&next);
             admit(Some(&declaration), &kernel, target, &READ, name(&value))
         };
         let database = DATABASE_COMPONENT;
-        assert_matches!(called(&database, "locket.status.v5"), Ok(()));
+        assert_matches!(called(&database, "locket.status.v1"), Ok(()));
         let refused = called(&database, "locket.switch.v4").expect_err("not connected");
         assert_eq!(
             schema::Error::from(refused),
@@ -299,7 +299,7 @@ mod tests {
                     .to_owned()
             )
         );
-        let refused = called(&SITE, "locket.status.v5");
+        let refused = called(&SITE, "locket.status.v1");
         assert_matches!(&refused, Err(Refused::Denied { .. }));
         assert!(refused.is_err_and(|refused| !refused.is_transient()));
     }

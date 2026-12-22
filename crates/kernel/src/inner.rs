@@ -37,7 +37,6 @@ use crate::{Builder, Directories, Message, Output, Proc, web};
 /// A message whose value is the postcard encoding of the tuple of its values.
 type Raw = Message<Vec<u8>>;
 
-
 /// The identity of a kernel: the site its components act at, and the seeds of their keys. A
 /// host's kernel uses its host's credential; the operator's kernel uses the locket's key, and the
 /// seed of the operator's site derived from it.
@@ -230,9 +229,7 @@ impl Inner {
     /// # Errors
     ///
     /// Returns an error if the kernel's state directory cannot be created.
-    pub(crate) async fn start(
-        builder: Builder,
-    ) -> std::result::Result<Arc<Inner>, crate::Error> {
+    pub(crate) async fn start(builder: Builder) -> std::result::Result<Arc<Inner>, crate::Error> {
         let Builder {
             identity,
             operator,

@@ -69,9 +69,9 @@ mod bindings {
                 import locket:database/read@3.0.0;
                 import locket:database/write@3.0.0;
                 import locket:kernel/programs@3.0.0;
-                import locket:key/derive@1.0.0;
-                import locket:key/open@1.0.0;
-                import locket:key/token@1.0.0;
+                import locket:key/derive@3.0.0;
+                import locket:key/open@3.0.0;
+                import locket:key/token@3.0.0;
                 import locket:kernel/host@3.0.0;
                 import wasi:config/store@0.2.0-rc.1;
             }

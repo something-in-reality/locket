@@ -158,10 +158,7 @@ fn a_certificate_is_ordered_once_per_name_by_the_first_edge() {
             std::slice::from_ref(&certificate.chain)
         );
         let records = sim.records(&<Certificate as schema::Event>::TOPIC).await;
-        let authors: Vec<String> = records
-            .iter()
-            .map(|record| record.by.to_string())
-            .collect();
+        let authors: Vec<String> = records.iter().map(|record| record.by.to_string()).collect();
         assert_eq!(authors, ["component:edge@cloud"]);
     });
 }

@@ -197,7 +197,7 @@ pub(crate) struct Running {
     pub(crate) signed: Signed,
     /// The opened declaration.
     pub(crate) declaration: Declaration,
-    /// The newest event of `locket.declaration.v8` in the database when it was read, on which a
+    /// The newest event of `locket.declaration.v1` in the database when it was read, on which a
     /// publish is conditional ([`after`]); `None` if the database did not respond.
     pub(crate) published: Option<Published>,
 }
@@ -271,15 +271,13 @@ impl<'a> Operator<'a> {
         let bound = self.machine.kernels.bind(kernel).await;
         let builder = bound.context("failed to bind the endpoint")?;
         let reads = Arc::<Mutex<Vec<Read>>>::default();
-        let builder = builder
-            .release(&release.components)
-            .reads({
-                let reads = Arc::clone(&reads);
-                move |read| {
-                    let read = Read::new(read.uri.to_string(), read.status, &read.body);
-                    reads.lock().push(read);
-                }
-            });
+        let builder = builder.release(&release.components).reads({
+            let reads = Arc::clone(&reads);
+            move |read| {
+                let read = Read::new(read.uri.to_string(), read.status, &read.body);
+                reads.lock().push(read);
+            }
+        });
         let kernel = builder
             .start()
             .await
@@ -408,7 +406,7 @@ impl Local {
     }
 }
 
-/// The newest event of `locket.declaration.v8` in the database: the published declaration.
+/// The newest event of `locket.declaration.v1` in the database: the published declaration.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Published {
     /// The position of the newest event; `None` if the topic is empty.
@@ -417,7 +415,7 @@ pub(crate) struct Published {
     pub(crate) signed: Option<Signed>,
 }
 
-/// Returns the current newest event of `locket.declaration.v8`, with its file, read through
+/// Returns the current newest event of `locket.declaration.v1`, with its file, read through
 /// `local`'s database within [`REACH`].
 ///
 /// # Errors
@@ -446,7 +444,7 @@ pub(crate) async fn published(local: &Local) -> schema::Result<Published> {
     })
 }
 
-/// Appends the declaration `signed` to `locket.declaration.v8` through `local`'s database, if the
+/// Appends the declaration `signed` to `locket.declaration.v1` through `local`'s database, if the
 /// topic's newest event is as `expected`: its envelope as the value, and its body.
 ///
 /// # Errors
@@ -513,7 +511,7 @@ pub(crate) fn running(
     (running, serials.collect())
 }
 
-/// Returns the value `locket.declaration.v8` must have for `running` to be published, given
+/// Returns the value `locket.declaration.v1` must have for `running` to be published, given
 /// `published`, the newest event of the topic read earlier: if `running` supersedes the
 /// published declaration, that event's position, or absent for an empty topic. Returns `None` if
 /// the database already contains `running`, which is then published.

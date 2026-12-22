@@ -333,9 +333,9 @@ exactly what the newest signed declaration specifies.
   from members, and each member may hold a bounded number of connections. A component's request,
   a native component's included, is admitted by its connections. The operator's request is always
   admitted, and a declaration by its signature.
-- The kernel is itself a component: it reads `locket.declaration.v8`, serves `locket:kernel/host` (a
+- The kernel is itself a component: it reads `locket.declaration.v1`, serves `locket:kernel/host` (a
   declaration handed over, and the declarations it stores), and, on a host, publishes
-  `locket.status.v5`, through its connection to `database`, admitted like any component's requests.
+  `locket.status.v1`, through its connection to `database`, admitted like any component's requests.
   It knows the other native components only as
   `schema::native` lists them, which places `database` and gives it its world; `locketd`, the
   command and the tests register `database` by name.
@@ -393,12 +393,12 @@ before the copy began.
 
 | Topic | Key | Contents | Retention | Producer |
 |---|---|---|---|---|
-| `locket.declaration.v8` | none | The envelope, with the declaration as its file | Forever | The command |
+| `locket.declaration.v1` | none | The envelope, with the declaration as its file | Forever | The command |
 | `locket.build.v3` | A derivation | A build's serial, stage and outcome | A period | `nix` |
 | `locket.switch.v4` | A host | A switch's serial, stage and outcome | Forever | `nixos`, `nix-darwin` |
-| `locket.status.v5` | A host | What its kernel runs, and its addresses | Compacted | `kernel` |
+| `locket.status.v1` | A host | What its kernel runs, and its addresses | Compacted | `kernel` |
 | `locket.failure.v1` | A host and its unit | Why a unit failed, how many times since its last event, the last lines it wrote, and the place of its record in the host's journal | A period | `nixos` |
-| `locket.certificate.v4` | A hostname | Its certificate chain | A certificate's lifetime | `edge` on the first edge |
+| `locket.certificate.v1` | A hostname | Its certificate chain | A certificate's lifetime | `edge` on the first edge |
 
 ## Convergence
 

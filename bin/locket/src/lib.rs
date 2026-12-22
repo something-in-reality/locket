@@ -385,11 +385,7 @@ mod tests {
             let arguments = Arguments::try_parse_from(words).expect("a command line");
             arguments.verb.interruptible()
         };
-        let lines = [
-            "ssh cloud -- sleep 60",
-            "deploy --yes",
-            "status --watch",
-        ];
+        let lines = ["ssh cloud -- sleep 60", "deploy --yes", "status --watch"];
         assert_eq!(lines.map(interruptible), [false, true, true]);
     }
 

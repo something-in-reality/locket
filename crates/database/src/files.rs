@@ -280,7 +280,11 @@ mod tests {
             count(&files.kept)
         };
         assert_eq!([sweep(0), sweep(GRACE)], [2, 2]);
-        assert_eq!(keep(&files, b"unnamed"), unnamed, "an append names it again");
+        assert_eq!(
+            keep(&files, b"unnamed"),
+            unnamed,
+            "an append names it again"
+        );
         assert_eq!([sweep(GRACE + 1), sweep(2 * GRACE + 1)], [2, 2]);
         assert_eq!(sweep(2 * GRACE + 2), 1);
         assert_eq!(read(&files, named.hash), Some(Ok(b"named".to_vec())));

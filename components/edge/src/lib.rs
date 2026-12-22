@@ -11,7 +11,7 @@
 //! which connects to the port on its loopback address (`carry`).
 //!
 //! **Certificates.** The first edge of the declaration orders each hostname's certificate over
-//! ACME and publishes its chain on `locket.certificate.v4`; each key is derived from the locket's
+//! ACME and publishes its chain on `locket.certificate.v1`; each key is derived from the locket's
 //! key by the command and sealed to the hosts that use it, as the item `key:<hostname>`. Every
 //! instance follows the topic: an edge serves each chain whose key it holds, and the host whose
 //! modules serve a hostname writes its key and chain to files for them (`certificates`).
@@ -69,14 +69,14 @@ mod bindings {
             "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
             "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
             "locket:kernel/types@3.0.0": ::locket::types,
-            "locket:key/derive@1.0.0": ::locket::key::derive,
-            "locket:key/open@1.0.0": ::locket::key::open,
+            "locket:key/derive@3.0.0": ::locket::key::derive,
+            "locket:key/open@3.0.0": ::locket::key::open,
             "locket:database/types@3.0.0": ::locket::database::types,
             "locket:database/read@3.0.0": ::locket::database::read,
             "locket:database/write@3.0.0": ::locket::database::write,
             "locket:kernel/host@3.0.0": ::locket::host,
             "locket:kernel/apps@3.0.0": generate,
-            "locket:edge/edge@2.0.0": generate,
+            "locket:edge/edge@3.0.0": generate,
             "wasi:cli/run@0.3.2": generate,
             "wasi:http/client@0.3.2": generate,
         },

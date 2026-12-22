@@ -49,7 +49,10 @@ pub(crate) fn configured(
     })?;
     let class = buckets.storage_class.as_deref().unwrap_or(STANDARD);
     Ok(Stored {
-        name: format!("{project}-{}-{}-{}", locket.name, bucket.host.name, bucket.name),
+        name: format!(
+            "{project}-{}-{}-{}",
+            locket.name, bucket.host.name, bucket.name
+        ),
         location: buckets.location.to_ascii_uppercase(),
         class: class.to_ascii_uppercase(),
     })

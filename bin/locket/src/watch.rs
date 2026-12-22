@@ -8,14 +8,14 @@ use std::io::Write;
 use std::time::Duration;
 
 use anyhow::Result;
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use kernel::Database;
-use schema::database::{Followed, Record, Start, Topic};
+use schema::Name;
+use schema::database::{Followed, Record, Topic};
 use schema::declaration::{Built, Declaration};
 use schema::kernel::{State, Status};
 use schema::nix::{Build, BuildError, BuildStage, Stage, StorePath, Switch, SwitchError};
 use schema::service::Failure;
-use schema::Name;
 use tokio::time::Instant;
 
 use crate::Refusal;
@@ -584,13 +584,12 @@ async fn published(operator: &Operator<'_>) -> Result<(Local, Declaration)> {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
     use std::collections::{BTreeMap, BTreeSet};
     use std::time::Duration;
 
     use schema::kernel::{State, Status};
     use schema::nix::{Build, BuildError, BuildStage, Stage, Switch, SwitchError};
-    use schema::test::{CLOUD, GUEST, SITE};
+    use schema::test::{CLOUD, GUEST};
 
     use super::{Following, Phase, QUIET, verdict};
     use crate::Exit;

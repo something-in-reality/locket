@@ -1,4 +1,4 @@
-package locket:edge@2.0.0;
+package locket:edge@3.0.0;
 
 /// The requests between the instances of `edge`: a connection carried from the edge that accepted
 /// it to the edge of the host that serves it, or that the host software's proxy reaches the

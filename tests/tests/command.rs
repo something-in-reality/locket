@@ -415,16 +415,16 @@ fn the_plan_shows_every_connection_and_each_providers_changes() {
             + component shell: on cloud, guest, laptop
             + component site: on cloud
             + topic locket.build.v3: kept 30 days
-            + topic locket.certificate.v4: kept 90 days
-            + topic locket.declaration.v8: kept forever
+            + topic locket.certificate.v1: kept 90 days
+            + topic locket.declaration.v1: kept forever
             + topic locket.failure.v1: kept 30 days
-            + topic locket.status.v5: compacted to the newest event per key
+            + topic locket.status.v1: compacted to the newest event per key
             + topic locket.switch.v4: kept forever
             + builders: guest (aarch64-linux), laptop (aarch64-darwin)
             + database: cloud
             + edges: cloud
             + connections cloudflare: wasi:http/client of edge for api.cloudflare.com
-            + connections edge: locket:database/read of database for locket.certificate.v4; locket:database/write of database for locket.certificate.v4; locket:edge/edge of edge; locket:kernel/apps of kernel; locket:kernel/host of kernel; locket:key/derive of kernel for egress/*; locket:key/open of kernel for account-key, key:*; wasi:filesystem/preopens of kernel for /state; wasi:sockets/ip-name-lookup of kernel; wasi:sockets/types of kernel
+            + connections edge: locket:database/read of database for locket.certificate.v1; locket:database/write of database for locket.certificate.v1; locket:edge/edge of edge; locket:kernel/apps of kernel; locket:kernel/host of kernel; locket:key/derive of kernel for egress/*; locket:key/open of kernel for account-key, key:*; wasi:filesystem/preopens of kernel for /state; wasi:sockets/ip-name-lookup of kernel; wasi:sockets/types of kernel
             + connections google-cloud: wasi:http/client of edge for cloudresourcemanager.googleapis.com, compute.googleapis.com, iam.googleapis.com, oauth2.googleapis.com, storage.googleapis.com
             + connections nix: locket:database/read of database for locket.build.v3; locket:database/write of database for locket.build.v3; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/derive of kernel for nix-cache; locket:nix/peer of nix; wasi:filesystem/preopens of kernel for /
             + connections nix-darwin: locket:database/read of database for locket.switch.v4; locket:database/write of database for locket.switch.v4; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/open of kernel for secrets; locket:key/token of kernel; locket:nix/cache of nix; wasi:filesystem/preopens of kernel for /
@@ -505,7 +505,8 @@ fn kept_on_a_guest() -> Locket {
 }
 
 #[test]
-fn a_first_deploy_is_refused_before_anything_changes_while_the_databases_host_is_an_uncreated_guest() {
+fn a_first_deploy_is_refused_before_anything_changes_while_the_databases_host_is_an_uncreated_guest()
+ {
     each_seed(async || {
         let sim = Sim::builder(kept_on_a_guest()).undeclared().start().await;
         let shown = sim.run(deploy()).await;

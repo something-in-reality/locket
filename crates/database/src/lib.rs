@@ -593,12 +593,20 @@ mod tests {
                 })
             });
             let copies: Vec<_> = copies.collect();
-            let ended: Vec<_> = copies.into_iter().map(thread::ScopedJoinHandle::join).collect();
+            let ended: Vec<_> = copies
+                .into_iter()
+                .map(thread::ScopedJoinHandle::join)
+                .collect();
             copied.store(true, Ordering::Relaxed);
             ended
         });
-        let replaced = replaced.into_iter().map(|copy| copy.expect("the copy is whole"));
+        let replaced = replaced
+            .into_iter()
+            .map(|copy| copy.expect("the copy is whole"));
         let replaced = replaced.filter(|replaced| *replaced).count();
-        assert!(replaced > 0, "the events are written again while a copy reads them");
+        assert!(
+            replaced > 0,
+            "the events are written again while a copy reads them"
+        );
     }
 }

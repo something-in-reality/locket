@@ -14,7 +14,7 @@ use crate::ParseError;
 /// The maximum length of a topic, in bytes.
 const MAX_TOPIC: usize = 228;
 
-/// A topic: `<namespace>.<name>.v<major>`, such as `locket.status.v5`, in at most 228 bytes. The
+/// A topic: `<namespace>.<name>.v<major>`, such as `locket.status.v1`, in at most 228 bytes. The
 /// major version names the shape of the topic's events, so a changed shape is a new topic.
 ///
 /// The namespace and the name are each a label: words of lowercase letters and digits, each
@@ -27,9 +27,9 @@ const MAX_TOPIC: usize = 228;
 /// ```
 /// use schema::TopicName;
 ///
-/// const STATUS: TopicName = TopicName::from_static("locket.status.v5");
-/// assert_eq!("locket.status.v5".parse::<TopicName>()?, STATUS);
-/// for refused in ["", "locket.status", "Locket.status.v5", "locket.-status.v5", "locket:status@5"] {
+/// const STATUS: TopicName = TopicName::from_static("locket.status.v1");
+/// assert_eq!("locket.status.v1".parse::<TopicName>()?, STATUS);
+/// for refused in ["", "locket.status", "Locket.status.v1", "locket.-status.v1", "locket:status@1"] {
 ///     assert!(refused.parse::<TopicName>().is_err(), "{refused}");
 /// }
 /// # Ok::<(), schema::Error>(())
@@ -116,7 +116,7 @@ identity::text!(
 );
 
 impl TopicName {
-    /// Returns the topic's namespace, such as `locket` for `locket.status.v5`.
+    /// Returns the topic's namespace, such as `locket` for `locket.status.v1`.
     #[must_use]
     pub fn namespace(&self) -> &str {
         (self.0.split_once('.')).map_or(&self.0, |(namespace, _)| namespace)
@@ -188,7 +188,7 @@ mod tests {
         let longest = format!("locket.{}.v1", "a".repeat(MAX_TOPIC - "locket..v1".len()));
         let long = format!("{longest}0");
         for name in [
-            "locket.status.v4",
+            "locket.status.v1",
             "locket.build.v0",
             "verify.proof-request.v10",
             longest.as_str(),

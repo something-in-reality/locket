@@ -111,7 +111,7 @@ pub struct Status {
 }
 
 impl Event for Status {
-    const TOPIC: TopicName = TopicName::from_static("locket.status.v5");
+    const TOPIC: TopicName = TopicName::from_static("locket.status.v1");
     type Key = Name;
 
     fn key(&self) -> Name {

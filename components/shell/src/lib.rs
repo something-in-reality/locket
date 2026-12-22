@@ -214,7 +214,7 @@ mod bindings {
             "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
             "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
             "locket:kernel/types@3.0.0": ::locket::types,
-            "locket:key/derive@1.0.0": ::locket::key::derive,
+            "locket:key/derive@3.0.0": ::locket::key::derive,
             "locket:kernel/programs@3.0.0": ::locket::programs,
             "wasi:cli/run@0.3.2": generate,
             "locket:shell/shell@2.0.0": generate,

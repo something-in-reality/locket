@@ -77,7 +77,7 @@ interface probe {
     /// collected to its end by its `Contents`: its bytes, or how they ended.
     file: async func(topic: string, position: u64) -> result<result<list<u8>, error>, error>;
 
-    /// The table the crate `locket` folds of the pages of `locket.certificate.v4`, through
+    /// The table the crate `locket` folds of the pages of `locket.certificate.v1`, through
     /// `locket:database`, once it is at `position`: each key that has a value, the position of its
     /// newest event, and the event as postcard.
     fold: async func(position: u64) -> result<list<tuple<string, u64, list<u8>>>, error>;
@@ -94,9 +94,9 @@ world guest {
     import wasi:sockets/ip-name-lookup@0.3.2;
     import wasi:http/client@0.3.2;
     import wasi:config/store@0.2.0-rc.1;
-    import locket:key/derive@1.0.0;
-    import locket:key/open@1.0.0;
-    import locket:key/token@1.0.0;
+    import locket:key/derive@3.0.0;
+    import locket:key/open@3.0.0;
+    import locket:key/token@3.0.0;
     import locket:database/read@3.0.0;
     import locket:database/write@3.0.0;
 

@@ -852,7 +852,7 @@ impl Client {
         Topic::from(self.database())
     }
 
-    /// Publishes the declaration that `declare` hands over on `locket.declaration.v8`: its
+    /// Publishes the declaration that `declare` hands over on `locket.declaration.v1`: its
     /// envelope as the event's value, and its body as the event's file. Returns the event's position.
     ///
     /// # Errors
@@ -1331,7 +1331,9 @@ impl Sim {
     /// Returns what `topic` holds from `start`, as the operator reads it.
     async fn held(&self, topic: &TopicName, start: Start) -> schema::Result<Vec<Record>> {
         let database = self.operator().database();
-        Pages::new(database, topic.clone(), None, start).held().await
+        Pages::new(database, topic.clone(), None, start)
+            .held()
+            .await
     }
 
     /// Returns what `topic` holds from `start`, as [`Sim::held`] does.
@@ -1341,8 +1343,7 @@ impl Sim {
     /// Panics if the database refuses the operator, or if [`WAIT`] passes first.
     async fn stored(&self, topic: &TopicName, start: Start) -> Vec<Record> {
         let read = tokio::time::timeout(WAIT, self.held(topic, start)).await;
-        let read =
-            read.unwrap_or_else(|_| panic!("no database answers within {WAIT:?}\n{self:?}"));
+        let read = read.unwrap_or_else(|_| panic!("no database answers within {WAIT:?}\n{self:?}"));
         read.expect("the database admits the operator")
     }
 

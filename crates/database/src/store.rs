@@ -761,7 +761,10 @@ mod tests {
             start = Start::After(page.next);
         }
         let fourth = Position::from(u64::from(large) + 3);
-        assert_eq!(pages, [(small, 256, false), (large, 3, false), (fourth, 1, true)]);
+        assert_eq!(
+            pages,
+            [(small, 256, false), (large, 3, false), (fourth, 1, true)]
+        );
     }
 
     #[test]
@@ -841,7 +844,11 @@ mod tests {
             damaged[at] ^= 0x01;
             fs::write(&path, damaged).expect("written");
             let opened = Store::open(directory.path(), 1000);
-            assert_matches!(opened, Err(Error::Unreadable(Unreadable::Damaged(_))), "{at}");
+            assert_matches!(
+                opened,
+                Err(Error::Unreadable(Unreadable::Damaged(_))),
+                "{at}"
+            );
         }
     }
 
@@ -917,7 +924,11 @@ mod tests {
     fn a_file_mostly_of_deleted_events_is_written_again_without_them() {
         let directory = tempfile::tempdir().expect("a directory");
         let store = Store::open(directory.path(), 0).expect("the store opens");
-        let size = || fs::metadata(directory.path().join("events")).expect("the file").len();
+        let size = || {
+            fs::metadata(directory.path().join("events"))
+                .expect("the file")
+                .len()
+        };
         for value in 0..8 {
             let large = vec![value; 1 << 19];
             assert_matches!(append(&store, vec![note("a", large)]), Ok(Ok(_)));

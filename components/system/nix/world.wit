@@ -15,7 +15,7 @@ world nix {
     import locket:database/write@3.0.0;
     import locket:kernel/host@3.0.0;
     import locket:kernel/programs@3.0.0;
-    import locket:key/derive@1.0.0;
+    import locket:key/derive@3.0.0;
     import locket:nix/peer@4.1.0;
 
     export wasi:cli/run@0.3.2;
