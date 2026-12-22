@@ -118,10 +118,11 @@ nix checks it, and nothing of ours signs or parses a path.
 So facts go through the database, and bytes move by a call.
 
 The database runs on one host, which keeps its events and files on its own disk. It has no replica and no
-bucket. Its host's backup, taken every hour, is the second copy, and restoring it on another host is how
-the database moves. The backup copies the directory while the database writes to it: the events are one
-file that only grows, or is replaced whole, so a copy of it opens with every event it had when the copy
-began.
+bucket. Its host's backup, taken every hour, is the second copy, and is restored on the machine that
+takes a lost host's name. A deploy that names another host for the database is refused.
+
+The backup copies the directory while the database writes to it: the events are one file that only
+grows, or is replaced whole, so a copy of it opens with every event it had when the copy began.
 
 A line that a program writes to its log is not a fact. It stays on its host: a component's goes to
 `locketd`'s own output, and a NixOS service's to the journal, which `locket run` reads. A failure is a
