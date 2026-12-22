@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use cli::Ran;
 use futures::future::{BoxFuture, FutureExt as _};
 use identity::{EndpointId, SecretKey};
 use schema::certificate::Certificate;
@@ -697,6 +698,15 @@ impl World {
         self.start(host).await;
     }
 
+    /// Makes the first files of `host`. Returns their directory, and what the command says.
+    pub(crate) async fn first_files(&self, host: &str) -> (PathBuf, Ran) {
+        let first = self.directory.path().join("first").join(host);
+        drop(std::fs::remove_dir_all(&first));
+        let written = self.command.credential(host, &first).await;
+        assert_eq!(written.code, 0, "the first files of `{host}`: {written:?}");
+        (first, written)
+    }
+
     /// Writes the first files of `host` to its empty disk, as a person who installs it does, and
     /// turns it on.
     async fn install(&self, host: &str) {
@@ -705,10 +715,7 @@ impl World {
             ..self.files()
         };
         self.first.borrow_mut().insert(host.to_owned(), written);
-        let first = self.directory.path().join("first").join(host);
-        drop(std::fs::remove_dir_all(&first));
-        let written = self.command.credential(host, &first).await;
-        assert_eq!(written.code, 0, "the first files of `{host}`: {written:?}");
+        let (first, _) = self.first_files(host).await;
         let state = self.hosts.directories(&name(host)).state.join("kernel");
         std::fs::create_dir_all(&state).expect("a directory");
         let copied = std::fs::copy(first.join("declarations"), state.join("declarations"));

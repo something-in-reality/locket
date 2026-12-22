@@ -18,11 +18,11 @@ use std::path::Path;
 use anyhow::{Context as _, Result, bail};
 use identity::{Credential, Host, Id, Root, Seed};
 use manifest::{Class, SecretName};
-use schema::declaration::Envelope;
+use schema::declaration::{Declaration, Envelope};
 use schema::{Name, native};
 use zeroize::Zeroizing;
 
-use crate::change::Evaluated;
+use crate::change::{Evaluated, changes};
 use crate::line::Line;
 use crate::{Exit, Machine, Refusal, files};
 
@@ -86,7 +86,8 @@ pub(crate) fn ensure(machine: &Machine) -> Result<()> {
 /// [`CREDENTIAL`], and the files' declaration signed with the locket's key, [`DECLARATIONS`], as a
 /// kernel stores it. The declaration is the locket's first, of serial 1, and the same files make the
 /// same bytes for each host. Only their owner can read the two files. Writes a note of where a person
-/// installs them.
+/// installs them, and one where this machine runs something else than the files say, which the host
+/// begins with until another hands it that.
 ///
 /// # Errors
 ///
@@ -139,7 +140,25 @@ pub(crate) async fn credential(
         native::KERNEL,
     );
     writeln!(machine.terminal.err(), "{line}\n{}", Line::note(installed))?;
+    if let Some(running) = running(machine).await {
+        let deployed = evaluated.declare(Some(&root), Some(&running));
+        let (deployed, _) = deployed.map_err(Refusal::Manifest)?;
+        if !changes(&running, &deployed).is_empty() {
+            let text = format!(
+                "the files differ from what this machine runs, and {host} begins with them until \
+                 another host answers it"
+            );
+            writeln!(machine.terminal.err(), "{}", Line::note(text))?;
+        }
+    }
     Ok(Exit::Converged)
+}
+
+/// Returns the declaration that `machine` runs, or `None` where it is no host, or runs one that this
+/// version does not read.
+async fn running(machine: &Machine) -> Option<Declaration> {
+    let declared = machine.locketd().declared(None).await.ok()?;
+    declared.first()?.read().ok()
 }
 
 /// Writes the secret `name` that the key of `machine` derives for `host` to the terminal's output, and a

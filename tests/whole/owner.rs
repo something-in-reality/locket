@@ -85,6 +85,26 @@ fn a_deploy_that_is_interrupted_is_finished_by_the_next() {
 }
 
 #[test]
+fn first_files_that_differ_from_what_runs_are_said_to() {
+    let guarantee = "first_files_that_differ_from_what_runs_are_said_to";
+    live(Files::new(), async |life| {
+        deploys(life, 0).await?;
+        for differ in [false, true] {
+            let (_, written) = life.world.first_files(VM).await;
+            if written
+                .err
+                .contains("the files differ from what this machine runs")
+                != differ
+            {
+                return Err(broken(guarantee, format!("{differ}: {written:?}")));
+            }
+            life.world.edit(|files| files.host(VM).revision = 2).await;
+        }
+        Ok(())
+    });
+}
+
+#[test]
 fn the_lockets_key_opens_every_host_whatever_it_runs() {
     let guarantee = "the_lockets_key_opens_every_host_whatever_it_runs";
     live(Files::new(), async |life| {
