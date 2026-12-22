@@ -1,8 +1,9 @@
-//! A failed service of a host's own system, as an event.
+//! A failed service of a host's own system, as an event, and that it runs again.
 //!
 //! systemd writes a structured record to the journal each time a unit fails, with the message id
-//! [`MESSAGE`]. The component `nixos` reads those records and publishes the newest of each unit as
-//! a [`Failure`], with the record's cursor, after which it reads on.
+//! [`MESSAGE`], and each time one starts, with [`STARTED`]. The component `nixos` reads the failures
+//! and publishes the newest of each unit as a [`Failure`], and a last one with the result
+//! [`SUCCESS`] once the unit has started again.
 
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
@@ -12,7 +13,14 @@ use crate::{Event, Name, TopicName};
 /// The id of the journal record that systemd writes for a unit that failed.
 pub const MESSAGE: &str = "d9b373ed55a64feb8242e02dbe79a49c";
 
-/// A unit of a host's system failed.
+/// The id of the journal record that systemd writes for a unit that has started, and for one that runs
+/// to its end, that it has.
+pub const STARTED: &str = "39f53479d3a045ac8e11786248231fbf";
+
+/// systemd's word for the result of a unit that did not fail.
+pub const SUCCESS: &str = "success";
+
+/// What systemd last said of a unit of a host's system that failed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]
 pub struct Failure {
@@ -20,14 +28,23 @@ pub struct Failure {
     pub host: Name,
     /// The unit, such as `postgresql.service`.
     pub unit: String,
-    /// systemd's word for why, such as `exit-code`, `timeout` or `oom-kill`.
+    /// systemd's word for why, such as `exit-code`, `timeout` or `oom-kill`, or [`SUCCESS`] once the
+    /// unit has started again.
     pub result: String,
     /// How many times it has failed since the failure before this one.
     pub times: u32,
-    /// The last lines that this run of the unit wrote.
+    /// The last lines that the run that failed wrote.
     pub lines: String,
-    /// The record's place in the host's journal.
+    /// The place in the host's journal of the newest failure that is published.
     pub cursor: String,
+}
+
+impl Failure {
+    /// Returns whether the unit has started again, and not failed since.
+    #[must_use]
+    pub fn recovered(&self) -> bool {
+        self.result == SUCCESS
+    }
 }
 
 impl Event for Failure {

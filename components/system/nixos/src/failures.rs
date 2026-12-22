@@ -8,15 +8,19 @@
 //! cursor of its record, so a component that starts again continues after the newest cursor its
 //! host has published, and one that has published none starts at the host's boot.
 //!
+//! A unit that failed in an earlier period, has started since and did not fail in this one runs again,
+//! which is published once.
+//!
 //! A login's unit fails where the program that its user runs does, which is no failure of the host's.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::time::Duration;
 
+use locket::schema::database::Position;
 use locket::schema::nix::tail;
 use locket::schema::programs::LOGIN;
-use locket::schema::service::{Failure, MESSAGE};
+use locket::schema::service::{Failure, MESSAGE, STARTED, SUCCESS};
 use locket::schema::{Name, Report, setting::HOST};
 use locket::{Command, Process, Topic, setting, sleep};
 use serde::Deserialize;
@@ -64,7 +68,8 @@ pub(crate) async fn publishing() -> Infallible {
 }
 
 /// Publishes each unit's failure after the newest that the host has published, in the order of
-/// their records, so that the newest event always has the newest cursor.
+/// their records, so that the newest event always has the newest cursor, and then each unit that
+/// runs again.
 ///
 /// # Errors
 ///
@@ -73,13 +78,17 @@ async fn publish() -> Result<()> {
     let host: Name = setting(HOST)?;
     let topic = Topic::<Failure>::new();
     let published = topic.follow().await?;
-    let newest = (published.table().iter())
-        .filter_map(|(_, event)| Some((event.position, event.value.as_ref()?)))
+    let mut known: Vec<(Position, Failure)> = (published.table().iter())
+        .filter_map(|(_, event)| Some((event.position, event.value.clone()?)))
         .filter(|(_, failure)| failure.host == host)
-        .max_by_key(|(position, _)| *position);
-    let cursor = newest.map(|(_, failure)| failure.cursor.as_str());
-    let read = Process::output(records(cursor)).await?;
-    for Failed { record, times } in failed(&String::from_utf8_lossy(&read)) {
+        .collect();
+    known.sort_by_key(|(position, _)| *position);
+    let mut cursor = known.last().map(|(_, failure)| failure.cursor.clone());
+    let read = Process::output(records(cursor.as_deref())).await?;
+    let failed = failed(&String::from_utf8_lossy(&read));
+    let again = |failure: &Failure| failed.iter().any(|new| new.record.unit == failure.unit);
+    known.retain(|(_, failure)| !failure.recovered() && !again(failure));
+    for Failed { record, times } in failed {
         let lines = Process::output(lines(&record.invocation)).await?;
         let failure = Failure {
             host: host.clone(),
@@ -90,6 +99,20 @@ async fn publish() -> Result<()> {
             cursor: record.cursor,
         };
         topic.set(&failure).await?;
+        cursor = Some(failure.cursor);
+    }
+    for (_, failure) in known {
+        if Process::output(started(&failure)).await?.is_empty() {
+            continue;
+        }
+        let recovered = Failure {
+            result: SUCCESS.to_owned(),
+            times: 0,
+            lines: String::new(),
+            cursor: cursor.clone().unwrap_or(failure.cursor),
+            ..failure
+        };
+        topic.set(&recovered).await?;
     }
     Ok(())
 }
@@ -111,6 +134,21 @@ fn records(cursor: Option<&str>) -> Command {
         &from,
         "_PID=1",
         &message,
+    ];
+    Command::new(JOURNALCTL, options)
+}
+
+/// Returns the command that prints a line if the unit of `failure` has started since it failed, and
+/// nothing otherwise.
+fn started(failure: &Failure) -> Command {
+    let options = [
+        "--quiet".to_owned(),
+        "--output=cat".to_owned(),
+        "--lines=1".to_owned(),
+        format!("--after-cursor={}", failure.cursor),
+        "_PID=1".to_owned(),
+        format!("MESSAGE_ID={STARTED}"),
+        format!("UNIT={}", failure.unit),
     ];
     Command::new(JOURNALCTL, options)
 }

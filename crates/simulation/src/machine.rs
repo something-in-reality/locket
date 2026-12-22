@@ -25,6 +25,7 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use schema::Name;
 use schema::nix::StorePath;
+use schema::service::STARTED;
 use tokio_util::task::AbortOnDropHandle;
 
 use crate::clock::Paused;
@@ -158,14 +159,12 @@ enum Activation {
     Failed,
 }
 
-/// The failure of a unit of the machine, as its journal keeps it.
+/// What systemd says of a unit of the machine, as its journal keeps it.
 #[derive(Debug)]
-struct UnitFailure {
+struct Entry {
     unit: String,
-    /// systemd's word for why.
-    result: String,
-    /// What the run that failed wrote.
-    lines: String,
+    /// Why it failed, in systemd's word, and what the run that failed wrote, or `None` if it started.
+    failed: Option<(String, String)>,
 }
 
 /// What systemd-boot's count says of a boot entry.
@@ -213,8 +212,8 @@ struct Inner {
     /// The clock that times each activation.
     clock: Paused,
     ops: Vec<Op>,
-    /// The failures of the machine's units, in order.
-    failures: Vec<UnitFailure>,
+    /// What systemd says of the machine's units, in order.
+    journal: Vec<Entry>,
     /// Each system activated, with the time of the wall clock at which it was activated.
     activations: Vec<(Duration, StorePath)>,
 }
@@ -278,7 +277,7 @@ impl Machine {
             nixos,
             clock,
             ops: Vec::new(),
-            failures: Vec::new(),
+            journal: Vec::new(),
             activations: Vec::new(),
         };
         Machine {
@@ -315,10 +314,17 @@ impl Machine {
 
     /// Fails `unit` once, with systemd's word `result`, after it wrote `lines`.
     pub fn fail_unit(&self, unit: &str, result: &str, lines: &str) {
-        self.inner.lock().failures.push(UnitFailure {
+        self.inner.lock().journal.push(Entry {
             unit: unit.to_owned(),
-            result: result.to_owned(),
-            lines: lines.to_owned(),
+            failed: Some((result.to_owned(), lines.to_owned())),
+        });
+    }
+
+    /// Starts `unit`.
+    pub fn start_unit(&self, unit: &str) {
+        self.inner.lock().journal.push(Entry {
+            unit: unit.to_owned(),
+            failed: None,
         });
     }
 
@@ -535,7 +541,7 @@ impl Machine {
                 Output::ok(format!("{assessment}\n"))
             }
             ("systemd-run", _) => self.transient(&mut inner, words)?,
-            ("journalctl", words) => journal(&inner.failures, words),
+            ("journalctl", words) => journal(&inner.journal, words),
             ("launchctl", ["kickstart", JOB]) => {
                 if inner.failing {
                     written(&root.join(LOGS).join(OUTPUT))?;
@@ -668,14 +674,15 @@ impl Machine {
     }
 }
 
-/// Prints what `journalctl` does of `failures`, the failures of the machine's units in order: the
-/// lines of one run, where `words` select a run, and otherwise systemd's records of the failures
-/// after the cursor, which is a failure's place, or of them all.
-fn journal(failures: &[UnitFailure], words: &[&str]) -> Output {
+/// Prints what `journalctl` does of `entries`, in order: the lines of one run, where `words` select a
+/// run, and otherwise systemd's records of the units that started, or of those that failed, or of the
+/// one unit that `words` select, after the cursor, which is an entry's place, or from the first.
+fn journal(entries: &[Entry], words: &[&str]) -> Output {
     let value = |name: &str| words.iter().find_map(|word| word.strip_prefix(name));
     if let Some(run) = value("_SYSTEMD_INVOCATION_ID=") {
-        let failure = run.parse().ok().and_then(|at: usize| failures.get(at));
-        return Output::ok(failure.map_or_else(String::new, |failure| failure.lines.clone()));
+        let entry = run.parse().ok().and_then(|at: usize| entries.get(at));
+        let failed = entry.and_then(|entry| entry.failed.clone());
+        return Output::ok(failed.map_or_else(String::new, |(_, lines)| lines));
     }
     let after = value("--after-cursor=").map(|cursor| cursor.parse::<usize>());
     let from = match after {
@@ -683,11 +690,15 @@ fn journal(failures: &[UnitFailure], words: &[&str]) -> Output {
         Some(Err(_)) => return Output::failed("Failed to seek to cursor: Invalid argument", 1),
         None => 0,
     };
-    let records = failures.iter().enumerate().skip(from).map(|(at, failure)| {
+    let (started, unit) = (value("MESSAGE_ID=") == Some(STARTED), value("UNIT="));
+    let selected = entries.iter().enumerate().skip(from).filter(|(_, entry)| {
+        entry.failed.is_none() == started && unit.is_none_or(|unit| unit == entry.unit)
+    });
+    let records = selected.map(|(at, entry)| {
         let record = serde_json::json!({
             "__CURSOR": at.to_string(),
-            "UNIT": failure.unit,
-            "UNIT_RESULT": failure.result,
+            "UNIT": entry.unit,
+            "UNIT_RESULT": entry.failed.as_ref().map(|(result, _)| result),
             "INVOCATION_ID": at.to_string(),
         });
         format!("{record}\n")

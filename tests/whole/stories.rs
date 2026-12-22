@@ -483,13 +483,13 @@ fn a_user_leaves() {
 }
 
 #[test]
-fn a_service_fails_and_so_does_what_a_user_runs() {
+fn a_service_fails_and_runs_again_and_a_user_mistypes() {
     live(Files::new(), async |life| {
         deploys(life, 0).await?;
         let units = async || {
             let log = life.world.command.log(LAPTOP).await.out;
             let units = log.lines().filter(|line| line.contains(".service"));
-            let told = units.map(|line| line[TIME..].to_owned());
+            let told = units.map(|line| line[TIME..].trim_start().to_owned());
             told.collect::<Vec<_>>()
         };
         life.tell("alice mistypes a command, and a service of the vm fails");
@@ -499,6 +499,22 @@ fn a_service_fails_and_so_does_what_a_user_runs() {
         life.pass(SOON).await;
         let failed = "error: `mail.service` on vm failed: exit-code";
         assert_eq!(units().await, [failed]);
+        life.tell("the service starts and fails again, over and over");
+        for _ in 0..3 {
+            life.world.start_unit(VM, "mail.service");
+            life.world.fail_unit(VM, "mail.service");
+            life.pass(Duration::from_secs(50)).await;
+        }
+        let told = units().await;
+        assert!(told.iter().all(|line| line.starts_with(failed)), "{told:?}");
+        life.tell("it starts, and stays up");
+        life.world.start_unit(VM, "mail.service");
+        life.pass(DAY).await;
+        let told = [told, vec!["Recovered `mail.service` on vm".to_owned()]].concat();
+        assert_eq!(units().await, told);
+        life.world.fail_unit(VM, "mail.service");
+        life.pass(SOON).await;
+        assert_eq!(units().await, [told, vec![failed.to_owned()]].concat());
         Ok(())
     });
 }

@@ -47,7 +47,7 @@ pub(crate) enum Says {
     Gone(thing::Key),
     /// A certificate was issued.
     Certified(Certificate),
-    /// A unit of a host's system failed.
+    /// A unit of a host's system failed, or runs again.
     Failed(Failure),
 }
 
@@ -198,6 +198,10 @@ impl Story {
             Says::Certified(certificate) => {
                 let text = format!("certificate for {}", certificate.name);
                 vec![Line::status("Ordered", text).into()]
+            }
+            Says::Failed(failure) if failure.recovered() => {
+                let text = format!("`{}` on {}", failure.unit, failure.host);
+                vec![Line::status("Recovered", text).into()]
             }
             Says::Failed(failure) => {
                 let Failure {
