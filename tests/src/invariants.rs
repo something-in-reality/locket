@@ -14,7 +14,7 @@ use database::Log;
 use schema::database::{Offset, Record};
 use schema::kernel::{Diagnostic, State};
 use schema::nix::{StorePath, Switch};
-use schema::{Name, Caller, Site};
+use schema::{Caller, Name, Site};
 use simulation::Applied;
 
 /// A rule that every simulation keeps, whatever its test does.

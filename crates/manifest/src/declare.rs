@@ -15,10 +15,12 @@ use schema::nix::narinfo::CacheKey;
 use schema::provider::dns::Kind;
 use schema::provider::{bucket, machine};
 use schema::secrets::ITEM;
-use schema::{Event as _, Hostname, Name, OPERATOR, Retention, Site, TopicName, native, setting};
+use schema::{
+    Event as _, Hostname, Interface, Name, OPERATOR, Retention, Site, TopicName, native, setting,
+};
 use zeroize::Zeroizing;
 
-use crate::connect::connections;
+use crate::connect::{connections, exported, exporter};
 use crate::files::filed;
 use crate::locket::{BUILDER, EDGE};
 use crate::secrets::{self, Note, Placed};
