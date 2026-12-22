@@ -203,7 +203,9 @@ let
             }
           ))
         ]
-        ++ lib.optional (class == "nixos" && host ? machine.hypervisor) self.inputs.hypervisor.nixosModules.guest
+        ++ lib.optional (
+          class == "nixos" && host ? machine.hypervisor
+        ) self.inputs.hypervisor.nixosModules.guest
         ++ lib.optional (class == "nixos" && name == locket.edge or null) (
           lib.setDefaultModuleLocation file {
             networking.firewall.allowedTCPPorts = [
@@ -227,8 +229,7 @@ let
 
   systems = lib.mapAttrs system hosts;
 
-  configurations =
-    class: lib.filterAttrs (host: _: classOf hosts.${host}.platform == class) systems;
+  configurations = class: lib.filterAttrs (host: _: classOf hosts.${host}.platform == class) systems;
 
   # The host whose system is `system` as the command reads it: its system's store path and
   # derivation, its platform, the records of `locket.hostnames`, the forwards of `locket.serve`, each

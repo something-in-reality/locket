@@ -380,7 +380,9 @@ in
 
   config = lib.mkIf config.services.locket.enable {
     # The command calls the host's own `locketd`, so its version is the kernel's.
-    environment.systemPackages = lib.mkIf (config.locket.users != [ ]) [ config.services.locket.package ];
+    environment.systemPackages = lib.mkIf (config.locket.users != [ ]) [
+      config.services.locket.package
+    ];
 
     assertions =
       map (owner: {
