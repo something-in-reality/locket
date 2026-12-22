@@ -19,10 +19,12 @@ workspace = true
 bytes.workspace = true
 futures.workspace = true
 http.workspace = true
+proxy-header.workspace = true
 rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+tokio-rustls.workspace = true
 zeroize.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
 # The simulated world, and the values nix prints.

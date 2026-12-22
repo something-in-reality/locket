@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use simulation::Boot;
 
 use crate::files::{
-    App, BOB, CLOUD, Files, INTRUDER, LAPTOP, POST, RELAY, SMTP, SMUGGLER, SPARE, UNSAID, VM, ZONE,
+    App, BOB, CLOUD, Files, INTRUDER, LAPTOP, RELAY, SMUGGLER, SPARE, UNSAID, VM, ZONE,
 };
 
 /// The locket's name.
@@ -179,10 +179,12 @@ fn printed(files: &Files) -> Value {
             .filter(|_| name == CLOUD)
             .map(|(name, text)| (name.clone(), json!([{ "type": "TXT", "value": text }])));
         let mut serve = serde_json::Map::new();
-        if files.mail && name == CLOUD {
-            let [public, own] = SMTP;
-            let forward = json!({ "port": own, "tls": "raw", "proxy": false });
-            serve.insert(POST.to_owned(), json!({ public.to_string(): forward }));
+        for ((hostname, public), port) in &files.ports {
+            if port.host == *name {
+                let forward = json!({ "port": port.to, "tls": port.tls, "proxy": port.proxy });
+                let ports = serve.entry(hostname).or_insert_with(|| json!({}));
+                ports[public.to_string()] = forward;
+            }
         }
         let secret = files.secret.is_some() && host.users.contains(BOB);
         let secrets = match secret {

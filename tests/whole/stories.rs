@@ -6,6 +6,7 @@ use crate::days::live;
 use crate::files::{ALICE, App, BOB, CLOUD, Files, Host, LAPTOP, SPARE, VM};
 use crate::guarantees::{Broken, at_any_moment, in_the_end, once_mended};
 use crate::life::{LONG, Life};
+use crate::ports;
 
 /// A day.
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -298,23 +299,13 @@ fn the_databases_host_is_away_for_a_day() {
 
 /// Sends mail, which must arrive in [`SOON`].
 async fn mail_arrives(life: &Life) -> Result<(), Broken> {
-    let arrives = async || life.world.mail("EHLO there").await;
-    match life.until(SOON, arrives).await.as_deref() {
-        Some("EHLO there") => Ok(()),
-        received => Err(Broken {
-            guarantee: "mail_arrives",
-            why: format!("the mail server receives {received:?}"),
-        }),
-    }
+    ports::leads(life, ports::SMTP, SOON).await
 }
 
 #[test]
 fn the_database_does_not_open_and_mail_arrives() {
-    let files = Files {
-        mail: true,
-        ..Files::new()
-    };
-    live(files, async |life| {
+    live(ports::files(CLOUD), async |life| {
+        ports::serve(life, CLOUD);
         deploys(life, 0).await?;
         in_the_end(life).await?;
         mail_arrives(life).await?;

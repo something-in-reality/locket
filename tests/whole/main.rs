@@ -3,12 +3,13 @@
 //!
 //! | Module | Contents |
 //! |---|---|
-//! | [`files`] | The owner's files: hosts, apps, records, mail, a secret |
+//! | [`files`] | The owner's files: hosts, apps, records, ports, a secret |
 //! | [`world`] | The world they are deployed in, and what goes wrong in it |
 //! | [`guarantees`] | What must hold at any moment, and what must hold in the end, a function each |
 //! | [`days`] | Random days: a sequence of [`steps`] drawn from a seed, checked after each |
 //! | [`stories`] | Whole lives of one thing, written out |
 //! | [`owner`] | What the owner alone decides, and can always do |
+//! | [`ports`] | What a host's own software serves at a hostname, on any host |
 //! | [`walls`] | An app that tries to reach what no app may |
 //! | [`waits`] | How long a deploy takes and what it waits for, also over iroh in real time |
 //! | [`tree`] | What the sources may not hold |
@@ -54,6 +55,7 @@ mod life;
 mod nix;
 mod notes;
 mod owner;
+mod ports;
 mod steps;
 mod stories;
 mod tree;

@@ -3,7 +3,8 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::io;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,12 +21,13 @@ use schema::thing::{Stage, Thing};
 use schema::{Event, Name};
 use simulation::acme::{Directory, First};
 use simulation::vendors::{self, Failing, Vendor as _};
-use simulation::{Applied, Endpoints, Hosts, Paused};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use simulation::{Applied, Connection, Endpoints, Hosts, Paused};
+use tokio::io::AsyncWriteExt as _;
 use tokio::time::Instant;
+use tokio_rustls::rustls;
 
 use crate::command::Command;
-use crate::files::{App, CLOUD, Files, Host, LAPTOP, POST, SMTP, SPARE, VM, ZONE};
+use crate::files::{App, CLOUD, Files, Host, LAPTOP, Port, RELAY, SPARE, VM, ZONE};
 use crate::nix::{self, Evaluated};
 use crate::notes::Shown;
 
@@ -356,7 +358,9 @@ impl World {
         let mut reached = BTreeSet::new();
         for (host, kernel) in self.hosts.running() {
             let state = self.hosts.machine(&host).state();
-            let mut says = |what: String| drop(reached.insert(format!("{host} {what}")));
+            let mut says = |what: String| {
+                reached.insert(format!("{host} {what}"));
+            };
             says(format!("is on, for time {}", state.boots));
             if let Some(declaration) = kernel.declaration() {
                 says(format!("follows declaration {}", declaration.serial));
@@ -444,7 +448,9 @@ impl World {
         // A component that reads the database, as each maker does.
         let database = kernel.database(&name("nixos"));
         let mut pages = Pages::new(database, E::TOPIC, None, Start::All);
-        let held = pages.held().await.expect("the database answers");
+        // The database blocks its thread, which over iroh only a task that may move to another can.
+        let held = tokio::spawn(async move { pages.held().await });
+        let held = held.await.expect("a task").expect("the database answers");
         let told = held.into_iter().filter_map(|record| {
             let since = Duration::from_millis(record.time).saturating_sub(EPOCH);
             Some((since, tell(schema::decode(&record.value?).ok()?)))
@@ -513,24 +519,53 @@ impl World {
         }
     }
 
-    /// Sends `mail` to [`POST`] from the internet. Returns what the mail server of `cloud` receives, a
-    /// program that listens on the host's own network.
-    pub(crate) async fn mail(&self, mail: &str) -> Option<String> {
-        let [public, own] = SMTP;
-        let server = SocketAddr::from((Ipv4Addr::LOCALHOST, own));
-        let mut server = self.hosts.net().listen(CLOUD, server).ok()?;
-        let received = async {
-            let addresses = self.hosts.vendors().resolve(POST).ok()?;
-            let edge = SocketAddr::new(*addresses.first()?, public);
-            let mut client = self.hosts.net().connect(PHONE, edge).ok()?;
-            client.io.write_all(mail.as_bytes()).await.ok()?;
-            client.io.shutdown().await.ok()?;
-            let mut received = String::new();
-            let mut accepted = server.accepted.recv().await?;
-            accepted.io.read_to_string(&mut received).await.ok()?;
-            Some(received)
-        };
-        tokio::time::timeout(PATIENCE, received).await.ok()?
+    /// Runs a program on `host` that listens on `port` of its loopback address, as a module's service
+    /// does: it answers each connection with its port, then with every byte that it receives.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the port is taken.
+    pub(crate) fn serve(&self, host: &str, port: u16) {
+        let listener = (self.hosts.net()).listen(host, (Ipv4Addr::LOCALHOST, port).into());
+        let mut listener = listener.expect("the port is free");
+        tokio::task::spawn_local(async move {
+            while let Some(connection) = listener.accepted.recv().await {
+                tokio::task::spawn_local(async move {
+                    let (mut read, mut write) = tokio::io::split(connection.io);
+                    if write.write_u16(port).await.is_ok() {
+                        drop(tokio::io::copy(&mut read, &mut write).await);
+                    }
+                });
+            }
+        });
+    }
+
+    /// Connects to `port` of `hostname` from the internet.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the name does not resolve, or nothing listens there.
+    pub(crate) fn connect(&self, hostname: &str, port: u16) -> io::Result<Connection> {
+        let address = self.hosts.vendors().resolve(hostname)?;
+        let address = address.first().expect("a name resolves to an address");
+        self.hosts.net().connect(PHONE, (*address, port).into())
+    }
+
+    /// Returns what a client on the internet needs to trust the certificates of the world now.
+    pub(crate) fn trusts(&self) -> rustls::ClientConfig {
+        let ca = self.hosts.vendors().acme.ca();
+        let trusted = simulation::client::Trusted::new(&ca, EPOCH + self.began.elapsed());
+        let mut client = simulation::acme::client(Arc::new(trusted), b"");
+        client.alpn_protocols.clear();
+        client
+    }
+
+    /// Returns the certificate and the key of `hostname` that `host` has for its modules, if it does.
+    pub(crate) fn certificate(&self, host: &str, hostname: &str) -> Option<(String, String)> {
+        let state = self.hosts.directories(&name(host)).state;
+        let files = state.join("edge/certificates").join(hostname);
+        let read = |file: &str| std::fs::read_to_string(files.join(file)).ok();
+        Some((read("chain.pem")?, read("key.pem")?))
     }
 
     /// Makes `hostname`, which no file declares, resolve to the edge, as anyone can who has a zone.
@@ -841,16 +876,30 @@ fn said(declaration: &Declaration) -> Files {
         };
         Some((name.to_string(), app))
     });
-    let mut served = (declaration.hosts.values()).flat_map(|host| host.serve.keys());
     let records = (declaration.hosts.values()).flat_map(|host| &host.records);
     let records = records.flat_map(|(name, records)| {
         (records.iter()).map(|record| (name.to_string(), record.value.clone()))
+    });
+    let ports = declaration.hosts.iter().flat_map(|(host, declared)| {
+        let serve = declared.serve.iter();
+        let serve = serve.filter(|(hostname, _)| hostname.as_str() != RELAY);
+        serve.flat_map(move |(hostname, ports)| {
+            ports.iter().map(move |(public, forward)| {
+                let port = Port {
+                    host: host.to_string(),
+                    to: forward.port,
+                    tls: forward.tls.to_string(),
+                    proxy: forward.proxy,
+                };
+                ((hostname.to_string(), *public), port)
+            })
+        })
     });
     Files {
         hosts: hosts.collect(),
         apps: apps.collect(),
         records: records.collect(),
-        mail: served.any(|name| name.as_str() == POST),
+        ports: ports.collect(),
         secret: None,
         backups: (declaration.hosts.values()).any(|host| !host.buckets.is_empty()),
     }

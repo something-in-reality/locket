@@ -6041,6 +6041,7 @@ dependencies = [
  "identity",
  "manifest",
  "net",
+ "proxy-header",
  "rand",
  "schema",
  "serde",
@@ -6048,6 +6049,7 @@ dependencies = [
  "simulation",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "zeroize",
 ]
 
