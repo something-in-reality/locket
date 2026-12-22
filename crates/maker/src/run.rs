@@ -23,7 +23,8 @@ use crate::{Change, Found, Maker, Permit, Things, like, plan};
 /// The time between two looks for what drifted.
 pub const LOOK: Duration = Duration::from_secs(15 * 60);
 
-/// The wait after the first failure of a pass, doubled with each further one up to [`LONGEST`].
+/// The wait after the first pass that fails, or that leaves something unread or unsent, doubled with each
+/// further one up to [`LONGEST`].
 const SHORTEST: Duration = Duration::from_secs(1);
 
 /// The longest wait after a failure.
@@ -161,7 +162,9 @@ struct Pass {
 }
 
 impl<M: Maker, W: World> Following<'_, M, W> {
-    /// Makes what `declared` wants, and looks again every [`LOOK`] and at each change of what it read.
+    /// Makes what `declared` wants, and looks again every [`LOOK`] and at each change of what it read, and
+    /// sooner where a place could not be read or the database has not taken every event: neither keeps a
+    /// host from repairing itself.
     async fn make(&mut self, declared: &Declared) -> Infallible {
         let serial = declared.envelope.serial;
         self.own(serial, Stage::Making);
@@ -169,6 +172,7 @@ impl<M: Maker, W: World> Following<'_, M, W> {
             serial,
             cause: Some(Cause::Own(self.journal.maker().clone())),
         };
+        let mut short = SHORTEST;
         loop {
             // The places left to make, or `None` for all of them.
             let mut left = None;
@@ -188,17 +192,18 @@ impl<M: Maker, W: World> Following<'_, M, W> {
                 Some(why) => Stage::Refused(change, why),
                 None => Stage::Settled,
             });
-            let mut wait = SHORTEST;
-            loop {
-                self.journal.refresh();
-                let synced = self.journal.sync(self.waits()).await;
-                if synced.is_ok() && self.journal.is_sent() {
-                    break;
-                }
-                self.journal.world().sleep(wait).await;
-                wait = LONGEST.min(wait * 2);
-            }
-            pass.cause = self.wait(LOOK).await.map(Cause::Event);
+            self.journal.refresh();
+            let synced = self.journal.sync(self.waits()).await;
+            let sent = synced.is_ok() && self.journal.is_sent();
+            let time = if sent && self.unread.is_empty() {
+                short = SHORTEST;
+                LOOK
+            } else {
+                let time = short;
+                short = LONGEST.min(short * 2);
+                time
+            };
+            pass.cause = self.wait(time).await.map(Cause::Event);
         }
     }
 
@@ -254,7 +259,7 @@ impl<M: Maker, W: World> Following<'_, M, W> {
     }
 
     /// Makes what `declared` wants in each place that is `left`, and leaves there those that failed.
-    /// A place that cannot be read is left as it is until the next look.
+    /// A place that refuses to be read is left as it is until the next look, which comes soon.
     ///
     /// # Errors
     ///

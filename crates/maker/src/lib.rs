@@ -139,7 +139,8 @@ pub trait Maker {
     ///
     /// # Errors
     ///
-    /// `retry` where the place does not answer now.
+    /// `retry` where the place does not answer now, and `reject` where it refuses, which the maker's event
+    /// says at once. It is read again soon after either.
     async fn find(&self, place: &str, wanted: &Self::Wanted) -> Result<Things<Self::State>>;
 
     /// Returns the changes that turn `found` into `wanted`, in the order to make them: none where

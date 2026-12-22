@@ -220,21 +220,30 @@ impl Maker for Github {
             (!steps.is_empty()).then(|| Change::to(thing, wanted, steps))
         });
         let unwanted = found.keys().filter_map(|thing| {
-            let (path, wanted) = match thing.split_once(' ')? {
+            let (path, wanted, loses) = match thing.split_once(' ')? {
                 ("member", user) => {
                     let members = owner.members.as_ref()?;
                     (
                         vec!["orgs", login, "memberships", user],
                         members.contains_key(user),
+                        None,
                     )
                 }
                 (_, name) => {
                     let repositories = owner.repositories.as_ref()?;
-                    (vec!["repos", login, name], repositories.contains_key(name))
+                    (
+                        vec!["repos", login, name],
+                        repositories.contains_key(name),
+                        Some("its code, issues and pull requests"),
+                    )
                 }
             };
             let delete = || Step::Write(Write::new(Method::DELETE, &path, None));
-            (!wanted).then(|| Change::delete(thing, vec![delete()]))
+            let deleted = || Change::delete(thing, vec![delete()]);
+            (!wanted).then(|| match loses {
+                Some(loses) => deleted().losing(loses),
+                None => deleted(),
+            })
         });
         let wanted = organization.into_iter().chain(members).chain(repositories);
         wanted.chain(unwanted).collect()

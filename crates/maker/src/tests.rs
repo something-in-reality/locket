@@ -70,6 +70,11 @@ struct Toy {
     /// How many of the log's first events another database has, which takes its place once the maker
     /// waits.
     restored: Cell<Option<usize>>,
+    /// How many of the next requests the database does not answer. The account is emptied at the first wait
+    /// meanwhile.
+    silent: Cell<usize>,
+    /// How many of the next reads a place refuses.
+    unreadable: Cell<usize>,
 }
 
 /// An event of the log.
@@ -133,14 +138,30 @@ impl Toy {
 
     /// Runs the maker for the declaration of `serial` until it waits, or stops.
     fn run(&self, serial: u64, rehearses: bool) {
+        self.run_as(self, serial, rehearses);
+    }
+
+    /// Runs `maker`, whose world this is, as [`Toy::run`] does.
+    fn run_as(&self, maker: &impl Maker, serial: u64, rehearses: bool) {
         for (place, numbers) in &self.wanted[&serial] {
             let names = numbers.keys().map(|name| (place.clone(), name.clone()));
             self.ever.borrow_mut().extend(names);
         }
         let declared = stream::iter([Ok::<_, Infallible>(Arc::new(Toy::declared(serial)))]);
         let declared = declared.chain(stream::pending());
-        let run = follow(self, self, declared, LAPTOP, rehearses);
+        let run = follow(maker, self, declared, LAPTOP, rehearses);
         assert!(run.now_or_never().is_none(), "a maker never ends");
+    }
+
+    /// Returns whether the database answers the next request.
+    fn answers(&self) -> Result<()> {
+        match self.silent.get() {
+            0 => Ok(()),
+            left => {
+                self.silent.set(left - 1);
+                Err(Error::Retry("silent".to_owned()))
+            }
+        }
     }
 
     /// Runs the maker for the declaration of `serial`, again each time it stops, until every answer
@@ -156,6 +177,7 @@ impl Toy {
 impl World for Toy {
     async fn read(&self, maker: &Key) -> Result<Vec<(Position, Thing)>> {
         assert_eq!((&maker.host, &maker.maker), (&LAPTOP, &Toy::NAME));
+        self.answers()?;
         let read = || {
             let newest = self.newest().into_iter();
             Ok(newest.map(|(key, thing)| {
@@ -177,6 +199,7 @@ impl World for Toy {
         thing: Option<&Thing>,
         cause: Option<Position>,
     ) -> Result<Position> {
+        self.answers()?;
         let written = Written {
             key: key.clone(),
             thing: thing.cloned(),
@@ -205,6 +228,9 @@ impl World for Toy {
         if time >= LOOK || time == Duration::from_secs(10) {
             std::future::pending().await
         }
+        if self.silent.get() > 0 {
+            self.account.borrow_mut().clear();
+        }
     }
 }
 
@@ -221,6 +247,10 @@ impl Maker for Toy {
 
     /// Finds each number, with what the account alone knows of it as its output.
     async fn find(&self, place: &str, _: &Numbers) -> Result<Things<Number>> {
+        if let Some(left) = self.unreadable.get().checked_sub(1) {
+            self.unreadable.set(left);
+            return Err(Error::Reject("a command failed".to_owned()));
+        }
         let read = || {
             let account = self.account.borrow();
             let there = account.get(place).into_iter().flatten();
@@ -294,6 +324,35 @@ impl Maker for Toy {
             Ok(())
         };
         self.ask(act).await
+    }
+}
+
+/// The maker of numbers as one that does not wait for the database.
+struct Impatient<'a>(&'a Toy);
+
+impl Maker for Impatient<'_> {
+    const NAME: Name = Toy::NAME;
+
+    const WAITS: bool = false;
+
+    type Wanted = Numbers;
+    type State = Number;
+    type Step = Step;
+
+    async fn wanted(&self, declared: &Declared) -> Result<Places<u8>> {
+        self.0.wanted(declared).await
+    }
+
+    async fn find(&self, place: &str, wanted: &Numbers) -> Result<Things<Number>> {
+        self.0.find(place, wanted).await
+    }
+
+    fn plan(wanted: &Numbers, found: &Things<Number>) -> Vec<Change<Step>> {
+        Toy::plan(wanted, found)
+    }
+
+    async fn make(&self, place: &str, step: &Step, permit: &Permit) -> Result<()> {
+        self.0.make(place, step, permit).await
     }
 }
 
@@ -605,6 +664,47 @@ fn a_refused_change_is_made_again_only_for_a_newer_declaration() {
     let why = "one: the account refuses 9".to_owned();
     assert!(
         matches!(&own.stage, Stage::Refused(_, refused) if *refused == why),
+        "{own:?}"
+    );
+}
+
+// Its first step changes what is found, which is no reason to make the rest again.
+#[test]
+fn a_change_that_is_refused_after_its_first_step_is_made_once() {
+    let toy = toy(&[("one", REFUSED)]);
+    toy.run(1, false);
+    assert_eq!(toy.writes.get(), 2);
+}
+
+#[test]
+fn a_maker_that_does_not_wait_for_the_database_repairs_what_drifts_while_it_is_away() {
+    let toy = toy(&[("one", 1)]);
+    // Two of the first pass, at whose end the account is emptied, and the first of the second.
+    toy.silent.set(3);
+    toy.run_as(&Impatient(&toy), 1, false);
+    assert_eq!(toy.writes.get(), 4);
+    let account = toy.account.borrow();
+    assert_eq!(account["here"]["one"].state.value, Some(1));
+    let newest = toy.newest();
+    assert!(newest.values().all(|thing| thing.stage == Stage::Settled));
+    assert_eq!(newest.len(), 2);
+}
+
+#[test]
+fn a_place_that_refuses_once_to_be_read_is_said_to_and_read_again_soon() {
+    let toy = toy(&[("one", 1)]);
+    toy.unreadable.set(1);
+    toy.run(1, false);
+    let account = toy.account.borrow();
+    assert_eq!(account["here"]["one"].state.value, Some(1));
+    let log = toy.log.borrow();
+    let own = log.iter().filter(|written| written.key.thing.is_none());
+    let own: Vec<&Stage> = own
+        .map(|written| &written.thing.as_ref().expect("the maker").stage)
+        .collect();
+    let why = "here: a command failed";
+    assert!(
+        matches!(own[..], [Stage::Making(_), Stage::Refused(_, refused), Stage::Settled] if refused == why),
         "{own:?}"
     );
 }
