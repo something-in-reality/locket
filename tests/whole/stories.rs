@@ -501,14 +501,18 @@ fn a_service_fails_and_runs_again_and_a_user_mistypes() {
         assert_eq!(units().await, [failed]);
         life.tell("the service starts and fails again, over and over");
         for _ in 0..3 {
-            life.world.start_unit(VM, "mail.service");
+            life.world.start_unit(VM, "mail.service", true);
             life.world.fail_unit(VM, "mail.service");
             life.pass(Duration::from_secs(50)).await;
         }
         let told = units().await;
         assert!(told.iter().all(|line| line.starts_with(failed)), "{told:?}");
+        life.tell("its next start is skipped, as a file that it reads is not there");
+        life.world.start_unit(VM, "mail.service", false);
+        life.pass(SOON).await;
+        assert_eq!(units().await, told);
         life.tell("it starts, and stays up");
-        life.world.start_unit(VM, "mail.service");
+        life.world.start_unit(VM, "mail.service", true);
         life.pass(DAY).await;
         let told = [told, vec!["Recovered `mail.service` on vm".to_owned()]].concat();
         assert_eq!(units().await, told);

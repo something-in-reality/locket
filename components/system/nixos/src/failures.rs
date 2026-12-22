@@ -46,6 +46,14 @@ struct Record {
     invocation: String,
 }
 
+/// The field of a record that says which run of its unit it is about. A start that is skipped has none,
+/// or still the one before it.
+#[derive(Debug, Deserialize)]
+struct Run {
+    #[serde(rename = "INVOCATION_ID")]
+    invocation: String,
+}
+
 /// The newest record of a unit among those read, and how many there were.
 #[derive(Debug, PartialEq, Eq)]
 struct Failed {
@@ -102,7 +110,8 @@ async fn publish() -> Result<()> {
         cursor = Some(failure.cursor);
     }
     for (_, failure) in known {
-        if Process::output(started(&failure)).await?.is_empty() {
+        let read = Process::output(since(&failure)).await?;
+        if !ran(&String::from_utf8_lossy(&read)) {
             continue;
         }
         let recovered = Failure {
@@ -138,15 +147,16 @@ fn records(cursor: Option<&str>) -> Command {
     Command::new(JOURNALCTL, options)
 }
 
-/// Returns the command that prints a line if the unit of `failure` has started since it failed, and
-/// nothing otherwise.
-fn started(failure: &Failure) -> Command {
+/// Returns the command that prints systemd's record of `failure`, and then each of a start of its unit,
+/// as JSON on a line of its own.
+fn since(failure: &Failure) -> Command {
     let options = [
         "--quiet".to_owned(),
-        "--output=cat".to_owned(),
-        "--lines=1".to_owned(),
-        format!("--after-cursor={}", failure.cursor),
+        "--output=json".to_owned(),
+        "--output-fields=INVOCATION_ID".to_owned(),
+        format!("--cursor={}", failure.cursor),
         "_PID=1".to_owned(),
+        format!("MESSAGE_ID={MESSAGE}"),
         format!("MESSAGE_ID={STARTED}"),
         format!("UNIT={}", failure.unit),
     ];
@@ -178,6 +188,16 @@ fn failed(read: &str) -> Vec<Failed> {
     let mut failed: Vec<(usize, Failed)> = units.into_values().collect();
     failed.sort_by_key(|(at, _)| *at);
     failed.into_iter().map(|(_, failed)| failed).collect()
+}
+
+/// Returns whether `read`, the records of a unit from its failure on, has a run after the first.
+fn ran(read: &str) -> bool {
+    let runs = read
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Run>(line).ok());
+    let mut runs = runs.map(|run| run.invocation).filter(|run| !run.is_empty());
+    let failed = runs.next();
+    runs.any(|run| Some(run) != failed)
 }
 
 #[cfg(test)]
@@ -215,6 +235,19 @@ mod tests {
     fn a_record_without_a_system_unit_is_left_out() {
         let user = r#"{"__CURSOR":"i=1","USER_UNIT":"sync.service","UNIT_RESULT":"timeout","INVOCATION_ID":"r"}"#;
         assert_eq!(failed(&format!("{user}\nnot json\n")), []);
+    }
+
+    #[test]
+    fn a_unit_whose_start_is_skipped_does_not_run_again() {
+        let read = |runs: &[&str]| {
+            let lines = runs
+                .iter()
+                .map(|run| format!(r#"{{"INVOCATION_ID":"{run}"}}"#));
+            ran(&lines.collect::<Vec<_>>().join("\n"))
+        };
+        assert!(!read(&["one"]));
+        assert!(!read(&["one", "", "one"]));
+        assert!(read(&["one", "", "two"]));
     }
 
     #[test]

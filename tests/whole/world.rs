@@ -826,9 +826,9 @@ impl World {
         machine.fail_unit(unit, "exit-code", "");
     }
 
-    /// Starts `unit` of `host`.
-    pub(crate) fn start_unit(&self, host: &str, unit: &str) {
-        self.hosts.machine(&name(host)).start_unit(unit);
+    /// Starts `unit` of `host`, or skips it where its conditions are not `met`.
+    pub(crate) fn start_unit(&self, host: &str, unit: &str, met: bool) {
+        self.hosts.machine(&name(host)).start_unit(unit, met);
     }
 
     /// Hands `host` the oldest declaration again, as signed as it was.

@@ -13,8 +13,8 @@ use crate::{Event, Name, TopicName};
 /// The id of the journal record that systemd writes for a unit that failed.
 pub const MESSAGE: &str = "d9b373ed55a64feb8242e02dbe79a49c";
 
-/// The id of the journal record that systemd writes for a unit that has started, and for one that runs
-/// to its end, that it has.
+/// The id of the journal record that systemd writes for a unit that has started, for one that runs to
+/// its end, that it has, and for one whose start is skipped, as a condition of it is not met.
 pub const STARTED: &str = "39f53479d3a045ac8e11786248231fbf";
 
 /// systemd's word for the result of a unit that did not fail.

@@ -25,7 +25,7 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use schema::Name;
 use schema::nix::StorePath;
-use schema::service::STARTED;
+use schema::service::{MESSAGE, STARTED};
 use tokio_util::task::AbortOnDropHandle;
 
 use crate::clock::Paused;
@@ -163,8 +163,18 @@ enum Activation {
 #[derive(Debug)]
 struct Entry {
     unit: String,
-    /// Why it failed, in systemd's word, and what the run that failed wrote, or `None` if it started.
-    failed: Option<(String, String)>,
+    said: Said,
+}
+
+/// What systemd says of a unit.
+#[derive(Debug)]
+enum Said {
+    /// It failed: systemd's word for why, and what the run that failed wrote.
+    Failed(String, String),
+    /// It started.
+    Started,
+    /// Its start was skipped, as a condition of it is not met.
+    Skipped,
 }
 
 /// What systemd-boot's count says of a boot entry.
@@ -316,15 +326,15 @@ impl Machine {
     pub fn fail_unit(&self, unit: &str, result: &str, lines: &str) {
         self.inner.lock().journal.push(Entry {
             unit: unit.to_owned(),
-            failed: Some((result.to_owned(), lines.to_owned())),
+            said: Said::Failed(result.to_owned(), lines.to_owned()),
         });
     }
 
-    /// Starts `unit`.
-    pub fn start_unit(&self, unit: &str) {
+    /// Starts `unit`, or skips it where its conditions are not `met`.
+    pub fn start_unit(&self, unit: &str, met: bool) {
         self.inner.lock().journal.push(Entry {
             unit: unit.to_owned(),
-            failed: None,
+            said: if met { Said::Started } else { Said::Skipped },
         });
     }
 
@@ -675,31 +685,43 @@ impl Machine {
 }
 
 /// Prints what `journalctl` does of `entries`, in order: the lines of one run, where `words` select a
-/// run, and otherwise systemd's records of the units that started, or of those that failed, or of the
-/// one unit that `words` select, after the cursor, which is an entry's place, or from the first.
+/// run, and otherwise systemd's records with the ids that `words` name, of every unit or the one that
+/// they name, from the cursor, which is an entry's place, or after it, or from the first.
 fn journal(entries: &[Entry], words: &[&str]) -> Output {
     let value = |name: &str| words.iter().find_map(|word| word.strip_prefix(name));
     if let Some(run) = value("_SYSTEMD_INVOCATION_ID=") {
         let entry = run.parse().ok().and_then(|at: usize| entries.get(at));
-        let failed = entry.and_then(|entry| entry.failed.clone());
-        return Output::ok(failed.map_or_else(String::new, |(_, lines)| lines));
+        return Output::ok(match entry.map(|entry| &entry.said) {
+            Some(Said::Failed(_, lines)) => lines.clone(),
+            _ => String::new(),
+        });
     }
-    let after = value("--after-cursor=").map(|cursor| cursor.parse::<usize>());
-    let from = match after {
-        Some(Ok(at)) => at + 1,
+    let place = |name, after| value(name).map(|at| at.parse().map(|at: usize| at + after));
+    let from = match place("--cursor=", 0).or(place("--after-cursor=", 1)) {
+        Some(Ok(at)) => at,
         Some(Err(_)) => return Output::failed("Failed to seek to cursor: Invalid argument", 1),
         None => 0,
     };
-    let (started, unit) = (value("MESSAGE_ID=") == Some(STARTED), value("UNIT="));
+    let unit = value("UNIT=");
     let selected = entries.iter().enumerate().skip(from).filter(|(_, entry)| {
-        entry.failed.is_none() == started && unit.is_none_or(|unit| unit == entry.unit)
+        let id = match entry.said {
+            Said::Failed(..) => MESSAGE,
+            Said::Started | Said::Skipped => STARTED,
+        };
+        words.contains(&format!("MESSAGE_ID={id}").as_str())
+            && unit.is_none_or(|unit| unit == entry.unit)
     });
     let records = selected.map(|(at, entry)| {
+        let (result, run) = match &entry.said {
+            Said::Failed(result, _) => (Some(result), at.to_string()),
+            Said::Started => (None, at.to_string()),
+            Said::Skipped => (None, String::new()),
+        };
         let record = serde_json::json!({
             "__CURSOR": at.to_string(),
             "UNIT": entry.unit,
-            "UNIT_RESULT": entry.failed.as_ref().map(|(result, _)| result),
-            "INVOCATION_ID": at.to_string(),
+            "UNIT_RESULT": result,
+            "INVOCATION_ID": run,
         });
         format!("{record}\n")
     });
