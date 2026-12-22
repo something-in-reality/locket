@@ -21,14 +21,14 @@ use anyhow::{Context as _, Result, anyhow};
 use bytes::Bytes;
 use http::{StatusCode, Uri};
 use identity::{Locket, Root, Seed};
-use manifest::Printed;
+use manifest::{Class, Printed};
 use schema::declaration::{Declaration, Envelope, WASM};
 use schema::edge::Table;
 use schema::nix::StorePath;
 use schema::{Hostname, Name};
 use simulation::acme::{Directory as Acme, First};
 use simulation::machine::Op;
-use simulation::{Hosts, Installed, Net, Nix, Parts, Paused, Vendors};
+use simulation::{Boot, Hosts, Installed, Net, Nix, Parts, Paused, Vendors};
 use tokio::sync::oneshot;
 use zeroize::Zeroizing;
 
@@ -71,6 +71,8 @@ pub(crate) struct Change {
     pub(crate) release: PathBuf,
     /// What the run starts from.
     pub(crate) observation: Observation,
+    /// What each system that the files evaluate to boots, by its derivation, where it is known.
+    pub(crate) boots: BTreeMap<StorePath, Boot>,
     /// Each URL that is requested once the change is deployed.
     pub(crate) asked: Vec<Uri>,
 }
@@ -201,6 +203,7 @@ impl Change {
             }
         }
         let mut assumed = self.unobserved(running, &certified);
+        assumed.extend(self.unbooted(running));
         assumed.extend(self.unsimulated(declared, &issued, unmodelled));
         Ok(Ran {
             planned,
@@ -255,6 +258,9 @@ impl Change {
         if let Some(running) = running {
             nix.declared(running)?;
         }
+        for (path, boot) in self.booted(running).into_values().flatten().flatten() {
+            nix.boot(&path, boot);
+        }
         let observed = &self.observation;
         let installed = running.into_iter().flat_map(|running| &running.hosts);
         let installed = installed.map(|(name, host)| {
@@ -286,6 +292,36 @@ impl Change {
             net: Arc::new(net),
         });
         Ok((hosts, unmodelled))
+    }
+
+    /// Returns each NixOS host of the files whose system the change replaces, with what the system
+    /// in `running`, the running declaration, and the new one boot, or `None` where either is not
+    /// known.
+    fn booted(
+        &self,
+        running: Option<&Declaration>,
+    ) -> BTreeMap<Name, Option<[(StorePath, Boot); 2]>> {
+        let locket = &self.directory.locket.name;
+        let evaluated = self.printed.hosts.get(locket).into_iter().flatten();
+        let linux = evaluated.filter(|(_, host)| Class::from(host.platform) == Class::Nixos);
+        let replaced = linux.filter_map(|(name, host)| {
+            let old = running.and_then(|running| running.hosts.get(name)?.system.as_ref());
+            let new = &host.system;
+            if old.is_some_and(|old| old.path == new.path) {
+                return None;
+            }
+            let boots = || {
+                let old = old?;
+                let from = self.observation.boots.get(&old.derivation.path)?;
+                let to = self.boots.get(&new.derivation)?;
+                Some([
+                    (old.path.clone(), from.clone()),
+                    (new.path.clone(), to.clone()),
+                ])
+            };
+            Some((name.clone(), boots()))
+        });
+        replaced.collect()
     }
 
     /// Returns the hosts whose machines exist before the change: those of `running`, the running
@@ -363,6 +399,34 @@ impl Change {
             ));
         }
         assumed.into_iter().map(Line::warning).collect()
+    }
+
+    /// Returns a note of the hosts that may restart where the run shows no restart: those of which it
+    /// is not known what the system in `running`, the running declaration, or the new one boots, and
+    /// those whose two systems boot the same, which restart if one of their mounts changed.
+    fn unbooted(&self, running: Option<&Declaration>) -> Vec<Line> {
+        let (mut unknown, mut same) = (Vec::new(), Vec::new());
+        for (name, boots) in self.booted(running) {
+            match boots {
+                None => unknown.push(name.to_string()),
+                Some([(_, from), (_, to)]) if from == to => same.push(name.to_string()),
+                Some(_) => {}
+            }
+        }
+        let mut notes = Vec::new();
+        if !unknown.is_empty() {
+            notes.push(format!(
+                "whether these hosts restart was not observed, as what they boot now is not known: {}",
+                unknown.join(", ")
+            ));
+        }
+        if !same.is_empty() {
+            notes.push(format!(
+                "these hosts restart only if one of their mounts changes, which was not observed: {}",
+                same.join(", ")
+            ));
+        }
+        notes.into_iter().map(Line::note).collect()
     }
 
     /// Returns a note for what the simulation of `declared`, the declaration that was deployed,

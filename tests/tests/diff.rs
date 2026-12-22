@@ -9,7 +9,7 @@ use schema::certificate::Certificate;
 use schema::test::{CLOUD, GUEST, LAPTOP};
 use tests::vendors::Vendor as _;
 use tests::{
-    Exit, HOSTS, Op, Refusal, Shown, Sim, Verb, deploy, diff, each_seed, installed, locket,
+    Exit, HOSTS, Op, Refusal, Shown, Sim, Verb, deploy, diff, each_seed, installed, locket, newer,
 };
 
 /// A name of the zone that the canonical locket does not serve.
@@ -71,7 +71,8 @@ fn the_hosts_do_what_the_diff_shows_and_the_plan_of_the_deploy_is_the_diffs() {
     each_seed(async || {
         let sim = running().await;
         serve_new(&sim);
-        sim.change(&GUEST);
+        let restarted = sim.change(&GUEST);
+        sim.nix().boot(&restarted.path, newer());
         sim.change(&LAPTOP);
         let before = HOSTS.map(|host| sim.host(&host).machine().ops().len());
         let diff = sim.run(diff()).await;
@@ -96,6 +97,7 @@ fn the_hosts_do_what_the_diff_shows_and_the_plan_of_the_deploy_is_the_diffs() {
             .collect();
         beyond.sort();
         assert_eq!(beyond, switched(&sim, &before));
+        assert!(beyond.contains(&"~ guest restarts".to_owned()));
         assert!(shown.contains(&format!("+ certificate for {NEW}, if the CA issues it")));
     });
 }

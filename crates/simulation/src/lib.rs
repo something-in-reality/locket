@@ -35,7 +35,7 @@ pub use error::{Error, Result};
 pub use hosts::{Applied, Endpoints, Hosts, Installed, Parts};
 pub use internet::{Dns, Net, Reach, SERVICES, Vendors};
 pub use machine::Machine;
-pub use nix::{Files, Nix};
+pub use nix::{Boot, Files, Nix};
 pub use programs::Programs;
 pub use release::{components, connect, release};
 pub use runtime::run;

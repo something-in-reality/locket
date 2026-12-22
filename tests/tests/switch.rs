@@ -11,14 +11,10 @@ use schema::nix::Stage::{Confirming, Done, Fetching, Rebooting, Switching};
 use schema::nix::{Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE};
 use schema::{Event as _, Name};
-use tests::{Exit, FAILURE, Op, Sim, deploy, each_seed, locket, switch};
+use tests::{Exit, FAILURE, Op, Sim, deploy, each_seed, locket, newer, switch};
 
 /// The confirm timeout configured in `nixos`'s `component.toml`.
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(600);
-
-/// A Linux kernel other than the one the stand-in's systems boot, so a switch to a system with it
-/// reboots.
-const NEW_LINUX: &str = "c-linux-7.3.7";
 
 /// Returns each stage published for `host`'s switch to `serial`, in order.
 async fn stages(sim: &Sim, host: &Name, serial: u64) -> Vec<Stage> {
@@ -129,7 +125,7 @@ fn a_system_changing_linux_reboots_and_confirms() {
         let guest = sim.host(&GUEST).machine();
         let (from, started) = (guest.state().boot_id, guest.ops());
         let new = sim.change(&GUEST);
-        sim.nix().kernel(&new.path, NEW_LINUX);
+        sim.nix().boot(&new.path, newer());
         sim.deploy().await;
         let switch = sim.ended::<Switch>(&GUEST, sim.declaration().serial).await;
         assert_eq!(switch.stage, Done(Ok(())));
@@ -167,7 +163,7 @@ fn a_boot_that_fails_falls_back_and_is_published() {
         let old = guest.state().current;
         guest.fail_boots();
         let new = sim.change(&GUEST);
-        sim.nix().kernel(&new.path, NEW_LINUX);
+        sim.nix().boot(&new.path, newer());
         let deployed = sim.run(deploy()).await;
         assert_matches!(deployed.exit, Ok(Exit::Failed));
         let switch = sim.ended::<Switch>(&GUEST, sim.declaration().serial).await;

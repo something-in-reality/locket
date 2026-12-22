@@ -450,6 +450,7 @@ fn the_plan_shows_every_grant_and_each_providers_changes() {
             ~ guest switches to /nix/store/nfw3nlqnlqmlr2mmlb6zmlm85pczig53-system-guest-1, if it builds and activates
             ~ laptop switches to /nix/store/z7asrw9nsykr0jl7ahp73ii7pkv8h4bl-system-laptop-1, if it builds and activates
             + certificate for example.org, if the CA issues it
+            note: whether these hosts restart was not observed, as what they boot now is not known: cloud, guest
             note: `site` is not built on this machine: the diff does not run its code
                 Finished diff in 0.00s
         "#]]

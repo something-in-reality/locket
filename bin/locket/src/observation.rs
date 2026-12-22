@@ -13,11 +13,12 @@ use atomic_write_file::unix::OpenOptionsExt as _;
 use database::Client;
 use schema::certificate::Certificate;
 use schema::database::Topic;
-use schema::declaration::Signed;
+use schema::declaration::{Declaration, Signed};
 use schema::kernel::Status;
 use schema::nix::{Stage, StorePath, Switch};
 use schema::{Hostname, Name};
 use serde::{Deserialize, Serialize};
+use simulation::Boot;
 use simulation::vendors::Read;
 
 use crate::Refusal;
@@ -40,24 +41,37 @@ pub(crate) struct Observation {
     pub(crate) switches: BTreeMap<Name, Switch>,
     /// Each name that has a certificate.
     pub(crate) certificates: BTreeSet<Hostname>,
+    /// What each system of the running declaration boots, by its derivation, where this machine's
+    /// store has it.
+    pub(crate) boots: BTreeMap<StorePath, Boot>,
     /// Each response that a provider read from its vendor to plan, in order.
     pub(crate) reads: Vec<Read>,
 }
 
 impl Observation {
     /// Returns what `observed`, the state a deploy plans from, and the database and the vendors'
-    /// responses of `local`, the kernel that read it and asked the providers, show of the locket.
+    /// responses of `local`, the kernel that read it and asked the providers, show of the locket,
+    /// whose systems boot what `boots` has for them.
     ///
     /// # Errors
     ///
     /// Returns [`Refusal::Unreachable`] if the database stops responding.
-    pub(crate) async fn of(observed: &Observed, local: &Local) -> Result<Observation> {
+    pub(crate) async fn of(
+        observed: &Observed,
+        local: &Local,
+        boots: &BTreeMap<StorePath, Boot>,
+    ) -> Result<Observation> {
         let running = observed.running.as_ref();
         let published = running.filter(|running| running.published.is_some());
         let certificates = match published {
             Some(_) => certificates(&local.database()).await?,
             None => BTreeSet::new(),
         };
+        let systems = observed.declaration().map(derivations).unwrap_or_default();
+        let boots = systems.into_iter().filter_map(|derivation| {
+            let boot = boots.get(&derivation)?.clone();
+            Some((derivation, boot))
+        });
         let at = local.kernel.now().duration_since(UNIX_EPOCH);
         Ok(Observation {
             at: at.unwrap_or_default(),
@@ -66,6 +80,7 @@ impl Observation {
             statuses: observed.statuses.clone(),
             switches: observed.switches.clone(),
             certificates,
+            boots: boots.collect(),
             reads: local.reads(),
         })
     }
@@ -113,6 +128,12 @@ impl Observation {
             }
         }
     }
+}
+
+/// Returns the derivation of each host's system in `declaration`.
+pub(crate) fn derivations(declaration: &Declaration) -> BTreeSet<StorePath> {
+    let systems = declaration.systems().into_values();
+    systems.map(|system| system.derivation).collect()
 }
 
 /// Returns each name that has a certificate in `database`.

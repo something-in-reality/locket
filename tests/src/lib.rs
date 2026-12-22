@@ -77,8 +77,8 @@ pub use client::{Held, Tcp, client_hello, leaf};
 pub use expect_test::expect;
 pub use faults::{Acknowledged, Fault, Faults, Ledger, Reached};
 pub use fixture::{
-    HOSTS, PLAIN, PROBE, RUNS, VM, deploy, diff, granted, guested, hand, installed, kernel, placed,
-    probed, switch, with_apps,
+    HOSTS, PLAIN, PROBE, RUNS, VM, deploy, diff, granted, guested, hand, installed, kernel, newer,
+    placed, probed, switch, with_apps,
 };
 pub use history::History;
 pub use host::Host;

@@ -18,12 +18,13 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result};
 use http::Uri;
 use schema::Name;
+use schema::nix::StorePath;
 use tokio::time::Instant;
 
 use crate::deploy::{Observed, Prepared, shown};
 use crate::expect::{Expectations, changes};
 use crate::line::{Line, elapsed};
-use crate::observation::Observation;
+use crate::observation::{Observation, derivations};
 use crate::operator::{Address, Operator, Within};
 use crate::plan::{Plan, Providers};
 use crate::run::{Change, Ran, plain};
@@ -67,8 +68,16 @@ pub(crate) async fn diff(
     let prepared = Prepared::read(&root, within, locket, machine).await?;
     let operator = Operator::new(&root, Address::from(&prepared.directory.locket), machine);
     let kept = operator.observed()?;
-    let (observation, planned) = if options.offline {
-        (Observation::read(&kept)?, None)
+    let evaluated = prepared.printed.hosts.get(&prepared.directory.locket.name);
+    let evaluated = evaluated.into_iter().flat_map(BTreeMap::values);
+    let mut systems: BTreeSet<StorePath> =
+        (evaluated.map(|host| host.system.derivation.clone())).collect();
+    // What a system boots only adds restarts to the diff, which says where it is not known.
+    let boots = async |systems: BTreeSet<StorePath>| {
+        machine.nix().boots(&systems).await.unwrap_or_default()
+    };
+    let (observation, planned, boots) = if options.offline {
+        (Observation::read(&kept)?, None, boots(systems).await)
     } else {
         let local = operator.kernel(prepared.command.clone()).await?;
         let observed = Observed::read(&operator, &local).await?;
@@ -83,9 +92,11 @@ pub(crate) async fn diff(
             write!(out, "{plan}")?;
             return Ok(Exit::Failed);
         }
-        let observation = Observation::of(&observed, &local).await?;
+        systems.extend(observed.declaration().into_iter().flat_map(derivations));
+        let boots = boots(systems).await;
+        let observation = Observation::of(&observed, &local, &boots).await?;
         observation.write(&kept)?;
-        (observation, Some(shown(&plan, &observed)))
+        (observation, Some(shown(&plan, &observed)), boots)
     };
     let change = Change {
         directory: prepared.directory,
@@ -94,6 +105,7 @@ pub(crate) async fn diff(
         root: machine.root.clone(),
         release: machine.release.clone()?.components,
         observation,
+        boots,
         asked: expected.asked().cloned().collect(),
     };
     let ran = change.run().await?;

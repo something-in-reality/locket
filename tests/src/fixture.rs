@@ -10,6 +10,7 @@ use schema::nix::Switch;
 use schema::test::{CLOUD, GUEST, LAPTOP};
 use schema::{Name, Placement, Site, native};
 use serde_json::json;
+use simulation::Boot;
 
 use crate::Sim;
 
@@ -106,6 +107,16 @@ pub fn kernel(host: Name) -> Placement {
     Placement {
         component: native::KERNEL,
         site: Site::Host(host),
+    }
+}
+
+/// Returns what a system with another Linux kernel than the stand-in's systems boots, so a host
+/// restarts to switch to it.
+#[must_use]
+pub fn newer() -> Boot {
+    Boot {
+        kernel: "/nix/store/c-linux-7.3.7/bzImage".to_owned(),
+        ..Boot::default()
     }
 }
 
