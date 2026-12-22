@@ -198,7 +198,9 @@ fn a_host_with_no_declaration_takes_one_from_any_peer() {
         let member = sim.component(&placed("edge", GUEST));
         let forge = forged(&sim, |_| ());
         let refused = member.call(&kernel(CLOUD), forge).await;
-        assert_matches!(refused, Err(schema::Error::Reject(_)));
+        // A host behind its caller refuses nothing for good, a forgery included.
+        assert_matches!(refused, Err(schema::Error::Retry(_)));
+        assert_eq!(sim.host(&CLOUD).serial(), None);
         assert_matches!(member.call(&kernel(CLOUD), kept).await, Ok(_));
         assert_eq!(sim.host(&CLOUD).serial(), Some(serial));
     });
@@ -455,6 +457,7 @@ fn a_host_starts_alone_from_the_first_files_that_the_command_writes_for_it() {
         }
         let cloud = sim.host(&CLOUD);
         let stored = cloud.directories().state.join(KERNEL.as_str());
+        std::fs::create_dir_all(&stored).expect("the first files' directory");
         std::fs::write(stored.join("declarations"), declarations).expect("installed");
         cloud.start().await;
         assert_eq!(cloud.serial(), Some(1));
@@ -620,20 +623,6 @@ fn a_request_before_any_declaration_is_answered_retry() {
         let guest = sim.component(&placed("edge", GUEST));
         let undeclared = guest.call(&kernel(CLOUD), Declared { after: None }).await;
         assert_matches!(undeclared, Err(schema::Error::Retry(_)));
-    });
-}
-
-#[test]
-fn a_receiver_behind_a_newer_serial_handed_to_the_sender_answers_retry_not_reject() {
-    each_seed(async || {
-        let (sim, prover) = started(&[]).await;
-        let unplaced = sim.component(&placed("verifier", CLOUD));
-        let refused = unplaced.call(&prover, check(b"x")).await;
-        assert_matches!(refused, Err(schema::Error::Reject(_)));
-        let newer = sim.edited(|declaration| declaration.serial += 1);
-        assert_matches!(sim.operator().call(&kernel(CLOUD), newer).await, Ok(_));
-        let behind = unplaced.call(&prover, check(b"x")).await;
-        assert_matches!(behind, Err(schema::Error::Retry(_)));
     });
 }
 

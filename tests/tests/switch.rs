@@ -4,7 +4,7 @@
 use std::assert_matches;
 use std::time::Duration;
 
-use schema::declaration::Signed;
+use schema::declaration::{Declaration, Signed};
 use schema::kernel::{Declare, State};
 use schema::native;
 use schema::nix::Stage::{Confirming, Done, Fetching, Rebooting, Switching};
@@ -33,8 +33,11 @@ fn a_kernel_installs_a_declaration_whose_format_it_cannot_read_through_the_syste
         sim.change(&GUEST);
         sim.deploy().await;
         let running = sim.declaration();
-        let mut next = Signed::draft(&running, None);
-        next.envelope.serial += 1;
+        let newer = Declaration {
+            serial: running.serial + 1,
+            ..running.clone()
+        };
+        let mut next = Signed::draft(&newer, None);
         next.envelope.systems.insert(GUEST, first.clone());
         next.envelope.format += 1;
         let format = next.envelope.format;
