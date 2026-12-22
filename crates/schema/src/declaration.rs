@@ -868,6 +868,21 @@ pub enum Unexported {
     },
 }
 
+/// Returns each component of `components` that answers `interface` by exporting it: a component of
+/// locket's, or an app where none of locket's does, so that no app answers in the place of one of
+/// locket's.
+pub fn exporters<'a>(
+    components: impl IntoIterator<Item = (&'a Name, &'a Component)>,
+    interface: &Interface,
+) -> Vec<&'a Name> {
+    let exporting = components.into_iter();
+    let exporting = exporting.filter(|(_, component)| component.instance.world.exports(interface));
+    let (apps, lockets): (Vec<_>, Vec<_>) =
+        exporting.partition(|(_, component)| matches!(component.instance.source, Source::Store(_)));
+    let answering = if lockets.is_empty() { apps } else { lockets };
+    answering.into_iter().map(|(name, _)| name).collect()
+}
+
 /// Returns the one component of `components` that runs on `host` and exports `interface`.
 ///
 /// # Errors
@@ -879,12 +894,10 @@ pub fn exporter<'a>(
     host: &Name,
     interface: &Interface,
 ) -> Result<&'a Name, Unexported> {
-    let exports = |component: &Component| {
-        component.runs_on(host) && component.instance.world.exports(interface)
-    };
-    let exporters: Vec<&Name> = (components.iter())
-        .filter_map(|(name, component)| exports(component).then_some(name))
-        .collect();
+    let placed = components
+        .iter()
+        .filter(|(_, component)| component.runs_on(host));
+    let exporters = exporters(placed, interface);
     match exporters[..] {
         [exporter] => Ok(exporter),
         [] => Err(Unexported::Absent {

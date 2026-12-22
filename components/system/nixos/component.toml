@@ -6,6 +6,12 @@ runs = ["nixos"]
 # reads it for `locket-boot-check`.
 confirm-timeout = "600"
 
-[grants]
-unsafe = true
-topics = { "locket.switch.v4" = "write" }
+[connect]
+"database/read" = ["locket.switch.v4"]
+"database/write" = ["locket.switch.v4"]
+"filesystem/preopens" = ["/"]
+"kernel/host" = ["*"]
+"kernel/programs" = ["*"]
+"key/open" = ["secrets"]
+"key/token" = ["*"]
+"nix/cache" = ["*"]

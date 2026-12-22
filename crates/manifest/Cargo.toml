@@ -20,6 +20,8 @@ schema.workspace = true
 # A key a component holds, as PKCS #8 in PEM.
 p256.workspace = true
 bytesize.workspace = true
+# The authority of a request, which a connection of `wasi:http/client` lists.
+http.workspace = true
 serde.workspace = true
 # What nix evaluates of the locket's directory.
 serde_json.workspace = true

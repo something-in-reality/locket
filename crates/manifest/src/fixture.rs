@@ -1,7 +1,7 @@
 //! The fixture locket of `nix/checks/fixture` as a deploy reads it. The tests of each module
 //! check their rules against it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -84,6 +84,7 @@ impl Fixture {
         let app = App {
             hosts: vec![EXETER],
             hostnames: vec![HOSTNAME],
+            connect: BTreeMap::new(),
         };
         locket.apps.insert(SITE, app);
         let world = World {
@@ -94,6 +95,7 @@ impl Fixture {
             built: schema::test::built("site", Platform::Aarch64Linux),
             definition: Definition {
                 world,
+                nameless: BTreeSet::new(),
                 component: Component::without_file(),
             },
         };

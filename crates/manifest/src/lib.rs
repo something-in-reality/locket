@@ -20,6 +20,7 @@ use schema::Name;
 use serde::de::DeserializeOwned;
 
 mod component;
+mod connect;
 #[cfg(test)]
 mod connections;
 mod declare;
@@ -38,8 +39,9 @@ mod secrets;
 pub mod test;
 
 pub use component::{Class, Component, Definition, Place, Runs};
+pub use connect::{Connect, Import, Missing, Unconnectable};
 pub use declare::{Declared, apps, command, copier};
-pub use error::{Error, Need, Refusal};
+pub use error::{Error, Need};
 pub use evaluated::{Bucket, Evaluation, Flake, Input, Printed, Record, Sealed, System};
 pub use files::{Account, Files, accounts};
 pub use host_file::HostFile;

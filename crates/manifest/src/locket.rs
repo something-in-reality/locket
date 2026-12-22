@@ -11,7 +11,7 @@ use schema::{Hostname, Name, ParseError};
 use serde::{Deserialize, Serialize};
 use serde_with::{DeserializeFromStr, DisplayFromStr, SerializeDisplay, serde_as};
 
-use crate::{Error, UserName};
+use crate::{Connect, Error, Import, UserName};
 
 /// A locket's file as nix evaluates it with locket's options, which have checked its shape.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,6 +245,8 @@ pub struct App {
     pub hosts: Vec<Name>,
     /// The hostnames the app serves.
     pub hostnames: Vec<Hostname>,
+    /// What the app is connected to: each interface it may call, and with which names.
+    pub connect: BTreeMap<Import, Connect>,
 }
 
 impl Locket {

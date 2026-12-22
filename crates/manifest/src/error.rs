@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use schema::edge::Conflict;
 use schema::{Hostname, Interface, Name, ParseError, TopicName};
 
-use crate::{SecretFile, SecretName};
+use crate::{Import, Missing, SecretFile, SecretName, Unconnectable};
 
 /// An error that prevents the files from producing a declaration, or that means what they
 /// specify cannot be applied.
@@ -112,17 +112,38 @@ pub enum Error {
     /// A topic is declared twice, by two components or by a component and locket itself.
     #[error("topic `{0}` is defined more than once")]
     DefinedTwice(TopicName),
-    /// A component's grants or imports are refused: an app is granted `unsafe` or `sockets`,
-    /// imports `wasi:http/handler` or one of locket's interfaces other than `locket:database/read`,
-    /// `locket:database/write` and `locket:key`, or is granted to write one of locket's topics; or
-    /// a component's world imports `locket:kernel/programs` without the grant `unsafe`.
-    #[error("{}", refused(.component, .grant))]
-    Refused {
+    /// An app uses more than the locket's file connects it for.
+    #[error("app `{app}` uses {}, which the locket does not connect it for", used(.missing))]
+    Unconnected {
+        /// The app.
+        app: Name,
+        /// What it uses and is not connected for.
+        missing: Vec<Missing>,
+    },
+    /// A component cannot be connected for an interface as the files say.
+    #[error("`{component}` cannot be connected for `{import}` as the files say")]
+    Unconnectable {
         /// The component.
         component: Name,
-        /// What is refused.
-        grant: Refusal,
+        /// The interface, as the files name it.
+        import: Import,
+        /// Why not.
+        #[source]
+        reason: Unconnectable,
     },
+    /// A component's world imports an interface that its `component.toml` does not list in
+    /// `[connect]`.
+    #[error("`{component}` imports `{interface}`, which its `component.toml` does not connect")]
+    Unlisted {
+        /// The component.
+        component: Name,
+        /// The interface.
+        interface: Interface,
+    },
+    /// A component's world imports `wasi:http/handler`, as WASI's `middleware` world does, which
+    /// the kernel links for no component.
+    #[error("`{0}` imports `wasi:http/handler`, which no component may import")]
+    Handler(Name),
     /// A component sets a setting that the kernel provides.
     #[error("`{component}` sets `{setting}`, which is reserved for locket")]
     Settled {
@@ -151,7 +172,7 @@ pub enum Error {
         files: Vec<SecretFile>,
     },
     /// A host has sealed files, buckets or guests, but does not run exactly one component that
-    /// switches it, which places their files: one whose grant writes `locket.switch`.
+    /// switches it, which places their files: one that writes `locket.switch`.
     #[error("`{host}` does not run exactly one component that switches it, which places {need}")]
     Unswitched {
         /// The host.
@@ -246,15 +267,6 @@ pub enum Error {
     /// awaited.
     #[error("hostname `{0}` points at no host with a public address")]
     Unaddressed(Hostname),
-    /// A WebAssembly component imports an interface of a package that is exported by no
-    /// component, or by several.
-    #[error("`{component}` imports `{interface}`, but no single component exports it")]
-    Unrouted {
-        /// The component.
-        component: Name,
-        /// The interface it imports.
-        interface: Interface,
-    },
     /// A component runs on a host that the locket does not declare.
     #[error("`{component}` is placed on unknown host `{host}`")]
     UnknownHost {
@@ -263,13 +275,13 @@ pub enum Error {
         /// The host.
         host: Name,
     },
-    /// A component is granted a topic that the declaration does not contain.
-    #[error("`{component}` is granted unknown topic `{topic}`")]
+    /// A component is connected for a topic that the declaration does not contain.
+    #[error("`{component}` is connected for unknown topic `{topic}`")]
     UnknownTopic {
         /// The component.
         component: Name,
         /// The topic.
-        topic: TopicName,
+        topic: String,
     },
 }
 
@@ -306,10 +318,12 @@ impl Error {
             Error::Unreplicated { to, .. } => Some(format!(
                 "give `{to}` the role `replica` and deploy, then move the role `database` to it"
             )),
-            Error::Refused {
-                grant: Refusal::Handler,
-                ..
-            } => Some("send requests through `wasi:http/client`".to_owned()),
+            Error::Handler(_) => Some("send requests through `wasi:http/client`".to_owned()),
+            Error::Unconnected { missing, .. } => {
+                let lines = missing.iter().map(|missing| format!("`{}`", missing.line));
+                let lines = lines.collect::<Vec<_>>().join(" and ");
+                Some(format!("add {lines} to the locket's file"))
+            }
             _ => None,
         }
     }
@@ -342,53 +356,18 @@ impl fmt::Display for Need {
     }
 }
 
-/// What the files refuse a component ([`Error::Refused`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Refusal {
-    /// The grant `unsafe`, the host, to an app.
-    Unsafe,
-    /// The grant `sockets`, the host's network, to an app.
-    Sockets,
-    /// An import of `locket:kernel/programs` by a component without the grant `unsafe`.
-    Proc,
-    /// An app's import of `wasi:http/handler`, as WASI's `middleware` world has, which the kernel
-    /// links for no component.
-    Handler,
-    /// An app's import of one of locket's interfaces other than `locket:database/read`,
-    /// `locket:database/write` and `locket:key`.
-    Import(Interface),
-    /// An app's export of one of locket's interfaces, which would receive requests meant for a
-    /// release component, such as the operator's shell.
-    Export(Interface),
-    /// A grant to an app to write one of locket's topics.
-    Write(TopicName),
-}
-
-/// Returns the message of [`Error::Refused`] for `component` and `grant`.
-fn refused(component: &Name, grant: &Refusal) -> String {
-    match grant {
-        Refusal::Unsafe => format!("app `{component}` is granted `unsafe`, which no app may have"),
-        Refusal::Sockets => {
-            format!("app `{component}` is granted `sockets`, which no app may have")
-        }
-        Refusal::Proc => {
-            format!(
-                "`{component}` imports `locket:kernel/programs`, which requires the grant `unsafe`"
-            )
-        }
-        Refusal::Handler => {
-            format!("app `{component}` imports `wasi:http/handler`, which no component may import")
-        }
-        Refusal::Import(interface) => {
-            format!("app `{component}` imports `{interface}`, which no app may import")
-        }
-        Refusal::Export(interface) => {
-            format!("app `{component}` exports `{interface}`, which no app may export")
-        }
-        Refusal::Write(topic) => {
-            format!("app `{component}` is granted to write `{topic}`, which no app may write")
-        }
-    }
+/// Returns what an app uses as a message names it: `` `database/write` for `notes.note.v1` ``, and
+/// so on.
+fn used(missing: &[Missing]) -> String {
+    let used = missing.iter().map(|missing| {
+        let names = missing.names.iter().map(|names| format!("`{names}`"));
+        format!(
+            "`{}` for {}",
+            missing.import,
+            names.collect::<Vec<_>>().join(", ")
+        )
+    });
+    used.collect::<Vec<_>>().join(" and ")
 }
 
 /// Returns `hosts` as a message names them: `none`, or their names.
