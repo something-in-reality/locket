@@ -189,21 +189,22 @@ fn a_declaration_is_handed_by_a_member_and_admitted_by_its_signature() {
 }
 
 #[test]
-fn a_host_with_no_declaration_takes_one_from_any_peer() {
+fn a_host_that_lost_its_disk_is_handed_the_declaration_again_and_takes_no_forgery() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
+        sim.settled().await;
         let serial = sim.declaration().serial;
-        let kept = sim.edited(|_| ());
-        sim.host(&CLOUD).lose().await;
-        assert_eq!(sim.host(&CLOUD).serial(), None);
         let member = sim.component(&placed("edge", GUEST));
-        let forge = forged(&sim, |_| ());
-        let refused = member.call(&kernel(CLOUD), forge).await;
-        // A host behind its caller refuses nothing for good, a forgery included.
-        assert_matches!(refused, Err(schema::Error::Retry(_)));
-        assert_eq!(sim.host(&CLOUD).serial(), None);
-        assert_matches!(member.call(&kernel(CLOUD), kept).await, Ok(_));
-        assert_eq!(sim.host(&CLOUD).serial(), Some(serial));
+        let forge = forged(&sim, |declaration| declaration.serial += 1);
+        for host in [&CLOUD, &LAPTOP] {
+            sim.host(host).lose().await;
+            assert_eq!(sim.host(host).serial(), None);
+            let refused = member.call(&kernel(host.clone()), forge.clone()).await;
+            // A host behind its caller refuses nothing for good, a forgery included.
+            assert_matches!(refused, Err(schema::Error::Retry(_)));
+            sim.until(async || (sim.host(host).serial() == Some(serial)).then_some(()))
+                .await;
+        }
     });
 }
 

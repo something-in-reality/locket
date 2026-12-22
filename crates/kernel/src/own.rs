@@ -1,5 +1,5 @@
 //! The native component `kernel`: the requests it handles, [`Declare`], [`Declared`], [`Answered`] and
-//! [`Deploy`], and its own work. It hands the declarations it stores to the kernel of every other host.
+//! [`Deploy`], and its own work. It keeps the declarations it stores those of every other host ([`hand`]).
 //! On the database's host it publishes the envelope of each declaration it applies, on the topic of
 //! [`Envelope`]. On a host it publishes the kernel's status, including its endpoint's addresses, on
 //! the topic of [`Status`]. It reaches the database as any component does
@@ -92,21 +92,20 @@ pub(crate) fn handed(inner: &Inner, request: &Head, message: &Message) -> Result
     Ok(Message::from(schema::encode(&newer)))
 }
 
-/// Hands the declarations that `inner` stores, as reported by `stored`, to the kernel of every other
-/// host that the applied one lists: as the kernel starts, and at each change. A host that does not
-/// answer is handed them again, with backoff, and each host does the same, so every host ends on the
-/// newest that any of them has. Returns once the kernel is dropped.
+/// Keeps the declarations that `inner` stores, as reported by `stored`, those of every other host that
+/// the applied one lists ([`keep`]). Each host does the same, so every host ends on the newest that
+/// any of them has. Returns once the kernel is dropped.
 pub(crate) async fn hand(inner: Weak<Inner>, mut stored: watch::Receiver<Stored>) {
     loop {
         let declarations = stored.borrow_and_update().clone();
         let hosts = declarations.applied().map(|declaration| &declaration.hosts);
         let hosts = hosts.into_iter().flat_map(BTreeMap::keys);
-        let handed = hosts.map(|host| hand_to(&inner, host, declarations.all()));
-        let handed = futures::future::join_all(handed);
+        let kept = hosts.map(|host| keep(&inner, host, declarations.all()));
+        let kept = futures::future::join_all(kept);
         let changed = tokio::select! {
             biased;
             changed = stored.changed() => changed,
-            _ = handed => stored.changed().await,
+            _ = kept => stored.changed().await,
         };
         if changed.is_err() {
             return;
@@ -114,10 +113,16 @@ pub(crate) async fn hand(inner: Weak<Inner>, mut stored: watch::Receiver<Stored>
     }
 }
 
-/// Hands `declarations`, which `inner` stores, to the kernel of `host`, unless that is `inner`, until
-/// it answers; and has `inner` take any newer one that it answers with.
-async fn hand_to(inner: &Weak<Inner>, host: &Name, declarations: Vec<Signed>) {
-    let request = schema::encode(&Declare { declarations });
+/// Hands `declarations`, which `inner` stores, to the kernel of `host`, unless that is `inner`, and has
+/// `inner` take any newer one that it answers with. Then asks the host to answer once it stores
+/// another, and hands them again when it does or the call is cut, as for a host that lost its disk.
+/// Waits in between, longer while the host does not answer.
+async fn keep(inner: &Weak<Inner>, host: &Name, declarations: Vec<Signed>) {
+    let after = declarations
+        .last()
+        .map(|newest| newest.envelope.digest.clone());
+    let handed = schema::encode(&Declare { declarations });
+    let another = schema::encode(&Declared { after });
     let mut waits = WAITS.build();
     loop {
         let Some(inner) = inner.upgrade().filter(|inner| !inner.is_stopped()) else {
@@ -126,22 +131,21 @@ async fn hand_to(inner: &Weak<Inner>, host: &Name, declarations: Vec<Signed>) {
         if inner.identity.host().is_none_or(|own| own == host) {
             return;
         }
-        let head = inner.head(
-            Sender::Component(native::KERNEL),
-            native::KERNEL,
-            Declare::INTERFACE,
-            Declare::FUNCTION,
-        );
-        let sent = inner.send(head, Some(host), Message::from(request.clone()));
-        let answered = async { Ok(schema::decode::<Vec<Signed>>(&sent.await?.value)?) };
-        let taken = answered.await.and_then(|newer| inner.declare(newer));
-        drop(inner);
-        match taken {
-            Ok(_) => return,
-            Err::<_, Error>(error) => {
-                tracing::debug!("failed to hand `{host}` the declaration: {error}");
-            }
+        let ask = async |interface, function, values: &Vec<u8>| {
+            let kernel = Sender::Component(native::KERNEL);
+            let head = inner.head(kernel, native::KERNEL, interface, function);
+            let answered = inner.send(head, Some(host), Message::from(values.clone()));
+            Ok::<_, Error>(schema::decode::<Vec<Signed>>(&answered.await?.value)?)
+        };
+        let kept = async {
+            inner.declare(ask(Declare::INTERFACE, Declare::FUNCTION, &handed).await?)?;
+            waits = WAITS.build();
+            ask(Declared::INTERFACE, Declared::FUNCTION, &another).await
+        };
+        if let Err(error) = kept.await {
+            tracing::debug!("`{host}` does not say that it keeps the declaration: {error}");
         }
+        drop(inner);
         tokio::time::sleep(waits.next().expect("the waits are without end")).await;
     }
 }
