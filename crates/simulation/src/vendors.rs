@@ -11,6 +11,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::{HeaderValue, Method, StatusCode, header};
 use schema::Name;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub(crate) use failing::Refusal;
@@ -19,14 +20,11 @@ pub use failing::{Failed, Failing, Failures};
 mod failing;
 mod google;
 
-/// The zone in the Cloudflare account.
+/// The name of the zone in the Cloudflare account.
 pub const ZONE: &str = "example.org";
 
-/// The Google Cloud project.
+/// The id of the Google Cloud project.
 pub const PROJECT: &str = "acme";
-
-/// The Google Cloud project's number, which IAM uses to name it.
-pub(crate) const NUMBER: &str = "123456789";
 
 /// The Cloudflare account's API token.
 const CLOUDFLARE_TOKEN: &str = "cloudflare-token";
@@ -37,23 +35,37 @@ const GITHUB_TOKEN: &str = "github-token";
 /// The endpoint at which Google exchanges a service account's assertion for an access token.
 const TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
 
-/// Returns the email of the stand-in's service account, which its key asserts.
-#[must_use]
-pub fn service_account() -> String {
-    format!("locket@{PROJECT}.iam.gserviceaccount.com")
+/// A service account of Google Cloud, in the format in which Google writes its key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceAccount {
+    /// The kind of credential: `service_account`.
+    pub r#type: String,
+    /// The account's email, which its key asserts.
+    pub client_email: String,
+    /// The account's private key, as PKCS #8 in PEM.
+    pub private_key: String,
+    /// The endpoint that exchanges an assertion for an access token.
+    pub token_uri: String,
 }
 
-/// Returns each vendor's token, as stored in its `accounts/<vendor>/token.secret`, for each
+impl Default for ServiceAccount {
+    /// Returns the service account of the stand-in's project, [`PROJECT`].
+    fn default() -> ServiceAccount {
+        ServiceAccount {
+            r#type: "service_account".to_owned(),
+            client_email: format!("locket@{PROJECT}.iam.gserviceaccount.com"),
+            private_key: SERVICE_ACCOUNT_KEY.to_owned(),
+            token_uri: TOKEN_URI.to_owned(),
+        }
+    }
+}
+
+/// Returns each stand-in's token, as stored in its `accounts/<vendor>/token.secret`, for each
 /// vendor that `locket` configures an account of. The tokens are Cloudflare's and GitHub's API
 /// tokens, and the key of Google's service account in the format Google writes.
 #[must_use]
 pub fn tokens(locket: &manifest::Locket) -> BTreeMap<Name, String> {
-    let google = json!({
-        "type": "service_account",
-        "client_email": service_account(),
-        "private_key": SERVICE_ACCOUNT_KEY,
-        "token_uri": TOKEN_URI,
-    });
+    let google = json!(ServiceAccount::default());
     let tokens = [
         ("cloudflare", CLOUDFLARE_TOKEN.to_owned()),
         ("google-cloud", google.to_string()),
@@ -198,13 +210,14 @@ impl Vendor for Cloudflare {
         &self.requests
     }
 
-    /// Returns each record, as its type, name and content, and each setting of the zone.
+    /// Returns each record, as its type, name and content, and each setting of each zone.
     fn things(&self) -> Vec<String> {
         let records = self.records.iter().map(|record| {
             let (kind, name, content) = (&record["type"], &record["name"], &record["content"]);
             format!("record {kind} {name} {content}")
         });
-        let settings = self.settings.keys().map(|id| format!("setting {id}"));
+        let settings = (self.zones.values())
+            .flat_map(|zone| zone.settings.keys().map(|id| format!("setting {id}")));
         let mut things: Vec<String> = records.chain(settings).collect();
         things.sort();
         things
@@ -231,9 +244,12 @@ impl Vendor for Github {
                 .map(|name| format!("{kind} {name}"))
                 .collect::<Vec<_>>()
         };
-        let mut things = named("repository", &mut self.repositories.keys());
-        things.extend(named("member", &mut self.members.keys()));
-        things.extend(named("invitation", &mut self.invitations.keys()));
+        let mut things = Vec::new();
+        for owner in self.owners.values() {
+            things.extend(named("repository", &mut owner.repositories.keys()));
+            things.extend(named("member", &mut owner.members.keys()));
+            things.extend(named("invitation", &mut owner.invitations.keys()));
+        }
         things.sort();
         things
     }
@@ -284,19 +300,16 @@ impl Vendor for Google {
 
 /// A Cloudflare account.
 ///
-/// It contains the zones by id, with [`ZONE`] as `z1`; their records, each with its zone's id;
-/// the settings and bot management of [`ZONE`]; and each request received, with the body of each
-/// write.
+/// It contains its zones, with [`ZONE`] as `z1`; their records, each with its zone's id; and each
+/// request received, with the body of each write.
 #[derive(Debug)]
 pub struct Cloudflare {
-    /// Each zone's id and name.
-    pub zones: Vec<(String, String)>,
+    /// The API token the account accepts.
+    pub token: String,
+    /// Each zone, by its id.
+    pub zones: BTreeMap<String, Zone>,
     /// Each record, in the form the API returns.
     pub records: Vec<Value>,
-    /// The zone's settings, by id.
-    pub settings: BTreeMap<String, Value>,
-    /// The zone's bot management.
-    pub bot_management: Value,
     /// The number of the next record created.
     pub next: u64,
     /// Each request received, as its method and path.
@@ -306,13 +319,35 @@ pub struct Cloudflare {
     pub(crate) failures: Failures,
 }
 
+/// A zone of a [`Cloudflare`] account.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Zone {
+    /// Its name.
+    pub name: String,
+    /// Its settings, by id.
+    pub settings: BTreeMap<String, Value>,
+    /// Its bot management.
+    pub bot_management: Value,
+}
+
+impl Zone {
+    /// Creates the zone `name`, with no settings.
+    #[must_use]
+    pub fn new(name: impl Into<String>) -> Zone {
+        Zone {
+            name: name.into(),
+            settings: BTreeMap::new(),
+            bot_management: json!({}),
+        }
+    }
+}
+
 impl Default for Cloudflare {
     fn default() -> Cloudflare {
         Cloudflare {
-            zones: vec![("z1".into(), ZONE.into())],
+            token: CLOUDFLARE_TOKEN.to_owned(),
+            zones: BTreeMap::from([("z1".to_owned(), Zone::new(ZONE))]),
             records: Vec::new(),
-            settings: BTreeMap::new(),
-            bot_management: json!({}),
             next: 0,
             requests: Vec::new(),
             bodies: Vec::new(),
@@ -321,7 +356,72 @@ impl Default for Cloudflare {
     }
 }
 
+/// Returns the record types of an address or an alias, of which a name may have either but not
+/// both, and none where it has an `NS` record.
+const RESOLVED: [&str; 3] = ["A", "AAAA", "CNAME"];
+
+/// Returns the code and message with which Cloudflare refuses `written`, a record of a zone,
+/// beside the zone's other records `others`, or `None` if it accepts it:
+///
+/// - a record of the same type, name and content or data exists;
+/// - a name with a `CNAME` record takes no `A`, `AAAA` or other `CNAME` record, and a name with
+///   one of these takes no `CNAME` ([Records with same name]);
+/// - a name with an `NS` record takes no `A`, `AAAA` or `CNAME` record ([Existing NS record]).
+///
+/// [Records with same name]: https://developers.cloudflare.com/dns/manage-dns-records/troubleshooting/records-with-same-name/
+/// [Existing NS record]: https://developers.cloudflare.com/dns/manage-dns-records/troubleshooting/existing-ns-record/
+fn clash<'a>(
+    others: impl Iterator<Item = &'a Value>,
+    written: &Value,
+) -> Option<(u32, &'static str)> {
+    fn text<'a>(record: &'a Value, field: &str) -> &'a str {
+        record[field].as_str().unwrap_or_default()
+    }
+    let kind = text(written, "type");
+    let resolved = RESOLVED.contains(&kind);
+    others
+        .filter(|other| text(other, "name").eq_ignore_ascii_case(text(written, "name")))
+        .find_map(|other| {
+            let beside = text(other, "type");
+            let alias = [beside, kind].contains(&"CNAME");
+            let same = |field: &str| other[field] == written[field];
+            if beside == kind && same("content") && same("data") {
+                Some((81058, "An identical record already exists."))
+            } else if resolved && RESOLVED.contains(&beside) && alias {
+                let message = "An A, AAAA, or CNAME record with that host already exists.";
+                Some((81053, message))
+            } else if resolved && beside == "NS" {
+                Some((81056, "NS records with that host already exist."))
+            } else {
+                None
+            }
+        })
+}
+
 impl Cloudflare {
+    /// Returns the zone `name`, if the account has it.
+    #[must_use]
+    pub fn zone(&mut self, name: &str) -> Option<&mut Zone> {
+        self.zones.values_mut().find(|zone| zone.name == name)
+    }
+
+    /// Returns Cloudflare's refusal of `written`, a record of the zone with the id `zone`, beside
+    /// the zone's other records: those but the one with the id `own`.
+    fn refused(
+        &self,
+        zone: &str,
+        own: Option<&str>,
+        written: &Value,
+    ) -> Option<http::Response<Bytes>> {
+        let others = self.records.iter();
+        let others =
+            others.filter(|record| record["zone_id"] == *zone && record["id"].as_str() != own);
+        let (code, message) = clash(others, written)?;
+        let errors = json!([{ "code": code, "message": message }]);
+        let refused = json!({ "success": false, "errors": errors, "result": null });
+        Some(answer(StatusCode::BAD_REQUEST, &refused))
+    }
+
     /// Adds a record to [`ZONE`] with the comment `comment`.
     pub fn add(&mut self, kind: &str, name: &str, content: &str, comment: Option<&str>) {
         self.next += 1;
@@ -373,7 +473,7 @@ impl Cloudflare {
         if request.method() != Method::GET {
             self.bodies.push(body(request));
         }
-        if bearer(request) != Some(CLOUDFLARE_TOKEN) {
+        if bearer(request) != Some(self.token.as_str()) {
             let errors = json!([{ "code": 10000, "message": "Authentication error" }]);
             let refused = json!({ "success": false, "errors": errors, "result": null });
             return answer(StatusCode::UNAUTHORIZED, &refused);
@@ -403,59 +503,70 @@ impl Cloudflare {
             answer(StatusCode::OK, &body)
         };
         let segments: Vec<&str> = path.split('/').collect();
-        let exists = |zone: &str| self.zones.iter().any(|(id, _)| id == zone);
+        let unrouted = || {
+            answer(
+                StatusCode::NOT_FOUND,
+                &json!({ "errors": [{ "code": 7003, "message": "No route for that URI" }] }),
+            )
+        };
+        if let ["zones", zone, ..] = segments.as_slice()
+            && !self.zones.contains_key(*zone)
+        {
+            return unrouted();
+        }
         match (request.method().clone(), segments.as_slice()) {
             (Method::GET, ["zones"]) => list(
                 self.zones
                     .iter()
-                    .filter(|(_, name)| named.as_ref().is_none_or(|named| named == name))
-                    .map(|(id, name)| json!({ "id": id, "name": name }))
+                    .filter(|(_, zone)| named.as_ref().is_none_or(|named| *named == zone.name))
+                    .map(|(id, zone)| json!({ "id": id, "name": zone.name }))
                     .collect(),
             ),
-            (Method::GET, ["zones", "z1", "settings"]) => list(
-                self.settings
+            (Method::GET, ["zones", zone, "settings"]) => list(
+                self.zones[*zone]
+                    .settings
                     .iter()
                     .map(|(id, value)| json!({ "id": id, "value": value, "editable": true }))
                     .collect(),
             ),
-            (Method::GET, ["zones", "z1", "settings", id]) => match self.settings.get(*id) {
-                Some(value) => ok(json!({ "id": id, "value": value })),
-                None => answer(
-                    StatusCode::NOT_FOUND,
-                    &json!({ "errors": [{ "code": 1003, "message": "Invalid or missing zone setting" }] }),
-                ),
-            },
-            (Method::PATCH, ["zones", "z1", "settings", id]) => {
+            (Method::GET, ["zones", zone, "settings", id]) => {
+                match self.zones[*zone].settings.get(*id) {
+                    Some(value) => ok(json!({ "id": id, "value": value })),
+                    None => answer(
+                        StatusCode::NOT_FOUND,
+                        &json!({ "errors": [{ "code": 1003, "message": "Invalid or missing zone setting" }] }),
+                    ),
+                }
+            }
+            (Method::PATCH, ["zones", zone, "settings", id]) => {
                 let value = body(request)["value"].clone();
-                self.settings.insert((*id).to_owned(), value.clone());
+                if let Some(zone) = self.zones.get_mut(*zone) {
+                    zone.settings.insert((*id).to_owned(), value.clone());
+                }
                 ok(json!({ "id": id, "value": value }))
             }
-            (Method::GET, ["zones", "z1", "bot_management"]) => ok(self.bot_management.clone()),
-            (Method::PUT, ["zones", "z1", "bot_management"]) => {
-                if let (Some(existing), Value::Object(fields)) =
-                    (self.bot_management.as_object_mut(), body(request))
-                {
+            (Method::GET, ["zones", zone, "bot_management"]) => {
+                ok(self.zones[*zone].bot_management.clone())
+            }
+            (Method::PUT, ["zones", zone, "bot_management"]) => {
+                let zone = self.zones.get_mut(*zone);
+                let existing = zone.and_then(|zone| zone.bot_management.as_object_mut());
+                if let (Some(existing), Value::Object(fields)) = (existing, body(request)) {
                     existing.extend(fields);
                 }
-                ok(self.bot_management.clone())
+                ok(self.zones[segments[1]].bot_management.clone())
             }
-            (Method::GET, ["zones", zone, "dns_records"]) if exists(zone) => list(
+            (Method::GET, ["zones", zone, "dns_records"]) => list(
                 self.records
                     .iter()
                     .filter(|record| record["zone_id"] == *zone)
                     .cloned()
                     .collect(),
             ),
-            (Method::POST, ["zones", zone, "dns_records"]) if exists(zone) => {
+            (Method::POST, ["zones", zone, "dns_records"]) => {
                 let written = body(request);
-                let identical = self.records.iter().any(|record| {
-                    let same = |field: &str| record[field] == written[field];
-                    record["zone_id"] == *zone && same("type") && same("name") && same("content")
-                });
-                if identical {
-                    let errors = json!([{ "code": 81058, "message": "An identical record already exists." }]);
-                    let refused = json!({ "success": false, "errors": errors, "result": null });
-                    return answer(StatusCode::BAD_REQUEST, &refused);
+                if let Some(refused) = self.refused(zone, None, &written) {
+                    return refused;
                 }
                 self.next += 1;
                 let mut record = written.clone();
@@ -466,6 +577,9 @@ impl Cloudflare {
             }
             (Method::PATCH, ["zones", zone, "dns_records", id]) => {
                 let written = body(request);
+                if let Some(refused) = self.refused(zone, Some(id), &written) {
+                    return refused;
+                }
                 let found = self
                     .records
                     .iter_mut()
@@ -489,10 +603,7 @@ impl Cloudflare {
                     .retain(|record| record["id"] != *id || record["zone_id"] != *zone);
                 ok(json!({ "id": id }))
             }
-            _ => answer(
-                StatusCode::NOT_FOUND,
-                &json!({ "errors": [{ "code": 7003, "message": "No route for that URI" }] }),
-            ),
+            _ => unrouted(),
         }
     }
 
@@ -501,7 +612,7 @@ impl Cloudflare {
     pub(crate) fn resolve(&self, name: &str) -> Vec<IpAddr> {
         let zoned = |record: &Value| {
             self.zones.iter().any(|(id, zone)| {
-                let within = name == zone || name.ends_with(&format!(".{zone}"));
+                let within = name == zone.name || name.ends_with(&format!(".{}", zone.name));
                 record["zone_id"] == *id && within
             })
         };
@@ -514,16 +625,11 @@ impl Cloudflare {
         addresses.collect()
     }
 
-    /// Returns what the account contains, which only a write changes: its zones, their records,
-    /// and the zone's settings and bot management.
+    /// Returns what the account contains, which only a write changes: its zones, with their
+    /// settings and bot management, and their records.
     #[must_use]
     pub fn contents(&self) -> Value {
-        json!({
-            "zones": self.zones,
-            "records": self.records,
-            "settings": self.settings,
-            "bot_management": self.bot_management,
-        })
+        json!({ "zones": self.zones, "records": self.records })
     }
 }
 
@@ -533,8 +639,14 @@ impl Cloudflare {
 /// policy, and the objects by bucket and name; the uploads in progress; the workload identity
 /// pools and their providers; and each access token issued. It also records each request to
 /// Compute Engine's API by its path below the project.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Google {
+    /// The project's id.
+    pub project: String,
+    /// The project's number, which IAM uses to name it.
+    pub number: String,
+    /// The service account whose access tokens the project accepts.
+    pub account: ServiceAccount,
     /// Compute Engine's resources: each collection, such as `instances` or `resourcePolicies`,
     /// with its resources by name.
     pub compute: BTreeMap<String, BTreeMap<String, Value>>,
@@ -567,9 +679,28 @@ pub struct Google {
     pub(crate) failures: Failures,
 }
 
-/// The link of the project in Compute Engine's API.
-fn project() -> String {
-    format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}")
+impl Default for Google {
+    /// Returns the project [`PROJECT`], which is empty.
+    fn default() -> Google {
+        Google {
+            project: PROJECT.to_owned(),
+            number: "123456789".to_owned(),
+            account: ServiceAccount::default(),
+            compute: BTreeMap::new(),
+            requests: Vec::new(),
+            numbered: 0,
+            buckets: BTreeMap::new(),
+            iam: BTreeMap::new(),
+            objects: BTreeMap::new(),
+            uploads: BTreeMap::new(),
+            parts: BTreeMap::new(),
+            pools: BTreeMap::new(),
+            providers: BTreeMap::new(),
+            tokens: BTreeMap::new(),
+            operations: BTreeMap::new(),
+            failures: Failures::default(),
+        }
+    }
 }
 
 /// The fields by which a resource of one collection uses a resource of another: the collection,
@@ -601,6 +732,58 @@ fn merge(value: &mut Value, patch: Value) {
         }
         (value, patch) => *value = patch,
     }
+}
+
+/// Performs `action` on `resource`, of the collection `collection` in the project at `link`, with
+/// the request's `body`, or returns Compute Engine's reason for refusing it. Returns `None` for an
+/// action that is not modelled. An instance is stopped, started, and given another machine type
+/// while it is stopped; a disk is never made smaller, and its resource policies are added and
+/// removed.
+fn act(
+    resource: &mut Value,
+    collection: &str,
+    action: &str,
+    body: &Value,
+    link: &str,
+) -> Option<Result<(), String>> {
+    let gib = |size: &Value| size.as_str().and_then(|size| size.parse::<u64>().ok());
+    match (collection, action) {
+        ("instances", "stop") => resource["status"] = json!("TERMINATED"),
+        ("instances", "start") => resource["status"] = json!("RUNNING"),
+        ("instances", "setMachineType") => {
+            if resource["status"] != "TERMINATED" {
+                let refused = "The instance must be stopped before its machine type is changed.";
+                return Some(Err(refused.to_owned()));
+            }
+            let machine_type = body["machineType"].as_str().unwrap_or_default();
+            resource["machineType"] = json!(format!("{link}/{machine_type}"));
+        }
+        ("disks", "resize") => {
+            let (has, asked) = (gib(&resource["sizeGb"]), gib(&body["sizeGb"]));
+            if asked < has {
+                let refused = "A disk cannot be made smaller.";
+                return Some(Err(refused.to_owned()));
+            }
+            resource["sizeGb"] = body["sizeGb"].clone();
+        }
+        ("disks", "addResourcePolicies" | "removeResourcePolicies") => {
+            let policies = |of: &Value| {
+                of["resourcePolicies"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            let named = policies(body);
+            let mut kept = policies(resource);
+            kept.retain(|policy| !named.contains(policy));
+            if action == "addResourcePolicies" {
+                kept.extend(named);
+            }
+            resource["resourcePolicies"] = json!(kept);
+        }
+        _ => return None,
+    }
+    Some(Ok(()))
 }
 
 /// Returns Compute Engine's operation at `link`, `RUNNING` if `running` is set and `DONE`
@@ -645,11 +828,22 @@ pub(crate) fn absent(what: &str) -> http::Response<Bytes> {
 }
 
 impl Google {
+    /// Returns the link of the project in Compute Engine's API.
+    fn link(&self) -> String {
+        let project = &self.project;
+        format!("https://www.googleapis.com/compute/v1/projects/{project}")
+    }
+
+    /// Returns the principal of an access token of the service account.
+    fn principal(&self) -> String {
+        format!("serviceAccount:{}", self.account.client_email)
+    }
+
     /// Returns Compute Engine's response for an operation started in `scope`, which is
     /// `RUNNING` for the polls its failures configure, then `DONE`.
     fn started(&mut self, scope: &str) -> http::Response<Bytes> {
         let name = format!("operation-{}", self.operations.len() + 1);
-        let link = format!("{}/{scope}/operations/{name}", project());
+        let link = format!("{}/{scope}/operations/{name}", self.link());
         let polls = self.failures.polls();
         self.operations.insert(name, (link.clone(), polls));
         operation(&link, polls > 0)
@@ -767,7 +961,7 @@ impl Google {
             return google::declined(request, refusal);
         }
         let method = request.method().clone();
-        let compute = format!("/compute/v1/projects/{PROJECT}/");
+        let compute = format!("/compute/v1/projects/{}/", self.project);
         let session = method == Method::PUT
             && path.starts_with("/upload/")
             && request
@@ -784,7 +978,7 @@ impl Google {
         ];
         let authorized = bearer(request)
             .and_then(|token| self.tokens.get(token))
-            .is_some_and(|principal| *principal == google::service_account_principal());
+            .is_some_and(|principal| *principal == self.principal());
         if (json_api || !federated.contains(&host)) && !authorized {
             return google::unauthenticated();
         }
@@ -800,11 +994,14 @@ impl Google {
                     .to_owned();
                 self.compute(request, &path)
             }
-            "cloudresourcemanager.googleapis.com" if path == format!("/v3/projects/{PROJECT}") => {
+            "cloudresourcemanager.googleapis.com"
+                if path == format!("/v3/projects/{}", self.project) =>
+            {
                 self.numbered += 1;
+                let name = format!("projects/{}", self.number);
                 answer(
                     StatusCode::OK,
-                    &json!({ "name": format!("projects/{NUMBER}"), "projectId": PROJECT }),
+                    &json!({ "name": name, "projectId": self.project }),
                 )
             }
             "cloudresourcemanager.googleapis.com" => absent(path),
@@ -816,8 +1013,8 @@ impl Google {
 
     /// Responds to `request`, to Compute Engine's API for `path`, relative to the project: a
     /// list of a collection, of its resources in one scope or aggregated by scope; an insert, a
-    /// get, a patch or a delete of a resource; or a poll of an operation, which is not recorded.
-    /// Any other request, such as an action on a disk or an instance, is not modelled, and is
+    /// get, a patch or a delete of a resource; an action on an instance or a disk ([`act`]); or a
+    /// poll of an operation, which is not recorded. Any other request is not modelled, and is
     /// answered that its resource does not exist.
     fn compute(&mut self, request: &http::Request<Bytes>, path: &str) -> http::Response<Bytes> {
         let (method, body) = (request.method(), body(request));
@@ -828,6 +1025,7 @@ impl Google {
             _ => {}
         }
         self.requests.push((method.clone(), path.to_owned()));
+        let link = self.link();
         let (scope, rest) = match segments.as_slice() {
             ["aggregated", collection] if method == Method::GET => {
                 return self.aggregated(request, collection);
@@ -861,6 +1059,18 @@ impl Google {
                 }
             }
             (Method::DELETE, [collection, name]) => self.delete(&scope, collection, name),
+            (Method::POST, [collection, name, action]) => {
+                let resources = self.compute.get_mut(*collection);
+                let Some(resource) = resources.and_then(|resources| resources.get_mut(*name))
+                else {
+                    return absent(name);
+                };
+                match act(resource, collection, action, &body, &link) {
+                    Some(Ok(())) => self.started(&scope),
+                    Some(Err(refused)) => invalid(&refused),
+                    None => absent(path),
+                }
+            }
             _ => absent(path),
         }
     }
@@ -872,7 +1082,7 @@ impl Google {
         request: &http::Request<Bytes>,
         collection: &str,
     ) -> http::Response<Bytes> {
-        let project = format!("{}/", project());
+        let project = format!("{}/", self.link());
         let mut scopes: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
         let resources = self.resources(collection).collect();
         let (resources, next) = paged(&self.failures, request, resources);
@@ -915,7 +1125,7 @@ impl Google {
                 return absent(&format!("{collection} {name}"));
             }
         }
-        let link = format!("{}/{scope}", project());
+        let link = format!("{}/{scope}", self.link());
         if let Some((kind, _)) = scope.split_once('/') {
             resource[kind.trim_end_matches('s')] = json!(link);
         }
@@ -956,7 +1166,7 @@ impl Google {
     /// Returns Compute Engine's response if another instance has its public address.
     fn attach(&mut self, scope: &str, instance: &mut Value) -> Result<(), http::Response<Bytes>> {
         let machine_type = instance["machineType"].as_str().unwrap_or_default();
-        instance["machineType"] = json!(format!("{}/{machine_type}", project()));
+        instance["machineType"] = json!(format!("{}/{machine_type}", self.link()));
         instance["networkInterfaces"][0]["networkIP"] = json!("10.128.0.2");
         let access = &mut instance["networkInterfaces"][0]["accessConfigs"][0];
         if access["natIP"].is_null() {
@@ -970,13 +1180,14 @@ impl Google {
                 "The IP address {address} is already being used by another resource."
             )));
         }
+        let link = self.link();
         let attached = instance["disks"].as_array_mut().into_iter().flatten();
         for disk in attached.filter(|disk| disk["initializeParams"].is_object()) {
             let created = &disk["initializeParams"];
             let size = created["diskSizeGb"].as_str().unwrap_or("10").to_owned();
             let name = created["diskName"].as_str().unwrap_or_default().to_owned();
             disk["diskSizeGb"] = json!(size);
-            disk["source"] = json!(format!("{}/{scope}/disks/{name}", project()));
+            disk["source"] = json!(format!("{link}/{scope}/disks/{name}"));
             let disk = json!({ "name": name, "sizeGb": size });
             let created = self.insert(scope, "disks", disk);
             if !created.status().is_success() {
@@ -1132,38 +1343,64 @@ impl Google {
     }
 }
 
-/// The GitHub organization used by the tests.
+/// The login of the organization in the GitHub account.
 pub const OWNER: &str = "example";
 
-/// A GitHub account: the organization [`OWNER`] with its settings, its members and invitations
-/// by login with their roles, and its repositories by name. It also records each request
-/// received.
+/// GitHub, as the token of one user reaches it: each owner by login, with [`OWNER`], an
+/// organization, among them. It also records each request received.
 #[derive(Debug)]
 pub struct Github {
-    /// The organization's settings.
-    pub organization: Value,
+    /// The token GitHub accepts.
+    pub token: String,
+    /// The login of the token's user.
+    pub user: String,
+    /// Each owner, by login.
+    pub owners: BTreeMap<String, Owner>,
+    /// Each request received, as its method and path.
+    pub requests: Vec<(Method, String)>,
+    pub(crate) failures: Failures,
+}
+
+/// An owner of repositories on [`Github`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Owner {
+    /// The organization's settings, or `None` for a user.
+    pub organization: Option<Value>,
     /// Each member's role, by login.
     pub members: BTreeMap<String, String>,
     /// Each invitation's role, by login.
     pub invitations: BTreeMap<String, String>,
     /// Each repository, by name.
     pub repositories: BTreeMap<String, Value>,
-    /// Each request received, as its method and path.
-    pub requests: Vec<(Method, String)>,
-    pub(crate) failures: Failures,
+}
+
+impl Owner {
+    /// Adds the repository `name`, archived if `archived` is true.
+    pub fn add(&mut self, name: &str, archived: bool) {
+        let repository = json!({
+            "id": self.repositories.len() + 1, "name": name, "private": false,
+            "visibility": "public", "description": null, "has_issues": true,
+            "has_projects": true, "has_wiki": true, "archived": archived,
+        });
+        self.repositories.insert(name.to_owned(), repository);
+    }
 }
 
 impl Default for Github {
     fn default() -> Github {
+        let organization = json!({
+            "login": OWNER, "id": 1, "name": "Example", "blog": "", "description": null,
+            "has_organization_projects": true, "has_repository_projects": true,
+            "members_can_create_repositories": true, "plan": { "name": "free" },
+        });
+        let owner = Owner {
+            organization: Some(organization),
+            ..Owner::default()
+        };
         Github {
-            organization: json!({
-                "login": OWNER, "id": 1, "name": "Example", "blog": "", "description": null,
-                "has_organization_projects": true, "has_repository_projects": true,
-                "members_can_create_repositories": true, "plan": { "name": "free" },
-            }),
-            members: BTreeMap::new(),
-            invitations: BTreeMap::new(),
-            repositories: BTreeMap::new(),
+            token: GITHUB_TOKEN.to_owned(),
+            user: "operator".to_owned(),
+            owners: BTreeMap::from([(OWNER.to_owned(), owner)]),
             requests: Vec::new(),
             failures: Failures::default(),
         }
@@ -1175,36 +1412,35 @@ fn missing() -> http::Response<Bytes> {
     answer(StatusCode::NOT_FOUND, &json!({ "message": "Not Found" }))
 }
 
-impl Github {
-    /// Adds the repository `name`, archived if `archived` is true.
-    pub fn add(&mut self, name: &str, archived: bool) {
-        let repository = json!({
-            "id": self.repositories.len() + 1, "name": name, "private": false,
-            "visibility": "public", "description": null, "has_issues": true,
-            "has_projects": true, "has_wiki": true, "archived": archived,
-        });
-        self.repositories.insert(name.to_owned(), repository);
+/// Returns the page of `items` that `request` asks for, as `failures` page a listing, with a `Link`
+/// header that names the next page if another follows.
+fn listed(
+    failures: &Failures,
+    request: &http::Request<Bytes>,
+    items: Vec<Value>,
+) -> http::Response<Bytes> {
+    let size = failures.size();
+    let number = numbered(request, "page").unwrap_or(1).max(1);
+    let (items, next) = failures.page(items, (number - 1).saturating_mul(size));
+    let listed = answer(StatusCode::OK, &json!(items));
+    if next.is_none() {
+        return listed;
     }
+    let mut url = url::Url::parse(&request.uri().to_string()).expect("a request's URI");
+    let query: Vec<(String, String)> = (url.query_pairs().into_owned())
+        .filter(|(key, _)| key != "page")
+        .collect();
+    url.query_pairs_mut()
+        .clear()
+        .extend_pairs(query)
+        .append_pair("page", &(number + 1).to_string());
+    with(listed, header::LINK, &format!("<{url}>; rel=\"next\""))
+}
 
-    /// Returns the page of `items` that `request` asks for, with a `Link` header that names the
-    /// next page if another follows.
-    fn listed(&self, request: &http::Request<Bytes>, items: Vec<Value>) -> http::Response<Bytes> {
-        let size = self.failures.size();
-        let number = numbered(request, "page").unwrap_or(1).max(1);
-        let (items, next) = self.failures.page(items, (number - 1).saturating_mul(size));
-        let listed = answer(StatusCode::OK, &json!(items));
-        if next.is_none() {
-            return listed;
-        }
-        let mut url = url::Url::parse(&request.uri().to_string()).expect("a request's URI");
-        let query: Vec<(String, String)> = (url.query_pairs().into_owned())
-            .filter(|(key, _)| key != "page")
-            .collect();
-        url.query_pairs_mut()
-            .clear()
-            .extend_pairs(query)
-            .append_pair("page", &(number + 1).to_string());
-        with(listed, header::LINK, &format!("<{url}>; rel=\"next\""))
+impl Github {
+    /// Returns the organization [`OWNER`].
+    pub fn owner(&mut self) -> &mut Owner {
+        self.owners.entry(OWNER.to_owned()).or_default()
     }
 
     /// Responds to `request` at `now`, measured from the Unix epoch, as GitHub's REST API does. A
@@ -1244,7 +1480,7 @@ impl Github {
             url::form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes())
                 .into_owned()
                 .collect();
-        if bearer(request) != Some(GITHUB_TOKEN) {
+        if bearer(request) != Some(self.token.as_str()) {
             let refused = json!({
                 "message": "Bad credentials",
                 "documentation_url": "https://docs.github.com/rest",
@@ -1254,98 +1490,105 @@ impl Github {
         }
         let segments: Vec<&str> = path.split('/').collect();
         let ok = |value: &Value| answer(StatusCode::OK, value);
+        let (login, segments) = match segments.as_slice() {
+            ["user", rest @ ..] => (self.user.clone(), [&["user"], rest].concat()),
+            [kind, login, rest @ ..] => ((*login).to_owned(), [&[*kind], rest].concat()),
+            _ => return missing(),
+        };
+        if segments == ["user"] {
+            return ok(&json!({ "login": login, "type": "User" }));
+        }
+        let listed = |items: Vec<Value>| listed(&self.failures, request, items);
+        let Some(owner) = self.owners.get_mut(&login) else {
+            return missing();
+        };
+        if segments.first() == Some(&"orgs") && owner.organization.is_none() {
+            return missing();
+        }
         match (method, segments.as_slice()) {
-            (Method::GET, ["users", OWNER]) => {
-                ok(&json!({ "login": OWNER, "type": "Organization" }))
+            (Method::GET, ["users"]) => {
+                let organization = owner.organization.is_some();
+                let kind = if organization { "Organization" } else { "User" };
+                ok(&json!({ "login": login, "type": kind }))
             }
-            (Method::GET, ["users", _]) => missing(),
-            (Method::GET, ["orgs", OWNER]) => ok(&self.organization),
-            (Method::PATCH, ["orgs", OWNER]) => {
-                if let (Some(existing), Value::Object(fields)) =
-                    (self.organization.as_object_mut(), body(request))
-                {
+            (Method::GET, ["orgs"]) => ok(&json!(owner.organization)),
+            (Method::PATCH, ["orgs"]) => {
+                let existing = owner.organization.as_mut().and_then(Value::as_object_mut);
+                if let (Some(existing), Value::Object(fields)) = (existing, body(request)) {
                     existing.extend(fields);
                 }
-                ok(&self.organization)
+                ok(&json!(owner.organization))
             }
-            (Method::GET, ["orgs", OWNER, "members"]) => {
+            (Method::GET, ["orgs", "members"]) => {
                 let role = query.get("role").cloned().unwrap_or_default();
-                let members: Vec<Value> = (self.members.iter())
+                let members = (owner.members.iter())
                     .filter(|(_, current)| **current == role)
-                    .map(|(login, _)| json!({ "login": login, "type": "User" }))
-                    .collect();
-                self.listed(request, members)
+                    .map(|(login, _)| json!({ "login": login, "type": "User" }));
+                listed(members.collect())
             }
-            (Method::GET, ["orgs", OWNER, "memberships", user]) => {
-                let active = self.members.get(*user).map(|role| (role, "active"));
-                let pending = self.invitations.get(*user).map(|role| (role, "pending"));
+            (Method::GET, ["orgs", "memberships", user]) => {
+                let active = owner.members.get(*user).map(|role| (role, "active"));
+                let pending = owner.invitations.get(*user).map(|role| (role, "pending"));
                 match active.or(pending) {
                     Some((role, state)) => ok(&json!({ "role": role, "state": state })),
                     None => missing(),
                 }
             }
-            (Method::PUT, ["orgs", OWNER, "memberships", user]) => {
+            (Method::PUT, ["orgs", "memberships", user]) => {
                 let role = body(request)["role"]
                     .as_str()
                     .unwrap_or("member")
                     .to_owned();
-                let state = match self.members.get_mut(*user) {
+                let state = match owner.members.get_mut(*user) {
                     Some(current) => {
                         current.clone_from(&role);
                         "active"
                     }
                     None => {
-                        self.invitations.insert((*user).to_owned(), role.clone());
+                        owner.invitations.insert((*user).to_owned(), role.clone());
                         "pending"
                     }
                 };
                 ok(&json!({ "role": role, "state": state }))
             }
-            (Method::DELETE, ["orgs", OWNER, "memberships", user]) => {
-                let removed = self
-                    .members
-                    .remove(*user)
-                    .or(self.invitations.remove(*user));
+            (Method::DELETE, ["orgs", "memberships", user]) => {
+                let removed = (owner.members.remove(*user)).or(owner.invitations.remove(*user));
                 match removed {
                     Some(_) => empty(StatusCode::NO_CONTENT),
                     None => missing(),
                 }
             }
-            (Method::GET, ["orgs", OWNER, "repos"]) => {
-                self.listed(request, self.repositories.values().cloned().collect())
+            (Method::GET, ["orgs" | "user", "repos"]) => {
+                listed(owner.repositories.values().cloned().collect())
             }
-            (Method::POST, ["orgs", OWNER, "repos"]) => {
+            (Method::POST, ["orgs" | "user", "repos"]) => {
                 let name = body(request)["name"]
                     .as_str()
                     .unwrap_or_default()
                     .to_owned();
-                if self.repositories.contains_key(&name) {
+                if owner.repositories.contains_key(&name) {
                     let errors = json!([{ "resource": "Repository", "code": "custom", "field": "name",
                         "message": "name already exists on this account" }]);
                     let refused =
                         json!({ "message": "Repository creation failed.", "errors": errors });
                     return answer(StatusCode::UNPROCESSABLE_ENTITY, &refused);
                 }
-                self.add(&name, false);
-                let repository = self
-                    .repositories
-                    .get_mut(&name)
-                    .expect("the repository just added");
+                owner.add(&name, false);
+                let repository = (owner.repositories.get_mut(&name)).expect("the one just added");
                 repository["private"] = json!(true);
                 repository["visibility"] = json!("private");
-                let repository = repository.clone();
-                answer(StatusCode::CREATED, &repository)
+                answer(StatusCode::CREATED, repository)
             }
-            (Method::GET, ["repos", OWNER, name]) => match self.repositories.get(*name) {
+            (Method::GET, ["repos", name]) => match owner.repositories.get(*name) {
                 Some(repository) => ok(repository),
                 None => missing(),
             },
-            (Method::DELETE, ["repos", OWNER, name]) => match self.repositories.remove(*name) {
+            (Method::DELETE, ["repos", name]) => match owner.repositories.remove(*name) {
                 Some(_) => empty(StatusCode::NO_CONTENT),
                 None => missing(),
             },
-            (Method::PATCH, ["repos", OWNER, name]) => {
-                let Some(repository) = self.repositories.get_mut(*name) else {
+            (Method::PATCH, ["repos", name]) => {
+                let Some(repository) = owner.repositories.get_mut(*name) else {
                     return missing();
                 };
                 let Value::Object(fields) = body(request) else {
@@ -1376,16 +1619,11 @@ impl Github {
         }
     }
 
-    /// Returns what the account contains, which only a write changes: the organization's
-    /// settings, its members, its invitations and its repositories.
+    /// Returns what the owners contain, which only a write changes: each one's settings, members,
+    /// invitations and repositories.
     #[must_use]
     pub fn contents(&self) -> Value {
-        json!({
-            "organization": self.organization,
-            "members": self.members,
-            "invitations": self.invitations,
-            "repositories": self.repositories,
-        })
+        json!(self.owners)
     }
 }
 
@@ -1478,4 +1716,230 @@ pub(crate) fn staged(archive: &[u8], size: usize) -> Vec<u8> {
         .read_to_end(&mut staged)
         .expect("the disk's bytes");
     staged
+}
+
+#[cfg(test)]
+mod tests {
+    use bytes::Bytes;
+    use http::{Method, StatusCode, header};
+    use serde_json::{Value, json};
+    use std::time::Duration;
+
+    use super::{Cloudflare, Github, Google, Owner, Zone};
+
+    /// Returns the `method` request to `uri` with `body`, which carries `token`.
+    fn request(method: Method, uri: &str, token: &str, body: &Value) -> http::Request<Bytes> {
+        http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Bytes::from(body.to_string()))
+            .expect("a request")
+    }
+
+    /// Returns the status of the response of `cloudflare` to `record` written with `method` to
+    /// `path` below `/client/v4`, with the code of its error if it is one.
+    fn written(
+        cloudflare: &mut Cloudflare,
+        (method, path): (Method, &str),
+        record: &Value,
+    ) -> (StatusCode, Option<u64>) {
+        let uri = format!("https://api.cloudflare.com/client/v4/{path}");
+        let request = request(method, &uri, &cloudflare.token, record);
+        let response = cloudflare.answer(&request, Duration::ZERO);
+        let body: Value = serde_json::from_slice(response.body()).expect("JSON");
+        (response.status(), body["errors"][0]["code"].as_u64())
+    }
+
+    /// Returns a record of the type `kind` at `name`.
+    fn record(kind: &str, name: &str, content: &str) -> Value {
+        json!({ "type": kind, "name": name, "content": content })
+    }
+
+    const ACCEPTED: (StatusCode, Option<u64>) = (StatusCode::OK, None);
+
+    #[test]
+    fn a_name_has_a_cname_or_addresses_but_not_both() {
+        let refused = (StatusCode::BAD_REQUEST, Some(81053));
+        let records = (Method::POST, "zones/z1/dns_records");
+        let table = [
+            ("CNAME", "A", refused),
+            ("CNAME", "AAAA", refused),
+            ("CNAME", "CNAME", refused),
+            ("CNAME", "TXT", ACCEPTED),
+            ("A", "CNAME", refused),
+            ("AAAA", "CNAME", refused),
+            ("A", "A", ACCEPTED),
+            ("A", "AAAA", ACCEPTED),
+            ("TXT", "CNAME", ACCEPTED),
+        ];
+        for (has, written_beside, expected) in table {
+            let mut cloudflare = Cloudflare::default();
+            cloudflare.add(has, "www.example.org", "one", None);
+            let beside = record(written_beside, "WWW.example.org", "two");
+            let answered = written(&mut cloudflare, records.clone(), &beside);
+            assert_eq!(answered, expected, "{written_beside} beside {has}");
+            let elsewhere = record(written_beside, "blog.example.org", "two");
+            assert_eq!(
+                written(&mut cloudflare, records.clone(), &elsewhere),
+                ACCEPTED
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_with_an_ns_record_takes_no_address_and_no_cname() {
+        let table = [("A", 81056), ("AAAA", 81056), ("CNAME", 81056)];
+        for (kind, code) in table {
+            let mut cloudflare = Cloudflare::default();
+            cloudflare.add("NS", "sub.example.org", "ns.example.net", None);
+            let beside = record(kind, "sub.example.org", "192.0.2.1");
+            let answered = written(
+                &mut cloudflare,
+                (Method::POST, "zones/z1/dns_records"),
+                &beside,
+            );
+            assert_eq!(answered, (StatusCode::BAD_REQUEST, Some(code)));
+        }
+    }
+
+    #[test]
+    fn a_changed_record_is_compared_with_the_zones_other_records() {
+        let mut cloudflare = Cloudflare::default();
+        cloudflare.add("A", "www.example.org", "192.0.2.1", None);
+        cloudflare.add("A", "www.example.org", "192.0.2.2", None);
+        let own = (Method::PATCH, "zones/z1/dns_records/r1");
+        let same = record("A", "www.example.org", "192.0.2.1");
+        assert_eq!(written(&mut cloudflare, own.clone(), &same), ACCEPTED);
+        let other = record("A", "www.example.org", "192.0.2.2");
+        let identical = (StatusCode::BAD_REQUEST, Some(81058));
+        assert_eq!(written(&mut cloudflare, own, &other), identical);
+    }
+
+    #[test]
+    fn each_zone_has_its_own_records_and_settings() {
+        let mut cloudflare = Cloudflare::default();
+        let other = Zone::new("example.net");
+        cloudflare.zones.insert("z2".to_owned(), other);
+        cloudflare.add("CNAME", "www", "one", None);
+        let beside = record("A", "www", "192.0.2.1");
+        let records = (Method::POST, "zones/z2/dns_records");
+        assert_eq!(written(&mut cloudflare, records, &beside), ACCEPTED);
+        let ssl = (Method::PATCH, "zones/z2/settings/ssl");
+        assert_eq!(
+            written(&mut cloudflare, ssl, &json!({ "value": "full" })),
+            ACCEPTED
+        );
+        let settings = |id: &str| cloudflare.zones[id].settings.get("ssl").cloned();
+        assert_eq!(
+            [settings("z1"), settings("z2")],
+            [None, Some(json!("full"))]
+        );
+        let missing = (Method::GET, "zones/z3/dns_records");
+        let (status, _) = written(&mut cloudflare, missing, &Value::Null);
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn a_users_repositories_are_the_tokens_users() {
+        let mut github = Github::default();
+        github
+            .owners
+            .insert("operator".to_owned(), Owner::default());
+        let mut sent = |method: Method, path: &str, body: &Value| {
+            let request = request(
+                method,
+                &format!("https://api.github.com{path}"),
+                &github.token,
+                body,
+            );
+            let response = github.answer(&request, Duration::ZERO);
+            let body: Value = serde_json::from_slice(response.body()).expect("JSON");
+            (response.status(), body)
+        };
+        let created = sent(Method::POST, "/user/repos", &json!({ "name": "notes" }));
+        assert_eq!(created.0, StatusCode::CREATED);
+        let named = |(_, listed): (StatusCode, Value)| listed[0]["name"].clone();
+        let mine = sent(Method::GET, "/user/repos", &Value::Null);
+        let theirs = sent(Method::GET, "/orgs/example/repos", &Value::Null);
+        assert_eq!([named(mine), named(theirs)], [json!("notes"), Value::Null]);
+        let kind = |login: &str| format!("/users/{login}");
+        let user = sent(Method::GET, &kind("operator"), &Value::Null).1;
+        let organization = sent(Method::GET, &kind("example"), &Value::Null).1;
+        let kinds = [user["type"].clone(), organization["type"].clone()];
+        assert_eq!(kinds, [json!("User"), json!("Organization")]);
+        let (status, _) = sent(Method::GET, "/orgs/operator", &Value::Null);
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    /// Returns the status of the response of Compute Engine to the action `path` with `body`, on
+    /// the running instance `web`, of the type `e2-small`, and its disk `web`, of 20 GiB.
+    fn acted(google: &mut Google, path: &str, body: &Value) -> StatusCode {
+        let resources = [
+            (
+                "instances",
+                json!({ "name": "web", "status": "RUNNING", "machineType": "e2-small" }),
+            ),
+            ("disks", json!({ "name": "web", "sizeGb": "20" })),
+        ];
+        for (collection, resource) in resources {
+            let resources = google.compute.entry(collection.to_owned()).or_default();
+            resources.entry("web".to_owned()).or_insert(resource);
+        }
+        let path = format!("zones/z/{path}");
+        let action = request(Method::POST, "https://compute.googleapis.com/", "", body);
+        google.compute(&action, &path).status()
+    }
+
+    #[test]
+    fn a_machine_type_is_changed_only_while_the_instance_is_stopped() {
+        let mut google = Google::default();
+        let set = "instances/web/setMachineType";
+        let large = json!({ "machineType": "zones/z/machineTypes/e2-large" });
+        assert_eq!(acted(&mut google, set, &large), StatusCode::BAD_REQUEST);
+        let stop = acted(&mut google, "instances/web/stop", &Value::Null);
+        assert_eq!([stop, acted(&mut google, set, &large)], [StatusCode::OK; 2]);
+        let start = acted(&mut google, "instances/web/start", &Value::Null);
+        assert_eq!(start, StatusCode::OK);
+        let instance = google.resource("instances", "web").expect("the instance");
+        let link =
+            "https://www.googleapis.com/compute/v1/projects/acme/zones/z/machineTypes/e2-large";
+        assert_eq!(
+            (&instance["machineType"], &instance["status"]),
+            (&json!(link), &json!("RUNNING"))
+        );
+    }
+
+    #[test]
+    fn a_disk_is_never_made_smaller() {
+        let mut google = Google::default();
+        let table = [("10", false), ("20", true), ("30", true)];
+        for (gib, resized) in table {
+            let status = acted(&mut google, "disks/web/resize", &json!({ "sizeGb": gib }));
+            assert_eq!(status.is_success(), resized, "{gib} GiB");
+        }
+        let disk = google.resource("disks", "web").expect("the disk");
+        assert_eq!(disk["sizeGb"], json!("30"));
+    }
+
+    #[test]
+    fn a_disks_resource_policies_are_added_and_removed() {
+        let mut google = Google::default();
+        let policies = |names: &[&str]| json!({ "resourcePolicies": names });
+        let actions = [
+            (
+                "addResourcePolicies",
+                policies(&["a", "b"]),
+                json!(["a", "b"]),
+            ),
+            ("addResourcePolicies", policies(&["b"]), json!(["a", "b"])),
+            ("removeResourcePolicies", policies(&["a"]), json!(["b"])),
+        ];
+        for (action, body, kept) in actions {
+            let status = acted(&mut google, &format!("disks/web/{action}"), &body);
+            assert_eq!(status, StatusCode::OK);
+            let disk = google.resource("disks", "web").expect("the disk");
+            assert_eq!(disk["resourcePolicies"], kept);
+        }
+    }
 }
