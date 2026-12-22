@@ -114,16 +114,26 @@ impl Vendors {
         }
     }
 
-    /// Returns the vendors' stand-ins, whose accounts contain what `reads` read of them, in order,
-    /// and accept each vendor's token in `tokens`, with the ACME directory `acme`; and each URI,
-    /// without its query, whose response the stand-ins do not model.
+    /// Returns the vendors' stand-ins, which have the accounts that `locket` configures, contain what
+    /// `reads` read of them, in order, and accept each vendor's token in `tokens`, with the ACME
+    /// directory `acme`; and each URI, without its query, whose response the stand-ins do not model.
     #[must_use]
     pub fn observed(
         acme: Directory,
+        locket: &manifest::Locket,
         tokens: &BTreeMap<Name, String>,
         reads: &[Read],
     ) -> (Vendors, BTreeSet<String>) {
-        let ((cloudflare, github, google), unmodelled) = read::entered(tokens, reads);
+        let ((mut cloudflare, mut github, google), unmodelled) = read::entered(tokens, reads);
+        for (vendor, accounts) in &locket.accounts {
+            for account in accounts.keys() {
+                match vendor.as_str() {
+                    "cloudflare" => cloudflare.open(account),
+                    "github" => github.open(account),
+                    _ => {}
+                }
+            }
+        }
         let vendors = Vendors {
             dns: Mutex::default(),
             cloudflare: Mutex::new(cloudflare),

@@ -19,8 +19,11 @@ use backon::{ExponentialBuilder, Retryable as _, Sleeper};
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, header};
 use http_body_util::{BodyExt as _, Full};
+use maker::Permit;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
+use url::Url;
 use wasip3::http::types::ErrorCode;
 use wasip3::http_compat::{http_from_wasi_response, http_into_wasi_request};
 
@@ -66,6 +69,46 @@ fn request(
     })
 }
 
+/// Returns the URL of `path` below `base`, with `query`. Each segment of `path` is one segment of the
+/// URL, with any `/`, `?` or `%` in it percent-encoded.
+///
+/// # Panics
+///
+/// Panics if `base` is not the URL of a host.
+pub fn url<S: AsRef<str>>(base: &str, path: &[S], query: &[(&str, &str)]) -> Url {
+    let mut url = Url::parse(base).expect("a vendor's API is a URL");
+    (url.path_segments_mut())
+        .expect("a vendor's API is the URL of a host")
+        .pop_if_empty()
+        .extend(path);
+    if !query.is_empty() {
+        url.query_pairs_mut().extend_pairs(query);
+    }
+    url
+}
+
+/// A write to a vendor's API, as a step of a plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Write {
+    /// The method.
+    pub method: Method,
+    /// The path, below that of the place that the step is planned for.
+    pub path: Vec<String>,
+    /// The body.
+    pub body: Option<Value>,
+}
+
+impl Write {
+    /// Returns the write of `body` to `path` with `method`.
+    pub fn new(method: Method, path: &[&str], body: Option<Value>) -> Write {
+        Write {
+            method,
+            path: path.iter().map(|&segment| segment.to_owned()).collect(),
+            body,
+        }
+    }
+}
+
 /// Returns `value` as a JSON body.
 ///
 /// # Panics
@@ -90,14 +133,24 @@ pub struct Answer {
     pub body: Bytes,
 }
 
-/// The content of a host's error response: the reason, and whether the host refused the request.
+/// The content of a host's error response.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reason {
     /// The host's message.
     pub message: String,
-    /// Whether the host refused the request without acting on it and says to send it again
-    /// later, as for its rate limit.
-    pub refused: bool,
+    /// What the response means for the request.
+    pub means: Means,
+}
+
+/// What an error response means for its request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Means {
+    /// The host does not do it.
+    Failed,
+    /// The host has not acted on it and says to send it again later, as for its rate limit.
+    Refused,
+    /// The host has done it before, as where a record to create exists as asked.
+    Done,
 }
 
 /// Sends `request` with [`USER_AGENT`], and returns the response with its whole body and the
@@ -218,27 +271,29 @@ impl Answer {
                 .chars()
                 .take(200)
                 .collect(),
-            refused: false,
+            means: Means::Failed,
         });
         let (host, status) = (self.host.clone(), self.status);
         let limited = [
             StatusCode::TOO_MANY_REQUESTS,
             StatusCode::SERVICE_UNAVAILABLE,
         ];
-        Some(if reason.refused || limited.contains(&status) {
-            Error::Refused {
-                host,
-                status,
-                reason,
-                after: after(&self.headers),
-            }
-        } else {
-            Error::Status {
-                host,
-                status,
-                reason,
-            }
-        })
+        Some(
+            if reason.means == Means::Refused || limited.contains(&status) {
+                Error::Refused {
+                    host,
+                    status,
+                    reason,
+                    after: after(&self.headers),
+                }
+            } else {
+                Error::Status {
+                    host,
+                    status,
+                    reason,
+                }
+            },
+        )
     }
 
     /// Parses the body as JSON of type `T`.
@@ -333,14 +388,48 @@ impl Client {
     ) -> Result<T, Error> {
         let answer = self.send(method, url, body).await?.success(self.reason)?;
         if answer.body.is_empty() {
-            return serde_json::from_value(serde_json::Value::Null).map_err(|source| {
-                Error::Decode {
-                    host: answer.host,
-                    source,
-                }
+            return serde_json::from_value(Value::Null).map_err(|source| Error::Decode {
+                host: answer.host,
+                source,
             });
         }
         answer.json()
+    }
+
+    /// Reads `url`: returns the response, whose status is a success.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Client::send`] and of [`Answer::success`].
+    pub async fn read(&self, url: &str) -> Result<Answer, Error> {
+        let answer = self.send(Method::GET, url, Bytes::new()).await?;
+        answer.success(self.reason)
+    }
+
+    /// Writes `body` to `url` with `method`, as the loop of a maker permits. Returns the response,
+    /// whose status is a success unless there was nothing left to do: the object to delete does not
+    /// exist (404), or the vendor says that the request was done before ([`Means::Done`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Client::send`] and of [`Answer::success`].
+    pub async fn write(
+        &self,
+        _: &Permit,
+        method: Method,
+        url: &str,
+        body: Option<&Value>,
+    ) -> Result<Answer, Error> {
+        let deletes = method == Method::DELETE;
+        let answer = self
+            .send(method, url, body.map_or_else(Bytes::new, json))
+            .await?;
+        let absent = deletes && answer.status == StatusCode::NOT_FOUND;
+        let done = || (self.reason)(&answer).is_some_and(|reason| reason.means == Means::Done);
+        if absent || (!answer.status.is_success() && done()) {
+            return Ok(answer);
+        }
+        answer.success(self.reason)
     }
 
     /// Returns the object at `url` decoded as `T`, or `None` if it does not exist (404).
@@ -467,7 +556,7 @@ mod tests {
     fn a_client_error_the_host_marks_as_a_refusal_is_a_transient_refusal() {
         let reason = Reason {
             message: "slow down".to_owned(),
-            refused: true,
+            means: Means::Refused,
         };
         let refused = refused(StatusCode::FORBIDDEN, Some(reason));
         assert_matches!(&refused, Error::Refused { .. });
@@ -478,6 +567,14 @@ mod tests {
     fn an_error_without_a_reason_reads_as_the_start_of_its_body() {
         let refused = refused(StatusCode::BAD_REQUEST, None);
         assert_matches!(refused, Error::Status { reason, .. } if reason.message == "{}");
+    }
+
+    #[test]
+    fn a_name_is_one_segment_of_the_path() {
+        let path = ["repos", "example", "../site?x"];
+        let url = url("https://api.example.org/v4/", &path, &[("role", "admin")]);
+        let expected = "https://api.example.org/v4/repos/example/..%2Fsite%3Fx?role=admin";
+        assert_eq!(url.as_str(), expected);
     }
 
     #[test]

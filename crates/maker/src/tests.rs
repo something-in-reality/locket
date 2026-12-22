@@ -226,9 +226,7 @@ impl Maker for Toy {
             };
             Some(Change::to(name, &to, steps))
         });
-        let unwanted = found
-            .iter()
-            .filter(|(name, found)| found.whose != Whose::Theirs && !wanted.contains_key(*name));
+        let unwanted = found.iter().filter(|(name, _)| !wanted.contains_key(*name));
         let deleted =
             unwanted.map(|(name, _)| Change::delete(name, vec![Step::Delete(name.clone())]));
         set.chain(deleted).collect()

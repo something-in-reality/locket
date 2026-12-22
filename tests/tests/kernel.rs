@@ -13,16 +13,16 @@ use manifest::Locket;
 use schema::certificate::Certificate;
 use schema::declaration::{Declaration, Envelope, Platform};
 use schema::kernel::{Declare, Declared, Ended, State, Status};
-use schema::native::KERNEL;
-use schema::nix::{Narinfo, Stage, Switch};
+use schema::native::{self, KERNEL};
+use schema::nix::{Serve, Stage, Switch};
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE};
 use schema::{Caller, Event as _, Hostname, Name, Placement, Site};
 use tests::guests::probe::{Fold, Print};
 use tests::guests::prover::bindings::verify::prover::prover::{Proof, Workload};
 use tests::guests::prover::{Check, Prove};
 use tests::{
-    Exit, HOSTS, KeyAction, PLAIN, Sim, VM, Verb, app, deploy, each_seed, guested, host, kernel, locket,
-    placed, probed, probing, with_apps,
+    Exit, HOSTS, KeyAction, PLAIN, Sim, VM, Verb, app, deploy, each_seed, guested, host, kernel,
+    locket, placed, probed, probing, with_apps,
 };
 use tokio::time::timeout;
 
@@ -255,14 +255,15 @@ fn a_request_from_an_operator_component_is_admitted_by_its_route() {
             let declared = edge.call(&kernel(host), Declared { after: None }).await;
             assert_matches!(declared, Ok(kept) if !kept.is_empty());
         }
-        let unmade = Narinfo {
-            serial: sim.declaration().serial,
-            path: schema::test::path("unmade"),
-        };
         let builder = placed("builder", GUEST);
-        let refused = edge.call(&builder, unmade.clone()).await;
+        let serve = || Message {
+            value: Serve {},
+            streams: vec![stream::empty().boxed()],
+        };
+        let refused = edge.request::<Serve>(&builder, serve()).await;
         assert_matches!(refused, Err(schema::Error::Reject(_)));
-        assert_eq!(sim.operator().call(&builder, unmade).await, Ok(None));
+        let served = sim.operator().request::<Serve>(&builder, serve()).await;
+        assert_matches!(served, Ok(_));
     });
 }
 
@@ -509,14 +510,16 @@ fn a_host_starts_alone_from_the_first_files_that_the_command_writes_for_it() {
             };
             let ran = sim.run(credential).await;
             assert_matches!(ran.exit, Ok(Exit::Converged), "{}", ran.text);
-            ["locket.cred", "declarations"].map(|file| {
-                std::fs::read(directory.join(file)).expect("the file is written")
-            })
+            ["locket.cred", "declarations"]
+                .map(|file| std::fs::read(directory.join(file)).expect("the file is written"))
         };
         let [credential, declarations] = written(&CLOUD).await;
         let minted = locket().credential(&schema::test::root(sim.seed()), &CLOUD);
         assert!(credential == *minted.to_bytes(), "another credential");
-        assert!(written(&GUEST).await[1] == declarations, "another declaration");
+        assert!(
+            written(&GUEST).await[1] == declarations,
+            "another declaration"
+        );
         for host in [&GUEST, &CLOUD] {
             sim.host(host).stop().await;
         }

@@ -1,6 +1,6 @@
 [package]
 name = "github"
-description = "Keeps a GitHub owner in the state its settings configure: its organization, its members, its repositories"
+description = "Makes what each GitHub owner configures: its organization, its members, its repositories"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -18,12 +18,11 @@ locket.workspace = true
 infrastructure.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
-bytes.workspace = true
 http.workspace = true
-url.workspace = true
 wasip3.workspace = true
 wit-bindgen.workspace = true
+maker.workspace = true
 
 [dev-dependencies]
-expect-test.workspace = true
+bytes.workspace = true
+proptest.workspace = true

@@ -269,9 +269,6 @@ impl From<&anyhow::Error> for Exit {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
-
-    use schema::test::CLOUD;
 
     use super::{Ended, Exit};
 

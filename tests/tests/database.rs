@@ -20,7 +20,7 @@ use schema::declaration::Envelope;
 use schema::interface::database::{READ, WRITE};
 use schema::kernel::{Status, host as reported};
 use schema::native;
-use schema::nix::{Build, BuildError, BuildStage, Stage, Switch, SwitchError};
+use schema::nix::{Build, BuildError, Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, HOSTNAME};
 use schema::{Caller, Error, Event as _, Interface, Name, OPERATOR, Placement, Site, TopicName};
 use tests::guests::probe::bindings::test::probe::probe as guest;
@@ -709,7 +709,7 @@ fn a_build_and_a_certificate_are_written_by_the_component_connected_for_each_alo
         let build = Put::set(&Build {
             derivation: system.derivation.path.clone(),
             serial: declaration.serial,
-            stage: BuildStage::Done(Err(BuildError::Rejected(String::from("failed")))),
+            outcome: Err(BuildError::Rejected(String::from("failed"))),
         });
         let certificate = Put::set(&certificate("-----BEGIN CERTIFICATE-----"));
         for (topic, put, writer, other) in [

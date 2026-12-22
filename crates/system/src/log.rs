@@ -56,17 +56,22 @@ pub const NIX: &str = "nix";
 /// The number of bytes requested by each read of standard error.
 const READ: usize = 64 * 1024;
 
-/// Returns the command that runs [`NIX`] with `arguments`, with the `nix-command` feature
-/// enabled and the log written as `internal-json`, which a [`Child`] reads.
+/// The options of every command of [`NIX`]: the feature `nix-command`, and the log written as
+/// `internal-json`, which a [`Child`] reads.
+pub(crate) const NIX_OPTIONS: [&str; 4] = [
+    "--extra-experimental-features",
+    "nix-command",
+    "--log-format",
+    "internal-json",
+];
+
+/// Returns the command that runs [`NIX`] with [`NIX_OPTIONS`] and `arguments`.
 pub fn nix(arguments: impl IntoIterator<Item = impl Into<String>>) -> Command {
-    let options = [
-        "--extra-experimental-features",
-        "nix-command",
-        "--log-format",
-        "internal-json",
-    ];
     let arguments = arguments.into_iter().map(Into::into);
-    Command::new(NIX, options.map(String::from).into_iter().chain(arguments))
+    Command::new(
+        NIX,
+        NIX_OPTIONS.map(String::from).into_iter().chain(arguments),
+    )
 }
 
 /// A running program whose standard error is read one line at a time as nix's log, for the cause
@@ -89,13 +94,16 @@ impl fmt::Debug for Child {
 }
 
 impl Child {
-    /// Starts `command` with standard input closed, and returns the child and its standard
-    /// output.
+    /// Starts `command` with `stdin` as its standard input, or with it closed where `stdin` is
+    /// `None`, and returns the child and its standard output.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Locket`] if the program does not start, or `proc` currently rejects it.
-    pub async fn start(command: Command) -> Result<(Child, StreamReader<u8>)> {
+    pub async fn start(
+        command: Command,
+        stdin: Option<StreamReader<u8>>,
+    ) -> Result<(Child, StreamReader<u8>)> {
         let (
             Process {
                 program,
@@ -103,7 +111,7 @@ impl Child {
                 status,
             },
             stdout,
-        ) = Process::start(command, None).await?;
+        ) = Process::start(command, stdin).await?;
         let child = Child {
             program,
             stderr: Some(stderr),
@@ -167,7 +175,7 @@ impl Child {
 ///
 /// As [`Child::start`] and [`Child::wait`].
 pub async fn output(command: Command) -> Result<Vec<u8>> {
-    let (child, stdout) = Child::start(command).await?;
+    let (child, stdout) = Child::start(command, None).await?;
     let (stdout, waited) = futures::join!(stdout.collect(), child.wait());
     waited?;
     Ok(stdout)

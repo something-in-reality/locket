@@ -9,7 +9,6 @@
 //! - [`command`]: the components the operator's kernel runs.
 //! - [`Manifest::secrets`]: the sealed files each host reads.
 //! - [`Manifest::declare`]: the declaration, with the machines and buckets each vendor provides.
-//! - [`Manifest::records`]: the DNS records of the hostnames, each by the vendor of its zone.
 //! - [`Locket::continues`]: whether a deploy keeps the database's one history from the
 //!   declaration the hosts run.
 
@@ -20,8 +19,6 @@ use serde::de::DeserializeOwned;
 
 mod component;
 mod connect;
-#[cfg(test)]
-mod connections;
 mod declare;
 mod error;
 mod evaluated;
@@ -30,7 +27,6 @@ mod files;
 mod fixture;
 mod host_file;
 mod locket;
-mod records;
 mod running;
 mod secret;
 mod secrets;
@@ -39,13 +35,12 @@ pub mod test;
 
 pub use component::{Class, Component, Definition, Place, Runs};
 pub use connect::{Import, Unconnectable};
-pub use declare::{Declared, command, copier};
+pub use declare::{Declared, command};
 pub use error::{Error, Need};
-pub use evaluated::{Bucket, Evaluation, Flake, Input, Printed, Record, Sealed, System};
+pub use evaluated::{Bucket, Evaluation, Flake, Input, Printed, Sealed, System};
 pub use files::{Account, Files, accounts};
 pub use host_file::HostFile;
 pub use locket::{App, At, Host, Locket, Machine, Part};
-pub use records::{Addressed, Pending};
 pub use schema::UserName;
 pub use secret::{SecretFile, SecretName};
 pub use secrets::{Note, Secret, Source};

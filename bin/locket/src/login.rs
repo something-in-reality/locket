@@ -61,8 +61,8 @@ pub(crate) async fn run(
     let unanswered = || format!("failed to log in to `{host}`");
     let (answer, recovering) = if recover {
         let kernel = recovery(machine, within, host).await?;
-        let sender = &native::KERNEL;
-        let answer = kernel.request(sender, Some(host), native::LOGIN, request);
+        let (sender, login) = (native::KERNEL, native::LOGIN);
+        let answer = kernel.request::<Run>(&sender, Some(host), &login, request);
         (answer.await, Some(kernel))
     } else {
         let connection = machine.local.connect().await;
@@ -94,7 +94,7 @@ pub(crate) async fn run(
 /// Returns an error if the key cannot be read, the locket is not known, or the kernel does not start.
 async fn recovery(machine: &Machine, within: &Within, host: &Name) -> Result<Kernel> {
     let root = key::read(machine)?;
-    let address = within.address(machine, None).await?;
+    let address = within.address(machine).await?;
     let line = Line::status(
         "Recovering",
         format!(

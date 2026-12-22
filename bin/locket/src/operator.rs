@@ -10,9 +10,8 @@
 //! number of commands can run at once. Only a deploy takes the lock on the locket's state
 //! ([`Operator::lock`]), so one deploy runs at a time.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -530,14 +529,13 @@ fn route(kernel: &Kernel, running: &Running) -> Result<()> {
 
 /// Sends the signed declaration `signed` to all of `hosts` concurrently, retrying each with
 /// backoff while it responds `retry`, for the duration `within` returns for that host. Returns
-/// each host that accepted it, with the IP addresses of its kernel's endpoint from its response,
-/// which lists them as text.
+/// each host that accepted it.
 pub(crate) async fn hand(
     kernel: &Kernel,
     hosts: &[Name],
     signed: &Signed,
     within: impl Fn(&Name) -> Duration,
-) -> BTreeMap<Name, Vec<IpAddr>> {
+) -> BTreeSet<Name> {
     let component = native::KERNEL;
     let request = Declare::from(signed.clone());
     let handed = hosts.iter().map(|host| {
@@ -545,10 +543,8 @@ pub(crate) async fn hand(
         let message = || Message::from(request.clone());
         let handed = send(kernel, Some(host), &component, message, within);
         async move {
-            let status = tokio::time::timeout(within, handed).await.ok()?.ok()?;
-            let addresses = status.addresses.iter();
-            let addresses = addresses.filter_map(|address| address.parse().ok());
-            Some((host.clone(), addresses.collect()))
+            tokio::time::timeout(within, handed).await.ok()?.ok()?;
+            Some(host.clone())
         }
     });
     let handed = futures::future::join_all(handed).await;

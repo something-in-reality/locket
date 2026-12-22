@@ -43,7 +43,7 @@ fn twice() -> Locket {
 }
 
 /// The state outside the locket that a deploy changes: what each vendor's account contains, each
-/// declaration in the database, the serial each host keeps, each path copied to each builder,
+/// declaration in the database, the serial each host keeps, each path copied to each host,
 /// and the operations on each host's machine.
 type Outside = (
     [Value; 3],
@@ -124,7 +124,7 @@ async fn changes_each_part(sim: &Sim, before: &Outside) {
         before.2, after.2,
         "a deploy hands each host its declaration"
     );
-    assert_ne!(before.3, after.3, "a deploy copies to the builders");
+    assert_ne!(before.3, after.3, "a deploy copies to the builder");
     assert_ne!(before.4, after.4, "a deploy switches `guest`");
 }
 
@@ -306,17 +306,17 @@ fn a_diff_runs_beside_a_deploy() {
     });
 }
 
-// `laptop` is stopped, so the copy to the builder of its platform fails after the declaration is
-// sent; `cloud` and `guest` accepted it, and the deploy prints each line of following them.
+// `guest` is stopped, so the copy to the builder fails after the declaration is sent; the others
+// accepted it, and the deploy prints each line of following them.
 #[test]
-fn a_failed_copy_to_a_builder_still_follows_the_hosts_that_accepted_the_declaration() {
+fn a_failed_copy_to_the_builder_still_follows_the_hosts_that_accepted_the_declaration() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
-        sim.host(&LAPTOP).stop().await;
-        sim.change(&CLOUD);
+        sim.host(&GUEST).stop().await;
+        sim.change(&GUEST);
         let deployed = sim.run(deploy()).await;
         assert_matches!(deployed.exit, Ok(Exit::Failed));
-        for host in [CLOUD, GUEST] {
+        for host in [CLOUD, LAPTOP] {
             let followed = format!("Deployed {host}");
             assert!(deployed.text.contains(&followed), "{}", deployed.text);
         }
@@ -385,21 +385,21 @@ fn the_plan_shows_every_connection_and_each_providers_changes() {
             + component nix-darwin: on laptop
             + component nixos: on cloud, guest
             + component site: on cloud
-            + topic locket.build.v3: kept 30 days
+            + topic locket.build.v1: kept 30 days
             + topic locket.certificate.v1: kept 90 days
             + topic locket.declaration.v1: kept forever
             + topic locket.failure.v1: kept 30 days
             + topic locket.status.v1: compacted to the newest event per key
-            + topic locket.switch.v4: kept forever
+            + topic locket.switch.v1: kept forever
             + builders: guest (aarch64-linux), laptop (aarch64-darwin)
             + database: cloud
             + edges: cloud
-            + connections builder: locket:database/read of database for locket.build.v3; locket:database/write of database for locket.build.v3; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/derive of kernel for nix-cache; locket:nix/peer of builder; wasi:filesystem/preopens of kernel for /
+            + connections builder: locket:database/read of database for locket.build.v1; locket:database/write of database for locket.build.v1; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/derive of kernel for nix-cache; locket:nix/peer of builder; wasi:filesystem/preopens of kernel for /
             + connections cloudflare: wasi:http/client of edge for api.cloudflare.com
             + connections edge: locket:database/read of database for locket.certificate.v1; locket:database/write of database for locket.certificate.v1; locket:edge/edge of edge; locket:kernel/apps of kernel; locket:kernel/host of kernel; locket:key/derive of kernel for egress/*; locket:key/open of kernel for account-key, key:*; wasi:filesystem/preopens of kernel for /state; wasi:sockets/ip-name-lookup of kernel; wasi:sockets/types of kernel
             + connections google-cloud: wasi:http/client of edge for cloudresourcemanager.googleapis.com, compute.googleapis.com, iam.googleapis.com, oauth2.googleapis.com, storage.googleapis.com
-            + connections nix-darwin: locket:database/read of database for locket.switch.v4; locket:database/write of database for locket.switch.v4; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/open of kernel for secrets; locket:key/token of kernel; locket:nix/cache of builder; wasi:filesystem/preopens of kernel for /
-            + connections nixos: locket:database/read of database for locket.failure.v1, locket.switch.v4; locket:database/write of database for locket.failure.v1, locket.switch.v4; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/open of kernel for secrets; locket:key/token of kernel; locket:nix/cache of builder; wasi:filesystem/preopens of kernel for /
+            + connections nix-darwin: locket:database/read of database for locket.switch.v1; locket:database/write of database for locket.switch.v1; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/open of kernel for secrets; locket:key/token of kernel; locket:nix/cache of builder; wasi:filesystem/preopens of kernel for /
+            + connections nixos: locket:database/read of database for locket.failure.v1, locket.switch.v1; locket:database/write of database for locket.failure.v1, locket.switch.v1; locket:kernel/host of kernel; locket:kernel/programs of kernel; locket:key/open of kernel for secrets; locket:key/token of kernel; locket:nix/cache of builder; wasi:filesystem/preopens of kernel for /
             + connections site: none
             + google-cloud acme: machine cloud aarch64-linux {"zone":"australia-southeast1-b","machine-type":"c4a-standard-1"}
             + cloudflare example.org: example.org (planned after the hosts receive the declaration)

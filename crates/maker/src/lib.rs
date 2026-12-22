@@ -136,7 +136,8 @@ pub trait Maker {
     async fn find(&self, place: &str, wanted: &Self::Wanted) -> Result<Things<Self::State>>;
 
     /// Returns the changes that turn `found` into `wanted`, in the order to make them: none where
-    /// they agree.
+    /// they agree. It need not look at whose a thing is: the loop leaves out the deletion of someone
+    /// else's, and refuses any other change of it.
     fn plan(wanted: &Self::Wanted, found: &Things<Self::State>) -> Vec<Change<Self::Step>>;
 
     /// Waits until an event that [`wanted`](Maker::wanted) or [`find`](Maker::find) read is no
@@ -251,9 +252,10 @@ pub struct Permit(());
 /// Why a change of someone else's thing is refused.
 const THEIRS: &str = "it exists, and is not this locket's";
 
-/// Returns the plan of `M` that turns `found` into `wanted`, with each change of someone else's thing
-/// refused. An unmarked thing is the locket's if `known` says that its name was before, or if it is
-/// wanted, and `found` says so afterwards; the plan leaves any other alone.
+/// Returns the plan of `M` that turns `found` into `wanted`. Someone else's thing is never changed: a
+/// deletion of it is left out, and any other change of it is refused. An unmarked thing is the locket's
+/// if `known` says that its name was before, or if it is wanted, and `found` says so afterwards; the
+/// plan leaves any other alone.
 fn plan<M: Maker>(
     wanted: &M::Wanted,
     found: &mut Things<M::State>,
@@ -270,7 +272,11 @@ fn plan<M: Maker>(
         }
     }
     let whose = |change: &Change<_>| found.get(&change.thing).map(|found| found.whose);
-    changes.retain(|change| whose(change) != Some(Whose::Unmarked));
+    changes.retain(|change| match whose(change) {
+        Some(Whose::Theirs) => change.to.is_some(),
+        Some(Whose::Unmarked) => false,
+        Some(Whose::Ours) | None => true,
+    });
     let checked = changes.into_iter().map(|change| match whose(&change) {
         Some(Whose::Theirs) => change.refused(THEIRS),
         _ => change,

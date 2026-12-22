@@ -192,26 +192,23 @@ impl<L: Level> Seed<L> {
     /// Returns the secret of the seed's ed25519 key named `name`, its 32 bytes.
     ///
     /// The secret is derived under a dedicated context from the context of the seed's level, the
-    /// seed and `name`. [`NIX_CACHE`] has a context of its own, without the name.
+    /// seed and `name`.
     ///
     /// # Examples
     ///
     /// ```
-    /// use identity::{NIX_CACHE, Root, Seed};
+    /// use identity::{Root, Seed};
     ///
     /// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
-    /// let nix = host.component(&"nix".parse()?);
-    /// assert_eq!(*nix.named_ed25519_key(NIX_CACHE), *nix.named_ed25519_key(NIX_CACHE));
-    /// assert_ne!(*nix.named_ed25519_key(NIX_CACHE), *nix.named_ed25519_key("another"));
-    /// assert_ne!(*nix.named_ed25519_key(NIX_CACHE), *host.named_ed25519_key(NIX_CACHE));
+    /// let builder = host.component(&"builder".parse()?);
+    /// assert_eq!(*builder.named_ed25519_key("builds"), *builder.named_ed25519_key("builds"));
+    /// assert_ne!(*builder.named_ed25519_key("builds"), *builder.named_ed25519_key("another"));
+    /// assert_ne!(*builder.named_ed25519_key("builds"), *host.named_ed25519_key("builds"));
     /// # Ok::<(), identity::Error>(())
     /// ```
     #[must_use]
     pub fn named_ed25519_key(&self, name: &str) -> Zeroizing<[u8; 32]> {
         let level = L::ENDPOINT_KEY.as_bytes();
-        if name == NIX_CACHE {
-            return derive(NIX_CACHE_KEY, &[level, self.bytes.as_slice()]);
-        }
         derive(
             NAMED_ED25519_KEY,
             &[level, self.bytes.as_slice(), name.as_bytes()],
@@ -409,19 +406,12 @@ const NAMED_P256_KEY: &str = "locket 2026-12-12 named p256 key";
 /// The context of a seed's named ed25519 keys. The level's context is also part of the input.
 const NAMED_ED25519_KEY: &str = "locket 2026-12-22 named ed25519 key";
 
-/// The context of a seed's ed25519 key [`NIX_CACHE`]. The level's context is also part of the
-/// input.
-const NIX_CACHE_KEY: &str = "locket 2026-12-19 nix cache key";
-
 /// The context of a seed's password for a unit ([`egress`]). The level's context and the unit's
 /// name are also part of the input.
 const EGRESS_TOKEN: &str = "locket 2026-12-20 egress token";
 
 /// The context of a seed's passwords, but for a unit's.
 const PASSWORD: &str = "locket 2026-12-20 host secret";
-
-/// The name of the ed25519 key with which a component signs the narinfo of a nix binary cache.
-pub const NIX_CACHE: &str = "nix-cache";
 
 /// What the name of a unit's password begins with ([`egress`]).
 const EGRESS: &str = "egress/";
@@ -877,7 +867,7 @@ mod tests {
     }
 
     // The secrets, derived from the known-answer root, pin each name's context and the encoding of
-    // its material, so that no change can re-key a builder's cache or a unit's token.
+    // its material, so that no change can re-key a unit's token.
     #[test]
     fn each_name_with_its_own_context_derives_its_known_secret() {
         let host = fixture::known_root()
@@ -888,10 +878,6 @@ mod tests {
                 .derive(named, kind)
                 .to_vec()
         };
-        assert_eq!(
-            hex::encode(derived("nix", NIX_CACHE, Kind::Ed25519)),
-            "c840d30e2e696798bb81350ba7bc101a05d4200104476ab90991be59af8cce08"
-        );
         assert_eq!(
             derived("edge", &egress(&name("stalwart")), Kind::Password),
             b"46fd3d3eb45f8632a0f0241ff3101b80d0939eafe5ac98b2579159aee6a9a556"
@@ -906,12 +892,12 @@ mod tests {
             prop_assume!(one != two);
             let component = fixture::seed::<Component>(seed);
             let mut distinct = BTreeSet::new();
-            for named in [one.as_str(), two.as_str(), NIX_CACHE] {
+            for named in [one.as_str(), two.as_str()] {
                 for kind in [Kind::Ed25519, Kind::P256, Kind::Password] {
                     distinct.insert(component.derive(named, kind).to_vec());
                 }
             }
-            let named = BTreeSet::from([one.as_str(), two.as_str(), NIX_CACHE]);
+            let named = BTreeSet::from([one.as_str(), two.as_str()]);
             prop_assert_eq!(distinct.len(), 3 * named.len());
         }
     }

@@ -1,10 +1,15 @@
 package locket:github-component;
 
-/// Keeps each GitHub owner the locket configures in the state its settings configure: exports
-/// `locket:infrastructure/account`, and reaches GitHub's API through `wasi:http/client`.
+/// Makes what the file of each GitHub owner configures. Its `run` follows its kernel's declarations,
+/// opens the owners' token through `locket:key`, calls GitHub's API through `wasi:http/client`, and
+/// publishes what it finds and makes on `locket.thing.v1`.
 world github {
     import wasi:http/client@0.3.2;
     import wasi:config/store@0.2.0-rc.1;
+    import locket:database/read@3.0.0;
+    import locket:database/write@3.0.0;
+    import locket:kernel/host@3.0.0;
+    import locket:key/open@3.0.0;
 
-    export locket:infrastructure/account@3.0.0;
+    export wasi:cli/run@0.3.2;
 }

@@ -36,9 +36,9 @@ serde_with.workspace = true
 http.workspace = true
 # Whether an export serves an import of an earlier version of its interface.
 semver.workspace = true
-# A narinfo's signature, and the key of the cache that signs it.
+# The key that signs each build.
 ed25519-dalek.workspace = true
-# A narinfo's signatures and a cache's key, written in base64.
+# The key that signs each build, written in base64 as nix reads it.
 base64.workspace = true
 # An item opened, which is zeroized when dropped.
 zeroize.workspace = true

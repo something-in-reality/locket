@@ -25,18 +25,17 @@
 //! A provider sends requests to a vendor's API through [`http`], with a bearer token and JSON
 //! bodies; a request the vendor refused without acting on it is sent again after the vendor's
 //! `Retry-After` or a backoff. Each failure is an [`Error`], transient or not.
-//! [`account`] keeps an account in the state its settings configure: each thing they configure
-//! has a JSON state, compared in the form the settings use.
 
-use locket::schema::Result;
+use locket::key;
 use locket::schema::identity::{Id, Locket};
 use locket::schema::provider::{Change, Outcome, Resource, Update};
+use locket::schema::setting::{LOCKET_ID, TOKEN};
+use locket::schema::{self, Result};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 pub use crate::error::Error;
 
-pub mod account;
 mod error;
 pub mod http;
 
@@ -492,7 +491,7 @@ async fn applied<K: Kind>(
         let resource = consented.resource();
         let (kind, name) = (&resource.kind, &resource.name);
         let nothing = || format!("nothing to create {kind} `{name}` from");
-        content.ok_or_else(|| locket::schema::Error::Reject(nothing()))
+        content.ok_or_else(|| schema::Error::Reject(nothing()))
     };
     let (existing, configured) = (&planned.existing, &planned.configured);
     match consented {
@@ -567,6 +566,34 @@ pub fn written<T: Serialize>(settings: &T) -> String {
 /// ```
 pub fn owner(locket: &Id<Locket>) -> String {
     format!("{OWNER}{}", locket.to_z32())
+}
+
+/// Returns the text that marks a thing in a vendor's account as this locket's: [`owner`] of the
+/// setting `locket-id`.
+///
+/// # Errors
+///
+/// Returns the error of the setting.
+pub fn mark() -> Result<String> {
+    Ok(owner(&locket::setting(LOCKET_ID)?))
+}
+
+/// Returns the token of the vendor's accounts, which the declaration seals to the vendor's component
+/// as the item [`TOKEN`]. It is opened again for each use, so a newer declaration's is used at once.
+///
+/// # Errors
+///
+/// Returns the kernel's error, and [`schema::Error::Reject`] if the declaration seals no token, or one that
+/// is not text.
+pub async fn token() -> Result<String> {
+    let token = key::open::open(TOKEN.to_owned()).await?;
+    let token = token.ok_or_else(|| {
+        schema::Error::Reject("the declaration has no token of the vendor's accounts".to_owned())
+    })?;
+    let token = String::from_utf8(token);
+    let token =
+        token.map_err(|_| schema::Error::Reject("the vendor's token is not text".to_owned()))?;
+    Ok(token.trim().to_owned())
 }
 
 /// Returns whether `text` marks `locket` as the owner: `locket <id>`, alone or followed by a

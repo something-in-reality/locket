@@ -26,6 +26,7 @@ mod nix;
 mod programs;
 mod release;
 mod runtime;
+mod serve;
 mod tasks;
 pub mod vendors;
 

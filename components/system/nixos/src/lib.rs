@@ -9,10 +9,10 @@
 //! `switch::next` through `proc`, and observes again, until no step remains. A step that fails
 //! permanently fails the switch, which is published with the last output of the program, or, for
 //! the activation's unit, the last lines of its file in `/var/log/locket`. A switch
-//! first fetches what the declaration installs on the host, from nix's substituters and then the
-//! builder. A fetch that fails transiently is retried after a backoff, with the switch still
-//! `Fetching`, and a rejection from the builder ends the switch. A failed confirmation ends the
-//! round without publishing anything, so the boot it would have confirmed falls back.
+//! first puts what the declaration installs on the host in its store ([`system::fetch`]): a copy from
+//! the builder, or for a host of another platform, its own build of its system. A copy that fails is
+//! attempted again after a backoff, with the switch still `Fetching`, and a build that failed ends the
+//! switch. A failed confirmation ends the round without publishing anything, so the boot it would have confirmed falls back.
 //!
 //! Each round first places the host's sealed files, and their token files are kept fresh beside
 //! the rounds ([`system::secrets`]).
@@ -256,6 +256,7 @@ mod bindings {
         world: "locket:nixos-component/nixos",
         with: {
             "locket:kernel/types@3.0.0": ::locket::types,
+            "locket:builder/store@3.0.0": ::system::builder::store,
             "locket:database/types@3.0.0": ::locket::database::types,
             "locket:database/read@3.0.0": ::locket::database::read,
             "locket:database/write@3.0.0": ::locket::database::write,
@@ -263,7 +264,6 @@ mod bindings {
             "locket:key/open@3.0.0": ::locket::key::open,
             "locket:key/token@3.0.0": ::locket::key::token,
             "locket:kernel/programs@3.0.0": ::locket::programs,
-            "locket:nix/cache@4.1.0": ::system::store::nix::cache,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,

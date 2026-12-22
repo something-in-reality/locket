@@ -55,13 +55,13 @@ pub enum Error {
     /// The locket has hosts or apps to build, but no builder.
     #[error("the locket has no `builder`")]
     NoBuilder,
-    /// A builder has not exactly one component that serves its builds, which exports
-    /// `locket:nix/cache`.
+    /// The builder has not exactly one component that serves its builds, which exports
+    /// `locket:builder/store`.
     #[error("failed to find the one component that serves the builds of `{host}`")]
-    Uncached {
+    Unserved {
         /// The builder.
         host: Name,
-        /// Whether none or several export `locket:nix/cache`.
+        /// Whether none or several export `locket:builder/store`.
         #[source]
         source: Box<schema::declaration::Unexported>,
     },
@@ -231,14 +231,6 @@ pub enum Error {
         /// The host the files name.
         to: Name,
     },
-    /// A DNS name's records belong to no zone, because no account of a vendor that publishes
-    /// names is a suffix of the name.
-    #[error("no DNS zone for `{0}`")]
-    Unzoned(Hostname),
-    /// A name points at no host with a public address, and at no host whose addresses are
-    /// awaited.
-    #[error("hostname `{0}` points at no host with a public address")]
-    Unaddressed(Hostname),
     /// A component runs on a host that the locket does not declare.
     #[error("`{component}` is placed on unknown host `{host}`")]
     UnknownHost {
@@ -268,9 +260,6 @@ impl Error {
                 "name a host of platform `aarch64-darwin` in `hosts.{guest}.machine.hypervisor.host`"
             )),
             Error::Unrelayed(_) => Some("name a host of a Linux platform as the `edge`".to_owned()),
-            Error::Unzoned(_) => {
-                Some("configure the zone's account in `accounts.<vendor>`".to_owned())
-            }
             Error::Uncreated { guest, mac } => Some(format!(
                 "create `{guest}` first: on `{mac}`, run `locket key credential {guest} \
                  <directory>`, install its `locket.cred` at `/run/secrets/{guest}.cred`, then \

@@ -23,9 +23,11 @@ use bytes::Bytes;
 use http::{StatusCode, Uri};
 use identity::{Locket, Root, Seed};
 use manifest::{Class, Printed};
+use schema::database::{Start, Topic};
 use schema::declaration::{Declaration, Envelope, WASM};
 use schema::edge::Table;
 use schema::nix::StorePath;
+use schema::thing::Thing;
 use schema::{Hostname, Name};
 use simulation::acme::{Directory as Acme, First};
 use simulation::machine::Op;
@@ -170,6 +172,7 @@ impl Change {
             None => BTreeSet::new(),
         };
         let before = self.operations(&hosts, running);
+        let settled = things(&local).await?.len();
 
         let command = on.machine("command", Arc::new(Nobody));
         let (planned, mut failed, mut exit) = self.deploy(&command).await?;
@@ -187,6 +190,11 @@ impl Change {
             let earlier = before.get(&host).map_or(0, Vec::len);
             did.extend(operations(&host, &ops, earlier));
         }
+        let made = things(&local).await?.split_off(settled);
+        did.extend(made.iter().filter_map(watch::made).filter(|line| {
+            // A failure that the maker got over is no change.
+            matches!(line, Line::Change(..))
+        }));
         let issued = match declared {
             Some(_) => certificates(&local.database()).await.unwrap_or_default(),
             None => BTreeSet::new(),
@@ -274,7 +282,8 @@ impl Change {
             (name.clone(), machine)
         });
         let tokens = self.directory.tokens(&root)?;
-        let (vendors, unmodelled) = Vendors::observed(acme, &tokens, &observed.reads);
+        let locket = &self.directory.locket;
+        let (vendors, unmodelled) = Vendors::observed(acme, locket, &tokens, &observed.reads);
         let net = Net::default();
         net.place(CLIENT.0, BTreeSet::from([CLIENT.1.into()]));
         let hosts = Hosts::new(Parts {
@@ -574,6 +583,18 @@ fn failures(shown: &[u8]) -> Vec<Line> {
         error.or_else(|| line.strip_prefix("help: ").map(Line::help))
     });
     lines.collect()
+}
+
+/// Returns each event of what the makers of the locket of `local` did, in order.
+///
+/// # Errors
+///
+/// Returns an error if the database does not respond.
+async fn things(local: &Local) -> Result<Vec<Thing>> {
+    let things = Topic::<Thing, _>::from(local.database());
+    let events = things.pages(Start::All).held().await?.into_iter();
+    let events = events.filter_map(|event| event.decode::<Thing>().ok()?.value);
+    Ok(events.collect())
 }
 
 /// Returns `text` without colour.

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::marker::PhantomData;
 
-use infrastructure::http::{Answer, Reason};
+use infrastructure::http::{Answer, Means, Reason};
 use serde::de::{self, DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -78,7 +78,11 @@ pub(crate) fn reason(answer: &Answer) -> Option<Reason> {
             let refused = status || reasons.any(|reason| REFUSED_REASONS.contains(&reason));
             Reason {
                 message: error.message,
-                refused,
+                means: if refused {
+                    Means::Refused
+                } else {
+                    Means::Failed
+                },
             }
         }
         Refusal::OAuth {
@@ -89,7 +93,7 @@ pub(crate) fn reason(answer: &Answer) -> Option<Reason> {
                 Some(description) => format!("{error}: {description}"),
                 None => error,
             },
-            refused: false,
+            means: Means::Failed,
         },
     })
 }

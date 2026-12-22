@@ -1,107 +1,107 @@
-//! GitHub's REST API, called with the provider's token.
+//! GitHub's REST API.
 
-use bytes::Bytes;
 use http::header::{HeaderName, HeaderValue};
-use http::{Method, StatusCode, header};
+use http::{StatusCode, header};
+use infrastructure::http::{self as api, Answer, Means, Reason, Write, url};
+use locket::schema::Result;
+use maker::Permit;
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use url::Url;
 
-use crate::error::Result;
-use crate::wire;
-
-/// GitHub's REST API.
+/// The API.
 const API: &str = "https://api.github.com/";
 
-/// The header that names the version of GitHub's REST API.
-const VERSION_HEADER: HeaderName = HeaderName::from_static("x-github-api-version");
+/// The header that names the version of the API, and the version.
+const VERSION: (HeaderName, HeaderValue) = (
+    HeaderName::from_static("x-github-api-version"),
+    HeaderValue::from_static("2022-11-28"),
+);
 
-/// The version of GitHub's REST API that every request specifies.
-const VERSION: &str = "2022-11-28";
-
-/// The number of objects requested per page of a list.
+/// The most objects that one page of a list may have.
 const PER_PAGE: &str = "100";
 
-/// A client for GitHub's API, authenticated with a token.
-#[derive(Debug)]
-pub(crate) struct Client {
-    api: infrastructure::http::Client,
+/// The header that counts the requests left until the primary rate limit resets.
+const REMAINING: &str = "x-ratelimit-remaining";
+
+/// An error response: its message, and each error it lists.
+#[derive(Debug, Deserialize)]
+struct Failure {
+    message: String,
+    #[serde(default)]
+    errors: Vec<Value>,
 }
 
-/// Returns the URL of the next page named by the `Link` header `link`, or `None` if it names
-/// none.
+/// Returns the reason in the error response `answer`. A 403 or 429 is a rate limit if it says when to
+/// send the request again, or that none is left. A 422 says of a visibility that it was set before.
+fn reason(answer: &Answer) -> Option<Reason> {
+    let failure: Option<Failure> = serde_json::from_slice(&answer.body).ok();
+    let message = failure.map(|failure| {
+        let errors = failure.errors.iter().map(|error| match error {
+            Value::String(text) => text.clone(),
+            error => (error["message"].as_str()).map_or_else(|| error.to_string(), str::to_owned),
+        });
+        [failure.message.clone()]
+            .into_iter()
+            .chain(errors)
+            .collect::<Vec<_>>()
+            .join("; ")
+    });
+    let statuses = [StatusCode::FORBIDDEN, StatusCode::TOO_MANY_REQUESTS];
+    let none_left = answer
+        .headers
+        .get(REMAINING)
+        .is_some_and(|left| left == "0");
+    let later = answer.headers.contains_key(header::RETRY_AFTER) || none_left;
+    if statuses.contains(&answer.status) && later {
+        let message = message.unwrap_or_else(|| "rate limit exceeded".to_owned());
+        let means = Means::Refused;
+        return Some(Reason { message, means });
+    }
+    let message = message?;
+    let set = message.to_lowercase().contains("visibility is already");
+    let means = if set { Means::Done } else { Means::Failed };
+    Some(Reason { message, means })
+}
+
+/// Returns the URL of the next page that the `Link` header `link` names, if there is one.
 fn next(link: &str) -> Option<String> {
     link.split(',').find_map(|part| {
         let (url, relation) = part.split_once(';')?;
-        (relation.trim() == "rel=\"next\"").then(|| {
-            url.trim()
-                .trim_start_matches('<')
-                .trim_end_matches('>')
-                .to_owned()
-        })
+        let next = relation.trim() == "rel=\"next\"";
+        next.then(|| url.trim().trim_matches(['<', '>']).to_owned())
     })
 }
 
-/// Returns the URL of the API's `path` with `query`. Each segment of `path` is one segment of the
-/// URL, with any `/`, `?` or `%` in it percent-encoded.
-pub(crate) fn url(path: &[&str], query: &[(&str, &str)]) -> Url {
-    let mut url = Url::parse(API).expect("GitHub's API is a URL");
-    (url.path_segments_mut())
-        .expect("GitHub's API is a URL with a path")
-        .pop_if_empty()
-        .extend(path);
-    if !query.is_empty() {
-        url.query_pairs_mut().extend_pairs(query);
-    }
-    url
-}
+/// The API, called with the token that the declaration seals to the component.
+#[derive(Debug)]
+pub(crate) struct Client(api::Client);
 
 impl Client {
-    /// Creates a client that authenticates with the token `token`.
-    pub(crate) fn new(token: String) -> Client {
+    /// Creates a client with the token the declaration has now.
+    pub(crate) async fn open() -> Result<Client> {
+        let token = infrastructure::token().await?;
         let accept = HeaderValue::from_static("application/vnd.github+json");
-        let api = infrastructure::http::Client::new(token, wire::reason)
-            .header(header::ACCEPT, accept)
-            .header(VERSION_HEADER, HeaderValue::from_static(VERSION));
-        Client { api }
+        let client = api::Client::new(token, reason).header(header::ACCEPT, accept);
+        Ok(Client(client.header(VERSION.0, VERSION.1)))
     }
 
-    /// Sends `method` to `url` with `body` as JSON, and returns the decoded response, or `null`
-    /// if the response has no body.
-    ///
-    /// # Errors
-    ///
-    /// The failure that an error response represents.
-    pub(crate) async fn call<T: DeserializeOwned>(
+    /// Returns the object at `path`, or `None` if it does not exist.
+    pub(crate) async fn find<T: DeserializeOwned>(&self, path: &[&str]) -> Result<Option<T>> {
+        Ok(self.0.find(url(API, path, &[]).as_str()).await?)
+    }
+
+    /// Returns every object of the list at `path` that `query` selects.
+    pub(crate) async fn list<T: DeserializeOwned>(
         &self,
-        method: Method,
-        url: &Url,
-        body: Option<&Value>,
-    ) -> Result<T> {
-        let body = body.map_or_else(Bytes::new, infrastructure::http::json);
-        Ok(self.api.call(method, url.as_str(), body).await?)
-    }
-
-    /// Returns the object at `url`, or `None` if it does not exist on GitHub.
-    pub(crate) async fn find<T: DeserializeOwned>(&self, url: &Url) -> Result<Option<T>> {
-        Ok(self.api.find(url.as_str()).await?)
-    }
-
-    /// Deletes the object at `url`. Succeeds if it does not exist.
-    pub(crate) async fn remove(&self, url: &Url) -> Result<()> {
-        Ok(self.api.remove(url.as_str()).await?)
-    }
-
-    /// Returns every object of the list at `url`, page by page, following each page's `Link`
-    /// header.
-    pub(crate) async fn list<T: DeserializeOwned>(&self, url: &Url) -> Result<Vec<T>> {
-        let mut url = url.clone();
-        url.query_pairs_mut().append_pair("per_page", PER_PAGE);
-        let mut page = Some(url.to_string());
+        path: &[&str],
+        query: (&str, &str),
+    ) -> Result<Vec<T>> {
+        let first = url(API, path, &[query, ("per_page", PER_PAGE)]);
+        let mut page = Some(first.to_string());
         let mut items = Vec::new();
         while let Some(url) = page {
-            let answer = self.api.send(Method::GET, &url, Bytes::new()).await?;
-            let answer = answer.success(wire::reason)?;
+            let answer = self.0.read(&url).await?;
             items.extend(answer.json::<Vec<T>>()?);
             let link = answer.headers.get(header::LINK);
             page = link.and_then(|link| next(link.to_str().ok()?));
@@ -109,29 +109,77 @@ impl Client {
         Ok(items)
     }
 
-    /// Changes the visibility of the repository at `url` to `visibility`. If the repository
-    /// already has that visibility, the change counts as applied.
-    pub(crate) async fn visibility(&self, url: &Url, visibility: &Value) -> Result<()> {
-        let body = infrastructure::http::json(&serde_json::json!({ "visibility": visibility }));
-        let answer = self.api.send(Method::PATCH, url.as_str(), body).await?;
-        if answer.status == StatusCode::UNPROCESSABLE_ENTITY && wire::unchanged(&answer.body) {
-            return Ok(());
-        }
-        answer.success(wire::reason)?;
+    /// Makes `write`.
+    pub(crate) async fn write(&self, permit: &Permit, write: &Write) -> Result<()> {
+        let url = url(API, &write.path, &[]);
+        let body = write.body.as_ref();
+        self.0
+            .write(permit, write.method.clone(), url.as_str(), body)
+            .await?;
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::url;
+    use bytes::Bytes;
+    use http::HeaderMap;
+
+    use super::*;
+
+    /// Returns what GitHub's response with `status`, `headers` and `message` means.
+    fn means(status: StatusCode, headers: &[(&'static str, &str)], message: &str) -> Means {
+        let headers = headers.iter().map(|&(name, value)| {
+            let value = HeaderValue::from_str(value).expect("a value");
+            (HeaderName::from_static(name), value)
+        });
+        let answer = Answer {
+            host: "api.github.com".to_owned(),
+            status,
+            headers: headers.collect::<HeaderMap>(),
+            body: Bytes::from(serde_json::json!({ "message": message }).to_string()),
+        };
+        reason(&answer).expect("a reason").means
+    }
 
     #[test]
-    fn a_name_is_one_segment_of_the_path() {
-        let url = url(&["repos", "example", "../site?x"], &[("role", "admin")]);
+    fn a_rate_limit_is_read_by_its_headers_not_its_message() {
+        let limited = "API rate limit exceeded";
+        let forbidden = StatusCode::FORBIDDEN;
         assert_eq!(
-            url.as_str(),
-            "https://api.github.com/repos/example/..%2Fsite%3Fx?role=admin"
+            means(forbidden, &[(REMAINING, "0")], limited),
+            Means::Refused
+        );
+        assert_eq!(
+            means(forbidden, &[("retry-after", "60")], limited),
+            Means::Refused
+        );
+        assert_eq!(
+            means(forbidden, &[(REMAINING, "4999")], limited),
+            Means::Failed
+        );
+        assert_eq!(means(forbidden, &[], limited), Means::Failed);
+    }
+
+    #[test]
+    fn a_visibility_that_was_set_before_is_done() {
+        let message = "Visibility is already private.";
+        assert_eq!(
+            means(StatusCode::UNPROCESSABLE_ENTITY, &[], message),
+            Means::Done
+        );
+    }
+
+    #[test]
+    fn a_list_is_followed_by_the_link_to_its_next_page() {
+        let link = r#"<https://api.github.com/x?page=2>; rel="next", <https://api.github.com/x?page=9>; rel="last""#;
+        assert_eq!(
+            next(link).as_deref(),
+            Some("https://api.github.com/x?page=2")
+        );
+        assert_eq!(
+            next(r#"<https://api.github.com/x?page=1>; rel="prev""#),
+            None
         );
     }
 }
