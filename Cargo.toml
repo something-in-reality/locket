@@ -15,6 +15,7 @@ members = [
   "tests/guests/verifier",
   "tests/guests/web",
 ]
+exclude = ["components/infrastructure/hypervisor"]
 # What `cargo check` and `cargo test` build with no target named: the native crates. A component
 # and a test guest build with `--target wasm32-wasip3`.
 default-members = ["bin/locket", "bin/locketd", "crates/*", "tests"]

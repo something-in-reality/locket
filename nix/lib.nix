@@ -1,27 +1,17 @@
 # lib.outputs: a locket's directory as its flake's outputs, each host's system, each Linux
 # platform's image, and `locket`, all the command reads.
 #
-# The directory holds a file for each locket, `locket.nix` or a chain's `chain/<name>.nix`, each
-# evaluated with nix/options; `modules/<module>/<part>/default.nix`, `{ nixos?; darwin?; }`, with
-# `secrets/` and `home/`; and `users/<user>/`, likewise. A host's system is named by the host. An
-# app is the flake input of its name.
+# The directory holds `locket.nix`, with the file `hosts/<host>.nix` of each host and
+# `accounts/<vendor>.nix` of each vendor's accounts, evaluated with nix/options;
+# `modules/<module>/<part>/default.nix`, `{ nixos?; darwin?; }`, with `secrets/` and `home/`; and
+# `users/<user>/`, likewise. A host's system is named by the host. An app is the flake input of its
+# name.
 { self, platforms }:
 inputs:
 let
   inherit (self.inputs.nixpkgs) lib;
 
   directory = "${inputs.self}";
-
-  # The locket's file at `file` evaluated with locket's options; an error names the file.
-  evaluate =
-    file:
-    (lib.evalModules {
-      specialArgs = { inherit platforms; };
-      modules = [
-        ./options
-        (lib.setDefaultModuleLocation file (import "${directory}/${file}"))
-      ];
-    }).config;
 
   # `value` without the options not set.
   set =
@@ -33,72 +23,52 @@ let
     else
       value;
 
-  # The name-value pairs `pairs` as an attribute set; a name two pairs have fails evaluation.
-  unique =
-    kind: pairs:
-    lib.zipAttrsWith (
-      name: values:
-      if lib.length values > 1 then
-        throw "${kind} `${name}` is declared more than once"
-      else
-        lib.head values
-    ) (map (pair: { ${pair.name} = pair.value; }) pairs);
-
-  # Each locket of the directory by its name, `{ file; config; }`, from `locket.nix` and each
-  # `chain/<name>.nix`.
-  lockets =
+  # The locket's files as modules of its options: `locket.nix`, and each `<name>.nix` of `hosts/`
+  # and of `accounts/` as the option of its directory and its name. An error names the file.
+  files =
     let
-      chain = "${directory}/chain";
-      files =
-        lib.optional (builtins.pathExists "${directory}/locket.nix") "locket.nix"
-        ++ lib.optionals (builtins.pathExists chain) (
-          map (name: "chain/${name}") (
-            lib.attrNames (
-              lib.filterAttrs (name: type: type == "regular" && lib.hasSuffix ".nix" name) (
-                builtins.readDir chain
-              )
-            )
-          )
-        );
-    in
-    if files == [ ] then
-      throw "the locket's directory has no `locket.nix` or `chain/<name>.nix`"
-    else
-      unique "locket" (
+      below =
+        option:
+        let
+          path = "${directory}/${option}";
+          entries = lib.optionalAttrs (builtins.pathExists path) (builtins.readDir path);
+          named = lib.filterAttrs (name: type: type == "regular" && lib.hasSuffix ".nix" name) entries;
+        in
         map (
           file:
-          let
-            config = set (evaluate file);
-          in
-          lib.nameValuePair config.name { inherit file config; }
-        ) files
-      );
+          lib.setDefaultModuleLocation "${option}/${file}" {
+            ${option}.${lib.removeSuffix ".nix" file} = import "${path}/${file}";
+          }
+        ) (lib.attrNames named);
+    in
+    if builtins.pathExists "${directory}/locket.nix" then
+      [ (lib.setDefaultModuleLocation "locket.nix" (import "${directory}/locket.nix")) ]
+      ++ below "hosts"
+      ++ below "accounts"
+    else
+      throw "the locket's directory has no `locket.nix`";
 
-  hostsOf = locket: lockets.${locket}.config.hosts;
+  # The locket, as its files configure it.
+  locket =
+    set
+      (lib.evalModules {
+        specialArgs = { inherit platforms; };
+        modules = [ ./options ] ++ files;
+      }).config;
+
+  inherit (locket) hosts;
 
   classOf = platform: if lib.hasSuffix "-darwin" platform then "darwin" else "nixos";
 
   # The Mac whose hypervisor runs `host` as a guest, or null.
-  guestOf = host: host.guest.host or null;
+  guestOf = host: host.machine.hypervisor.host or null;
 
-  # The guests of the host `name` of the locket `locket`, by name.
-  guestsOf = locket: name: lib.filterAttrs (_: host: guestOf host == name) (hostsOf locket);
+  # The guests of the host `name`, by name.
+  guestsOf = name: lib.filterAttrs (_: host: guestOf host == name) hosts;
 
   # The path below `locket.secretsDirectory` at which a Mac's `nix-darwin` places the credential
   # of its guest `guest`.
   credentialOf = guest: "${guest}.cred";
-
-  # The host that serves the relay of the locket `locket`: its first edge that runs NixOS, by
-  # name, as its first edge orders the certificates; null for a locket with none, whose relay the
-  # manifest refuses. This is the one place that chooses it: the manifest reads it from the
-  # relay's `locket.serve` on the host, and points the relay's name at that host alone.
-  relayerOf =
-    locket:
-    let
-      hosts = hostsOf locket;
-      relays = name: classOf hosts.${name}.platform == "nixos" && lib.elem "edge" hosts.${name}.roles;
-    in
-    lib.findFirst relays null (lib.attrNames hosts);
 
   # A Linux platform's image.
   image = import ./image.nix { inherit self; };
@@ -174,13 +144,13 @@ let
       map placed (lib.filesystem.listFilesRecursive root)
     );
 
-  # The system of the host `name`, configured as `host` by the locket `locket`, read as `of`, whose
-  # systems are `composed`, by host: on NixOS the profile `host`, on a Mac the kernel's module, with
-  # the kernel enabled, and its name, roles, users, locket and relay; on a Mac with guests, each
-  # guest as the hypervisor's `services.hypervisor.guests.<guest>`; on a guest, the hypervisor's
-  # guest module; on an edge, the firewall admitting HTTP, HTTPS and every host's `locket.serve`
-  # public ports; each part of its `modules` and of its users, refused by the module system where
-  # of another class; and, with users, hjem placing their parts' and their own `home/`.
+  # The system of the host `name`, configured as `host`: on NixOS the profile `host`, on a Mac the
+  # kernel's module, with the kernel enabled, and its name, users, locket and relay; on a Mac with
+  # guests, each guest as the hypervisor's `services.hypervisor.guests.<guest>`; on a guest, the
+  # hypervisor's guest module; on the edge, where it runs NixOS, the relay, and the firewall
+  # admitting HTTP, HTTPS and every host's `locket.serve` public ports; each part of its `modules`
+  # and of its users, refused by the module system where of another class; and, with users, hjem
+  # placing their parts' and their own `home/`.
   #
   # A guest's disk is created from its platform's image, and its credential is the systemd
   # credential `locket` that its kernel loads from its ESP (nixos.nix). The command seals the
@@ -189,10 +159,12 @@ let
   # activation reads it as root and hands a copy to the hypervisor's user, and the hypervisor
   # writes it on the ESP of a disk it creates.
   system =
-    locket: of: composed: name: host:
+    name: host:
     let
       class = classOf host.platform;
-      guests = guestsOf locket name;
+      # The file that a module of locket's own names in an error.
+      file = "hosts/${name}.nix";
+      guests = guestsOf name;
       taken = lib.concatMap parts host.modules;
       # The public ports of every host's served hostnames, which an edge serves.
       forwarded = lib.concatMap (
@@ -200,7 +172,7 @@ let
         lib.concatMap (served: map lib.toInt (lib.attrNames served.tcp)) (
           lib.attrValues other.config.locket.serve
         )
-      ) (lib.attrValues composed);
+      ) (lib.attrValues systems);
     in
     {
       nixos = self.inputs.nixpkgs.lib.nixosSystem;
@@ -215,14 +187,14 @@ let
             darwin = self.darwinModules.locket;
           }
           .${class}
-          (lib.setDefaultModuleLocation of.file {
+          (lib.setDefaultModuleLocation file {
             nixpkgs.hostPlatform = host.platform;
             networking.hostName = name;
             services.locket.enable = true;
             locket = {
-              inherit (host) roles users;
-              name = locket;
-              relay = of.config.relay or null;
+              inherit (locket) name;
+              inherit (host) users;
+              relay = locket.relay or null;
             };
             users.users = lib.genAttrs host.users (
               user:
@@ -236,7 +208,7 @@ let
         ]
         ++ lib.optionals (class == "darwin" && guests != { }) [
           self.inputs.hypervisor.darwinModules.default
-          (lib.setDefaultModuleLocation of.file (
+          (lib.setDefaultModuleLocation file (
             { config, ... }:
             {
               assertions =
@@ -255,7 +227,7 @@ let
               services.hypervisor = {
                 enable = true;
                 guests = lib.mapAttrs (guest: configured: {
-                  inherit (configured.guest) memory disk;
+                  inherit (configured.machine.hypervisor) memory disk;
                   image = "${image configured.platform}/base-${configured.platform}.raw.zst";
                   credentials.locket = "${config.locket.secretsDirectory}/${credentialOf guest}";
                 }) guests;
@@ -264,14 +236,14 @@ let
           ))
         ]
         ++ lib.optional (class == "nixos" && guestOf host != null) self.inputs.hypervisor.nixosModules.guest
-        ++ lib.optional (class == "nixos" && lib.elem "edge" host.roles) (
-          lib.setDefaultModuleLocation of.file {
+        ++ lib.optional (class == "nixos" && name == locket.edge or null) (
+          lib.setDefaultModuleLocation file {
             networking.firewall.allowedTCPPorts = [
               80
               443
             ]
             ++ forwarded;
-            locket.relaying = name == relayerOf locket;
+            locket.relaying = true;
           }
         )
         ++ lib.concatMap (part class) (taken ++ map (user: "users/${user}") host.users)
@@ -283,40 +255,21 @@ let
         ++ lib.concatMap (user: home "users/${user}" [ user ]) host.users;
       };
 
-  systems = lib.mapAttrs (
-    locket: of:
-    let
-      composed = lib.mapAttrs (system locket of composed) (hostsOf locket);
-    in
-    composed
-  ) lockets;
-
-  # The name of the locket of each host of the directory, by the host's name; a host that two
-  # lockets declare fails evaluation, whatever its class.
-  named = unique "host" (
-    lib.concatLists (
-      lib.mapAttrsToList (
-        locket: _: map (host: lib.nameValuePair host locket) (lib.attrNames (hostsOf locket))
-      ) lockets
-    )
-  );
+  systems = lib.mapAttrs system hosts;
 
   configurations =
-    class:
-    lib.mapAttrs (host: locket: systems.${locket}.${host}) (
-      lib.filterAttrs (host: locket: classOf (hostsOf locket).${host}.platform == class) named
-    );
+    class: lib.filterAttrs (host: _: classOf hosts.${host}.platform == class) systems;
 
-  # The host `host` of the locket `locket` as the command reads it: its system's store path and
-  # derivation, its platform, the records of `locket.hostnames`, the forwards of `locket.serve`,
-  # the destinations of each unit of `locket.egress`, each sealed file and each derived secret it
-  # reads with its owner, `locket.buckets`, the credential of each of its guests, and the ports
-  # its own firewall admits. Each file placed in `locket.secretsDirectory` is named by its path
-  # below it, which the command uses as given.
+  # The host whose system is `system` as the command reads it: its system's store path and
+  # derivation, its platform, the records of `locket.hostnames`, the forwards of `locket.serve`, the
+  # destinations of each unit of `locket.egress`, each sealed file and each derived secret it reads
+  # with its owner, `locket.buckets`, the credential of each of its guests, and the ports its own
+  # firewall admits. Each file placed in `locket.secretsDirectory` is named by its path below it,
+  # which the command uses as given.
   evaluated =
-    locket: host:
+    host: system:
     let
-      inherit (systems.${locket}.${host}) config;
+      inherit (system) config;
       toplevel = config.system.build.toplevel;
       firewall = config.networking.firewall or { };
       ports = configured: lib.sort lib.lessThan (lib.unique configured);
@@ -350,37 +303,30 @@ let
         inherit (bucket) vendor account directory;
         path = below bucket.directory;
       }) config.locket.buckets;
-      credentials = lib.mapAttrs (guest: _: credentialOf guest) (guestsOf locket host);
+      credentials = lib.mapAttrs (guest: _: credentialOf guest) (guestsOf host);
       firewall = {
         tcp = ports (firewall.allowedTCPPorts or [ ]);
         udp = ports (firewall.allowedUDPPorts or [ ]);
       };
     };
 
-  # The app `name` of the locket `locket` as the command reads it: its input's source in the
-  # store, and its package `default`'s store path and derivation on each platform a builder builds.
+  # The app `name` as the command reads it: its input's source in the store, and its package
+  # `default`'s store path and derivation on the platform of the builder, which builds it.
   app =
-    locket: name: _:
+    name: _:
     let
       input = inputs.${name} or (throw "no flake input `${name}` for the app `${name}`");
-      builders = lib.unique (
-        lib.concatMap (host: host.builds) (
-          lib.filter (host: lib.elem "builder" host.roles) (lib.attrValues (hostsOf locket))
-        )
-      );
+      builder = locket.builder or (throw "the locket has no `builder` for the app `${name}`");
+      inherit (hosts.${builder} or (throw "the locket has no host `${builder}`, its `builder`")) platform;
+      package = input.packages.${platform}.default;
     in
     {
       source = input.outPath;
-      packages = lib.genAttrs builders (
-        platform:
-        let
-          package = input.packages.${platform}.default;
-        in
-        {
-          path = package.outPath;
-          derivation = package.drvPath;
-        }
-      );
+      package = {
+        path = package.outPath;
+        derivation = package.drvPath;
+      };
+      inherit platform;
     };
 in
 {
@@ -389,13 +335,10 @@ in
   packages = lib.genAttrs (lib.filter (lib.hasSuffix "-linux") platforms) (system: {
     image = image system;
   });
-  # Each locket's file as evaluated, each host as evaluated, and each app's input, by locket; a
-  # host that two lockets declare fails its evaluation.
-  locket = lib.deepSeq named {
-    lockets = lib.mapAttrs (_: of: of.config) lockets;
-    hosts = lib.mapAttrs (
-      locket: _: lib.mapAttrs (host: _: evaluated locket host) (hostsOf locket)
-    ) lockets;
-    apps = lib.mapAttrs (locket: of: lib.mapAttrs (app locket) of.config.apps) lockets;
+  # The locket as its files configure it, each host as evaluated, and each app's input.
+  locket = {
+    inherit locket;
+    hosts = lib.mapAttrs evaluated systems;
+    apps = lib.mapAttrs app locket.apps;
   };
 }

@@ -1,14 +1,23 @@
-# The options of a locket's file, `locket.nix` or a chain's `chain/<name>.nix`. A key no option
+# The options of a locket: of `locket.nix`, and of each host's file `hosts/<host>.nix` and each
+# vendor's `accounts/<vendor>.nix`, which are `hosts.<host>` and `accounts.<vendor>`. A key no option
 # declares, or a value its type refuses, fails evaluation with the option's path; what spans files
 # is `manifest`'s to check.
 { lib, platforms, ... }:
 let
   inherit (lib) mkOption types;
+
+  # The host that `description` says the locket's one component of its kind runs on.
+  one =
+    example: description:
+    mkOption {
+      type = types.nullOr name;
+      default = null;
+      inherit example description;
+    };
   inherit (import ./types.nix lib)
     name
     hostname
     named
-    vendor
     accounts
     ;
 in
@@ -27,22 +36,16 @@ in
       description = "The hostname the locket's relay is served at, which every host's endpoint uses beside iroh's; null for iroh's alone.";
     };
 
-    bucket = mkOption {
-      type = types.nullOr (vendor "bucket");
-      default = null;
-      example = {
-        google-cloud = {
-          account = "acme";
-          bucket = "bodies";
-        };
-      };
-      description = "The bucket the database keeps bodies in, which the host with the role `database` writes and each host with the role `replica` reads; null to keep them on each such host's disk.";
-    };
+    builder = one "server" "The host that makes what is declared: it builds the apps and the system of each host of its platform, and runs the providers of the vendors' accounts. A host of another platform builds its own system.";
+
+    database = one "cloud" "The host that keeps the locket's events, on its own disk.";
+
+    edge = one "cloud" "The host that faces the internet: it serves the hostnames, and each host's software and components reach the internet through it. Null for a locket that serves none.";
 
     hosts = mkOption {
       type = named "host" ./host.nix { inherit platforms; };
       default = { };
-      description = "The locket's hosts.";
+      description = "The locket's hosts by name, each its file `hosts/<host>.nix`.";
     };
 
     apps = mkOption {
@@ -55,9 +58,9 @@ in
       type = accounts;
       default = { };
       example = {
-        google-cloud.acme.buckets.location = "australia-southeast1";
+        cloudflare."example.org" = { };
       };
-      description = "Each vendor's accounts by name, with the vendor's options; the vendor's token is the sealed file `accounts/<vendor>/token.secret`.";
+      description = "Each vendor's accounts by name, with the vendor's options, each vendor's its file `accounts/<vendor>.nix`; the vendor's token is the sealed file `accounts/<vendor>/token.secret`.";
     };
   };
 }

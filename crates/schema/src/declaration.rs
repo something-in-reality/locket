@@ -232,24 +232,24 @@ pub struct Declaration {
     pub serial: u64,
     /// Each host, by name.
     pub hosts: BTreeMap<Name, Host>,
-    /// The host with the role `database`, the database's primary: it appends every event.
+    /// The host of the database, its primary: it appends every event.
     pub database: Name,
-    /// The hosts with the role `replica`, the database's followers: each stores every event and
-    /// body of the primary, and can be declared the primary in its place.
+    /// The database's followers: each stores every event and body of the primary, and can be
+    /// declared the primary in its place.
     pub replicas: Vec<Name>,
     /// The bucket in which the database keeps bodies, or `None` to keep them on the disk of each
-    /// host with the role `database` or `replica`.
+    /// host that stores the database.
     pub bucket: Option<Bucket>,
-    /// The builders, in the order listed in the locket's file. The first builder of a platform
-    /// realises each derivation for that platform ([`Declaration::builds`]).
+    /// The builders: the locket's builder, then each host of a platform it does not build, which
+    /// builds its own system. The first builder of a platform realises each derivation for that
+    /// platform ([`Declaration::builds`]).
     pub builders: Vec<Builder>,
     /// The public key with which the command signs each store object it adds to a builder's
     /// store through `locket:nix/copy`, which accepts no other: the key that `kernel`, the
     /// command, derives at the operator's site for
     /// [`NIX_CACHE`](identity::NIX_CACHE), named `<locket>-operator`.
     pub operator_key: nix::narinfo::CacheKey,
-    /// The edges, in order: the hosts with the role `edge`, which the locket's hostnames point to
-    /// and on which `edge` listens on the public ports ([`edge::Table`](crate::edge::Table)). The
+    /// The edges, in order: the hosts that the locket's hostnames point to and on which `edge` listens on the public ports ([`edge::Table`](crate::edge::Table)). The
     /// first one orders the certificates ([`edge::orderer`](crate::edge::orderer)).
     pub edges: Vec<Name>,
     /// Each component, by name.
@@ -258,14 +258,12 @@ pub struct Declaration {
     pub topics: BTreeMap<TopicName, Retention>,
 }
 
-/// A host with the role `builder`, the platforms it builds, and the key that signs what it
-/// serves.
+/// A host that builds, the platforms it builds, and the key that signs what it serves.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Builder {
     /// The host.
     pub host: Name,
-    /// The platforms it builds: its own, or another whose builds nix's remote builders perform
-    /// for it, as a Mac's `nix.linux-builder` does.
+    /// The platforms it builds.
     pub platforms: BTreeSet<Platform>,
     /// The public key of its binary cache, which signs each narinfo it serves through
     /// `locket:nix/cache`: the key that the component exporting it derives for

@@ -4,9 +4,10 @@ use std::fmt;
 use std::path::PathBuf;
 
 use schema::edge::Conflict;
-use schema::{Hostname, Interface, Name, ParseError, TopicName};
+use schema::declaration::Platform;
+use schema::{Hostname, Name, ParseError, TopicName};
 
-use crate::{Import, Missing, SecretFile, SecretName, Unconnectable};
+use crate::{SecretFile, SecretName, Unconnectable};
 
 /// An error that prevents the files from producing a declaration, or that means what they
 /// specify cannot be applied.
@@ -46,21 +47,11 @@ pub enum Error {
     /// name, a module's part, or a component's place.
     #[error(transparent)]
     Parse(#[from] ParseError),
-    /// The files declare no locket with the name.
-    #[error("no locket `{0}`")]
-    NoLocket(Name),
-    /// The files declare several lockets, and none was named.
-    #[error("multiple lockets: {}", .0.iter().map(Name::as_str).collect::<Vec<_>>().join(", "))]
-    Several(Vec<Name>),
-    /// The locket declares no host, or more than one, with the role `database`, the database's
-    /// primary; the hosts it declares with the role.
-    #[error("expected one host with the role `database`, found {}", found(.0))]
-    Databases(Vec<Name>),
-    /// A host's platform has no builder, so its system is not built.
-    #[error("no builder for the platform of `{0}`")]
-    Unbuildable(Name),
-    /// The locket has apps but no builder.
-    #[error("apps are configured but no host has the role `builder`")]
+    /// The files name no host for the database.
+    #[error("the locket has no `database`")]
+    NoDatabase,
+    /// The locket has hosts or apps to build, but no builder.
+    #[error("the locket has no `builder`")]
     NoBuilder,
     /// A builder has not exactly one component that serves its builds, which exports
     /// `locket:nix/cache`.
@@ -72,8 +63,9 @@ pub enum Error {
         #[source]
         source: Box<schema::declaration::Unexported>,
     },
-    /// An app has the name of a component of locket's release, or of a native component.
-    #[error("app name `{0}` is reserved for a component of locket")]
+    /// An app has the name of a component of locket's release or of a native component, or
+    /// `locket`, whose topics are the release's.
+    #[error("app name `{0}` is reserved for locket")]
     Reserved(Name),
     /// A host has the name of the operator's site, [`OPERATOR`](schema::OPERATOR), which a
     /// principal's text and the seeds of the operator's components use.
@@ -87,13 +79,13 @@ pub enum Error {
     /// table: a hostname is served twice, on port 80, or raw on a port with another hostname.
     #[error(transparent)]
     Served(#[from] Conflict),
-    /// A module's hostname is served on a port, but no host is an edge to serve it.
-    #[error("hostname `{0}` needs an edge, but no host has the role `edge`")]
+    /// An app or a module serves a hostname, but the locket has no edge to serve it at.
+    #[error("hostname `{0}` is served at the edge, but the locket has no `edge`")]
     Edgeless(Hostname),
-    /// A unit of a host's `locket.egress` reaches the internet through an edge, but no host is an
-    /// edge.
+    /// A unit of a host's `locket.egress` reaches the internet through the edge, but the locket has
+    /// none.
     #[error(
-        "unit `{unit}` of `{host}` reaches the internet through an edge, but no host has the role `edge`"
+        "unit `{unit}` of `{host}` reaches the internet through the edge, but the locket has no `edge`"
     )]
     Unproxied {
         /// The host.
@@ -101,44 +93,27 @@ pub enum Error {
         /// The unit.
         unit: Name,
     },
-    /// The locket declares a relay, which the first edge that runs NixOS serves, but no edge
-    /// runs NixOS.
-    #[error("relay `{0}` is served by an edge that runs NixOS, but no edge does")]
+    /// The locket configures a relay, which the edge serves where it runs NixOS, but it has no edge
+    /// or a Mac is it.
+    #[error("relay `{0}` is served by an edge that runs NixOS, and the locket has none")]
     Unrelayed(Hostname),
     /// A module declares an address record for a served name. A served name's addresses are
-    /// those of the edges.
+    /// those of the edge.
     #[error("hostname `{0}` is served by the edge and cannot have its own address records")]
     Addressed(Hostname),
     /// A topic is declared twice, by two components or by a component and locket itself.
     #[error("topic `{0}` is defined more than once")]
     DefinedTwice(TopicName),
-    /// An app uses more than the locket's file connects it for.
-    #[error("app `{app}` uses {}, which the locket does not connect it for", used(.missing))]
-    Unconnected {
-        /// The app.
-        app: Name,
-        /// What it uses and is not connected for.
-        missing: Vec<Missing>,
-    },
-    /// A component cannot be connected for an interface as the files say.
-    #[error("`{component}` cannot be connected for `{import}` as the files say")]
+    /// A component cannot be connected for an interface it calls.
+    #[error("`{component}` cannot be connected for `{interface}`")]
     Unconnectable {
         /// The component.
         component: Name,
-        /// The interface, as the files name it.
-        import: Import,
+        /// The interface, as the component's world or its `component.toml` names it.
+        interface: String,
         /// Why not.
         #[source]
         reason: Unconnectable,
-    },
-    /// A component's world imports an interface that its `component.toml` does not list in
-    /// `[connect]`.
-    #[error("`{component}` imports `{interface}`, which its `component.toml` does not connect")]
-    Unlisted {
-        /// The component.
-        component: Name,
-        /// The interface.
-        interface: Interface,
     },
     /// A component's world imports `wasi:http/handler`, as WASI's `middleware` world does, which
     /// the kernel links for no component.
@@ -195,24 +170,21 @@ pub enum Error {
         /// What the vendor's provider would create.
         need: Need,
     },
-    /// A host is a guest of a Mac and also has a provider's machine.
-    #[error("`{0}` is a guest, so it has no provider's `machine`")]
-    Guested(Name),
-    /// A host that is not NixOS has a provider's machine, which is created from an image, and
-    /// only a NixOS host has one.
-    #[error("`{0}` is not NixOS, so it has no provider's `machine`")]
+    /// A host that is not NixOS has a `machine`, which is made from an image, and only a NixOS host
+    /// has one.
+    #[error("`{0}` is not NixOS, so nothing makes its `machine`")]
     Imageless(Name),
     /// A provider returned access to a bucket, or for a writer of it, that the declaration does
     /// not configure.
     #[error("unknown bucket `{bucket}` in the access returned by its provider")]
     UnknownBucket {
-        /// The host the access names, or none for the locket's bucket.
+        /// The host the access names, if any.
         host: Option<String>,
         /// The bucket the access names.
         bucket: String,
     },
-    /// A host's machine or bucket names an account that is not an account of
-    /// `accounts.<vendor>`.
+    /// A host's bucket names an account that is not an account of `accounts.<vendor>`, nor that of
+    /// a machine.
     #[error("unknown account `{vendor} {account}` for `{host}`")]
     Unaccounted {
         /// The host.
@@ -239,8 +211,7 @@ pub enum Error {
         /// The guest.
         guest: Name,
     },
-    /// The locket's first deploy needs a guest that does not respond, as the database's host or
-    /// a replica. The database begins only once its host and every replica respond, and the
+    /// The locket's first deploy needs a guest that does not respond, as the database's host. The
     /// guest's Mac creates it only when it switches, which needs the database.
     #[error("a first deploy cannot create the guest `{guest}`, which the database needs")]
     Uncreated {
@@ -249,14 +220,13 @@ pub enum Error {
         /// The Mac that runs it.
         mac: Name,
     },
-    /// The files make the database's host one that is neither the running declaration's nor
-    /// one of its replicas: its store does not follow the primary's, so as the primary it would
-    /// begin another history.
-    #[error("cannot move the database from `{from}` to `{to}`, which is not its replica")]
-    Unreplicated {
+    /// The files name another host for the database than the running declaration's, whose disk has
+    /// the locket's events.
+    #[error("the locket's events are on `{from}`, not on `{to}`")]
+    Moved {
         /// The running declaration's database host.
         from: Name,
-        /// The host the files make the database's.
+        /// The host the files name.
         to: Name,
     },
     /// A DNS name's records belong to no zone, because no account of a vendor that publishes
@@ -290,23 +260,13 @@ impl Error {
     #[must_use]
     pub fn help(&self) -> Option<String> {
         match self {
-            Error::Several(_) => Some("name the locket on the command line".to_owned()),
-            Error::Unsealed { secret, .. } => Some(format!(
-                "run `locket seal modules/<module>/<part>/secrets/{secret}.secret`"
-            )),
-            Error::Unprovided { vendor, .. } => {
-                Some(format!("configure an account in `accounts.{vendor}`"))
-            }
-            Error::Unaccounted {
-                vendor, account, ..
-            } => Some(format!(
-                "configure the account `{account}` in `accounts.{vendor}`"
-            )),
+            Error::NoDatabase => Some("name its host: `database = \"<host>\";`".to_owned()),
+            Error::NoBuilder => Some("name its host: `builder = \"<host>\";`".to_owned()),
             Error::Unhosted { guest, .. } => Some(format!(
-                "name a host of platform `aarch64-darwin` in `hosts.{guest}.guest.host`"
+                "name a host of platform `aarch64-darwin` in `hosts.{guest}.machine.hypervisor.host`"
             )),
             Error::Unrelayed(_) => {
-                Some("give a host of a Linux platform the role `edge`".to_owned())
+                Some("name a host of a Linux platform as the `edge`".to_owned())
             }
             Error::Unzoned(_) => {
                 Some("configure the zone's account in `accounts.<vendor>`".to_owned())
@@ -315,15 +275,7 @@ impl Error {
                 "create `{guest}` first: on `{mac}`, run `locket key credential {guest} \
                  /run/secrets/{guest}.cred`, then switch `{mac}`"
             )),
-            Error::Unreplicated { to, .. } => Some(format!(
-                "give `{to}` the role `replica` and deploy, then move the role `database` to it"
-            )),
             Error::Handler(_) => Some("send requests through `wasi:http/client`".to_owned()),
-            Error::Unconnected { missing, .. } => {
-                let lines = missing.iter().map(|missing| format!("`{}`", missing.line));
-                let lines = lines.collect::<Vec<_>>().join(" and ");
-                Some(format!("add {lines} to the locket's file"))
-            }
             _ => None,
         }
     }
@@ -354,27 +306,4 @@ impl fmt::Display for Need {
             Need::Guest(guest) => write!(f, "the credential of its guest `{guest}`"),
         }
     }
-}
-
-/// Returns what an app uses as a message names it: `` `database/write` for `notes.note.v1` ``, and
-/// so on.
-fn used(missing: &[Missing]) -> String {
-    let used = missing.iter().map(|missing| {
-        let names = missing.names.iter().map(|names| format!("`{names}`"));
-        format!(
-            "`{}` for {}",
-            missing.import,
-            names.collect::<Vec<_>>().join(", ")
-        )
-    });
-    used.collect::<Vec<_>>().join(" and ")
-}
-
-/// Returns `hosts` as a message names them: `none`, or their names.
-fn found(hosts: &[Name]) -> String {
-    if hosts.is_empty() {
-        return "none".to_owned();
-    }
-    let names: Vec<&str> = hosts.iter().map(Name::as_str).collect();
-    names.join(", ")
 }
