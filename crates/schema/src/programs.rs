@@ -14,6 +14,10 @@ use serde::{Deserialize, Serialize};
 include!(concat!(env!("OUT_DIR"), "/programs/unsafe.rs"));
 include!(concat!(env!("OUT_DIR"), "/programs/login.rs"));
 
+/// What the name of each login's unit begins with, on a host that runs systemd. How a program that a
+/// user runs ends is told to that user, and is no failure of the host.
+pub const LOGIN: &str = "locket-login-";
+
 /// A program to run, and how.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Command {

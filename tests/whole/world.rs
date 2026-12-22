@@ -820,6 +820,12 @@ impl World {
         }
     }
 
+    /// Fails `unit` of `host` once.
+    pub(crate) fn fail_unit(&self, host: &str, unit: &str) {
+        let machine = self.hosts.machine(&name(host));
+        machine.fail_unit(unit, "exit-code", "");
+    }
+
     /// Hands `host` the oldest declaration again, as signed as it was.
     pub(crate) fn replay(&self, host: &str) {
         let oldest = self.declarations.borrow().values().next().cloned();

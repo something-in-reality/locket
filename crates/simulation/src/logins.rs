@@ -3,7 +3,8 @@
 //!
 //! On a terminal, a user's shell first writes `<user>@<host> <columns>x<rows>$ `, writes each size the
 //! terminal takes from then on in the same way, and echoes each key. `exit <status>` ends it. A user's
-//! shell runs the programs `whoami`, `cat` and `exit <status>`.
+//! shell runs the programs `whoami`, `cat` and `exit <status>`. On NixOS, the unit of a program that
+//! exits unsuccessfully fails.
 
 use std::io;
 
@@ -22,6 +23,8 @@ use crate::hosts::Hosts;
 /// the shell itself.
 #[derive(Debug)]
 pub(crate) struct Login {
+    /// The unit it runs in, where systemd runs it.
+    unit: Option<String>,
     user: String,
     program: String,
     /// Whether it is on the terminal it is given.
@@ -43,11 +46,13 @@ impl Login {
                 Login::service(words).filter(|login| login.on_terminal)
             }
             (System::Darwin, "/usr/bin/login", ["-fpq", user]) => Some(Login {
+                unit: None,
                 user: (*user).to_owned(),
                 program: String::new(),
                 on_terminal: !command.environment.is_empty(),
             }),
             (System::Darwin, "/usr/bin/su", ["-l", user, "-c", program]) => Some(Login {
+                unit: None,
                 user: (*user).to_owned(),
                 program: (*program).to_owned(),
                 on_terminal: !command.environment.is_empty(),
@@ -61,9 +66,8 @@ impl Login {
     fn service(words: &[&str]) -> Option<Login> {
         let end = words.iter().position(|word| *word == "--")?;
         let (options, program) = (&words[..end], &words[end + 1..]);
-        let user = options
-            .iter()
-            .find_map(|word| word.strip_prefix("--uid="))?;
+        let option = |name: &str| options.iter().find_map(|word| word.strip_prefix(name));
+        let (unit, user) = (option("--unit=")?, option("--uid=")?);
         let program = match program {
             ["/bin/sh", "-c", _] => "",
             ["/bin/sh", "-c", _, "sh", program] => program,
@@ -74,6 +78,7 @@ impl Login {
             return None;
         }
         Some(Login {
+            unit: Some(format!("{unit}.service")),
             user: user.to_owned(),
             program: program.to_owned(),
             on_terminal: !options.contains(&"--pipe"),
@@ -81,11 +86,12 @@ impl Login {
     }
 
     /// Runs the login on `machine` without a terminal.
-    pub(crate) fn spawn(self, hosts: &Hosts) -> Process {
+    pub(crate) fn spawn(self, hosts: &Hosts, machine: &Name) -> Process {
         let (stdin, mut input) = tokio::io::duplex(1 << 16);
         let (mut output, stdout) = tokio::io::duplex(1 << 16);
         let (mut error, stderr) = tokio::io::duplex(1 << 16);
         let (exited, ran) = oneshot::channel();
+        let machine = hosts.machine(machine);
         hosts.tasks().spawn(async move {
             let status = match self.program.split_once(' ') {
                 None if self.program == "whoami" => {
@@ -99,6 +105,9 @@ impl Login {
                     error.write_all(unknown.as_bytes()).await.map(|()| 127)
                 }
             };
+            if let (Some(unit), Ok(1..)) = (&self.unit, &status) {
+                machine.fail_unit(unit, "exit-code", "");
+            }
             drop((output, error));
             drop(exited.send(status.map(Exit::Exited)));
             Ok(())

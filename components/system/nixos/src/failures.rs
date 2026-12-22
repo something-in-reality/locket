@@ -7,12 +7,15 @@
 //! unit that fails over and over thus takes one event in each period. Each event carries the
 //! cursor of its record, so a component that starts again continues after the newest cursor its
 //! host has published, and one that has published none starts at the host's boot.
+//!
+//! A login's unit fails where the program that its user runs does, which is no failure of the host's.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::time::Duration;
 
 use locket::schema::nix::tail;
+use locket::schema::programs::LOGIN;
 use locket::schema::service::{Failure, MESSAGE};
 use locket::schema::{Name, Report, setting::HOST};
 use locket::{Command, Process, Topic, setting, sleep};
@@ -119,14 +122,17 @@ fn lines(invocation: &str) -> Command {
 }
 
 /// Returns the newest record of each unit in `read`, with how many it has there, in the order of
-/// the records. A record of anything but a system unit, such as a user's, has no `UNIT` and is
-/// left out.
+/// the records. A login's unit is left out, and so is a record of anything but a system unit, such as
+/// a user's, which has no `UNIT`.
 fn failed(read: &str) -> Vec<Failed> {
     let mut units: BTreeMap<String, (usize, Failed)> = BTreeMap::new();
     for (at, line) in read.lines().enumerate() {
         let Ok(record) = serde_json::from_str::<Record>(line) else {
             continue;
         };
+        if record.unit.starts_with(LOGIN) {
+            continue;
+        }
         let unit = record.unit.clone();
         let times = units.get(&unit).map_or(0, |(_, failed)| failed.times) + 1;
         units.insert(unit, (at, Failed { record, times }));
@@ -171,6 +177,17 @@ mod tests {
     fn a_record_without_a_system_unit_is_left_out() {
         let user = r#"{"__CURSOR":"i=1","USER_UNIT":"sync.service","UNIT_RESULT":"timeout","INVOCATION_ID":"r"}"#;
         assert_eq!(failed(&format!("{user}\nnot json\n")), []);
+    }
+
+    #[test]
+    fn a_program_of_a_users_is_no_unit_of_the_hosts() {
+        let read = [
+            line(&format!("{LOGIN}7-0.service"), 1),
+            line("run-p7-i8.service", 2),
+        ];
+        let failed = failed(&read.join("\n")).into_iter();
+        let units: Vec<String> = failed.map(|failed| failed.record.unit).collect();
+        assert_eq!(units, ["run-p7-i8.service"]);
     }
 
     #[test]

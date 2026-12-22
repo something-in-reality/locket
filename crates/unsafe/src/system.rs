@@ -37,21 +37,29 @@ impl System {
     }
 
     /// Returns the command that logs in `user` and runs `program` in their shell, or the shell
-    /// itself where `program` is empty. It runs on a terminal of the kind `terminal`, or on none.
-    pub(crate) fn login(self, user: &str, program: &str, terminal: Option<&str>) -> Command {
+    /// itself where `program` is empty. It runs on a terminal of the kind `terminal`, or on none,
+    /// and where systemd runs it, in the unit `unit`.
+    pub(crate) fn login(
+        self,
+        unit: &str,
+        user: &str,
+        program: &str,
+        terminal: Option<&str>,
+    ) -> Command {
         match self {
-            System::Nixos => nixos(user, program, terminal),
+            System::Nixos => nixos(unit, user, program, terminal),
             System::Darwin => darwin(user, program, terminal),
         }
     }
 }
 
 /// Returns the login of NixOS ([`System::Nixos`]).
-fn nixos(user: &str, program: &str, terminal: Option<&str>) -> Command {
+fn nixos(unit: &str, user: &str, program: &str, terminal: Option<&str>) -> Command {
     let mut words = vec![
         "--quiet".to_owned(),
         "--wait".to_owned(),
         "--collect".to_owned(),
+        format!("--unit={unit}"),
         // An argument is the user's own text, in which `$` begins no variable of systemd's.
         "--expand-environment=no".to_owned(),
         "--service-type=exec".to_owned(),

@@ -75,7 +75,7 @@ impl Proc for Programs {
     fn spawn(&self, command: Command) -> io::Result<Process> {
         let hosts = self.hosts.upgrade().ok_or(io::ErrorKind::NotFound)?;
         if let Some(login) = Login::of(&command, hosts.system(&self.machine)) {
-            return Ok(login.spawn(&hosts));
+            return Ok(login.spawn(&hosts, &self.machine));
         }
         let known = [
             "/bin/sh",

@@ -41,6 +41,7 @@
 use std::fmt;
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytes::Bytes;
 use futures::future::{self, BoxFuture};
@@ -48,7 +49,7 @@ use futures::stream::{self, BoxStream};
 use futures::{FutureExt as _, StreamExt as _};
 use kernel::{Handle, Message, Native};
 use schema::kernel::{Exit, State};
-use schema::programs::{Command, Login, Run, Size};
+use schema::programs::{Command, LOGIN, Login, Run, Size};
 use schema::{Caller, Error, Interface, Name, Request, Transient, declaration};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
@@ -70,6 +71,8 @@ pub struct Unsafe {
     kernel: Handle,
     proc: Arc<dyn Proc>,
     system: System,
+    /// How many logins this process has opened, which tells their units apart.
+    logins: AtomicU64,
     state: watch::Sender<State>,
 }
 
@@ -146,6 +149,7 @@ impl Unsafe {
             kernel,
             proc: Arc::new(proc),
             system,
+            logins: AtomicU64::new(0),
             state: watch::Sender::new(State::Running),
         }
     }
@@ -220,7 +224,9 @@ impl Unsafe {
         let user = self.user(caller)?;
         let Login { program, screen } = login;
         let kind = screen.as_ref().map(|screen| screen.kind.as_str());
-        let command = self.system.login(&user, &program.join(" "), kind);
+        let opened = self.logins.fetch_add(1, Ordering::Relaxed);
+        let unit = format!("{LOGIN}{}-{opened}", std::process::id());
+        let command = (self.system).login(&unit, &user, &program.join(" "), kind);
         tracing::info!("`{caller}` logs in as `{user}`");
         let Some(screen) = screen else {
             return self.run(command, input);

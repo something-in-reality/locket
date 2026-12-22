@@ -16,6 +16,9 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// after a minute.
 const SOON: Duration = Duration::from_secs(2 * 60);
 
+/// The characters of a line of `locket log` that say when it happened.
+const TIME: usize = "Jan 01 00:00:00 ".len();
+
 /// What a deploy warns where its change did not run in the command's own simulation.
 const UNSIMULATED: &str = "the simulation did not run this change";
 
@@ -476,6 +479,27 @@ fn a_user_leaves() {
                 why: format!("{login:?}"),
             }),
         }
+    });
+}
+
+#[test]
+fn a_service_fails_and_so_does_what_a_user_runs() {
+    live(Files::new(), async |life| {
+        deploys(life, 0).await?;
+        let units = async || {
+            let log = life.world.command.log(LAPTOP).await.out;
+            let units = log.lines().filter(|line| line.contains(".service"));
+            let told = units.map(|line| line[TIME..].to_owned());
+            told.collect::<Vec<_>>()
+        };
+        life.tell("alice mistypes a command, and a service of the vm fails");
+        let typed = life.world.command.login(ALICE, LAPTOP, VM, "whoam").await;
+        assert_eq!(typed.code, 127, "{typed:?}");
+        life.world.fail_unit(VM, "mail.service");
+        life.pass(SOON).await;
+        let failed = "error: `mail.service` on vm failed: exit-code";
+        assert_eq!(units().await, [failed]);
+        Ok(())
     });
 }
 
