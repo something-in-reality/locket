@@ -13,7 +13,7 @@ use manifest::Files;
 use schema::Name;
 
 use crate::line::Line;
-use crate::{Exit, Machine, Refusal, key};
+use crate::{Exit, Machine, key};
 
 /// The flake whose templates `locket new` instantiates.
 const LOCKET: &str = "github:something-in-reality/locket";
@@ -50,7 +50,8 @@ pub(crate) async fn locket(
         }
     };
     let nix = machine.nix();
-    (nix.init(&directory, &format!("{LOCKET}#locket")).await).map_err(Refusal::Nix)?;
+    let made = nix.init(&directory, &format!("{LOCKET}#locket")).await;
+    made.with_context(|| format!("failed to create the locket `{name}`"))?;
     let file = directory.join(Files::LOCKET);
     let text = std::fs::read_to_string(&file)
         .with_context(|| format!("failed to read `{}`", file.display()))?;
@@ -74,7 +75,12 @@ pub(crate) async fn app(machine: &Machine, within: Option<&Path>, name: &Name) -
     std::fs::create_dir(&directory)
         .with_context(|| format!("failed to create `{}`", directory.display()))?;
     let nix = machine.nix();
-    (nix.init(&directory, &format!("{LOCKET}#app")).await).map_err(Refusal::Nix)?;
+    let made = nix.init(&directory, &format!("{LOCKET}#app")).await;
+    if made.is_err() {
+        // Where nix wrote nothing, the next `locket new app` begins from nothing too.
+        let _ = std::fs::remove_dir(&directory);
+    }
+    made.with_context(|| format!("failed to create the app `{name}`"))?;
     let line = Line::status("Created", format!("app {name} in {name}/"));
     let added = format!("a locket adds the app as the input `{name}` and `apps.{name}`");
     writeln!(machine.terminal.err(), "{line}\n{}", Line::note(added))?;

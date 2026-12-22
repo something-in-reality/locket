@@ -39,7 +39,7 @@ in
       type = types.listOf user;
       default = [ ];
       example = [ "alice" ];
-      description = "The host's users, each `users/<user>/`. A host with none has nobody who acts from it.";
+      description = "The host's users. A user's configuration of their own, if they have one, is `users/<user>/`. A host with none has nobody who acts from it.";
     };
   };
 }

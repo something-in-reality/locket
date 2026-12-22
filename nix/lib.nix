@@ -4,8 +4,8 @@
 # The directory holds `locket.nix`, with the file `hosts/<host>.nix` of each host and
 # `accounts/<vendor>.nix` of each vendor's accounts, evaluated with nix/options;
 # `modules/<module>/<part>/default.nix`, `{ nixos?; darwin?; }`, with `secrets/` and `home/`; and
-# `users/<user>/`, likewise. A host's system is named by the host. An app is the flake input of its
-# name.
+# `users/<user>/`, likewise, of each user who has a configuration of their own. A host's system is
+# named by the host. An app is the flake input of its name.
 { self, platforms }:
 inputs:
 let
@@ -75,6 +75,9 @@ let
           lib.filterAttrs (_: type: type == "directory") (builtins.readDir "${directory}/modules/${entry}")
         )
       );
+
+  # Whether the directory has a configuration at `relative`.
+  configured = relative: builtins.pathExists "${directory}/${relative}/default.nix";
 
   # The modules of the part `relative` for a system of `class`: its attribute `class`, and each
   # attribute that names no class, each with its attribute's name as `_class`. The part is copied
@@ -211,7 +214,9 @@ let
             locket.relaying = true;
           }
         )
-        ++ lib.concatMap (part class) (taken ++ map (user: "users/${user}") host.users)
+        ++ lib.concatMap (part class) (
+          taken ++ lib.filter configured (map (user: "users/${user}") host.users)
+        )
         ++ lib.optionals (host.users != [ ]) [
           self.inputs.hjem."${class}Modules".default
           { hjem.clobberByDefault = true; }
@@ -271,7 +276,8 @@ let
       };
     };
 
-  # The app `name` as the command reads it: its input's source in the store, and its package
+  # The app `name` as the command reads it: its input's source as a store path of its own, which that
+  # of an input `path:./<name>`, a directory within the locket's, is not yet; and its package
   # `default`'s store path and derivation on the platform of the builder, which builds it.
   app =
     name: _:
@@ -282,7 +288,10 @@ let
       package = input.packages.${platform}.default;
     in
     {
-      source = input.outPath;
+      source = builtins.path {
+        path = input.outPath;
+        name = "source";
+      };
       package = {
         path = package.outPath;
         derivation = package.drvPath;

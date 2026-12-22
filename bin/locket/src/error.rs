@@ -16,8 +16,8 @@ pub enum Refusal {
     /// No directory has a `locket.nix`.
     #[error("no `locket.nix` in this directory or above it")]
     Unfound,
-    /// The machine runs no `locketd`.
-    #[error("this machine's `locketd` does not answer")]
+    /// The machine's `locketd` does not say what it runs, as where there is none.
+    #[error("failed to read what this machine runs")]
     Locketd(#[source] schema::Error),
     /// This machine's `locketd` has no declaration.
     #[error("this machine has no declaration, so it cannot say who may deploy")]
@@ -40,7 +40,10 @@ impl Refusal {
         let help = match self {
             Refusal::Manifest(error) => return error.help(),
             Refusal::Unfound => "pass `-C <DIR>` with the locket's directory",
-            Refusal::Locketd(_) => "run the command on a host of the locket",
+            Refusal::Locketd(_) => {
+                "run the command on a host of the locket, whose first host is made by `locket key \
+                 credential <HOST> <DIR>`"
+            }
             Refusal::Undeclared => {
                 "make a host's first files with `locket key credential <HOST> <DIR>`, where the \
                  locket's key is"

@@ -2,24 +2,24 @@
 # What the gate cannot afford: the tests of `whole` over random seeds, then each fuzz target of
 # fuzz/ beyond its corpus.
 #
-#   nix/soak [<rounds>] [<seconds>]
+#   nix/soak [<rounds>] [<seconds>] [<seeds>]
 #
 # Each of <rounds> rounds (10 if not given) runs every other test of `whole` with three random seeds,
-# then the random days (`days` below) with 1,000, in runs of 5, each well under nextest's limit. A
-# run that fails prints its seeds and ends the soak; each failing test has printed the seed it failed
-# with, which `LOCKET_SEEDS=<seed> nix/cg nextest run -p whole` runs alone. The output of the last
-# run is in target/soak.log. Then each fuzz target runs for <seconds> (60 if not given; 0 runs
-# none), keeping the inputs it finds in target/fuzz/<target>/ and writing an input that fails it to
-# fuzz/artifacts/<target>/. Exits 1 where a round or a target failed.
+# then the random days (`days` below) with <seeds> (1000 if not given), in runs of 5, each well under
+# nextest's limit. A run that fails prints its seeds and ends the soak; each failing test has
+# printed the seed it failed with, which `LOCKET_SEEDS=<seed> nix/cg nextest run -p whole` runs
+# alone. The output of the last run is in target/soak.log. Then each fuzz target runs for <seconds>
+# (60 if not given; 0 runs none), keeping the inputs it finds in target/fuzz/<target>/ and writing
+# an input that fails it to fuzz/artifacts/<target>/. Exits 1 where a round or a target failed.
 set -euo pipefail
 top=$(git rev-parse --show-toplevel)
 cd "$top"
 rounds=${1:-10}
 seconds=${2:-60}
+seeds=${3:-1000}
 
 # The tests of random days.
 days='test(/^days::/)'
-seeds=1000
 chunk=5
 mkdir -p target
 

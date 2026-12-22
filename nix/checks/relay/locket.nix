@@ -5,6 +5,10 @@
 
   edge = "york";
 
-  hosts.acomb.platform = "x86_64-linux";
+  # Its user has no configuration of their own.
+  hosts.acomb = {
+    platform = "x86_64-linux";
+    users = [ "alice" ];
+  };
   hosts.york.platform = "x86_64-linux";
 }
