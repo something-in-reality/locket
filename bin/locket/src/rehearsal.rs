@@ -42,7 +42,7 @@ const SEED: u64 = 1;
 /// The time in the simulation, which is the same in every run: that of a day in 2026.
 const TIME: Duration = Duration::from_secs(1_798_000_000);
 
-/// How long the hosts may move, in the simulation's time.
+/// How long a run may take, in the simulation's time.
 const LONGEST: Duration = Duration::from_secs(4 * 60 * 60);
 
 /// How long a run may take, in the person's time. It takes seconds.
@@ -231,7 +231,9 @@ pub(crate) async fn run(
         let path = directory.path().canonicalize()?;
         let ran = simulation::run(SEED, async {
             tokio::select! {
-                ran = run.within(&path) => ran,
+                ran = tokio::time::timeout(LONGEST, run.within(&path)) => {
+                    ran.context("the hosts still move after four hours")?
+                }
                 _ = cancelled => Err(anyhow!("the simulation was interrupted")),
             }
         });
@@ -287,7 +289,10 @@ impl Run {
                 kernel.declare(before.clone())?;
             }
         }
-        for thing in self.observed.things.values() {
+        // The log still has what a host that left the locket said, and one that joins it again has
+        // nothing of that. The database takes no event of it before the change either.
+        let things = self.observed.things.values();
+        for thing in things.filter(|thing| running.hosts.contains_key(&thing.key.host)) {
             if let Some(kernel) = hosts.kernel(&thing.key.host) {
                 let things = Topic::<Thing, _>::from(kernel.database(&native::KERNEL));
                 // The database opens after its host has started.
@@ -304,9 +309,7 @@ impl Run {
         let locketd = Locketd::new(Arc::new(machine));
         let envelope = deploy::hand(&locketd, &before.envelope, &to).await?;
         let mut told = Vec::new();
-        let followed = deploy::follow(&locketd, &envelope, &to, &mut told);
-        let followed = tokio::time::timeout(LONGEST, followed).await;
-        let exit = followed.context("the hosts still move after four hours")??;
+        let exit = deploy::follow(&locketd, &envelope, &to, &mut told).await?;
         let topics = [Status::TOPIC, Thing::TOPIC];
         let all = schema::database::Start::All;
         let events = Events::new(&locketd, &topics, all).held().await?;
