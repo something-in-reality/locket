@@ -56,7 +56,7 @@ job, delete one. When a case needs a special branch, the model is wrong; find a 
 special case. Derive state instead of storing it. Use the established names of the field; do not
 invent new ones.
 
-The design's nouns are twelve: *key, declaration, host, role, component, connection, event, body,
+The design's nouns are eleven: *key, declaration, host, component, connection, event, body,
 edge, module, provider, app*. A component runs under the kernel; an app is a component a person
 writes; a provider is a component that manages a vendor's accounts. A module is plain NixOS or
 nix-darwin configuration of a host's own software (Stalwart, the nix daemon, systemd units), which
@@ -94,8 +94,9 @@ A locket is a directory that is also a standard flake.
 
 | Path | Contents |
 |---|---|
-| `locket.nix` | The locket's name, hosts and apps |
-| `chain/<name>.nix` | One locket of a *chain*: several lockets in one directory, under one key |
+| `locket.nix` | The locket's name; the hosts of its builder, database and edge; its apps |
+| `hosts/<host>.nix` | A host: its platform, its machine, its modules and its users |
+| `accounts/<vendor>.nix` | A vendor's accounts, by name, with their options |
 | `flake.nix`, `flake.lock` | Standard nix files; the outputs are computed by locket from the directory, and each app is an input |
 | `modules/<module>/<part>/` | A NixOS or nix-darwin module: `default.nix` (`{ nixos?; darwin?; }`), `secrets/`, `home/` |
 | `users/<user>/` | A user: `default.nix`, `secrets/`, `home/` |
@@ -105,31 +106,34 @@ A locket is a directory that is also a standard flake.
 {
   name = "example";
   relay = "relay.example.org";                     # optional
-  bucket.google-cloud = { account = "…"; bucket = "…"; };   # omit for each database host's disk
-  hosts.cloud = {
+  builder = "vm";                                  # builds what is declared
+  database = "cloud";                              # keeps every event
+  edge = "cloud";                                  # faces the internet
+  apps.site = { host = "cloud"; hostnames = [ "example.org" ]; };               # the flake input `site`
+  hosts.cloud = {                                  # or `hosts/cloud.nix`
     platform = "aarch64-linux";
     machine.google-cloud = { account = "…"; zone = "…"; machine-type = "…"; };   # omit for a machine you install
-    # or a guest of a Mac: guest = { host = "laptop"; memory = "12GiB"; disk = "100GiB"; };
-    roles = [ "database" "edge" ];                 # or `replica`, `builder`
+    # or a guest of a Mac: machine.hypervisor = { host = "laptop"; memory = "12GiB"; disk = "100GiB"; };
     modules = [ "base" "mail/server" ];
     users = [ "alice" ];
   };
-  apps.site = { hosts = [ "cloud" ]; hostnames = [ "example.org" ]; };          # the flake input `site`
-  accounts.cloudflare."example.org" = { };        # each vendor's accounts, by name, with its options
-  accounts.google-cloud."…" = { buckets.location = "…"; };
+  accounts.cloudflare."example.org" = { };         # or `accounts/cloudflare.nix`
 }
 ```
 
-- `locket.nix` is a nix module, evaluated with locket's options (`nix/options/`); each vendor
-  declares its own options beside its component
-  (`components/infrastructure/<vendor>/machine.nix`, `bucket.nix`, `account.nix`). An unknown
-  key or vendor, or a value of the wrong type, fails `nix eval`, which names the option's path.
-  Each locket's file is evaluated the same way; a locket or host named twice in the directory
-  fails `nix eval`.
-- A host with the role `builder` builds the platforms of its `builds`, by default its own. A
-  platform it does not run is built through nix's remote builders, as a Mac's
-  `nix.linux-builder` builds Linux. The first builder of a platform, by name, builds for it.
-- `nix build .#options` renders the reference of `locket.nix`, including what each *role* is,
+- `locket.nix` is a nix module, evaluated with locket's options (`nix/options/`). A file of `hosts/`
+  or `accounts/` is the value of the option of its name, which `locket.nix` may state instead. Each
+  vendor declares its own options beside its component
+  (`components/infrastructure/<vendor>/machine.nix`, `account.nix`). An unknown key or vendor, or a
+  value of the wrong type, fails `nix eval`, which names the option's path.
+- The file says only what a person chooses. The builder, the database and the edge are components as
+  an app is, and the rest of the release runs where it must: each component's `component.toml` says
+  where (`runs`), and the file lists none of it.
+- The builder builds each app, and each system of its platform. A host of another platform, as a Mac
+  is, builds its own system.
+- A machine that a vendor makes is `machine.<vendor>`, one vendor's alone; a host without one is a
+  machine that a person installs. An account that a machine names needs no line in `accounts`.
+- `nix build .#options` renders the reference of `locket.nix`,
   of `services.locket`, and of the `locket.<attr>` options through which a module tells locket
   everything: its hostnames, what it serves (`serve`), what its units reach (`egress`), its sealed
   files and derived secrets, and its buckets. `lib.outputs` sets the others, such as `locket.users`, from the
@@ -149,10 +153,10 @@ A locket is a directory that is also a standard flake.
   classify or back up state; a module backs up to its bucket with its own tool.
 - A hostname is served by exactly one thing: an app, or the ports of one module. Each setting is
   configured in the file of the thing it belongs to.
-- The flake output `locket` contains each locket's file as nix evaluates it; for each host, its
+- The flake output `locket` contains the locket's files as nix evaluates them; for each host, its
   system, platform, hostnames, what its modules serve, its egress, secrets, derived secrets,
   buckets, its guests' credentials and firewall, each file of the secrets directory with its path
-  there, which the command uses as given; and each app's input. The command reads this output, and builds the
+  there, which the command uses as given; and each app's source and package. The command reads this output, and builds the
   image of a machine it creates.
   The other outputs are nix's standard `nixosConfigurations` and `darwinConfigurations`, and each
   Linux platform's image as `packages.<platform>.image`, which nix's own tools can build without
@@ -174,8 +178,8 @@ A locket is a directory that is also a standard flake.
   against WASI 0.3 runs without changes.
 - `locket new` and `locket new app` instantiate locket's flake templates `locket` and `app`
   (`nix flake init`). A locket adds an app as the flake input of the app's name and
-  `apps.<name>`, which lists what the app is connected for: a deploy refuses an app whose
-  `component.toml` uses more, with the line to add. `flake.lock` pins the app's revision, and only
+  `apps.<name>`, its host and hostnames. `locket diff` shows what the app is connected for, and what
+  a later revision asks for, which is where a person agrees to it. `flake.lock` pins the app's revision, and only
   `nix flake update` moves it.
   Evaluation fails for an app with no input of its name.
 
@@ -243,13 +247,13 @@ same style.
   only way to connect an interface whose calls take no name. This is the one permission there is
   (`schema::connection`). The caller's kernel asks it before it sends a call, and the target's
   before it delivers one, so the component that answers checks nothing.
-- `component.toml` lists what a component uses, in `[connect]`. A component of the release is
-  connected for exactly that. An app is connected for what the locket's file lists in
-  `apps.<app>.connect`, and is refused if it uses more. An import that is not listed in
-  `component.toml` is refused before anything changes, but for one of WASI's, which a language's own
-  library may import and never call.
+- A person writes no connection. What is a component's own needs no line: the topics it defines, its
+  secrets, its directory, and an interface whose calls take no name. `component.toml` lists in
+  `[connect]` the names its world cannot say: another component's topics, a program, a web address.
+  An import that needs such names and has no line is refused before anything changes, but for one of
+  WASI's, which a language's own library may import and never call.
 - An import is connected to the one component that exports the interface, locket's own before an
-  app's. The file may name another: `connect."database/read".recorded = [ "notes.*" ]`.
+  app's.
 
 | A world exports | Effect |
 |---|---|
@@ -480,7 +484,7 @@ activates the host: `nixos` on NixOS and `nix-darwin` on a Mac, the component th
 every other file there; beside its switches, it keeps each bucket's token file current. It places
 them again for each declaration it follows; a change of items replaces no instance.
 
-**Guests.** A guest of a Mac, `hosts.<guest>.guest = { host, memory, disk }`, is no provider's
+**Guests.** A guest of a Mac, `machine.hypervisor = { host, memory, disk }`, is no provider's
 machine but the Mac's configuration: lib.nix sets it as the Mac's
 `services.hypervisor.guests.<guest>`, with its platform's image, and the hypervisor's own module
 applies it at each activation. Its home and sound are the hypervisor's defaults. The command
@@ -556,7 +560,7 @@ when interrupted; `ssh` exits with the remote command's status.
   warns where the run's differs, which only a mistake of a stand-in causes.
 - An empty primary begins only once its followers respond, and a Mac creates a guest only when it
   switches, which needs the database. So a locket's first deploy is refused before anything
-  changes while a guest that is the database's host or a replica does not respond. A person
+  changes while a guest that is the database's host does not respond. A person
   creates such a guest first, as any machine no provider creates: its credential goes at
   `/run/secrets/<guest>.cred` on its Mac, and the Mac's next switch creates it.
 - Where the database does not answer, a declaration is sent to each host before it is published: on

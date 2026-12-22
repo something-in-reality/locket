@@ -59,8 +59,7 @@ pub(crate) enum Consent {
     Yes,
 }
 
-/// Deploys the locket `locket` from the files `within` finds, or the only locket they declare,
-/// from `machine` using its root key. Computes the declaration and shows the plan. If `consent`
+/// Deploys the locket from the files `within` finds, from `machine` using its root key. Computes the declaration and shows the plan. If `consent`
 /// allows, applies the plan and follows every host until it runs the declaration. Writes output
 /// to `out` and asks for confirmation at `machine`'s terminal. Takes the lock on the locket's state
 /// ([`Operator::lock`]) before it reads the state.
@@ -73,18 +72,17 @@ pub(crate) enum Consent {
 pub(crate) async fn deploy(
     machine: &Machine,
     within: &Within,
-    locket: Option<&Name>,
     consent: Consent,
     out: &mut (dyn Write + Send),
 ) -> Result<Exit> {
     let started = Instant::now();
     let root = key::read(machine)?;
-    let prepared = Prepared::read(&root, within, locket, machine).await?;
-    let operator = Operator::new(&root, Address::from(&prepared.directory.locket), machine);
+    let prepared = Prepared::read(&root, within, machine).await?;
+    let operator = Operator::new(&root, Address::from(&prepared.directory.files.locket), machine);
     let _locked = operator.lock()?;
     let local = operator.kernel(prepared.command.clone()).await?;
     let observed = Observed::read(&operator, &local).await?;
-    let accounts = manifest::accounts(&prepared.directory.locket);
+    let accounts = manifest::accounts(&prepared.directory.files.locket);
     let providers = Providers {
         kernel: &local.kernel,
         command: &prepared.command,
@@ -137,8 +135,7 @@ pub(crate) struct Prepared {
 }
 
 impl Prepared {
-    /// Reads the files that `within` finds for the locket `locket`, or the only locket they
-    /// declare, with the root key `root`, evaluated by nix on `machine`.
+    /// Reads the files that `within` finds with the root key `root`, evaluated by nix on `machine`.
     ///
     /// # Errors
     ///
@@ -147,26 +144,23 @@ impl Prepared {
     pub(crate) async fn read(
         root: &Seed<Root>,
         within: &Within,
-        locket: Option<&Name>,
         machine: &Machine,
     ) -> Result<Prepared> {
         let path = &within.files()?;
         let nix = machine.nix();
         let printed = nix.evaluate(path).await.map_err(Refusal::Nix)?;
-        let directory = Directory::read(path, printed.lockets.clone(), locket)?;
+        let directory = Directory::read(path, printed.locket.clone())?;
         let mut apps = BTreeMap::new();
-        for (name, platform) in manifest::apps(&directory.locket).map_err(Refusal::Manifest)? {
-            let app = (nix.app(&printed, &directory.locket.name, &name, platform))
-                .map_err(Refusal::Nix)?;
-            apps.insert(name, app);
+        for (name, input) in &printed.apps {
+            let app = nix.app(name, input).map_err(Refusal::Nix)?;
+            apps.insert(name.clone(), app);
         }
         let release = machine.release.clone()?.definitions()?;
         let tokens = directory.tokens(root)?;
         let command =
-            manifest::command(&directory.locket, &release, &tokens).map_err(Refusal::Manifest)?;
+            manifest::command(&directory.files.locket, &release, &tokens).map_err(Refusal::Manifest)?;
         let manifest = Manifest::new(
             &directory.files,
-            &directory.locket,
             &release,
             &printed,
             &apps,
@@ -198,7 +192,6 @@ impl Prepared {
         let files = &self.directory.files;
         Manifest::new(
             files,
-            &self.directory.locket,
             &self.release,
             &self.printed,
             &self.apps,
@@ -345,9 +338,9 @@ impl Deploy<'_> {
         let handed: BTreeSet<Name> = behind(moved, &observed.serials)
             .chain(unaddressed)
             .collect();
-        let locket = &self.prepared.directory.locket;
+        let locket = &self.prepared.directory.files.locket;
         let guests = (handed.iter())
-            .filter(|host| plan::mac(locket, host).is_some())
+            .filter(|host| locket.mac(host).is_some())
             .cloned()
             .collect();
         Order::of(&self.plan, moved, self.signing(), &handed, &guests)
@@ -661,9 +654,9 @@ impl Deploy<'_> {
     /// Mac if it is a guest, from a person if it is a machine a person installs, and otherwise
     /// from the database once it starts.
     fn unanswered(&self, host: &Name) -> Unanswered {
-        let locket = &self.prepared.directory.locket;
+        let locket = &self.prepared.directory.files.locket;
         let installed = (self.moved().hosts.get(host)).is_some_and(|host| host.machine.is_none());
-        match plan::mac(locket, host) {
+        match locket.mac(host) {
             Some(mac) => Unanswered::Guest(mac.clone()),
             None if installed => Unanswered::Installed,
             None => Unanswered::Provided,

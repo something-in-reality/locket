@@ -38,13 +38,10 @@ pub enum Reached {
     /// A host's switch in place awaited its confirmation, its rollback timer armed, while the
     /// host was partitioned from the primary.
     ConfirmationCutOff,
-    /// A follower was promoted while it lacked events that the old primary had stored.
-    FollowerBehind,
     /// A workload drew a change of this kind.
     Drawn(Change),
-    /// The files of a workload's change produced no declaration, or one that moves the database
-    /// to a host that is not a replica of the running declaration, so its deploy was refused
-    /// before anything changed, and the change was undone.
+    /// The files of a workload's change produced no declaration, so its deploy was refused before
+    /// anything changed, and the change was undone.
     Invalid,
     /// A deploy of a workload's change was refused for another cause, such as a database that
     /// does not answer.

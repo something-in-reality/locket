@@ -21,7 +21,7 @@ use tests::guests::prover::Check;
 use tests::guests::prover::bindings::verify::prover::prover::Proof;
 use tests::vendors::{Failing, PROJECT, Vendor as _};
 use tests::{
-    EPOCH, Exit, Fault, Op, PLAIN, Reached, Sim, VERIFIES, Workload, app, deploy, each_seed,
+    EPOCH, Exit, Fault, Op, PLAIN, Reached, Sim, PLAIN, Workload, app, deploy, each_seed,
     installed, locket,
 };
 
@@ -62,29 +62,31 @@ fn a_deploy_switches_only_hosts_whose_system_changed() {
 fn a_request_answers_the_same_on_this_host_or_another() {
     each_seed(async || {
         let mut locket = locket();
-        let prover = app([GUEST, CLOUD], []);
-        locket.apps.insert(Name::from_static("prover"), prover);
-        locket
-            .apps
-            .insert(Name::from_static("client"), app([GUEST], []));
+        for (name, host) in [("prover", GUEST), ("near", GUEST), ("far", CLOUD)] {
+            let name = Name::from_static(name);
+            locket.apps.insert(name, app(host, []));
+        }
         let sim = Sim::builder(locket)
             .app("github:test/prover", "prover", PLAIN)
-            .app("github:test/client", "verifier", VERIFIES)
+            .app("github:test/near", "verifier", PLAIN)
+            .app("github:test/far", "verifier", PLAIN)
             .start()
             .await;
         let placed = |component: &str, host| Placement {
             component: component.parse().expect("a component's name"),
             site: Site::Host(host),
         };
-        let client = sim.component(&placed("client", GUEST));
+        let near = sim.component(&placed("near", GUEST));
+        let far = sim.component(&placed("far", CLOUD));
         let check = || Check {
             proof: Proof {
                 digest: b"workload".to_vec(),
                 took: 1,
             },
         };
-        let here = client.call(&placed("prover", GUEST), check()).await;
-        let there = client.call(&placed("prover", CLOUD), check()).await;
+        let prover = placed("prover", GUEST);
+        let here = near.call(&prover, check()).await;
+        let there = far.call(&prover, check()).await;
         assert_eq!([here, there], [Ok(true), Ok(true)]);
     });
 }
@@ -117,7 +119,7 @@ fn a_host_created_again_converges_at_the_next_deploy() {
 }
 
 #[test]
-fn a_primary_created_again_without_a_replica_converges_at_the_next_deploy() {
+fn a_database_created_again_converges_at_the_next_deploy() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         sim.settled().await;

@@ -43,7 +43,6 @@ async fn running() -> Sim {
 async fn expecting(sim: &Sim, text: &str) -> Shown {
     sim.write("expected", text).await;
     sim.run(Verb::Diff {
-        locket: None,
         expect: Some(PathBuf::from("locket/expected")),
         offline: false,
     })
@@ -164,7 +163,6 @@ fn a_change_is_expected_to_answer_a_request_as_the_built_app_answers_it() {
 fn an_offline_diff_shows_what_the_last_diff_did_and_contacts_nothing() {
     each_seed(async || {
         let offline = || Verb::Diff {
-            locket: None,
             expect: None,
             offline: true,
         };

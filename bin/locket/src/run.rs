@@ -142,7 +142,7 @@ impl Change {
     async fn within(&self, path: &Path) -> Result<Ran> {
         let key = || Seed::<Root>::read(&self.key).context("failed to read the key");
         let root = key()?;
-        let seed = root.child(&self.directory.locket.name);
+        let seed = root.child(&self.directory.files.locket.name);
         let acme = Acme::new(First::Lasting, &root, self.observation.at);
         let running = self.running(&seed, &acme)?;
         let running = running.as_ref();
@@ -161,7 +161,7 @@ impl Change {
             hosts.start(&host).await?;
         }
         let machine = on.machine("observer", Arc::new(Nobody));
-        let address = Address::from(&self.directory.locket);
+        let address = Address::from(&self.directory.files.locket);
         let operator = Operator::new(&root, address, &machine);
         let local = operator.kernel(BTreeMap::new()).await?;
         let certified = match running {
@@ -248,7 +248,7 @@ impl Change {
         let placeholder = path.join("placeholder.wasm");
         std::fs::write(&placeholder, PLACEHOLDER)?;
         let files = Evaluated {
-            locket: self.directory.locket.clone(),
+            locket: self.directory.files.locket.clone(),
             printed: self.printed.clone(),
             root: self.root.clone(),
             placeholder,
@@ -279,7 +279,7 @@ impl Change {
         let hosts = Hosts::new(Parts {
             directory: path.to_owned(),
             root,
-            locket: self.directory.locket.name.clone(),
+            locket: self.directory.files.locket.name.clone(),
             endpoints: Arc::new(net::Network::new(SEED)),
             release,
             seed: SEED,
@@ -300,7 +300,7 @@ impl Change {
         &self,
         running: Option<&Declaration>,
     ) -> BTreeMap<Name, Option<[(StorePath, Boot); 2]>> {
-        let locket = &self.directory.locket.name;
+        let locket = &self.directory.files.locket.name;
         let evaluated = self.printed.hosts.get(locket).into_iter().flatten();
         let linux = evaluated.filter(|(_, host)| Class::from(host.platform) == Class::Nixos);
         let replaced = linux.filter_map(|(name, host)| {
@@ -335,7 +335,7 @@ impl Change {
     /// to its machine so far.
     fn operations(&self, hosts: &Hosts, running: Option<&Declaration>) -> BTreeMap<Name, Vec<Op>> {
         let declared = running.into_iter().flat_map(|running| running.hosts.keys());
-        let names = declared.chain(self.directory.locket.hosts.keys());
+        let names = declared.chain(self.directory.files.locket.hosts.keys());
         let names = names.filter(|name| hosts.kernel(name).is_some());
         names
             .map(|name| (name.clone(), hosts.machine(name).ops()))
@@ -347,8 +347,7 @@ impl Change {
     async fn deploy(&self, machine: &Machine) -> Result<(Vec<String>, Vec<Line>, Exit)> {
         let within = Within::new(Some(self.directory.path.clone()), &machine.working);
         let mut shown = Vec::new();
-        let locket = Some(&self.directory.locket.name);
-        let deployed = deploy(machine, &within, locket, Consent::Yes, &mut shown).await;
+        let deployed = deploy(machine, &within, Consent::Yes, &mut shown).await;
         let text = String::from_utf8_lossy(&shown);
         let (planned, rest): (Vec<&str>, Vec<&str>) = {
             let lines: Vec<&str> = text.lines().collect();

@@ -2,7 +2,7 @@
 
 Locket runs a set of machines as one system.
 
-You describe all of it in one directory: the machines, the role of each, and what runs on them.
+You describe all of it in one directory: the machines, and what runs on them.
 You sign that description with one key. Every machine runs the same program, `locketd`, which
 runs exactly what the newest signed description specifies.
 
@@ -21,22 +21,22 @@ Components are WebAssembly, written against WASI 0.3; an *app* is a component yo
 on each host, delivers it from the component that imports the interface to the component that
 exports it, on the same host or another, and identifies the caller.
 
-**The database.** Everything that happens is recorded as an *event* in one ordered *database*,
-replicated across the hosts with the role `database` and copied to those with the role `replica`.
-An event may carry a *body* of any size, kept in the locket's bucket or on those hosts' disks. All
-state is derived from the database.
+**The database.** Everything that happens is recorded as an *event* in one ordered *database*, on
+one host, the one your files name. An event may carry a *body* of any size, kept on that host's disk
+too. All state is derived from the database.
 
 **The key.** You keep one secret. Every host key, every component key and every sealed file is
 derived from it.
 
 ## What it does
 
-- Nix builds each host's system from your *modules*. The host with the role `builder` builds for
-  its platform, and the other hosts of that platform fetch from it.
+- Nix builds each host's system from your *modules*. One host, the *builder*, builds for its
+  platform, and the other hosts of that platform fetch from it. A host of another platform builds
+  its own.
 - Each host switches to its new system, and reverts automatically if the switch is not
   confirmed.
-- The host with the role `edge` serves your apps' *hostnames* over HTTPS, and obtains their
-  certificates.
+- One host, the *edge*, faces the internet: it serves your apps' *hostnames* over HTTPS, and
+  obtains their certificates.
 - A *provider* manages one vendor *account* to match your files. It shows a plan, applies it
   when you approve, and changes only resources it created.
 - You, the *operator*, run everything through one command, `locket`.

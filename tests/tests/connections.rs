@@ -71,7 +71,7 @@ fn write(path: &str) -> Write {
 #[test]
 fn a_filesystem_import_sees_only_the_components_own_directory() {
     each_seed(async || {
-        let (sim, probe) = started("\"filesystem/preopens\" = [\"/state\"]").await;
+        let (sim, probe) = started("").await;
         let operator = sim.operator();
         let given = operator.call(&probe, Directories).await;
         assert_eq!(given, Ok(vec!["/state".to_owned()]));
@@ -100,7 +100,8 @@ fn an_app_connected_for_the_hosts_files_reads_any_path() {
         hand(&sim, &GUEST, |declaration| {
             let root = Names::only(ROOT).expect("a name");
             let connections = connections(declaration, component);
-            let connected = std::mem::take(connections);
+            let mut connected = std::mem::take(connections);
+            connected.0.remove(&filesystem::PREOPENS);
             *connections = connected.with(filesystem::PREOPENS, KERNEL, [root]);
         })
         .await;

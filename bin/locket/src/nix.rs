@@ -2,7 +2,7 @@
 //!
 //! The command uses nix to read what only the locket's files and this machine's store contain:
 //! - the attribute `locket` of the locket's flake, evaluated once ([`Nix::evaluate`]), or only
-//!   the files of its lockets ([`Nix::lockets`]);
+//!   the locket's files alone ([`Nix::locket`]);
 //! - each app's flake input, which that evaluation fetched, read from the store ([`Nix::app`]);
 //! - the derivations a builder is missing, their closure ([`Nix::requisites`]), each one's
 //!   registration in the store as a narinfo ([`Nix::registrations`]) and its NAR
@@ -101,8 +101,8 @@ pub(crate) struct Nix<'a> {
 }
 
 impl Nix<'_> {
-    /// Returns the attribute `locket` of the flake in `directory`, evaluated once by nix: each
-    /// locket's file and each host's configuration.
+    /// Returns the attribute `locket` of the flake in `directory`, evaluated once by nix: the
+    /// locket's files, each host's configuration and each app's input.
     ///
     /// # Errors
     ///
@@ -112,39 +112,24 @@ impl Nix<'_> {
         self.json(nix(["eval", "--json", flake.as_str()])).await
     }
 
-    /// Returns each locket of the flake in `directory`, its file as nix evaluates it, without
+    /// Returns the locket of the flake in `directory`, its files as nix evaluates them, without
     /// evaluating any host.
     ///
     /// # Errors
     ///
     /// Same as [`Nix::evaluate`].
-    pub(crate) async fn lockets(self, directory: &Path) -> Result<BTreeMap<Name, Locket>, Error> {
-        let flake = format!("{}#locket.lockets", directory.display());
+    pub(crate) async fn locket(self, directory: &Path) -> Result<Locket, Error> {
+        let flake = format!("{}#locket.locket", directory.display());
         self.json(nix(["eval", "--json", flake.as_str()])).await
     }
 
-    /// Returns the app `name` of the locket `locket` from `printed`: the output and derivation of
-    /// its package `default` on `platform`, and the world and `component.toml` of its flake
-    /// input's source in the store.
+    /// Returns the app `name`, whose flake input is `input`: the output and derivation of its
+    /// package `default`, and the world and `component.toml` of the input's source in the store.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unbuilt`] if `printed` has no such package, and [`Error::Definition`] if
-    /// the source does not read ([`Definition::read`]).
-    pub(crate) fn app(
-        self,
-        printed: &Printed,
-        locket: &Name,
-        name: &Name,
-        platform: Platform,
-    ) -> Result<Flake, Error> {
-        let unbuilt = || Error::Unbuilt {
-            app: name.clone(),
-            platform,
-        };
-        let input = (printed.apps.get(locket)).and_then(|apps| apps.get(name));
-        let input = input.ok_or_else(unbuilt)?;
-        let package = input.packages.get(&platform).ok_or_else(unbuilt)?;
+    /// Returns [`Error::Definition`] if the source does not read ([`Definition::read`]).
+    pub(crate) fn app(self, name: &Name, input: &Input) -> Result<Flake, Error> {
         let directory = &self.machine.path(Path::new(input.source.as_str()));
         let definition = Definition::read(directory).map_err(|source| Error::Definition {
             app: name.clone(),
@@ -152,10 +137,10 @@ impl Nix<'_> {
         })?;
         Ok(Flake {
             built: Built {
-                path: package.path.clone(),
+                path: input.package.path.clone(),
                 derivation: Derivation {
-                    path: package.derivation.clone(),
-                    platform,
+                    path: input.package.derivation.clone(),
+                    platform: input.platform,
                 },
             },
             definition,

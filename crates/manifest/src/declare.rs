@@ -15,9 +15,7 @@ use schema::nix::narinfo::CacheKey;
 use schema::provider::dns::Kind;
 use schema::provider::{bucket, machine};
 use schema::secrets::ITEM;
-use schema::{
-    Event as _, Hostname, Name, OPERATOR, Retention, Site, TopicName, native, setting,
-};
+use schema::{Event as _, Hostname, Name, OPERATOR, Retention, Site, TopicName, native, setting};
 use zeroize::Zeroizing;
 
 use crate::connect::connections;
@@ -281,10 +279,7 @@ impl Manifest<'_> {
     ///
     /// Returns [`Error::Reserved`], [`Error::Runs`], [`Error::DefinedTwice`] and the errors of
     /// `component`.
-    fn components(
-        &self,
-        placements: &BTreeMap<Name, Vec<Name>>,
-    ) -> Result<Components, Error> {
+    fn components(&self, placements: &BTreeMap<Name, Vec<Name>>) -> Result<Components, Error> {
         let locket = &self.files.locket;
         let accounts = accounts(locket);
         let natives = native::components(&[], &[]);
@@ -292,7 +287,10 @@ impl Manifest<'_> {
         let mut components = BTreeMap::new();
         let mut serving = Vec::new();
         for (name, definition) in self.release {
-            let placed = (placements[name].clone(), commands(&accounts, name, definition));
+            let placed = (
+                placements[name].clone(),
+                commands(&accounts, name, definition),
+            );
             if placed == (Vec::new(), false) {
                 continue;
             }
@@ -659,7 +657,12 @@ fn buckets(
     });
     for (host, name, options) in configured {
         let need = || Need::Bucket(name.clone());
-        let component = placer(providers.release, providers.placements, &Switch::TOPIC, host);
+        let component = placer(
+            providers.release,
+            providers.placements,
+            &Switch::TOPIC,
+            host,
+        );
         let component = component.ok_or_else(|| Error::Unswitched {
             host: host.clone(),
             need: need(),
@@ -1407,7 +1410,10 @@ mod tests {
             .map(|(name, component)| (name, (component.hosts, component.operator)))
             .collect();
         let expected = BTreeMap::from([
-            (Name::from_static("builder"), (vec![ARM, EXETER, MAC], false)),
+            (
+                Name::from_static("builder"),
+                (vec![ARM, EXETER, MAC], false),
+            ),
             (CLOUDFLARE, (vec![ARM], true)),
             (EDGE, (vec![ARM, EXETER, MAC], true)),
             (GOOGLE_CLOUD, (vec![ARM], true)),

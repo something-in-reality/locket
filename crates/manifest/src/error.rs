@@ -3,8 +3,8 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use schema::edge::Conflict;
 use schema::declaration::Platform;
+use schema::edge::Conflict;
 use schema::{Hostname, Name, ParseError, TopicName};
 
 use crate::{SecretFile, SecretName, Unconnectable};
@@ -265,9 +265,7 @@ impl Error {
             Error::Unhosted { guest, .. } => Some(format!(
                 "name a host of platform `aarch64-darwin` in `hosts.{guest}.machine.hypervisor.host`"
             )),
-            Error::Unrelayed(_) => {
-                Some("name a host of a Linux platform as the `edge`".to_owned())
-            }
+            Error::Unrelayed(_) => Some("name a host of a Linux platform as the `edge`".to_owned()),
             Error::Unzoned(_) => {
                 Some("configure the zone's account in `accounts.<vendor>`".to_owned())
             }

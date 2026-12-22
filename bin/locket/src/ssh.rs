@@ -48,9 +48,9 @@ pub(crate) async fn ssh(
         None => machine.user.clone()?,
     };
     let root = key::read(machine)?;
-    let address = within.address(machine, target.host.locket.as_ref()).await?;
+    let address = within.address(machine).await?;
     let operator = Operator::new(&root, address, machine);
-    let host = &target.host.host;
+    let host = &target.host;
     let kernel = operator.kernel(BTreeMap::new()).await?.kernel;
     let unreached = || format!("failed to reach `{host}`");
     let stored = operator::stored(&kernel, Some(host)).await;

@@ -288,7 +288,8 @@ mod tests {
             At::Account("acme".to_owned()),
             At::Host(Name::from_static("laptop")),
         ];
-        for ((printed, at), setting) in [account, host].into_iter().zip(at).zip(["disk", "memory"]) {
+        for ((printed, at), setting) in [account, host].into_iter().zip(at).zip(["disk", "memory"])
+        {
             let machine: Machine = serde_json::from_value(printed.clone()).expect("read");
             assert_eq!(machine.at, at);
             assert_eq!(machine.settings.keys().collect::<Vec<_>>(), [setting]);

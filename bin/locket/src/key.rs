@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
 
 use crate::line::Line;
 use crate::operator::Within;
-use crate::{Exit, HostRef, Machine};
+use crate::{Exit, Machine};
 
 /// Reads the key of `machine`.
 ///
@@ -69,16 +69,16 @@ pub(crate) fn ensure(machine: &Machine) -> Result<()> {
 pub(crate) async fn credential(
     machine: &Machine,
     within: &Within,
-    host: &HostRef,
+    host: &Name,
     path: &Path,
 ) -> Result<Exit> {
-    let directory = within.opened(machine, host.locket.as_ref()).await?;
-    let locket = &directory.locket;
+    let directory = within.opened(machine).await?;
+    let locket = &directory.files.locket;
     let root = read(machine)?;
-    let Some(configured) = locket.hosts.get(&host.host) else {
-        bail!("no host `{}` in locket `{}`", host.host, locket.name);
+    let Some(configured) = locket.hosts.get(host) else {
+        bail!("no host `{host}` in locket `{}`", locket.name);
     };
-    let credential = locket.credential(&root, &host.host);
+    let credential = locket.credential(&root, host);
     let file = machine.working.join(path);
     let write = || -> io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt as _;
@@ -96,14 +96,13 @@ pub(crate) async fn credential(
         "Created",
         format!("credential for {host} at {}", path.display()),
     );
-    let name = &host.host;
     let installed = match Class::from(configured.platform) {
         Class::Darwin => format!(
-            "install it on {name} at `{}`, then run `darwin-rebuild switch --flake .#{name}`",
+            "install it on {host} at `{}`, then run `darwin-rebuild switch --flake .#{host}`",
             Credential::<identity::Host>::DARWIN_PATH,
         ),
         Class::Nixos => format!(
-            "install it on {name} at `{}`, on its ESP, then run `nixos-rebuild switch --flake .#{name}`",
+            "install it on {host} at `{}`, on its ESP, then run `nixos-rebuild switch --flake .#{host}`",
             Credential::<identity::Host>::PATH,
         ),
     };
@@ -113,29 +112,21 @@ pub(crate) async fn credential(
 
 /// Writes the secret `name` that the key of `machine` derives for `host` to `out`, followed by a
 /// newline: the file that `nixos` or `nix-darwin` places for the host's `locket.derivedSecrets`
-/// of that name. The locket is the one `host` names, otherwise the only locket of the files found
-/// by `within`; the files are read only to find it.
+/// of that name. The files that `within` finds are read only for the locket's name.
 ///
 /// # Errors
 ///
-/// Returns an error if the key cannot be read, or if `host` names no locket and the files cannot
-/// be read or declare several lockets.
+/// Returns an error if the key or the files cannot be read.
 pub(crate) async fn secret(
     machine: &Machine,
     within: &Within,
-    host: &HostRef,
+    host: &Name,
     name: &SecretName,
     out: &mut (dyn Write + Send),
 ) -> Result<Exit> {
-    let locket = match &host.locket {
-        Some(locket) => locket.clone(),
-        None => within.opened(machine, None).await?.locket.name,
-    };
-    let root = read(machine)?;
-    let secret = root
-        .child(&locket)
-        .child(&host.host)
-        .password(name.as_str());
+    let directory = within.opened(machine).await?;
+    let locket = read(machine)?.child(&directory.files.locket.name);
+    let secret = locket.child(host).password(name.as_str());
     writeln!(out, "{}", *secret)?;
     out.flush()?;
     Ok(Exit::Converged)

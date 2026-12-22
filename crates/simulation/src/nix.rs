@@ -445,13 +445,12 @@ impl Nix {
         self.register(&printed);
         let json = match attribute {
             "locket" => serde_json::to_string(&printed),
-            "locket.lockets" => serde_json::to_string(&printed.lockets),
+            "locket.locket" => serde_json::to_string(&printed.locket),
             _ => return Ok(unprovided(flake, attribute)),
         };
         let derivations = printed
             .hosts
             .values()
-            .flat_map(BTreeMap::values)
             .map(|evaluation| evaluation.system.derivation.clone());
         let inputs = printed.apps.values().flat_map(BTreeMap::values);
         let fetched = inputs.flat_map(|input| {

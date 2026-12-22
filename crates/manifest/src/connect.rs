@@ -67,8 +67,8 @@ pub enum Unconnectable {
     /// `component.toml` lists an interface that the world does not import.
     #[error("its world does not import it")]
     Unimported,
-    /// The world imports an interface whose calls take a name, and `component.toml` lists none.
-    #[error("its `component.toml` lists no name to call it with")]
+    /// The world imports an interface whose calls take a name, and `component.toml` does not list it.
+    #[error("its `component.toml` does not list the names to call it with")]
     Unnamed,
     /// A name that no call has: a call of the interface takes no name, or one of another form.
     #[error("no call of it has the name `{0}`")]
@@ -143,8 +143,9 @@ fn own(definition: &Definition, interface: &Interface) -> Vec<Names> {
 /// import of its world to the component of `components` that answers it, with the names that are
 /// its own and those that its `component.toml` lists.
 ///
-/// An import of WASI's that neither names is not connected, because a language's own library imports
-/// those a component may never call.
+/// An import that `component.toml` lists with no name is not connected for more than its own, nor is
+/// one of WASI's that neither names, because a language's own library imports those a component may
+/// never call.
 ///
 /// # Errors
 ///
@@ -167,22 +168,22 @@ pub(crate) fn connections(
     }
     let mut connections = Connections::default();
     for interface in imports {
-        let lines = listed.iter().filter(|(import, _)| import.is(interface));
-        let listed: Vec<&Names> = lines.flat_map(|(_, names)| names).collect();
+        let line = listed.iter().find(|(import, _)| import.is(interface));
+        let listed: Vec<&Names> = line.iter().flat_map(|(_, names)| *names).collect();
         if let Some(none) = (listed.iter()).find(|names| !callable(definition, interface, names)) {
             return Err(refused(interface, Unconnectable::Name((*none).clone())));
         }
         let mut names = own(definition, interface);
         names.extend(listed.into_iter().cloned());
         if names.is_empty() {
-            if interface.namespace() == "wasi" {
+            if line.is_some() || interface.namespace() == "wasi" {
                 continue;
             }
             return Err(refused(interface, Unconnectable::Unnamed));
         }
         let answering = exporter(components, interface);
-        let answering = answering
-            .and_then(|target| Some((target, exported(&components[target], interface)?)));
+        let answering =
+            answering.and_then(|target| Some((target, exported(&components[target], interface)?)));
         let (target, exported) =
             answering.ok_or_else(|| refused(interface, Unconnectable::Unexported))?;
         connections = connections.with(exported.clone(), target.clone(), names);

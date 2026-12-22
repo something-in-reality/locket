@@ -3,10 +3,9 @@
 //!
 //! A sealed file ([`SecretFile`]) contains its value sealed under the key, with the file's path in
 //! the directory as associated data. [`write`] writes a sealed file, and [`Directory::open`] opens
-//! it. The lockets of a chain share `modules/`, `users/` and `accounts/`, so a sealed file belongs
-//! to the key, not to one locket. Each deploy opens every sealed file that a host reads, and the
-//! manifest seals it to that host only, as an item of the system component that places it on the
-//! host ([`manifest::Manifest::declare`]).
+//! it. Each deploy opens every sealed file that a host reads, and the manifest seals it to that host
+//! only, as an item of the system component that places it on the host
+//! ([`manifest::Manifest::declare`]).
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -22,49 +21,38 @@ use crate::line::Line;
 use crate::operator::Within;
 use crate::{Exit, Machine, Refusal, key};
 
-/// The locket's directory, its files, and the locket of them that the command acts on.
+/// The locket's directory and its files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Directory {
     /// The path of the directory.
     pub(crate) path: PathBuf,
     /// The files in the directory.
     pub(crate) files: Files,
-    /// The locket.
-    pub(crate) locket: manifest::Locket,
 }
 
 impl Directory {
-    /// Returns the nearest of `path` and its ancestors that contains a locket's files
-    /// (`locket.nix` or `chain/`), or `None` if none does.
+    /// Returns the nearest of `path` and its ancestors that contains a `locket.nix`, or `None` if
+    /// none does.
     #[must_use]
     pub(crate) fn nearest(path: &Path) -> Option<&Path> {
-        path.ancestors().find(|directory| {
-            directory.join(Files::LOCKET).is_file() || directory.join(Files::CHAIN).is_dir()
-        })
+        let mut directories = path.ancestors();
+        directories.find(|directory| directory.join(Files::LOCKET).is_file())
     }
 
-    /// Reads the locket's directory `path`, whose lockets nix has evaluated as `lockets`: the
-    /// path of each file in it whose name ends in `.secret`; and the locket named `locket` in
-    /// them, or the only one they declare if `locket` is `None`.
+    /// Reads the locket's directory `path`, whose locket nix has evaluated as `locket`: the path of
+    /// each file in it whose name ends in `.secret`.
     ///
     /// # Errors
     ///
-    /// Returns an error if a file or directory cannot be read, and [`Refusal::Manifest`] if
-    /// `manifest` rejects the files, a sealed file is at a path where none belongs, or the files
-    /// do not declare such a locket.
-    pub(crate) fn read(
-        path: &Path,
-        lockets: BTreeMap<Name, manifest::Locket>,
-        locket: Option<&Name>,
-    ) -> Result<Directory> {
+    /// Returns an error if a file or directory cannot be read, and [`Refusal::Manifest`] if a
+    /// sealed file is at a path where none belongs.
+    pub(crate) fn read(path: &Path, locket: manifest::Locket) -> Result<Directory> {
         let sealed = sealed(path)?;
         let files =
-            Files::new(lockets, sealed.iter().map(String::as_str)).map_err(Refusal::Manifest)?;
-        let locket = files.locket(locket).map_err(Refusal::Manifest)?.clone();
+            Files::new(locket, sealed.iter().map(String::as_str)).map_err(Refusal::Manifest)?;
         Ok(Directory {
             path: path.to_owned(),
             files,
-            locket,
         })
     }
 
@@ -79,14 +67,14 @@ impl Directory {
     }
 
     /// Returns each vendor's token, opened under `root`, from `accounts/<vendor>/token.secret`
-    /// for each vendor whose accounts the locket configures.
+    /// for each vendor with an account of the locket.
     ///
     /// # Errors
     ///
     /// As [`Directory::open`], and an error if a token is not UTF-8 text.
     pub(crate) fn tokens(&self, root: &Seed<Root>) -> Result<BTreeMap<Name, String>> {
         let mut tokens = BTreeMap::new();
-        for account in manifest::accounts(&self.locket) {
+        for account in manifest::accounts(&self.files.locket) {
             let vendor = &account.vendor;
             let file = SecretFile::Token {
                 vendor: vendor.clone(),
@@ -268,11 +256,10 @@ fn moved(root: &Seed<Root>, directory: &Path, from: &Path, file: &SecretFile) ->
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
 
     use manifest::SecretFile;
-    use schema::test::LOCKET;
 
     use super::{Directory, moved, unseal, write};
     use crate::Refusal;
@@ -286,8 +273,7 @@ mod tests {
             std::fs::create_dir_all(parent).expect("the directory is created");
             std::fs::write(file, b"").expect("the file is written");
         }
-        let lockets = BTreeMap::from([(LOCKET, manifest::test::locket())]);
-        Directory::read(directory, lockets, None)
+        Directory::read(directory, manifest::test::locket())
     }
 
     #[test]
