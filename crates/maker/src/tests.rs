@@ -1,0 +1,603 @@
+//! The laws of [`run`](crate::run), of a maker of numbers in a world that fails, loses answers and
+//! stops at any point.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::{FutureExt as _, StreamExt as _, stream};
+use locket::Declared;
+use locket::schema::database::Offset;
+use locket::schema::declaration::{Declaration, Envelope};
+use locket::schema::test::{LAPTOP, LOCKET, declaration, root};
+use locket::schema::thing::{Key, Stage, Thing};
+use locket::schema::{Error, Name, Result};
+use proptest::collection::{btree_map, vec};
+use proptest::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use crate::journal::World;
+use crate::run::{LOOK, follow};
+use crate::{Change, Found, Maker, Permit, Things, Whose};
+
+/// A thing of the account: a number, which is reserved before it has a value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Number {
+    value: Option<u8>,
+}
+
+/// What is wanted of a place: numbers, by name.
+type Numbers = BTreeMap<String, u8>;
+
+/// Each place, and the numbers there.
+type Places<T> = BTreeMap<String, BTreeMap<String, T>>;
+
+/// The place whose things carry no mark.
+const UNMARKED: &str = "there";
+
+/// The value that the account refuses.
+const REFUSED: u8 = 9;
+
+/// How the account or the database answers a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    /// It does what is asked.
+    Done,
+    /// It is away, and does nothing.
+    Away,
+    /// It does what is asked, and the answer is lost.
+    Lost,
+    /// The maker stops before it is asked.
+    StopBefore,
+    /// It does what is asked, and the maker stops before the answer.
+    StopAfter,
+}
+
+/// The account, the log, and how each request to either is answered in turn, then always done.
+#[derive(Debug, Default)]
+struct Toy {
+    wanted: BTreeMap<u64, Places<u8>>,
+    account: RefCell<Places<Found<Number>>>,
+    log: RefCell<Vec<Written>>,
+    answers: RefCell<Vec<Answer>>,
+    writes: Cell<usize>,
+    /// Each place and name that a declaration has wanted.
+    ever: RefCell<Vec<(String, String)>>,
+    /// The event that empties the account once the maker waits.
+    emptied: Cell<Option<Offset>>,
+}
+
+/// An event of the log.
+#[derive(Debug, Clone, PartialEq)]
+struct Written {
+    key: Key,
+    thing: Option<Thing>,
+    cause: Option<u64>,
+}
+
+#[derive(Debug, Clone)]
+enum Step {
+    Reserve(String),
+    Set(String, u8),
+    Delete(String),
+}
+
+impl Toy {
+    /// Answers a request that `act` performs.
+    async fn ask<T>(&self, act: impl FnOnce() -> Result<T>) -> Result<T> {
+        let answer = self.answers.borrow_mut().pop().unwrap_or(Answer::Done);
+        let away = || Err(Error::Retry("away".to_owned()));
+        match answer {
+            Answer::Done => act(),
+            Answer::Away => away(),
+            Answer::Lost => {
+                drop(act());
+                away()
+            }
+            Answer::StopBefore => std::future::pending().await,
+            Answer::StopAfter => {
+                drop(act());
+                std::future::pending().await
+            }
+        }
+    }
+
+    /// Returns the newest event of each key.
+    fn newest(&self) -> BTreeMap<Key, Thing> {
+        let mut newest = BTreeMap::new();
+        for written in self.log.borrow().iter() {
+            match &written.thing {
+                Some(thing) => drop(newest.insert(written.key.clone(), thing.clone())),
+                None => drop(newest.remove(&written.key)),
+            }
+        }
+        newest
+    }
+
+    /// Runs the maker for the declaration of `serial` until it waits, or stops.
+    fn run(&self, serial: u64, rehearses: bool) {
+        for (place, numbers) in &self.wanted[&serial] {
+            let names = numbers.keys().map(|name| (place.clone(), name.clone()));
+            self.ever.borrow_mut().extend(names);
+        }
+        let declaration = Declaration {
+            serial,
+            ..declaration()
+        };
+        let declared = Declared {
+            envelope: Envelope::seal(&declaration, &root(0).child(&LOCKET)).envelope,
+            declaration: Arc::new(declaration),
+        };
+        let declared = stream::iter([Ok::<_, Infallible>(Arc::new(declared))]);
+        let declared = declared.chain(stream::pending());
+        let run = follow(self, self, declared, LAPTOP, rehearses);
+        assert!(run.now_or_never().is_none(), "a maker never ends");
+    }
+
+    /// Runs the maker for the declaration of `serial`, again each time it stops, until every answer
+    /// is given.
+    fn converge(&self, serial: u64) {
+        while !self.answers.borrow().is_empty() {
+            self.run(serial, false);
+        }
+        self.run(serial, false);
+    }
+}
+
+impl World for Toy {
+    async fn read(&self, maker: &Key) -> Result<Vec<(Offset, Thing)>> {
+        assert_eq!((&maker.host, &maker.maker), (&LAPTOP, &Toy::NAME));
+        let read = || {
+            let newest = self.newest().into_iter();
+            Ok(newest.map(|(key, thing)| {
+                let place = self
+                    .log
+                    .borrow()
+                    .iter()
+                    .rposition(|written| written.key == key);
+                let place = place.expect("an event") as u64 + 1;
+                (Offset::from(place), thing)
+            }))
+        };
+        Ok(self.ask(read).await?.collect())
+    }
+
+    async fn append(
+        &self,
+        key: &Key,
+        thing: Option<&Thing>,
+        cause: Option<Offset>,
+    ) -> Result<Offset> {
+        let written = Written {
+            key: key.clone(),
+            thing: thing.cloned(),
+            cause: cause.map(u64::from),
+        };
+        let append = || {
+            self.log.borrow_mut().push(written);
+            Ok(Offset::from(self.log.borrow().len() as u64))
+        };
+        self.ask(append).await
+    }
+
+    /// Ends every wait at once but the one for the next look.
+    async fn sleep(&self, time: Duration) {
+        if time >= LOOK || time == Duration::from_secs(10) {
+            std::future::pending().await
+        }
+    }
+}
+
+impl Maker for Toy {
+    const NAME: Name = Name::from_static("toy");
+
+    type Wanted = Numbers;
+    type State = Number;
+    type Step = Step;
+
+    async fn wanted(&self, declared: &Declared) -> Result<Places<u8>> {
+        Ok(self.wanted[&declared.envelope.serial].clone())
+    }
+
+    async fn find(&self, place: &str, _: &Numbers) -> Result<Things<Number>> {
+        let read = || {
+            Ok(self
+                .account
+                .borrow()
+                .get(place)
+                .cloned()
+                .unwrap_or_default())
+        };
+        self.ask(read).await
+    }
+
+    fn plan(wanted: &Numbers, found: &Things<Number>) -> Vec<Change<Step>> {
+        let set = wanted.iter().filter_map(|(name, value)| {
+            let set = Step::Set(name.clone(), *value);
+            let steps = match found.get(name) {
+                Some(found) if found.state.value == Some(*value) => return None,
+                Some(_) => vec![set],
+                None => vec![Step::Reserve(name.clone()), set],
+            };
+            let to = Number {
+                value: Some(*value),
+            };
+            Some(Change::to(name, &to, steps))
+        });
+        let unwanted = found
+            .iter()
+            .filter(|(name, found)| found.whose != Whose::Theirs && !wanted.contains_key(*name));
+        let deleted =
+            unwanted.map(|(name, _)| Change::delete(name, vec![Step::Delete(name.clone())]));
+        set.chain(deleted).collect()
+    }
+
+    async fn changed(&self) -> Offset {
+        match self.emptied.take() {
+            Some(event) => {
+                self.account.borrow_mut().clear();
+                event
+            }
+            None => std::future::pending().await,
+        }
+    }
+
+    async fn make(&self, place: &str, step: &Step, _: &Permit) -> Result<()> {
+        let act = || {
+            let mut account = self.account.borrow_mut();
+            let numbers = account.entry(place.to_owned()).or_default();
+            let (Step::Reserve(name) | Step::Set(name, _) | Step::Delete(name)) = step;
+            let ever = (place.to_owned(), name.clone());
+            let ours = numbers.get(name).is_none_or(|found| match found.whose {
+                Whose::Ours => true,
+                Whose::Theirs => false,
+                Whose::Unmarked => self.ever.borrow().contains(&ever),
+            });
+            assert!(ours, "`{name}` is not the locket's");
+            self.writes.set(self.writes.get() + 1);
+            match step {
+                Step::Reserve(name) => {
+                    let marks = place != UNMARKED;
+                    let made = if marks { Found::ours } else { Found::unmarked };
+                    let reserved = || made(Number { value: None });
+                    numbers.entry(name.clone()).or_insert_with(reserved);
+                }
+                Step::Set(_, REFUSED) => {
+                    return Err(Error::Reject("the account refuses 9".to_owned()));
+                }
+                Step::Set(name, value) => {
+                    let found = numbers.get_mut(name).expect("a number is reserved first");
+                    found.state.value = Some(*value);
+                }
+                Step::Delete(name) => drop(numbers.remove(name)),
+            }
+            Ok(())
+        };
+        self.ask(act).await
+    }
+}
+
+fn name() -> impl Strategy<Value = String> {
+    prop::sample::select(vec!["one", "two", "three", "four"]).prop_map(str::to_owned)
+}
+
+fn place() -> impl Strategy<Value = String> {
+    prop::sample::select(vec!["here", "there"]).prop_map(str::to_owned)
+}
+
+/// What a declaration wants: some of it nothing, and some of it refused.
+fn wanted() -> impl Strategy<Value = Places<u8>> {
+    btree_map(place(), btree_map(name(), 0..=REFUSED, 0..4), 0..=2)
+}
+
+/// An account in any state, with things that are not the locket's.
+fn account() -> impl Strategy<Value = Places<Found<Number>>> {
+    let number = (prop::option::of(0..REFUSED), prop::bool::weighted(0.7));
+    let number = number.prop_map(|(value, ours)| {
+        let made = if ours { Found::ours } else { Found::theirs };
+        made(Number { value })
+    });
+    let places = btree_map(place(), btree_map(name(), number, 0..4), 0..=2);
+    places.prop_map(|mut places| {
+        let unmarked = places.get_mut(UNMARKED).into_iter().flatten();
+        unmarked.for_each(|(_, found)| found.whose = Whose::Unmarked);
+        places
+    })
+}
+
+fn answers() -> impl Strategy<Value = Vec<Answer>> {
+    let answer = prop_oneof![
+        4 => Just(Answer::Done),
+        1 => Just(Answer::Away),
+        1 => Just(Answer::Lost),
+        1 => Just(Answer::StopBefore),
+        1 => Just(Answer::StopAfter),
+    ];
+    vec(answer, 0..60)
+}
+
+/// Checks `toy`'s account and log after the declaration of `serial`, where the account held `before`:
+/// what is not the locket's is as it was; what is wanted exists, with its value unless that is
+/// refused; the locket has nothing else in the places it knows; and the log says all of it.
+fn check(toy: &Toy, serial: u64, before: &Places<Found<Number>>) -> Result<(), TestCaseError> {
+    let account = toy.account.borrow();
+    let wanted = &toy.wanted[&serial];
+    let ever = toy.ever.borrow();
+    let ours = |place: &String, name: &String, whose| match whose {
+        Whose::Ours => true,
+        Whose::Theirs => false,
+        Whose::Unmarked => ever.contains(&(place.clone(), name.clone())),
+    };
+    for (place, numbers) in before {
+        for (name, found) in numbers
+            .iter()
+            .filter(|(name, found)| !ours(place, name, found.whose))
+        {
+            prop_assert_eq!(
+                account[place].get(name),
+                Some(found),
+                "{} was changed",
+                name
+            );
+        }
+    }
+    for (place, numbers) in wanted {
+        let nothing = BTreeMap::new();
+        let found = account.get(place).unwrap_or(&nothing);
+        for (name, value) in numbers {
+            let found = &found.get(name).expect("a wanted thing exists");
+            if found.whose != Whose::Theirs && *value != REFUSED {
+                prop_assert_eq!(found.state.value, Some(*value));
+            }
+        }
+        for (name, found) in found {
+            let kept = !ours(place, name, found.whose) || numbers.contains_key(name);
+            prop_assert!(kept, "{} is left", name);
+        }
+    }
+    let newest = toy.newest();
+    for (key, thing) in &newest {
+        let Some(at) = &key.thing else {
+            let refused = newest.values().any(|thing| {
+                thing.key.thing.is_some() && matches!(thing.stage, Stage::Refused(..))
+            });
+            prop_assert_eq!(matches!(thing.stage, Stage::Refused(..)), refused);
+            prop_assert!(refused || thing.stage == Stage::Settled, "{:?}", thing);
+            prop_assert_eq!(thing.serial, serial);
+            continue;
+        };
+        let found = account
+            .get(&at.place)
+            .and_then(|numbers| numbers.get(&at.name));
+        let found = found.map(|found| serde_json::to_string(&found.state).expect("JSON"));
+        prop_assert_eq!(&thing.found, &found, "{}", key);
+        let left = matches!(thing.stage, Stage::Settled | Stage::Refused(..));
+        prop_assert!(left, "{:?} is left to make", thing);
+    }
+    let things = wanted
+        .keys()
+        .filter_map(|place| Some((place, account.get(place)?)));
+    for (place, numbers) in things {
+        for name in numbers.keys() {
+            let logged = newest.keys().filter_map(|key| key.thing.as_ref());
+            let mut logged = logged.filter(|at| at.place == *place && at.name == *name);
+            prop_assert!(logged.next().is_some(), "{} is not in the log", name);
+        }
+    }
+    Ok(())
+}
+
+proptest! {
+    #[test]
+    fn a_maker_that_fails_or_stops_anywhere_makes_what_is_wanted_and_nothing_else(
+        first in wanted(),
+        second in wanted(),
+        account in account(),
+        failures in [answers(), answers()],
+    ) {
+        let toy = Toy {
+            wanted: [(1, first), (2, second)].into(),
+            account: RefCell::new(account),
+            ..Toy::default()
+        };
+        for (serial, failures) in (1..).zip(failures) {
+            let before = toy.account.borrow().clone();
+            *toy.answers.borrow_mut() = failures;
+            toy.converge(serial);
+            check(&toy, serial, &before)?;
+        }
+    }
+
+    #[test]
+    fn a_second_run_changes_and_publishes_nothing(wanted in wanted(), account in account()) {
+        let toy = Toy {
+            wanted: [(1, wanted)].into(),
+            account: RefCell::new(account),
+            ..Toy::default()
+        };
+        toy.run(1, false);
+        let (writes, log) = (toy.writes.get(), toy.log.borrow().clone());
+        toy.run(1, false);
+        prop_assert_eq!(toy.writes.get(), writes);
+        // The maker says that it looks, and that nothing is left.
+        let more = toy.log.borrow()[log.len()..].to_vec();
+        prop_assert!(more.iter().all(|written| written.key.thing.is_none()), "{:?}", more);
+    }
+
+    #[test]
+    fn a_plan_of_what_was_just_made_is_empty(wanted in btree_map(name(), 0..REFUSED, 0..4)) {
+        let toy = Toy {
+            wanted: [(1, [("here".to_owned(), wanted.clone())].into())].into(),
+            ..Toy::default()
+        };
+        toy.run(1, false);
+        let account = toy.account.borrow();
+        let found = account.get("here").cloned().unwrap_or_default();
+        prop_assert!(Toy::plan(&wanted, &found).is_empty());
+    }
+
+    #[test]
+    fn a_rehearsal_from_the_log_alone_plans_what_the_run_then_makes(
+        first in wanted(),
+        second in wanted(),
+        account in account(),
+    ) {
+        let looked: Vec<String> = first.keys().cloned().collect();
+        let real = Toy {
+            wanted: [(1, first), (2, second)].into(),
+            account: RefCell::new(account),
+            ..Toy::default()
+        };
+        real.run(1, false);
+        let rehearsed = Toy {
+            wanted: real.wanted.clone(),
+            log: real.log.clone(),
+            ..Toy::default()
+        };
+        let known = real.log.borrow().len();
+        rehearsed.run(2, true);
+        real.run(2, false);
+        prop_assert_eq!(rehearsed.writes.get(), 0);
+        prop_assert!(rehearsed.account.borrow().is_empty());
+        // The log says nothing of a place that no declaration had, whatever is there.
+        let begun = |toy: &Toy| -> Vec<String> {
+            let log = toy.log.borrow();
+            let things = log[known..].iter().filter_map(|written| written.thing.as_ref());
+            let things = things.filter(|thing| {
+                let at = thing.key.thing.as_ref();
+                at.is_some_and(|at| looked.contains(&at.place))
+            });
+            let begun = things.filter(|thing| match &thing.stage {
+                Stage::Making(_) => true,
+                Stage::Refused(_, why) => why == crate::THEIRS,
+                _ => false,
+            });
+            begun.map(ToString::to_string).collect()
+        };
+        prop_assert_eq!(begun(&rehearsed), begun(&real));
+    }
+
+    #[test]
+    fn a_change_is_published_before_it_is_made_and_its_end_names_it(
+        wanted in wanted(),
+        account in account(),
+    ) {
+        let toy = Toy {
+            wanted: [(1, wanted)].into(),
+            account: RefCell::new(account),
+            ..Toy::default()
+        };
+        toy.run(1, false);
+        let log = toy.log.borrow();
+        prop_assert_eq!(&log[0].key.thing, &None);
+        for (place, written) in log.iter().enumerate().skip(1) {
+            let cause = written.cause.map(|cause| usize::try_from(cause).expect("small") - 1);
+            let cause = cause.expect("a cause");
+            prop_assert!(cause < place);
+            let before = log[1..place].iter().rposition(|before| before.key == written.key);
+            let making = before.map(|before| before + 1).filter(|before| {
+                let thing = log[*before].thing.as_ref();
+                thing.is_some_and(|thing| matches!(thing.stage, Stage::Making(_)))
+            });
+            prop_assert_eq!(cause, making.unwrap_or(0), "{:?}", written);
+        }
+    }
+}
+
+/// Returns a toy that wants `wanted` of the place `here`, for serials 1 and 2.
+fn toy(wanted: &[(&str, u8)]) -> Toy {
+    let wanted: Numbers = wanted
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), *value))
+        .collect();
+    let places: Places<u8> = [("here".to_owned(), wanted)].into();
+    Toy {
+        wanted: [(1, places.clone()), (2, places)].into(),
+        ..Toy::default()
+    }
+}
+
+#[test]
+fn a_refused_change_is_made_again_only_for_a_newer_declaration() {
+    let toy = toy(&[("one", REFUSED), ("two", 2)]);
+    toy.run(1, false);
+    let writes = toy.writes.get();
+    toy.run(1, false);
+    assert_eq!(toy.writes.get(), writes);
+    toy.run(2, false);
+    assert_eq!(toy.writes.get(), writes + 1);
+    let newest = toy.newest();
+    let own = newest
+        .values()
+        .find(|thing| thing.key.thing.is_none())
+        .expect("the maker");
+    let why = "one: the account refuses 9".to_owned();
+    assert!(
+        matches!(&own.stage, Stage::Refused(_, refused) if *refused == why),
+        "{own:?}"
+    );
+}
+
+#[test]
+fn what_drifts_is_made_again_and_nothing_caused_it() {
+    let toy = toy(&[("one", 1)]);
+    toy.run(1, false);
+    let known = toy.log.borrow().len();
+    toy.account
+        .borrow_mut()
+        .get_mut("here")
+        .expect("the place")
+        .clear();
+    // The look after the first pass, which a run begins with.
+    toy.run(1, false);
+    let account = toy.account.borrow();
+    assert_eq!(account["here"]["one"].state.value, Some(1));
+    let log = toy.log.borrow();
+    let begun = log[known..]
+        .iter()
+        .find(|written| written.key.thing.is_some());
+    let begun = begun.expect("the change").thing.as_ref().expect("an event");
+    assert_eq!(begun.to_string(), r#"one + {"value":1}"#);
+}
+
+#[test]
+fn what_changes_while_a_maker_waits_is_made_at_once_and_caused_by_the_event() {
+    let toy = toy(&[("one", 1)]);
+    toy.emptied.set(Some(Offset::from(77)));
+    toy.run(1, false);
+    let account = toy.account.borrow();
+    assert_eq!(account["here"]["one"].state.value, Some(1));
+    let log = toy.log.borrow();
+    let begun = log.iter().filter(|written| {
+        let thing = written.thing.as_ref();
+        written.key.thing.is_some()
+            && thing.is_some_and(|thing| matches!(thing.stage, Stage::Making(_)))
+    });
+    let causes: Vec<Option<u64>> = begun.map(|written| written.cause).collect();
+    assert_eq!(causes, [Some(1), Some(77)]);
+}
+
+#[test]
+fn a_thing_that_nothing_marks_is_deleted_only_once_a_declaration_has_wanted_it() {
+    let one: Numbers = [("one".to_owned(), 1)].into();
+    let place = |wanted: Numbers| -> Places<u8> { [(UNMARKED.to_owned(), wanted)].into() };
+    let toy = Toy {
+        wanted: [(1, place(one)), (2, place(Numbers::new()))].into(),
+        ..Toy::default()
+    };
+    let by_hand = |value| Found::unmarked(Number { value: Some(value) });
+    let numbers = [
+        ("one".to_owned(), by_hand(1)),
+        ("two".to_owned(), by_hand(2)),
+    ];
+    toy.account
+        .borrow_mut()
+        .insert(UNMARKED.to_owned(), numbers.into());
+    toy.run(1, false);
+    assert_eq!(toy.writes.get(), 0);
+    toy.run(2, false);
+    let account = toy.account.borrow();
+    assert_eq!(account[UNMARKED].keys().collect::<Vec<_>>(), ["two"]);
+}

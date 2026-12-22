@@ -796,7 +796,7 @@ impl Own {
 
 /// Returns each of locket's own topics. A switch is kept forever, because a host records none after
 /// the one that ended for the newest declaration, however long that declaration runs.
-fn own() -> [Own; 7] {
+fn own() -> [Own; 8] {
     [
         Own::keyless::<Envelope>(Retention::Forever),
         Own::keyed::<nix::Build>(Retention::Period(PERIOD)),
@@ -805,11 +805,12 @@ fn own() -> [Own; 7] {
         Own::keyless::<crate::kernel::Diagnostic>(Retention::Period(PERIOD)),
         Own::keyed::<crate::certificate::Certificate>(Retention::Period(LIFETIME)),
         Own::keyed::<crate::service::Failure>(Retention::Period(PERIOD)),
+        Own::hosted::<crate::thing::Thing>(Retention::Forever),
     ]
 }
 
 /// Returns each of locket's own topics with its retention.
-pub fn retention() -> [(TopicName, Retention); 7] {
+pub fn retention() -> [(TopicName, Retention); 8] {
     own().map(|own| (own.topic, own.retention))
 }
 
