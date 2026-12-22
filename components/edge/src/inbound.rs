@@ -13,7 +13,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use wasip3::sockets::types::ErrorCode;
 
 use crate::carry::{self, Target};
-use crate::io::within;
+use crate::io::{PUBLIC, within};
 use crate::refusal::Refusal;
 use crate::state;
 
@@ -42,7 +42,7 @@ pub(crate) fn listen(port: u16) -> std::result::Result<(), ErrorCode> {
 /// Serves each connection `listener` accepts on `port` as a task of its own, for as long as the
 /// component runs.
 fn accept(port: u16, listener: Listener) {
-    listener.serve(move |connection| async move {
+    listener.serve(&PUBLIC, move |connection| async move {
         if let Err(error) = route(port, connection).await {
             eprintln!("failed to serve a connection to port {port}: {error}");
         }

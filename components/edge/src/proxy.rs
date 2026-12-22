@@ -24,6 +24,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use wasip3::sockets::types::ErrorCode;
 
 use crate::carry::{self, Target};
+use crate::io::OWN;
 use crate::refusal::Refusal;
 use crate::state::{self, Served};
 use crate::tcp::{Listener, Tcp};
@@ -275,7 +276,7 @@ fn basic(value: &[u8]) -> std::result::Result<Credentials, Answer> {
 /// Returns the error of `wasi:sockets` if the port cannot be listened on.
 pub(crate) fn listen(port: u16) -> std::result::Result<(), ErrorCode> {
     let listener = Listener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
-    listener.serve(|connection| async move {
+    listener.serve(&OWN, |connection| async move {
         if let Err(error) = serve(connection).await {
             let report = locket::schema::Report::new(&error);
             eprintln!("a client of the proxy is refused: {report}");

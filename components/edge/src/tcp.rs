@@ -18,7 +18,7 @@ use wasip3::sockets::types::{ErrorCode, TcpSocket};
 use wasip3::wit_stream;
 use wit_bindgen::{FutureReader, StreamReader, StreamResult, StreamWriter};
 
-use crate::io::Counted;
+use crate::io::Count;
 
 /// The number of bytes requested by one read from a socket.
 const READ: usize = 64 * 1024;
@@ -54,15 +54,16 @@ impl Listener {
     }
 
     /// Serves each connection the listener accepts with the task `serve` returns for it, for as
-    /// long as the component runs. Each task is [`Counted`] among the connections the edge serves
-    /// at once while it runs; a connection beyond the most it serves is closed as it is accepted.
+    /// long as the component runs. Each connection is one of `count` while its task runs; one
+    /// beyond the most the edge serves of it is closed as it is accepted.
     pub(crate) fn serve<F: Future<Output = ()> + 'static>(
         mut self,
+        count: &'static Count,
         serve: impl Fn(Tcp) -> F + 'static,
     ) {
         wit_bindgen::spawn_local(async move {
             while let Some(socket) = self.accepted.next().await {
-                let Some(counted) = Counted::new() else {
+                let Some(counted) = count.one() else {
                     continue;
                 };
                 let served = serve(Tcp::new(socket));
@@ -204,8 +205,12 @@ impl Tcp {
         self.duplex.unread(bytes);
     }
 
-    /// Returns the connection for `socket`, which is connected or accepted.
+    /// Returns the connection for `socket`, which is connected or accepted. The host probes an
+    /// idle peer, so a connection whose peer is gone without closing it ends.
     fn new(socket: TcpSocket) -> Tcp {
+        if let Err(code) = socket.set_keep_alive_enabled(true) {
+            eprintln!("failed to have a connection's peer probed: {code}");
+        }
         let (received, receiving) = socket.receive();
         let (writer, reader) = wit_stream::new::<u8>();
         let sent = socket.send(reader);

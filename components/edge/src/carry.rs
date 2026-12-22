@@ -17,7 +17,7 @@ use wit_bindgen::StreamReader;
 use crate::bindings::locket::edge::edge as peer;
 pub(crate) use crate::bindings::locket::edge::edge::Target;
 use crate::bindings::wit_stream;
-use crate::io::Counted;
+use crate::io::{OWN, PUBLIC};
 use crate::refusal::Refusal;
 use crate::state::{self, Served};
 
@@ -171,7 +171,11 @@ pub(crate) async fn accept(
     if served.host.as_str() != host {
         return Err(Refusal::Elsewhere(host.to_owned()));
     }
-    let counted = Counted::new().ok_or(Refusal::Busy)?;
+    let count = match target {
+        Target::Internet(..) => &OWN,
+        Target::Port(_) | Target::Challenge => &PUBLIC,
+    };
+    let counted = count.one().ok_or(Refusal::Busy)?;
     let opened = open_here(&served, target, header.as_deref()).await?;
     let (writer, returned) = wit_stream::new::<u8>();
     wit_bindgen::spawn_local(async move {

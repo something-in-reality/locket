@@ -5,6 +5,7 @@
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
 
+use crate::io::OWN;
 use crate::tcp::Listener;
 use http::{Request, Response, StatusCode};
 use http_body_util::{BodyExt as _, Full};
@@ -32,7 +33,7 @@ const ENDPOINT: &str = "x-iroh-endpoint-id";
 /// Returns the error of `wasi:sockets` if the port cannot be listened on.
 pub(crate) fn listen(port: u16) -> Result<(), ErrorCode> {
     let listener = Listener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
-    listener.serve(|connection| async move {
+    listener.serve(&OWN, |connection| async move {
         let service = service_fn(|request| async move { Ok::<_, Infallible>(check(&request)) });
         let served = http1::Builder::new().serve_connection(TokioIo::new(connection), service);
         if let Err(error) = served.await {

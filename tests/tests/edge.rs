@@ -41,6 +41,9 @@ const RELAY_ACCESS: u16 = 7841;
 /// `proxy`.
 const PROXY: u16 = 7840;
 
+/// The most connections from the internet that an edge serves at once.
+const MOST: usize = 1024;
+
 /// A module's hostname, served by `host` on `public`, forwarded to `port` with `tls`, behind a
 /// PROXY header if `proxy`.
 struct Served {
@@ -384,6 +387,21 @@ fn the_relay_admits_the_locket_and_each_declared_host() {
         assert_eq!(access(&sim, &CLOUD, guest).await, StatusCode::OK);
         let stranger = identity::SecretKey::from_bytes(&[7; 32]).public();
         assert_eq!(access(&sim, &CLOUD, stranger).await, StatusCode::FORBIDDEN);
+    });
+}
+
+#[test]
+fn clients_on_the_internet_use_up_none_of_the_connections_of_the_hosts() {
+    each_seed(async || {
+        let sim = Sim::new(installed()).await;
+        let mut clients = Vec::new();
+        for _ in 0..MOST {
+            clients.push(sim.tcp(&HOSTNAME, 443).await);
+        }
+        let locket = schema::test::root(sim.seed()).child(&schema::test::LOCKET);
+        let guest = EndpointId::from(locket.child(&GUEST).id());
+        assert_eq!(access(&sim, &CLOUD, guest).await, StatusCode::OK);
+        drop(clients);
     });
 }
 

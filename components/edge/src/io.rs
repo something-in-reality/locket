@@ -3,6 +3,7 @@
 
 use std::io;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -123,29 +124,36 @@ pub(crate) async fn within<F: Future>(longest: Duration, future: F) -> Option<F:
     }
 }
 
-/// The most connections the edge serves at once: those it accepts on any port, public or
-/// loopback, and those another host's edge carries to it.
+/// The most connections of one [`Count`] the edge serves at once.
 pub(crate) const MOST: usize = 1024;
 
-/// The connections the edge serves at once.
-static OPEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// A count of connections the edge serves at once.
+pub(crate) struct Count(AtomicUsize);
 
-/// One of the connections the edge serves at once, counted while it lives.
-pub(crate) struct Counted(());
+/// The connections from the internet: those the edge accepts on a public port, and those another
+/// host's edge carries here to a port of this host or to the ACME responder.
+pub(crate) static PUBLIC: Count = Count(AtomicUsize::new(0));
 
-impl Counted {
-    /// Returns the count of one more connection, or `None` if [`MOST`] are open.
-    pub(crate) fn new() -> Option<Counted> {
-        use std::sync::atomic::Ordering;
-        let counted = OPEN.try_update(Ordering::SeqCst, Ordering::SeqCst, |open| {
+/// The connections from the locket's hosts, which clients on the internet cannot use up: those the
+/// edge accepts on a loopback port, and those another host's edge carries here to reach the
+/// internet.
+pub(crate) static OWN: Count = Count(AtomicUsize::new(0));
+
+/// One of the connections of a [`Count`], counted while it lives.
+pub(crate) struct Counted(&'static Count);
+
+impl Count {
+    /// Counts one more connection, or returns `None` if [`MOST`] are open.
+    pub(crate) fn one(&'static self) -> Option<Counted> {
+        let counted = (self.0).try_update(Ordering::SeqCst, Ordering::SeqCst, |open| {
             (open < MOST).then_some(open + 1)
         });
-        counted.ok().map(|_| Counted(()))
+        counted.ok().map(|_| Counted(self))
     }
 }
 
 impl Drop for Counted {
     fn drop(&mut self) {
-        OPEN.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        self.0.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
