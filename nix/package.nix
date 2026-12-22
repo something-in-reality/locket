@@ -310,7 +310,9 @@
       }
       // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
         # `bin/Locket`, its one file built by `launcher-nixpkgs`'s rustc alone, so neither its
-        # store path nor its bytes change with the locket's nixpkgs or with locket.
+        # store path nor its bytes change with the locket's nixpkgs or with locket. Its store path
+        # is made of the file's bytes, comments included: any edit of the file is a new program to
+        # macOS, which each Mac's owner grants Full Disk Access again.
         launcher =
           let
             launcherPkgs = inputs.launcher-nixpkgs.legacyPackages.${system};

@@ -573,7 +573,8 @@ Binaries are in `bin/`; the libraries they link, and the libraries the component
 is named after its directory, except the command's, `cli`, beside the SDK `locket`, and each test
 guest's, `guest-<directory>`.
 `bin/launcher` is not a cargo package: it is the program launchd runs on a Mac, which runs
-`locketd` or the activation as its child, one file that rustc builds alone.
+`locketd` or the activation as its child, one file that rustc builds alone. An edit of the file, even
+of a comment, costs each Mac's owner a grant of Full Disk Access, so it changes only with what it does.
 `nix/tree.toml` lists every dependency a crate may have within the tree, and `nix/gate`'s step
 `tree` checks cargo's dependency graph against it. `fuzz/` is cargo-fuzz's crate, outside the
 workspace: a target for each hand-written decoder of bytes that a host reads from a file or a
