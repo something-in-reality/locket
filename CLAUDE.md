@@ -190,8 +190,10 @@ the operator's site are those the command runs, listed by the rule that chooses 
 components; the vendor tokens the command gives its own kernel are in no declaration.
 
 - It is a function of the files and of the resources that exist. A declaration equal to the one
-  running is not signed again, unless the database records a rejected attempt at it; then it is
-  signed again as the next serial. A locket's first declaration has serial 1.
+  running is not signed again, unless the database's records of it do not say what the hosts run:
+  it records a rejected attempt, its host lost its disk and the records with it, or it records
+  what a host did before the host was created again. Then it is signed again as the next serial, at
+  which each host attempts it again. A locket's first declaration has serial 1.
 - The command signs a declaration as its *envelope*: the serial, each host's system, the format
   of the body (the declaration's encoding), the body's BLAKE3 hash, and the signature of these.
   The envelope's layout never changes, and a test pins its bytes, so a kernel of any version

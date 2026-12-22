@@ -94,22 +94,36 @@ fn a_host_created_again_converges_at_the_next_deploy() {
     each_seed(async || {
         let sim = Sim::builder(locket()).undeclared().start().await;
         sim.deploy().await;
-        let declaration = sim.declaration();
-        let system = declaration.hosts[&GUEST]
-            .system
-            .clone()
-            .expect("a system")
-            .path;
         let guest = sim.host(&GUEST);
         guest.lose().await;
-        sim.deploy().await;
-        assert_eq!(guest.machine().state().current, system);
+        // For a minute the database records only what the machine before it did.
+        sim.partition(&GUEST, &CLOUD);
+        let recorded = async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            sim.heal(&GUEST, &CLOUD);
+        };
+        tokio::join!(sim.deploy(), recorded);
+        let declaration = sim.declaration();
+        let system = declaration.hosts[&GUEST].system.clone();
+        let current = guest.machine().state().current;
+        assert_eq!(Some(current), system.map(|system| system.path));
         sim.settled().await;
         let status = Status {
             addresses: guest.addresses(),
             ..schema::test::status(&declaration, &GUEST)
         };
         assert_eq!(sim.status(&GUEST).await, Some(status));
+    });
+}
+
+#[test]
+fn a_primary_created_again_without_a_replica_converges_at_the_next_deploy() {
+    each_seed(async || {
+        let sim = Sim::new(locket()).await;
+        sim.settled().await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        sim.host(&CLOUD).lose().await;
+        sim.deploy().await;
     });
 }
 

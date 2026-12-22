@@ -98,10 +98,9 @@ pub(crate) async fn deploy(
     };
     let plan = Plan::ask(providers, &root, &observed, &prepared).await?;
     write!(out, "{plan}")?;
-    if observed.rejected && !plan.declares() {
+    if let Some(again) = again(&plan, &observed) {
         let text = format!(
-            "serial {} was rejected; signing the declaration again as serial {}",
-            plan.declaration.serial - 1,
+            "{again}; signing the declaration again as serial {}",
             plan.declaration.serial,
         );
         writeln!(out, "{}", Line::note(text))?;
@@ -320,7 +319,8 @@ impl Deploy<'_> {
     /// [`Refusal::Superseded`] if another deploy published first, and the errors of the
     /// kernel, the database and `out`.
     async fn run(&mut self, consent: Consent, out: &mut (dyn Write + Send)) -> Result<Exit> {
-        if consent == Consent::Ask && (self.plan.changes() || self.observed.rejected) {
+        let again = again(&self.plan, self.observed);
+        if consent == Consent::Ask && (self.plan.changes() || again.is_some()) {
             self.ask().await?;
         }
         let order = self.order();
@@ -732,9 +732,39 @@ fn write(out: &mut (dyn Write + Send), lines: impl IntoIterator<Item = Line>) ->
 }
 
 /// Returns whether a deploy signs the plan's declaration: it differs from the running one, or the
-/// database records a rejected attempt at the running one.
+/// running one is signed [`again`].
 fn signs(plan: &Plan, observed: &Observed) -> bool {
-    plan.declares() || observed.rejected
+    plan.declares() || again(plan, observed).is_some()
+}
+
+/// Returns why the running declaration, which `plan` does not change, is signed again as the next
+/// serial, or `None` if it is not. A host's attempt at a serial is the one the database records,
+/// so each host attempts a new serial where those records do not say what it runs:
+///
+/// - The database records a rejected attempt, which is final for its serial.
+/// - The database did not respond, and its host did not answer with a declaration it stores. A
+///   host that lost its disk stores none, and as an empty primary it begins under the epoch of the
+///   new serial.
+/// - A host whose kernel applied the serial was created again, so the database records what the
+///   machine before it did: the host stores no declaration, or the plan creates its machine.
+fn again(plan: &Plan, observed: &Observed) -> Option<String> {
+    let running = observed.running.as_ref().filter(|_| !plan.declares())?;
+    let serial = running.declaration.serial;
+    if observed.rejected {
+        return Some(format!("serial {serial} was rejected"));
+    }
+    let stored = observed.serials.get(&running.declaration.database);
+    if running.published.is_none() && stored.copied().flatten().is_none() {
+        let lost = format!("the database may have lost its records of serial {serial}");
+        return Some(lost);
+    }
+    let creates = plan.creates();
+    let created = running.declaration.hosts.keys().find(|host| {
+        let empty = observed.serials.get(*host) == Some(&None) || creates.contains_key(*host);
+        let applied = observed.statuses.get(*host);
+        empty && applied.is_some_and(|status| status.serial == Some(serial))
+    });
+    created.map(|host| format!("`{host}` was created again since it applied serial {serial}"))
 }
 
 /// Returns the hosts of `declaration` that have not reported in `kept` a stored serial that the
@@ -849,6 +879,7 @@ mod tests {
 
     use schema::Name;
     use schema::declaration::{Declaration, Envelope};
+    use schema::kernel::Status;
     use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET};
 
     use super::{Observed, behind, read, signs};
@@ -904,6 +935,40 @@ mod tests {
             signs(&plan(running, 2), &rejected),
         ];
         assert_eq!(signed, [false, true, true]);
+    }
+
+    #[test]
+    fn a_declaration_is_signed_again_where_its_database_may_have_lost_its_records() {
+        let current = observed();
+        let running = (current.running.as_ref()).map(|running| &running.declaration);
+        let mut empty = observed();
+        empty.serials.insert(CLOUD, None);
+        let mut silent = observed();
+        silent.serials.remove(&CLOUD);
+        let mut without_replica = observed();
+        without_replica.serials.insert(GUEST, None);
+        let signed = [&empty, &silent, &without_replica];
+        let signed = signed.map(|observed| signs(&plan(running, 2), observed));
+        assert_eq!(signed, [true, true, false]);
+    }
+
+    #[test]
+    fn a_declaration_is_signed_again_where_a_host_that_applied_it_was_created_again() {
+        let applied = |serial: u64| {
+            let mut observed = observed();
+            observed.serials.insert(GUEST, None);
+            let status = Status {
+                serial: Some(serial),
+                ..schema::test::status(&schema::test::declaration(), &GUEST)
+            };
+            observed.statuses.insert(GUEST, status);
+            observed
+        };
+        let current = observed();
+        let running = (current.running.as_ref()).map(|running| &running.declaration);
+        let signed = [applied(1), applied(0)];
+        let signed = signed.map(|observed| signs(&plan(running, 2), &observed));
+        assert_eq!(signed, [true, false]);
     }
 
     #[test]
