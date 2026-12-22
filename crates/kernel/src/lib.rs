@@ -148,7 +148,7 @@ mod wire;
 pub use bindings::types;
 pub use native::{Handle, Native};
 pub use net::Message;
-pub use proc::{Command, Proc, Process, SystemProc};
+pub use proc::{Command, Proc, Process, Screen, Shown, SystemProc};
 pub use read::Read;
 pub use sockets::{Connection, Listener, Network};
 pub use state::State;

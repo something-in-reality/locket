@@ -97,7 +97,10 @@ fn the_release_calls_what_it_lists_and_nothing_else() {
 }
 
 /// What every user of a host calls, as `<target> <interface> <names>`.
-const USERS: [&str; 1] = ["database locket:database/read@3.0.0 *"];
+const USERS: [&str; 2] = [
+    "database locket:database/read@3.0.0 *",
+    "login locket:login/login@3.0.0 *",
+];
 
 #[test]
 fn a_host_has_the_users_the_file_lists_and_each_calls_the_same() {

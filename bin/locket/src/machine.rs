@@ -1,19 +1,28 @@
-//! [`Machine`], the machine the command runs on (everything outside the process), and its
-//! [`Terminal`], the part of the machine a person interacts with.
+//! [`Machine`], the machine the command runs on (everything outside the process), its [`Local`]
+//! kernel, and its [`Terminal`], the part of the machine a person interacts with.
 
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::io::{self, BufRead as _, IsTerminal as _, Read as _, Write};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
-use futures::FutureExt as _;
+use bytes::Bytes;
 use futures::future::BoxFuture;
+use futures::stream::{self, BoxStream};
+use futures::{FutureExt as _, StreamExt as _, TryStreamExt as _};
 use identity::{Locket, RelayUrl, Seed};
 use kernel::{Directories, Kernel, Proc};
 use manifest::HostFile;
+use rustix::termios::{self, OptionalActions, Termios};
 use schema::Name;
 use schema::declaration::Component;
+use schema::login::{Screen, Size};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::signal::unix::{SignalKind, signal};
+use tokio_util::io::ReaderStream;
 use zeroize::Zeroizing;
 
 use crate::Refusal;
@@ -47,6 +56,21 @@ pub struct OperatorKernel {
     pub directories: Directories,
 }
 
+/// The kernel of the machine, which calls the locket's components for the machine's users.
+pub trait Local: Send + Sync {
+    /// Connects to the kernel, as the user who runs the command.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the machine runs no kernel.
+    fn connect(&self) -> BoxFuture<'_, io::Result<Box<dyn Connection>>>;
+}
+
+/// A connection to the kernel of the machine, of bytes in each direction.
+pub trait Connection: AsyncRead + AsyncWrite + Send + Unpin {}
+
+impl<C: AsyncRead + AsyncWrite + Send + Unpin> Connection for C {}
+
 /// The machine the command runs on: everything outside the process. [`Machine::this`] returns
 /// the machine this process runs on; a test sets each field itself.
 #[derive(Clone)]
@@ -67,8 +91,35 @@ pub struct Machine {
     pub release: Result<Release, Unset>,
     /// Creates the operator's kernel, which provides its endpoint, wall clock, seed and network.
     pub kernels: Arc<dyn Kernels>,
+    /// The machine's own kernel.
+    pub local: Arc<dyn Local>,
     /// The terminal a person runs the command from.
     pub terminal: Arc<dyn Terminal>,
+}
+
+/// Writes bytes to standard output or standard error, as they are.
+pub type Writer = Pin<Box<dyn AsyncWrite + Send>>;
+
+/// Standard input, output and error, as a program on another host has them.
+pub struct Attached {
+    /// The terminal that both standard input and output are, or `None` if either is not one.
+    pub screen: Option<Screen>,
+    /// Each size the terminal takes from then on.
+    pub sizes: BoxStream<'static, Size>,
+    /// Standard input, read as the stream is.
+    pub input: BoxStream<'static, schema::Result<Bytes>>,
+    /// Standard output.
+    pub output: Writer,
+    /// Standard error.
+    pub errors: Writer,
+}
+
+impl std::fmt::Debug for Attached {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Attached")
+            .field("screen", &self.screen)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The terminal a person runs the command from: its standard output, error and input.
@@ -92,6 +143,19 @@ pub trait Terminal: Send + Sync {
     fn input(&self) -> io::Result<Zeroizing<Vec<u8>>>;
     /// Returns whether standard output is a terminal.
     fn is_terminal(&self) -> bool;
+    /// Returns standard input, output and error for a program on another host.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the terminal does not say its size.
+    fn attach(&self) -> io::Result<Attached>;
+    /// Makes the terminal pass on each key as it is typed, and what is written as it is, until the
+    /// value returned is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the terminal does not take the mode.
+    fn raw(&self) -> io::Result<Box<dyn Any + Send>>;
 }
 
 /// A part of the machine that the environment does not configure. A command that needs it
@@ -114,8 +178,8 @@ pub enum Unset {
 impl Machine {
     /// Returns the machine this process runs on: the working directory, `$LOCKET_KEY_FILE` or
     /// `~/.config/locket/key`, `/`, `$XDG_STATE_HOME` or `~/.local/state`, the release
-    /// named by `LOCKET_COMPONENTS`, the system's programs, a kernel on iroh, and standard input,
-    /// output and error. A part that the environment does not configure is [`Unset`].
+    /// named by `LOCKET_COMPONENTS`, the system's programs, a kernel on iroh, the socket of its
+    /// `locketd`, and standard input, output and error. A part that the environment does not configure is [`Unset`].
     #[must_use]
     pub fn this() -> Machine {
         Machine {
@@ -126,6 +190,7 @@ impl Machine {
             state: state(),
             release: release(),
             kernels: Arc::new(Iroh),
+            local: Arc::new(Socket),
             terminal: Arc::new(Stdio),
         }
     }
@@ -256,6 +321,19 @@ impl Kernels for Iroh {
     }
 }
 
+/// The socket of the machine's `locketd`.
+struct Socket;
+
+impl Local for Socket {
+    fn connect(&self) -> BoxFuture<'_, io::Result<Box<dyn Connection>>> {
+        async {
+            let socket = tokio::net::UnixStream::connect(net::local::SOCKET).await?;
+            Ok(Box::new(socket) as Box<dyn Connection>)
+        }
+        .boxed()
+    }
+}
+
 /// The process's standard input, output and error. Output and error are written in colour if
 /// each is a terminal; a line typed without echo is read with `rpassword`.
 struct Stdio;
@@ -295,5 +373,60 @@ impl Terminal for Stdio {
 
     fn is_terminal(&self) -> bool {
         io::stdout().is_terminal()
+    }
+
+    fn attach(&self) -> io::Result<Attached> {
+        let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
+        let screen = terminal.then(|| {
+            let kind = std::env::var("TERM").unwrap_or_else(|_| "dumb".to_owned());
+            size().map(|size| Screen { kind, size })
+        });
+        let sizes = if terminal {
+            let changes = signal(SignalKind::window_change())?;
+            let sizes = stream::unfold(changes, |mut changes| async move {
+                changes.recv().await?;
+                Some((size().ok(), changes))
+            });
+            sizes.filter_map(std::future::ready).boxed()
+        } else {
+            stream::empty().boxed()
+        };
+        let input = ReaderStream::new(tokio::io::stdin());
+        let input = input.map_err(|error| schema::Error::Reject(error.to_string()));
+        Ok(Attached {
+            screen: screen.transpose()?,
+            sizes,
+            input: input.boxed(),
+            output: Box::pin(tokio::io::stdout()),
+            errors: Box::pin(tokio::io::stderr()),
+        })
+    }
+
+    fn raw(&self) -> io::Result<Box<dyn Any + Send>> {
+        let cooked = termios::tcgetattr(io::stdin())?;
+        let mut raw = cooked.clone();
+        raw.make_raw();
+        let restored = Cooked(cooked);
+        termios::tcsetattr(io::stdin(), OptionalActions::Now, &raw)?;
+        Ok(Box::new(restored))
+    }
+}
+
+/// Returns the size of the terminal that standard output is.
+fn size() -> io::Result<Size> {
+    let size = termios::tcgetwinsize(io::stdout())?;
+    Ok(Size {
+        columns: size.ws_col,
+        rows: size.ws_row,
+    })
+}
+
+/// The mode the terminal was in, which it takes again once this is dropped.
+struct Cooked(Termios);
+
+impl Drop for Cooked {
+    fn drop(&mut self) {
+        // The terminal may be gone, and then has no mode.
+        drop(termios::tcsetattr(io::stdin(), OptionalActions::Drain, &self.0));
     }
 }

@@ -278,7 +278,8 @@ impl Inner {
             let natives = natives.into_iter().map(|(name, new)| {
                 let declarations = applied.subscribe();
                 let state = &directories.state;
-                let kernel = Handle::new(me, &identity, &clock, state, declarations, &name);
+                let host = (&clock, &proc);
+                let kernel = Handle::new(me, &identity, host, state, declarations, &name);
                 (name, new(kernel))
             });
             Inner {

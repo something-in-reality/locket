@@ -2,21 +2,23 @@
 //!
 //! `nix` and `nix-store` are run by [`Nix`](crate::Nix) against the machine's store, and the
 //! programs of a switch by the machine's [`Machine`](crate::machine::Machine). A Mac's activation
-//! creates its guests, as its hypervisor's module does ([`Hosts::create_guests`]). Any other program
-//! is not found, and an invocation that a stand-in does not model exits unsuccessfully, as the real
-//! program would reject it.
+//! creates its guests, as its hypervisor's module does ([`Hosts::create_guests`]). A login is a
+//! [`Login`], the one program that runs on a terminal. Any other program is not found, and an
+//! invocation that a stand-in does not model exits unsuccessfully, as the real program would reject
+//! it.
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
-use kernel::{Command, Proc, Process};
+use kernel::{Command, Proc, Process, Screen, Shown};
 use schema::Name;
 use schema::kernel::Exit;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::oneshot;
 
 use crate::hosts::Hosts;
+use crate::logins::Login;
 use crate::machine::Op;
 
 /// The output of a program and its exit status.
@@ -70,6 +72,9 @@ impl std::fmt::Debug for Programs {
 impl Proc for Programs {
     fn spawn(&self, command: Command) -> io::Result<Process> {
         let hosts = self.hosts.upgrade().ok_or(io::ErrorKind::NotFound)?;
+        if let Some(login) = Login::of(&command, hosts.system(&self.machine)) {
+            return Ok(login.spawn(&hosts));
+        }
         let known = [
             "nix",
             "nix-store",
@@ -112,6 +117,13 @@ impl Proc for Programs {
                     .map_err(|_| io::Error::other("the program's stand-in ended without an exit"))?
             }),
         })
+    }
+
+    fn show(&self, command: Command, screen: Screen) -> io::Result<Shown> {
+        let hosts = self.hosts.upgrade().ok_or(io::ErrorKind::NotFound)?;
+        let login = Login::of(&command, hosts.system(&self.machine));
+        let login = login.ok_or(io::ErrorKind::NotFound)?;
+        Ok(login.show(&hosts, &self.machine, screen))
     }
 }
 

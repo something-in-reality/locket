@@ -9,6 +9,7 @@ mod diff;
 mod edge;
 mod failures;
 mod kernel;
+mod login;
 mod r#loop;
 mod providers;
 mod secrets;

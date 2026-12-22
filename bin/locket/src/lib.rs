@@ -18,6 +18,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use manifest::{SecretFile, SecretName};
 use schema::Name;
+use schema::kernel::Exit as Ended;
 
 mod action;
 mod deploy;
@@ -27,6 +28,7 @@ mod expect;
 mod files;
 mod key;
 mod line;
+mod login;
 mod machine;
 mod new;
 mod nix;
@@ -39,7 +41,9 @@ mod simulated;
 mod watch;
 
 pub use crate::error::{Refusal, report};
-pub use crate::machine::{Kernels, Machine, OperatorKernel, Terminal, Unset};
+pub use crate::machine::{
+    Attached, Connection, Kernels, Local, Machine, OperatorKernel, Terminal, Unset, Writer,
+};
 pub use crate::release::Release;
 pub use crate::simulated::Simulated;
 pub use crate::watch::Moment;
@@ -99,6 +103,17 @@ pub enum Verb {
         /// Show each host's system store path
         #[arg(long)]
         long: bool,
+    },
+    /// Open a shell on a host, or run a program there, as yourself
+    Run {
+        /// Log in as root by the locket's key, to recover a host whose declaration is old or broken
+        #[arg(long)]
+        recover: bool,
+        /// Host to log in to
+        host: Name,
+        /// Program to run in your shell there, with its arguments [default: the shell itself]
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        program: Vec<String>,
     },
     /// Create a locket or an app
     #[command(args_conflicts_with_subcommands = true)]
@@ -223,6 +238,11 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
             };
             watch::logs(machine, &within, host.locket.as_ref(), &query, out).await
         }
+        Verb::Run {
+            recover,
+            host,
+            program,
+        } => login::run(machine, &within, &host, program, recover).await,
         Verb::New { name, app: None } => new::locket(machine, &within, name).await,
         Verb::New {
             app: Some(NewApp::App { name }),
@@ -295,6 +315,8 @@ pub enum Exit {
     Unfinished,
     /// An interrupt ended the command; the hosts continue.
     Interrupted,
+    /// The program that `run` ran ended.
+    Program(Ended),
 }
 
 impl From<Exit> for u8 {
@@ -305,6 +327,9 @@ impl From<Exit> for u8 {
             Exit::Usage => 2,
             Exit::Unfinished => 75,
             Exit::Interrupted => 130,
+            Exit::Program(Ended::Exited(status)) => status,
+            // As a shell reports it.
+            Exit::Program(Ended::Signaled(signal)) => signal.saturating_add(128),
         }
     }
 }
@@ -334,7 +359,7 @@ mod tests {
 
     use schema::test::{CLOUD, LOCKET};
 
-    use super::{Exit, HostRef};
+    use super::{Ended, Exit, HostRef};
 
     #[test]
     fn exit_codes_are_0_1_2_75_130() {
@@ -346,6 +371,13 @@ mod tests {
             Exit::Interrupted,
         ];
         assert_eq!(exits.map(u8::from), [0, 1, 2, 75, 130]);
+    }
+
+    #[test]
+    fn a_program_ends_the_command_as_a_shell_says_it_ended() {
+        let ended = [Ended::Exited(7), Ended::Signaled(15)];
+        let codes = ended.map(|ended| u8::from(Exit::Program(ended)));
+        assert_eq!(codes, [7, 143]);
     }
 
     #[test]

@@ -38,6 +38,9 @@ wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true
 wasmtime-wasi-config.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+# The terminal of a program that runs on one, and the error with which reading it ends.
+pty-process.workspace = true
+rustix.workspace = true
 # A reader as a stream of chunks, and tasks aborted when dropped.
 tokio-util = { workspace = true, features = ["io", "rt"] }
 thiserror.workspace = true

@@ -4,7 +4,8 @@
 //! ([`connection`]), between the [`Interface`]s that components import and export ([`interface`]);
 //! the [`TopicName`]s of the database and the [`Retention`] of each; the [`Caller`] of a
 //! request; the database's values and its typed topics ([`database`]); the [`Event`]s of locket's
-//! topics ([`certificate`], [`kernel`], [`nix`]); what the edges serve ([`edge`]); the requests
+//! topics ([`certificate`], [`kernel`], [`nix`]); what the edges serve ([`edge`]); the call that gets
+//! a user into a host ([`login`]); the requests
 //! that native components send each other ([`native`]), and the messages two kernels exchange to
 //! carry them ([`wire`]); a host's sealed files
 //! ([`secrets`]); and the values of the provider interfaces ([`provider`]).
@@ -55,6 +56,7 @@ pub mod fuzz;
 mod hostname;
 pub mod interface;
 pub mod kernel;
+pub mod login;
 pub mod native;
 pub mod nix;
 pub mod provider;

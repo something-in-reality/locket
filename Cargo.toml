@@ -65,6 +65,7 @@ net = { path = "crates/net" }
 kernel = { path = "crates/kernel" }
 database = { path = "crates/database" }
 simulation = { path = "crates/simulation" }
+login = { path = "crates/login" }
 system = { path = "crates/system" }
 infrastructure = { path = "crates/infrastructure" }
 # The command as a library, which the tests run in process.
@@ -203,6 +204,10 @@ fjall = "3.1.13"
 # runs the program.
 yamux = "0.14"
 nix = { version = "0.31", default-features = false, features = ["user"] }
+# A terminal that the kernel opens for a program.
+pty-process = { version = "0.5.4", features = ["async"] }
+# The terminal a person runs the command from: its size, and its keys as they are typed.
+rustix = { version = "1.1", features = ["stdio", "termios"] }
 
 # The command.
 clap = { version = "4", features = ["derive", "env"] }

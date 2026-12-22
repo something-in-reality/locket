@@ -16,8 +16,9 @@ schema.workspace = true
 # The host's endpoint, which its kernel is built on.
 net.workspace = true
 kernel.workspace = true
-# The native component `database`.
+# The native components.
 database.workspace = true
+login.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
 # The name of the user who runs a program.

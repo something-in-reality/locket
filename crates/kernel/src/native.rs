@@ -4,8 +4,9 @@
 //!
 //! The kernel creates each native component as it starts, from the [`Handle`] through which the
 //! component reaches the kernel: the declarations the kernel applies, requests to its own instance
-//! on another host, the kernel's clock, its tokens, and requests to the internet through `edge`, to
-//! the authorities it is connected for. A native component links each import it answers
+//! on another host, the host's programs, the kernel's clock, its tokens, and requests to the
+//! internet through `edge`, to the authorities it is connected for. A native component links each
+//! import it answers
 //! ([`Native::add_to_linker`]), whose functions ask [`State::admits`] whether the calling instance
 //! is connected for the call and find its caller with [`State::caller`], and handles each
 //! admitted request whose target is its name ([`Native::handle`]).
@@ -27,6 +28,7 @@ use wasmtime_wasi::HostWallClock;
 use crate::Message;
 use crate::clock::Clock;
 use crate::inner::{Identity, Inner};
+use crate::proc::Proc;
 use crate::refused::Refused;
 use crate::signer::Signer;
 use crate::state::State;
@@ -82,6 +84,7 @@ pub struct Handle {
     site: Site,
     directory: PathBuf,
     declarations: watch::Receiver<Option<Arc<Declaration>>>,
+    proc: Arc<dyn Proc>,
     signer: Arc<Signer>,
 }
 
@@ -96,12 +99,12 @@ impl fmt::Debug for Handle {
 
 impl Handle {
     /// Returns the handle of the native component `name` of the kernel `inner`, identified by
-    /// `identity`, whose clock is `clock`, whose state directory is `state`, and which applies
-    /// each declaration `declarations` receives.
+    /// `identity`, whose clock is `clock`, whose host's programs `proc` runs, whose state directory
+    /// is `state`, and which applies each declaration `declarations` receives.
     pub(crate) fn new(
         inner: &Weak<Inner>,
         identity: &Identity,
-        clock: &Clock,
+        (clock, proc): (&Clock, &Arc<dyn Proc>),
         state: &Path,
         declarations: watch::Receiver<Option<Arc<Declaration>>>,
         name: &Name,
@@ -112,6 +115,7 @@ impl Handle {
             site: identity.site(),
             directory: state.join(name.as_str()),
             declarations,
+            proc: Arc::clone(proc),
             signer: Arc::new(Signer::new(identity, clock, inner.clone(), name)),
         }
     }
@@ -131,6 +135,11 @@ impl Handle {
     /// admission reads.
     pub fn declarations(&self) -> watch::Receiver<Option<Arc<Declaration>>> {
         self.declarations.clone()
+    }
+
+    /// Returns the host's programs.
+    pub fn proc(&self) -> &Arc<dyn Proc> {
+        &self.proc
     }
 
     /// Sends `message`, the values of the request `function` of `interface`, from this component
