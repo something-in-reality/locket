@@ -412,10 +412,9 @@ impl Port {
             message,
             responder: Responder::new(answer),
         };
-        arrived
-            .send(incoming)
-            .await
-            .map_err(|_| unreachable(peer))?;
+        // The wait for the inbox holds a place in its queue, so a task waits, not the caller, whose
+        // future may be kept without being polled.
+        tokio::spawn(async move { drop(arrived.send(incoming).await) });
         let answer = network.answer(from, peer, cut.clone(), answered).await?;
         let answer = fits(answer)?;
         Ok(network.carry(answer, &cut, 1))
@@ -429,6 +428,36 @@ mod tests {
     use identity::SecretKey;
 
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_that_is_no_longer_polled_holds_up_no_other() {
+        let network = Network::new(0);
+        let a = network.endpoint(SecretKey::from_bytes(&[1; 32]).public(), BTreeSet::new());
+        let b = network.endpoint(SecretKey::from_bytes(&[2; 32]).public(), BTreeSet::new());
+        b.admit(|_| true);
+        let moment = Duration::from_millis(1);
+        let mut kept = Vec::new();
+        for _ in 0..3 {
+            let mut call = Box::pin(a.call(b.id(), Message::from(vec![1])));
+            let polled = tokio::time::timeout(moment, &mut call).await;
+            assert!(polled.is_err(), "nothing answers yet");
+            kept.push(call);
+        }
+        let echo = async {
+            while let Some(Incoming {
+                message, responder, ..
+            }) = b.accept().await
+            {
+                responder.respond(Message::from(message.value));
+            }
+        };
+        let called = tokio::select! {
+            called = tokio::time::timeout(moment, a.call(b.id(), Message::from(vec![2]))) => called,
+            () = echo => panic!("the endpoint is open"),
+        };
+        let called = called.expect("the call is answered in time");
+        assert_matches!(called, Ok(Message { value, .. }) if value == [2]);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_partition_ends_streams_in_flight_with_an_error() {

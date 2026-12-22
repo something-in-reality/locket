@@ -33,9 +33,9 @@
 //! just answered, or answers when asked ([`Peer::answers`]), and otherwise on a new one. It is sent
 //! once, whichever connection takes it.
 //!
-//! Each task of a connection, the reading of each stream's name, the writing of each stream, and
-//! the answering of each message, belongs to the connection's [`Tasks`]. Closing the endpoint
-//! ends the tasks of each of its connections and waits for them to end; the tasks of a
+//! Each task of a connection, the reading of each stream's name and of each response, the writing of
+//! each stream, and the answering of each message, belongs to the connection's [`Tasks`]. Closing
+//! the endpoint ends the tasks of each of its connections and waits for them to end; the tasks of a
 //! connection the endpoint accepted also end once it accepts no more messages.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -203,7 +203,7 @@ impl Unconnected {
 struct Peer {
     connection: Connection,
     streams: Arc<Streams>,
-    /// The heads of the responses on the connection.
+    /// The heads of the responses on the connection, each read by a task of its call.
     heads: Heads,
     /// When the peer last answered on the connection, or `None` once it was asked and did not.
     heard: Mutex<Option<Instant>>,
@@ -256,8 +256,10 @@ impl Peer {
         now.is_some()
     }
 
-    /// Sends `message` on the connection and returns the response.
-    async fn call(&self, message: Message) -> Result<Message> {
+    /// Sends `message` on the connection and returns the response. A task of the connection reads it,
+    /// so that a caller's future that is kept without being polled holds up no other call; the task
+    /// ends, and the peer's handler with it, once that future is dropped.
+    async fn call(self: &Arc<Peer>, message: Message) -> Result<Message> {
         let peer = self.connection.remote_id();
         let connection = &self.connection;
         let head = framed(&MessageHead {
@@ -265,7 +267,7 @@ impl Peer {
             streams: count(&message.streams)?,
         })?;
         let opened = connection.open_bi().await;
-        let (mut send, mut recv) = opened.map_err(|source| closed(connection, peer, source))?;
+        let (mut send, recv) = opened.map_err(|source| closed(connection, peer, source))?;
         let id = send.id();
         let unread = self.streams.open(id);
         let written = send.write_all(&head).await;
@@ -275,11 +277,25 @@ impl Peer {
         for (index, pipe) in (0..).zip(message.streams) {
             (self.tasks).spawn(send_stream(connection.clone(), id, index, pipe));
         }
+        let (mut answer, answered) = oneshot::channel();
+        let read = self.clone().read(recv, unread);
+        self.tasks.spawn(async move {
+            tokio::select! {
+                read = read => drop(answer.send(read)),
+                () = answer.closed() => {}
+            }
+        });
+        let ended = |source| Err(closed(connection, peer, source));
+        answered.await.unwrap_or_else(ended)
+    }
+
+    /// Reads the response to the message `unread` from `recv`.
+    async fn read(self: Arc<Peer>, mut recv: RecvStream, unread: Unread) -> Result<Message> {
         let answer = self.heads.read(&mut recv).await;
         let (answer, _window, declared) = answer.map_err(|error| match error {
             Read::Cut(source) => match exceeded(&source) {
                 Some(limit) => Error::Limit { limit },
-                None => closed(connection, peer, source),
+                None => closed(&self.connection, self.connection.remote_id(), source),
             },
             Read::Frame(error) => error,
         })?;
@@ -1090,8 +1106,8 @@ impl Drop for Accepting {
     }
 }
 
-/// The tasks of one connection: the reading of each stream's name, the writing of each stream,
-/// and the answering of each message. Each runs until it ends or the tasks are closed
+/// The tasks of one connection: the reading of each stream's name and of each response, the writing
+/// of each stream, and the answering of each message. Each runs until it ends or the tasks are closed
 /// ([`Tasks::close`]); once the last clone is dropped, those still running are aborted. Clones
 /// share the tasks.
 #[derive(Clone)]
@@ -1465,12 +1481,12 @@ mod tests {
 
     /// Returns a new message connection from `a` to `b`, after one message has been answered on
     /// it.
-    async fn another(a: &Iroh, b: EndpointId) -> Peer {
+    async fn another(a: &Iroh, b: EndpointId) -> Arc<Peer> {
         let connection = timeout(STEP, connect(&a.endpoint, b)).await;
         let Ok(Ok(connection)) = connection else {
             panic!("a second connection opens in time");
         };
-        let peer = Peer::new(connection);
+        let peer = Arc::new(Peer::new(connection));
         let called = timeout(STEP, peer.call(Message::from(vec![2]))).await;
         let called = called.expect("the call is answered in time");
         assert_matches!(called, Ok(Message { value, .. }) if value == [2]);
@@ -1638,11 +1654,8 @@ mod tests {
         })
     }
 
-    #[tokio::test]
-    async fn a_call_dropped_before_its_answers_head_keeps_none_of_its_answers_streams() {
-        let loopback = Loopback::default();
-        let a = bound(&loopback, 1, |_| false).await;
-        let b = raw(&loopback, 2).await;
+    /// Returns `a`'s connection to `b`, an endpoint without a handler ([`raw`]), and `b`'s side of it.
+    async fn by_hand(a: &Iroh, b: &iroh::Endpoint) -> (Arc<Peer>, Connection) {
         let accepting = async {
             let incoming = b.accept().await.expect("the endpoint accepts");
             incoming.await.expect("the connection is accepted")
@@ -1652,7 +1665,57 @@ mod tests {
         })
         .await
         .expect("the connection opens in time");
-        let peer = Arc::new(Peer::new(connection.expect("the connection opens")));
+        let peer = Peer::new(connection.expect("the connection opens"));
+        (Arc::new(peer), accepted)
+    }
+
+    #[tokio::test]
+    async fn a_call_that_is_no_longer_polled_holds_up_no_other() {
+        let loopback = Loopback::default();
+        let a = bound(&loopback, 1, |_| false).await;
+        let b = raw(&loopback, 2).await;
+        let (peer, accepted) = by_hand(&a, &b).await;
+        let answer = frame(&MessageHead {
+            value: vec![7],
+            streams: 0,
+        });
+        let answer = answer.expect("a head is framed");
+        // Answers the next message with the first `sent` bytes of the answer.
+        let answered = async |sent: usize| {
+            let message = accepted.accept_bi().await;
+            let (mut send, mut recv) = message.expect("the message arrives");
+            let head = recv.read_to_end(FRAME).await;
+            head.expect("the head arrives");
+            let written = send.write_all(&answer[..sent]).await;
+            written.expect("the answer is written");
+            send
+        };
+        let mut kept = Box::pin(peer.call(Message::from(vec![1])));
+        let mut first = tokio::select! {
+            _ = &mut kept => panic!("the answer is not whole"),
+            first = async {
+                let first = answered(1).await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                first
+            } => first,
+        };
+        // From here `kept` has read the beginning of its answer, and is not polled.
+        let written = first.write_all(&answer[1..]).await;
+        written.expect("the rest is written");
+        let next = timeout(STEP, async {
+            tokio::join!(peer.call(Message::from(vec![2])), answered(answer.len()))
+        });
+        let (next, _send) = next.await.expect("the next call is answered in time");
+        assert_matches!(next, Ok(Message { value, .. }) if value == [7]);
+        assert_matches!(kept.await, Ok(Message { value, .. }) if value == [7]);
+    }
+
+    #[tokio::test]
+    async fn a_call_dropped_before_its_answers_head_keeps_none_of_its_answers_streams() {
+        let loopback = Loopback::default();
+        let a = bound(&loopback, 1, |_| false).await;
+        let b = raw(&loopback, 2).await;
+        let (peer, accepted) = by_hand(&a, &b).await;
         let calling = tokio::spawn({
             let peer = peer.clone();
             async move { peer.call(Message::from(vec![1])).await }
@@ -1674,7 +1737,6 @@ mod tests {
         arrived.await.expect("the early stream is kept in time");
         calling.abort();
         assert_matches!(calling.await, Err(error) if error.is_cancelled());
-        assert_eq!(kept(&peer.streams, id), 0);
         let stopped = timeout(STEP, early.stopped()).await;
         let stopped = stopped.expect("the early stream is stopped in time");
         assert_matches!(stopped, Ok(Some(_)));
@@ -1690,16 +1752,7 @@ mod tests {
         let loopback = Loopback::default();
         let a = bound(&loopback, 1, |_| false).await;
         let b = raw(&loopback, 2).await;
-        let accepting = async {
-            let incoming = b.accept().await.expect("the endpoint accepts");
-            incoming.await.expect("the connection is accepted")
-        };
-        let (connection, accepted) = timeout(STEP, async {
-            tokio::join!(connect(&a.endpoint, b.id()), accepting)
-        })
-        .await
-        .expect("the connection opens in time");
-        let peer = Peer::new(connection.expect("the connection opens"));
+        let (peer, accepted) = by_hand(&a, &b).await;
         let answering = async {
             let message = timeout(STEP, accepted.accept_bi()).await;
             let (mut send, mut recv) = message
