@@ -42,6 +42,7 @@ mod tests {
             Run cbce97f6b2b65b23
             Screen bbee6fc4f7f893d0
             Size 2cafa71f25e90410
-        "#]].assert_eq(&schemas!(Run, Screen, Size));
+        "#]]
+        .assert_eq(&schemas!(Run, Screen, Size));
     }
 }

@@ -887,7 +887,8 @@ mod tests {
         assert_matches!(appended, Ok(Ok(_)));
         let file = fs::read(directory.path().join("events")).expect("the file");
         // A change of this is a new `FORMAT`.
-        expect!["b3dca863ef4133650afa52810df2a4a412df530dc31d91a9508e0131ad445c02"].assert_eq(&blake3::hash(&file).to_string());
+        expect!["b3dca863ef4133650afa52810df2a4a412df530dc31d91a9508e0131ad445c02"]
+            .assert_eq(&blake3::hash(&file).to_string());
     }
 
     #[test]
