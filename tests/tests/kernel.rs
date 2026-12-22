@@ -22,8 +22,8 @@ use tests::guests::probe::{Fold, WriteStderr};
 use tests::guests::prover::bindings::verify::prover::prover::{Proof, Workload};
 use tests::guests::prover::{Check, Prove};
 use tests::{
-    Exit, HOSTS, PLAIN, Sim, VM, app, deploy, each_seed, guested, host, kernel, locket, placed,
-    probed, probing, with_apps,
+    Exit, HOSTS, KeyAction, PLAIN, Sim, VM, Verb, app, deploy, each_seed, guested, host, kernel, locket,
+    placed, probed, probing, with_apps,
 };
 use tokio::time::timeout;
 
@@ -41,6 +41,9 @@ fn proving() -> Locket {
 /// The component's directory, below a host's state directory, where the guest `run` appends a
 /// line on each run and reads how to exit, as defined in `tests/guests/run`.
 const RUN: &str = "run";
+
+/// The component that switches a NixOS host.
+const NIXOS: Name = Name::from_static("nixos");
 
 /// The assertion message that the guest `prover`'s `check` writes to standard error when it traps
 /// on a proof with no digest, as defined in `tests/guests/prover`.
@@ -496,6 +499,45 @@ fn a_host_starts_from_its_stored_declaration_without_the_database() {
         assert_eq!(guest.declaration(), Some(kept));
         let checked = sim.until(async || sim.operator().call(&prover, check(b"x")).await.ok());
         assert!(checked.await);
+    });
+}
+
+#[test]
+fn a_host_starts_alone_from_the_first_files_that_the_command_writes_for_it() {
+    each_seed(async || {
+        let sim = Sim::builder(locket()).undeclared().start().await;
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let written = async |host: &Name| {
+            let directory = directory.path().join(host.as_str());
+            let credential = Verb::Key {
+                action: KeyAction::Credential {
+                    host: host.clone(),
+                    directory: directory.clone(),
+                },
+            };
+            let ran = sim.run(credential).await;
+            assert_matches!(ran.exit, Ok(Exit::Converged), "{}", ran.text);
+            ["locket.cred", "declarations"].map(|file| {
+                std::fs::read(directory.join(file)).expect("the file is written")
+            })
+        };
+        let [credential, declarations] = written(&CLOUD).await;
+        let minted = locket().credential(&schema::test::root(sim.seed()), &CLOUD);
+        assert!(credential == *minted.to_bytes(), "another credential");
+        assert!(written(&GUEST).await[1] == declarations, "another declaration");
+        for host in [&GUEST, &CLOUD] {
+            sim.host(host).stop().await;
+        }
+        let cloud = sim.host(&CLOUD);
+        let stored = cloud.directories().state.join(KERNEL.as_str());
+        std::fs::write(stored.join("declarations"), declarations).expect("installed");
+        cloud.start().await;
+        assert_eq!(cloud.serial(), Some(1));
+        let nixos = Placement {
+            component: NIXOS,
+            site: Site::Host(CLOUD),
+        };
+        sim.state(&nixos, |state| *state == State::Running).await;
     });
 }
 

@@ -4,23 +4,33 @@
 //! restores it from those words. The words are only printed to a terminal and are read from a
 //! terminal without echo, so they never reach a log, pipe or file. An existing key is never
 //! replaced. `locket new` creates the key if none exists ([`ensure`]). `locket key credential`
-//! writes a host's credential, derived from the key, for an existing machine that no provider
-//! creates and stamps. `locket key secret` prints a host's derived secret, which needs the key and
-//! the names of the locket, the host and the secret alone, so it is read again on any machine,
-//! such as to restore a host's backup elsewhere.
+//! writes a host's first files, its credential and the declaration signed with the key, for a
+//! machine that no provider creates and stamps. `locket key secret` prints a host's derived secret,
+//! which needs the key and the names of the locket, the host and the secret alone, so it is read
+//! again on any machine, such as to restore a host's backup elsewhere.
 
 use std::io::{self, Write};
 use std::path::Path;
 
-use anyhow::{Context as _, Result, bail};
-use identity::{Credential, Id, Root, Seed};
+use anyhow::{Context as _, Result, anyhow, bail};
+use identity::{Credential, Host, Id, Root, Seed};
 use manifest::{Class, SecretName};
-use schema::Name;
+use schema::declaration::Envelope;
+use schema::{Name, native};
 use zeroize::Zeroizing;
 
+use crate::deploy::Prepared;
 use crate::line::Line;
-use crate::operator::Within;
+use crate::operator::{Address, Operator, Within};
+use crate::plan::Providers;
 use crate::{Exit, Machine};
+
+/// The file of a host's credential among its first files.
+const CREDENTIAL: &str = "locket.cred";
+
+/// The file of a host's declaration among its first files, which its kernel stores under the same
+/// name.
+const DECLARATIONS: &str = "declarations";
 
 /// Reads the key of `machine`.
 ///
@@ -56,57 +66,72 @@ pub(crate) fn ensure(machine: &Machine) -> Result<()> {
     Ok(())
 }
 
-/// Writes the credential of `host` in the locket found by `within`, derived from the key of
-/// `machine`, to a new file at `path` relative to the machine's working directory. Only the
-/// file's owner can read it. The credential uses the locket's relay, as a provider writes it for
-/// a machine the provider creates. Writes a note of where a person installs it on a machine they
-/// set up themselves: at [`Credential::PATH`], on the ESP of a NixOS host, or at
-/// [`Credential::DARWIN_PATH`] on a Mac, followed by the host's first switch.
+/// Writes everything `host`, of the locket found by `within`, needs to start with nobody to ask to
+/// the directory `directory`, relative to the machine's working directory: its credential,
+/// [`CREDENTIAL`], and the files' declaration signed with the locket's key, [`DECLARATIONS`], as a
+/// kernel stores it. The declaration is the locket's first, of serial 1, and the same files make
+/// the same bytes for each host. Only their owner can read the two files. Writes a note of where a
+/// person installs them.
 ///
 /// # Errors
 ///
-/// Returns an error if the files cannot be read or the locket declares no host `host`, and an
-/// I/O error of kind [`AlreadyExists`](io::ErrorKind::AlreadyExists) if a file exists at `path`.
+/// Returns an error if the files cannot be read or the locket declares no host `host`, if a
+/// bucket's provider does not say how the bucket is accessed, and an I/O error of kind
+/// [`AlreadyExists`](io::ErrorKind::AlreadyExists) if the directory has either file.
 pub(crate) async fn credential(
     machine: &Machine,
     within: &Within,
     host: &Name,
-    path: &Path,
+    directory: &Path,
 ) -> Result<Exit> {
-    let directory = within.opened(machine).await?;
-    let locket = &directory.files.locket;
     let root = read(machine)?;
+    let prepared = Prepared::read(&root, within, machine).await?;
+    let locket = &prepared.directory.files.locket;
     let Some(configured) = locket.hosts.get(host) else {
         bail!("no host `{host}` in locket `{}`", locket.name);
     };
+    let operator = Operator::new(&root, Address::from(locket), machine);
+    let local = operator.kernel(prepared.command.clone()).await?;
+    let accounts = manifest::accounts(locket);
+    let providers = Providers {
+        kernel: &local.kernel,
+        command: &prepared.command,
+        accounts: &accounts,
+    };
+    let (mut declaration, unaccessed) = providers.declaration(&root, &prepared.declared).await?;
+    if let Some((account, error)) = unaccessed.into_iter().next() {
+        return Err(anyhow!(error).context(format!("failed to read the buckets of {account}")));
+    }
+    declaration.serial = 1;
+    let signed = Envelope::seal(&declaration, &operator.seed());
     let credential = locket.credential(&root, host);
-    let file = machine.working.join(path);
-    let write = || -> io::Result<()> {
+    let directory = machine.working.join(directory);
+    let write = |name: &str, bytes: &[u8]| -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt as _;
 
-        let mut file = std::fs::File::options()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&file)?;
-        file.write_all(&credential.to_bytes())?;
-        file.sync_all()
+        let path = directory.join(name);
+        let mut options = std::fs::File::options();
+        let file = options.write(true).create_new(true).mode(0o600).open(&path);
+        file.and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()))
+            .with_context(|| format!("failed to write `{}`", path.display()))
     };
-    write().with_context(|| format!("failed to write credential `{}`", path.display()))?;
+    std::fs::create_dir_all(&directory)
+        .with_context(|| format!("failed to create `{}`", directory.display()))?;
+    write(CREDENTIAL, &credential.to_bytes())?;
+    write(DECLARATIONS, &schema::encode(&vec![signed]))?;
     let line = Line::status(
         "Created",
-        format!("credential for {host} at {}", path.display()),
+        format!("first files of {host} in {}", directory.display()),
     );
-    let installed = match Class::from(configured.platform) {
-        Class::Darwin => format!(
-            "install it on {host} at `{}`, then run `darwin-rebuild switch --flake .#{host}`",
-            Credential::<identity::Host>::DARWIN_PATH,
-        ),
-        Class::Nixos => format!(
-            "install it on {host} at `{}`, on its ESP, then run `nixos-rebuild switch --flake .#{host}`",
-            Credential::<identity::Host>::PATH,
-        ),
+    let (at, state) = match Class::from(configured.platform) {
+        Class::Darwin => (Credential::<Host>::DARWIN_PATH, "/Library/Application Support/locket"),
+        Class::Nixos => (Credential::<Host>::PATH, "/var/lib/locket"),
     };
+    let installed = format!(
+        "install them on {host} before its `locketd` starts: `{CREDENTIAL}` at `{at}`, and \
+         `{DECLARATIONS}` at `{state}/{}/{DECLARATIONS}`",
+        native::KERNEL,
+    );
     writeln!(machine.terminal.err(), "{line}\n{}", Line::note(installed))?;
     Ok(Exit::Converged)
 }

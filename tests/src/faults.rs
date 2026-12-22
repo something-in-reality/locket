@@ -16,7 +16,7 @@ use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use schema::database::{Record, Topic};
 use schema::kernel::Diagnostic;
-use schema::{Name, OPERATOR, Caller};
+use schema::{Caller, Name, OPERATOR};
 use simulation::Hosts;
 use tokio_util::task::AbortOnDropHandle;
 
