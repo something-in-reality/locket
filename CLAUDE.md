@@ -146,7 +146,7 @@ One file of events that only grows, or is replaced whole, and a directory of the
 | `locket.status.v1` | What a host's kernel runs, and its addresses |
 | `locket.thing.v1` | How a maker last found a thing, and what it does about it |
 | `locket.certificate.v1` | A hostname's certificate |
-| `locket.failure.v1` | Why a service failed |
+| `locket.failure.v1` | Why a service failed, or that it runs again |
 
 ## Makers
 
