@@ -490,6 +490,29 @@ fn a_deploy_while_the_databases_host_is_down() {
 }
 
 #[test]
+fn a_deploy_while_the_builder_is_off() {
+    live(Files::new(), async |life| {
+        deploys(life, 0).await?;
+        life.tell("the vm, which builds, is turned off");
+        life.world.stop(VM).await;
+        let change = |files: &mut Files| files.host(CLOUD).revision = 2;
+        life.world.edit(change).await;
+        let ended = life.deploy(LAPTOP, Duration::from_secs(25 * 60)).await;
+        let ended = ended.expect("it ends without the builder");
+        assert_eq!(ended.code, 75, "{ended:?}");
+        let told = "vm never got what it has to build; run `locket deploy` again once it answers";
+        assert!(ended.out.contains(told), "{ended:?}");
+        life.pass(3 * LONG).await;
+        let runs = life.world.seen(CLOUD).and_then(|seen| seen.runs);
+        assert_eq!(runs, Some(1), "nobody built its system");
+        life.tell("the vm is turned on");
+        life.world.start(VM).await;
+        deploys(life, 0).await?;
+        in_the_end(life).await
+    });
+}
+
+#[test]
 fn two_deploys_at_once_on_hosts_that_do_not_reach_each_other() {
     live(Files::new(), async |life| {
         deploys(life, 0).await?;

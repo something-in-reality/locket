@@ -50,6 +50,10 @@
 //! - What waits for a host that is away asks again after a time that doubles: a maker with events to
 //!   send, a reader of a topic. The kernel hears first that the host is back, and could wake them.
 //!
+//! What the builder has to build reaches it from the command alone, so a deploy that ends while the
+//! builder is away needs another. The command could leave the derivations with its own machine, whose
+//! `locketd` would hand them on as it does the declaration.
+//!
 //! Of these, a unit test checks what is decided, and no test the whole path: the events of a unit that
 //! fails, a switch that a restart of `nixos` interrupts, the words of the plan, the redirect of port
 //! 80, the renewal of a certificate, tokens and their audience, an item that opens for its component

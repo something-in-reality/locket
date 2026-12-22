@@ -191,8 +191,9 @@ components. A host's own software reaches the internet as on any machine.
 ## The command
 
 `locket` is a caller of its own machine's `locketd`, as the user who types it. It evaluates the files, runs the change in
-the simulation, prints what happened there, asks, and hands the declaration over. The rest is the hosts' work, so closing
-the terminal stops nothing.
+the simulation, prints what happened there, asks, gives the builder the derivations, and hands the declaration over. The
+rest is the hosts' work, so closing the terminal stops nothing. Where the builder does not answer, the hosts have the
+declaration without it, and a later `locket deploy` gives it the derivations.
 
 `diff`, `deploy`, `log`, `run`, `seal`, `key`, `new`. Exit codes: 0 done, 1 refused or failed, 2 usage, 75 some host does
 not run it yet, 130 interrupted, and for `run` the program's own.

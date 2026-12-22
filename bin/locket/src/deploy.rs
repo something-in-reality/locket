@@ -6,8 +6,8 @@
 //! which signs it as theirs and passes it on. Every host then moves to it on its own, with or without
 //! this command, which only [follows](follow) their events until each runs it, or says why not.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
-use std::convert::Infallible;
 use std::fmt;
 use std::io::Write;
 use std::path::Path;
@@ -23,7 +23,7 @@ use kernel::Message;
 use schema::database::Start;
 use schema::declaration::{Declaration, Envelope, Signed};
 use schema::kernel::{Deploy, State, Status};
-use schema::nix::Add;
+use schema::nix::{Add, BUILDER};
 use schema::thing::{self, Stage, Thing};
 use schema::{Error, Event as _, Name};
 use tokio::time::Instant;
@@ -46,6 +46,9 @@ pub(crate) const SILENT: Duration = Duration::from_secs(10);
 /// switch waits for its confirmation, so that one that reverts, through a second boot if it rebooted,
 /// is told as such.
 const QUIET: Duration = Duration::from_secs(1200);
+
+/// How long a host that makes one thing is waited for while it is heard from, as for a build.
+const LONG: Duration = Duration::from_secs(3600);
 
 /// Prints what a deploy of the files that `within` finds would do.
 ///
@@ -78,6 +81,8 @@ pub(crate) async fn deploy(machine: &Machine, within: Option<&Path>, yes: bool) 
     let mut out = machine.terminal.out();
     write!(out, "{plan}")?;
     let locketd = machine.locketd();
+    // Whether the builder has what it builds.
+    let mut given = false;
     let envelope = if plan.moves() {
         let declaration = plan.declaration.as_ref();
         let declaration = declaration.map_err(|what| Refusal::Keyless(what.clone()))?;
@@ -87,6 +92,7 @@ pub(crate) async fn deploy(machine: &Machine, within: Option<&Path>, yes: bool) 
         let copying = copied(machine, declaration);
         if let Ok(copied) = tokio::time::timeout(PATIENCE, copying).await {
             copied.context("failed to give the builder what it builds")?;
+            given = true;
         }
         hand(&locketd, &plan.before.envelope, declaration).await?
     } else {
@@ -96,15 +102,27 @@ pub(crate) async fn deploy(machine: &Machine, within: Option<&Path>, yes: bool) 
         Ok(declaration) if plan.moves() => declaration,
         _ => &plan.running,
     };
-    // The builder that did not answer in time has what it builds once it does.
-    let copying = async {
-        copied(machine, declaration).await?;
-        std::future::pending::<Result<Infallible>>().await
+    // The builder that did not answer in time has it once it does.
+    let mut copying = pin!(copied(machine, declaration));
+    let exit = {
+        let mut following = pin!(follow(&locketd, &envelope, declaration, &mut out));
+        loop {
+            tokio::select! {
+                exit = &mut following => break exit?,
+                copied = &mut copying, if !given => {
+                    copied?;
+                    given = true;
+                }
+            }
+        }
     };
-    let exit = tokio::select! {
-        exit = follow(&locketd, &envelope, declaration, &mut out) => exit?,
-        failed = copying => match failed? {},
-    };
+    if exit == Exit::Unfinished && !given {
+        let builder = &declaration.builder.host;
+        let text = format!(
+            "{builder} never got what it has to build; run `locket deploy` again once it answers"
+        );
+        writeln!(out, "{}", Line::warning(text))?;
+    }
     let serial = envelope.serial;
     if exit == Exit::Converged {
         let text = format!("deploy {serial} in {}", elapsed(started.elapsed()));
@@ -388,7 +406,7 @@ pub(crate) async fn follow(
         declaration,
         story: Story::default(),
         deployed: BTreeSet::new(),
-        reached: BTreeSet::new(),
+        reached: BTreeMap::new(),
     };
     let mut overtaken = pin!(overtaken(locketd, envelope));
     let (mut advanced, mut noted) = (Instant::now(), false);
@@ -481,8 +499,8 @@ struct Following<'a> {
     story: Story,
     /// The hosts that were told to run it.
     deployed: BTreeSet<Name>,
-    /// What the hosts have done of it so far.
-    reached: BTreeSet<Reached>,
+    /// What the hosts have done of it so far, and when the command heard so first.
+    reached: BTreeMap<Reached, Instant>,
 }
 
 /// A step of a deploy that is done.
@@ -497,8 +515,8 @@ enum Reached {
 }
 
 impl Following<'_> {
-    /// Returns whether `events` say that a step of the deploy is done for the first time, or that a host
-    /// which makes something is still there: a build may take an hour. What else a host says again every
+    /// Returns whether `events` say that a step of the deploy is done for the first time, or that a host that
+    /// is at work is still there: a build may take an hour. What else a host says again every
     /// minute is no step, and neither is a failure, which may come back without end.
     fn advances(&mut self, events: &[Event]) -> bool {
         let mut advances = false;
@@ -510,14 +528,14 @@ impl Following<'_> {
                     let running = running.filter(|(_, state)| **state == State::Running);
                     for (component, _) in running {
                         let runs = Reached::Runs(status.host.clone(), component.clone());
-                        advances |= self.reached.insert(runs);
+                        advances |= self.reaches(runs);
                     }
                 }
                 Says::Makes(thing) if thing.serial >= self.envelope.serial => {
                     let key = thing.key.clone();
                     advances |= match &thing.stage {
-                        Stage::Making(_) => self.reached.insert(Reached::Begun(key)),
-                        Stage::Settled => self.reached.insert(Reached::Made(key)),
+                        Stage::Making(_) => self.reaches(Reached::Begun(key)),
+                        Stage::Settled => self.reaches(Reached::Made(key)),
                         Stage::Failing(..) | Stage::Refused(..) => false,
                     };
                 }
@@ -527,13 +545,33 @@ impl Following<'_> {
         advances
     }
 
-    /// Returns whether a maker on `host` has begun with a thing of the deploy, and not ended.
+    /// Returns whether `step` is done for the first time.
+    fn reaches(&mut self, step: Reached) -> bool {
+        match self.reached.entry(step) {
+            Entry::Vacant(entry) => {
+                entry.insert(Instant::now());
+                true
+            }
+            Entry::Occupied(_) => false,
+        }
+    }
+
+    /// Returns whether a maker on `host` is at work on a thing of the deploy, which it began less than
+    /// [`LONG`] ago. What another host makes may wait for the builder, so it is at work once the
+    /// builder is done.
     fn makes(&self, host: &Name) -> bool {
-        self.story.things.values().any(|thing| {
-            let Thing { key, stage, .. } = thing;
-            let of_this = thing.serial >= self.envelope.serial && key.thing.is_some();
-            of_this && key.host == *host && matches!(stage, Stage::Making(_))
-        })
+        let builder = &self.declaration.builder.host;
+        let built = || self.stage(builder, &BUILDER) == Some(&Stage::Settled);
+        let mut things = self.story.things.values();
+        let makes = things.any(|thing| {
+            let of_this = thing.serial >= self.envelope.serial && thing.key.thing.is_some();
+            of_this
+                && thing.key.host == *host
+                && matches!(thing.stage, Stage::Making(_))
+                && (self.reached.get(&Reached::Begun(thing.key.clone())))
+                    .is_none_or(|begun| begun.elapsed() < LONG)
+        });
+        makes && (host == builder || built())
     }
 
     /// Folds in `event`, and returns what it tells of this deploy: nothing of an earlier one, and not
@@ -655,13 +693,14 @@ impl Following<'_> {
 
 #[cfg(test)]
 mod tests {
+    use schema::nix::NIXOS;
     use schema::test::{CLOUD, GUEST, declaration, status};
     use schema::thing::{At, Change, Key, Whose};
 
     use super::*;
 
-    #[test]
-    fn a_deploy_gets_further_by_each_step_once_and_while_a_host_that_builds_is_heard_from() {
+    #[tokio::test(start_paused = true)]
+    async fn a_deploy_gets_further_by_each_step_once_and_while_a_host_at_work_is_heard_from() {
         let declaration = declaration();
         let envelope = Signed::draft(&declaration, None).envelope;
         let mut following = Following {
@@ -669,7 +708,7 @@ mod tests {
             declaration: &declaration,
             story: Story::default(),
             deployed: BTreeSet::new(),
-            reached: BTreeSet::new(),
+            reached: BTreeMap::new(),
         };
         let mut advances = |host: Name, says: Says| {
             let event = Event {
@@ -686,16 +725,13 @@ mod tests {
         assert!(advances(CLOUD, runs(CLOUD)));
         assert!(advances(GUEST, runs(GUEST)));
         assert!(!advances(GUEST, runs(GUEST)));
-        let builds = |stage| {
+        let makes = |host, maker, name: Option<&str>, stage| {
+            let thing = name.map(|name| At {
+                place: "store".to_owned(),
+                name: name.to_owned(),
+            });
             Says::Makes(Thing {
-                key: Key {
-                    host: GUEST,
-                    maker: schema::nix::BUILDER,
-                    thing: Some(At {
-                        place: "store".to_owned(),
-                        name: "system".to_owned(),
-                    }),
-                },
+                key: Key { host, maker, thing },
                 serial: envelope.serial,
                 found: None,
                 outputs: BTreeMap::new(),
@@ -704,13 +740,20 @@ mod tests {
             })
         };
         let making = || Stage::Making(Change::default());
+        let builds = |stage| makes(GUEST, BUILDER, Some("system"), stage);
+        let switches = || makes(CLOUD, NIXOS, Some("system"), making());
         assert!(advances(GUEST, builds(making())));
         assert!(advances(GUEST, runs(GUEST)));
-        assert!(!advances(CLOUD, runs(CLOUD)), "another host builds");
+        assert!(advances(CLOUD, switches()));
+        assert!(!advances(CLOUD, runs(CLOUD)), "it waits for the builder");
         let failing = Stage::Failing(Change::default(), "no answer".to_owned());
         assert!(!advances(GUEST, builds(failing)));
         assert!(!advances(GUEST, runs(GUEST)));
         assert!(!advances(GUEST, builds(making())));
         assert!(advances(GUEST, builds(Stage::Settled)));
+        assert!(advances(GUEST, makes(GUEST, BUILDER, None, Stage::Settled)));
+        assert!(advances(CLOUD, runs(CLOUD)), "it has what it waited for");
+        tokio::time::advance(LONG).await;
+        assert!(!advances(CLOUD, runs(CLOUD)), "it is at it for too long");
     }
 }
