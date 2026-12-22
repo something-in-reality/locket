@@ -278,9 +278,9 @@ mod tests {
     };
     use schema::database::{Database as _, Hash, Put, Start, Topic};
     use schema::declaration::{Envelope, Signed};
-    use schema::kernel::Diagnostic;
+    use schema::kernel::{Diagnostic, Status};
     use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET, declaration, root};
-    use schema::{Event as _, Principal, native};
+    use schema::{Event as _, Principal, Retention, native};
 
     use super::*;
 
@@ -453,6 +453,54 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(10)).await;
         let after = append("after").await.expect("appended");
         assert!(after.expect("no conflict") > before.expect("no conflict"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_follower_stores_each_page_by_the_retention_of_the_newest_declaration() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let network = net::Network::new(0);
+        let mut declared = declaration();
+        declared.replicas = vec![GUEST];
+        declared.topics.insert(Status::TOPIC, Retention::Compact);
+        let (cloud, primary) = started(&network, directory.path(), CLOUD, memory()).await;
+        let (guest, follower) = started(&network, directory.path(), GUEST, memory()).await;
+        let declare = |declaration: &Declaration| {
+            for kernel in [&cloud, &guest] {
+                kernel
+                    .declare(signed(declaration))
+                    .expect("the declaration applies");
+            }
+        };
+        declare(&declared);
+        let client = primary.client(Principal::Operator);
+        let append = async |version: &str| {
+            let status = Status {
+                version: version.to_owned(),
+                ..schema::test::status(&declaration(), &LAPTOP)
+            };
+            let appended = client.append(vec![Put::set(&status)]).await;
+            appended.expect("appended").expect("no conflict")
+        };
+        append("1").await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        declared.serial += 1;
+        declared.topics.insert(Status::TOPIC, Retention::Forever);
+        declare(&declared);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for version in ["2", "3"] {
+            append(version).await;
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let kept = |database: &Database| {
+            let member = database.shared.member().expect("the host is a member");
+            let view = member.store.view();
+            let upto = view.offset().expect("read");
+            let from = schema::database::Offset::ZERO;
+            let kept = view.events(&Status::TOPIC, Some(&LAPTOP), from, upto);
+            kept.expect("read").0
+        };
+        assert_eq!(kept(&primary).len(), 3);
+        assert_eq!(kept(&follower), kept(&primary));
     }
 
     #[tokio::test(start_paused = true)]

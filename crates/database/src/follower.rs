@@ -94,8 +94,9 @@ async fn follow(member: Weak<Member>, shared: Weak<Shared>, named: mpsc::Unbound
 }
 
 /// Follows the member's primary from the store's last offset, storing each page of events it
-/// sends at its bookmark, once it keeps each body the page names ([`kept`]), and calling `stored`
-/// after each, until the primary ends the stream.
+/// sends at its bookmark, by the retention of the declaration applied then, once it keeps each
+/// body the page names ([`kept`]), and calling `stored` after each, until the primary ends the
+/// stream.
 ///
 /// # Errors
 ///
@@ -109,11 +110,11 @@ async fn followed(
     named: &mpsc::UnboundedSender<Hash>,
     mut stored: impl FnMut(),
 ) -> Result<()> {
-    let (kernel, primary, declaration, follow) = {
+    let (kernel, primary, serial, follow) = {
         let Some(member) = member.upgrade() else {
             return Ok(());
         };
-        let declaration = member.declaration()?;
+        let serial = Some(member.declaration()?.serial);
         let view = member.store.view();
         let after = crate::blocking(|| view.offset())?;
         let epoch = crate::blocking(|| view.epoch(after))?;
@@ -121,11 +122,10 @@ async fn followed(
         (
             member.kernel.clone(),
             primary,
-            declaration,
+            serial,
             Follow { after, epoch },
         )
     };
-    let serial = Some(declaration.serial);
     let message = peer::message(&follow, Vec::new());
     let response = kernel.request(&primary, function::FOLLOW, message).await;
     let ((), mut streams) = peer::answer::<()>(response, serial)?;
@@ -150,6 +150,7 @@ async fn followed(
                         Ok(()) => {}
                     }
                 }
+                let declaration = member.declaration()?;
                 let topics = &declaration.topics;
                 let hashes = member.write(|store| store.receive(records, &epochs, upto, topics))?;
                 if hashes.into_iter().any(|hash| named.send(hash).is_err()) {
