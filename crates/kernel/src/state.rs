@@ -28,7 +28,7 @@ use crate::proc::Proc;
 use crate::refused::Refused;
 use crate::signer::{self, Signer};
 use crate::sockets::{self, Network};
-use crate::{engine, link, names, proc, web};
+use crate::{Output, engine, link, names, proc, web};
 
 /// The contents of an instance's store: its WASI context, limited by its connections; the table
 /// that contains its resources; and its principal, as whom it is refused.
@@ -90,11 +90,12 @@ impl State {
         let directories = connections.names(&PREOPENS, &native::KERNEL);
         let opens = |directory| directories.iter().any(|names| names.contain(directory));
         let mut wasi = WasiCtx::builder();
-        wasi.inherit_stdout();
-        wasi.stderr(Diagnostics {
-            inner: Arc::downgrade(inner),
+        let lines = Lines {
+            output: Arc::clone(&inner.output),
             component: name.clone(),
-        });
+        };
+        wasi.stdout(lines.clone());
+        wasi.stderr(lines);
         inner.clock.give(&mut wasi);
         // On an ordered kernel, each file operation runs in place, ordered with every other task.
         // Otherwise it runs on tokio's blocking threads, which is wasmtime-wasi's default.
@@ -331,52 +332,56 @@ impl ResourceLimiter for Memory {
     }
 }
 
-/// A component's standard error, each line of which the kernel records as a diagnostic.
-struct Diagnostics {
-    inner: Weak<Inner>,
+/// A component's standard output or error, each line of which `output` takes.
+#[derive(Clone)]
+struct Lines {
+    output: Output,
     component: Name,
 }
 
-impl IsTerminal for Diagnostics {
+impl IsTerminal for Lines {
     fn is_terminal(&self) -> bool {
         false
     }
 }
 
-impl StdoutStream for Diagnostics {
+impl StdoutStream for Lines {
     fn async_stream(&self) -> Box<dyn AsyncWrite + Send + Sync> {
-        Box::new(Lines {
-            inner: self.inner.clone(),
-            component: self.component.clone(),
+        Box::new(Writer {
+            lines: self.clone(),
             line: Vec::new(),
         })
     }
 }
 
-/// The maximum length of a line of standard error, in bytes. A longer line is split into parts.
+/// The maximum length of a line of output, in bytes. A longer line is split into parts.
 const LONGEST_LINE: usize = 4096;
 
-/// A writer for a component's standard error, which sends each complete line written to it to
-/// the kernel.
-struct Lines {
-    inner: Weak<Inner>,
-    component: Name,
+/// A writer that splits what a component writes into its lines, the last of which may lack its end.
+struct Writer {
+    lines: Lines,
     /// The line written so far.
     line: Vec<u8>,
 }
 
-impl Lines {
-    /// Sends the line written so far to the kernel, and starts the next line.
-    fn send(&mut self) {
+impl Writer {
+    /// Outputs the line written so far, and starts the next line.
+    fn end(&mut self) {
         let line = std::mem::take(&mut self.line);
         let line = String::from_utf8_lossy(&line);
-        if let Some(inner) = self.inner.upgrade() {
-            inner.diagnostic(&self.component, line.trim_end_matches('\r'));
+        (self.lines.output)(&self.lines.component, line.trim_end_matches('\r'));
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        if !self.line.is_empty() {
+            self.end();
         }
     }
 }
 
-impl AsyncWrite for Lines {
+impl AsyncWrite for Writer {
     fn poll_write(
         mut self: Pin<&mut Self>,
         _: &mut Context<'_>,
@@ -384,11 +389,11 @@ impl AsyncWrite for Lines {
     ) -> Poll<io::Result<usize>> {
         for &byte in bytes {
             if byte == b'\n' {
-                self.send();
+                self.end();
             } else {
                 self.line.push(byte);
                 if self.line.len() == LONGEST_LINE {
-                    self.send();
+                    self.end();
                 }
             }
         }
@@ -399,10 +404,7 @@ impl AsyncWrite for Lines {
         Poll::Ready(Ok(()))
     }
 
-    fn poll_shutdown(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if !self.line.is_empty() {
-            self.send();
-        }
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
         Poll::Ready(Ok(()))
     }
 }

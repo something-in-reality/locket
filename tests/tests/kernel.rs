@@ -11,14 +11,13 @@ use futures::stream;
 use kernel::Message;
 use manifest::{Locket, Role};
 use schema::certificate::Certificate;
-use schema::database::{Hash, Start, Table};
 use schema::declaration::{Declaration, Envelope, Platform};
-use schema::kernel::{Declare, Declared, Diagnostic, Ended, State, Status};
-use schema::native::{self, KERNEL};
+use schema::kernel::{Declare, Declared, Ended, State, Status};
+use schema::native::KERNEL;
 use schema::nix::{Narinfo, Stage, Switch};
 use schema::test::{CLOUD, GUEST, LAPTOP, SITE};
 use schema::{Event as _, Hostname, Name, Placement, Principal, Site};
-use tests::guests::probe::{Fold, WriteStderr};
+use tests::guests::probe::{Fold, Print};
 use tests::guests::prover::bindings::verify::prover::prover::{Proof, Workload};
 use tests::guests::prover::{Check, Prove};
 use tests::{
@@ -86,15 +85,11 @@ fn forged(sim: &Sim, edit: impl FnOnce(&mut Declaration)) -> Declare {
     Envelope::seal(&declaration, &other).into()
 }
 
-/// Returns each diagnostic in the database, with the host whose kernel published it.
-async fn diagnostics(sim: &Sim) -> Vec<(Name, Diagnostic)> {
-    let records = sim.records(&Diagnostic::TOPIC).await.into_iter();
-    let decoded = records.map(|record| record.decode::<Diagnostic>().expect("a diagnostic"));
-    let lines = decoded.filter_map(|record| {
-        let host = record.by.placement()?.site.host()?.clone();
-        Some((host, record.value?))
-    });
-    lines.collect()
+/// Returns each line that the kernel of `host` has output of `component`, in order.
+fn lines(sim: &Sim, host: &Name, component: &Name) -> Vec<String> {
+    let lines = sim.lines().into_iter();
+    let written = lines.filter(|line| line.host == *host && line.component == *component);
+    written.map(|line| line.line).collect()
 }
 
 /// Starts the canonical locket with the app `prover` on `guest`, and with each of `apps`, given
@@ -585,56 +580,45 @@ fn the_kernels_status_is_authored_by_the_kernel_through_its_route() {
 }
 
 #[test]
-fn a_line_on_standard_error_is_a_diagnostic() {
+fn a_component_that_ends_says_why_in_its_hosts_output_and_its_status() {
     each_seed(async || {
-        let (sim, prover) = started(&[]).await;
-        let _trapped = sim.operator().call(&prover, check(b"")).await;
-        let line = Diagnostic {
-            component: prover.component,
-            line: TRAPPED.to_owned(),
-            lost: 0,
+        let sim = running().await;
+        exits(&sim, "trap");
+        sim.host(&GUEST).reboot().await;
+        let run = placed(RUN, GUEST);
+        let state = sim.state(&run, |state| matches!(state, State::Restarting(_)));
+        let State::Restarting(ended) = state.await else {
+            unreachable!("the state is `restarting`")
         };
-        let published = (GUEST, line);
-        sim.until(async || diagnostics(&sim).await.contains(&published).then_some(()))
-            .await;
+        assert_matches!(ended, Ended::Trap(_));
+        let lines = lines(&sim, &GUEST, &run.component);
+        let panicked = lines.iter().any(|line| line.contains("the run traps"));
+        assert!(panicked, "{lines:?}");
+        assert!(lines.contains(&format!("instance ended: {ended}")), "{lines:?}");
     });
 }
 
 #[test]
-fn lines_written_faster_than_the_database_takes_them_are_dropped_and_counted_in_the_next_diagnostic()
- {
+fn a_kernel_outputs_every_line_of_a_components_output_in_order_and_no_event() {
     each_seed(async || {
         let (sim, probe) = probed(locket(), GUEST, &probing("")).await;
-        let operator = sim.operator();
-        let written = 1024;
-        let flood = WriteStderr {
-            lines: (0..written).map(|line| line.to_string()).collect(),
+        let numbers = |from: u32| -> Vec<String> {
+            let numbers = from..from + 1024;
+            numbers.map(|number| format!("printed {number}")).collect()
         };
-        assert_eq!(operator.call(&probe, flood).await, Ok(()));
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        let last = WriteStderr {
-            lines: vec!["last".to_owned()],
+        let print = Print {
+            output: numbers(0),
+            error: numbers(1024),
         };
-        assert_eq!(operator.call(&probe, last).await, Ok(()));
-        let lines = sim
-            .until(async || {
-                let lines = diagnostics(&sim).await.into_iter();
-                let probes = lines
-                    .filter(|(host, line)| *host == GUEST && line.component == probe.component);
-                let written = probes
-                    .map(|(_, line)| line)
-                    .filter(|line| line.line == "last" || line.line.parse::<u64>().is_ok());
-                let lines: Vec<Diagnostic> = written.collect();
-                lines
-                    .iter()
-                    .any(|line| line.line == "last")
-                    .then_some(lines)
-            })
-            .await;
-        let lost: u64 = lines.iter().map(|line| line.lost).sum();
-        assert!(lost > 0, "a flood of {written} lines loses some");
-        let taken = u64::try_from(lines.len()).expect("a count");
-        assert_eq!(taken + lost, written + 1);
+        assert_eq!(sim.operator().call(&probe, print).await, Ok(()));
+        let printed = [numbers(0), numbers(1024)].concat();
+        assert_eq!(lines(&sim, &GUEST, &probe.component), printed);
+        for topic in sim.declaration().topics.into_keys() {
+            let records = sim.records(&topic).await.into_iter();
+            let mut values = records.filter_map(|record| record.value);
+            let holds = |value: &Vec<u8>| value.windows(8).any(|bytes| bytes == b"printed ");
+            assert!(!values.any(|value| holds(&value)), "{topic}");
+        }
     });
 }
 

@@ -21,7 +21,7 @@ use tests::guests::prover::Check;
 use tests::guests::prover::bindings::verify::prover::prover::Proof;
 use tests::vendors::{Failing, PROJECT, Vendor as _};
 use tests::{
-    EPOCH, Exit, Fault, Op, PLAIN, Reached, Sim, VERIFIES, Workload, app, deploy, each_seed,
+    EPOCH, Exit, Fault, Line, Op, PLAIN, Reached, Sim, VERIFIES, Workload, app, deploy, each_seed,
     installed, locket,
 };
 
@@ -142,6 +142,8 @@ struct Recorded {
     /// How its deploy ended: its exit, or its refusal, which a deploy cut off from the database
     /// ends with.
     exit: Result<Exit, String>,
+    /// Every line that the hosts' kernels output.
+    lines: Vec<Line>,
     /// Every record of every topic in the declaration, by topic.
     topics: Vec<(TopicName, Vec<Record>)>,
 }
@@ -182,6 +184,7 @@ async fn recorded() -> Recorded {
         seed: sim.seed(),
         faults,
         exit: deployed.exit.map_err(|refusal| format!("{refusal:?}")),
+        lines: sim.lines(),
         topics,
     }
 }

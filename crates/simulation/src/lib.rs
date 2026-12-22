@@ -30,7 +30,7 @@ pub mod vendors;
 
 pub use clock::Paused;
 pub use error::{Error, Result};
-pub use hosts::{Applied, Endpoints, Hosts, Installed, Parts};
+pub use hosts::{Applied, Endpoints, Hosts, Installed, Line, Parts};
 pub use internet::{Dns, Net, Reach, SERVICES, Vendors};
 pub use machine::Machine;
 pub use nix::{Boot, Files, Nix};

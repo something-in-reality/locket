@@ -205,8 +205,11 @@ impl Guest for Probe {
         Ok(resolved.map(|addresses| addresses.into_iter().map(text).collect()))
     }
 
-    async fn write_stderr(lines: Vec<String>) -> Result<(), Error> {
-        for line in lines {
+    async fn print(output: Vec<String>, error: Vec<String>) -> Result<(), Error> {
+        for line in output {
+            println!("{line}");
+        }
+        for line in error {
             eprintln!("{line}");
         }
         Ok(())

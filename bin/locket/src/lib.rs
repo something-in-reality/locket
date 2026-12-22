@@ -5,7 +5,7 @@
 //! `nix-store`), its directories and the key file, the operator's kernel with its network and
 //! clock, and the [`Terminal`]. [`Machine::this`] returns the machine this process runs on.
 //!
-//! `status`, `logs` and `ssh` connect to the locket that this machine is a host of, using the
+//! `status` and `ssh` connect to the locket that this machine is a host of, using the
 //! host file installed by its system. Every other command runs in a locket's files: in the
 //! working directory, or the nearest ancestor directory that contains them. `-C` sets the files'
 //! directory, and every command then reads those files. This is how to reach a locket from a
@@ -43,12 +43,11 @@ pub use crate::error::{Refusal, report};
 pub use crate::machine::{Kernels, Machine, OperatorKernel, Terminal, Unset};
 pub use crate::release::Release;
 pub use crate::simulated::Simulated;
-pub use crate::watch::Moment;
 
 use crate::deploy::{Consent, deploy};
 use crate::diff::{Options, diff};
 use crate::operator::{Address, Operator, Within};
-use crate::watch::{Query, Shown, status};
+use crate::watch::{Shown, status};
 
 /// Deploy and manage the machines of a locket
 #[derive(Debug, Parser)]
@@ -134,22 +133,6 @@ pub enum Verb {
         #[command(subcommand)]
         action: KeyAction,
     },
-    /// Print the standard error of a host's components
-    Logs {
-        /// Host to read from: `[LOCKET/]HOST`
-        host: HostRef,
-        /// Component to read from [default: all]
-        component: Option<Name>,
-        /// Print lines since TIME, an RFC 3339 timestamp or a span such as 1h
-        #[arg(long, value_name = "TIME")]
-        since: Option<Moment>,
-        /// Print lines until TIME, an RFC 3339 timestamp or a span such as 1h
-        #[arg(long, value_name = "TIME")]
-        until: Option<Moment>,
-        /// Keep printing new lines as they arrive
-        #[arg(short, long)]
-        follow: bool,
-    },
 }
 
 impl Verb {
@@ -226,22 +209,6 @@ pub async fn run(arguments: Arguments, machine: &Machine) -> anyhow::Result<Exit
         } => {
             let shown = Shown { long, watch };
             status(machine, &within, locket.as_ref(), shown, out).await
-        }
-        Verb::Logs {
-            host,
-            component,
-            since,
-            until,
-            follow,
-        } => {
-            let query = Query {
-                host: host.host,
-                component,
-                since,
-                until,
-                follow,
-            };
-            watch::logs(machine, &within, host.locket.as_ref(), &query, out).await
         }
         Verb::Ssh { target, command } => ssh::ssh(machine, &within, &target, &command).await,
         Verb::New { name, app: None } => new::locket(machine, &within, name).await,
@@ -422,9 +389,8 @@ mod tests {
             "ssh cloud -- sleep 60",
             "deploy --yes",
             "status --watch",
-            "logs cloud --follow",
         ];
-        assert_eq!(lines.map(interruptible), [false, true, true, true]);
+        assert_eq!(lines.map(interruptible), [false, true, true]);
     }
 
     #[test]

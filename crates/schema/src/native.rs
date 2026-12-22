@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use crate::connection::{Connections, Names};
 use crate::declaration::{Component, Envelope, Instance, Source, World};
 use crate::interface::{database, http};
-use crate::kernel::{Diagnostic, Status};
+use crate::kernel::Status;
 use crate::{Event, Interface, Name, TopicName};
 
 /// The kernel, on every host.
@@ -23,8 +23,8 @@ pub const DATABASE: Name = Name::from_static("database");
 /// connections: `kernel` on `hosts` and at the operator's site, and `database` on the host
 /// `database`.
 ///
-/// The kernel reads [`Envelope::TOPIC`] and [`Status::TOPIC`], publishes [`Status::TOPIC`] and
-/// [`Diagnostic::TOPIC`], and sends requests to the `wasi:http/handler` of each of `apps`.
+/// The kernel reads [`Envelope::TOPIC`] and [`Status::TOPIC`], publishes [`Status::TOPIC`], and
+/// sends requests to the `wasi:http/handler` of each of `apps`.
 ///
 /// # Panics
 ///
@@ -48,21 +48,15 @@ pub fn components(
         hostnames: Vec::new(),
         sealed: BTreeMap::new(),
     };
-    let named = |topics: [TopicName; 2]| {
-        topics.map(|topic| Names::only(topic.as_str()).expect("a topic is a name"))
-    };
+    let named = |topic: TopicName| Names::only(topic.as_str()).expect("a topic is a name");
     let mut kernels = native(kernel());
     let mut connections = Connections::default()
         .with(
             database::READ,
             DATABASE,
-            named([Envelope::TOPIC, Status::TOPIC]),
+            [Envelope::TOPIC, Status::TOPIC].map(named),
         )
-        .with(
-            database::WRITE,
-            DATABASE,
-            named([Status::TOPIC, Diagnostic::TOPIC]),
-        );
+        .with(database::WRITE, DATABASE, [named(Status::TOPIC)]);
     for app in apps {
         connections = connections.with(http::HANDLER, app.clone(), [Names::ALL]);
     }

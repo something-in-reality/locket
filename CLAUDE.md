@@ -316,6 +316,10 @@ exactly what the newest signed declaration specifies.
   It is replaced only once its replacement is running. An instance that traps is restarted with
   backoff, and its in-flight requests are answered `retry`. On a host, an instance that does not
   yield is preempted every ten milliseconds; a simulation's ordered kernel lets it continue.
+- What a component writes to its standard output and error, and why an instance of it ended, go to
+  the kernel's own standard error, each line as `<component>: <line>`: on NixOS the journal keeps
+  them, on a Mac `/Library/Logs/locket.log`. A line is not an event. Why a component is not running
+  is in its host's status, which `locket status` shows.
 - The set of running instances is a diff: the instances the declaration lists against the
   instances running, as changes to start, replace, cancel or stop.
 - Each kernel has one iroh endpoint, keyed by its host. A request is one QUIC stream carrying the
@@ -331,9 +335,8 @@ exactly what the newest signed declaration specifies.
   admitted, and a declaration by its signature.
 - The kernel is itself a component: it reads `locket.declaration.v8`, serves `locket:kernel/host` (a
   declaration handed over, and the declarations it stores), and, on a host, publishes
-  `locket.status.v5` and its components' standard error as `locket.diagnostic.v3`, through its
-  connection to `database`, admitted like any component's requests. The operator's kernel writes its
-  components' standard error to its own. It knows the other native components only as
+  `locket.status.v5`, through its connection to `database`, admitted like any component's requests.
+  It knows the other native components only as
   `schema::native` lists them, which places `database` and gives it its world; `locketd`, the
   command and the tests register `database` by name.
 - The kernel knows nothing of vendors or of what a topic contains, and of nix only which hosts
@@ -394,7 +397,6 @@ before the copy began.
 | `locket.build.v3` | A derivation | A build's serial, stage and outcome | A period | `nix` |
 | `locket.switch.v4` | A host | A switch's serial, stage and outcome | Forever | `nixos`, `nix-darwin` |
 | `locket.status.v5` | A host | What its kernel runs, and its addresses | Compacted | `kernel` |
-| `locket.diagnostic.v3` | none | A line a component wrote to standard error, and the number of lines dropped before it; the host is the author's | A period | `kernel` |
 | `locket.failure.v1` | A host and its unit | Why a unit failed, how many times since its last event, the last lines it wrote, and the place of its record in the host's journal | A period | `nixos` |
 | `locket.certificate.v4` | A hostname | Its certificate chain | A certificate's lifetime | `edge` on the first edge |
 
@@ -505,7 +507,7 @@ declaration lists for them there; only the command itself, through its kernel's 
 `kernel`, is the operator. Only the command reads the key and decrypts account tokens. Each
 subcommand decrypts only what it uses.
 
-The subcommands are `deploy`, `diff`, `status`, `logs`, `ssh`, `new`, `seal` and `key`.
+The subcommands are `deploy`, `diff`, `status`, `ssh`, `new`, `seal` and `key`.
 The exit code is 0 when converged, 1 on failure, 2 for a usage error, 75 when unfinished and 130
 when interrupted; `ssh` exits with the remote command's status.
 

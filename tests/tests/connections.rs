@@ -17,10 +17,9 @@ use p256::pkcs8::DecodePrivateKey as _;
 use schema::connection::{Connections, Names, ROOT};
 use schema::declaration::Declaration;
 use schema::interface::{filesystem, kernel};
-use schema::kernel::Diagnostic;
 use schema::native::KERNEL;
 use schema::test::GUEST;
-use schema::{Event as _, Hostname, Name, Placement, Principal};
+use schema::{Hostname, Name, Placement, Principal};
 use serde_json::json;
 use tests::guests::probe::bindings::wasi::filesystem::types::ErrorCode as FilesystemError;
 use tests::guests::probe::bindings::wasi::http::types::ErrorCode as HttpError;
@@ -131,11 +130,9 @@ fn a_component_not_connected_for_a_program_does_not_run_it() {
             kernel::PROGRAMS
         );
         let reported = async || {
-            let mut diagnostics = sim.records(&Diagnostic::TOPIC).await.into_iter();
-            diagnostics.find_map(|record| {
-                let line: Diagnostic = schema::decode(&record.value?).ok()?;
-                (line.component == SHELL && line.line.contains(&refused)).then_some(())
-            })
+            let mut lines = sim.lines().into_iter();
+            let said = lines.any(|line| line.component == SHELL && line.line.contains(&refused));
+            said.then_some(())
         };
         sim.until(reported).await;
     });

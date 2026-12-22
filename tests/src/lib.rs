@@ -62,7 +62,7 @@ use parking_lot::{Mutex, MutexGuard};
 use schema::certificate::Certificate;
 use schema::database::{Database as _, Pages, Position, Put, Record, Start, Topic};
 use schema::declaration::{Built, Declaration, Envelope, Platform, Signed};
-use schema::kernel::{Declare, Diagnostic, State, Status};
+use schema::kernel::{Declare, State, Status};
 use schema::nix::{Attempt, Build, Switch};
 use schema::{Event, Hostname, Name, Placement, Principal, Site, TopicName};
 use schema::{Request, native};
@@ -83,7 +83,7 @@ pub use history::History;
 pub use host::Host;
 pub use invariants::Invariant;
 pub use simulation::machine::{FAILURE, Machine, Op};
-pub use simulation::{Dns, Nix, SERVICES, acme, machine, vendors};
+pub use simulation::{Dns, Line, Nix, SERVICES, acme, machine, vendors};
 pub use workload::{Change, Workload};
 
 use crate::faults::{Appender, Counts};
@@ -950,17 +950,16 @@ impl Sim {
         self.observe();
         let applied = self.hosts.applied();
         let mut breaches = invariants::backwards(&applied);
+        let release = simulation::components(self.hosts.release());
+        let release = release.expect("the release is read");
+        breaches.extend(invariants::panicked(self.hosts.lines(), &release));
         let read = async {
-            let diagnostics = self.read(&Diagnostic::TOPIC).await?;
             let switches = self.read(&Switch::TOPIC).await?;
             let certificates = self.read(&Certificate::TOPIC).await?;
-            Some((diagnostics, switches, certificates))
+            Some((switches, certificates))
         };
         match read.await {
-            Some((diagnostics, switches, certificates)) => {
-                let release = simulation::components(self.hosts.release());
-                let release = release.expect("the release is read");
-                breaches.extend(invariants::panicked(&diagnostics, &release));
+            Some((switches, certificates)) => {
                 let activations = self.hosts.activations();
                 let databases = invariants::databases(&applied).into_iter();
                 let skews: BTreeSet<i64> = databases.map(|host| self.hosts.skew(&host)).collect();
@@ -979,8 +978,9 @@ impl Sim {
                 breaches.extend(invariants::authors(&certificates));
             }
             None => eprintln!(
-                "note: the database does not answer, so only `{:?}` is checked",
-                Invariant::SerialsRise
+                "note: the database does not answer, so only `{:?}` and `{:?}` are checked",
+                Invariant::SerialsRise,
+                Invariant::Unpanicked
             ),
         }
         let breaches: Vec<String> = (breaches.iter())
@@ -1539,6 +1539,11 @@ impl Sim {
             (attempt.serial == serial && attempt.ended).then_some(event)
         })
         .await
+    }
+
+    /// Returns every line that the hosts' kernels have output, in order.
+    pub fn lines(&self) -> Vec<Line> {
+        self.hosts.lines()
     }
 
     /// Returns each record of `topic`, in order, with its position, key, writer and time, as the

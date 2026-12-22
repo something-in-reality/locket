@@ -88,6 +88,18 @@ pub enum Applied {
     Lost,
 }
 
+/// A line that a host's kernel output: one that a component of the host wrote, or why an instance
+/// of it ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    /// The host.
+    pub host: Name,
+    /// The component.
+    pub component: Name,
+    /// The line, without its end.
+    pub line: String,
+}
+
 /// The hosts of a simulation, and the services each one connects to.
 pub struct Hosts {
     /// The simulation's directory. Each host's directory is `hosts/<host>` under it.
@@ -107,6 +119,8 @@ pub struct Hosts {
     running: Mutex<BTreeMap<Name, Kernel>>,
     /// What each host's kernel has been seen to apply, in order.
     applied: Mutex<BTreeMap<Name, Vec<Applied>>>,
+    /// Every line the hosts' kernels have output, in order.
+    lines: Arc<Mutex<Vec<Line>>>,
     tasks: Tasks,
     me: Weak<Hosts>,
 }
@@ -222,6 +236,7 @@ impl Hosts {
             machines: Mutex::default(),
             running: Mutex::default(),
             applied: Mutex::default(),
+            lines: Arc::default(),
             tasks: Tasks::default(),
             me: me.clone(),
         });
@@ -352,6 +367,12 @@ impl Hosts {
             .iter()
             .map(|(host, machine)| (host.clone(), machine.activations()));
         activations.collect()
+    }
+
+    /// Returns every line the hosts' kernels have output, in order.
+    #[must_use]
+    pub fn lines(&self) -> Vec<Line> {
+        self.lines.lock().clone()
     }
 
     /// Returns the running kernels, by host.
@@ -523,8 +544,17 @@ impl Hosts {
         fs_err::write(directories.root.join(BOOT_ID), boot_id)?;
         self.nix.root(host, directories.root.clone())?;
         let programs = self.programs(host, &directories.root);
+        let (lines, writer) = (Arc::clone(&self.lines), host.clone());
+        let output = move |component: &Name, line: &str| {
+            lines.lock().push(Line {
+                host: writer.clone(),
+                component: component.clone(),
+                line: line.to_owned(),
+            });
+        };
         let kernel = Kernel::host(credential, endpoint, directories)
             .native(native::DATABASE, Database::new)
+            .output(output)
             .release(&self.release)
             .proc(programs)
             .clock(self.clock.skewed(self.skew(host)))

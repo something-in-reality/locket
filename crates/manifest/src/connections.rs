@@ -27,7 +27,6 @@ const CALLS: [&str; 42] = [
     "edge kernel wasi:sockets/types@0.3.2",
     "kernel database locket:database/read@3.0.0 locket.declaration.v8",
     "kernel database locket:database/read@3.0.0 locket.status.v5",
-    "kernel database locket:database/write@3.0.0 locket.diagnostic.v3",
     "kernel database locket:database/write@3.0.0 locket.status.v5",
     "kernel site wasi:http/handler@0.3.2",
     "nix database locket:database/read@3.0.0 locket.build.v3",

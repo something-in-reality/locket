@@ -1,9 +1,8 @@
 //! The native component `kernel`: the requests it handles, [`Declare`] and [`Declared`], and its
 //! own work with the database. It stores each newer declaration published on the topic of
 //! [`Envelope`], and on a host it publishes the kernel's status, including its endpoint's
-//! addresses, on the topic of [`Status`], and its components' diagnostics on the topic of
-//! [`Diagnostic`]. It reaches the database as any component does, through its connections
-//! ([`Database`]).
+//! addresses, on the topic of [`Status`]. It reaches the database as any component does, through
+//! its connections ([`Database`]).
 
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -13,9 +12,9 @@ use bytes::Bytes;
 use futures::{StreamExt as _, TryStreamExt as _};
 use schema::database::{Database as _, Followed, Position, Record, Start, Table, Topic};
 use schema::declaration::{Envelope, Signed};
-use schema::kernel::{Declare, Declared, Diagnostic, Status, host};
+use schema::kernel::{Declare, Declared, Status, host};
 use schema::{Event as _, Name, Request, Result, native};
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{Notify, watch};
 use tokio::time::MissedTickBehavior;
 
 use crate::inner::{Inner, Stored};
@@ -264,25 +263,6 @@ fn holds(
         .chain(appended)
         .max_by_key(|(position, _)| *position);
     newest.is_some_and(|(_, newest)| newest == status)
-}
-
-/// Publishes each diagnostic received from `lines` on the topic of [`Diagnostic`], as the kernel
-/// `inner`. A diagnostic that fails to publish is lost with the lines lost before it, and the
-/// component's next diagnostic counts them ([`Inner::lose`]).
-pub(crate) async fn publish_diagnostics(
-    inner: Weak<Inner>,
-    mut lines: mpsc::Receiver<Diagnostic>,
-    database: Database,
-) {
-    let diagnostics = Topic::<Diagnostic, Database>::from(database);
-    while let Some(diagnostic) = lines.recv().await {
-        if let Err(error) = diagnostics.publish(&diagnostic).await {
-            tracing::debug!("failed to publish a diagnostic: {error}");
-            if let Some(inner) = inner.upgrade() {
-                inner.lose(&diagnostic.component, diagnostic.lost + 1);
-            }
-        }
-    }
 }
 
 #[cfg(test)]

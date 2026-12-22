@@ -417,7 +417,6 @@ fn the_plan_shows_every_connection_and_each_providers_changes() {
             + topic locket.build.v3: kept 30 days
             + topic locket.certificate.v4: kept 90 days
             + topic locket.declaration.v8: kept forever
-            + topic locket.diagnostic.v3: kept 30 days
             + topic locket.failure.v1: kept 30 days
             + topic locket.status.v5: compacted to the newest event per key
             + topic locket.switch.v4: kept forever

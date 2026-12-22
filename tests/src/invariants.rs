@@ -1,24 +1,25 @@
 //! The rules every simulation keeps, which [`each_seed`](crate::each_seed) checks once a test's
 //! body returns ([`Invariant`]).
 //!
-//! The rules are read from what the simulation recorded: the database's diagnostics, switches and
-//! certificates, as the operator reads them; the activations of each machine; and the serial each
-//! running kernel applies, which the simulation samples as it waits ([`Applied`]).
+//! The rules are read from what the simulation recorded: the lines each kernel output; the
+//! database's switches and certificates, as the operator reads them; the activations of each
+//! machine; and the serial each running kernel applies, which the simulation samples as it waits
+//! ([`Applied`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Duration;
 
 use schema::database::Record;
-use schema::kernel::{Diagnostic, State};
+use schema::kernel::State;
 use schema::nix::{StorePath, Switch};
-use schema::{Name, Principal, Site};
-use simulation::Applied;
+use schema::{Name, Principal};
+use simulation::{Applied, Line};
 
 /// A rule that every simulation keeps, whatever its test does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Invariant {
-    /// No release component panicked: no host's diagnostics contain a release component's panic.
+    /// No release component panicked: no host's kernel output a release component's panic.
     Unpanicked,
     /// A host activates the system of a serial at most once. An activation belongs to the serial
     /// of the host's newest switch event when it happens, by the database's time, so it is checked
@@ -138,22 +139,12 @@ pub(crate) fn databases(applied: &BTreeMap<Name, Vec<Applied>>) -> BTreeSet<Name
     databases.collect()
 }
 
-/// Returns a breach for each line of `diagnostics` in which a component of `release` panicked.
-pub(crate) fn panicked(diagnostics: &[Record], release: &[Name]) -> Vec<Breach> {
-    let lines = diagnostics.iter().filter_map(|record| {
-        let Principal::Component(author) = &record.by else {
-            return None;
-        };
-        let Site::Host(host) = &author.site else {
-            return None;
-        };
-        let line = record.clone().decode::<Diagnostic>().ok()?.value?;
-        Some((host.clone(), line))
-    });
-    let panics = lines
-        .filter(|(_, line)| release.contains(&line.component) && line.line.contains("panicked at"));
-    let breaches = panics.map(|(host, line)| Breach::Panicked {
-        host,
+/// Returns a breach for each of `lines` in which a component of `release` panicked.
+pub(crate) fn panicked(lines: Vec<Line>, release: &[Name]) -> Vec<Breach> {
+    let panics = (lines.into_iter())
+        .filter(|line| release.contains(&line.component) && line.line.contains("panicked at"));
+    let breaches = panics.map(|line| Breach::Panicked {
+        host: line.host,
         component: line.component,
         line: line.line,
     });

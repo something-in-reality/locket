@@ -762,20 +762,19 @@ impl Own {
 
 /// Returns each of locket's own topics. A switch is kept forever, because a host records none after
 /// the one that ended for the newest declaration, however long that declaration runs.
-fn own() -> [Own; 7] {
+fn own() -> [Own; 6] {
     [
         Own::keyless::<Envelope>(Retention::Forever),
         Own::keyed::<nix::Build>(Retention::Period(PERIOD)),
         Own::hosted::<nix::Switch>(Retention::Forever),
         Own::hosted::<crate::kernel::Status>(Retention::Compact),
-        Own::keyless::<crate::kernel::Diagnostic>(Retention::Period(PERIOD)),
         Own::keyed::<crate::certificate::Certificate>(Retention::Period(LIFETIME)),
         Own::keyed::<crate::service::Failure>(Retention::Period(PERIOD)),
     ]
 }
 
 /// Returns each of locket's own topics with its retention.
-pub fn retention() -> [(TopicName, Retention); 7] {
+pub fn retention() -> [(TopicName, Retention); 6] {
     own().map(|own| (own.topic, own.retention))
 }
 
@@ -890,7 +889,7 @@ mod tests {
     use crate::Placement;
     use crate::certificate::Certificate;
     use crate::interface::{self, http::HANDLER as HTTP_HANDLER};
-    use crate::kernel::{Diagnostic, Status};
+    use crate::kernel::Status;
     use crate::native::{DATABASE, KERNEL};
     use crate::nix::{Build, Switch};
     use crate::test::{CLOUD, GUEST, LAPTOP, LOCKET, SITE, built};
@@ -1277,34 +1276,31 @@ mod tests {
             (Status::TOPIC, "not a name"),
             (Build::TOPIC, "cloud"),
             (Certificate::TOPIC, "Not a hostname"),
-            (Diagnostic::TOPIC, "cloud"),
-            (Diagnostic::TOPIC, ""),
+            (Envelope::TOPIC, "cloud"),
+            (Envelope::TOPIC, ""),
         ] {
             assert!(
                 !takes(&kernel(&CLOUD), &topic, &put(Some(key), None)),
                 "`{key}` of `{topic}`"
             );
         }
-        assert!(takes(&kernel(&CLOUD), &Diagnostic::TOPIC, &put(None, None)));
+        assert!(takes(&kernel(&CLOUD), &Envelope::TOPIC, &put(None, None)));
     }
 
     #[test]
     fn a_put_whose_value_is_not_its_keys_event_is_written_by_nobody() {
         let declaration = crate::test::declaration();
         let guest = crate::encode(&crate::test::status(&declaration, &GUEST));
-        let line = crate::encode(&Diagnostic {
-            component: SITE,
-            line: String::from("a line"),
-            lost: 0,
-        });
+        let Signed { envelope, .. } = Envelope::seal(&declaration, &canonical());
+        let envelope = crate::encode(&envelope);
         for principal in [kernel(&GUEST), Principal::Operator] {
             let honest = put(Some("guest"), Some(guest.clone()));
             assert!(takes(&principal, &Status::TOPIC, &honest), "{principal}");
             for (topic, refused) in [
                 (Status::TOPIC, put(Some("cloud"), Some(guest.clone()))),
                 (Status::TOPIC, put(Some("guest"), Some(vec![0xff]))),
-                (Status::TOPIC, put(Some("guest"), Some(line.clone()))),
-                (Diagnostic::TOPIC, put(Some("guest"), Some(line.clone()))),
+                (Status::TOPIC, put(Some("guest"), Some(envelope.clone()))),
+                (Envelope::TOPIC, put(Some("guest"), Some(envelope.clone()))),
             ] {
                 assert!(
                     !takes(&principal, &topic, &refused),
@@ -1313,8 +1309,8 @@ mod tests {
                 );
             }
         }
-        let published = put(None, Some(line));
-        assert!(takes(&kernel(&GUEST), &Diagnostic::TOPIC, &published));
+        let published = put(None, Some(envelope));
+        assert!(takes(&Principal::Operator, &Envelope::TOPIC, &published));
     }
 
     #[test]

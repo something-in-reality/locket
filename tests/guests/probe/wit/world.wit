@@ -46,8 +46,9 @@ interface probe {
     /// `wasi:sockets/ip-name-lookup`'s `resolve-addresses` of `name`: each address, as text.
     resolve: async func(name: string) -> result<result<list<string>, lookup-error>, error>;
 
-    /// Writes each of `lines` to standard error, as a line of its own.
-    write-stderr: async func(lines: list<string>) -> result<_, error>;
+    /// Writes each of `output` to standard output, then each of `error` to standard error, as lines
+    /// of their own.
+    print: async func(output: list<string>, error: list<string>) -> result<_, error>;
 
     /// `wasi:config/store`'s `get-all`.
     settings: async func() -> result<result<list<tuple<string, string>>, config-error>, error>;

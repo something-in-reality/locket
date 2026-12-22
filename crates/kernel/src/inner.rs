@@ -19,10 +19,10 @@ use identity::{Credential, EndpointId, Host, Id, Locket, RelayUrl, Seed};
 use parking_lot::Mutex;
 use schema::declaration::{Declaration, Envelope, Signed, Source, Unopened};
 use schema::interface::http::{CLIENT as HTTP_CLIENT, HANDLER as HTTP_HANDLER};
-use schema::kernel::{Diagnostic, Ended, State, Status};
+use schema::kernel::{Ended, State, Status};
 use schema::native;
 use schema::{Error, Interface, Name, OPERATOR, Placement, Principal, Result, Site};
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{Notify, watch};
 
 use crate::assignment::{Assignment, At};
 use crate::clock::Clock;
@@ -32,14 +32,11 @@ use crate::read::Reads;
 use crate::refused::{self, Refused};
 use crate::sockets::Network;
 use crate::wire::{self, Head};
-use crate::{Builder, Directories, Message, Proc, web};
+use crate::{Builder, Directories, Message, Output, Proc, web};
 
 /// A message whose value is the postcard encoding of the tuple of its values.
 type Raw = Message<Vec<u8>>;
 
-/// The maximum number of diagnostics a kernel buffers while publishing them. Any further line is
-/// lost and counted in the component's next diagnostic.
-const DIAGNOSTICS: usize = 256;
 
 /// The identity of a kernel: the site its components act at, and the seeds of their keys. A
 /// host's kernel uses its host's credential; the operator's kernel uses the locket's key, and the
@@ -211,12 +208,8 @@ pub(crate) struct Inner {
     pub(crate) ordered: bool,
     /// Notified at each change to what the kernel runs.
     pub(crate) changed: Arc<Notify>,
-    /// On a host's kernel, receives each line the components write to standard error, and the
-    /// reason each of their instances ends, while it buffers fewer than [`DIAGNOSTICS`]. `None`
-    /// on the operator's kernel, which writes them to this process's standard error.
-    diagnostics: Option<mpsc::Sender<Diagnostic>>,
-    /// For each component, the number of lines lost since its last accepted line.
-    lost: Mutex<BTreeMap<Name, u64>>,
+    /// Takes each line the components write, and why each of their instances ends.
+    pub(crate) output: Output,
     /// Whether the kernel has stopped, after which it runs and delivers nothing.
     stopped: AtomicBool,
 }
@@ -232,15 +225,14 @@ impl fmt::Debug for Inner {
 
 impl Inner {
     /// Starts the kernel configured by `builder`: starts its native components, applies its stored
-    /// declaration, and runs the components that declaration assigns to it. Returns the kernel
-    /// and, on a host, the receiver of its diagnostics.
+    /// declaration, and runs the components that declaration assigns to it.
     ///
     /// # Errors
     ///
     /// Returns an error if the kernel's state directory cannot be created.
     pub(crate) async fn start(
         builder: Builder,
-    ) -> std::result::Result<(Arc<Inner>, Option<mpsc::Receiver<Diagnostic>>), crate::Error> {
+    ) -> std::result::Result<Arc<Inner>, crate::Error> {
         let Builder {
             identity,
             operator,
@@ -252,6 +244,7 @@ impl Inner {
             seed,
             network,
             reads,
+            output,
             ordered,
             natives,
         } = builder;
@@ -259,9 +252,6 @@ impl Inner {
         std::fs::create_dir_all(state.join(native::KERNEL.as_str()))
             .map_err(crate::Error::State)?;
         let assignment = operator.map(Assignment::new);
-        let (diagnostics, published) = (identity.host())
-            .map(|_| mpsc::channel(DIAGNOSTICS))
-            .unzip();
         let applied = watch::Sender::new(None);
         let inner = Arc::new_cyclic(|me: &Weak<Inner>| {
             let natives = natives.into_iter().map(|(name, new)| {
@@ -290,8 +280,7 @@ impl Inner {
                 reads,
                 ordered,
                 changed: Arc::default(),
-                diagnostics,
-                lost: Mutex::default(),
+                output,
                 stopped: AtomicBool::new(false),
             }
         });
@@ -302,33 +291,7 @@ impl Inner {
             }
         }
         inner.run(inner.assignment());
-        Ok((inner, published))
-    }
-
-    /// Records `line`, which the component `component` wrote to standard error or which describes
-    /// why its instance ended. On a host's kernel, it is a diagnostic that includes the number of
-    /// the component's lines lost before it; if the kernel already buffers [`DIAGNOSTICS`], the
-    /// line is lost and counted. The operator's kernel writes it to this process's standard error.
-    pub(crate) fn diagnostic(&self, component: &Name, line: &str) {
-        let Some(diagnostics) = &self.diagnostics else {
-            eprintln!("{}/{component}: {line}", self.identity.name());
-            return;
-        };
-        let mut lost = self.lost.lock();
-        let diagnostic = Diagnostic {
-            component: component.clone(),
-            line: line.to_owned(),
-            lost: lost.remove(component).unwrap_or(0),
-        };
-        if let Err(mpsc::error::TrySendError::Full(diagnostic)) = diagnostics.try_send(diagnostic) {
-            lost.insert(component.clone(), diagnostic.lost + 1);
-        }
-    }
-
-    /// Counts `lines` more lines of the component `component` as lost, which its next diagnostic
-    /// reports.
-    pub(crate) fn lose(&self, component: &Name, lines: u64) {
-        *self.lost.lock().entry(component.clone()).or_default() += lines;
+        Ok(inner)
     }
 
     /// Returns the declarations stored in the kernel's state directory, or none if it stores
@@ -1026,23 +989,5 @@ mod tests {
             .deliver(Principal::Operator, head, Raw::from(Vec::new()))
             .await;
         assert_matches!(answered, Err(Error::Retry(_)));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_diagnostic_that_fails_to_publish_is_counted_as_lost() {
-        let directory = tempfile::tempdir().expect("a directory");
-        let kernel = operator(&directory).await;
-        let (lines, received) = mpsc::channel(1);
-        let line = Diagnostic {
-            component: SITE,
-            line: "a line".to_owned(),
-            lost: 2,
-        };
-        lines.send(line).await.expect("the channel is open");
-        drop(lines);
-        let inner = Arc::downgrade(&kernel.inner);
-        let database = kernel.database(&native::KERNEL);
-        crate::own::publish_diagnostics(inner, received, database).await;
-        assert_eq!(kernel.inner.lost.lock().get(&SITE), Some(&3));
     }
 }

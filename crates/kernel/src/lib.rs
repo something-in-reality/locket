@@ -29,11 +29,12 @@
 //! newer declaration whose format it cannot read beside the one it applies, and reports itself
 //! failed until a newer system replaces it; it decides who the kernel admits. A host's kernel ([`Kernel::host`]) also derives what it runs from that
 //! declaration: the components it assigns to the host, each acting as itself there. It publishes
-//! its status and its components' diagnostics. The operator's kernel ([`Kernel::operator`]) runs
+//! its status. The operator's kernel ([`Kernel::operator`]) runs
 //! the components the command runs and its own component, `kernel`, which is the operator; every
 //! other acts as itself at the operator's site. It sends a request to any other component to the
-//! host the declaration places that on.
-//! It writes its components' standard error to this process's standard error.
+//! host the declaration places that on. What a component writes to its standard output and error,
+//! and why an instance ended, go to this process's standard error, one line each
+//! ([`Builder::output`]).
 //!
 //! # Linking a component
 //!
@@ -103,7 +104,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -319,6 +320,8 @@ pub struct Builder {
     network: Option<Arc<dyn Network>>,
     /// What each [`Read`] of a component is passed to ([`Builder::reads`]).
     reads: Option<read::Reads>,
+    /// Takes each line the components write.
+    output: Output,
     /// Whether the kernel's work runs in the order its runtime polls each task
     /// ([`Builder::ordered`]).
     ordered: bool,
@@ -357,6 +360,7 @@ impl Builder {
             seed: system_seed(),
             network: None,
             reads: None,
+            output: Arc::new(print),
             ordered: false,
             natives: BTreeMap::new(),
         }
@@ -420,6 +424,16 @@ impl Builder {
         }
     }
 
+    /// Gives each line that a component writes to its standard output or error, and why each of its
+    /// instances ended, to `output` with the component's name, instead of to this process's
+    /// standard error as `<component>: <line>`.
+    pub fn output(self, output: impl Fn(&Name, &str) + Send + Sync + 'static) -> Builder {
+        Builder {
+            output: Arc::new(output),
+            ..self
+        }
+    }
+
     /// Runs the kernel's work in the order its runtime polls each task, as a simulation on a
     /// single-threaded runtime needs: each file operation of a guest runs in place, and a guest
     /// continues past each epoch without yielding, so no thread and no operating system timer
@@ -457,7 +471,7 @@ impl Builder {
     /// Panics outside a tokio runtime.
     pub async fn start(self) -> std::result::Result<Kernel, Error> {
         engine::create().map_err(Error::Engine)?;
-        let (inner, diagnostics) = Inner::start(self).await?;
+        let inner = Inner::start(self).await?;
         let weak = Arc::downgrade(&inner);
         let database = Database::new(&inner, &schema::native::KERNEL);
         let mut tasks = vec![
@@ -468,21 +482,25 @@ impl Builder {
                 inner.watch_stored(),
             )),
         ];
-        // A host's kernel publishes its status and its components' diagnostics.
-        if let Some(diagnostics) = diagnostics {
-            tasks.push(tokio::spawn(own::publish_status(
-                weak.clone(),
-                inner.changed.clone(),
-                database.clone(),
-            )));
-            let published = own::publish_diagnostics(weak, diagnostics, database);
-            tasks.push(tokio::spawn(published));
+        // A host's kernel publishes its status.
+        if inner.identity.host().is_some() {
+            let changed = inner.changed.clone();
+            tasks.push(tokio::spawn(own::publish_status(weak, changed, database)));
         }
         Ok(Kernel {
             inner,
             _tasks: tasks.into_iter().map(AbortOnDropHandle::new).collect(),
         })
     }
+}
+
+/// Takes each line that a component writes.
+type Output = Arc<dyn Fn(&Name, &str) + Send + Sync>;
+
+/// Writes `line`, which `component` wrote, to this process's standard error, whole. A line that
+/// cannot be written is lost: no component waits or fails for its output.
+fn print(component: &Name, line: &str) {
+    drop(io::stderr().write_all(format!("{component}: {line}\n").as_bytes()));
 }
 
 /// Returns a seed taken from the operating system's randomness.
