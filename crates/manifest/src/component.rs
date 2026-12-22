@@ -467,7 +467,10 @@ fn memory<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
     let text = String::deserialize(deserializer)?;
     match text.parse::<ByteSize>() {
         Ok(size) => Ok(size.as_u64()),
-        Err(_) => Err(de::Error::custom(ParseError::new("size, as `64 MiB`", text))),
+        Err(_) => Err(de::Error::custom(ParseError::new(
+            "size, as `64 MiB`",
+            text,
+        ))),
     }
 }
 

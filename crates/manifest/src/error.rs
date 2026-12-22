@@ -273,7 +273,8 @@ impl Error {
             }
             Error::Uncreated { guest, mac } => Some(format!(
                 "create `{guest}` first: on `{mac}`, run `locket key credential {guest} \
-                 /run/secrets/{guest}.cred`, then switch `{mac}`"
+                 <directory>`, install its `locket.cred` at `/run/secrets/{guest}.cred`, then \
+                 switch `{mac}`"
             )),
             Error::Handler(_) => Some("send requests through `wasi:http/client`".to_owned()),
             _ => None,

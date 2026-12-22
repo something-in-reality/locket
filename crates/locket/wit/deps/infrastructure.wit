@@ -1,4 +1,4 @@
-package locket:infrastructure@4.0.0;
+package locket:infrastructure@3.0.0;
 
 /// The values of the package's interfaces. A component that exports one of them reuses the types
 /// `schema` generates from this interface, through the `with` option of its bindings.

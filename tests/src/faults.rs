@@ -15,7 +15,7 @@ use parking_lot::Mutex;
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use schema::database::{Database as _, Put, Record};
-use schema::{Name, OPERATOR, Caller, TopicName};
+use schema::{Caller, Name, OPERATOR, TopicName};
 use simulation::Hosts;
 use tokio_util::task::AbortOnDropHandle;
 

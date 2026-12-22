@@ -33,7 +33,7 @@ pub(crate) mod bindings {
             package locket:schema;
 
             world values {
-                import locket:infrastructure/types@4.0.0;
+                import locket:infrastructure/types@3.0.0;
                 import locket:kernel/host@3.0.0;
             }
         "#,

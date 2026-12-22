@@ -13,7 +13,7 @@ use std::time::Duration;
 use schema::database::Record;
 use schema::kernel::State;
 use schema::nix::{StorePath, Switch};
-use schema::{Name, Caller};
+use schema::{Caller, Name};
 use simulation::{Applied, Line};
 
 /// A rule that every simulation keeps, whatever its test does.

@@ -1079,8 +1079,11 @@ mod tests {
 
     #[test]
     fn each_component_the_file_places_is_on_a_host_of_the_files() {
+        /// Places a component on a host.
+        type Place = fn(&mut Locket, Name);
+
         let studio = Name::from_static("studio");
-        let place: [(Name, fn(&mut Locket, Name)); 4] = [
+        let place: [(Name, Place); 4] = [
             (Name::from_static("builder"), |locket, host| {
                 locket.builder = Some(host);
             }),

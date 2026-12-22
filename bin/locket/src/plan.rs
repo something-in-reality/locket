@@ -16,7 +16,7 @@ use bytes::Bytes;
 use futures::stream::BoxStream;
 use identity::{Root, Seed};
 use kernel::{Kernel, Message};
-use manifest::{Account, Note};
+use manifest::{Account, Declared, Note};
 use schema::Request;
 use schema::connection::{Connections, Names, ROOT};
 use schema::declaration::{Built, Component, Declaration, Forward, Host, Platform, Source};
@@ -148,6 +148,24 @@ impl Providers<'_> {
         configured
             .map(|(asked, resources)| (asked, kind(resources)))
             .collect()
+    }
+
+    /// Returns `declared` as a declaration of serial 0, completed with the access that each
+    /// bucket's provider returns for its writers, and each account whose provider returned an
+    /// error, with the error.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Refusal::Manifest`] if the access does not complete the declaration.
+    pub(crate) async fn declaration(
+        &self,
+        root: &Seed<Root>,
+        declared: &Declared,
+    ) -> Result<(Declaration, Vec<(Account, schema::Error)>), Refusal> {
+        let configured = self.configured(&BUCKET, &declared.buckets);
+        let (accessed, unaccessed) = self.access(&configured).await;
+        let declaration = declared.declaration(root, &accessed);
+        Ok((declaration.map_err(Refusal::Manifest)?, unaccessed))
     }
 
     /// Returns the access each bucket's writer needs, for each account in `buckets` that
@@ -370,11 +388,10 @@ impl Plan {
             .plan(Providers::of(ready, Configured::Records))
             .await;
         let configured = providers.configured(&BUCKET, &declared.buckets);
-        let (accessed, unaccessed) = providers.access(&configured).await;
         let buckets = providers
             .plan(Providers::of(configured, Configured::Buckets))
             .await;
-        let mut declaration = (declared.declaration(root, &accessed)).map_err(Refusal::Manifest)?;
+        let (mut declaration, unaccessed) = providers.declaration(root, declared).await?;
         declaration.serial = (observed.declaration()).map_or(1, |running| running.serial + 1);
         let accounted = accounts(providers.command, providers.accounts, &ACCOUNT);
         let accounted = accounted

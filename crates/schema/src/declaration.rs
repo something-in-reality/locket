@@ -511,7 +511,7 @@ pub enum Source {
 }
 
 /// A component's world: the interfaces it imports and exports, each as named in WIT with its
-/// version, such as `wasi:http/handler@0.3.2` or `locket:database/database@2.0.0`.
+/// version, such as `wasi:http/handler@0.3.2` or `locket:database/read@3.0.0`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct World {
     /// The imported interfaces.

@@ -6,5 +6,5 @@ world github {
     import wasi:http/client@0.3.2;
     import wasi:config/store@0.2.0-rc.1;
 
-    export locket:infrastructure/account@4.0.0;
+    export locket:infrastructure/account@3.0.0;
 }

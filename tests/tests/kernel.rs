@@ -2,7 +2,7 @@
 //! that fails is restarted, and a host runs exactly what the newest signed declaration specifies.
 
 use std::assert_matches;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -21,8 +21,8 @@ use tests::guests::probe::{Fold, Print};
 use tests::guests::prover::bindings::verify::prover::prover::{Proof, Workload};
 use tests::guests::prover::{Check, Prove};
 use tests::{
-    Exit, HOSTS, PLAIN, Sim, VM, app, deploy, each_seed, guested, host, kernel, locket, placed,
-    probed, probing, with_apps,
+    Exit, HOSTS, KeyAction, PLAIN, Sim, VM, Verb, app, deploy, each_seed, guested, host, kernel, locket,
+    placed, probed, probing, with_apps,
 };
 use tokio::time::timeout;
 
@@ -40,6 +40,13 @@ fn proving() -> Locket {
 /// The component's directory, below a host's state directory, where the guest `run` appends a
 /// line on each run and reads how to exit, as defined in `tests/guests/run`.
 const RUN: &str = "run";
+
+/// The component that switches a NixOS host.
+const NIXOS: Name = Name::from_static("nixos");
+
+/// The assertion message that the guest `prover`'s `check` writes to standard error when it traps
+/// on a proof with no digest, as defined in `tests/guests/prover`.
+const TRAPPED: &str = "a proof has a digest";
 
 /// The maximum number of bytes in a stream chunk, as the guests read them.
 const CHUNK: usize = 64 << 10;
@@ -488,13 +495,52 @@ fn a_host_starts_from_its_stored_declaration_without_the_database() {
 }
 
 #[test]
+fn a_host_starts_alone_from_the_first_files_that_the_command_writes_for_it() {
+    each_seed(async || {
+        let sim = Sim::builder(locket()).undeclared().start().await;
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let written = async |host: &Name| {
+            let directory = directory.path().join(host.as_str());
+            let credential = Verb::Key {
+                action: KeyAction::Credential {
+                    host: host.clone(),
+                    directory: directory.clone(),
+                },
+            };
+            let ran = sim.run(credential).await;
+            assert_matches!(ran.exit, Ok(Exit::Converged), "{}", ran.text);
+            ["locket.cred", "declarations"].map(|file| {
+                std::fs::read(directory.join(file)).expect("the file is written")
+            })
+        };
+        let [credential, declarations] = written(&CLOUD).await;
+        let minted = locket().credential(&schema::test::root(sim.seed()), &CLOUD);
+        assert!(credential == *minted.to_bytes(), "another credential");
+        assert!(written(&GUEST).await[1] == declarations, "another declaration");
+        for host in [&GUEST, &CLOUD] {
+            sim.host(host).stop().await;
+        }
+        let cloud = sim.host(&CLOUD);
+        let stored = cloud.directories().state.join(KERNEL.as_str());
+        std::fs::write(stored.join("declarations"), declarations).expect("installed");
+        cloud.start().await;
+        assert_eq!(cloud.serial(), Some(1));
+        let nixos = Placement {
+            component: NIXOS,
+            site: Site::Host(CLOUD),
+        };
+        sim.state(&nixos, |state| *state == State::Running).await;
+    });
+}
+
+#[test]
 fn a_host_whose_stored_declaration_does_not_decode_starts_without_one_until_it_is_handed_one() {
     each_seed(async || {
         let sim = Sim::new(locket()).await;
         let guest = sim.host(&GUEST);
         guest.stop().await;
         let stored = guest.directories().state.join(KERNEL.as_str());
-        std::fs::write(stored.join("declaration"), b"no declaration").expect("written");
+        std::fs::write(stored.join("declarations"), b"no declaration").expect("written");
         guest.start().await;
         assert_eq!(guest.serial(), None);
         sim.deploy().await;

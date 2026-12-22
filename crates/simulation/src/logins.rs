@@ -62,7 +62,9 @@ impl Login {
     fn service(words: &[&str]) -> Option<Login> {
         let end = words.iter().position(|word| *word == "--")?;
         let (options, program) = (&words[..end], &words[end + 1..]);
-        let user = options.iter().find_map(|word| word.strip_prefix("--uid="))?;
+        let user = options
+            .iter()
+            .find_map(|word| word.strip_prefix("--uid="))?;
         let program = match program {
             ["/bin/sh", "-c", _] => "",
             ["/bin/sh", "-c", _, "sh", program] => program,
@@ -121,7 +123,8 @@ impl Login {
                 mut sizes,
                 mut input,
             } = screen;
-            let sized = |Size { columns, rows }| Bytes::from(format!("{prompt} {columns}x{rows}$ "));
+            let sized =
+                |Size { columns, rows }| Bytes::from(format!("{prompt} {columns}x{rows}$ "));
             let mut next = Some(sized(size));
             while let Some(written) = next {
                 if shown.send(Ok(written)).is_err() {
@@ -133,7 +136,7 @@ impl Login {
                         let status = std::str::from_utf8(&typed).ok();
                         let status = status.and_then(|line| line.strip_prefix("exit "));
                         if let Some(status) = status.and_then(|status| status.trim().parse().ok()) {
-                            drop(exited.send(Exit::Exited(status)));
+                            exited.send(Exit::Exited(status)).ok();
                             return Ok(());
                         }
                         Some(typed)
@@ -142,7 +145,7 @@ impl Login {
                 };
             }
             // SIGHUP.
-            drop(exited.send(Exit::Signaled(1)));
+            exited.send(Exit::Signaled(1)).ok();
             Ok(())
         });
         let output = stream::unfold(output, |mut output| async move {

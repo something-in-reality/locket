@@ -3,7 +3,6 @@
 //! topic says; a file is read by its event, and verified against its hash.
 
 use std::assert_matches;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,13 +16,13 @@ use schema::certificate::Certificate;
 use schema::database::{
     Conflict, Database as _, Expected, File, Hash, Pages, Position, Put, Record, Start, Table,
 };
-use schema::declaration::{Envelope, Platform};
+use schema::declaration::Envelope;
 use schema::interface::database::{READ, WRITE};
 use schema::kernel::{Status, host as reported};
 use schema::native;
 use schema::nix::{Build, BuildError, BuildStage, Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, HOSTNAME};
-use schema::{Error, Event as _, Interface, Name, OPERATOR, Placement, Caller, Site, TopicName};
+use schema::{Caller, Error, Event as _, Interface, Name, OPERATOR, Placement, Site, TopicName};
 use tests::guests::probe::bindings::test::probe::probe as guest;
 use tests::guests::probe::{Append, File as ReadFile};
 use tests::{Reached, Sim, app, each_seed, host, kernel, locket, placed, probing, with_apps};
@@ -561,10 +560,6 @@ fn a_waiting_read_is_refused_once_its_connection_is_withdrawn() {
         let mut pages = pages(&sim.component(&reader).database(), Start::All);
         assert_matches!(pages.next().await, Ok(page) if page.last);
         sim.lock("reader", "github:test/unread");
-        sim.configure(|locket| {
-            let app = locket.apps.get_mut("reader").expect("the app");
-            app.connect.clear();
-        });
         let refused = async {
             loop {
                 if let Err(error) = pages.next().await {

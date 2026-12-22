@@ -301,8 +301,7 @@ impl Change {
         &self,
         running: Option<&Declaration>,
     ) -> BTreeMap<Name, Option<[(StorePath, Boot); 2]>> {
-        let locket = &self.directory.files.locket.name;
-        let evaluated = self.printed.hosts.get(locket).into_iter().flatten();
+        let evaluated = self.printed.hosts.iter();
         let linux = evaluated.filter(|(_, host)| Class::from(host.platform) == Class::Nixos);
         let replaced = linux.filter_map(|(name, host)| {
             let old = running.and_then(|running| running.hosts.get(name)?.system.as_ref());

@@ -184,7 +184,11 @@ impl Login {
             let process = proc.spawn(command).map_err(Refused::Unstarted)?;
             let typing = AbortOnDropHandle::new(tokio::spawn(typed(input, process.stdin)));
             let status = process.status.inspect(move |_| drop(typing));
-            (chunks(process.stdout), chunks(process.stderr), status.boxed())
+            (
+                chunks(process.stdout),
+                chunks(process.stderr),
+                status.boxed(),
+            )
         };
         let exit = status.map(|exit| match exit {
             Ok(exit) => Ok(Bytes::from(schema::encode(&exit))),
