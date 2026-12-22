@@ -11,10 +11,13 @@ use crate::admit::Invalid;
 /// Why the database did not perform an operation.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
-    /// The database is not open: the declaration places it on another host, or it is starting, or
-    /// failed to open, which its state says.
+    /// The database is not open: the declaration places it on another host, or it is starting.
     #[error("the database is not open here")]
     Closed,
+    /// The directory did not open, for this reason. Every caller is told it, because no status is
+    /// published while the database is closed.
+    #[error("the database did not open: {0}")]
+    Unopened(String),
     /// The topic is not the caller's ([`owns`](schema::declaration::Declaration::owns)).
     #[error("`{topic}` is not a topic of {by}")]
     Foreign {
@@ -76,10 +79,16 @@ pub(crate) enum Unreadable {
     #[error("the database's format is {0}, which this version does not read")]
     Format(u32),
     /// The directory holds the files of events and no file `events`, as an incomplete copy does.
-    #[error("the database's files are here, and its events are missing")]
+    #[error(
+        "the database's files are here, and its events are missing; stop the service `locket`, \
+         restore the whole directory from this host's backup, and start it again"
+    )]
     Missing,
     /// The file `events` is damaged before its last frame, where no power cut reaches.
-    #[error("the database's events are damaged at byte {0}")]
+    #[error(
+        "the database's events are damaged at byte {0}; stop the service `locket`, restore the \
+         directory from this host's backup, and start it again"
+    )]
     Damaged(u64),
 }
 
@@ -88,7 +97,7 @@ impl Transient for Error {
     /// may be sent again where its writer's failure was transient.
     fn is_transient(&self) -> bool {
         match self {
-            Error::Closed | Error::Io(_) => true,
+            Error::Closed | Error::Unopened(_) | Error::Io(_) => true,
             Error::Incomplete(error) => error.is_transient(),
             Error::Foreign { .. }
             | Error::Invalid(_)

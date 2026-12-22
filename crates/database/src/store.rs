@@ -654,21 +654,37 @@ fn read(file: fs::File) -> Result<State, Error> {
 }
 
 /// Writes the file `events` in `directory`, with `head` and `batches`, in place of the one there if
-/// there is one, and returns its state.
+/// there is one, and returns its state. Leaves nothing of a file that it cannot finish, which on a
+/// full disk is all the room there was.
 ///
 /// # Errors
 ///
-/// Returns the first error of `batches`, and the disk's.
+/// Returns the errors of [`fill`], and the disk's.
 fn write(
     directory: &Path,
     head: Head,
     batches: impl Iterator<Item = Result<Batch, Error>>,
 ) -> Result<State, Error> {
     let path = directory.join("events.new");
+    let state = fill(&path, head, batches).inspect_err(|_| drop(fs::remove_file(&path)))?;
+    disk::rename(&path, &directory.join("events"))?;
+    Ok(state)
+}
+
+/// Writes `head` and `batches` to the file `path`, and returns its state once the disk holds it.
+///
+/// # Errors
+///
+/// Returns the first error of `batches`, and the disk's.
+fn fill(
+    path: &Path,
+    head: Head,
+    batches: impl Iterator<Item = Result<Batch, Error>>,
+) -> Result<State, Error> {
     let file = (fs::OpenOptions::new().read(true).write(true))
         .create(true)
         .truncate(true)
-        .open(&path)?;
+        .open(path)?;
     let mut writer = BufWriter::with_capacity(1 << 20, file.try_clone()?);
     let head_frame = frame(&head);
     writer.write_all(&head_frame)?;
@@ -681,7 +697,6 @@ fn write(
     }
     writer.flush()?;
     disk::sync(&state.file)?;
-    disk::rename(&path, &directory.join("events"))?;
     Ok(state)
 }
 
@@ -903,6 +918,7 @@ mod tests {
             assert_matches!(append(&store, vec![note("a", [4])]), Err(Error::Io(_)));
             cut::fail(step);
             assert_matches!(append(&store, vec![note("a", [5])]), Err(Error::Io(_)));
+            assert!(!directory.path().join("events.new").exists(), "{step}");
             cut::succeed();
             assert_matches!(append(&store, vec![note("a", [6])]), Ok(Ok(_)));
             let mut expected: Vec<Vec<u8>> = (0..4).map(|value| vec![value]).collect();

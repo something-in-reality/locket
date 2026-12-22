@@ -19,11 +19,13 @@
 //! every event acknowledged before it began, and the files of those events. That copy is the backup,
 //! and is restored as the directory of a lost database.
 //!
-//! Where the directory cannot be opened, the component's state says why, every call is answered
-//! `retry`, and it is opened again after a wait.
+//! Where the directory cannot be opened, the log, the component's state and the `retry` that
+//! answers every call say why, and it is opened again after a wait. Where the disk takes no event,
+//! as a full one does, the log says so once until it takes one, and events are read as before.
 
 use std::fmt;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
 
@@ -85,6 +87,8 @@ struct Shared {
     /// The directory, while it is open.
     open: watch::Sender<Option<Arc<Open>>>,
     state: watch::Sender<State>,
+    /// Whether the disk failed the last append.
+    failed: AtomicBool,
 }
 
 /// The database's directory, opened.
@@ -119,6 +123,7 @@ impl Database {
             kernel,
             open: watch::Sender::new(None),
             state: watch::Sender::new(State::Loading),
+            failed: AtomicBool::new(false),
         });
         let keeping = tokio::spawn(keep(Arc::downgrade(&shared)));
         Database {
@@ -170,8 +175,9 @@ impl Shared {
             let Append { topic, puts, cause } = schema::decode(&message.value)?;
             let puts = filed(puts, message.streams)?;
             let topic = self.owned(&by, &topic)?;
-            let appended = self.append(by, &topic, puts, cause).await?;
-            Ok(Message::from(schema::encode(&appended)))
+            let appended = self.append(by, &topic, puts, cause).await;
+            self.appended(&appended);
+            Ok(Message::from(schema::encode(&appended?)))
         } else if is::<Next>(&interface, &function) {
             let Next { topic, key, start } = schema::decode(&message.value)?;
             let topic = self.owned(&by, &topic)?;
@@ -215,9 +221,39 @@ impl Shared {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Closed`] if it is not.
+    /// Returns the error of [`Shared::closed`] if it is not.
     fn open(&self) -> Result<Arc<Open>, Error> {
-        self.open.borrow().clone().ok_or(Error::Closed)
+        self.open.borrow().clone().ok_or_else(|| self.closed())
+    }
+
+    /// Returns why the directory is not open: [`Error::Unopened`] if it did not open, and
+    /// [`Error::Closed`] otherwise.
+    fn closed(&self) -> Error {
+        match &*self.state.borrow() {
+            State::Restarting(Ended::State(report)) => Error::Unopened(report.clone()),
+            _ => Error::Closed,
+        }
+    }
+
+    /// Logs that the disk failed an append, once until an append succeeds. The writers try again
+    /// without a word, and the status that would say so is an event too.
+    fn appended(&self, appended: &Result<Appended, Error>) {
+        match appended {
+            Ok(_) => self.failed.store(false, Ordering::Relaxed),
+            Err(error @ Error::Io(_)) => {
+                if !self.failed.swap(true, Ordering::Relaxed) {
+                    let report = self.report(error);
+                    tracing::warn!("{report}; no event is kept until the disk takes one");
+                }
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// Returns `error` and its sources on one line, after the directory.
+    fn report(&self, error: &Error) -> String {
+        let directory = self.kernel.directory().display();
+        format!("`{directory}`: {}", schema::Report::new(error))
     }
 
     /// Returns the kernel's time, in milliseconds since the Unix epoch.
@@ -230,8 +266,9 @@ impl Shared {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Closed`], also where the directory closes while the files arrive, and the
-    /// errors of [`admit::append`], [`Files::stage`] and [`Store::append`].
+    /// Returns the errors of [`Shared::open`], [`Error::Closed`] where the directory closes while
+    /// the files arrive, and the errors of [`admit::append`], [`Files::stage`] and
+    /// [`Store::append`].
     async fn append(
         &self,
         by: Caller,
@@ -278,7 +315,8 @@ impl Shared {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Closed`] once the directory is closed, and the errors of [`Store::page`].
+    /// Returns the error of [`Shared::closed`] if the directory is closed, [`Error::Closed`] once
+    /// it closes, and the errors of [`Store::page`].
     async fn next(
         &self,
         topic: &TopicName,
@@ -288,7 +326,8 @@ impl Shared {
         let mut open = self.open.subscribe();
         let mut declarations = self.kernel.declarations();
         declarations.mark_unchanged();
-        let directory = open.borrow_and_update().clone().ok_or(Error::Closed)?;
+        let directory = open.borrow_and_update().clone();
+        let directory = directory.ok_or_else(|| self.closed())?;
         let mut stored = directory.store.stored();
         let waited = tokio::time::sleep(WAIT);
         tokio::pin!(waited);
@@ -315,7 +354,7 @@ impl Shared {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Closed`], [`Error::Fileless`], and the disk's error.
+    /// Returns the errors of [`Shared::open`], [`Error::Fileless`], and the disk's error.
     fn file(&self, topic: &TopicName, position: Position) -> Result<Contents, Error> {
         let open = self.open()?;
         let read = open.store.file(topic, position);
@@ -371,7 +410,7 @@ async fn keep(shared: Weak<Shared>) {
                     }
                 }
                 Err(error) => {
-                    let report = schema::Report::new(&error).to_string();
+                    let report = shared.report(&error);
                     tracing::warn!("{report}");
                     if shared.open.borrow().is_none() {
                         let restarting = State::Restarting(Ended::State(report));
