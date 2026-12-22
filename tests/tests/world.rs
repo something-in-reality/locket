@@ -99,8 +99,11 @@ fn a_component_reads_its_settings_and_the_kernels() {
         ];
         let kernels = kernels.map(|(name, value)| (name.to_owned(), value.to_owned()));
         let settings = sim.operator().call(&probe, Settings).await;
-        let read = settings.map(|settings| settings.map(BTreeMap::from_iter));
-        assert_eq!(read, Ok(Ok(BTreeMap::from(kernels))));
+        let settings = settings.expect("an answer").expect("the settings");
+        let mut read = BTreeMap::from_iter(settings);
+        let state = read.remove("state").expect("its directory");
+        assert!(state.ends_with("/guest/state/probe"), "{state}");
+        assert_eq!(read, BTreeMap::from(kernels));
     });
 }
 

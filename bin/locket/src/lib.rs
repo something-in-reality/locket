@@ -9,9 +9,8 @@
 //! host file installed by its system. Every other command runs in a locket's files: in the
 //! working directory, or the nearest ancestor directory that contains them. `-C` sets the files'
 //! directory, and every command then reads those files. This is how to reach a locket from a
-//! machine that is not a host, or a locket in a chain other than the one this machine belongs to.
+//! machine that is not a host, or a locket other than the one this machine belongs to.
 
-use std::fmt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 

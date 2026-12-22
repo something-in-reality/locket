@@ -1,9 +1,9 @@
-//! The database: a total order of events, stored on one host, with bodies named by their hash. Each event is stamped with its author and the database's time, is
-//! read through a single subscription, and is kept according to its topic's retention; a body is
-//! read through an event that names it, verified against its hash.
+//! The database: a total order of events, stored on one host, with bodies named by their hash. Each
+//! event is stamped with its author and the database's time, is read through a single subscription,
+//! and is kept according to its topic's retention; a body is read through an event that names it,
+//! verified against its hash.
 
 use std::assert_matches;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,21 +17,16 @@ use schema::database::{
     Body, Conflict, Database as _, Expected, Hash, Item, Offset, Put, Record, Start, Subscription,
     Table,
 };
-use schema::declaration::{Envelope, Platform};
+use schema::declaration::Envelope;
 use schema::interface::database::{READ, WRITE};
-use schema::kernel::{Diagnostic, Ended, State, Status};
-use schema::native::{self, KERNEL};
+use schema::kernel::{Diagnostic, Status};
+use schema::native::KERNEL;
 use schema::nix::{Build, BuildError, BuildStage, Stage, Switch, SwitchError};
 use schema::test::{CLOUD, GUEST, HOSTNAME};
-use schema::{
-    Event as _, Hostname, Interface, Name, OPERATOR, Placement, Report, Retention, Site, TopicName,
-};
+use schema::{Event as _, Interface, Name, OPERATOR, Placement, Site, TopicName};
 use tests::guests::probe::bindings::test::probe::probe as guest;
 use tests::guests::probe::{Append, Read};
-use tests::{
-    Exit, Ledger, Reached, SKEW, Sim, Verb, app, each_seed, host, kernel, locket, placed, probing,
-    with_apps,
-};
+use tests::{Reached, Sim, each_seed, kernel, locket, placed, probing, with_apps};
 use tokio_util::task::AbortOnDropHandle;
 
 /// A topic used by the tests. The operator uses every topic, and an app that is connected for this
@@ -586,14 +581,6 @@ fn a_subscription_ends_rejected_once_its_connection_is_withdrawn() {
         let mut items = items.expect("admitted");
         assert_matches!(items.next().await, Some(Ok(Item::Bookmark(_))));
         sim.lock("reader", "github:test/unread");
-        sim.configure(|locket| {
-            locket
-                .apps
-                .get_mut("reader")
-                .expect("the app")
-                .connect
-                .clear()
-        });
         sim.deploy().await;
         let author = schema::Principal::Component(reader);
         assert_matches!(

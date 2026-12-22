@@ -13,7 +13,7 @@ use crate::fixture::Fixture;
 
 /// Each interface that a component on a host calls, as `<caller> <target> <interface>`, with the
 /// topic for an interface of the database.
-const CALLS: [&str; 44] = [
+const CALLS: [&str; 47] = [
     "builder builder locket:nix/peer@4.1.0",
     "builder database locket:database/read@3.0.0 locket.build.v3",
     "builder database locket:database/write@3.0.0 locket.build.v3",
@@ -21,6 +21,7 @@ const CALLS: [&str; 44] = [
     "builder kernel locket:kernel/programs@3.0.0",
     "builder kernel locket:key/derive@1.0.0",
     "builder kernel wasi:filesystem/preopens@0.3.2",
+    "cloudflare edge wasi:http/client@0.3.2",
     "database database locket:database/peer@3.0.0",
     "edge database locket:database/read@3.0.0 locket.certificate.v4",
     "edge database locket:database/write@3.0.0 locket.certificate.v4",
@@ -32,6 +33,8 @@ const CALLS: [&str; 44] = [
     "edge kernel wasi:filesystem/preopens@0.3.2",
     "edge kernel wasi:sockets/ip-name-lookup@0.3.2",
     "edge kernel wasi:sockets/types@0.3.2",
+    "google-cloud edge wasi:http/client@0.3.2",
+    "google-cloud kernel wasi:filesystem/preopens@0.3.2",
     "kernel database locket:database/read@3.0.0 locket.declaration.v8",
     "kernel database locket:database/read@3.0.0 locket.status.v5",
     "kernel database locket:database/write@3.0.0 locket.diagnostic.v3",
