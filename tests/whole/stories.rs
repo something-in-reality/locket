@@ -280,6 +280,56 @@ fn a_host_that_is_cut_off_as_it_switches() {
 }
 
 #[test]
+fn a_system_that_is_tried_is_not_said_to_be_settled() {
+    live(Files::new(), async |life| {
+        // Cut off from the builder, the cloud can only try a system that it has run before.
+        for revision in [1, 4, 1] {
+            life.world
+                .edit(|files| files.host(CLOUD).revision = revision)
+                .await;
+            deploys(life, 0).await?;
+        }
+        life.tell("the cloud is cut off, and boots another Linux kernel");
+        for other in [LAPTOP, VM] {
+            life.world.split(CLOUD, other);
+        }
+        let runs = async |revision| {
+            let seen = life.world.seen(CLOUD).and_then(|seen| seen.runs);
+            (seen == Some(revision)).then_some(())
+        };
+        let broken = |why: String| Broken {
+            guarantee: "a_system_is_settled_once_another_host_has_answered",
+            why,
+        };
+        life.world
+            .edit(|files| files.host(CLOUD).revision = 4)
+            .await;
+        life.deploy(CLOUD, Duration::ZERO).await;
+        let tried = life.until(LONG, async || runs(4).await).await;
+        tried.ok_or_else(|| broken("the cloud does not try its system".to_owned()))?;
+        life.pass(Duration::from_secs(60)).await;
+        // The database is the cloud's own, so it has what the cloud says of itself meanwhile.
+        let events = life.world.events().await.into_iter();
+        let mut system = events.filter(|(_, event)| event.contains("/nixos/cloud/system is "));
+        let says = system
+            .next_back()
+            .map(|(_, event)| event)
+            .unwrap_or_default();
+        if runs(4).await.is_none() || !says.ends_with(" is being made") {
+            return Err(broken(format!("the cloud says {says:?}")));
+        }
+        let undone = life.until(LONG, async || runs(1).await).await;
+        undone.ok_or_else(|| broken("the cloud keeps its new system".to_owned()))?;
+        for other in [LAPTOP, VM] {
+            life.world.heal(CLOUD, other);
+        }
+        life.settle().await;
+        deploys(life, 0).await?;
+        in_the_end(life).await
+    });
+}
+
+#[test]
 fn a_host_that_restarts_alone_keeps_its_system() {
     live(Files::new(), async |life| {
         deploys(life, 0).await?;

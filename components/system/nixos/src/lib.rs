@@ -142,7 +142,8 @@ impl Maker for Nixos<'_> {
 
     /// Returns the files, the confirmation of the boot, the apps, and then the switch, so that a
     /// system starts with what it needs. What continues a trial comes before the apps, as its timer
-    /// runs, and not before the boot is confirmed.
+    /// runs. A system whose boot awaits another host's answer awaits it too, so it is not settled before,
+    /// and no other is tried.
     fn plan(wanted: &Wanted, found: &Things<State<Own>>) -> Vec<Change<Step<Act>>> {
         let own = |name: &str| match &found.get(name)?.state {
             State::Own(own) => Some(own),
@@ -150,13 +151,14 @@ impl Maker for Nixos<'_> {
         };
         let mut changes = host::files(wanted, found);
         let apps = host::apps(wanted, found);
-        if let Some(Own::Boot(boot @ (Boot::Kept | Boot::Tried))) = own(BOOT) {
-            let reach = (*boot == Boot::Tried).then_some(Act::Reach);
-            let confirm = reach.into_iter().chain([Act::Confirm]);
-            let confirm = confirm.map(Step::Own).collect();
-            changes.push(Change::to(BOOT, &Boot::Confirmed, confirm));
-            changes.extend(apps);
-            return changes;
+        let confirm = match own(BOOT) {
+            Some(Own::Boot(Boot::Tried)) => vec![Act::Reach, Act::Confirm],
+            Some(Own::Boot(Boot::Kept)) => vec![Act::Confirm],
+            _ => Vec::new(),
+        };
+        if !confirm.is_empty() {
+            let steps = confirm.iter().cloned().map(Step::Own).collect();
+            changes.push(Change::to(BOOT, &Boot::Confirmed, steps));
         }
         let (Some(need), Some(Own::System(found))) = (&wanted.system, own(SYSTEM)) else {
             changes.extend(apps);
@@ -165,7 +167,9 @@ impl Maker for Nixos<'_> {
         let acts = switch::steps(need, found);
         let begins = acts.iter().any(|act| matches!(act, Act::Try(_)));
         let fetch = begins.then(|| Step::Fetch(need.clone()));
-        let acts = acts.into_iter().map(Step::Own);
+        let awaits = confirm.contains(&Act::Reach) || !acts.is_empty();
+        let confirm = awaits.then_some(confirm).into_iter().flatten();
+        let acts = confirm.chain(acts).map(Step::Own);
         let steps: Vec<_> = fetch.into_iter().chain(acts).collect();
         let to = Systems::of(&need.system.path);
         let switch = (!steps.is_empty()).then(|| Change::to(SYSTEM, &to, steps));
