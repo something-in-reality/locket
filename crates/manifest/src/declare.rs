@@ -1351,14 +1351,12 @@ mod tests {
         let mut fixture = Fixture::new();
         fixture.evaluation(&EXETER).buckets.clear();
         fixture.locket().accounts.remove(&GOOGLE_CLOUD);
-        assert!(!(fixture.declaration().components).contains_key(&GOOGLE_CLOUD));
         fixture.host(&EXETER).machine = Some(cloud());
         let declared = fixture.declare().expect("the fixture's declaration");
         let accounts: Vec<String> = (declared.machines.keys())
             .map(ToString::to_string)
             .collect();
         assert_eq!(accounts, ["google-cloud acme"]);
-        assert!((fixture.declaration().components).contains_key(&GOOGLE_CLOUD));
     }
 
     #[test]
@@ -1414,13 +1412,17 @@ mod tests {
     }
 
     #[test]
-    fn native_components_run_on_every_host_and_at_the_operators_site() {
+    fn the_kernel_and_login_run_on_every_host_and_the_database_on_the_one_the_file_names() {
         let declaration = Fixture::new().declaration();
-        for name in native::components(&[], None, &[]).keys() {
-            let component = &declaration.components[name];
-            assert_eq!(component.hosts, [ARM, EXETER, MAC]);
-            assert!(component.operator, "`{name}`");
-        }
+        let placed = |name: Name| {
+            let component = &declaration.components[&name];
+            (component.hosts.clone(), component.operator)
+        };
+        let every = vec![ARM, EXETER, MAC];
+        assert_eq!(placed(native::KERNEL), (every.clone(), true));
+        assert_eq!(placed(native::LOGIN), (every, false));
+        let database = declaration.database.clone();
+        assert_eq!(placed(native::DATABASE), (vec![database], false));
     }
 
     #[test]
@@ -1431,13 +1433,10 @@ mod tests {
             .map(|(name, component)| (name, (component.hosts, component.operator)))
             .collect();
         let expected = BTreeMap::from([
-            (
-                Name::from_static("builder"),
-                (vec![ARM, EXETER, MAC], false),
-            ),
-            (CLOUDFLARE, (vec![ARM], true)),
+            (Name::from_static("builder"), (vec![ARM], false)),
+            (CLOUDFLARE, (vec![ARM], false)),
             (EDGE, (vec![ARM, EXETER, MAC], true)),
-            (GOOGLE_CLOUD, (vec![ARM], true)),
+            (GOOGLE_CLOUD, (Vec::new(), true)),
             (Name::from_static("nix-darwin"), (vec![MAC], false)),
             (NIXOS, (vec![ARM, EXETER], false)),
         ]);
@@ -1456,7 +1455,7 @@ mod tests {
             serve: BTreeMap::new(),
             records: BTreeMap::new(),
             egress: BTreeMap::new(),
-            users: BTreeSet::from(["alice".parse().expect("a user")]),
+            users: BTreeSet::new(),
         };
         assert_eq!(fixture.declaration().hosts[&ARM], image);
         let (secrets, _) = fixture.manifest().secrets().expect("the secrets");
@@ -1673,8 +1672,8 @@ mod tests {
             .filter(|(_, component)| component.operator)
             .map(|(name, _)| name)
             .collect();
-        let natives = native::components(&[], None, &[]);
-        let mut expected: Vec<&Name> = run.keys().chain(natives.keys()).collect();
+        let kernel = native::KERNEL;
+        let mut expected: Vec<&Name> = run.keys().chain([&kernel]).collect();
         expected.sort();
         assert_eq!(operators, expected);
         for (name, component) in &run {

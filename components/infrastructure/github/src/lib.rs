@@ -20,6 +20,7 @@ mod client;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use bindings::exports::locket::maker::look;
 use bindings::exports::wasi::cli::run;
 use http::Method;
 use infrastructure::http::Write;
@@ -55,6 +56,12 @@ impl run::Guest for Component {
         let Err(error) = maker::run(Github::default()).await;
         eprintln!("{}", Report::new(&error));
         Err(())
+    }
+}
+
+impl look::Guest for Component {
+    async fn look(declaration: Vec<u8>) -> Result<Vec<Vec<u8>>> {
+        maker::look(Github::default(), declaration).await
     }
 }
 

@@ -269,7 +269,6 @@ impl From<&anyhow::Error> for Exit {
 
 #[cfg(test)]
 mod tests {
-
     use super::{Ended, Exit};
 
     #[test]

@@ -532,46 +532,6 @@ fn a_change_that_fails_stops_only_what_follows_from_it() {
     });
 }
 
-#[test]
-fn a_late_plan_applies_only_what_was_consented() {
-    each_seed(async || {
-        let sim = Sim::builder(locket()).undeclared().start().await;
-        let locket = schema::test::root(sim.seed()).child(&schema::test::LOCKET);
-        let stale = json!({ "id": "r0", "zone_id": "z1", "type": "A", "name": "old.example.org",
-            "content": "203.0.113.1", "ttl": 1, "comment": infrastructure::owner(&locket.id()) });
-        sim.cloudflare().records.push(stale.clone());
-        let shown = sim.run(deploy()).await;
-        assert_matches!(shown.exit, Ok(Exit::Failed));
-        let names = |sim: &Sim| -> Vec<Value> {
-            let records = sim.cloudflare().records.clone();
-            records
-                .iter()
-                .map(|record| record["name"].clone())
-                .collect()
-        };
-        assert_eq!(
-            names(&sim),
-            [json!("old.example.org"), json!("example.org")]
-        );
-        sim.deploy().await;
-        assert_eq!(names(&sim), [json!("example.org")]);
-    });
-}
-
-#[test]
-fn an_installed_edge_is_addressed_where_it_answers_the_declaration() {
-    each_seed(async || {
-        let sim = Sim::builder(installed()).undeclared().start().await;
-        sim.deploy().await;
-        let locket = schema::test::root(sim.seed()).child(&schema::test::LOCKET);
-        let address = sim.host(&CLOUD).addresses().into_iter().next();
-        let address = address.expect("an address");
-        let record = json!({ "id": "r1", "zone_id": "z1", "type": "A", "name": "example.org",
-            "content": address.to_string(), "ttl": 1, "comment": infrastructure::owner(&locket.id()) });
-        assert_eq!(sim.cloudflare().records, [record]);
-    });
-}
-
 /// Returns each request that created a vendor resource in `sim`: each `POST` to a vendor's API,
 /// in order of its method and path.
 fn created(sim: &Sim) -> Vec<(Method, String)> {

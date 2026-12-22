@@ -19,7 +19,7 @@ use proptest::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::journal::World;
-use crate::run::{LOOK, follow};
+use crate::run::{LOOK, follow, looked};
 use crate::{Change, Found, Maker, Permit, Things, Whose};
 
 /// A thing of the account: a number, which is reserved before it has a value.
@@ -116,21 +116,25 @@ impl Toy {
         newest
     }
 
+    /// Returns the declaration of `serial`, as a maker follows it.
+    fn declared(serial: u64) -> Declared {
+        let declaration = Declaration {
+            serial,
+            ..declaration()
+        };
+        Declared {
+            envelope: Envelope::seal(&declaration, &root(0).child(&LOCKET)).envelope,
+            declaration: Arc::new(declaration),
+        }
+    }
+
     /// Runs the maker for the declaration of `serial` until it waits, or stops.
     fn run(&self, serial: u64, rehearses: bool) {
         for (place, numbers) in &self.wanted[&serial] {
             let names = numbers.keys().map(|name| (place.clone(), name.clone()));
             self.ever.borrow_mut().extend(names);
         }
-        let declaration = Declaration {
-            serial,
-            ..declaration()
-        };
-        let declared = Declared {
-            envelope: Envelope::seal(&declaration, &root(0).child(&LOCKET)).envelope,
-            declaration: Arc::new(declaration),
-        };
-        let declared = stream::iter([Ok::<_, Infallible>(Arc::new(declared))]);
+        let declared = stream::iter([Ok::<_, Infallible>(Arc::new(Toy::declared(serial)))]);
         let declared = declared.chain(stream::pending());
         let run = follow(self, self, declared, LAPTOP, rehearses);
         assert!(run.now_or_never().is_none(), "a maker never ends");
@@ -201,14 +205,16 @@ impl Maker for Toy {
         Ok(self.wanted[&declared.envelope.serial].clone())
     }
 
+    /// Finds each number, with what the account alone knows of it as its output.
     async fn find(&self, place: &str, _: &Numbers) -> Result<Things<Number>> {
         let read = || {
-            Ok(self
-                .account
-                .borrow()
-                .get(place)
-                .cloned()
-                .unwrap_or_default())
+            let account = self.account.borrow();
+            let there = account.get(place).into_iter().flatten();
+            let found = there.map(|(name, found)| {
+                let address = format!("{place}/{name}");
+                (name.clone(), found.clone().output("address", address))
+            });
+            Ok(found.collect())
         };
         self.ask(read).await
     }
@@ -371,6 +377,8 @@ fn check(toy: &Toy, serial: u64, before: &Places<Found<Number>>) -> Result<(), T
             .and_then(|numbers| numbers.get(&at.name));
         let found = found.map(|found| serde_json::to_string(&found.state).expect("JSON"));
         prop_assert_eq!(&thing.found, &found, "{}", key);
+        let address = found.map(|_| format!("{}/{}", at.place, at.name));
+        prop_assert_eq!(thing.outputs.get("address"), address.as_ref(), "{}", key);
         let left = matches!(thing.stage, Stage::Settled | Stage::Refused(..));
         prop_assert!(left, "{:?} is left to make", thing);
     }
@@ -422,6 +430,25 @@ proptest! {
         // The maker says that it looks, and that nothing is left.
         let more = toy.log.borrow()[log.len()..].to_vec();
         prop_assert!(more.iter().all(|written| written.key.thing.is_none()), "{:?}", more);
+    }
+
+    #[test]
+    fn a_look_returns_what_there_is_and_makes_and_publishes_nothing(
+        wanted in wanted(),
+        account in account(),
+    ) {
+        let toy = Toy {
+            wanted: [(1, wanted.clone())].into(),
+            account: RefCell::new(account.clone()),
+            ..Toy::default()
+        };
+        let looked = looked(&toy, &Toy::declared(1), &LAPTOP).now_or_never();
+        let looked = looked.expect("a look waits for nothing").expect("a look");
+        let there = wanted.keys().filter_map(|place| account.get(place)).map(BTreeMap::len);
+        prop_assert_eq!(looked.len(), there.sum::<usize>());
+        prop_assert!(looked.iter().all(|thing| thing.stage == Stage::Settled));
+        prop_assert_eq!((toy.writes.get(), toy.log.borrow().len()), (0, 0));
+        prop_assert_eq!(&*toy.account.borrow(), &account);
     }
 
     #[test]

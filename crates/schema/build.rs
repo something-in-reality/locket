@@ -23,7 +23,14 @@ mod requests;
 mod world;
 
 /// The packages of the root whose functions are requests that the crate carries.
-const REQUESTS: [&str; 5] = ["kernel", "database", "infrastructure", "login", "builder"];
+const REQUESTS: [&str; 6] = [
+    "kernel",
+    "database",
+    "infrastructure",
+    "login",
+    "maker",
+    "builder",
+];
 
 /// The native components, each with the crate directory that holds its `world.wit`.
 const NATIVE: [(&str, &str); 3] = [

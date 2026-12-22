@@ -9,8 +9,9 @@ use std::time::Duration;
 use futures::future::{Either, select};
 use futures::{Stream, StreamExt as _};
 use locket::schema::database::Position;
+use locket::schema::declaration::Declaration;
 use locket::schema::setting::{HOST, REHEARSAL};
-use locket::schema::thing::{self, Key, Stage, Thing, Whose};
+use locket::schema::thing::{self, At, Key, Stage, Thing, Whose};
 use locket::schema::{Error, Name, Result};
 use locket::{Declared, declarations, optional_setting, setting};
 use serde::Serialize;
@@ -49,6 +50,65 @@ pub async fn run<M: Maker>(maker: M) -> locket::Result<Infallible> {
     let host = setting(HOST)?;
     let rehearses = optional_setting(REHEARSAL)?.unwrap_or(false);
     follow(&maker, &Locket, declarations()?, host, rehearses).await
+}
+
+/// Returns each thing that `maker` finds now in the places of the declaration whose encoding is `body`,
+/// each as the encoding of its event: the whole of a component's `locket:maker/look`. Nothing is made
+/// or published. `maker` is one of its own, so that the one that [runs](run) keeps what it has read.
+///
+/// # Errors
+///
+/// Returns [`Error::Reject`] for a body that does not decode, and the maker's error of a place, which
+/// names it.
+///
+/// # Panics
+///
+/// Never panics: the declarations never end.
+pub async fn look<M: Maker>(maker: M, body: Vec<u8>) -> Result<Vec<Vec<u8>>> {
+    let declaration: Declaration = locket::schema::decode(&body)
+        .map_err(|error| Error::Reject(format!("the declaration does not decode: {error}")))?;
+    let newest = declarations()?.next().await.expect(ENDLESS)?;
+    let mut declared = Declared::clone(&newest);
+    declared.envelope.serial = declaration.serial;
+    declared.declaration = Arc::new(declaration);
+    let things = looked(&maker, &declared, &setting(HOST)?).await?;
+    Ok(things.iter().map(locket::schema::encode).collect())
+}
+
+/// Returns each thing that `maker`, on `host`, finds in the places of `declared` ([`look`]).
+pub(crate) async fn looked<M: Maker>(
+    maker: &M,
+    declared: &Declared,
+    host: &Name,
+) -> Result<Vec<Thing>> {
+    let mut things = Vec::new();
+    for (place, wanted) in maker.wanted(declared).await? {
+        let found = maker.find(&place, &wanted).await.map_err(|error| {
+            let named = |why| format!("{place}: {why}");
+            match error {
+                Error::Retry(why) => Error::Retry(named(why)),
+                Error::Reject(why) => Error::Reject(named(why)),
+            }
+        })?;
+        for (name, found) in found {
+            things.push(Thing {
+                key: Key {
+                    host: host.clone(),
+                    maker: M::NAME,
+                    thing: Some(At {
+                        place: place.clone(),
+                        name,
+                    }),
+                },
+                serial: declared.declaration.serial,
+                found: Some(state(&found.state)?.to_string()),
+                outputs: found.outputs,
+                whose: found.whose,
+                stage: Stage::Settled,
+            });
+        }
+    }
+    Ok(things)
 }
 
 /// Runs `maker` on `host` in `world`, for each of `declarations` ([`run`]).
@@ -184,6 +244,7 @@ impl<M: Maker, W: World> Following<'_, M, W> {
             key: self.journal.maker().clone(),
             serial,
             found: None,
+            outputs: BTreeMap::new(),
             whose: Whose::Ours,
             stage: stage(change),
         };
@@ -298,6 +359,7 @@ impl<M: Maker, W: World> Following<'_, M, W> {
                     key: key.clone(),
                     serial: pass.serial,
                     found: shown.as_ref().map(Value::to_string),
+                    outputs: found.map(|found| found.outputs.clone()).unwrap_or_default(),
                     whose: found.map_or(Whose::Ours, |found| found.whose),
                     stage,
                 };
@@ -410,6 +472,7 @@ impl<M: Maker, W: World> Following<'_, M, W> {
                 key: self.journal.key(place, name),
                 serial: pass.serial,
                 found: Some(found_state.to_string()),
+                outputs: found.outputs.clone(),
                 whose: found.whose,
                 stage: Stage::Settled,
             };
@@ -438,8 +501,13 @@ impl<M: Maker, W: World> Following<'_, M, W> {
                     "the log's state of `{name}` does not parse: {error}"
                 ))
             });
-            let whose = thing.whose;
-            Some(state.map(|state| (name.to_owned(), Found { state, whose })))
+            let (outputs, whose) = (thing.outputs.clone(), thing.whose);
+            let found = state.map(|state| Found {
+                state,
+                outputs,
+                whose,
+            });
+            Some(found.map(|found| (name.to_owned(), found)))
         });
         things.collect()
     }

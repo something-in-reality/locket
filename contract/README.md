@@ -134,16 +134,28 @@ A build, a host's system, a machine, a DNS record and a repository are each a *t
 makes. A maker is an ordinary component with a `run`. It finds what there is, plans the changes with a
 pure function, and gives the steps of each. One loop, `maker::run`, does the rest for all of them:
 it follows the declaration, publishes each change before it is made and again when it ends, tries again
-after a failure, and looks every fifteen minutes for what drifted. Nobody calls a maker, and nothing
-is written but the steps of a plan.
+after a failure, and looks every fifteen minutes for what drifted. Nothing is written but the steps of
+a plan, and nobody tells a maker what to make. The one call that it answers,
+[`locket:maker/look`](wit/deps/maker.wit), returns what it finds now for a declaration that is not
+deployed.
 
 What was last found of each thing is its newest event on `locket.thing.v1`. The key is the maker's
 host and name, then the place, such as a zone, then the thing. The maker's own event, `<host>/<maker>`,
 says that everything for a declaration is `settled`, or that something is `refused`: a deploy follows
 those.
 
+The event also has the thing's *outputs*: the few facts that only the vendor knows and that others need,
+such as a machine's address. A host that needs one, as to reach its bucket, waits for the event and
+says so. None is a secret.
+
 A thing that someone else made is never changed. One of a kind that carries no mark, as a repository,
 is the locket's from when a declaration first names it.
+
+The makers of a vendor's accounts, `cloudflare`, `github` and `google-cloud`, run on the builder's host
+if the file configures an account of theirs, with the vendor's token sealed to them there. DNS follows
+from what the hosts serve: `cloudflare` points each served name at the public addresses that the edge's
+kernel reports, so a deploy waits for no address. A name in no zone of `accounts/cloudflare` is refused.
+The types of record are `A`, `AAAA`, `CNAME`, `MX` and `TXT`.
 
 The same loop runs on the log alone. Where the kernel sets the setting `rehearsal`, a maker finds what
 the log says was last found, makes nothing, and publishes what it would make. The log says nothing of a

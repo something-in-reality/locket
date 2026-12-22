@@ -10,7 +10,11 @@
 //!
 //! What is found and what is wanted are JSON, which only the maker of a thing reads. [`Thing`]'s
 //! `Display` writes one as a line of a plan.
+//!
+//! [`Look`], of `locket:maker/look`, asks a maker what it finds now for a declaration that is not
+//! deployed.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
@@ -18,6 +22,8 @@ use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
 use crate::{Event, Name, ParseError, TopicName};
+
+include!(concat!(env!("OUT_DIR"), "/maker/look.rs"));
 
 /// What an event of the topic is about: a thing at a place of a maker, or the maker itself.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
@@ -94,6 +100,9 @@ pub struct Thing {
     pub serial: u64,
     /// The thing as it was last found, as JSON, or `None` where it does not exist.
     pub found: Option<String>,
+    /// The facts about the thing that others need and that only its place knows, by name, such as the
+    /// address that a vendor gave a machine. None is a secret.
+    pub outputs: BTreeMap<String, String>,
     /// Whose the thing is.
     pub whose: Whose,
     /// What the maker is doing about it.
@@ -204,7 +213,7 @@ mod tests {
     #[test]
     fn schemas() {
         expect![[r#"
-            Thing 27910f5e8bb400a4
+            Thing 5a55bdd337eb9073
         "#]]
         .assert_eq(&schemas!(Thing));
     }

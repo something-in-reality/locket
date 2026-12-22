@@ -6,7 +6,9 @@
 //! [`run`] does the rest, the same for every maker, as the whole of a component's `wasi:cli/run`. It
 //! follows the declaration, finds, plans and makes until nothing is left to make, then looks again
 //! every [`LOOK`] for what drifted, and at once where what it read has [changed](Maker::changed).
-//! Nobody calls a maker.
+//!
+//! Nobody tells a maker what to make. The one call that it answers is `locket:maker/look`, which
+//! returns what it finds for a declaration that nobody has deployed ([`look`]), for a diff of it.
 //!
 //! Only [`run`] writes, through a maker's [`Maker::make`], and only the steps of a plan: `make` takes
 //! a [`Permit`], which nothing else can create. A client whose writes take one therefore cannot
@@ -27,6 +29,9 @@
 //!   [`locket.thing.v1`](Thing), caused by the event that led to it. So the same loop also runs on
 //!   the log alone: where the kernel sets [`REHEARSAL`], it finds what the log says was last found,
 //!   and makes nothing, but publishes what it would make. That is `locket diff`.
+//! - What others need to know of a thing and only its place can say, such as a machine's address, is an
+//!   [output](Found::output) of it, which its event carries. It is known once the thing exists, so one
+//!   who needs it waits for the event.
 //!
 //! # Examples
 //!
@@ -70,6 +75,7 @@
 //! [`Error::Retry`]: locket::schema::Error::Retry
 //! [`Error::Reject`]: locket::schema::Error::Reject
 //! [`Thing`]: locket::schema::thing::Thing
+//! [`Thing::outputs`]: locket::schema::thing::Thing::outputs
 //! [`REHEARSAL`]: locket::schema::setting::REHEARSAL
 
 mod journal;
@@ -89,7 +95,7 @@ use serde_json::Value;
 
 pub use json::{changed, like};
 pub use locket::schema::thing::Whose;
-pub use run::{LOOK, run};
+pub use run::{LOOK, look, run};
 
 /// What makes one kind of thing, or a few that are read together.
 ///
@@ -164,6 +170,8 @@ pub type Things<T> = BTreeMap<String, Found<T>>;
 pub struct Found<T> {
     /// What it is.
     pub state: T,
+    /// What others need to know of it, by name ([`Thing::outputs`]).
+    pub outputs: BTreeMap<String, String>,
     /// Whose it is, as far as the place says.
     pub whose: Whose,
 }
@@ -171,20 +179,33 @@ pub struct Found<T> {
 impl<T> Found<T> {
     /// Returns a thing that the locket made, or may change as it is, as a setting of an account.
     pub fn ours(state: T) -> Found<T> {
-        let whose = Whose::Ours;
-        Found { state, whose }
+        Found::whose(state, Whose::Ours)
     }
 
     /// Returns a thing that is marked as someone else's, or lacks the mark of the locket's.
     pub fn theirs(state: T) -> Found<T> {
-        let whose = Whose::Theirs;
-        Found { state, whose }
+        Found::whose(state, Whose::Theirs)
     }
 
     /// Returns a thing of a kind that carries no mark.
     pub fn unmarked(state: T) -> Found<T> {
-        let whose = Whose::Unmarked;
-        Found { state, whose }
+        Found::whose(state, Whose::Unmarked)
+    }
+
+    fn whose(state: T, whose: Whose) -> Found<T> {
+        let outputs = BTreeMap::new();
+        Found {
+            state,
+            outputs,
+            whose,
+        }
+    }
+
+    /// Returns the thing with `value` as its output `name`, which others read in its event.
+    #[must_use]
+    pub fn output(mut self, name: impl Into<String>, value: impl Into<String>) -> Found<T> {
+        self.outputs.insert(name.into(), value.into());
+        self
     }
 }
 
