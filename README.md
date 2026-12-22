@@ -1,74 +1,77 @@
 # locket
 
-Locket runs a set of machines as one system.
+Locket is one way to use all of your computers.
 
-You describe all of it in one directory: the machines, and what runs on them.
-You deploy it from any of your machines, which signs it. Every machine runs the same program,
-`locketd`, which runs exactly what the newest signed description specifies.
+You describe them in one directory of files: your machines, your accounts, and the apps you run on them.
+`locket deploy` makes it so, and `locket run <host>` puts you on any of them.
+
+**A caller calls a component, and what happens is an event.** A shell, a deploy, a build, a saved note and a
+failed service all work this way.
 
 ## Concepts
 
-**The declaration.** The *declaration* lists every *host* (a machine) and everything that runs
-on it, as one signed value. `locket` derives it from the directory's files on each deploy.
+| | |
+|---|---|
+| **Declaration** | What should be: your files as one document, signed by the machine you deployed from |
+| **Host** | A machine. Each runs the same program, `locketd`, which runs what the newest declaration says |
+| **Component** | A program, placed on hosts. Its WIT world says what it calls and what it offers, and it can reach nothing else. An *app* is a component that you write |
+| **User** | A person on a host. You are the same user on each host that lists you |
+| **Event** | Something that happened, in one ordered log. All state is derived from it, and the backup of the host that keeps it is the second copy |
 
-**Components.** Everything that runs is a *component*: a stateless function behind typed
-interfaces. The interfaces it imports and exports are its *world*, and it can reach nothing
-outside its world. Each import is answered by the one component that exports the interface.
-Components are WebAssembly, written against WASI 0.3; an *app* is a component you write.
+Components are WebAssembly, written against WASI 0.3. One of them is a door to everything else: `unsafe`
+runs any program on its host, so what can do anything to a machine says so in its world.
 
-**Requests.** A *request* is a call to one function of an interface. The *kernel*, the program
-on each host, delivers it from the component that imports the interface to the component that
-exports it, on the same host or another, and identifies the caller.
-
-**The database.** Everything that happens is recorded as an *event* in one ordered *database*, on
-one host, the one your files name. An event may have a *file* of any size, kept on that host's disk
-too. All state is derived from the database, and that host's backup is its second copy.
-
-**The key.** You keep one secret. Every host key, every component key and every sealed file is
-derived from it.
+You keep one secret, the locket's key. Every other one is derived from it by name, or sealed to the machines
+that need it.
 
 ## What it does
 
-- Nix builds each host's system from your *modules*. One host, the *builder*, builds for its
-  platform, and the other hosts of that platform fetch from it. A host of another platform builds
-  its own.
-- Each host switches to its new system, and reverts automatically if the switch is not
-  confirmed.
-- One host, the *edge*, faces the internet: it serves your apps' *hostnames* over HTTPS, and
-  obtains their certificates.
-- A *maker* keeps what is at a vendor as your files say, and changes only what it made itself.
+- Nix builds each host's system from your modules, on the host that you name the builder. The others copy it.
+- A host keeps a new system once another host answers it. Otherwise it goes back to the one before.
+- What you have at Cloudflare, GitHub and Google Cloud, and guests on a Mac, follow your files too. Locket
+  changes only what it made itself.
+- One host faces the internet. It serves your apps' hostnames over HTTPS, and orders their certificates.
 
 ## The command
 
 | | |
 |---|---|
-| `locket diff` | What this change would do: your locket runs it in a simulation |
-| `locket deploy` | Shows it, asks, and signs it. Your machines do the rest |
-| `locket log [host]` | Everything that happened, and why |
-| `locket run <host>` | A shell. With a program after it, that program |
-| `locket seal <path>` | Encrypts a secret for your machines |
-| `locket key` | Prints, restores or uses your key |
-| `locket new app <name>` | A new app's own repository, ready to build |
+| `locket diff` | What a deploy would do: your locket runs the change in a simulation, on the code your hosts run |
+| `locket deploy` | Shows that, asks, and hands it over. Your hosts do the rest |
+| `locket log [host]` | What happened, and why |
+| `locket run <host>` | A shell on a host. With a program after it, that program |
+| `locket seal <path>` | Seals a secret for the hosts that read it |
+| `locket key` | Prints or restores the locket's key |
+| `locket new [name]` | A new locket in this directory |
+| `locket new app <name>` | A new app in a repository of its own |
 
-It runs on any of your machines, as you. Only a new machine needs your key.
+It runs on any of your hosts, as you. Only `key`, `new` and a new machine need the locket's key.
 
-## Layout
+## Beginning
 
-The design is in `CLAUDE.md`. The interfaces are the WIT files under `crates/locket/wit`. The
-reference documentation is `nix build .#options` (the options of `locket.nix` and of a host's
-modules) and the rustdoc of `schema` (what is signed, logged or sent) and `locket` (the API a
-component is written against).
+In an empty directory:
+
+```console
+$ nix run github:something-in-reality/locket -- new home
+```
+
+This writes a flake, `locket.nix` and a first module, and creates the key. Keep a copy of the key somewhere else:
+nothing can replace it. `locket.nix` shows how to add a host. A whole locket, with every word you can write, is
+`nix/checks/locket.nix`, and `nix build github:something-in-reality/locket#options` is the reference.
+
+## The tree
+
+[`CLAUDE.md`](CLAUDE.md) is the design, short enough to read whole.
 
 | Path | Contents |
 |---|---|
-| `bin/locket/` | The `locket` command |
-| `bin/locketd/` | `locketd`, the program each host runs |
-| `crates/kernel/` | The kernel that `locketd` runs |
-| `crates/database/`, `crates/unsafe/` | The components that run as native code in the kernel |
-| `crates/locket/`, `crates/schema/`, `crates/identity/` | The component API; the shared types; the key |
-| `crates/manifest/` | The locket's files as types, and the declaration derived from them |
-| `crates/net/` | Connections between hosts |
-| `crates/infrastructure/`, `crates/system/` | Code shared by the infrastructure components; code shared by the system components |
-| `components/` | The WebAssembly components, by area: `system/`, `infrastructure/` |
-| `tests/` | A complete locket in one process |
-| `nix/` | The package, the image, the NixOS modules and the options of `locket.nix` |
+| `bin/` | `locket`, the command; `locketd`, which each host runs; `launcher`, which starts it on a Mac |
+| `crates/identity`, `crates/schema` | The key; everything that is signed, stored or sent |
+| `crates/locket` | What a component is written against, and the WIT of every interface |
+| `crates/net`, `crates/kernel` | Connections between hosts; delivery of calls, and the sandbox |
+| `crates/database`, `crates/unsafe` | The two native components |
+| `crates/manifest`, `crates/simulation` | From files to a declaration; the locket in one process, for `diff` and the tests |
+| `crates/maker`, `crates/system`, `crates/infrastructure` | The loop of everything that makes something, and what its kinds share |
+| `components/` | `edge`, and the makers of builds, systems, accounts and machines |
+| `tests/whole` | An owner's days with a locket, in an order drawn from a seed |
+| `nix/` | The package, the images, the modules, and the options of the files |
