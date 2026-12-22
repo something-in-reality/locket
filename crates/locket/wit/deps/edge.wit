@@ -1,28 +1,17 @@
 package locket:edge@3.0.0;
 
 /// The requests between the instances of `edge`: a connection carried from the edge that accepted
-/// it to the edge of the host that serves it, or that the host software's proxy reaches the
-/// internet from. The first value of each request names the host whose `edge` handles it; the
-/// kernel delivers it there.
+/// it to the edge of the host that serves it. The first value of each request names the host whose
+/// `edge` handles it; the kernel delivers it there.
 interface edge {
     use locket:kernel/types@3.0.0.{error};
 
-    /// Where a carried connection goes on the host that handles it.
-    variant target {
-        /// A port of the host's loopback address that a hostname the host's modules serve is
-        /// forwarded to.
-        port(u16),
-        /// A host on the internet, as a DNS name or an address, and its port: the exit of the host
-        /// software's proxy, on the edge. Its addresses must not be local.
-        internet(tuple<string, u16>),
-    }
-
-    /// Connects `sent` to `target` on `host`, first writing `header`, a PROXY protocol version 2
-    /// header, where there is one; and returns the bytes the target sends back. Each stream ends
-    /// when its side of the connection ends.
+    /// Connects `sent` to `port` of `host`'s loopback address, first writing `header`, a PROXY
+    /// protocol version 2 header, where there is one; and returns the bytes the port's service
+    /// sends back. Each stream ends when its side of the connection ends.
     ///
-    /// `reject` where `host`'s edge has no such target; `retry` where the target refuses or does
-    /// not answer.
-    connect: async func(host: string, target: target, header: option<list<u8>>, sent: stream<u8>)
+    /// `reject` where no hostname that `host`'s modules serve is forwarded to the port; `retry`
+    /// where the service refuses or does not answer.
+    connect: async func(host: string, port: u16, header: option<list<u8>>, sent: stream<u8>)
         -> result<stream<u8>, error>;
 }

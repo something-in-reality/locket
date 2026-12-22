@@ -1,22 +1,16 @@
 //! What the edge serves, computed from the declaration alone: the public ports and what each port's
-//! hostnames reach ([`Table`]), the hosts that hold a certificate's key ([`holders`]), each
-//! [`Destination`] that a unit of a host's software may reach through the edge, and whether an address
-//! is [`local`].
+//! hostnames reach ([`Table`]), the hosts that hold a certificate's key ([`holders`]), and whether an
+//! address is [`local`].
 //!
 //! The `locket` command refuses a declaration whose table has a [`Conflict`], and `edge` serves
 //! the table of each declaration it applies.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::str::FromStr;
-
-use postcard_schema::Schema;
-use serde::{Deserialize, Serialize};
 
 use crate::declaration::{Declaration, Forward, Tls};
-use crate::{Hostname, Name, ParseError};
+use crate::{Hostname, Name};
 
 /// The component of locket's that faces the internet.
 pub const EDGE: Name = Name::from_static("edge");
@@ -184,78 +178,6 @@ pub fn holders<'a>(declaration: &'a Declaration, name: &Hostname) -> BTreeSet<&'
         .filter(|(_, host)| host.serve.contains_key(name))
         .map(|(host, _)| host);
     declaration.edge.iter().chain(server).collect()
-}
-
-/// A destination on the internet of the proxy for host software: a DNS name or an IP address, and
-/// a port. It is written `<host>:<port>`, an IPv6 address in brackets, as the authority of an HTTP
-/// `CONNECT` request (RFC 9110 §9.3.6).
-///
-/// # Examples
-///
-/// ```
-/// use schema::edge::Destination;
-///
-/// let github: Destination = "API.github.com:443".parse()?;
-/// assert_eq!(github, Destination::new("api.github.com", 443));
-/// assert_eq!(github.to_string(), "api.github.com:443");
-/// let v6: Destination = "[2001:db8::1]:25".parse()?;
-/// assert_eq!(v6.host, "2001:db8::1");
-/// for refused in ["api.github.com", "user@api.github.com:443", ":443", "a b:443"] {
-///     assert!(refused.parse::<Destination>().is_err(), "{refused}");
-/// }
-/// # Ok::<(), schema::ParseError>(())
-/// ```
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
-pub struct Destination {
-    /// The DNS name, in lowercase, or the IP address, without brackets.
-    pub host: String,
-    /// The port.
-    pub port: u16,
-}
-
-impl Destination {
-    /// Returns the destination of `host`, a DNS name in any case or an IP address with or without
-    /// brackets, and `port`. An address is written as the standard library writes it.
-    pub fn new(host: &str, port: u16) -> Destination {
-        let bare = host
-            .strip_prefix('[')
-            .and_then(|inner| inner.strip_suffix(']'));
-        let host = bare.unwrap_or(host);
-        let host = match host.parse::<IpAddr>() {
-            Ok(address) => address.to_string(),
-            Err(_) => host.to_ascii_lowercase(),
-        };
-        Destination { host, port }
-    }
-}
-
-impl fmt::Display for Destination {
-    /// Writes `<host>:<port>`, an IPv6 address in brackets.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.host.parse::<IpAddr>() {
-            Ok(IpAddr::V6(address)) => write!(f, "[{address}]:{}", self.port),
-            _ => write!(f, "{}:{}", self.host, self.port),
-        }
-    }
-}
-
-impl FromStr for Destination {
-    type Err = ParseError;
-
-    /// Parses `<host>:<port>`, whose host is a DNS name or an IP address, an IPv6 address in
-    /// brackets.
-    fn from_str(text: &str) -> Result<Destination, ParseError> {
-        let invalid = || ParseError::new("destination `<host>:<port>`", text);
-        let authority: http::uri::Authority =
-            text.parse().map_err(|error| invalid().with_source(error))?;
-        let port = authority.port_u16().filter(|_| !text.contains('@'));
-        let destination = Destination::new(authority.host(), port.ok_or_else(invalid)?);
-        let named = destination.host.parse::<Hostname>().is_ok();
-        if !(named || destination.host.parse::<IpAddr>().is_ok()) {
-            return Err(invalid());
-        }
-        Ok(destination)
-    }
 }
 
 /// Returns whether `address` is local: an address of the host itself, of the networks it is on,

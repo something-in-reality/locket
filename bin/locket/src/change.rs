@@ -178,7 +178,6 @@ fn host(from: &Host, to: &Host) -> Vec<String> {
     how.extend(entries("bucket", &from.buckets, &to.buckets));
     how.extend(entries("hostname", &from.serve, &to.serve));
     how.extend(entries("records of", &from.records, &to.records));
-    how.extend(entries("egress of", &from.egress, &to.egress));
     how
 }
 

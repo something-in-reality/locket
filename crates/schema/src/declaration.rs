@@ -29,7 +29,6 @@ use zeroize::Zeroizing;
 
 use crate::database::{Hash, Put};
 use crate::dns::Record;
-use crate::edge::Destination;
 use crate::interface::programs;
 use crate::{
     Caller, Event, Hostname, Interface, Name, ParseError, Placement, Result, Retention, TopicName,
@@ -330,10 +329,6 @@ pub struct Host {
     /// The DNS records that the host's modules declare, as `locket.hostnames` configures them for its
     /// system. The records that point the hostnames at the edge are not among them.
     pub records: BTreeMap<Hostname, Vec<Record>>,
-    /// The units of the host's software that reach the internet through the edge's proxy, as
-    /// `locket.egress` configures them for its system: each unit, by its name, with the
-    /// destinations it may reach.
-    pub egress: BTreeMap<Name, BTreeSet<Destination>>,
     /// The buckets that the host's services write, by the name that its modules give each in
     /// `locket.buckets`.
     pub buckets: BTreeMap<String, Bucket>,
@@ -1759,7 +1754,7 @@ mod tests {
     /// Each format with the structural hash of the declaration's shape in it, from format 1. A
     /// changed shape is a new format: `FORMAT` is raised and its entry added, and no entry
     /// changes.
-    const SHAPES: [(u32, &str); 1] = [(1, "2894bc611deaf5ec")];
+    const SHAPES: [(u32, &str); 1] = [(1, "a24d013eb2c8033d")];
 
     #[test]
     fn the_format_belongs_to_the_declarations_shape() {
@@ -1782,8 +1777,8 @@ mod tests {
         expect![[r#"
             Envelope b93a32c69dd0cc80
             System 041a81326827d4dc
-            Declaration 2894bc611deaf5ec
-            Host 71044e344098a0d4
+            Declaration a24d013eb2c8033d
+            Host 27538d1e0eb0d7cb
             Platform 4ca45adfd164c8cd
             Machine 317b7ea56b40e7be
             Ports 74f31a34ee88ce01

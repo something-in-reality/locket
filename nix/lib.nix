@@ -226,10 +226,10 @@ let
     class: lib.filterAttrs (host: _: classOf hosts.${host}.platform == class) systems;
 
   # The host whose system is `system` as the command reads it: its system's store path and
-  # derivation, its platform, the records of `locket.hostnames`, the forwards of `locket.serve`, the
-  # destinations of each unit of `locket.egress`, each sealed file and each derived secret it reads
-  # with its owner, `locket.buckets`, and the ports its own firewall admits. Each file placed in
-  # `locket.secretsDirectory` is named by its path below it, which the command uses as given.
+  # derivation, its platform, the records of `locket.hostnames`, the forwards of `locket.serve`, each
+  # sealed file and each derived secret it reads with its owner, `locket.buckets`, and the ports its
+  # own firewall admits. Each file placed in `locket.secretsDirectory` is named by its path below it,
+  # which the command uses as given.
   evaluated =
     system:
     let
@@ -254,7 +254,6 @@ let
           inherit (forward) port tls proxy;
         }) served.tcp
       ) config.locket.serve;
-      egress = lib.mapAttrs (_: unit: unit.to) config.locket.egress;
       secrets = lib.mapAttrs (_: secret: {
         inherit (secret) owner;
         path = below secret.path;

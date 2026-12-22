@@ -32,8 +32,6 @@ blake3.workspace = true
 jiff.workspace = true
 # `Topic` through its `Display` and `FromStr`.
 serde_with.workspace = true
-# The host and port of an address that the edge connects to.
-http.workspace = true
 # Whether an export serves an import of an earlier version of its interface.
 semver.workspace = true
 # The key that signs each build.

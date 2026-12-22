@@ -193,7 +193,6 @@ fn printed(files: &Files) -> Value {
             "platform": platform(name),
             "hostnames": records.collect::<serde_json::Map<_, _>>(),
             "serve": serve,
-            "egress": {},
             "secrets": secrets,
             "derived": {},
             "buckets": buckets,

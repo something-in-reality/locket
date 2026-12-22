@@ -4,7 +4,6 @@
     "arm": {
       "buckets": {},
       "derived": {},
-      "egress": {},
       "firewall": {
         "tcp": [],
         "udp": [
@@ -41,7 +40,6 @@
           "path": "backup-password"
         }
       },
-      "egress": {},
       "firewall": {
         "tcp": [
           25,
@@ -108,7 +106,6 @@
     "mac": {
       "buckets": {},
       "derived": {},
-      "egress": {},
       "firewall": {
         "tcp": [],
         "udp": []

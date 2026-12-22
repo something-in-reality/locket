@@ -1,5 +1,4 @@
-//! The way out: a request to the internet, sent over TLS to an address that is not local, and a
-//! connection to such an address for the host software's proxy.
+//! The way out: a request to the internet, sent over TLS to an address that is not local.
 //!
 //! The kernel links each component's `wasi:http/client` to [`send`], having admitted the request by
 //! the caller's connection. The edge resolves the request's host, refuses every
@@ -131,7 +130,7 @@ where
 /// Returns [`ErrorCode::DnsError`] if the name does not resolve,
 /// [`ErrorCode::DestinationIpProhibited`] if every address it resolves to is local, and
 /// [`ErrorCode::ConnectionRefused`] if the connection fails.
-pub(crate) async fn connect(host: &str, port: u16) -> Result<Tcp, ErrorCode> {
+async fn connect(host: &str, port: u16) -> Result<Tcp, ErrorCode> {
     let addresses = match host.parse::<IpAddr>() {
         Ok(address) => vec![address],
         Err(_) => resolve_addresses(host.to_owned())

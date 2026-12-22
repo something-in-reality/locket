@@ -120,7 +120,6 @@ pub fn declaration() -> Declaration {
             machine: None,
             serve: BTreeMap::new(),
             records: BTreeMap::new(),
-            egress: BTreeMap::new(),
             buckets: BTreeMap::new(),
             users: BTreeSet::new(),
         };

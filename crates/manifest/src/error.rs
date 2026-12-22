@@ -83,17 +83,6 @@ pub enum Error {
     /// An app or a module serves a hostname, but the locket has no edge to serve it at.
     #[error("hostname `{0}` is served at the edge, but the locket has no `edge`")]
     Edgeless(Hostname),
-    /// A unit of a host's `locket.egress` reaches the internet through the edge, but the locket has
-    /// none.
-    #[error(
-        "unit `{unit}` of `{host}` reaches the internet through the edge, but the locket has no `edge`"
-    )]
-    Unproxied {
-        /// The host.
-        host: Name,
-        /// The unit.
-        unit: Name,
-    },
     /// The locket configures a relay, which the edge serves where it runs NixOS, but it has no edge
     /// or a Mac is it.
     #[error("relay `{0}` is served by the edge, and the locket has no edge that runs NixOS")]

@@ -1,9 +1,8 @@
 //! A connection carried to the host that serves it, through `locket:edge`, or served here.
 //!
-//! The edge that accepts a connection decides where it goes (`locket:edge`'s [`Target`]) and which
-//! PROXY protocol header it begins with ([`header`]); the edge of the target's host checks the target against
-//! its own declaration (`accept`): a port must be one its host's hostnames are forwarded to, and the
-//! internet needs it to be the edge.
+//! The edge that accepts a connection decides which port of which host it goes to and which PROXY
+//! protocol header it begins with ([`header`]); the edge of that host checks the port against its own
+//! declaration ([`accept`]): one of the host's hostnames must be forwarded to it.
 
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -15,13 +14,12 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 use wit_bindgen::StreamReader;
 
 use crate::bindings::locket::edge::edge as peer;
-pub(crate) use crate::bindings::locket::edge::edge::Target;
 use crate::bindings::wit_stream;
-use crate::io::{OWN, PUBLIC};
+use crate::io::PUBLIC;
 use crate::refusal::Refusal;
 use crate::state::{self, Served};
 
-/// A target, connected.
+/// A port, connected.
 pub(crate) enum Opened {
     /// A socket of this host.
     Socket(Tcp),
@@ -75,62 +73,46 @@ fn same_family(one: SocketAddr, other: SocketAddr) -> (SocketAddr, SocketAddr) {
     (mapped(one), mapped(other))
 }
 
-/// Connects to `target` on `host`, and writes `header` to it where there is one: here, or through
-/// `locket:edge` to the edge of another host.
+/// Connects to `port` of `host`'s loopback address, and writes `header` to it where there is one:
+/// here, or through `locket:edge` to the edge of another host.
 ///
 /// # Errors
 ///
-/// Returns the [`Refusal`] of this host's edge or of `host`'s: `reject` if the host serves no such
-/// target, and `retry` if the target does not answer.
-pub(crate) async fn open(host: &Name, target: Target, header: Option<Vec<u8>>) -> Result<Opened> {
+/// Returns the [`Refusal`] of this host's edge or of `host`'s: `reject` if no hostname
+/// of the host is forwarded to the port, and `retry` if its service does not answer.
+pub(crate) async fn open(host: &Name, port: u16, header: Option<Vec<u8>>) -> Result<Opened> {
     let served = state::served().ok_or(Refusal::Undeclared)?;
     if served.host == *host {
-        return Ok(open_here(&served, target, header.as_deref()).await?);
+        return Ok(open_here(&served, port, header.as_deref()).await?);
     }
     let (writer, reader) = wit_stream::new::<u8>();
-    let returned = peer::connect(host.to_string(), target, header, reader).await?;
+    let returned = peer::connect(host.to_string(), port, header, reader).await?;
     Ok(Opened::Carried(Duplex::new(returned, writer)))
 }
 
-/// Connects to `target` on this host, as `served` allows it, and writes `header` to it, where
-/// there is one.
+/// Connects to `port` of this host's loopback address, as `served` allows it, and writes `header`
+/// to it, where there is one.
 ///
 /// # Errors
 ///
-/// Returns [`Refusal::Unforwarded`] or [`Refusal::Inland`] for a target `served` does not allow,
+/// Returns [`Refusal::Unforwarded`] for a port that no hostname of this host is forwarded to,
 /// [`Refusal::Unreached`] for one that does not answer, and [`Refusal::Cut`] if the header cannot be
 /// written.
 async fn open_here(
     served: &Served,
-    target: Target,
+    port: u16,
     header: Option<&[u8]>,
 ) -> std::result::Result<Opened, Refusal> {
-    match target {
-        Target::Port(port) if served.forwards_to(port) => {
-            let address = SocketAddr::from(([127, 0, 0, 1], port));
-            let mut socket = Tcp::connect(address)
-                .await
-                .map_err(|code| Refusal::Unreached {
-                    target: address.to_string(),
-                    source: Box::new(code),
-                })?;
-            if let Some(header) = header {
-                socket.write_all(header).await?;
-                socket.flush().await?;
-            }
-            Ok(Opened::Socket(socket))
-        }
-        Target::Port(port) => Err(Refusal::Unforwarded(port)),
-        Target::Internet((name, port)) if served.edge() => {
-            let socket = crate::out::connect(&name, port).await;
-            let socket = socket.map_err(|code| Refusal::Unreached {
-                target: format!("{name}:{port}"),
-                source: Box::new(code),
-            })?;
-            Ok(Opened::Socket(socket))
-        }
-        Target::Internet(..) => Err(Refusal::Inland),
+    if !served.forwards_to(port) {
+        return Err(Refusal::Unforwarded(port));
     }
+    let connected = Tcp::connect(SocketAddr::from(([127, 0, 0, 1], port))).await;
+    let mut socket = connected.map_err(|source| Refusal::Unreached { port, source })?;
+    if let Some(header) = header {
+        socket.write_all(header).await?;
+        socket.flush().await?;
+    }
+    Ok(Opened::Socket(socket))
 }
 
 /// Joins `io` to `opened` until both directions end.
@@ -148,9 +130,9 @@ where
     }
 }
 
-/// Accepts a connection that another host's edge carries here: `sent`, to `target` on `host`,
-/// beginning with `header`. Returns the bytes the target sends back, which are copied as they
-/// arrive.
+/// Accepts a connection that another host's edge carries here: `sent`, to `port` of `host`'s
+/// loopback address, beginning with `header`. Returns the bytes the port's service sends back,
+/// which are copied as they arrive.
 ///
 /// # Errors
 ///
@@ -158,7 +140,7 @@ where
 /// serves the most connections it serves at once, and the refusal of [`open_here`].
 pub(crate) async fn accept(
     host: &str,
-    target: Target,
+    port: u16,
     header: Option<Vec<u8>>,
     sent: StreamReader<u8>,
 ) -> std::result::Result<StreamReader<u8>, Refusal> {
@@ -166,12 +148,8 @@ pub(crate) async fn accept(
     if served.host.as_str() != host {
         return Err(Refusal::Elsewhere(host.to_owned()));
     }
-    let count = match target {
-        Target::Internet(..) => &OWN,
-        Target::Port(_) => &PUBLIC,
-    };
-    let counted = count.one().ok_or(Refusal::Busy)?;
-    let opened = open_here(&served, target, header.as_deref()).await?;
+    let counted = PUBLIC.one().ok_or(Refusal::Busy)?;
+    let opened = open_here(&served, port, header.as_deref()).await?;
     let (writer, returned) = wit_stream::new::<u8>();
     wit_bindgen::spawn_local(async move {
         ended(

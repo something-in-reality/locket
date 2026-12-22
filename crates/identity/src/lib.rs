@@ -79,7 +79,7 @@ pub use iroh_base::{EndpointId, RelayUrl, SecretKey, Signature};
 pub use level::{Component, Host, Level, Locket, Parent, Root};
 pub use name::Name;
 pub use sealed::Sealed;
-pub use seed::{Kind, Seed, egress};
+pub use seed::{Kind, Seed};
 pub use token::{Claims, issuer, jwk, token};
 
 /// The release version, which is the workspace version.

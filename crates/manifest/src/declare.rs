@@ -410,9 +410,6 @@ fn hosts(
             records: evaluation
                 .map(|evaluation| evaluation.hostnames.clone())
                 .unwrap_or_default(),
-            egress: evaluation
-                .map(|evaluation| evaluation.egress.clone())
-                .unwrap_or_default(),
             buckets: match evaluation {
                 Some(evaluation) => buckets(providers, name, evaluation)?,
                 None => BTreeMap::new(),
@@ -581,17 +578,15 @@ fn component(
     })
 }
 
-/// Checks what the locket's hosts serve and reach, with the hosts as `evaluations` describes
-/// them: the edge serves each hostname that the apps and the modules serve, and the relay; a unit
-/// of a host's `locket.egress` reaches the internet through the edge; and no module declares an
-/// address record for a served hostname.
+/// Checks what the locket's hosts serve, with the hosts as `evaluations` describes them: the edge
+/// serves each hostname that the apps and the modules serve, and the relay; and no module declares
+/// an address record for a served hostname.
 /// That each hostname is served once, and how, is the port table's to check ([`Table::of`]).
 ///
 /// # Errors
 ///
-/// Returns [`Error::Edgeless`] for a hostname and [`Error::Unproxied`] for a unit of a host's
-/// `locket.egress` if the locket has no edge, [`Error::Unrelayed`] for the locket's relay if the
-/// edge does not serve it, as one that runs NixOS does, and [`Error::Addressed`] for an `A` or
+/// Returns [`Error::Edgeless`] for a hostname if the locket has no edge, [`Error::Unrelayed`] for
+/// the locket's relay if the edge does not serve it, as one that runs NixOS does, and [`Error::Addressed`] for an `A` or
 /// `AAAA` record that a module declares for a served hostname.
 fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Result<(), Error> {
     let served = served(locket, evaluations);
@@ -601,18 +596,10 @@ fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Resu
             return Err(Error::Unrelayed(relay.clone()));
         }
     }
-    if locket.edge.is_none() {
-        if let Some(&name) = served.first() {
-            return Err(Error::Edgeless(name.clone()));
-        }
-        let mut units = (evaluations.iter())
-            .flat_map(|(host, evaluation)| evaluation.egress.keys().map(move |unit| (host, unit)));
-        if let Some((host, unit)) = units.next() {
-            return Err(Error::Unproxied {
-                host: (*host).clone(),
-                unit: unit.clone(),
-            });
-        }
+    if locket.edge.is_none()
+        && let Some(&name) = served.first()
+    {
+        return Err(Error::Edgeless(name.clone()));
     }
     let mut hostnames = (evaluations.values()).flat_map(|evaluation| &evaluation.hostnames);
     let addressed = |record: &Record| matches!(record.kind, Kind::A | Kind::Aaaa);
@@ -981,25 +968,6 @@ mod tests {
     }
 
     #[test]
-    fn a_unit_that_reaches_the_internet_needs_an_edge() {
-        let mut fixture = Fixture::new();
-        (fixture.locket().edge, fixture.locket().relay) = (None, None);
-        fixture.locket().apps.clear();
-        for host in [ARM, EXETER, MAC] {
-            let evaluation = fixture.evaluation(&host);
-            evaluation.serve.clear();
-            evaluation.egress.clear();
-        }
-        let sync = Name::from_static("sync");
-        let egress = &mut fixture.evaluation(&MAC).egress;
-        egress.insert(sync.clone(), BTreeSet::new());
-        assert_matches!(
-            fixture.declare(),
-            Err(Error::Unproxied { host, unit }) if host == MAC && unit == sync
-        );
-    }
-
-    #[test]
     fn the_kernel_and_unsafe_run_on_every_host_and_the_database_on_the_one_the_file_names() {
         let components = Fixture::new().declaration().components;
         assert_eq!(components[&native::DATABASE].hosts, [EXETER]);
@@ -1040,7 +1008,6 @@ mod tests {
             machine: None,
             serve: BTreeMap::new(),
             records: BTreeMap::new(),
-            egress: BTreeMap::new(),
             buckets: BTreeMap::new(),
             users: BTreeSet::new(),
         };

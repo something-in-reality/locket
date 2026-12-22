@@ -1098,14 +1098,11 @@ version = "2.0.0"
 dependencies = [
  "aws-lc-rs",
  "backon",
- "base64 0.23.1",
  "bytes",
  "futures",
- "hex",
  "http",
  "http-body",
  "http-body-util",
- "httparse",
  "hyper",
  "hyper-util",
  "instant-acme",
@@ -1598,6 +1595,16 @@ dependencies = [
  "http",
  "http-body",
  "pin-project-lite",
+]
+
+[[package]]
+name = "http-serde"
+version = "2.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0f056c8559e3757392c8d091e796416e4649d8e49e88b8d76df6c002f05027fd"
+dependencies = [
+ "http",
+ "serde",
 ]
 
 [[package]]
@@ -2344,6 +2351,7 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
+ "http-serde",
  "identity",
  "net",
  "p256",
@@ -3714,7 +3722,6 @@ dependencies = [
  "ed25519-dalek",
  "futures",
  "heck",
- "http",
  "identity",
  "jiff 1.1.0",
  "postcard",
@@ -3724,7 +3731,6 @@ dependencies = [
  "serde_with",
  "thiserror 2.0.21",
  "wasmtime",
- "wit-bindgen",
  "wit-parser 0.264.0",
  "zeroize",
 ]

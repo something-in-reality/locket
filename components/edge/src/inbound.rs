@@ -12,7 +12,7 @@ use rustls::ServerConfig;
 use tokio::io::{AsyncRead, AsyncWrite};
 use wasip3::sockets::types::ErrorCode;
 
-use crate::carry::{self, Target};
+use crate::carry;
 use crate::io::{PUBLIC, within};
 use crate::refusal::Refusal;
 use crate::state;
@@ -139,7 +139,7 @@ where
 {
     let forward = forwarded.forward;
     let header = (forward.proxy).then(|| carry::header(client, server, name, terminated));
-    let opened = carry::open(&forwarded.host, Target::Port(forward.port), header).await?;
+    let opened = carry::open(&forwarded.host, forward.port, header).await?;
     carry::ended("a forwarded connection", carry::join(io, opened).await);
     Ok(())
 }

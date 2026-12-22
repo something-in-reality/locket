@@ -9,13 +9,12 @@ use std::time::Duration;
 use futures::StreamExt as _;
 use locket::schema::declaration::Declaration;
 use locket::schema::edge::{HTTP, Table};
-use locket::schema::{Error, Name, Report, Result, setting};
+use locket::schema::{Error, Name, Result, setting};
 
 use crate::certificates::{self, Certificates};
-use crate::egress::Tokens;
 use crate::orders::{LOOK, Orders};
+use crate::relay;
 use crate::state::{self, Served};
-use crate::{proxy, relay};
 
 /// The wait before the ports that could not be listened on are tried again.
 const LISTEN: Duration = Duration::from_secs(60);
@@ -42,27 +41,15 @@ pub(crate) async fn run() -> Error {
 /// Listens on a port, and serves each connection to it.
 type Listen = fn(u16) -> std::result::Result<(), wasip3::sockets::types::ErrorCode>;
 
-/// The services of every host's loopback address: the setting of each one's port, and how it
-/// listens.
-const LOOPBACK: [(&str, Listen); 2] = [
-    (proxy::PROXY, proxy::listen),
-    (relay::RELAY_ACCESS, relay::listen),
-];
-
-/// Listens on the port of each service of [`LOOPBACK`], before any declaration, and again after
-/// each [`LISTEN`] while a port is held, as by the instance this one replaces.
+/// Listens for the relay's access checks, before any declaration, and again after each [`LISTEN`]
+/// while the port is held, as by the instance this one replaces.
 async fn loopback() {
-    let ports: Vec<(u16, Listen)> = (LOOPBACK.iter())
-        .filter_map(|&(setting, listen)| match locket::setting::<u16>(setting) {
-            Ok(port) => Some((port, listen)),
-            Err(error) => {
-                eprintln!("no loopback port: {error}");
-                None
-            }
-        })
-        .collect();
+    let port = match locket::setting(relay::RELAY_ACCESS) {
+        Ok(port) => port,
+        Err(error) => return eprintln!("answering no access check of the relay: {error}"),
+    };
     let mut listening = BTreeSet::new();
-    while !listen(&ports, &mut listening) {
+    while !listen(&[(port, relay::listen)], &mut listening) {
         locket::sleep(LISTEN).await;
     }
 }
@@ -81,7 +68,7 @@ async fn serve(host: Name) -> Result<Infallible> {
     let mut orders = Orders::default();
     let mut listening = BTreeSet::new();
     let newest = declarations.next().await.expect(ENDLESS)?;
-    let mut served = declared(&host, &newest.declaration).await;
+    let mut served = declared(&host, &newest.declaration);
     loop {
         let listens = listen(&public(&served), &mut listening);
         let chains = orders.chains(certificates.table());
@@ -95,7 +82,7 @@ async fn serve(host: Name) -> Result<Infallible> {
         tokio::select! {
             biased;
             newer = declarations.next() => {
-                served = declared(&host, &newer.expect(ENDLESS)?.declaration).await;
+                served = declared(&host, &newer.expect(ENDLESS)?.declaration);
             }
             () = certificates.changed() => {}
             () = orders.ended() => {}
@@ -105,7 +92,7 @@ async fn serve(host: Name) -> Result<Infallible> {
 }
 
 /// Serves `declaration` from now on, as `host`, and returns what is served.
-async fn declared(host: &Name, declaration: &Arc<Declaration>) -> Arc<Served> {
+fn declared(host: &Name, declaration: &Arc<Declaration>) -> Arc<Served> {
     let table = Table::of(declaration).unwrap_or_else(|conflict| {
         eprintln!("serving no hostname: {conflict}");
         Table::default()
@@ -114,32 +101,9 @@ async fn declared(host: &Name, declaration: &Arc<Declaration>) -> Arc<Served> {
         host: host.clone(),
         declaration: Arc::clone(declaration),
         table,
-        tokens: tokens(declaration, host).await,
     });
     state::serve(Arc::clone(&served));
     served
-}
-
-/// Returns the tokens of the units `declaration` lists for `host`, each written where its unit
-/// reads it. A unit whose token cannot be derived is served none.
-async fn tokens(declaration: &Declaration, host: &Name) -> Tokens {
-    let units = (declaration.hosts.get(host))
-        .into_iter()
-        .flat_map(|host| host.egress.keys());
-    let tokens = match Tokens::derive(units).await {
-        Ok(tokens) => tokens,
-        Err(error) => {
-            eprintln!("serving no unit of the proxy: {}", Report::new(&error));
-            return Tokens::default();
-        }
-    };
-    if let Err(error) = tokens.write().await {
-        eprintln!(
-            "failed to write the tokens of the proxy: {}",
-            Report::new(&error)
-        );
-    }
-    tokens
 }
 
 /// Returns each public port the host listens on while `served` is served, with how it listens:

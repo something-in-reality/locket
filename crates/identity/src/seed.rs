@@ -227,9 +227,8 @@ impl<L: Level> Seed<L> {
     ///
     /// The bytes are BLAKE3 `derive_key` under a dedicated context of the seed's 32 bytes followed
     /// by the name, so each host derives its own password of each name, and the root's key derives
-    /// it again from the names of the locket and the host alone. The name [`egress`] gives a unit
-    /// has a context of its own. The text is written into a string reserved up front, which never
-    /// grows and is zeroized on drop.
+    /// it again from the names of the locket and the host alone. The text is written into a string
+    /// reserved up front, which never grows and is zeroized on drop.
     ///
     /// # Examples
     ///
@@ -248,15 +247,7 @@ impl<L: Level> Seed<L> {
     pub fn password(&self, name: &str) -> Zeroizing<String> {
         use std::fmt::Write as _;
 
-        let bytes: Zeroizing<[u8; 32]> = match name.strip_prefix(EGRESS) {
-            Some(unit) => {
-                let length = (unit.len() as u64).to_le_bytes();
-                let level = L::ENDPOINT_KEY.as_bytes();
-                let material = [level, self.bytes.as_slice(), &length, unit.as_bytes()];
-                derive(EGRESS_TOKEN, &material)
-            }
-            None => derive(PASSWORD, &[self.as_bytes(), name.as_bytes()]),
-        };
+        let bytes: Zeroizing<[u8; 32]> = derive(PASSWORD, &[self.as_bytes(), name.as_bytes()]);
         let mut text = Zeroizing::new(String::with_capacity(2 * bytes.len()));
         for byte in bytes.iter() {
             write!(text, "{byte:02x}").expect("a string accepts every write");
@@ -396,11 +387,7 @@ const NAMED_P256_KEY: &str = "locket 2026-12-12 named p256 key";
 /// The context of a seed's named ed25519 keys. The level's context is also part of the input.
 const NAMED_ED25519_KEY: &str = "locket 2026-12-22 named ed25519 key";
 
-/// The context of a seed's password for a unit ([`egress`]). The level's context and the unit's
-/// name are also part of the input.
-const EGRESS_TOKEN: &str = "locket 2026-12-20 egress token";
-
-/// The context of a seed's passwords, but for a unit's.
+/// The context of a seed's passwords.
 const PASSWORD: &str = "locket 2026-12-20 host secret";
 
 /// Returns the P-256 key whose secret scalar is the first valid scalar of the curve derived under
@@ -414,16 +401,6 @@ pub(crate) fn scalar(context: &'static str, material: &[&[u8]]) -> p256::ecdsa::
             p256::ecdsa::SigningKey::from_slice(derived.as_slice()).ok()
         })
         .expect("one of 256 derivations is a scalar of the curve")
-}
-
-/// What the name of a unit's password begins with ([`egress`]).
-const EGRESS: &str = "egress/";
-
-/// Returns the name of the password with which the unit `unit` of a host's software authenticates
-/// to the edge's proxy: `egress/<unit>`.
-#[must_use]
-pub fn egress(unit: &Name) -> String {
-    format!("{EGRESS}{unit}")
 }
 
 /// What a secret that a seed derives by a name is ([`Seed::derive`]).
@@ -811,24 +788,6 @@ mod tests {
         assert_eq!(
             host.component(&name("runner")).id().to_string(),
             "d1d6f88725faddd36bfb746c44a553c6b3efe0de78add93003cde3c0171b365e"
-        );
-    }
-
-    // The secrets, derived from the known-answer root, pin each name's context and the encoding of
-    // its material, so that no change can re-key a unit's token.
-    #[test]
-    fn each_name_with_its_own_context_derives_its_known_secret() {
-        let host = fixture::known_root()
-            .child(&name("dev"))
-            .child(&name("dev-3"));
-        let derived = |component: &str, named: &str, kind| {
-            host.component(&name(component))
-                .derive(named, kind)
-                .to_vec()
-        };
-        assert_eq!(
-            derived("edge", &egress(&name("stalwart")), Kind::Password),
-            b"46fd3d3eb45f8632a0f0241ff3101b80d0939eafe5ac98b2579159aee6a9a556"
         );
     }
 

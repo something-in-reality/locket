@@ -131,12 +131,11 @@ pub(crate) const MOST: usize = 1024;
 pub(crate) struct Count(AtomicUsize);
 
 /// The connections from the internet: those the edge accepts on a public port, and those another
-/// host's edge carries here to a port of this host or to the ACME responder.
+/// host's edge carries here.
 pub(crate) static PUBLIC: Count = Count(AtomicUsize::new(0));
 
-/// The connections from the locket's hosts, which clients on the internet cannot use up: those the
-/// edge accepts on a loopback port, and those another host's edge carries here to reach the
-/// internet.
+/// The connections the edge accepts on its loopback port, which clients on the internet cannot use
+/// up.
 pub(crate) static OWN: Count = Count(AtomicUsize::new(0));
 
 /// One of the connections of a [`Count`], counted while it lives.
