@@ -721,7 +721,10 @@ fn a_stopped_kernel_answers_its_requests_in_flight_retry() {
 #[test]
 fn a_message_and_its_streams_cross_iroh_whole() {
     tests::in_real_time(async || {
-        let started = Sim::builder(proving())
+        // No site: a deploy waits for its record, and a host on loopback has no public address.
+        let mut locket = proving();
+        locket.apps.remove(&SITE);
+        let started = Sim::builder(locket)
             .app(PROVER, "prover", PLAIN)
             .iroh()
             .start();
