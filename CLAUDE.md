@@ -367,10 +367,11 @@ declaration specifies.
 host's disk, and that a copy of its directory taken while it runs opens with every event acknowledged
 before the copy began.
 
-- It is one component on one host, the one with the role `database`, and keeps its events and files on
-  that host's disk. A component of another host reaches it as it reaches any component on another
-  host. The host's backup is the second copy, and restoring that copy on another host before a
-  declaration names the host is how the database moves.
+- It is one component on the host that `locket.nix` names, and keeps its events and files on that
+  host's disk. A component of another host reaches it as it reaches any component on another
+  host. The host's backup is the second copy, and is restored on the machine that takes a lost host's
+  name. A deploy that names another host for the database is refused, because the events are on the
+  first one's disk.
 - An event belongs to a *topic*, at a position after that of every event before it in any topic (0 is
   before every event), with an optional key, an optional file, who wrote it, the database's time, and
   the event that caused it where its writer names one. The newest event for a key is the key's value;

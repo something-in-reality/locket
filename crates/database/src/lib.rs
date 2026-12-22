@@ -17,7 +17,7 @@
 //! An append is acknowledged once its events and files are on the disk. The directory may be copied
 //! while the database writes to it, file by file, in any order and however slowly: a copy opens with
 //! every event acknowledged before it began, and the files of those events. That copy is the backup,
-//! and restoring it on another host, before a declaration names that host, is how the database moves.
+//! and is restored as the directory of a lost database.
 //!
 //! Where the directory cannot be opened, the component's state says why, every call is answered
 //! `retry`, and it is opened again after a wait.
