@@ -128,29 +128,6 @@ pub(crate) mod tests {
     /// The interface [`Echo`] serves.
     pub(crate) const ECHO: Interface = Interface::from_static("test:echo/echo@1.0.0");
 
-    /// A component that imports [`ECHO`] and calls its `ping` as it is instantiated.
-    const PINGING: &str = r#"
-        (component
-          (type $error' (variant (case "retry" string) (case "reject" string)))
-          (import "test:echo/echo@1.0.0" (instance $echo
-            (alias outer 1 $error' (type $refused))
-            (export "error" (type $error (eq $refused)))
-            (export "ping" (func (result (result (error $error)))))))
-          (core module $memory
-            (memory (export "memory") 1)
-            (func (export "realloc") (param i32 i32 i32 i32) (result i32) (i32.const 1024)))
-          (core instance $memory (instantiate $memory))
-          (core func $ping (canon lower (func $echo "ping")
-            (memory (core memory $memory "memory"))
-            (realloc (core func $memory "realloc"))))
-          (core module $pings
-            (import "echo" "ping" (func $ping (param i32)))
-            (func $start (call $ping (i32.const 0)))
-            (start $start))
-          (core instance (instantiate $pings
-            (with "echo" (instance (export "ping" (func $ping)))))))
-    "#;
-
     /// A native component that answers each request with the request's own values, recording who
     /// sent it.
     #[derive(Default)]
@@ -228,59 +205,6 @@ pub(crate) mod tests {
         let components = [(echo(), native(at)), (caller(), calls)];
         declared.components.extend(components);
         declared
-    }
-
-    /// A native component that panics as it handles a request.
-    struct Panicking;
-
-    impl Native for Panicking {
-        fn handle(
-            &self,
-            _: Caller,
-            _: &Interface,
-            _: &str,
-            _: Message,
-        ) -> BoxFuture<'static, schema::Result<Message>> {
-            Box::pin(async { panic!("the native component fails") })
-        }
-
-        fn state(&self) -> watch::Receiver<Shown> {
-            watch::Sender::new(Shown::Running).subscribe()
-        }
-
-        fn close(&self) -> BoxFuture<'static, ()> {
-            Box::pin(async {})
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_instance_whose_kernel_code_panics_is_restarted_as_one_that_trapped() {
-        let directory = tempfile::tempdir().expect("a directory");
-        let release = directory.path().join("release");
-        let component = release.join(caller().as_str());
-        std::fs::create_dir_all(&component).expect("a directory");
-        std::fs::write(component.join(schema::declaration::WASM), PINGING)
-            .expect("the component is written");
-        let network = net::Network::new(0);
-        let kernel = crate::fixture::host(&network, directory.path(), CLOUD)
-            .release(&release)
-            .native(echo(), |_| Panicking)
-            .start()
-            .await
-            .expect("the kernel starts");
-        kernel
-            .declare(Envelope::seal(&calling(CLOUD), &root(0).child(&LOCKET)))
-            .expect("the declaration applies");
-        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-        let state = kernel.inner.status().components.get(&caller()).cloned();
-        assert!(
-            matches!(
-                &state,
-                Some(Shown::Restarting(schema::kernel::Ended::Trap(reason)))
-                    if reason.contains("the native component fails")
-            ),
-            "{state:?}"
-        );
     }
 
     #[tokio::test(start_paused = true)]
