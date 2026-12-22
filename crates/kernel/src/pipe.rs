@@ -1,10 +1,9 @@
-//! Conversions between a store's `stream<u8>`, with the `future<result<_, error>>` of how it
-//! ended, and a `BoxStream`, in both directions; and a `stream<u8>` written into tokio's
-//! [`AsyncWrite`] ([`WriteConsumer`]).
+//! Conversions between the values of a store that are carried as streams ([`Kind`]) and a
+//! `BoxStream`, in both directions.
 //!
-//! `out_of` passes a stream's bytes to a consumer that sends them on a bounded channel, and the
-//! future's value to an end consumer. The resulting pipe yields the bytes until the stream ends,
-//! then the end. `into` creates a stream whose producer writes the pipe's bytes, and a future
+//! `out_of` passes a stream's bytes to a consumer that sends them on a bounded channel, and a
+//! future's value to a consumer of its own. The resulting pipe yields the bytes until the stream
+//! ends, then the end. `into` creates a stream whose producer writes the pipe's bytes, and a future
 //! that resolves to how the pipe ended once the stream has ended.
 
 use std::pin::Pin;
@@ -12,15 +11,16 @@ use std::task::{Context, Poll};
 
 use bytes::Bytes;
 use futures::channel::mpsc;
-use futures::{StreamExt as _, stream};
+use futures::future::BoxFuture;
+use futures::{FutureExt as _, StreamExt as _, stream};
 use schema::Error;
-use tokio::io::AsyncWrite;
+use schema::kernel::Exit;
 use tokio::sync::oneshot;
 use wasmtime::component::{
-    Destination, FutureAny, FutureConsumer, FutureReader, Source, StreamAny, StreamConsumer,
-    StreamProducer, StreamReader, StreamResult,
+    Destination, FutureAny, FutureConsumer, FutureReader, Lift, Source, StreamConsumer,
+    StreamProducer, StreamReader, StreamResult, Val,
 };
-use wasmtime::{AsContextMut, StoreContextMut};
+use wasmtime::{AsContextMut, StoreContextMut, bail};
 
 use futures::stream::BoxStream;
 
@@ -33,53 +33,89 @@ const DEPTH: usize = 1;
 /// The value of a stream's end, as represented in a store.
 type Ended = Result<(), Error>;
 
-/// Returns the bytes of `stream`, a `stream<u8>` of `store`. The result ends as `end` resolves if
-/// `end` is given, and cleanly otherwise.
+/// What a value that is carried as a stream is, by its type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// A `stream<u8>`: its bytes.
+    Bytes,
+    /// A `tuple<stream<u8>, future<result<_, error>>>`: the stream's bytes, then the future's error if
+    /// it has one.
+    Contents,
+    /// A `future<result<exit, error>>`: one chunk, the encoding of an [`Exit`], or the error.
+    Exit,
+}
+
+/// Returns `value`, of `store` and of `kind`, as a stream.
 ///
 /// # Errors
 ///
-/// Returns an error if `stream` is not a `stream<u8>` of `store`, or `end` is not a
-/// `future<result<_, error>>` of `store`.
+/// Returns an error if `value` is not of `store`, or not of `kind`.
 pub(crate) fn out_of<S: AsContextMut>(
     mut store: S,
-    stream: StreamAny,
-    end: Option<FutureAny>,
+    kind: Kind,
+    value: &Val,
 ) -> wasmtime::Result<BoxStream<'static, schema::Result<Bytes>>> {
-    let reader = stream.try_into_stream_reader::<u8>()?;
+    let (stream, end) = match (kind, value) {
+        (Kind::Bytes, Val::Stream(stream)) => (stream, None),
+        (Kind::Contents, Val::Tuple(values)) => match values.as_slice() {
+            [Val::Stream(stream), Val::Future(end)] => (stream, Some(end)),
+            _ => bail!("expected a stream and its end"),
+        },
+        (Kind::Exit, Val::Future(exit)) => {
+            let exit = resolved::<Exit>(&mut store, exit)?;
+            let exit = async move { Ok(Bytes::from(schema::encode(&exit.await?))) };
+            return Ok(stream::once(exit).boxed());
+        }
+        _ => bail!("expected a stream of the kind {kind:?}"),
+    };
+    let reader = stream.clone().try_into_stream_reader::<u8>()?;
     let (sender, chunks) = mpsc::channel(DEPTH);
     reader.pipe(&mut store, Consumer(sender))?;
-    let ended = match end {
-        Some(end) => {
-            let (sender, ended) = oneshot::channel();
-            let end: FutureReader<Ended> = end.try_into_future_reader()?;
-            end.pipe(&mut store, End(Some(sender)))?;
-            Some(ended)
-        }
-        None => None,
-    };
-    let last = stream::once(async move {
-        match ended?.await {
-            Ok(Ok(())) => None,
-            Ok(Err(error)) => Some(Err(error)),
-            Err(_) => Some(Err(Error::Retry("stream closed early".into()))),
-        }
-    });
-    Ok(Box::pin(
-        chunks.map(Ok).chain(last.filter_map(std::future::ready)),
-    ))
+    let ended = end.map(|end| resolved::<()>(&mut store, end)).transpose()?;
+    let last = stream::once(async move { ended?.await.err().map(Err) });
+    let last = last.filter_map(std::future::ready);
+    Ok(chunks.map(Ok).chain(last).boxed())
 }
 
-/// Returns a `stream<u8>` of `store` that yields `pipe`'s bytes and, if `ended` is true, the
-/// `future<result<_, error>>` of how the pipe ended.
+/// Returns the value of `future`, a `future<result<T, error>>` of `store`, once it has one.
+///
+/// # Errors
+///
+/// Returns an error if `future` is not of `store`, or of another type.
+fn resolved<T: Lift + Send + Sync + 'static>(
+    mut store: impl AsContextMut,
+    future: &FutureAny,
+) -> wasmtime::Result<BoxFuture<'static, Result<T, Error>>> {
+    let (sender, resolved) = oneshot::channel();
+    let reader: FutureReader<Result<T, Error>> = future.clone().try_into_future_reader()?;
+    reader.pipe(&mut store, End(Some(sender)))?;
+    Ok(async move { resolved.await.unwrap_or_else(|_| Err(cut())) }.boxed())
+}
+
+/// Returns the error of a stream that is dropped before its end.
+fn cut() -> Error {
+    Error::Retry("stream closed early".into())
+}
+
+/// Returns `pipe` as a value of `store` of `kind`.
 ///
 /// # Errors
 ///
 /// Returns an error if the store has no room for more streams or futures.
 pub(crate) fn into<S: AsContextMut>(
     mut store: S,
-    pipe: BoxStream<'static, schema::Result<Bytes>>,
-    ended: bool,
-) -> wasmtime::Result<(StreamAny, Option<FutureAny>)> {
+    mut pipe: BoxStream<'static, schema::Result<Bytes>>,
+    kind: Kind,
+) -> wasmtime::Result<Val> {
+    if kind == Kind::Exit {
+        let exit = async move {
+            let exit = pipe.next().await.unwrap_or_else(|| Err(cut()));
+            let read = |exit: Bytes| schema::decode(&exit).map_err(|_| cut());
+            Ok::<Result<Exit, Error>, wasmtime::Error>(exit.and_then(read))
+        };
+        let exit = FutureReader::new(&mut store, exit)?;
+        return Ok(Val::Future(exit.try_into_future_any(&mut store)?));
+    }
     let (sender, end) = oneshot::channel();
     let producer = Producer {
         pipe,
@@ -87,8 +123,9 @@ pub(crate) fn into<S: AsContextMut>(
         end: Some(sender),
     };
     let stream = StreamReader::new(&mut store, producer)?.try_into_stream_any(&mut store)?;
-    if !ended {
-        return Ok((stream, None));
+    let stream = Val::Stream(stream);
+    if kind == Kind::Bytes {
+        return Ok(stream);
     }
     let end = async move {
         let unread = "the stream was dropped before its end";
@@ -98,7 +135,7 @@ pub(crate) fn into<S: AsContextMut>(
         Ok::<Ended, wasmtime::Error>(ended)
     };
     let end = FutureReader::new(&mut store, end)?.try_into_future_any(&mut store)?;
-    Ok((stream, Some(end)))
+    Ok(Val::Tuple(vec![stream, Val::Future(end)]))
 }
 
 /// A stream producer that writes a pipe's bytes into the reader's buffer and, when the pipe
@@ -191,106 +228,24 @@ impl<D> StreamConsumer<D> for Consumer {
     }
 }
 
-/// A future consumer that sends the end value the writer writes.
-struct End(Option<oneshot::Sender<Ended>>);
+/// A future consumer that sends the value the writer writes.
+struct End<T>(Option<oneshot::Sender<T>>);
 
-impl<D> FutureConsumer<D> for End {
-    type Item = Ended;
+impl<D, T: Lift + Send + Sync + 'static> FutureConsumer<D> for End<T> {
+    type Item = T;
 
     fn poll_consume(
         mut self: Pin<&mut Self>,
         _: &mut Context<'_>,
         mut store: StoreContextMut<'_, D>,
-        mut source: Source<'_, Ended>,
+        mut source: Source<'_, T>,
         _: bool,
     ) -> Poll<wasmtime::Result<()>> {
-        let mut ended = None;
-        source.read(&mut store, &mut ended)?;
-        if let (Some(ended), Some(sender)) = (ended, self.0.take()) {
-            drop(sender.send(ended));
+        let mut value = None;
+        source.read(&mut store, &mut value)?;
+        if let (Some(value), Some(sender)) = (value, self.0.take()) {
+            drop(sender.send(value));
         }
         Poll::Ready(Ok(()))
-    }
-}
-
-/// A stream consumer that writes the stream's bytes into `W`, flushing after each write. The
-/// writer is dropped, and therefore closed, once the stream ends.
-pub(crate) struct WriteConsumer<W> {
-    writer: Pin<Box<W>>,
-    flushing: bool,
-}
-
-impl<W> std::fmt::Debug for WriteConsumer<W> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WriteConsumer")
-            .field("flushing", &self.flushing)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<W> WriteConsumer<W> {
-    /// Returns a consumer that writes into `writer`.
-    pub(crate) fn new(writer: W) -> Self {
-        WriteConsumer {
-            writer: Box::pin(writer),
-            flushing: false,
-        }
-    }
-}
-
-impl<W: AsyncWrite + Send + 'static> WriteConsumer<W> {
-    /// Flushes the written bytes. If the writer fails, the stream is dropped.
-    fn poll_flush(
-        &mut self,
-        cx: &mut Context<'_>,
-        finish: bool,
-    ) -> Poll<wasmtime::Result<StreamResult>> {
-        match self.writer.as_mut().poll_flush(cx) {
-            Poll::Ready(Ok(())) => {
-                self.flushing = false;
-                Poll::Ready(Ok(StreamResult::Completed))
-            }
-            Poll::Ready(Err(_)) => Poll::Ready(Ok(StreamResult::Dropped)),
-            Poll::Pending if finish => {
-                self.flushing = false;
-                Poll::Ready(Ok(StreamResult::Cancelled))
-            }
-            Poll::Pending => {
-                self.flushing = true;
-                Poll::Pending
-            }
-        }
-    }
-}
-
-impl<D, W: AsyncWrite + Send + 'static> StreamConsumer<D> for WriteConsumer<W> {
-    type Item = u8;
-
-    fn poll_consume(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        store: StoreContextMut<'_, D>,
-        source: Source<'_, u8>,
-        finish: bool,
-    ) -> Poll<wasmtime::Result<StreamResult>> {
-        if self.flushing {
-            return self.poll_flush(cx, finish);
-        }
-        let mut source = source.as_direct(store);
-        let bytes = source.remaining()?;
-        // A zero-length write checks for readiness, which `AsyncWrite` cannot report, so report
-        // ready.
-        if bytes.is_empty() {
-            return Poll::Ready(Ok(StreamResult::Completed));
-        }
-        match self.writer.as_mut().poll_write(cx, bytes) {
-            Poll::Ready(Ok(0) | Err(_)) => Poll::Ready(Ok(StreamResult::Dropped)),
-            Poll::Ready(Ok(written)) => {
-                source.mark_read(written);
-                self.poll_flush(cx, finish)
-            }
-            Poll::Pending if finish => Poll::Ready(Ok(StreamResult::Cancelled)),
-            Poll::Pending => Poll::Pending,
-        }
     }
 }

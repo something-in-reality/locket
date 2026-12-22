@@ -3,13 +3,12 @@
 use schema::{Interface, interface};
 
 /// The interfaces that the kernel answers itself, besides every WASI interface: those of
-/// `locket:key`, `locket:kernel/programs` and `locket:kernel/apps`, each to an import of it at its
-/// version or an earlier compatible one.
-const SERVED: [Interface; 5] = [
+/// `locket:key` and `locket:kernel/apps`, each to an import of it at its version or an earlier
+/// compatible one.
+const SERVED: [Interface; 4] = [
     interface::key::DERIVE,
     interface::key::OPEN,
     interface::key::TOKEN,
-    interface::kernel::PROGRAMS,
     interface::kernel::APPS,
 ];
 

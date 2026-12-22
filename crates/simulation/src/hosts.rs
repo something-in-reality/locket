@@ -15,7 +15,6 @@ use futures::future::BoxFuture;
 use http_body_util::Full;
 use identity::{Credential, EndpointId, RelayUrl, Root, SecretKey, Seed};
 use kernel::{Directories, Kernel};
-use login::{Login, System};
 use parking_lot::Mutex;
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
@@ -24,6 +23,7 @@ use schema::declaration::{Component, Declaration, Platform};
 use schema::nix::StorePath;
 use schema::{Interface, Name, native};
 use tokio_rustls::TlsConnector;
+use unsafe_::{System, Unsafe};
 use wasmtime::component::Linker;
 use wasmtime_wasi::HostWallClock as _;
 
@@ -404,16 +404,14 @@ impl Hosts {
     }
 
     /// Returns the builder of a kernel of the operator for the locket `locket`, whose seed is
-    /// `seed` and whose relay is `relay`, that runs `components` with its files in `directories`:
-    /// on the simulation's network, clock and internet, with the programs of the machine
-    /// `machine`, whose store's files are under `root`.
+    /// `seed` and whose relay is `relay`, that runs `components` with its files in `directories`,
+    /// on the simulation's network, clock and internet.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Endpoint`] if its endpoint does not bind.
     pub async fn operator(
         &self,
-        (machine, root): (&Name, &Path),
         (locket, seed): (Name, Seed<identity::Locket>),
         relay: Option<RelayUrl>,
         components: BTreeMap<Name, Component>,
@@ -423,7 +421,6 @@ impl Hosts {
         let builder = Kernel::operator(locket, seed, relay, components, endpoint, directories);
         Ok(builder
             .release(&self.release)
-            .proc(self.programs(machine, root))
             .clock(self.clock)
             .seed(self.seed)
             .network(self.network(OPERATOR))
@@ -566,12 +563,11 @@ impl Hosts {
         let system = self.system(host);
         let kernel = Kernel::host(credential, endpoint, directories)
             .native(native::DATABASE, Database::new)
-            .native(native::LOGIN, move |kernel| {
-                Login::with_system(kernel, system)
+            .native(native::UNSAFE, move |kernel| {
+                Unsafe::with(kernel, programs, system)
             })
             .output(output)
             .release(&self.release)
-            .proc(programs)
             .clock(self.clock.skewed(self.skew(host)))
             .seed(self.seed)
             .network(self.network(host.as_str()))

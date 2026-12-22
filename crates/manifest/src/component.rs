@@ -42,9 +42,7 @@ mod world;
 /// ```
 ///
 /// The topics it defines, its secrets and its directory need no line, and neither does an interface
-/// whose calls take no name. `*` is every name. `kernel/programs` is the host's programs,
-/// each called by its name and run as the kernel's user; `filesystem/preopens` with `/` is every file
-/// of the host; and `sockets/types` with `*` is its network.
+/// whose calls take no name. `*` is every name. `sockets/types` with `*` is the host's network.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -596,7 +594,7 @@ mod tests {
 
     #[test]
     fn component_toml_states_memory_connections_and_retention() {
-        let text = "memory = \"64 MiB\"\n[connect]\n\"kernel/programs\" = [\"nix\"]\n\
+        let text = "memory = \"64 MiB\"\n[connect]\n\"key/token\" = [\"site\"]\n\
                     [topics.\"site.request.v1\"]\nretention = \"30 days\"\n\
                     [topics.\"site.state.v1\"]\ncompact = true\n";
         let expected = Component {
@@ -604,8 +602,8 @@ mod tests {
             runs: Runs::Placed,
             settings: BTreeMap::new(),
             connect: BTreeMap::from([(
-                "kernel/programs".parse().expect("an interface"),
-                vec!["nix".parse().expect("names")],
+                "key/token".parse().expect("an interface"),
+                vec!["site".parse().expect("names")],
             )]),
             topics: BTreeMap::from([
                 (
@@ -634,7 +632,6 @@ mod tests {
             key::OPEN,
             key::TOKEN,
             kernel::APPS,
-            kernel::PROGRAMS,
             http::CLIENT,
             filesystem::PREOPENS,
         ] {
@@ -643,6 +640,7 @@ mod tests {
         for unnamed in [
             kernel::HOST,
             interface::builder::STORE,
+            interface::programs::UNSAFE,
             sockets::TYPES,
             sockets::IP_NAME_LOOKUP,
         ] {

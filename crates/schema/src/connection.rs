@@ -12,7 +12,7 @@
 //! An interface whose calls are limited takes the limited name as the first argument of each of
 //! its functions, such as the topic of `locket:database/write` and the name of
 //! `locket:key/derive`. Three of WASI's have a name of another kind: `wasi:http/client` the
-//! [`authority`] of the request, `wasi:filesystem/preopens` the directory ([`STATE`] or [`ROOT`]),
+//! [`authority`] of the request, `wasi:filesystem/preopens` the directory, [`STATE`],
 //! and `wasi:sockets` none. An interface whose calls take no name is connected for `*`, every
 //! call. One rule thus covers every interface.
 
@@ -30,9 +30,6 @@ use crate::{Interface, Name, ParseError, UserName};
 /// The name of `wasi:filesystem/preopens` for the component's own directory, which its host
 /// persists.
 pub const STATE: &str = "/state";
-
-/// The name of `wasi:filesystem/preopens` for every file of the host.
-pub const ROOT: &str = "/";
 
 /// Returns the name of a request over `https` to `authority`, as a connection of
 /// `wasi:http/client` lists it: its host in lowercase, then its port unless that is 443.

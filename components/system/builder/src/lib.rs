@@ -353,7 +353,7 @@ mod bindings {
             "locket:database/read@3.0.0": ::locket::database::read,
             "locket:database/write@3.0.0": ::locket::database::write,
             "locket:kernel/host@3.0.0": ::locket::host,
-            "locket:kernel/programs@3.0.0": ::locket::programs,
+            "locket:programs/unsafe@3.0.0": ::locket::programs,
             "locket:key/derive@3.0.0": ::locket::key::derive,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,

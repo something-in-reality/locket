@@ -1,11 +1,8 @@
-//! [`Proc`]: the host's programs, and `locket:kernel/programs`, through which a component runs
-//! those it is connected for.
+//! [`Proc`]: the host's programs, each run as this process's user, `root` on a host.
 //!
-//! A program runs with the environment specified by the command and the kernel's `PATH`. Its
-//! standard input is read from the component's stream, and its standard output, standard error
-//! and exit status are returned as two streams and a future. Native code reads a program's
-//! standard output as one stream that ends with how the program ended ([`Process::output`]), and
-//! runs one on a terminal of its own ([`Proc::show`]).
+//! A program runs with the environment specified by its [`Command`] and this process's `PATH`. It
+//! runs beside its three streams ([`Proc::spawn`]), or on a terminal of its own ([`Proc::show`]).
+//! [`Process::output`] reads its standard output as one stream that ends with how it ended.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -18,34 +15,14 @@ use bytes::Bytes;
 use futures::future::{BoxFuture, Fuse, FusedFuture as _};
 use futures::stream::BoxStream;
 use futures::{FutureExt as _, StreamExt as _, TryStreamExt as _, stream};
-use schema::interface::kernel::PROGRAMS;
 use schema::kernel::Exit;
-use schema::login::Size;
 use schema::nix::{LINES, tail};
-use schema::{Error, Transient, native};
+use schema::programs::{Command, Size};
+use schema::{Error, Transient};
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader};
 use tokio_util::io::ReaderStream;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
-use wasmtime::AsContextMut;
-use wasmtime::component::{Accessor, FutureReader, HasData, Linker, StreamReader};
-
-use crate::pipe::WriteConsumer;
-use crate::state::State;
-use crate::{bindings, pipe};
-
-/// A program to run, and how.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Command {
-    /// The program, found on the host's path.
-    pub program: String,
-    /// Its arguments, after its name.
-    pub arguments: Vec<String>,
-    /// Its environment, each a variable's name and value.
-    pub environment: Vec<(String, String)>,
-    /// The directory it runs in, or `None` for the kernel's own.
-    pub directory: Option<String>,
-}
 
 /// Runs the host's programs.
 pub trait Proc: Send + Sync + 'static {
@@ -193,7 +170,7 @@ struct Reading {
 
 /// How the writing of a program's standard input ended.
 #[derive(Debug)]
-enum Fed {
+pub(crate) enum Fed {
     /// The input ended, or the program stopped reading it.
     Whole,
     /// The input ended with this error.
@@ -203,7 +180,7 @@ enum Fed {
 }
 
 /// Writes `input` to `stdin`, then closes it.
-async fn fed(
+pub(crate) async fn fed(
     mut input: BoxStream<'static, schema::Result<Bytes>>,
     mut stdin: Pin<Box<dyn AsyncWrite + Send>>,
 ) -> Fed {
@@ -285,7 +262,9 @@ impl Transient for Failed {
 }
 
 /// Returns the bytes read from `read`, up to its end or its first error.
-fn chunks(read: Pin<Box<dyn AsyncRead + Send>>) -> BoxStream<'static, schema::Result<Bytes>> {
+pub(crate) fn chunks(
+    read: Pin<Box<dyn AsyncRead + Send>>,
+) -> BoxStream<'static, schema::Result<Bytes>> {
     let chunks = ReaderStream::new(read).map_err(|error| Error::Retry(error.to_string()));
     Box::pin(chunks)
 }
@@ -423,96 +402,6 @@ fn exit(status: std::process::ExitStatus) -> io::Result<Exit> {
     }
 }
 
-/// The return type of `run`.
-type Ran = Result<(StreamReader<u8>, StreamReader<u8>, FutureReader<Exit>), Error>;
-
-/// Defines `locket:kernel/programs` in `linker`, backed by the programs of each importer's
-/// [`State`], for those it is connected for ([`State::admits`]).
-///
-/// # Errors
-///
-/// Returns wasmtime's error if the interface is already defined.
-pub(crate) fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> {
-    bindings::programs::add_to_linker::<State, Programs>(linker, |state: &mut State| state)
-}
-
-/// `locket:kernel/programs` as linked by bindgen, backed by the host's programs.
-struct Programs;
-
-impl HasData for Programs {
-    type Data<'a> = &'a mut State;
-}
-
-impl bindings::programs::Host for &mut State {}
-
-impl<T> bindings::programs::HostWithStore<T> for Programs {
-    async fn run(
-        accessor: &Accessor<T, Self>,
-        program: String,
-        command: bindings::programs::Command,
-        mut stdin: StreamReader<u8>,
-    ) -> wasmtime::Result<Ran> {
-        let proc = accessor.with(|mut access| {
-            let state = access.get();
-            let admitted = state.admits(&PROGRAMS, &native::KERNEL, Some(&program));
-            admitted.map(|()| Arc::clone(&state.proc))
-        });
-        let proc = match proc {
-            Ok(proc) => proc,
-            Err(refused) => {
-                stdin.close_with(accessor)?;
-                return Ok(Err(refused));
-            }
-        };
-        let command = Command {
-            program,
-            arguments: command.arguments,
-            environment: command.environment,
-            directory: command.directory,
-        };
-        run(accessor, &*proc, command, stdin)
-    }
-}
-
-/// Runs `command` through `proc`, writing to its standard input what the guest writes to
-/// `stdin`.
-///
-/// # Errors
-///
-/// Returns an error if the streams cannot be created in the store.
-fn run<T>(
-    accessor: &Accessor<T, Programs>,
-    proc: &dyn Proc,
-    command: Command,
-    mut stdin: StreamReader<u8>,
-) -> wasmtime::Result<Ran> {
-    let program = command.program.clone();
-    let process = match proc.spawn(command) {
-        Ok(process) => process,
-        Err(error) => {
-            stdin.close_with(accessor)?;
-            return Ok(Err(Error::Reject(format!("`{program}`: {error}"))));
-        }
-    };
-    accessor.with(|mut store| {
-        stdin.pipe(&mut store, WriteConsumer::new(process.stdin))?;
-        let stdout = reader(&mut store, process.stdout)?;
-        let stderr = reader(&mut store, process.stderr)?;
-        let status = FutureReader::new(&mut store, process.status)?;
-        Ok(Ok((stdout, stderr, status)))
-    })
-}
-
-/// Returns a stream of `store` that yields the bytes read from `read`, up to its end or its
-/// first error.
-fn reader(
-    mut store: impl AsContextMut,
-    read: Pin<Box<dyn AsyncRead + Send>>,
-) -> wasmtime::Result<StreamReader<u8>> {
-    let (stream, _) = pipe::into(&mut store, chunks(read), false)?;
-    stream.try_into_stream_reader()
-}
-
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
@@ -586,12 +475,7 @@ mod tests {
 
     /// Returns `script`, run by the shell.
     fn script(script: &str) -> Command {
-        Command {
-            program: "/bin/sh".to_owned(),
-            arguments: vec!["-c".to_owned(), script.to_owned()],
-            environment: Vec::new(),
-            directory: None,
-        }
+        Command::new("/bin/sh", ["-c", script])
     }
 
     #[tokio::test]

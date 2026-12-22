@@ -1,4 +1,4 @@
-//! The logins of a machine: the programs with which [`Login`](login::Login) opens a session, run by
+//! The logins of a machine: the programs with which [`Unsafe`](unsafe_::Unsafe) opens a session, run by
 //! stand-ins.
 //!
 //! On a terminal, a user's shell first writes `<user>@<host> <columns>x<rows>$ `, writes each size the
@@ -9,13 +9,12 @@ use std::io;
 
 use bytes::Bytes;
 use futures::{StreamExt as _, stream};
-use kernel::{Command, Process, Screen, Shown};
-use login::System;
 use schema::Name;
 use schema::kernel::Exit;
-use schema::login::Size;
+use schema::programs::{Command, Size};
 use tokio::io::{AsyncWriteExt as _, copy};
 use tokio::sync::{mpsc, oneshot};
+use unsafe_::{Process, Screen, Shown, System};
 
 use crate::hosts::Hosts;
 

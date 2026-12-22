@@ -82,7 +82,7 @@ pub struct Child {
     stderr: Option<StreamReader<u8>>,
     /// The bytes of standard error read but not yet forming a complete line.
     read: Vec<u8>,
-    status: FutureReader<Exit>,
+    status: FutureReader<locket::schema::Result<Exit>>,
 }
 
 impl fmt::Debug for Child {
@@ -137,7 +137,7 @@ impl Child {
                 causes.push_back(cause);
             }
         }
-        let status = self.status.await;
+        let status = self.status.await.map_err(locket::Error::from)?;
         if status.success() {
             return Ok(());
         }

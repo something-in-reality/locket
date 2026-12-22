@@ -15,12 +15,9 @@ use identity::{Root, Seed};
 use kernel::{Kernel, Message};
 use manifest::{Account, Declared, Note};
 use schema::Request;
-use schema::connection::{Connections, Names, ROOT};
+use schema::connection::{Connections, Names};
 use schema::declaration::{Built, Component, Declaration, Forward, Host, Platform, Source};
-use schema::interface::filesystem::PREOPENS;
 use schema::interface::infrastructure::{BUCKET, MACHINE};
-use schema::interface::kernel::PROGRAMS;
-use schema::native::KERNEL;
 use schema::provider::{self, Change, Resources, Update, bucket, machine};
 use schema::{Interface, Name, Retention};
 use serde::Serialize;
@@ -353,16 +350,15 @@ impl Plan {
 }
 
 impl fmt::Display for Plan {
-    /// Writes the plan, one item per line: the notes from the files, a warning for each component
-    /// newly connected for its hosts' programs or files, the declaration's changes and every
-    /// connection, each provider's changes or its error, and each store path a builder will build.
+    /// Writes the plan, one item per line: the notes from the files, each component that
+    /// becomes `root` on its hosts, the declaration's changes and every connection, each provider's changes or its error, and each store path a builder will build.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut lines: Vec<Line> = self
             .notes
             .iter()
             .map(|note| Line::warning(note.to_string()))
             .collect();
-        lines.extend(unconfined(self.running.as_ref(), &self.declaration));
+        lines.extend(roots(self.running.as_ref(), &self.declaration));
         lines.extend(changes(self.running.as_ref(), &self.declaration));
         lines.extend(self.unaccessed.iter().map(|(asked, error)| {
             Line::error(format!("failed to get bucket access in {asked}: {error}"))
@@ -519,23 +515,17 @@ fn changes(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line
     lines
 }
 
-/// Returns a warning for each component that `declaration` connects to its hosts' programs or to
-/// all their files, and that `running`, the declaration the hosts run (if any), does not.
-fn unconfined(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line> {
-    let reaches = |component: &Component| {
-        let connections = &component.instance.connections;
-        let directories = connections.names(&PREOPENS, &KERNEL);
-        !connections.names(&PROGRAMS, &KERNEL).is_empty()
-            || directories.iter().any(|names| names.contain(ROOT))
+/// Returns a line for each component that is `root` on its hosts in `declaration`
+/// ([`World::is_root`](schema::declaration::World::is_root)), and is not in `running`, the declaration
+/// the hosts run (if any).
+fn roots(running: Option<&Declaration>, declaration: &Declaration) -> Vec<Line> {
+    let root = |declaration: &Declaration, name: &Name| {
+        let component = declaration.components.get(name);
+        component.is_some_and(|component| component.instance.world.is_root())
     };
-    let running = |name: &Name| running.and_then(|running| running.components.get(name));
-    (declaration.components.iter())
-        .filter(|(name, component)| reaches(component) && !running(name).is_some_and(reaches))
-        .map(|(name, _)| {
-            Line::warning(format!(
-                "`{name}` reaches its hosts' programs or files: it can do anything its hosts can"
-            ))
-        })
+    (declaration.components.keys())
+        .filter(|name| root(declaration, name) && !running.is_some_and(|old| root(old, name)))
+        .map(|name| Line::change(Mark::New, format!("component {name}: root")))
         .collect()
 }
 
@@ -723,52 +713,36 @@ fn connected(connections: &Connections) -> String {
 
 #[cfg(test)]
 mod tests {
-
     use schema::Name;
     use schema::connection::{Connections, Names};
     use schema::interface::database::WRITE;
-    use schema::interface::filesystem::PREOPENS;
-    use schema::interface::kernel::PROGRAMS;
-    use schema::interface::sockets::TYPES;
-    use schema::native::{DATABASE, KERNEL};
+    use schema::interface::programs;
+    use schema::native::{DATABASE, UNSAFE};
     use schema::test::{GUEST, LAPTOP, SITE};
 
-    use super::{changes, connected, unconfined};
+    use super::{changes, connected, roots};
     use crate::line::{Line, Mark};
 
     #[test]
-    fn a_plan_that_connects_a_component_to_its_host_warns() {
+    fn a_plan_says_which_component_becomes_root() {
         let running = schema::test::declaration();
-        let warned =
-            "`site` reaches its hosts' programs or files: it can do anything its hosts can";
-        for (interface, name, warns) in [
-            (PROGRAMS, "nix", true),
-            (PREOPENS, "/", true),
-            (PREOPENS, "/state", false),
-            (TYPES, "*", false),
-        ] {
-            let mut declaration = running.clone();
-            let site = declaration.components.get_mut(&SITE).expect("site");
-            let names = name.parse::<Names>().expect("names");
-            site.instance.connections = Connections::default().with(interface, KERNEL, [names]);
-            let warnings = if warns {
-                vec![Line::warning(warned)]
-            } else {
-                Vec::new()
-            };
-            assert_eq!(unconfined(Some(&running), &declaration), warnings, "{name}");
-            assert_eq!(unconfined(Some(&declaration), &declaration), Vec::new());
-        }
+        let mut declaration = running.clone();
+        let site = declaration.components.get_mut(&SITE).expect("site");
+        site.instance.world.imports.push(programs::UNSAFE);
+        let root = Line::change(Mark::New, "component site: root");
+        assert_eq!(roots(Some(&running), &declaration), [root]);
+        assert_eq!(roots(Some(&declaration), &declaration), []);
+        assert_eq!(roots(Some(&declaration), &running), []);
     }
 
     #[test]
     fn a_plan_shows_each_interface_its_component_and_its_names() {
         let names = |names: &str| names.parse::<Names>().expect("names");
         let connections = Connections::default()
-            .with(PROGRAMS, KERNEL, [Names::ALL])
+            .with(programs::UNSAFE, UNSAFE, [Names::ALL])
             .with(WRITE, DATABASE, [names("notes.*"), names("tags.v1")]);
         let shown = "locket:database/write of database for notes.*, tags.v1; \
-                     locket:kernel/programs of kernel";
+                     locket:programs/unsafe of unsafe";
         assert_eq!(connected(&connections), shown);
         assert_eq!(connected(&Connections::default()), "none");
     }

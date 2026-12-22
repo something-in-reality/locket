@@ -13,12 +13,9 @@ use identity::Seed;
 use manifest::Locket;
 use p256::ecdsa::Signature;
 use p256::ecdsa::signature::Verifier as _;
-use schema::connection::{Connections, Names, ROOT};
-use schema::declaration::Declaration;
-use schema::interface::{filesystem, kernel};
-use schema::native::KERNEL;
+use schema::interface::programs;
 use schema::test::GUEST;
-use schema::{Caller, Hostname, Name, Placement};
+use schema::{Caller, Hostname, Placement};
 use serde_json::json;
 use tests::guests::probe::bindings::wasi::filesystem::types::ErrorCode as FilesystemError;
 use tests::guests::probe::bindings::wasi::http::types::ErrorCode as HttpError;
@@ -26,9 +23,6 @@ use tests::guests::probe::bindings::wasi::sockets::ip_name_lookup::ErrorCode as 
 use tests::guests::probe::bindings::wasi::sockets::types::ErrorCode as SocketError;
 use tests::guests::probe::{Bind, Connect, Directories, Fetch, ReadFile, Resolve, Token, Write};
 use tests::{Sim, each_seed, hand, locket, probed, probing};
-
-/// The component that switches its host, with programs of the host.
-const NIXOS: Name = Name::from_static("nixos");
 
 /// The host of GitHub's API, which the GitHub stand-in serves.
 const GITHUB: &str = "api.github.com";
@@ -46,13 +40,6 @@ const RELAY: Hostname = Hostname::from_static("relay.example.org");
 /// `[connect]` table.
 async fn started(connect: &str) -> (Sim, Placement) {
     probed(locket(), GUEST, &probing(connect)).await
-}
-
-/// Returns the connections of `component` in `declaration`.
-fn connections<'a>(declaration: &'a mut Declaration, component: &Name) -> &'a mut Connections {
-    let component = declaration.components.get_mut(component);
-    let component = component.expect("the component is declared");
-    &mut component.instance.connections
 }
 
 /// Returns the probe's `write` of `written` as the file `path`.
@@ -84,7 +71,7 @@ fn a_filesystem_import_sees_only_the_components_own_directory() {
 }
 
 #[test]
-fn an_app_connected_for_the_hosts_files_reads_any_path() {
+fn a_component_that_is_root_has_every_file_of_its_host() {
     each_seed(async || {
         let (sim, probe) = started("").await;
         let guest = sim.host(&GUEST);
@@ -93,45 +80,23 @@ fn an_app_connected_for_the_hosts_files_reads_any_path() {
         std::fs::write(etc.join("hostname"), "guest").expect("the host's file is written");
         let component = &probe.component;
         hand(&sim, &GUEST, |declaration| {
-            let root = Names::only(ROOT).expect("a name");
-            let connections = connections(declaration, component);
-            let mut connected = std::mem::take(connections);
-            connected.0.remove(&filesystem::PREOPENS);
-            *connections = connected.with(filesystem::PREOPENS, KERNEL, [root]);
+            let probe = declaration
+                .components
+                .get_mut(component)
+                .expect("the probe");
+            probe.instance.world.imports.push(programs::UNSAFE);
         })
         .await;
         let operator = sim.operator();
         let root = async || {
             let given = operator.call(&probe, Directories).await.ok()?;
-            (given == ["/"]).then_some(())
+            (given == ["/", "/state"]).then_some(())
         };
         sim.until(root).await;
         let read = ReadFile {
             path: "/etc/hostname".to_owned(),
         };
         assert_eq!(operator.call(&probe, read).await, Ok(Ok(b"guest".to_vec())));
-    });
-}
-
-#[test]
-fn a_component_not_connected_for_a_program_does_not_run_it() {
-    each_seed(async || {
-        let sim = Sim::new(locket()).await;
-        hand(&sim, &GUEST, |declaration| {
-            let programs = connections(declaration, &NIXOS);
-            programs.0.remove(&kernel::PROGRAMS);
-        })
-        .await;
-        let refused = format!(
-            "permission denied to component:nixos@guest: `{}` is not connected to `kernel`",
-            kernel::PROGRAMS
-        );
-        let reported = async || {
-            let mut lines = sim.lines().into_iter();
-            let said = lines.any(|line| line.component == NIXOS && line.line.contains(&refused));
-            said.then_some(())
-        };
-        sim.until(reported).await;
     });
 }
 

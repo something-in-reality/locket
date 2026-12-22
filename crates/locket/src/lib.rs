@@ -2,15 +2,14 @@
 //!
 //! A component is defined by its world: the interfaces it imports and exports, as typed WIT in
 //! the style of WASI 0.3. Locket's WIT is one root, `wit/`: the package `locket:kernel` (the
-//! `error` and `contents` of `types` that every request shares, `identity`, `proc`, and the
-//! kernel's own `host`) in `wit/kernel.wit`, and in `wit/deps/` the packages it and every
+//! `error` and `contents` of `types` that every request shares, and the kernel's own `host`) in `wit/kernel.wit`, and in `wit/deps/` the packages it and every
 //! component resolve against: `locket:database`, which `database` serves, the providers'
 //! `locket:infrastructure`, locket's other packages, and WASI. Every generator reads this root.
 //! The types that a component signs, logs or sends are defined in [`schema`], which this crate
 //! re-exports.
 //!
 //! [`database`], [`programs`], [`key`], [`types`] and [`config`] are the wit-bindgen bindings
-//! of `locket:database`, `locket:kernel/programs`, `locket:key`,
+//! of `locket:database`, `locket:programs/unsafe`, `locket:key`,
 //! `locket:kernel/types` and `wasi:config/store`. A component's own bindings refer to them with
 //! wit-bindgen's `with` option, so its exports use their types.
 //!
@@ -26,14 +25,14 @@
 //! `wasi:cli/run`. Each event is stored as its postcard encoding, and may have a file of any size,
 //! whose bytes are [`Contents`], written through a [`Writer`].
 //!
-//! A [`Process`] is a program on the host, started through `locket:kernel/programs`;
+//! A [`Process`] is a program on the host, run as `root` through `locket:programs/unsafe`;
 //! [`Process::output`] runs one to its end.
 //!
 //! [`retry`] runs a round of a component's work again after each transient failure, with
 //! `backon`'s exponential backoff on `wasi:clocks` ([`sleep`]).
 //!
-//! [`filesystem`] opens a directory below the component's preopened directories: `/state`
-//! and `/`, each if the component is connected for it.
+//! [`filesystem`] opens a directory below the component's preopened directories: `/state`, and `/`
+//! for a component that imports `locket:programs/unsafe`.
 //!
 //! Each operation of this crate fails with its [`Error`], which classifies itself as transient
 //! ([`schema::Transient`]), so that `?` converts it to the WIT's [`schema::Error`] in an export.
@@ -55,6 +54,7 @@ pub use schema;
 use schema::Transient;
 use schema::kernel::Exit;
 use schema::nix::{Exited, tail};
+pub use schema::programs::Command;
 
 #[expect(
     missing_docs,
@@ -68,7 +68,7 @@ mod bindings {
             world guest {
                 import locket:database/read@3.0.0;
                 import locket:database/write@3.0.0;
-                import locket:kernel/programs@3.0.0;
+                import locket:programs/unsafe@3.0.0;
                 import locket:key/derive@3.0.0;
                 import locket:key/open@3.0.0;
                 import locket:key/token@3.0.0;
@@ -81,14 +81,20 @@ mod bindings {
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "locket:kernel/types@3.0.0/error": ::schema::Error,
             "locket:kernel/types@3.0.0/exit": ::schema::kernel::Exit,
+            "locket:programs/unsafe@3.0.0/command": ::schema::programs::Command,
         },
         generate_all,
     });
 }
 
 pub use bindings::locket::database;
-pub use bindings::locket::kernel::{host, programs};
+pub use bindings::locket::kernel::host;
 pub use bindings::locket::key;
+
+/// `locket:programs/unsafe`: `run` runs any program of the host, as `root`.
+pub mod programs {
+    pub use crate::bindings::locket::programs::unsafe_::*;
+}
 
 /// `locket:kernel/types`, which a component's bindings take with wit-bindgen's `with`: its `error`
 /// is [`schema::Error`] itself, so an export returns a [`schema::Result`] and `?` converts what it
@@ -187,40 +193,11 @@ where
     value.map(parse).transpose()
 }
 
-/// A program to run, and how ([`Process::start`]).
-#[derive(Debug, Clone)]
-pub struct Command {
-    /// The program, found on the host's path.
-    pub program: String,
-    /// Its arguments, after its name.
-    pub arguments: Vec<String>,
-    /// Its environment, each a variable's name and value.
-    pub environment: Vec<(String, String)>,
-    /// The directory it runs in, or `None` for the kernel's own.
-    pub directory: Option<String>,
-}
-
-impl Command {
-    /// Returns a command that runs `program` with `arguments`, in the kernel's directory and
-    /// environment.
-    pub fn new(
-        program: impl Into<String>,
-        arguments: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Self {
-        Command {
-            program: program.into(),
-            arguments: arguments.into_iter().map(Into::into).collect(),
-            environment: Vec::new(),
-            directory: None,
-        }
-    }
-}
-
 /// The number of bytes of a program's standard error that [`Process::wait`] keeps, the last it
 /// writes, from which a failure reports its last lines ([`tail`]).
 const KEPT: usize = 64 * 1024;
 
-/// A program on the host, started through `locket:kernel/programs`: its standard error, and how it
+/// A program on the host, run as `root` through `locket:programs/unsafe`: its standard error, and how it
 /// ended. [`Process::start`] returns its standard output beside it.
 pub struct Process {
     /// The program.
@@ -228,7 +205,7 @@ pub struct Process {
     /// The standard error.
     pub stderr: StreamReader<u8>,
     /// How the program ended, available once it ends.
-    pub status: FutureReader<Exit>,
+    pub status: FutureReader<schema::Result<Exit>>,
 }
 
 impl fmt::Debug for Process {
@@ -245,7 +222,7 @@ impl Process {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Request`] if the program does not start, as `locket:kernel/programs`
+    /// Returns [`Error::Request`] if the program does not start, as `locket:programs/unsafe`
     /// answers: `retry` if it cannot start now.
     pub async fn start(
         command: Command,
@@ -256,18 +233,8 @@ impl Process {
             drop(input);
             stdin
         });
-        let Command {
-            program,
-            arguments,
-            environment,
-            directory,
-        } = command;
-        let command = programs::Command {
-            arguments,
-            environment,
-            directory,
-        };
-        let (stdout, stderr, status) = programs::run(program.clone(), command, stdin).await?;
+        let program = command.program.clone();
+        let (stdout, stderr, status) = programs::run(command, stdin).await?;
         let process = Process {
             program,
             stderr,
@@ -294,7 +261,7 @@ impl Process {
     /// # Errors
     ///
     /// Returns [`Error::Exited`], with the last lines of standard error ([`tail`]), if the
-    /// program does not exit with status 0.
+    /// program does not exit with status 0, and [`Error::Request`] if how it ended is not known.
     pub async fn wait(self) -> Result<()> {
         let Process {
             program,
@@ -310,7 +277,7 @@ impl Process {
                 break;
             }
         }
-        let status = status.await;
+        let status = status.await?;
         if status.success() {
             return Ok(());
         }

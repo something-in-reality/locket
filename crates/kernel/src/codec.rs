@@ -7,13 +7,16 @@
 //! `map` as a map, and a fixed-length list as an array. A `stream<u8>` is encoded as the unit
 //! value. Its bytes are carried alongside the value, and the streams are passed to the callback
 //! in the order they appear in the value's layout. A
-//! `tuple<stream<u8>, future<result<_, error>>>` is a stream and the future of how it ended,
-//! passed together. Any other `future`, a stream of an element type other than `u8`, a resource
-//! and an `error-context` cannot be carried.
+//! `tuple<stream<u8>, future<result<_, error>>>`, a stream with the future of how it ended, is one
+//! stream, and so is a `future<result<exit, error>>`, how a program ended ([`Kind`]). Any other
+//! `future`, a stream of an element type other than `u8`, a resource and an `error-context` cannot be
+//! carried.
 
 use serde::{Deserialize, Serialize};
-use wasmtime::component::types::{Tuple, Type};
-use wasmtime::component::{FutureAny, StreamAny, Val};
+use wasmtime::component::Val;
+use wasmtime::component::types::{FutureType, Tuple, Type};
+
+use crate::pipe::Kind;
 
 /// The result of encoding or decoding values.
 pub(crate) type Result<T, E = Error> = std::result::Result<T, E>;
@@ -58,8 +61,9 @@ pub(crate) enum Uncarried {
     /// A resource, owned or borrowed.
     #[error("a resource")]
     Resource,
-    /// A `future` other than the end of a stream, in `tuple<stream<u8>, future<result<_, error>>>`.
-    #[error("a future other than a stream's end")]
+    /// A `future` other than the end of a stream, in `tuple<stream<u8>, future<result<_, error>>>`,
+    /// and the end of a program, `future<result<exit, error>>`.
+    #[error("a future other than the end of a stream or a program")]
     Future,
     /// An `error-context`.
     #[error("an `error-context`")]
@@ -90,8 +94,7 @@ impl Error {
 }
 
 /// Appends `values`, of `types`, to `bytes` as the postcard encoding of their tuple, and passes
-/// each stream they contain to `stream` in order, with the future of its end if the value pairs
-/// the stream with one.
+/// each stream they contain to `stream` in order, with its kind.
 ///
 /// # Errors
 ///
@@ -101,7 +104,7 @@ pub(crate) fn encode(
     values: &[Val],
     types: &[Type],
     bytes: &mut Vec<u8>,
-    stream: &mut dyn FnMut(StreamAny, Option<FutureAny>) -> wasmtime::Result<()>,
+    stream: &mut dyn FnMut(Kind, &Val) -> wasmtime::Result<()>,
 ) -> Result<()> {
     if values.len() != types.len() {
         return Err(Error::Mismatch);
@@ -114,19 +117,17 @@ pub(crate) fn encode(
 }
 
 /// Decodes `bytes`, the postcard encoding of a tuple of values of `types`, and returns the
-/// values. Each stream in them is created by `stream`, in order. `stream` receives whether the
-/// value pairs the stream with the future of its end, and if so must also create that future.
+/// values. Each stream in them is created by `stream`, in order, as a value of the kind it receives.
 ///
 /// # Errors
 ///
 /// [`Error::Postcard`], [`Error::Case`], [`Error::Flags`] or [`Error::Trailing`] if `bytes` is
 /// not exactly the postcard encoding of values of `types`, [`Error::Uncarried`] if a type cannot
-/// be carried, and [`Error::Stream`] if `stream` fails or does not create a future when one is
-/// required.
+/// be carried, and [`Error::Stream`] if `stream` fails.
 pub(crate) fn decode(
     bytes: &[u8],
     types: &[Type],
-    stream: &mut dyn FnMut(bool) -> wasmtime::Result<(StreamAny, Option<FutureAny>)>,
+    stream: &mut dyn FnMut(Kind) -> wasmtime::Result<Val>,
 ) -> Result<Vec<Val>> {
     let mut decoder = Decoder { bytes, stream };
     let values = types
@@ -140,13 +141,16 @@ pub(crate) fn decode(
 }
 
 /// Returns whether `ty` and every type within it can be carried: not a resource, a `future`
-/// other than a stream's end, an `error-context`, a `stream` of an element type other than `u8`,
+/// other than the end of a stream or a program, an `error-context`, a `stream` of an element type other than `u8`,
 /// `flags` of more than 64, or a list or map whose elements are encoded in no bytes ([`sized`]).
 ///
 /// # Errors
 ///
 /// [`Error::Uncarried`] with the first type that cannot be carried.
 pub(crate) fn carried(ty: &Type) -> Result<()> {
+    if kind(ty).is_some() {
+        return Ok(());
+    }
     match ty {
         Type::Bool
         | Type::S8
@@ -175,7 +179,6 @@ pub(crate) fn carried(ty: &Type) -> Result<()> {
             carried(&map.value())
         }
         Type::Record(record) => record.fields().try_for_each(|field| carried(&field.ty)),
-        Type::Tuple(tuple) if is_ended(tuple) => Ok(()),
         Type::Tuple(tuple) => tuple.types().try_for_each(|ty| carried(&ty)),
         Type::Variant(variant) => variant
             .cases()
@@ -186,10 +189,7 @@ pub(crate) fn carried(ty: &Type) -> Result<()> {
             result.ok().as_ref().map_or(Ok(()), carried)?;
             result.err().as_ref().map_or(Ok(()), carried)
         }
-        Type::Stream(stream) => match stream.ty() {
-            Some(Type::U8) => Ok(()),
-            _ => Err(Uncarried::Stream.into()),
-        },
+        Type::Stream(_) => Err(Uncarried::Stream.into()),
         Type::Own(_) | Type::Borrow(_) => Err(Uncarried::Resource.into()),
         Type::Future(_) => Err(Uncarried::Future.into()),
         Type::ErrorContext => Err(Uncarried::ErrorContext.into()),
@@ -204,7 +204,6 @@ fn sized(ty: &Type) -> bool {
         Type::Stream(_) | Type::Future(_) | Type::Own(_) | Type::Borrow(_) | Type::ErrorContext => {
             false
         }
-        Type::Tuple(tuple) if is_ended(tuple) => false,
         Type::Tuple(tuple) => tuple.types().any(|ty| sized(&ty)),
         Type::Record(record) => record.fields().any(|field| sized(&field.ty)),
         Type::FixedLengthList(list) => list.len() > 0 && sized(&list.ty()),
@@ -229,23 +228,48 @@ pub(crate) fn is_error(ty: &Type) -> bool {
     )
 }
 
+/// Returns which stream a value of `ty` is, or `None` if it is not one that is carried.
+fn kind(ty: &Type) -> Option<Kind> {
+    match ty {
+        Type::Stream(stream) if stream.ty() == Some(Type::U8) => Some(Kind::Bytes),
+        Type::Tuple(tuple) if is_ended(tuple) => Some(Kind::Contents),
+        Type::Future(future) if is_exit(future) => Some(Kind::Exit),
+        _ => None,
+    }
+}
+
 /// Returns whether `tuple` is a stream paired with the future of its end:
 /// `tuple<stream<u8>, future<result<_, error>>>`.
 fn is_ended(tuple: &Tuple) -> bool {
     let types: Vec<Type> = tuple.types().collect();
-    let [Type::Stream(stream), Type::Future(future)] = types.as_slice() else {
+    let [stream, Type::Future(future)] = types.as_slice() else {
         return false;
     };
     let Some(Type::Result(end)) = future.ty() else {
         return false;
     };
-    stream.ty() == Some(Type::U8) && end.ok().is_none() && end.err().as_ref().is_some_and(is_error)
+    let failed = end.err();
+    kind(stream) == Some(Kind::Bytes) && end.ok().is_none() && failed.as_ref().is_some_and(is_error)
+}
+
+/// Returns whether `future` is how a program ended: `future<result<exit, error>>`, whose `exit` is
+/// `locket:kernel/types.exit`, `variant { exited(u8), signaled(u8) }`.
+fn is_exit(future: &FutureType) -> bool {
+    let Some(Type::Result(end)) = future.ty() else {
+        return false;
+    };
+    let (Some(Type::Variant(exit)), Some(error)) = (end.ok(), end.err()) else {
+        return false;
+    };
+    let cases: Vec<(&str, Option<Type>)> = exit.cases().map(|case| (case.name, case.ty)).collect();
+    let exits = [("exited", Some(Type::U8)), ("signaled", Some(Type::U8))];
+    cases == exits && is_error(&error)
 }
 
 /// Writes values to bytes.
 struct Encoder<'a> {
     bytes: &'a mut Vec<u8>,
-    stream: &'a mut dyn FnMut(StreamAny, Option<FutureAny>) -> wasmtime::Result<()>,
+    stream: &'a mut dyn FnMut(Kind, &Val) -> wasmtime::Result<()>,
 }
 
 impl Encoder<'_> {
@@ -263,6 +287,9 @@ impl Encoder<'_> {
 
     /// Appends `value`, of `ty`.
     fn value(&mut self, value: &Val, ty: &Type) -> Result<()> {
+        if let Some(kind) = kind(ty) {
+            return (self.stream)(kind, value).map_err(Error::stream);
+        }
         match (ty, value) {
             (Type::Bool, Val::Bool(value)) => self.put(value),
             (Type::S8, Val::S8(value)) => self.put(value),
@@ -309,14 +336,6 @@ impl Encoder<'_> {
                     self.value(value, &field.ty)?;
                 }
                 Ok(())
-            }
-            (Type::Tuple(tuple), Val::Tuple(values)) if is_ended(tuple) => {
-                match values.as_slice() {
-                    [Val::Stream(stream), Val::Future(end)] => {
-                        (self.stream)(stream.clone(), Some(end.clone())).map_err(Error::stream)
-                    }
-                    _ => Err(Error::Mismatch),
-                }
             }
             (Type::Tuple(tuple), Val::Tuple(values)) => {
                 if tuple.types().len() != values.len() {
@@ -371,10 +390,6 @@ impl Encoder<'_> {
                     _ => Err(Uncarried::Flags.into()),
                 }
             }
-            (Type::Stream(_), Val::Stream(stream)) => {
-                carried(ty)?;
-                (self.stream)(stream.clone(), None).map_err(Error::stream)
-            }
             (ty, _) => {
                 carried(ty)?;
                 Err(Error::Mismatch)
@@ -395,7 +410,7 @@ impl Encoder<'_> {
 /// Reads values from bytes.
 struct Decoder<'a, 'b> {
     bytes: &'a [u8],
-    stream: &'b mut dyn FnMut(bool) -> wasmtime::Result<(StreamAny, Option<FutureAny>)>,
+    stream: &'b mut dyn FnMut(Kind) -> wasmtime::Result<Val>,
 }
 
 impl<'a> Decoder<'a, '_> {
@@ -422,6 +437,9 @@ impl<'a> Decoder<'a, '_> {
 
     /// Reads a value of `ty`.
     fn value(&mut self, ty: &Type) -> Result<Val> {
+        if let Some(kind) = kind(ty) {
+            return (self.stream)(kind).map_err(Error::stream);
+        }
         Ok(match ty {
             Type::Bool => Val::Bool(self.take()?),
             Type::S8 => Val::S8(self.take()?),
@@ -461,11 +479,6 @@ impl<'a> Decoder<'a, '_> {
                     .fields()
                     .map(|field| Ok((field.name.to_owned(), self.value(&field.ty)?)));
                 Val::Record(fields.collect::<Result<_>>()?)
-            }
-            Type::Tuple(tuple) if is_ended(tuple) => {
-                let (stream, end) = (self.stream)(true).map_err(Error::stream)?;
-                let end = end.ok_or_else(|| Error::Stream("a stream lacks its end".into()))?;
-                Val::Tuple(vec![Val::Stream(stream), Val::Future(end)])
             }
             Type::Tuple(tuple) => Val::Tuple(
                 tuple
@@ -516,10 +529,7 @@ impl<'a> Decoder<'a, '_> {
                     .map(|(_, name)| (*name).to_owned());
                 Val::Flags(set.collect())
             }
-            Type::Stream(_) => {
-                carried(ty)?;
-                Val::Stream((self.stream)(false).map_err(Error::stream)?.0)
-            }
+            Type::Stream(_) => return Err(Uncarried::Stream.into()),
             Type::Own(_) | Type::Borrow(_) => return Err(Uncarried::Resource.into()),
             Type::Future(_) => return Err(Uncarried::Future.into()),
             Type::ErrorContext => return Err(Uncarried::ErrorContext.into()),
@@ -857,9 +867,9 @@ mod tests {
         };
         let bytes = postcard::to_allocvec(&provision).expect("postcard encodes a provision");
         let mut created = 0;
-        let decoded = decode(&bytes, &types, &mut |ended| {
+        let decoded = decode(&bytes, &types, &mut |kind| {
             created += 1;
-            crate::pipe::into(&mut store, stream::empty().boxed(), ended)
+            crate::pipe::into(&mut store, stream::empty().boxed(), kind)
         });
         let decoded = decoded.expect("a provision is decoded");
         let mut encoded = Vec::new();

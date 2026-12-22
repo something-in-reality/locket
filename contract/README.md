@@ -6,8 +6,8 @@ Read `locket.nix` first, then `wit/`.
 | File | What it holds |
 |---|---|
 | [`locket.nix`](locket.nix) | A whole locket: every word a person writes. `nix/options` checks it |
-| [`wit/kernel.wit`](wit/kernel.wit) | The types every interface shares, and the host's programs |
-| [`wit/deps/login.wit`](wit/deps/login.wit) | Getting into a machine: a shell, or a program run as a user |
+| [`wit/kernel.wit`](wit/kernel.wit) | The types every interface shares |
+| [`wit/deps/programs.wit`](wit/deps/programs.wit) | The one door to native code: any program as `root`, and getting into a machine as a user |
 | [`database.wit`](../crates/locket/wit/deps/database.wit) | Reading and writing events |
 | [`builder.wit`](../crates/locket/wit/deps/builder.wit) | Copying a build from the builder, and derivations to it |
 | [`key.wit`](../crates/locket/wit/deps/key.wit) | Derived secrets, sealed secrets, and tokens |
@@ -25,17 +25,18 @@ A caller calls an interface of a component only if the declaration connects the 
 the names the connection lists. The caller is a component on a host or a user on a host.
 
 A user of a host acts for the locket's owner, so each has the same connections, which the release
-fixes: `login`, and reading the database. The file lists each host's users by name.
+fixes: logging in, and reading the database. The file lists each host's users by name.
 
-The kernel checks this before the call arrives, so the component that answers checks nothing. (`login`
-knows one more rule, because it is what a login means: the host has the user who calls.) A call
-takes the name it is limited by as its first argument: a topic, a secret, an audience, a program. A
+The kernel checks this before the call arrives, so the component that answers checks nothing. (`unsafe`
+knows two more rules, which are what its calls mean: a user who logs in is one of the host's, and a
+component that runs programs as `root` is on that host.) A call
+takes the name it is limited by as its first argument: a topic, a secret, an audience. A
 call that takes no name needs the connection `*`, which is every call. A connection with no names
 admits nothing. `http/client` is connected for whole authorities or for `*`: a prefix such as
 `api.example.*` also begins `api.example.org.elsewhere.net`.
 
 A person writes no connection. A component's world says which interfaces it calls, and its
-`component.toml` the names its world cannot: another component's topics, a program, a web address.
+`component.toml` the names its world cannot: another component's topics, a web address.
 The topics it defines, its own secrets, its own directory and itself on another host need no line.
 The manifest makes the connections from those, and `locket diff` shows each one that is new, which
 is where a person agrees.
@@ -48,22 +49,23 @@ some grants, and the operator's exemption from all of them.
 | Component | Connections |
 |---|---|
 | `edge` | the network; its own directory; `key/open` for certificates; writes `locket.certificate.*` |
-| `builder` | any program; its signing key; writes `locket.build.*` |
-| `nixos`, `nix-darwin` | any program and file; `builder/store`; writes `locket.build.*`, `locket.switch.*` and `locket.failure.*` |
-| `login` | the host's login program |
+| `builder` | `programs/unsafe`; its signing key; writes `locket.build.*` |
+| `nixos`, `nix-darwin` | `programs/unsafe`; `builder/store`; writes `locket.build.*`, `locket.switch.*` and `locket.failure.*` |
 | `cloudflare`, `github`, `google-cloud` | `http/client` for that vendor's addresses; `key/open` for its token |
-| `hypervisor` | the program `hypervisor` |
+| `hypervisor` | `programs/unsafe` |
 | any maker | reads and writes `locket.thing.v1` |
 | an app | its own topics, secrets and directory, and what its `component.toml` lists |
 
-A component connected for any program can do anything its host's user can. The connection says so in
-one place; it does not pretend to confine it.
+A component that imports `programs/unsafe` runs any program of its host as `root`, so it can do anything the
+host can. It has the host's whole disk at `/` for that reason, and no other component has. Nothing
+pretends to confine it: a program has no name in a connection, and `locket diff` shows each component that
+becomes `root`.
 
 ## Where each component runs
 
 | Component | Hosts |
 |---|---|
-| `kernel`, `edge`, and what switches the host's system | every host; the internet reaches the locket at the host `edge` names |
+| `kernel`, `unsafe`, `edge`, and what switches the host's system | every host; the internet reaches the locket at the host `edge` names |
 | `database`, `builder` | the host the file names; a host of another platform builds its own system |
 | `cloudflare`, `github`, `google-cloud` | the builder's, each where its vendor has an account |
 | `hypervisor` | the Mac that a machine names |
@@ -78,7 +80,7 @@ provider asks the cloud; `hypervisor` runs the Mac's own, on the Mac that the ma
 
 ## How a machine is reached
 
-A shell is a call, `run` of `locket:login/login`, and so is one program run there.
+A shell is a call, `login` of `locket:programs/login`, and so is one program run there.
 There is no SSH, no key of a user's and no list of people.
 
 A program asks its own host's `locketd`, over a Unix socket. The kernel of the operating system says
@@ -87,16 +89,16 @@ host can vouch only for the users that the declaration gives it.
 
 A user is the same person on every host: `alice@laptop` logs in as `alice`, to a host that lists
 them too, and as nobody else. The call names no user: the kernel of the host that answers tells
-`login` who is calling.
+`unsafe` who is calling.
 
-`login` is on every host. It has no login code: it runs the host's own, on a terminal that the kernel
-opens. What a user leaves running outlives the terminal, as after any login.
+`unsafe` is on every host. It has no login code: it runs the host's own, on a terminal that it opens.
+What a user leaves running outlives the terminal, as after any login.
 
 `locket run <host> [program]` is what a person types. Without a program it is a shell.
 
 No user logs in as `root`: that is `sudo`, once there. The locket's own key does, with
 `locket run --recover <host>`, as the way back in to a host whose declaration is old, broken or missing.
-So `login` is native, as the database is: `locketd` answers it before it has read a declaration.
+So `unsafe` is native, as the database is: `locketd` answers it before it has read a declaration.
 
 The locket's own key is a secret like any other. It signs declarations, and it recovers a host.
 

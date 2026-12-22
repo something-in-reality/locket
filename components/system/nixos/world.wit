@@ -6,7 +6,7 @@ package locket:nixos-component;
 /// builder's `locket:builder/store`, once `locket.build.v1` says that it is ready, or builds the
 /// host's own system where the builder is of another platform, and publishes the build there; reads
 /// each system's layout from the store; and tries, confirms, commits or reboots through
-/// `locket:kernel/programs`. For each declaration it follows, it first opens the host's sealed files
+/// `locket:programs/unsafe`. For each declaration it follows, it first opens the host's sealed files
 /// through `locket:key` and writes them to `/run/secrets`; it keeps their token files fresh.
 world nixos {
     import wasi:filesystem/preopens@0.3.2;
@@ -16,7 +16,7 @@ world nixos {
     import locket:kernel/host@3.0.0;
     import locket:key/open@3.0.0;
     import locket:key/token@3.0.0;
-    import locket:kernel/programs@3.0.0;
+    import locket:programs/unsafe@3.0.0;
     import locket:builder/store@3.0.0;
 
     export wasi:cli/run@0.3.2;

@@ -14,15 +14,16 @@ use futures::future::BoxFuture;
 use futures::stream::{self, BoxStream};
 use futures::{FutureExt as _, StreamExt as _, TryStreamExt as _};
 use identity::{Locket, RelayUrl, Seed};
-use kernel::{Directories, Kernel, Proc};
+use kernel::{Directories, Kernel};
 use manifest::HostFile;
 use rustix::termios::{self, OptionalActions, Termios};
 use schema::Name;
 use schema::declaration::Component;
-use schema::login::{Screen, Size};
+use schema::programs::{Screen, Size};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::io::ReaderStream;
+use unsafe_::{Proc, SystemProc};
 use zeroize::Zeroizing;
 
 use crate::Refusal;
@@ -185,7 +186,7 @@ impl Machine {
         Machine {
             working: PathBuf::from("."),
             key: key(),
-            proc: Arc::new(kernel::SystemProc),
+            proc: Arc::new(SystemProc),
             root: PathBuf::from("/"),
             state: state(),
             release: release(),

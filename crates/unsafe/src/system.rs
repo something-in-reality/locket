@@ -1,6 +1,6 @@
 //! [`System`]: the programs with which each operating system opens a login.
 
-use kernel::Command;
+use schema::programs::Command;
 
 /// Runs the user's own shell with one command, `$1`, and ends as it did. A shell that a signal
 /// terminated ends the script with 128 and the signal's number, as a shell reports it.
@@ -13,7 +13,7 @@ const SHELL: &str = r#"exec "$SHELL" -l"#;
 /// The program is on the terminal itself: `systemd-run --pty` opens another in between.
 const ON_TERMINAL: &str = r#"exec systemd-run "-pTTYPath=$(tty)" "$@""#;
 
-/// The operating system of a host, whose own login [`Login`](crate::Login) runs.
+/// The operating system of a host, whose own login [`Unsafe`](crate::Unsafe) runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum System {
     /// NixOS. The program is a transient service whose PAM service is `login`, so `pam_systemd`

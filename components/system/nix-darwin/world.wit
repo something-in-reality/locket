@@ -5,7 +5,7 @@ package locket:nix-darwin-component;
 /// `locket:database`, and publishes each switch there; copies what the Mac holds with nix from the
 /// builder's `locket:builder/store`, once `locket.build.v1` says that it is ready, or builds the
 /// Mac's own system where the builder is of another platform, and publishes the build there; sets the
-/// profile and starts and observes the activation's launchd job through `locket:kernel/programs`; and
+/// profile and starts and observes the activation's launchd job through `locket:programs/unsafe`; and
 /// reads the job's output. For each declaration it follows, it first opens the Mac's sealed files
 /// through `locket:key` and writes them to `/run/secrets`; it keeps their token files fresh.
 world nix-darwin {
@@ -16,7 +16,7 @@ world nix-darwin {
     import locket:kernel/host@3.0.0;
     import locket:key/open@3.0.0;
     import locket:key/token@3.0.0;
-    import locket:kernel/programs@3.0.0;
+    import locket:programs/unsafe@3.0.0;
     import locket:builder/store@3.0.0;
 
     export wasi:cli/run@0.3.2;

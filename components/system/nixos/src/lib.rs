@@ -263,7 +263,7 @@ mod bindings {
             "locket:kernel/host@3.0.0": ::locket::host,
             "locket:key/open@3.0.0": ::locket::key::open,
             "locket:key/token@3.0.0": ::locket::key::token,
-            "locket:kernel/programs@3.0.0": ::locket::programs,
+            "locket:programs/unsafe@3.0.0": ::locket::programs,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
             "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,

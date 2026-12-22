@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use crate::connection::{Connections, Names};
 use crate::declaration::{Component, Envelope, Instance, Source, World};
-use crate::interface::{self, database, http};
+use crate::interface::{database, http};
 use crate::kernel::Status;
 use crate::{Event, Interface, Name, TopicName};
 
@@ -19,16 +19,16 @@ pub const KERNEL: Name = Name::from_static("kernel");
 /// The database, on its one host, which every other calls.
 pub const DATABASE: Name = Name::from_static("database");
 
-/// The way into a host, on every host: it runs the host's own login.
-pub const LOGIN: Name = Name::from_static("login");
+/// The one door to native code, on every host: it runs any program of its host as `root`, and the
+/// host's own login as a user.
+pub const UNSAFE: Name = Name::from_static("unsafe");
 
 /// Returns each native component by name, as a declaration lists it, with its world and
-/// connections: `kernel` on `hosts` and at the operator's site, `login` on `hosts`, and `database` on
-/// the host `database`.
+/// connections: `kernel` on `hosts` and at the operator's site, `unsafe` on `hosts`, and `database`
+/// on the host `database`.
 ///
 /// The kernel reads [`Envelope::TOPIC`] and [`Status::TOPIC`], publishes [`Status::TOPIC`], and
-/// sends requests to the `wasi:http/handler` of each of `apps`. The login runs any program of its
-/// host.
+/// sends requests to the `wasi:http/handler` of each of `apps`.
 ///
 /// # Panics
 ///
@@ -67,13 +67,11 @@ pub fn components(
     kernels.instance.connections = connections;
     kernels.hosts = hosts.to_vec();
     kernels.operator = true;
-    let mut logins = native(login());
-    logins.instance.connections =
-        Connections::default().with(interface::kernel::PROGRAMS, KERNEL, [Names::ALL]);
-    logins.hosts = hosts.to_vec();
+    let mut unsafes = native(unsafe_());
+    unsafes.hosts = hosts.to_vec();
     let mut databases = native(self::database());
     databases.hosts = database.cloned().into_iter().collect();
-    BTreeMap::from([(KERNEL, kernels), (DATABASE, databases), (LOGIN, logins)])
+    BTreeMap::from([(KERNEL, kernels), (DATABASE, databases), (UNSAFE, unsafes)])
 }
 
 include!(concat!(env!("OUT_DIR"), "/native.rs"));

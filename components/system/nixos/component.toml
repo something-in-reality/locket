@@ -9,6 +9,4 @@ confirm-timeout = "600"
 [connect]
 "database/read" = ["locket.build.v1", "locket.failure.v1", "locket.switch.v1"]
 "database/write" = ["locket.build.v1", "locket.failure.v1", "locket.switch.v1"]
-"filesystem/preopens" = ["/"]
-"kernel/programs" = ["*"]
 "key/token" = ["*"]

@@ -12,11 +12,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
-use kernel::{Command, Proc, Process, Screen, Shown};
 use schema::Name;
 use schema::kernel::Exit;
+use schema::programs::Command;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::oneshot;
+use unsafe_::{Proc, Process, Screen, Shown};
 
 use crate::hosts::Hosts;
 use crate::logins::Login;

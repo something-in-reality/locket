@@ -1,0 +1,9 @@
+package locket:unsafe-component;
+
+/// The one door to native code, on every host: it runs any program of the host as `root` for the
+/// components of that host that import `run`, and the host's own login for the user who calls
+/// `login`.
+world unsafe {
+    export locket:programs/unsafe@3.0.0;
+    export locket:programs/login@3.0.0;
+}

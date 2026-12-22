@@ -9,7 +9,7 @@ use std::task::{Context, Poll};
 
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
-use schema::connection::{Connections, ROOT, STATE};
+use schema::connection::{Connections, STATE};
 use schema::declaration::Instance;
 use schema::interface::filesystem::PREOPENS;
 use schema::interface::sockets::{IP_NAME_LOOKUP, TYPES};
@@ -24,10 +24,9 @@ use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
 use crate::assignment::Assignment;
 use crate::inner::Inner;
-use crate::proc::Proc;
 use crate::refused::Refused;
 use crate::signer::{self, Signer};
-use crate::{Output, engine, link, names, proc, web};
+use crate::{Output, engine, link, names, web};
 
 /// The contents of an instance's store: its WASI context, limited by its connections; the table
 /// that contains its resources; and its caller, as whom it is refused.
@@ -46,8 +45,6 @@ pub struct State {
     connections: Connections,
     /// The signer of `locket:key`: the component's keys.
     pub(crate) signer: Signer,
-    /// The host's programs, which `locket:kernel/programs` runs.
-    pub(crate) proc: Arc<dyn Proc>,
     pub(crate) memory: Memory,
 }
 
@@ -89,7 +86,7 @@ impl State {
     ) -> Result<State, Error> {
         let connections = &instance.connections;
         let directories = connections.names(&PREOPENS, &native::KERNEL);
-        let opens = |directory| directories.iter().any(|names| names.contain(directory));
+        let own = directories.iter().any(|names| names.contain(STATE));
         let mut wasi = WasiCtx::builder();
         let lines = Lines {
             output: Arc::clone(&inner.output),
@@ -107,11 +104,11 @@ impl State {
         wasi.insecure_random_seed(u128::from_le_bytes(
             seed[..16].try_into().expect("16 bytes"),
         ));
-        if opens(ROOT) {
-            wasi.preopened_dir(&inner.directories.root, ROOT, FsPerms::ReadWrite)
+        if instance.world.is_root() {
+            wasi.preopened_dir(&inner.directories.root, "/", FsPerms::ReadWrite)
                 .map_err(|error| Error::Root(error.into()))?;
         }
-        let state = opens(STATE).then(|| inner.directories.state.join(name.as_str()));
+        let state = own.then(|| inner.directories.state.join(name.as_str()));
         if let Some(directory) = &state {
             std::fs::create_dir_all(directory)
                 .map_err(|error: io::Error| Error::State(error.into()))?;
@@ -137,7 +134,6 @@ impl State {
             config: crate::setting::variables(&inner.identity, instance, state.as_deref()),
             caller: inner.identity.caller(name),
             signer: Signer::of(inner, name),
-            proc: inner.proc.clone(),
             connections: connections.clone(),
             memory: Memory {
                 limit: (instance.memory).map_or(usize::MAX, |memory| {
@@ -200,8 +196,8 @@ impl WasiHttpView for State {
 /// other import must be in the component's world or belong to a package that needs no connection
 /// ([`names::ambient`]). A `wasi:` interface is linked to wasmtime-wasi, with the functions of
 /// `wasi:sockets` that the kernel's [`Network`] defines in place of its own, and `wasi:http/client`
-/// to the component it is connected to on this kernel. `locket:key`, `locket:kernel/programs` and `locket:kernel/apps`
-/// are the kernel's ([`names::served`]). Any other import is linked to the component it is connected
+/// to the component it is connected to on this kernel. `locket:key` and `locket:kernel/apps` are the
+/// kernel's ([`names::served`]). Any other import is linked to the component it is connected
 /// to when it is called. An import that is not connected is linked all the same, and each call of it
 /// is refused.
 ///
@@ -225,7 +221,6 @@ pub(crate) fn linker(
     wasmtime_wasi_config::add_to_linker(&mut linker, State::config)?;
     signer::add_to_linker(&mut linker)?;
     web::add_to_linker(&mut linker)?;
-    proc::add_to_linker(&mut linker)?;
     let declared = assignment
         .components
         .get(name)

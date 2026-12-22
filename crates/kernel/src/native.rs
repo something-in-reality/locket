@@ -3,7 +3,7 @@
 //! `Source::Native`.
 //!
 //! The kernel creates each native component as it starts, from the [`Handle`] through which the
-//! component reads the kernel's site, directory, clock and declarations and runs the host's programs. It handles each admitted
+//! component reads the kernel's site, directory, clock and declarations. It handles each admitted
 //! request whose target is its name ([`Native::handle`]), from a component of this host or another.
 
 use std::any::Any;
@@ -22,7 +22,6 @@ use wasmtime_wasi::HostWallClock;
 use crate::Message;
 use crate::clock::Clock;
 use crate::inner::Identity;
-use crate::proc::Proc;
 
 /// A native component: code that the kernel runs in its own process, which handles the requests sent
 /// to it.
@@ -61,7 +60,6 @@ pub struct Handle {
     directory: PathBuf,
     declarations: watch::Receiver<Option<Arc<Declaration>>>,
     clock: Clock,
-    proc: Arc<dyn Proc>,
 }
 
 impl fmt::Debug for Handle {
@@ -75,11 +73,10 @@ impl fmt::Debug for Handle {
 
 impl Handle {
     /// Returns the handle of the native component `name` of the kernel identified by `identity`,
-    /// whose clock is `clock`, whose host's programs `proc` runs, whose state directory is `state`,
-    /// and which applies each declaration `declarations` receives.
+    /// whose clock is `clock`, whose state directory is `state`, and which applies each declaration `declarations` receives.
     pub(crate) fn new(
         identity: &Identity,
-        (clock, proc): (&Clock, &Arc<dyn Proc>),
+        clock: &Clock,
         state: &Path,
         declarations: watch::Receiver<Option<Arc<Declaration>>>,
         name: &Name,
@@ -89,7 +86,6 @@ impl Handle {
             directory: state.join(name.as_str()),
             declarations,
             clock: clock.clone(),
-            proc: Arc::clone(proc),
         }
     }
 
@@ -108,11 +104,6 @@ impl Handle {
     /// admission reads.
     pub fn declarations(&self) -> watch::Receiver<Option<Arc<Declaration>>> {
         self.declarations.clone()
-    }
-
-    /// Returns the host's programs.
-    pub fn proc(&self) -> &Arc<dyn Proc> {
-        &self.proc
     }
 
     /// Returns the time of the kernel's wall clock.

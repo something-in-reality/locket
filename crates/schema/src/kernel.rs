@@ -52,7 +52,7 @@ impl From<&State> for host::State {
     }
 }
 
-/// How a program that `locket:kernel/programs` ran ended: the `exit` of `locket:kernel/programs`,
+/// How a program ended: the `exit` of `locket:kernel/types`,
 /// which every binding of the WIT takes as this type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Schema)]
 #[cfg_attr(any(test, feature = "test-utils"), derive(proptest_derive::Arbitrary))]

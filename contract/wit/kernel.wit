@@ -40,20 +40,3 @@ interface types {
         signaled(u8),
     }
 }
-
-/// The programs of the host. What a program does is the host's to limit, not the kernel's: a
-/// component connected for any program can do anything the host's user can.
-interface programs {
-    use types.{error, exit};
-
-    record command {
-        arguments: list<string>,
-        environment: list<tuple<string, string>>,
-        directory: option<string>,
-    }
-
-    /// Runs `program`, found on the host's path, with `stdin`; returns its output, its errors and how it
-    /// ends. Dropping the streams ends it.
-    run: async func(program: string, command: command, stdin: stream<u8>)
-        -> result<tuple<stream<u8>, stream<u8>, future<exit>>, error>;
-}

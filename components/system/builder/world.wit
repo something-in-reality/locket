@@ -2,7 +2,7 @@ package locket:builder-component;
 
 /// Builds each app that the declaration names, and the system of each host of its own platform, and
 /// lets each host copy them. Its `run` follows its kernel's declarations through
-/// `locket:kernel/host`; realises each store path through `locket:kernel/programs`, signs it with the
+/// `locket:kernel/host`; realises each store path through `locket:programs/unsafe`, signs it with the
 /// key it derives through `locket:key`, and roots it; and publishes on `locket.build.v1`, through
 /// `locket:database`, that the build is ready or why it failed. A host copies from its store through
 /// `locket:builder/store`, and a machine that deploys copies derivations to it through
@@ -13,7 +13,7 @@ world builder {
     import locket:database/read@3.0.0;
     import locket:database/write@3.0.0;
     import locket:kernel/host@3.0.0;
-    import locket:kernel/programs@3.0.0;
+    import locket:programs/unsafe@3.0.0;
     import locket:key/derive@3.0.0;
 
     export wasi:cli/run@0.3.2;

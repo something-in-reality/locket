@@ -4,8 +4,7 @@
 //! store.
 //!
 //! A request is sent as a [`Message`](crate::Message): its values encoded as postcard
-//! ([`codec`]), and a `BoxStream` for each `stream<u8>` among them, which also carries the
-//! stream's end if the value pairs the stream with a `future<result<_, error>>`. A function of a
+//! ([`codec`]), and a `BoxStream` for each stream among them ([`pipe::Kind`]). A function of a
 //! linked interface returns `result<_, error>`, where `error` is the type from
 //! `locket:kernel/types`. Its `ok` value is returned as the response message, and its `error`,
 //! or the [`Error`] of a request the target does not answer, is returned as the request's error.
@@ -133,8 +132,9 @@ async fn request<T: Send + 'static>(
     let types: Vec<Type> = ty.params().map(|(_, ty)| ty).collect();
     let mut request = Message::from(Vec::new());
     accessor.with(|mut store| {
-        codec::encode(params, &types, &mut request.value, &mut |stream, end| {
-            request.streams.push(pipe::out_of(&mut store, stream, end)?);
+        codec::encode(params, &types, &mut request.value, &mut |kind, stream| {
+            let stream = pipe::out_of(&mut store, kind, stream)?;
+            request.streams.push(stream);
             Ok(())
         })
     })?;
@@ -146,11 +146,11 @@ async fn request<T: Send + 'static>(
         Ok(response) => {
             let mut pipes = response.streams.into_iter();
             let decoded = accessor.with(|mut store| {
-                codec::decode(&response.value, &types, &mut |ended| {
+                codec::decode(&response.value, &types, &mut |kind| {
                     let pipe = pipes
                         .next()
                         .ok_or_else(|| format_err!("a stream lacks its bytes"))?;
-                    pipe::into(&mut store, pipe, ended)
+                    pipe::into(&mut store, pipe, kind)
                 })
             });
             match decoded {
@@ -194,11 +194,11 @@ pub(crate) async fn serve<T: Send + 'static>(
     let types: Vec<Type> = ty.params().map(|(_, ty)| ty).collect();
     let mut pipes = request.streams.into_iter();
     let params = accessor.with(|mut store| {
-        codec::decode(&request.value, &types, &mut |ended| {
+        codec::decode(&request.value, &types, &mut |kind| {
             let pipe = pipes
                 .next()
                 .ok_or_else(|| format_err!("a stream lacks its bytes"))?;
-            pipe::into(&mut store, pipe, ended)
+            pipe::into(&mut store, pipe, kind)
         })
     });
     let params = match params {
@@ -224,10 +224,9 @@ pub(crate) async fn serve<T: Send + 'static>(
     let values: Vec<Val> = ok.map(|ok| *ok).into_iter().collect();
     let mut response = Message::from(Vec::new());
     accessor.with(|mut store| {
-        codec::encode(&values, &types, &mut response.value, &mut |stream, end| {
-            response
-                .streams
-                .push(pipe::out_of(&mut store, stream, end)?);
+        codec::encode(&values, &types, &mut response.value, &mut |kind, stream| {
+            let stream = pipe::out_of(&mut store, kind, stream)?;
+            response.streams.push(stream);
             Ok(())
         })
     })?;

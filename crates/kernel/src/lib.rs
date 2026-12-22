@@ -17,12 +17,12 @@
 //!
 //! A native component is code in the program that runs the kernel, registered by name
 //! ([`Builder::native`], [`Native`]), which handles each request whose target is its name. The kernel
-//! knows no native component but itself: `locketd` and the tests register `database`. The kernel
+//! knows no native component but itself: `locketd` and the tests register `database` and `unsafe`. The kernel
 //! also answers its own interface, `locket:kernel/host`, which receives declarations and returns the
 //! ones it has stored, and reaches the database through its own connections, as any component does
 //! ([`Database`]).
-//! An instance runs the host's programs it is connected for ([`Proc`]), and one connected for the
-//! directory `/` reads and writes the host's whole filesystem.
+//! An instance connected for `locket:programs/unsafe`, which runs any program of the host as `root`, has
+//! the host's whole filesystem at `/`, and no other instance has.
 //!
 //! A kernel has two inputs: what it runs, and its membership. Its membership is the newest signed
 //! declaration it applies, whether passed to it directly or published on the topic of
@@ -46,11 +46,10 @@
 //! `wasi:clocks`, `wasi:random` and `wasi:config` for every component. Every other interface it
 //! implements, and every one that another component answers, is refused unless the declaration
 //! connects the component for the call ([`Connections`](schema::connection::Connections)). It
-//! implements `wasi:filesystem`, for the directories a component is connected for; `wasi:sockets`,
-//! over the host's network, for TCP and names ([`Builder::network`]); `locket:key`; and
-//! `locket:kernel/programs`. Any other interface is linked to the component it is connected to, using
-//! only the importer's types; a component that imports an interface it exports reaches its own
-//! instance on the host that each request's first value names.
+//! implements `wasi:filesystem`, for the component's own directory; `wasi:sockets`, over the host's
+//! network, for TCP and names ([`Builder::network`]); and `locket:key`. Any other interface is linked to
+//! the component it is connected to, using only the importer's types; a component that imports an
+//! interface it exports reaches its own instance on the host that each request's first value names.
 //! `wasi:http` is carried, not sent: `locket:kernel/apps`, which a kernel serves to the components
 //! of its own host, reaches the `wasi:http/handler` of the app it names, and an imported
 //! `wasi:http/client` reaches the component it is connected to on its kernel, `edge`. The kernel
@@ -136,7 +135,6 @@ mod names;
 mod native;
 mod own;
 mod pipe;
-mod proc;
 mod read;
 mod refused;
 mod setting;
@@ -149,7 +147,6 @@ mod wire;
 pub use database::Database;
 pub use native::{Handle, Native};
 pub use net::Message;
-pub use proc::{Command, Proc, Process, Screen, Shown, SystemProc};
 pub use read::Read;
 pub use state::State;
 pub use web::{HttpRequest, HttpResponse};
@@ -332,7 +329,6 @@ pub struct Builder {
     endpoint: net::Endpoint,
     directories: Directories,
     release: Option<PathBuf>,
-    proc: Arc<dyn Proc>,
     /// The kernel's single clock.
     clock: Clock,
     /// The seed that every random value of the kernel and its components is derived from: each
@@ -378,7 +374,6 @@ impl Builder {
             endpoint,
             directories,
             release: None,
-            proc: Arc::new(SystemProc),
             clock: Clock::new(SystemWall),
             seed: system_seed(),
             network: None,
@@ -394,14 +389,6 @@ impl Builder {
     pub fn release(self, directory: impl Into<PathBuf>) -> Builder {
         Builder {
             release: Some(directory.into()),
-            ..self
-        }
-    }
-
-    /// Runs the host's programs, for each component connected for them, through `proc`.
-    pub fn proc(self, proc: impl Proc) -> Builder {
-        Builder {
-            proc: Arc::new(proc),
             ..self
         }
     }

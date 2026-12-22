@@ -12,7 +12,7 @@ use wasmtime::component::types::Type;
 /// returns the values, or `None` if the bytes are refused. Each stream among the values is an
 /// empty stream of `store`.
 pub fn decode(store: &mut Store<()>, bytes: &[u8], types: &[Type]) -> Option<Vec<Val>> {
-    let mut stream = |ended| crate::pipe::into(&mut *store, stream::empty().boxed(), ended);
+    let mut stream = |kind| crate::pipe::into(&mut *store, stream::empty().boxed(), kind);
     crate::codec::decode(bytes, types, &mut stream).ok()
 }
 

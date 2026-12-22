@@ -32,7 +32,7 @@ use crate::read::Reads;
 use crate::refused::{self, Refused};
 use crate::state::Network;
 use crate::wire::{self, Head, Sender};
-use crate::{Builder, Directories, Message, Output, Proc, web};
+use crate::{Builder, Directories, Message, Output, web};
 
 /// A message whose value is the postcard encoding of the tuple of its values.
 type Raw = Message<Vec<u8>>;
@@ -193,8 +193,6 @@ pub(crate) struct Inner {
     pub(crate) natives: Natives,
     /// The connections of each user of the host whose programs have made a call.
     pub(crate) lines: Mutex<BTreeMap<UserName, Arc<net::local::Line>>>,
-    /// The host's programs, which `locket:kernel/programs` runs.
-    pub(crate) proc: Arc<dyn Proc>,
     /// The applied declaration, the kernel's membership: who it admits.
     applied: watch::Sender<Option<Arc<Declaration>>>,
     /// What the kernel runs, and where a call to each component is delivered.
@@ -245,7 +243,6 @@ impl Inner {
             endpoint,
             directories,
             release,
-            proc,
             clock,
             seed,
             network,
@@ -263,8 +260,7 @@ impl Inner {
             let natives = natives.into_iter().map(|(name, new)| {
                 let declarations = applied.subscribe();
                 let state = &directories.state;
-                let host = (&clock, &proc);
-                let kernel = Handle::new(&identity, host, state, declarations, &name);
+                let kernel = Handle::new(&identity, &clock, state, declarations, &name);
                 (name, new(kernel))
             });
             Inner {
@@ -279,7 +275,6 @@ impl Inner {
                 seed,
                 instances: AtomicU64::new(0),
                 directories,
-                proc,
                 applied,
                 stored: watch::Sender::new(Stored::default()),
                 declaring: Mutex::default(),

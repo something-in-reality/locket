@@ -1,4 +1,4 @@
-//! Getting into a host: `locket:login/login`, and the command `run`, which calls it.
+//! Getting into a host: `locket:programs/login`, and the command `run`, which calls it.
 
 use std::assert_matches;
 
@@ -10,7 +10,7 @@ use kernel::Message;
 use manifest::Locket;
 use schema::declaration::{Envelope, FORMAT};
 use schema::kernel::{Declare, Exit as Ended};
-use schema::login::{Run, Screen, Size};
+use schema::programs::{Login, Screen, Size};
 use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET};
 use schema::{Error, Name};
 use tests::{Exit, Sim, User, Verb, each_seed, locket};
@@ -50,7 +50,7 @@ impl Shell {
         let (typed, input) = mpsc::unbounded();
         let (sizes, changes) = mpsc::unbounded();
         let request = Message {
-            value: Run {
+            value: Login {
                 program: Vec::new(),
                 screen: Some(Screen { kind, size }),
             },

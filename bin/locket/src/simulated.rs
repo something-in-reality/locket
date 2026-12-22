@@ -69,8 +69,7 @@ impl Local for Simulated {
 }
 
 impl Kernels for Simulated {
-    /// Creates the operator's kernel on the simulation's network, clock and internet, with the
-    /// machine's programs.
+    /// Creates the operator's kernel on the simulation's network, clock and internet.
     fn bind(&self, kernel: OperatorKernel) -> BoxFuture<'_, Result<kernel::Builder>> {
         async move {
             let OperatorKernel {
@@ -80,10 +79,7 @@ impl Kernels for Simulated {
                 components,
                 directories,
             } = kernel;
-            let machine = (&self.machine, self.root.as_path());
-            let bound =
-                self.hosts
-                    .operator(machine, (locket, seed), relay, components, directories);
+            let bound = (self.hosts).operator((locket, seed), relay, components, directories);
             Ok(bound.await?)
         }
         .boxed()

@@ -28,6 +28,7 @@ use crate::connection::{Connections, Refused};
 use crate::database::{Hash, Put};
 use crate::dns::Record;
 use crate::edge::Destination;
+use crate::interface::programs;
 use crate::{
     Caller, Event, Hostname, Interface, Name, ParseError, Result, Retention, Site, TopicName,
     UserName, nix,
@@ -525,6 +526,13 @@ impl World {
     #[must_use]
     pub fn exports(&self, interface: &Interface) -> bool {
         (self.exports.iter()).any(|export| export.serves(interface))
+    }
+
+    /// Returns whether the component is `root` on its hosts: it imports `locket:programs/unsafe`, which runs
+    /// any program. It has its host's whole disk for the same reason.
+    #[must_use]
+    pub fn is_root(&self) -> bool {
+        (self.imports.iter()).any(|import| programs::UNSAFE.serves(import))
     }
 }
 

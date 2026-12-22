@@ -1,6 +1,6 @@
 //! `run`: a shell on a host, or one program, in a session of the user's own.
 //!
-//! The command calls `locket:login/login` through the kernel of the machine it runs on, which says
+//! The command calls `locket:programs/login` through the kernel of the machine it runs on, which says
 //! which user calls, so it needs no key and the host opens no other user's session. With
 //! `--recover` it calls the host itself with the locket's key, which is `root` there, and which the
 //! host answers whatever declaration it has.
@@ -13,7 +13,7 @@ use bytes::Bytes;
 use futures::stream::BoxStream;
 use futures::{FutureExt as _, StreamExt as _, TryStreamExt as _, stream};
 use kernel::{Kernel, Message};
-use schema::login::Run;
+use schema::programs::Login;
 use schema::{Name, native};
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::oneshot;
@@ -55,14 +55,14 @@ pub(crate) async fn run(
     let input = begun.flatten_stream().chain(input);
     let sizes = sizes.map(|size| Ok(Bytes::from(schema::encode(&size))));
     let request = Message {
-        value: Run { program, screen },
+        value: Login { program, screen },
         streams: vec![input.boxed(), sizes.boxed()],
     };
     let unanswered = || format!("failed to log in to `{host}`");
     let (answer, recovering) = if recover {
         let kernel = recovery(machine, within, host).await?;
-        let (sender, login) = (native::KERNEL, native::LOGIN);
-        let answer = kernel.request::<Run>(&sender, Some(host), &login, request);
+        let (sender, login) = (native::KERNEL, native::UNSAFE);
+        let answer = kernel.request::<Login>(&sender, Some(host), &login, request);
         (answer.await, Some(kernel))
     } else {
         let connection = machine.local.connect().await;

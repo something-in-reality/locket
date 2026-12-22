@@ -1,7 +1,6 @@
 package locket:kernel@3.0.0;
 
-/// The types every interface that one component exports to another shares, and how a program
-/// that `programs` ran ended.
+/// The types every interface that one component exports to another shares, and how a program ended.
 interface types {
     /// Why a request has no response.
     variant error {
@@ -17,7 +16,7 @@ interface types {
     /// resolves `ok` is a reset.
     type contents = tuple<stream<u8>, future<result<_, error>>>;
 
-    /// How a program that `programs` ran ended.
+    /// How a program ended.
     variant exit {
         /// It exited with this status.
         exited(u8),
@@ -25,30 +24,6 @@ interface types {
         /// A signal of this number terminated it.
         signaled(u8),
     }
-}
-
-/// The host's programs, each run as the kernel's user. What a program does is the host's to limit,
-/// not the kernel's: a component connected for any program can do what that user can. Served by
-/// every kernel.
-interface programs {
-    use types.{error, exit};
-
-    /// How a program runs.
-    record command {
-        /// Its arguments, after its name.
-        arguments: list<string>,
-
-        /// Its environment, each a variable's name and value.
-        environment: list<tuple<string, string>>,
-
-        /// The directory it runs in; the kernel's own where none.
-        directory: option<string>,
-    }
-
-    /// Runs `program`, found on the host's path, as `command` says, fed `stdin`: its standard
-    /// output, its standard error, and how it ended.
-    run: async func(program: string, command: command, stdin: stream<u8>)
-        -> result<tuple<stream<u8>, stream<u8>, future<exit>>, error>;
 }
 
 /// The kernel's own requests: a declaration handed over, and the declarations it stores. Native in

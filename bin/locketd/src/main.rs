@@ -1,5 +1,5 @@
 //! `locketd`: the program a host runs. It runs the host's kernel, with the native components
-//! `database` and `login`, until a signal stops it.
+//! `database` and `unsafe`, until a signal stops it.
 //!
 //! The database keeps its files under `database` in the state directory. The endpoint binds the UDP
 //! port given by `--port`, or any port. The host's programs reach the kernel through the Unix socket
@@ -17,9 +17,9 @@ use clap::Parser;
 use database::Database;
 use identity::{Credential, Host};
 use kernel::{Directories, Kernel};
-use login::Login;
 use schema::{Report, native};
 use tokio::signal::unix::{SignalKind, signal};
+use unsafe_::Unsafe;
 
 mod socket;
 
@@ -115,7 +115,7 @@ async fn run(arguments: Arguments) -> Result<(), Failure> {
     };
     let kernel = Kernel::host(credential, endpoint, directories)
         .native(native::DATABASE, Database::new)
-        .native(native::LOGIN, Login::new)
+        .native(native::UNSAFE, Unsafe::new)
         .release(release)
         .start()
         .await

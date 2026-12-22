@@ -4,7 +4,7 @@
 //! defines, its secrets and its directory, itself on another host, and every call of an interface
 //! whose calls take no name.
 //! `component.toml` lists, in `[connect]`, the names that the world cannot say: another component's
-//! topics, a program, a web address. The declaration connects a component for both and for nothing
+//! topics, a web address. The declaration connects a component for both and for nothing
 //! else, and `locket diff` shows each connection that is new.
 
 use std::collections::BTreeMap;
@@ -12,7 +12,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use http::uri::Authority;
-use schema::connection::{self, Connections, Names, ROOT, STATE};
+use schema::connection::{self, Connections, Names, STATE};
 use schema::declaration;
 use schema::interface::{database, filesystem, http as web, key};
 use schema::{Interface, Name, ParseError};
@@ -115,7 +115,7 @@ fn callable(definition: &Definition, interface: &Interface, names: &Names) -> bo
         return authority.is_ok_and(|authority| connection::authority(&authority) == name);
     }
     if interface.eq_ignore_version(&filesystem::PREOPENS) {
-        return [ROOT, STATE].contains(&name);
+        return name == STATE;
     }
     !definition.nameless.contains(interface)
 }

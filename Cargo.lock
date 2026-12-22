@@ -640,6 +640,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "unsafe",
  "zeroize",
 ]
 
@@ -2789,9 +2790,7 @@ dependencies = [
  "postcard",
  "proptest",
  "proptest-derive",
- "pty-process",
  "rand",
- "rustix",
  "schema",
  "serde",
  "tempfile",
@@ -2881,7 +2880,6 @@ dependencies = [
  "database",
  "identity",
  "kernel",
- "login",
  "net",
  "nix",
  "schema",
@@ -2891,6 +2889,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "unsafe",
 ]
 
 [[package]]
@@ -2898,22 +2897,6 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
-
-[[package]]
-name = "login"
-version = "2.0.0"
-dependencies = [
- "bytes",
- "futures",
- "identity",
- "kernel",
- "net",
- "schema",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "tracing",
-]
 
 [[package]]
 name = "loom"
@@ -4730,7 +4713,6 @@ dependencies = [
  "hyper-util",
  "identity",
  "kernel",
- "login",
  "manifest",
  "net",
  "parking_lot",
@@ -4748,6 +4730,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "toml",
+ "unsafe",
  "url",
  "wasmtime",
  "wasmtime-wasi",
@@ -5438,6 +5421,24 @@ checksum = "f4987bdc12753382e0bec4a65c50738ffaabc998b9cdd1f952fb5f39b0048a96"
 dependencies = [
  "crypto-common 0.2.2",
  "ctutils",
+]
+
+[[package]]
+name = "unsafe"
+version = "2.0.0"
+dependencies = [
+ "bytes",
+ "futures",
+ "identity",
+ "kernel",
+ "net",
+ "pty-process",
+ "rustix",
+ "schema",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]

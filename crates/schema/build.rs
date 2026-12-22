@@ -6,8 +6,8 @@
 //! - `<package>/<interface>.rs`: the request type of each function of the interfaces of the
 //!   packages of [`REQUESTS`], as [`requests`] writes them, in the module `<interface>_requests`,
 //!   whose items are re-exported by the module that includes the file.
-//! - `native.rs`: for each native component of [`NATIVE`], a function named after it that returns
-//!   the world its `world.wit` declares.
+//! - `native.rs`: for each native component of [`NATIVE`], a function that returns the world its
+//!   `world.wit` declares.
 //! - `error.rs`: the names of the cases of `error` of `locket:kernel/types`, which must be
 //!   `retry(string)` then `reject(string)`, as the constants of `Error`.
 
@@ -27,16 +27,16 @@ const REQUESTS: [&str; 6] = [
     "kernel",
     "database",
     "infrastructure",
-    "login",
     "maker",
+    "programs",
     "builder",
 ];
 
-/// The native components, each with the crate directory that holds its `world.wit`.
+/// The function of each native component, and the crate directory that holds its `world.wit`.
 const NATIVE: [(&str, &str); 3] = [
     ("kernel", "../kernel"),
     ("database", "../database"),
-    ("login", "../login"),
+    ("unsafe_", "../unsafe"),
 ];
 
 /// Where the requests find their types: each record, variant, enum and flags is wit-bindgen's,
@@ -75,7 +75,12 @@ const TYPES: requests::Types<'static> = requests::Types {
             "expected",
             "crate::database::Expected",
         ),
-        ("locket:login/login", "screen", "crate::login::Screen"),
+        (
+            "locket:programs/unsafe",
+            "command",
+            "crate::programs::Command",
+        ),
+        ("locket:programs/login", "screen", "crate::programs::Screen"),
     ],
 };
 
@@ -192,8 +197,7 @@ fn world_function(resolve: &Resolve, world: WorldId, name: &str, directory: &str
         interfaces.join(", ")
     };
     format!(
-        "/// Returns the world of the native component `{name}`, as `crates/{}/world.wit`\n\
-         /// declares it.\n\
+        "/// Returns the world of the native component that `crates/{}/world.wit` declares.\n\
          pub fn {name}() -> World {{\n    \
          World {{\n        \
          imports: vec![{}],\n        \

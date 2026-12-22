@@ -18,15 +18,16 @@ use std::path::Path;
 
 use bytes::Bytes;
 use futures::stream::BoxStream;
-use kernel::{Command, Process};
 use manifest::{Definition, Flake, Input, Locket, Printed};
 use schema::Name;
 use schema::declaration::{Built, Platform};
 use schema::nix::{Derivation, Exited, StorePath};
+use schema::programs::Command;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use simulation::Boot;
 use tokio::io::AsyncReadExt as _;
+use unsafe_::Process;
 
 use crate::Machine;
 
@@ -172,7 +173,7 @@ impl Nix<'_> {
         self,
         asked: BoxStream<'static, schema::Result<Bytes>>,
     ) -> Result<BoxStream<'static, schema::Result<Bytes>>, Error> {
-        let command = program("nix-store", ["--serve".to_owned()]);
+        let command = Command::new("nix-store", ["--serve"]);
         let shown = shown(&command);
         let process = (self.machine.proc.spawn(command)).map_err(|source| Error::Run {
             command: shown,
@@ -325,18 +326,7 @@ fn shown(command: &Command) -> String {
 
 /// Returns the command that runs `nix` with its features and `arguments`.
 fn nix<'a>(arguments: impl IntoIterator<Item = &'a str>) -> Command {
-    let arguments = FEATURES.into_iter().chain(arguments).map(str::to_owned);
-    program("nix", arguments)
-}
-
-/// Returns the command that runs `program` with `arguments`.
-fn program(program: &str, arguments: impl IntoIterator<Item = String>) -> Command {
-    Command {
-        program: program.to_owned(),
-        arguments: arguments.into_iter().collect(),
-        environment: Vec::new(),
-        directory: None,
-    }
+    Command::new("nix", FEATURES.into_iter().chain(arguments))
 }
 
 #[cfg(test)]

@@ -119,7 +119,7 @@ fn connect<'a>(
 }
 
 /// What a program that runs as a user of a host may call, in every locket and with every name.
-const USERS: [Interface; 2] = [interface::database::READ, interface::login::LOGIN];
+const USERS: [Interface; 2] = [interface::database::READ, interface::programs::LOGIN];
 
 /// Returns the connections that every user has: to the one of `components` that answers each
 /// interface of [`USERS`].
@@ -1212,11 +1212,11 @@ mod tests {
 
     #[test]
     fn an_interface_whose_names_the_world_cannot_say_needs_them_listed() {
-        for interface in [READ, interface::kernel::PROGRAMS, interface::key::TOKEN] {
+        for interface in [READ, interface::key::TOKEN] {
             let refused = unconnectable(&importing(std::slice::from_ref(&interface), ""));
             assert_eq!(refused, (SITE, Unconnectable::Unnamed), "{interface}");
         }
-        let unimported = "[connect]\n\"kernel/programs\" = [\"nix\"]\n";
+        let unimported = "[connect]\n\"key/token\" = [\"site\"]\n";
         let refused = unconnectable(&importing(&[], unimported));
         assert_eq!(refused, (SITE, Unconnectable::Unimported));
         // A language's own library imports these of WASI's, which a component may never call.
@@ -1245,7 +1245,7 @@ mod tests {
             ("http/client", "https://api.example.org/"),
             ("http/client", "api.example.org:443"),
             ("http/client", "API.example.org"),
-            ("filesystem/preopens", "/etc"),
+            ("filesystem/preopens", "/"),
             ("filesystem/preopens", "/s*"),
             ("sockets/types", "example.org"),
             ("sockets/types", "example.*"),
@@ -1255,7 +1255,6 @@ mod tests {
             assert_eq!(refused, (SITE, Unconnectable::Name(names)), "{import}");
         }
         let every = "\"http/client\" = [\"api.example.org:8443\", \"*\"]\n\
-                     \"filesystem/preopens\" = [\"/\"]\n\
                      \"sockets/types\" = [\"*\"]\n";
         assert_matches!(listing(every).declare(), Ok(_));
     }
@@ -1412,7 +1411,7 @@ mod tests {
     }
 
     #[test]
-    fn the_kernel_and_login_run_on_every_host_and_the_database_on_the_one_the_file_names() {
+    fn the_kernel_and_unsafe_run_on_every_host_and_the_database_on_the_one_the_file_names() {
         let declaration = Fixture::new().declaration();
         let placed = |name: Name| {
             let component = &declaration.components[&name];
@@ -1420,7 +1419,7 @@ mod tests {
         };
         let every = vec![ARM, EXETER, MAC];
         assert_eq!(placed(native::KERNEL), (every.clone(), true));
-        assert_eq!(placed(native::LOGIN), (every, false));
+        assert_eq!(placed(native::UNSAFE), (every, false));
         let database = declaration.database.clone();
         assert_eq!(placed(native::DATABASE), (vec![database], false));
     }

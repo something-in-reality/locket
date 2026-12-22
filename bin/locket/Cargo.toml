@@ -23,6 +23,8 @@ doc = false
 identity.workspace = true
 schema.workspace = true
 kernel.workspace = true
+# The programs of the machine it runs on: nix.
+unsafe.workspace = true
 manifest.workspace = true
 # The operator's endpoint, which its kernel is built on.
 net.workspace = true
