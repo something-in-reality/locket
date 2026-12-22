@@ -277,7 +277,7 @@ mod tests {
         ObjectStoreExt as _, PutMultipartOptions, PutOptions, PutPayload, PutResult,
     };
     use schema::database::{Database as _, Hash, Put, Start, Topic};
-    use schema::declaration::{Envelope, Signed};
+    use schema::declaration::{Bucket, Envelope, Signed};
     use schema::kernel::{Diagnostic, Status};
     use schema::test::{CLOUD, GUEST, LAPTOP, LOCKET, declaration, root};
     use schema::{Event as _, Principal, Retention, native};
@@ -504,6 +504,30 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_bucket_is_reached_with_the_audience_of_the_newest_declaration() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let network = net::Network::new(0);
+        let (_kernel, database) = started(&network, directory.path(), CLOUD, memory()).await;
+        let shared = &database.shared;
+        let bodies = shared.bodies.as_ref().expect("a host keeps bodies");
+        let place = |audience: &str| {
+            let bucket = Bucket {
+                url: "gs://bodies".to_owned(),
+                audiences: BTreeMap::from([(CLOUD, audience.to_owned())]),
+            };
+            let declaration = Declaration {
+                bucket: Some(bucket),
+                ..declaration()
+            };
+            let place = bodies.place(&declaration, &shared.kernel);
+            place.expect("a bucket that can be reached").store
+        };
+        let first = place("one");
+        assert!(Arc::ptr_eq(&first, &place("one")));
+        assert!(!Arc::ptr_eq(&first, &place("another")));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_follower_stops_following_a_primary_its_declaration_no_longer_names() {
         let directory = tempfile::tempdir().expect("a directory");
         let network = net::Network::new(0);
@@ -585,7 +609,7 @@ mod tests {
         let network = net::Network::new(0);
         let (kernel, database) = started(&network, directory.path(), CLOUD, memory()).await;
         let mut unreached = declaration();
-        unreached.bucket = Some(schema::declaration::Bucket {
+        unreached.bucket = Some(Bucket {
             url: "gs://bodies".to_owned(),
             audiences: BTreeMap::new(),
         });

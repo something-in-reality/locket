@@ -19,7 +19,7 @@ use object_store::{ObjectStore, ObjectStoreExt as _, PutPayload, WriteMultipart}
 use parking_lot::Mutex;
 use schema::Name;
 use schema::database::{Body, Hash};
-use schema::declaration::Declaration;
+use schema::declaration::{Bucket, Declaration};
 use tokio::sync::watch;
 
 use kernel::Handle;
@@ -41,8 +41,8 @@ pub(crate) struct Bodies {
     host: Name,
     /// The member's disk, where the declaration names no bucket.
     disk: Mutex<Disk>,
-    /// The store of the last bucket the declaration named, by its URL.
-    bucket: Mutex<Option<(String, Arc<dyn ObjectStore>)>>,
+    /// The last bucket the declaration named, and its store.
+    bucket: Mutex<Option<(Bucket, Arc<dyn ObjectStore>)>>,
     /// The number of the next staged body.
     staged: AtomicU64,
     /// Locked while a body is moved into place or deleted.
@@ -102,8 +102,8 @@ impl Bodies {
             });
         };
         let mut cached = self.bucket.lock();
-        if let Some((url, store)) = &*cached
-            && *url == bucket.url
+        if let Some((named, store)) = &*cached
+            && named == bucket
         {
             return Ok(Place {
                 store: Arc::clone(store),
@@ -111,7 +111,7 @@ impl Bodies {
             });
         }
         let store = crate::bucket::store(bucket, &self.host, kernel.clone())?;
-        *cached = Some((bucket.url.clone(), Arc::clone(&store)));
+        *cached = Some((bucket.clone(), Arc::clone(&store)));
         Ok(Place {
             store,
             shared: true,
