@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::Method;
-use identity::{Purpose, Seed};
+use identity::{SSH_HOST, Seed};
 use manifest::Locket;
 use p256::ecdsa::Signature;
 use p256::ecdsa::signature::Verifier as _;
@@ -347,7 +347,7 @@ fn the_shells_host_key_is_the_one_the_client_expects() {
             .await;
         let written = String::from_utf8(written).expect("PEM");
         let written = p256::SecretKey::from_pkcs8_pem(&written).expect("a P-256 key");
-        let derived = seed(&sim, &shell).derive(Purpose::SshHost);
-        assert_eq!(written.to_bytes().as_slice(), derived.as_slice());
+        let derived = seed(&sim, &shell).named_p256_key(SSH_HOST);
+        assert_eq!(written.to_bytes(), derived.to_bytes());
     });
 }

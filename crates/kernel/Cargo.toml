@@ -17,7 +17,7 @@ schema = { workspace = true, features = ["wasmtime"] }
 # The endpoint a kernel reaches the others on, a request's message and its pipes.
 net.workspace = true
 serde.workspace = true
-# Each component's P-256 key, which `locket:kernel/identity` signs with.
+# Each component's P-256 key, which `locket:key` signs with.
 p256.workspace = true
 postcard.workspace = true
 # The stored declaration, written whole.

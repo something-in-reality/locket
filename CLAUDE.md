@@ -216,7 +216,7 @@ components; the vendor tokens the command gives its own kernel are in no declara
   Cargo's caret rule, so a component built against an earlier minor version of an interface keeps
   its routes.
 - A setting is a plain value; an item is sealed to each host of its component that reads it, and
-  the component opens it through `locket:kernel/identity`.
+  the component opens it through `locket:key`.
 
 ## Components and worlds
 
@@ -233,7 +233,7 @@ same style.
 | `locket:kernel/apps` | The kernel, to the components of its own host | Nothing; it reaches the `wasi:http/handler` of the app it names. Only `edge` imports it: no other world of the release does, and the files refuse an app that does |
 | `locket:kernel/host` | The kernel of its own host | Nothing; it answers the declarations that kernel stores |
 | `wasi:config/store` | The kernel | Its settings |
-| `locket:kernel/identity` | The kernel | Nothing |
+| `locket:key` | The kernel | Nothing |
 | `locket:database` | `database` | Topics, each for reading or writing; reading an event grants reading its body |
 | `locket:kernel/proc` | The kernel | `unsafe` |
 | Any other interface | The component that exports it | |
@@ -264,7 +264,7 @@ same style.
 - `unsafe` is the grant of the host, as `sockets` is the grant of the network: a component with it
   runs any program as the kernel's user, root, and reads and writes every file. Only the
   release's system components and `shell` have it; an app has neither. Nor does an app import any
-  of locket's interfaces but `locket:database/read`, `locket:database/write` and `locket:kernel/identity`, export any
+  of locket's interfaces but `locket:database/read`, `locket:database/write` and `locket:key`, export any
   of them, or write any of locket's topics. The command sends a request to the one component of
   a host that exports its interface, and to none where several do.
 
@@ -292,7 +292,7 @@ exactly what the newest signed declaration specifies.
   RustCrypto's `p256` (tokens, certificate keys, sshd's host key), and encrypts with `aes-siv`.
   The host has one clock, and `wasi:clocks`, the database's timestamps and token times all read
   it.
-- `locket:kernel/identity` answers `token(audience)` with a token signed by the key derived for the
+- `locket:key` answers `token(audience)` with a token signed by the key derived for the
   caller, issued by the locket's relay. A component has a private key
   only where a format it writes needs one: `derive(purpose)` returns the key derived for the caller
   and a typed purpose, a nix cache's signing key, a unit's token at the edge's proxy, or the host
@@ -414,7 +414,7 @@ output.
 **Building.** Locket has no cache besides nix's own substituters and its builders. `nix` on a
 builder realises what the declaration lists for the platforms it builds, records each build, and
 serves its store as a nix binary cache, `locket:nix/cache`: each path's narinfo, signed by an
-ed25519 key it derives through `locket:kernel/identity` and whose public half the declaration
+ed25519 key it derives through `locket:key` and whose public half the declaration
 names, and its NAR. A path its store lacks and it does not build, it asks of the builder of each
 other platform through `locket:nix/peer`, served from that builder's store alone, and answers with
 the first narinfo or NAR one has; so a host's request reaches the builder that builds each path,
@@ -462,7 +462,7 @@ answers QUIC address discovery.
 
 **Secrets.** A host's sealed files and derived secrets are one item, sealed to the component that
 activates the host: `nixos` on NixOS and `nix-darwin` on a Mac, the component whose grant writes
-`locket.switch`. Before each switch, it opens the item through `locket:kernel/identity`, writes each file below
+`locket.switch`. Before each switch, it opens the item through `locket:key`, writes each file below
 `/run/secrets` (a memory filesystem on NixOS, and a directory a Mac clears at boot), and removes
 every other file there; beside its switches, it keeps each bucket's token file current. It places
 them again for each declaration it follows; a change of items replaces no instance.

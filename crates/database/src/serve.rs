@@ -223,8 +223,8 @@ fn streamed(contents: Result<Contents>, serial: u64) -> Message {
     }
 }
 
-/// Returns the response of the append of `batch` to `topic` by `author` that `member` performs: a stream
-/// that carries [`Appending::Stored`] as each part of its bodies is stored, then its answer,
+/// Returns the response of the append of `batch` to `topic` by `author` that `member` performs: a
+/// stream that carries [`Appending::Stored`] as each part of its bodies is stored, then its answer,
 /// refused by the declaration of `serial`.
 fn appending(
     member: Arc<Member>,

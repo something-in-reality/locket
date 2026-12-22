@@ -259,13 +259,13 @@ async fn contents(database: &Routed, hash: &Hash) -> Result<Vec<u8>> {
     Ok(chunks.concat())
 }
 
-/// Publishes the status of `inner` on the topic of [`Status`], as the kernel, whenever the database's
-/// latest status for the host differs from the kernel's current status. It checks at start, at
-/// each change to what the kernel runs (signaled through `changed`), at each change to the
-/// endpoint's addresses or to the state of a native component, and at each later event for the
+/// Publishes the status of `inner` on the topic of [`Status`], as the kernel, whenever the
+/// database's latest status for the host differs from the kernel's current status. It checks at
+/// start, at each change to what the kernel runs (signaled through `changed`), at each change to
+/// the endpoint's addresses or to the state of a native component, and at each later event for the
 /// host in the database, which it reads by subscribing to the host's key. While publishing fails,
-/// it retries with backoff. It also publishes every [`STATUS`]. Returns once the kernel stops or
-/// is dropped.
+/// it retries with backoff. It also publishes every [`STATUS`]. Returns once the kernel stops or is
+/// dropped.
 pub(crate) async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>, database: Routed) {
     let Some((mut readdressed, mut natives)) = inner.upgrade().map(|inner| {
         let readdressed = inner.endpoint.watch_addresses();
@@ -357,8 +357,9 @@ async fn follow(
     }
 }
 
-/// Returns whether the database's newest status for `status`'s host equals `status`. The latest is the
-/// newer, by offset, of the host's event folded in `logged` and the status `published` appended.
+/// Returns whether the database's newest status for `status`'s host equals `status`. The latest is
+/// the newer, by offset, of the host's event folded in `logged` and the status `published`
+/// appended.
 fn holds(
     logged: Option<&Table<Status>>,
     published: Option<&(Offset, Status)>,

@@ -52,11 +52,14 @@ interface probe {
     /// `wasi:config/store`'s `get-all`.
     settings: async func() -> result<result<list<tuple<string, string>>, config-error>, error>;
 
-    /// `locket:kernel/identity`'s `token` for `audience`.
+    /// `locket:key/token`'s `token` for `audience`.
     token: async func(audience: string) -> result<string, error>;
 
-    /// `locket:kernel/identity`'s `open` of the item `name`.
+    /// `locket:key/open`'s `open` of the item `name`.
     open: async func(name: string) -> result<option<list<u8>>, error>;
+
+    /// `locket:key/derive`'s `derive` of the password `name`.
+    password: async func(name: string) -> result<string, error>;
 
     /// A put's body: its bytes, and whether its writer finishes them, or drops them unfinished.
     record body {
@@ -69,8 +72,8 @@ interface probe {
     /// or the database's error.
     append: async func(topic: string, key: string, value: list<u8>, body: option<body>) -> result<result<u64, error>, error>;
 
-    /// The read of the body `hash` of `topic` through the crate `locket`'s `Database`, collected to its end
-    /// by its `Contents`: its bytes, or how they ended.
+    /// The read of the body `hash` of `topic` through the crate `locket`'s `Database`, collected to
+    /// its end by its `Contents`: its bytes, or how they ended.
     read: async func(topic: string, hash: list<u8>) -> result<result<list<u8>, error>, error>;
 
     /// The table the crate `locket` folds of a `newest` subscription to `locket.certificate.v4`,
@@ -90,7 +93,9 @@ world guest {
     import wasi:sockets/ip-name-lookup@0.3.2;
     import wasi:http/client@0.3.2;
     import wasi:config/store@0.2.0-rc.1;
-    import locket:kernel/identity@3.0.0;
+    import locket:key/derive@1.0.0;
+    import locket:key/open@1.0.0;
+    import locket:key/token@1.0.0;
     import locket:database/read@3.0.0;
     import locket:database/write@3.0.0;
 

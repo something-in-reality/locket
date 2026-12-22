@@ -4,7 +4,7 @@
 //! The command seals to that component, as the item [`ITEM`], the host's sealed files
 //! ([`Secrets`]). The component places them again for each declaration it follows, before it
 //! switches the host to that declaration's system; a change of items replaces no instance.
-//! [`place`] opens the item through `locket:kernel/identity`, which reads it from the kernel's
+//! [`place`] opens the item through `locket:key`, which reads it from the kernel's
 //! newest declaration, and writes each file below [`DIRECTORY`], which the grant `unsafe` reaches
 //! below `/`, at its path: a module's secret at `<name>`, a user's at `<user>/<name>`, a bucket's
 //! access at `buckets/<bucket>/<file>`, and a guest's credential at `<guest>.cred`. It writes a
@@ -12,7 +12,7 @@
 //! ([`plan`]), so a declaration that changes no file changes nothing. Each file is written whole
 //! ([`locket::filesystem::write`]).
 //!
-//! Each token file holds a token that `locket:kernel/identity` issues for the file's audience,
+//! Each token file holds a token that `locket:key` issues for the file's audience,
 //! which a bucket's services exchange with the bucket's vendor (workload identity federation).
 //! [`place`] writes each token file, and [`refresh`] writes them again every [`REFRESH`], opening
 //! the item again each time; a write that fails transiently is retried with backoff ([`retry`]).
@@ -30,7 +30,7 @@ use futures::future::{Either, select};
 use locket::filesystem::write;
 use locket::schema::Report;
 use locket::schema::secrets::{ITEM, Secrets};
-use locket::{identity, retry};
+use locket::{key, retry};
 use wasip3::filesystem::types::{
     Descriptor, DescriptorFlags, DescriptorType, OpenFlags, PathFlags,
 };
@@ -156,7 +156,7 @@ pub async fn refresh() -> Infallible {
 /// Returns the host's sealed files, opened from the item [`ITEM`]: none if the host has no such
 /// item.
 async fn opened() -> Result<Secrets> {
-    match identity::open(ITEM.to_owned()).await? {
+    match key::open::open(ITEM.to_owned()).await? {
         Some(opened) => Ok(locket::schema::decode(&opened)?),
         None => Ok(Secrets::default()),
     }
@@ -165,7 +165,7 @@ async fn opened() -> Result<Secrets> {
 /// Writes a token for its audience to each file of `tokens` in [`DIRECTORY`], by its path.
 async fn tokened(tokens: &BTreeMap<String, String>) -> Result<()> {
     for (path, audience) in tokens {
-        let token = identity::token(audience.clone()).await?;
+        let token = key::token::token(audience.clone()).await?;
         write(DIRECTORY, path, token.as_bytes()).await?;
     }
     Ok(())

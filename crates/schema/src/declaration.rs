@@ -255,7 +255,7 @@ pub struct Declaration {
     /// The public key with which the command signs each store object it adds to a builder's
     /// store through `locket:nix/copy`, which accepts no other: the key that `kernel`, the
     /// command, derives at the operator's site for
-    /// [`Purpose::NixCache`](identity::Purpose::NixCache), named `<locket>-operator`.
+    /// [`NIX_CACHE`](identity::NIX_CACHE), named `<locket>-operator`.
     pub operator_key: nix::narinfo::CacheKey,
     /// The edges, in order: the hosts with the role `edge`, which the locket's hostnames point to
     /// and on which `edge` listens on the public ports ([`edge::Table`](crate::edge::Table)). The
@@ -278,7 +278,7 @@ pub struct Builder {
     pub platforms: BTreeSet<Platform>,
     /// The public key of its binary cache, which signs each narinfo it serves through
     /// `locket:nix/cache`: the key that the component exporting it derives for
-    /// [`Purpose::NixCache`](identity::Purpose::NixCache), named `<locket>-<host>`.
+    /// [`NIX_CACHE`](identity::NIX_CACHE), named `<locket>-<host>`.
     pub key: nix::narinfo::CacheKey,
 }
 
@@ -460,8 +460,8 @@ impl FromStr for Platform {
 }
 
 /// The provider that creates a host's machine: a component that exports
-/// `locket:infrastructure/machine`, the account in which it creates the machine, and the settings it
-/// creates the machine with.
+/// `locket:infrastructure/machine`, the account in which it creates the machine, and the settings
+/// it creates the machine with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Machine {
     /// The component, such as `google-cloud`.
@@ -506,7 +506,7 @@ pub struct Component {
     /// `wasi:http/handler`.
     pub hostnames: Vec<Hostname>,
     /// The items sealed to the component, by name, which it opens through
-    /// `locket:kernel/identity`.
+    /// `locket:key`.
     pub sealed: BTreeMap<String, Item>,
 }
 
@@ -570,7 +570,7 @@ impl World {
 /// An item sealed to a component: for each host it is for, keyed by the host's name, the
 /// encoding of `identity::Sealed` under the host's seed, with the component's name and the item's
 /// name as the two parts of associated data. The component opens it on each of those hosts
-/// through `locket:kernel/identity`; on any other host it has no item of that name.
+/// through `locket:key`; on any other host it has no item of that name.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Item(pub BTreeMap<Name, Vec<u8>>);
 
@@ -950,10 +950,10 @@ pub fn retention() -> [(TopicName, Retention); 6] {
     own().map(|own| (own.topic, own.retention))
 }
 
-/// Returns whether `declaration` allows `put` to `topic` by `principal`. For one of locket's own topics, the
-/// topic's [`Own::writes`] decides for the operator and for a component on a host, by its host;
-/// a component at the operator's site has no host, so it writes none of their keys. A put to any
-/// other topic is allowed.
+/// Returns whether `declaration` allows `put` to `topic` by `principal`. For one of locket's own
+/// topics, the topic's [`Own::writes`] decides for the operator and for a component on a host, by
+/// its host; a component at the operator's site has no host, so it writes none of their keys. A put
+/// to any other topic is allowed.
 fn writes<B>(
     declaration: &Declaration,
     principal: &Principal,

@@ -9,8 +9,8 @@
 //! The types that a component signs, logs or sends are defined in [`schema`], which this crate
 //! re-exports.
 //!
-//! [`database`], [`proc`], [`identity`], [`types`] and [`config`] are the wit-bindgen bindings
-//! of `locket:database`, `locket:kernel/proc`, `locket:kernel/identity`,
+//! [`database`], [`proc`], [`key`], [`types`] and [`config`] are the wit-bindgen bindings
+//! of `locket:database`, `locket:kernel/proc`, `locket:key`,
 //! `locket:kernel/types` and `wasi:config/store`. A component's own bindings refer to them with
 //! wit-bindgen's `with` option, so its exports use their types.
 //!
@@ -69,7 +69,9 @@ mod bindings {
                 import locket:database/read@3.0.0;
                 import locket:database/write@3.0.0;
                 import locket:kernel/proc@3.0.0;
-                import locket:kernel/identity@3.0.0;
+                import locket:key/derive@1.0.0;
+                import locket:key/open@1.0.0;
+                import locket:key/token@1.0.0;
                 import locket:kernel/host@3.0.0;
                 import wasi:config/store@0.2.0-rc.1;
             }
@@ -85,7 +87,8 @@ mod bindings {
 }
 
 pub use bindings::locket::database;
-pub use bindings::locket::kernel::{host, identity, proc};
+pub use bindings::locket::kernel::{host, proc};
+pub use bindings::locket::key;
 
 /// `locket:kernel/types`, which a component's bindings take with wit-bindgen's `with`: its `error`
 /// is [`schema::Error`] itself, so an export returns a [`schema::Result`] and `?` converts what it

@@ -247,10 +247,10 @@ fn primary(shared: &Shared) -> Result<Name> {
     Ok(declaration.database.clone())
 }
 
-/// Forwards the append of `batch` to `topic` by `author` to the primary, notifying `stored` as it reports each part of
-/// the bodies stored, and returns its answer, as the instance holding the declaration of `serial`
-/// returns it. A failure to reach the primary is not tried again: the batch may have been
-/// appended.
+/// Forwards the append of `batch` to `topic` by `author` to the primary, notifying `stored` as it
+/// reports each part of the bodies stored, and returns its answer, as the instance holding the
+/// declaration of `serial` returns it. A failure to reach the primary is not tried again: the batch
+/// may have been appended.
 async fn forward_append(
     shared: &Shared,
     author: &Principal,
@@ -300,8 +300,8 @@ async fn forward_append(
     Err(Error::unavailable(Unanswered::Unfinished))
 }
 
-/// Forwards the read of the body `hash` of `topic` by `author` to the primary, again after each of [`WAITS`]
-/// until it answers, and returns the body, verified again as it is read here.
+/// Forwards the read of the body `hash` of `topic` by `author` to the primary, again after each of
+/// [`WAITS`] until it answers, and returns the body, verified again as it is read here.
 async fn forward_read(
     shared: &Shared,
     author: &Principal,

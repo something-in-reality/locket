@@ -3,12 +3,12 @@
 //!
 //! **In.** On a host with the role `edge`, it listens on port 80, which redirects to HTTPS, and on
 //! each public port of the declaration's [`Table`](locket::schema::edge::Table) (`inbound`). A
-//! connection to a named port is routed by its ClientHello (`hello`): one that offers
-//! `acme-tls/1` is carried to the orderer, which answers the ACME challenge (`acme`); otherwise
-//! the hostname it names decides. TLS ends here for an app's hostname, whose requests go to the
-//! app by name through `locket:kernel/apps` (`web`), and for a module's port marked `terminate`. Every
-//! connection to a module's port is carried, with a PROXY protocol header, to the edge of the host
-//! that serves it, which connects to the port on its loopback address (`carry`).
+//! connection to a named port is routed by its ClientHello (`hello`): one that offers `acme-tls/1`
+//! is carried to the orderer, which answers the ACME challenge (`acme`); otherwise the hostname it
+//! names decides. TLS ends here for an app's hostname, whose requests go to the app by name through
+//! `locket:kernel/apps` (`web`), and for a module's port marked `terminate`. Every connection to a
+//! module's port is carried, with a PROXY protocol header, to the edge of the host that serves it,
+//! which connects to the port on its loopback address (`carry`).
 //!
 //! **Certificates.** The first edge of the declaration orders each hostname's certificate over
 //! ACME and publishes its chain on `locket.certificate.v4`; each key is derived from the locket's
@@ -69,7 +69,8 @@ mod bindings {
             "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
             "wasi:config/store@0.2.0-rc.1": ::locket::config::store,
             "locket:kernel/types@3.0.0": ::locket::types,
-            "locket:kernel/identity@3.0.0": ::locket::identity,
+            "locket:key/derive@1.0.0": ::locket::key::derive,
+            "locket:key/open@1.0.0": ::locket::key::open,
             "locket:database/types@3.0.0": ::locket::database::types,
             "locket:database/read@3.0.0": ::locket::database::read,
             "locket:database/write@3.0.0": ::locket::database::write,

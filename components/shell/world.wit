@@ -1,13 +1,13 @@
 package locket:shell-component;
 
 /// The remote shell: one OpenSSH `sshd -i` per session, whose standard streams are the session's.
-/// Its run writes sshd's host key, which `locket:kernel/identity` derives, the operator's key,
+/// Its run writes sshd's host key, which `locket:key` derives, the operator's key,
 /// which sshd authorizes for every user, and sshd's configuration into its directory.
 world shell {
     import wasi:config/store@0.2.0-rc.1;
     import wasi:filesystem/types@0.3.2;
     import wasi:filesystem/preopens@0.3.2;
-    import locket:kernel/identity@3.0.0;
+    import locket:key/derive@1.0.0;
     import locket:kernel/proc@3.0.0;
 
     export wasi:cli/run@0.3.2;

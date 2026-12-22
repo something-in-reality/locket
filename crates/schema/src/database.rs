@@ -1,7 +1,7 @@
 //! The values the database stores, accepts and yields: a [`Record`] at an [`Offset`], with an
 //! optional [`Body`] named by its [`Hash`](struct@Hash); a [`Put`], conditional on the value its
-//! key is [`Expected`] to have, and the [`Conflict`] of a put whose condition does not hold; and an [`Item`] of a subscription from a
-//! [`Start`], which a [`Table`] folds.
+//! key is [`Expected`] to have, and the [`Conflict`] of a put whose condition does not hold; and an
+//! [`Item`] of a subscription from a [`Start`], which a [`Table`] folds.
 //!
 //! [`Database`] is the database's operations, `append`, `subscribe` and `read`, as seen by one
 //! principal: the crate `database` implements it in a kernel, and the crate `locket` through
@@ -13,10 +13,11 @@
 //! [`Put::delete`], and read back as its type with [`Record::decode`].
 //!
 //! [`Subscribe`] and [`Read`] are the requests of `locket:database/read`, and [`Append`] that of
-//! `locket:database/write`, as a kernel sends them to `database` in a message. The body of each put that has one is a stream of
-//! the message, in the order of the puts. The response to [`Subscribe`] has one stream, whose
-//! frames are the subscription's items, each [`Item`] as postcard, ending with the subscription's
-//! error if it ends with one; the response to [`Read`] has one stream, the body's bytes.
+//! `locket:database/write`, as a kernel sends them to `database` in a message. The body of each put
+//! that has one is a stream of the message, in the order of the puts. The response to [`Subscribe`]
+//! has one stream, whose frames are the subscription's items, each [`Item`] as postcard, ending
+//! with the subscription's error if it ends with one; the response to [`Read`] has one stream, the
+//! body's bytes.
 
 use std::collections::BTreeMap;
 use std::fmt;

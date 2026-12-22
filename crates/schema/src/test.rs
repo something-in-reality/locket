@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use identity::{Purpose, Root, Seed};
+use identity::{NIX_CACHE, Root, Seed};
 
 use crate::declaration::{
     Builder, Built, Component, Declaration, Forward, Grants, Host, Instance, Platform, Source, Tls,
@@ -89,7 +89,10 @@ pub fn path(name: &str) -> StorePath {
 pub fn cache_key(host: &Name) -> CacheKey {
     let nix = Name::from_static("nix");
     let seed = root(0).child(&LOCKET).child(host).component(&nix);
-    CacheKey::of(format!("{LOCKET}-{host}"), &seed.derive(Purpose::NixCache))
+    CacheKey::of(
+        format!("{LOCKET}-{host}"),
+        &seed.named_ed25519_key(NIX_CACHE),
+    )
 }
 
 /// Returns the key with which the command of the canonical locket signs what it copies to a
@@ -97,7 +100,8 @@ pub fn cache_key(host: &Name) -> CacheKey {
 #[must_use]
 pub fn operator_key() -> CacheKey {
     let seed = root(0).child(&LOCKET).child(&crate::OPERATOR);
-    let secret = seed.component(&native::KERNEL).derive(Purpose::NixCache);
+    let kernel = seed.component(&native::KERNEL);
+    let secret = kernel.named_ed25519_key(NIX_CACHE);
     CacheKey::of(format!("{LOCKET}-{}", crate::OPERATOR), &secret)
 }
 

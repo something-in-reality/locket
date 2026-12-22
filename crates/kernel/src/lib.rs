@@ -42,19 +42,18 @@
 //! A WebAssembly component is read from the file named by its [`Source`], under the kernel's
 //! release ([`Builder::release`]) or the host's root ([`Directories::root`]), and linked one import
 //! at a time. An import not listed in its world is rejected. The kernel implements `wasi:cli`,
-//! `wasi:clocks`, `wasi:random`, `wasi:filesystem` and `wasi:config` within the component's
-//! grants. `wasi:sockets` is a grant, which only `edge` has: an instance with it reaches the
-//! host's network through wasmtime-wasi, or the kernel's [`Network`] where it was given one, and
-//! every other instance is refused every socket. `locket:kernel/identity` is the kernel's, as is `locket:kernel/proc`, which only an
-//! instance granted `unsafe` links. An interface routed to a registered native
+//! `wasi:clocks`, `wasi:random`, `wasi:filesystem` and `wasi:config` within the component's grants.
+//! `wasi:sockets` is a grant, which only `edge` has: an instance with it reaches the host's network
+//! through wasmtime-wasi, or the kernel's [`Network`] where it was given one, and every other
+//! instance is refused every socket. `locket:key` is the kernel's, as is `locket:kernel/proc`,
+//! which only an instance granted `unsafe` links. An interface routed to a registered native
 //! component is linked by it ([`Native::add_to_linker`]). Any other interface is linked to the
-//! target of its route ([`route`]), using only the component's types; a component
-//! that imports an interface it exports reaches its own instance on the host that each request's
-//! first value names. `wasi:http` is carried, not sent: `locket:kernel/apps`, which a kernel
-//! serves to the components of its own host, reaches the `wasi:http/handler` of the app it names,
-//! and an imported `wasi:http/client`, within the component's `http` grant, reaches the exporter
-//! of `wasi:http/client` on its kernel, `edge`.
-//! The kernel has no HTTP client and no TLS.
+//! target of its route ([`route`]), using only the component's types; a component that imports an
+//! interface it exports reaches its own instance on the host that each request's first value names.
+//! `wasi:http` is carried, not sent: `locket:kernel/apps`, which a kernel serves to the components
+//! of its own host, reaches the `wasi:http/handler` of the app it names, and an imported
+//! `wasi:http/client`, within the component's `http` grant, reaches the exporter of
+//! `wasi:http/client` on its kernel, `edge`. The kernel has no HTTP client and no TLS.
 //!
 //! # Instances
 //!
@@ -182,8 +181,8 @@ pub struct Directories {
 #[derive(Clone)]
 pub struct Kernel {
     inner: Arc<Inner>,
-    /// The kernel's own tasks: handling its endpoint's arrivals and its work with the database. They
-    /// are aborted once the last clone is dropped.
+    /// The kernel's own tasks: handling its endpoint's arrivals and its work with the database.
+    /// They are aborted once the last clone is dropped.
     _tasks: Arc<[AbortOnDropHandle<()>]>,
 }
 

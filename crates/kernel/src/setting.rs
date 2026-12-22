@@ -4,7 +4,7 @@
 //! [`schema::setting::LOCKET`] and [`schema::setting::LOCKET_ID`]. On a host's kernel it can also
 //! read [`schema::setting::HOST`], [`schema::setting::RELAY`] if the locket configures a relay,
 //! and [`schema::setting::STATE`] if it has the grant `state`. What is sealed to a component it
-//! opens through `locket:kernel/identity` ([`Signer::open`](crate::signer::Signer::open)).
+//! opens through `locket:key` ([`Signer::open`](crate::signer::Signer::open)).
 
 use std::path::Path;
 

@@ -60,8 +60,8 @@ impl Member {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unavailable`] if a follower does not answer, or refuses because it applies a
-    /// declaration of another primary.
+    /// Returns [`Error::Unavailable`] if a follower does not answer, or refuses because it applies
+    /// a declaration of another primary.
     pub(crate) async fn followers(&self) -> Result<Vec<(Name, Offset)>> {
         let declaration = self.declaration()?;
         let mut followers = Vec::new();
@@ -78,8 +78,8 @@ impl Member {
         Ok(followers)
     }
 
-    /// Appends `batch` to `topic` by `author`: stores its bodies, notifying `stored` as their parts are
-    /// stored ([`Bodies::stage`]), holds them, and appends its events. Only a batch with a body
+    /// Appends `batch` to `topic` by `author`: stores its bodies, notifying `stored` as their parts
+    /// are stored ([`Bodies::stage`]), holds them, and appends its events. Only a batch with a body
     /// reaches the place the declaration keeps bodies in.
     ///
     /// # Errors

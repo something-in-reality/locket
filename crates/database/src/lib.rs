@@ -15,9 +15,9 @@
 //! locket's bucket or on its own disk. Each follower follows the primary from the offset of its
 //! last event, stores the events at their offsets, and fetches each body it lacks by its hash. An
 //! empty primary begins only once no follower holds an event, and a follower becomes the primary
-//! when a declaration names it. Every other host's instance, and the operator's, forwards each operation
-//! to the primary. Every message between two instances is a request from `database` on one host
-//! to `database` on the other, on `locket:database/peer`, which the kernel delivers
+//! when a declaration names it. Every other host's instance, and the operator's, forwards each
+//! operation to the primary. Every message between two instances is a request from `database` on
+//! one host to `database` on the other, on `locket:database/peer`, which the kernel delivers
 //! ([`Handle::send`], [`kernel::Native::handle`]). The instance applies the declaration its kernel
 //! admits requests by ([`Handle::declarations`]).
 //!

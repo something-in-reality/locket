@@ -15,19 +15,19 @@
 //!
 //! It exports `locket:nix/cache` over the host's store. The narinfo of a path the store holds is
 //! the store's registration of it ([`store::registrations`]), its NAR uncompressed, signed by the
-//! key the component derives through `locket:kernel/identity` for `nix-cache`, under the name the
-//! newest declaration its kernel stores ([`locket::declarations`]) gives the builder's key; its
-//! NAR is `nix-store --dump`'s. A request for a path missing from the store is answered as
-//! `build::answer` decides under the newest declaration: `retry` while the path is being built,
-//! or if the requester's declaration is newer; and `reject` once its build has failed. A path it neither holds nor builds is asked, through
-//! `locket:nix/peer`, of the builder of each platform this builder is not the builder of
-//! (`build::others`), by the rule that decides who builds; the first narinfo or NAR one answers
-//! is the answer, and there is no narinfo where none holds or builds the path. It serves
-//! `locket:nix/peer` from its own store alone, so a request is asked of another builder at most
-//! once. It also exports
-//! `locket:nix/copy`, through which the command adds to the store: it writes what it is sent to a
-//! [`Cache`] and adds it with `nix copy`, which requires each object's signature by the key the
-//! newest declaration names as its `operator_key`, so only the operator adds to the store.
+//! key the component derives through `locket:key` for `nix-cache`, under the name the newest
+//! declaration its kernel stores ([`locket::declarations`]) gives the builder's key; its NAR is
+//! `nix-store --dump`'s. A request for a path missing from the store is answered as `build::answer`
+//! decides under the newest declaration: `retry` while the path is being built, or if the
+//! requester's declaration is newer; and `reject` once its build has failed. A path it neither
+//! holds nor builds is asked, through `locket:nix/peer`, of the builder of each platform this
+//! builder is not the builder of (`build::others`), by the rule that decides who builds; the first
+//! narinfo or NAR one answers is the answer, and there is no narinfo where none holds or builds the
+//! path. It serves `locket:nix/peer` from its own store alone, so a request is asked of another
+//! builder at most once. It also exports `locket:nix/copy`, through which the command adds to the
+//! store: it writes what it is sent to a [`Cache`] and adds it with `nix copy`, which requires each
+//! object's signature by the key the newest declaration names as its `operator_key`, so only the
+//! operator adds to the store.
 
 mod build;
 
@@ -40,9 +40,10 @@ use bindings::exports::wasi::cli::run;
 use bindings::locket::nix::peer;
 use futures::StreamExt as _;
 use locket::Declared;
-use locket::identity::{self, Purpose};
+use locket::key::derive::{Kind, derive};
 use locket::schema::database::Expected;
 use locket::schema::declaration::Built;
+use locket::schema::identity::NIX_CACHE;
 use locket::schema::nix::narinfo::NarInfo;
 use locket::schema::nix::{Build, BuildStage, StorePath};
 use locket::schema::{Name, Report, Transient as _};
@@ -249,7 +250,7 @@ async fn narinfo(
         .into_iter()
         .find(|narinfo| narinfo.path == *path)
         .ok_or_else(|| Refusal::Absent { path: path.clone() })?;
-    let secret = Zeroizing::new(identity::derive(Purpose::NixCache).await?);
+    let secret = Zeroizing::new(derive(NIX_CACHE.to_owned(), Kind::Ed25519).await?);
     let secret: &[u8; 32] = secret.as_slice().try_into().map_err(|_| Refusal::Keyless)?;
     narinfo.sign(&builder.key.name, secret);
     Ok(Some(narinfo.to_string()))
@@ -357,7 +358,7 @@ mod bindings {
             "locket:database/write@3.0.0": ::locket::database::write,
             "locket:kernel/host@3.0.0": ::locket::host,
             "locket:kernel/proc@3.0.0": ::locket::proc,
-            "locket:kernel/identity@3.0.0": ::locket::identity,
+            "locket:key/derive@1.0.0": ::locket::key::derive,
             "locket:nix/peer@4.1.0": generate,
             "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
             "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,

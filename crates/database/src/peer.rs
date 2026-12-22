@@ -63,8 +63,8 @@ pub(crate) mod function {
 }
 
 /// An author's operation, forwarded to the primary: the request `R` of `locket:database/read` or
-/// `locket:database/write`, and its author. An append's bodies are the message's streams, in the order of the puts that
-/// carry one.
+/// `locket:database/write`, and its author. An append's bodies are the message's streams, in the
+/// order of the puts that carry one.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Forwarded<R> {
     pub(crate) author: Principal,

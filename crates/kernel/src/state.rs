@@ -42,8 +42,8 @@ pub struct State {
     config: WasiConfigVariables,
     /// The principal of the instance's requests.
     principal: Principal,
-    /// The signer of `locket:kernel/identity`: the component's keys.
-    pub(crate) identity: Signer,
+    /// The signer of `locket:key`: the component's keys.
+    pub(crate) signer: Signer,
     /// The host's programs, which `locket:kernel/proc` runs for a component granted `unsafe`.
     pub(crate) proc: Arc<dyn Proc>,
     /// The network that serves `wasi:sockets` to the instance, if its grant allows sockets and
@@ -131,7 +131,7 @@ impl State {
             },
             config: crate::setting::variables(&inner.identity, instance, state.as_deref()),
             principal: inner.identity.principal(name),
-            identity: Signer::of(inner, name),
+            signer: Signer::of(inner, name),
             proc: inner.proc.clone(),
             network: inner.network.clone().filter(|_| grants.sockets),
             memory: Memory {
@@ -191,14 +191,14 @@ impl WasiHttpView for State {
 
 /// Returns the linker for the imports of `component`, the component `name` of `assignment` on
 /// `inner`'s host. An interface that contains only types is linked as an empty instance. Every
-/// other import must be in the component's world or belong to a package provided without a
-/// grant. A `wasi:` interface is linked to the kernel's implementation: `wasi:sockets` to the
-/// kernel's [`Network`] for a component with the grant on a kernel given one, and otherwise to
-/// wasmtime-wasi's, which refuse every use without the grant ([`sockets`]), and `wasi:http/client` to the exporter of `wasi:http/client`
-/// on this kernel. `locket:kernel/identity` and `locket:kernel/apps` are the kernel's
-/// ([`names::served`]), as is `locket:kernel/proc`, which only a component granted `unsafe`
-/// links. An import routed to a registered native component is linked by that component. Any
-/// other import is linked to its route.
+/// other import must be in the component's world or belong to a package provided without a grant. A
+/// `wasi:` interface is linked to the kernel's implementation: `wasi:sockets` to the kernel's
+/// [`Network`] for a component with the grant on a kernel given one, and otherwise to
+/// wasmtime-wasi's, which refuse every use without the grant ([`sockets`]), and `wasi:http/client`
+/// to the exporter of `wasi:http/client` on this kernel. `locket:key` and `locket:kernel/apps` are
+/// the kernel's ([`names::served`]), as is `locket:kernel/proc`, which only a component granted
+/// `unsafe` links. An import routed to a registered native component is linked by that component.
+/// Any other import is linked to its route.
 ///
 /// # Errors
 ///

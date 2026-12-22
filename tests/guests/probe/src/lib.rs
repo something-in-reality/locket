@@ -7,7 +7,7 @@ use ::locket::sockets;
 use ::locket::types::Error;
 use bindings::{exports, locket, wasi, wit_future, wit_stream};
 use exports::test::probe::probe::{Body, Guest};
-use locket::kernel::identity;
+use locket::key;
 use wasi::clocks::system_clock::{self, Instant};
 use wasi::config::store as config;
 use wasi::filesystem::preopens;
@@ -217,11 +217,16 @@ impl Guest for Probe {
     }
 
     async fn token(audience: String) -> Result<String, Error> {
-        identity::token(audience).await
+        key::token::token(audience).await
     }
 
     async fn open(name: String) -> Result<Option<Vec<u8>>, Error> {
-        identity::open(name).await
+        key::open::open(name).await
+    }
+
+    async fn password(name: String) -> Result<String, Error> {
+        let password = key::derive::derive(name, key::derive::Kind::Password).await?;
+        String::from_utf8(password).map_err(|error| Error::Reject(error.to_string()))
     }
 
     async fn append(

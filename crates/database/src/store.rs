@@ -303,9 +303,9 @@ impl Store {
         Ok(answer)
     }
 
-    /// Appends `batch` to `topic` by `author` under `epoch` at `time`, at the offsets after the last, if
-    /// every put's condition holds and the store keeps every body it names. In a topic `topics`
-    /// compacts, each event deletes the older event of its key.
+    /// Appends `batch` to `topic` by `author` under `epoch` at `time`, at the offsets after the
+    /// last, if every put's condition holds and the store keeps every body it names. In a topic
+    /// `topics` compacts, each event deletes the older event of its key.
     ///
     /// # Errors
     ///
@@ -741,8 +741,8 @@ impl<'a> Change<'a> {
         }
     }
 
-    /// Stores the event `stored` of `topic` at `offset`, after the last event; `end` if it ends
-    /// its batch. The store keeps the body it names. In a topic `topics` compacts, it deletes the older
+    /// Stores the event `stored` of `topic` at `offset`, after the last event; `end` if it ends its
+    /// batch. The store keeps the body it names. In a topic `topics` compacts, it deletes the older
     /// event of its key.
     fn put(
         &mut self,
@@ -796,8 +796,8 @@ impl<'a> Change<'a> {
         Ok(())
     }
 
-    /// Appends `batch` to `topic` by `author` under `epoch` at `time` if every condition holds and the store
-    /// keeps every body.
+    /// Appends `batch` to `topic` by `author` under `epoch` at `time` if every condition holds and
+    /// the store keeps every body.
     fn append(
         &mut self,
         epoch: Epoch,

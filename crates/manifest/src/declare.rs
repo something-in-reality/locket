@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use identity::{Purpose, Root, Seed};
+use identity::{NIX_CACHE, Root, Seed};
 use p256::pkcs8::{EncodePrivateKey as _, LineEnding};
 use schema::certificate::Certificate;
 use schema::declaration::{self, Declaration, Item, Mode, Platform};
@@ -179,9 +179,10 @@ impl Manifest<'_> {
     /// no sealed file. A component of the release runs on each host that its `runs` places it on,
     /// and at the operator's site if the command runs it ([`command`]). An app runs from its
     /// build's output where the locket's file places it. Each native component runs on every host
-    /// and at the operator's site. A host's `locket.serve` is its [`serve`](declaration::Host::serve),
-    /// which the edges serve. The key of each served hostname's certificate is sealed to its
-    /// holders, and the ACME account's to the orderer, as items of `edge` (`certify`).
+    /// and at the operator's site. A host's `locket.serve` is its
+    /// [`serve`](declaration::Host::serve), which the edges serve. The key of each served
+    /// hostname's certificate is sealed to its holders, and the ACME account's to the orderer, as
+    /// items of `edge` (`certify`).
     ///
     /// # Errors
     ///
@@ -331,11 +332,11 @@ impl Manifest<'_> {
 
 /// Returns the secret of the key with which the command signs each store object it adds to a
 /// builder's store through `locket:nix/copy`: the key that `kernel`, the command, derives at the
-/// operator's site for [`Purpose::NixCache`]. The declaration names its public half
+/// operator's site for [`NIX_CACHE`]. The declaration names its public half
 /// (`Declaration::operator_key`).
 pub fn copier(seed: &Seed<identity::Locket>) -> Zeroizing<[u8; 32]> {
     let site = seed.child(&OPERATOR);
-    site.component(&native::KERNEL).derive(Purpose::NixCache)
+    site.component(&native::KERNEL).named_ed25519_key(NIX_CACHE)
 }
 
 /// Returns the hostnames that the modules of the hosts `evaluations` describes serve on a port.
@@ -359,7 +360,7 @@ pub(crate) fn served<'a>(
 
 /// Returns the key of the cache of the builder `host`: the public half of the key that the one
 /// component of `components` exporting `locket:nix/cache` on `host` derives for
-/// [`Purpose::NixCache`], named `<locket>-<host>`.
+/// [`NIX_CACHE`], named `<locket>-<host>`.
 ///
 /// # Errors
 ///
@@ -376,7 +377,8 @@ fn cache_key(
             host: host.clone(),
             source: Box::new(source),
         })?;
-    let secret = seed.child(host).component(name).derive(Purpose::NixCache);
+    let nix = seed.child(host).component(name);
+    let secret = nix.named_ed25519_key(NIX_CACHE);
     Ok(CacheKey::of(format!("{}-{host}", locket.name), &secret))
 }
 
@@ -768,10 +770,12 @@ fn seal(component: &mut declaration::Component, item: String, host: Name, sealed
 
 /// The interfaces of locket that an app may import, besides those the kernel serves under a
 /// grant: the database, and the identity of its caller.
-const OPEN: [Interface; 3] = [
+const OPEN: [Interface; 5] = [
     interface::database::READ,
     interface::database::WRITE,
-    interface::kernel::IDENTITY,
+    interface::key::DERIVE,
+    interface::key::OPEN,
+    interface::key::TOKEN,
 ];
 
 /// Returns what the files refuse the app that `definition` defines: the grants `unsafe` and
@@ -902,10 +906,10 @@ fn networks(locket: &Locket, evaluations: &BTreeMap<&Name, &Evaluation>) -> Resu
 }
 
 /// Seals the key of the certificate of each hostname of `table` to each of its
-/// [`holders`](edge::holders), as the item [`edge::certificate_key`], and the ACME account's key
-/// to the [`orderer`](edge::orderer), as the item [`edge::ACCOUNT_KEY`]. Each is sealed to the host's
-/// [`placer`] of `locket.certificate` among `release` as `placements` places it, and a host with
-/// no such component is sealed no key. Each key is derived from the locket's key by its name,
+/// [`holders`](edge::holders), as the item [`edge::certificate_key`], and the ACME account's key to
+/// the [`orderer`](edge::orderer), as the item [`edge::ACCOUNT_KEY`]. Each is sealed to the host's
+/// [`placer`] of `locket.certificate` among `release` as `placements` places it, and a host with no
+/// such component is sealed no key. Each key is derived from the locket's key by its name,
 /// `certificate <hostname>` or `acme`, and is encoded as PKCS #8 in PEM.
 fn certify(
     declaration: &mut Declaration,
@@ -1232,7 +1236,9 @@ mod tests {
         let open = [
             interface::database::READ,
             interface::database::WRITE,
-            interface::kernel::IDENTITY,
+            interface::key::DERIVE,
+            interface::key::OPEN,
+            interface::key::TOKEN,
         ];
         (flake.definition.world.imports).extend(open);
         assert_matches!(fixture.declare(), Ok(_));
@@ -1502,7 +1508,7 @@ mod tests {
         let (placer, secrets) = placed(&fixture, &declaration, &EXETER);
         assert_eq!(placer, NIXOS);
         let file = |path: &str, value: &str| (path.to_owned(), value.as_bytes().to_vec());
-        let password = fixture.seed(&EXETER).secret("backup-password");
+        let password = fixture.seed(&EXETER).password("backup-password");
         let expected = Secrets {
             files: BTreeMap::from([
                 file("alice/token", "alice/token-value"),

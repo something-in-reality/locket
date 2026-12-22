@@ -38,9 +38,9 @@ pub enum Invalid {
 ///
 /// # Errors
 ///
-/// Returns [`Refused::Invalid`] for a batch past a limit or a removal with a body ([`Invalid`]); and
-/// [`Refused::Denied`] for a topic the author may not write, or a put of a key or value the topic's
-/// event type does not let it write.
+/// Returns [`Refused::Invalid`] for a batch past a limit or a removal with a body ([`Invalid`]);
+/// and [`Refused::Denied`] for a topic the author may not write, or a put of a key or value the
+/// topic's event type does not let it write.
 pub(crate) fn append<B>(
     declaration: &Declaration,
     author: &Principal,

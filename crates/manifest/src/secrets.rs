@@ -252,7 +252,7 @@ pub(crate) fn placed(
                 None => continue,
             },
             Source::Derived(name) => {
-                let derived = locket.child(&secret.host).secret(name.as_str());
+                let derived = locket.child(&secret.host).password(name.as_str());
                 derived.as_bytes().to_vec()
             }
         };

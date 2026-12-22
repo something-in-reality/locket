@@ -1,7 +1,7 @@
 //! The database: a total order of events, stored by one primary and followed by its followers, with
-//! bodies named by their hash. Each event is stamped with its author and the database's time, is read
-//! through a single subscription, and is kept according to its topic's retention; a body is read
-//! through an event that names it, verified against its hash.
+//! bodies named by their hash. Each event is stamped with its author and the database's time, is
+//! read through a single subscription, and is kept according to its topic's retention; a body is
+//! read through an event that names it, verified against its hash.
 
 use std::assert_matches;
 use std::collections::BTreeMap;
@@ -984,8 +984,8 @@ async fn written(sim: &Sim, author: &Placement, topic: &TopicName, put: Put<()>)
     assert_matches!(appended, Ok(Ok(_)), "{author:?} writes `{:?}`", put.key);
 }
 
-/// Asserts that the database refuses `put` to `topic` from `author`, whose grant lets it write the topic,
-/// because the topic's event type does not let its host write the key, or it has no host.
+/// Asserts that the database refuses `put` to `topic` from `author`, whose grant lets it write the
+/// topic, because the topic's event type does not let its host write the key, or it has no host.
 async fn denied(sim: &Sim, author: &Placement, topic: &TopicName, put: Put<()>) {
     let principal = schema::Principal::Component(author.clone());
     match sim

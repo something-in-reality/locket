@@ -1,8 +1,9 @@
 //! The database as a native component ([`kernel::Native`]): `locket:database/read` and
-//! `locket:database/write`, linked into an instance that imports them, where each call goes through a [`Client`] of the instance's
-//! principal, so its appends are authored by the component and its reads admitted by the
-//! component's grants; and the requests sent to `database`: those of `locket:database/peer` from
-//! another instance, and those of the other two, the operations of their sender.
+//! `locket:database/write`, linked into an instance that imports them, where each call goes through
+//! a [`Client`] of the instance's principal, so its appends are authored by the component and its
+//! reads admitted by the component's grants; and the requests sent to `database`: those of
+//! `locket:database/peer` from another instance, and those of the other two, the operations of
+//! their sender.
 
 use std::pin::Pin;
 use std::sync::Arc;
