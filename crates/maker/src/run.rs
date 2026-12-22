@@ -190,7 +190,7 @@ impl<M: Maker, W: World> Following<'_, M, W> {
             });
             let mut wait = SHORTEST;
             loop {
-                self.journal.retry();
+                self.journal.refresh();
                 let synced = self.journal.sync(self.waits()).await;
                 if synced.is_ok() && self.journal.is_sent() {
                     break;
@@ -202,11 +202,12 @@ impl<M: Maker, W: World> Following<'_, M, W> {
         }
     }
 
-    /// Waits `time`, or until what the maker read has changed: returns the place of the event that
-    /// says so.
+    /// Waits `time`, until the database is another one, or until what the maker read has changed:
+    /// returns the place of the event that says so.
     async fn wait(&self, time: Duration) -> Option<Position> {
         let slept = pin!(self.journal.world().sleep(time));
-        match select(slept, pin!(self.maker.changed())).await {
+        let replaced = pin!(self.journal.replaced());
+        match select(select(slept, replaced), pin!(self.maker.changed())).await {
             Either::Left(_) => None,
             Either::Right((changed, _)) => Some(changed),
         }
@@ -264,7 +265,7 @@ impl<M: Maker, W: World> Following<'_, M, W> {
         pass: &Pass,
         left: &mut Option<BTreeSet<String>>,
     ) -> Result<(), String> {
-        self.journal.retry();
+        self.journal.refresh();
         let synced = self.journal.sync(self.waits()).await;
         synced.map_err(|error| error.to_string())?;
         self.unread.clear();

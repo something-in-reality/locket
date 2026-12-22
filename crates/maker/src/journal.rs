@@ -1,6 +1,7 @@
 //! What a maker's events say, and those it has yet to send.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::future::pending;
 use std::time::Duration;
 
 use futures::future::{Either, select};
@@ -22,6 +23,10 @@ pub(crate) trait World {
         thing: Option<&Thing>,
         cause: Option<Position>,
     ) -> Result<Position>;
+
+    /// Waits until the newest event of `key`, which nobody else writes, is not the one at `sent`: the
+    /// database is another one. Never returns where it does not answer.
+    async fn replaced(&self, key: &Key, sent: Option<Position>);
 
     /// Waits `time`.
     async fn sleep(&self, time: Duration);
@@ -53,6 +58,20 @@ impl World for Locket {
         appended.map_err(|conflict| database::Error::Conflict(conflict).into())
     }
 
+    async fn replaced(&self, key: &Key, sent: Option<Position>) {
+        let replaced = async {
+            let mut followed = Topic::<Thing>::new().follow_key(key).await?;
+            let newest = followed.table().get(&key.to_string());
+            if newest.map(|event| event.position) == sent {
+                followed.changed().await?;
+            }
+            Ok::<_, Error>(())
+        };
+        if replaced.await.is_err() {
+            pending().await
+        }
+    }
+
     async fn sleep(&self, time: Duration) {
         sleep(time).await;
     }
@@ -81,16 +100,18 @@ struct Unsent {
 /// The newest event of a maker and of each of its things, kept as it publishes more.
 ///
 /// An event is kept as soon as it is recorded, and sent in the order recorded. One whose answer was
-/// lost is sent again, which leaves the newest event of its key as it is.
+/// lost is sent again, which leaves the newest event of its key as it is. So is one that the database
+/// is found to lack, as where its host lost its disk or it was restored from an older copy.
 #[derive(Debug)]
 pub(crate) struct Journal<'w, W> {
     world: &'w W,
     /// The maker's own key.
     maker: Key,
     newest: BTreeMap<Key, Thing>,
+    /// Where the database has the newest event of each key.
     sent: BTreeMap<Key, Position>,
     unsent: VecDeque<Unsent>,
-    /// Whether the events that the database held when the maker started have been read.
+    /// Whether what the database holds was read since [`Journal::refresh`].
     read: bool,
     /// Whether the database did not answer when it was last asked.
     away: bool,
@@ -195,13 +216,21 @@ impl<'w, W: World> Journal<'w, W> {
         self.unsent.is_empty()
     }
 
-    /// Asks the database again, whether or not it answered before.
-    pub(crate) fn retry(&mut self) {
+    /// Has the next [`Journal::sync`] ask the database again, whether or not it answered before, and
+    /// read what it holds.
+    pub(crate) fn refresh(&mut self) {
         self.away = false;
+        self.read = false;
     }
 
-    /// Reads the events that the database held when the maker started, once, and sends each recorded
-    /// one. Where `waits` is false, an answer is waited for only [`PATIENCE`], and none is needed.
+    /// Waits until the database is another one than the maker's own newest event was sent to.
+    pub(crate) async fn replaced(&self) {
+        let sent = self.sent.get(&self.maker).copied();
+        self.world.replaced(&self.maker, sent).await;
+    }
+
+    /// Reads what the database holds, once after each [`Journal::refresh`], and sends each event that it
+    /// lacks. Where `waits` is false, an answer is waited for only [`PATIENCE`], and none is needed.
     ///
     /// # Errors
     ///
@@ -226,10 +255,8 @@ impl<'w, W: World> Journal<'w, W> {
     /// Reads what is not read, and sends what is not sent.
     async fn exchange(&mut self) -> Result<()> {
         if !self.read {
-            for (position, thing) in self.world.read(&self.maker).await? {
-                self.sent.entry(thing.key.clone()).or_insert(position);
-                self.newest.entry(thing.key.clone()).or_insert(thing);
-            }
+            let held = self.world.read(&self.maker).await?;
+            self.compare(held);
             self.read = true;
         }
         while let Some(event) = self.unsent.front() {
@@ -248,5 +275,41 @@ impl<'w, W: World> Journal<'w, W> {
             self.unsent.pop_front();
         }
         Ok(())
+    }
+
+    /// Takes `held`, all that the database holds. A key with an event that is not sent stays as it is. Of
+    /// the others, what only the database has is kept, and what it lacks, or has otherwise, is to be sent
+    /// again: before what is not sent, but for the maker's own event, which is last, so that nobody reads
+    /// that it is settled before the things that it speaks of.
+    fn compare(&mut self, held: Vec<(Position, Thing)>) {
+        let unsent = self.unsent.iter().map(|event| event.key.clone());
+        let unsent: BTreeSet<Key> = unsent.collect();
+        let positions = held.iter();
+        self.sent = positions
+            .map(|(position, thing)| (thing.key.clone(), *position))
+            .collect();
+        let held = held
+            .into_iter()
+            .map(|(_, thing)| (thing.key.clone(), thing));
+        let mut held: BTreeMap<Key, Thing> = held.collect();
+        held.retain(|key, _| !unsent.contains(key));
+        for (key, thing) in self.newest.iter().rev() {
+            if unsent.contains(key) || held.get(key) == Some(thing) {
+                continue;
+            }
+            let again = Unsent {
+                key: key.clone(),
+                thing: Some(thing.clone()),
+                cause: None,
+            };
+            if *key == self.maker {
+                self.unsent.push_back(again);
+            } else {
+                self.unsent.push_front(again);
+            }
+        }
+        for (key, thing) in held {
+            self.newest.entry(key).or_insert(thing);
+        }
     }
 }

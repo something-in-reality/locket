@@ -18,7 +18,7 @@ use proptest::collection::{btree_map, vec};
 use proptest::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::journal::World;
+use crate::journal::{Journal, World};
 use crate::run::{LOOK, follow, looked};
 use crate::{Change, Found, Maker, Permit, Things, Whose};
 
@@ -67,6 +67,9 @@ struct Toy {
     ever: RefCell<Vec<(String, String)>>,
     /// The event that empties the account once the maker waits.
     emptied: Cell<Option<Position>>,
+    /// How many of the log's first events another database has, which takes its place once the maker
+    /// waits.
+    restored: Cell<Option<usize>>,
 }
 
 /// An event of the log.
@@ -184,6 +187,17 @@ impl World for Toy {
             Ok(Position::from(self.log.borrow().len() as u64))
         };
         self.ask(append).await
+    }
+
+    async fn replaced(&self, key: &Key, sent: Option<Position>) {
+        if let Some(events) = self.restored.take() {
+            self.log.borrow_mut().truncate(events);
+            return;
+        }
+        let newest = (self.log.borrow().iter()).rposition(|written| written.key == *key);
+        if newest.map(|place| Position::from(place as u64 + 1)) == sent {
+            std::future::pending().await
+        }
     }
 
     /// Ends every wait at once but the one for the next look.
@@ -433,6 +447,36 @@ proptest! {
     }
 
     #[test]
+    fn what_a_database_restored_from_an_older_copy_lacks_is_said_again_and_nothing_is_made_again(
+        first in wanted(),
+        second in wanted(),
+        account in account(),
+        events in 0..60_usize,
+    ) {
+        let calm = Toy {
+            wanted: [(1, first), (2, second)].into(),
+            account: RefCell::new(account),
+            ..Toy::default()
+        };
+        calm.run(1, false);
+        let restored = Toy {
+            wanted: calm.wanted.clone(),
+            account: calm.account.clone(),
+            log: calm.log.clone(),
+            writes: calm.writes.clone(),
+            ever: calm.ever.clone(),
+            restored: Cell::new(Some(events)),
+            ..Toy::default()
+        };
+        calm.run(2, false);
+        restored.run(2, false);
+        prop_assert_eq!(restored.restored.get(), None);
+        prop_assert_eq!(restored.newest(), calm.newest());
+        prop_assert_eq!(restored.writes.get(), calm.writes.get());
+        prop_assert_eq!(&restored.account, &calm.account);
+    }
+
+    #[test]
     fn a_look_returns_what_there_is_and_makes_and_publishes_nothing(
         wanted in wanted(),
         account in account(),
@@ -612,6 +656,46 @@ fn what_changes_while_a_maker_waits_is_made_at_once_and_caused_by_the_event() {
     });
     let causes: Vec<Option<u64>> = begun.map(|written| written.cause).collect();
     assert_eq!(causes, [Some(1), Some(77)]);
+}
+
+#[test]
+fn a_maker_that_waits_says_all_of_it_again_to_an_empty_database_and_its_own_event_last() {
+    let toy = toy(&[("one", 1), ("two", 2)]);
+    toy.restored.set(Some(0));
+    toy.run(1, false);
+    let log = toy.log.borrow();
+    let things = log.iter().map(|written| {
+        let thing = written.thing.as_ref().expect("nothing is removed");
+        assert_eq!(thing.stage, Stage::Settled);
+        written.key.thing.as_ref().map(|at| at.name.as_str())
+    });
+    assert_eq!(things.collect::<Vec<_>>(), [Some("one"), Some("two"), None]);
+}
+
+#[test]
+fn a_removal_that_is_not_sent_outlives_what_the_database_still_holds() {
+    let toy = toy(&[("one", 1)]);
+    toy.run(1, false);
+    let own = Key {
+        host: LAPTOP,
+        maker: Toy::NAME,
+        thing: None,
+    };
+    let mut journal = Journal::new(&toy, own);
+    let key = journal.key("here", "one");
+    let sync = |journal: &mut Journal<'_, Toy>| {
+        let synced = journal.sync(true).now_or_never();
+        synced.expect("the toy waits for nothing")
+    };
+    sync(&mut journal).expect("the log is read");
+    journal.remove(&key, None);
+    toy.answers.borrow_mut().push(Answer::Away);
+    assert!(sync(&mut journal).is_err());
+    assert!(toy.newest().contains_key(&key));
+    journal.refresh();
+    sync(&mut journal).expect("the removal is sent");
+    assert_eq!(journal.newest(&key), None);
+    assert!(!toy.newest().contains_key(&key));
 }
 
 #[test]
