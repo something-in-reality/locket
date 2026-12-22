@@ -12,6 +12,8 @@ Read `locket.nix` first, then `wit/`.
 | [`key.wit`](../crates/locket/wit/deps/key.wit) | Derived secrets, sealed secrets, and tokens |
 | [`connection.rs`](../crates/schema/src/connection.rs) | Who may call what: the one rule |
 | [`service.rs`](../crates/schema/src/service.rs) | A new event: a failed service |
+| [`thing.rs`](../crates/schema/src/thing.rs) | A new event: what was found of a thing, and what is done about it |
+| [`maker`](../crates/maker/src/lib.rs) | How everything that is declared is made |
 
 The folder is temporary. Each part moves to its crate when it is built, and the folder goes with the
 last of them.
@@ -48,8 +50,9 @@ some grants, and the operator's exemption from all of them.
 | `builder` | any program; writes `locket.build.*` |
 | `nixos`, `nix-darwin` | any program and file; writes `locket.switch.*` and `locket.failure.*` |
 | `login` | the host's login program |
-| `cloudflare`, `github`, `google-cloud` | `http/client` for that vendor's addresses |
+| `cloudflare`, `github`, `google-cloud` | `http/client` for that vendor's addresses; `key/open` for its token |
 | `hypervisor` | the program `hypervisor` |
+| any maker | reads and writes `locket.thing.v1` |
 | an app | its own topics, secrets and directory, and what its `component.toml` lists |
 
 A component connected for any program can do anything its host's user can. The connection says so in
@@ -112,6 +115,27 @@ the database moves.
 A line that a program writes to its log is not a fact. It stays on its host: a component's goes to
 `locketd`'s own output, and a NixOS service's to the journal, which `locket run` reads. A failure is a
 fact, and is an event.
+
+## Everything is made one way
+
+A build, a host's system, a machine, a DNS record and a repository are each a *thing* that a *maker*
+makes. A maker is an ordinary component with a `run`. It finds what there is, plans the changes with a
+pure function, and gives the steps of each. One loop, `maker::run`, does the rest for all of them:
+it follows the declaration, publishes each change before it is made and again when it ends, tries again
+after a failure, and looks every fifteen minutes for what drifted. Nobody calls a maker, and nothing
+is written but the steps of a plan.
+
+What was last found of each thing is its newest event on `locket.thing.v1`. The key is the maker's
+host and name, then the place, such as a zone, then the thing. The maker's own event, `<host>/<maker>`,
+says that everything for a declaration is `settled`, or that something is `refused`: a deploy follows
+those.
+
+A thing that someone else made is never changed. One of a kind that carries no mark, as a repository,
+is the locket's from when a declaration first names it.
+
+The same loop runs on the log alone. Where the kernel sets the setting `rehearsal`, a maker finds what
+the log says was last found, makes nothing, and publishes what it would make. The log says nothing of a
+place that no maker has looked at yet.
 
 ## A diff is a test
 

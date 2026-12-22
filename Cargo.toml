@@ -69,6 +69,7 @@ simulation = { path = "crates/simulation" }
 login = { path = "crates/login" }
 system = { path = "crates/system" }
 infrastructure = { path = "crates/infrastructure" }
+maker = { path = "crates/maker" }
 # The command as a library, which the tests run in process.
 cli = { path = "bin/locket" }
 

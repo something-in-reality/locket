@@ -4,8 +4,8 @@
 //! ([`connection`]), between the [`Interface`]s that components import and export ([`interface`]);
 //! the [`TopicName`]s of the database and the [`Retention`] of each; the [`Caller`] of a
 //! request; the database's values and its typed topics ([`database`]); the [`Event`]s of locket's
-//! topics ([`certificate`], [`kernel`], [`nix`]); what the edges serve ([`edge`]); the call that gets
-//! a user into a host ([`login`]); the requests
+//! topics ([`certificate`], [`kernel`], [`nix`], [`thing`]); what the edges serve ([`edge`]); the call
+//! that gets a user into a host ([`login`]); the requests
 //! that native components send each other ([`native`]), and the messages two kernels exchange to
 //! carry them ([`wire`]); a host's sealed files
 //! ([`secrets`]); and the values of the provider interfaces ([`provider`]).
@@ -65,6 +65,7 @@ pub mod secrets;
 pub mod service;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test;
+pub mod thing;
 mod topic;
 mod user;
 pub mod wire;
@@ -184,13 +185,16 @@ pub mod setting {
     /// The path on the host of the component's directory `/state`, at which the programs it runs
     /// read its files. Set only on a host, for a component connected for that directory.
     pub const STATE: &str = "state";
+    /// Set, to `true`, where a maker only says what it would make: it finds what the log says was
+    /// last found, and makes nothing.
+    pub const REHEARSAL: &str = "rehearsal";
     /// A provider's vendor token, which the command opens from the vendor's sealed `token.secret`
     /// and sets only for the providers its own kernel runs.
     pub const TOKEN: &str = "token";
 
     /// Returns whether `name` is a setting that the kernel provides, which no file configures.
     pub fn is_kernels(name: &str) -> bool {
-        matches!(name, HOST | LOCKET | LOCKET_ID | RELAY | STATE)
+        matches!(name, HOST | LOCKET | LOCKET_ID | REHEARSAL | RELAY | STATE)
     }
 }
 
