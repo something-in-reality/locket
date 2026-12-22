@@ -106,7 +106,7 @@ impl Proc for Programs {
                     ("/bin/sh", words) => {
                         serve::copy(nix, &machine, words, input, &mut output).await?
                     }
-                    ("nix-store", ["--serve"]) => {
+                    ("nix-store", [.., "--serve"]) => {
                         serve::serve(nix, &machine, input, &mut output).await?
                     }
                     (program, words) => {
