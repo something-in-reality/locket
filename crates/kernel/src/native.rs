@@ -31,6 +31,7 @@ use crate::refused::Refused;
 use crate::signer::Signer;
 use crate::state::State;
 use crate::web::{HttpRequest, HttpResponse};
+use crate::wire::Sender;
 
 /// A native component: code that the kernel runs in its own process, which serves the instances
 /// whose imports it answers and handles the requests sent to it.
@@ -148,7 +149,7 @@ impl Handle {
     ) -> schema::Result<Message> {
         let inner = self.inner.upgrade().ok_or_else(stopped)?;
         let head = inner.head(
-            self.name.clone(),
+            Sender::Component(self.name.clone()),
             self.name.clone(),
             interface.clone(),
             function,
@@ -199,7 +200,7 @@ fn stopped() -> Error {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeMap;
 
     use parking_lot::Mutex;
@@ -212,7 +213,7 @@ mod tests {
     use crate::assignment::Assignment;
 
     /// The interface [`Echo`] serves.
-    const ECHO: Interface = Interface::from_static("test:echo/echo@1.0.0");
+    pub(crate) const ECHO: Interface = Interface::from_static("test:echo/echo@1.0.0");
 
     /// A component that imports [`ECHO`], whose `ping` answers a `u32`.
     const CALLER: &str = r#"
@@ -237,14 +238,14 @@ mod tests {
 
     /// A native component that serves [`ECHO`], keeps its handle, and answers each request it
     /// handles with the request's own values, recording who sent it.
-    struct Echo {
+    pub(crate) struct Echo {
         kernel: Handle,
-        handled: Mutex<Vec<(Caller, Interface, String)>>,
+        pub(crate) handled: Mutex<Vec<(Caller, Interface, String)>>,
     }
 
     impl Echo {
         /// Returns the component that reaches its kernel through `kernel`.
-        fn new(kernel: Handle) -> Echo {
+        pub(crate) fn new(kernel: Handle) -> Echo {
             Echo {
                 kernel,
                 handled: Mutex::default(),
@@ -280,13 +281,13 @@ mod tests {
     }
 
     /// Returns the name of [`Echo`].
-    fn echo() -> Name {
+    pub(crate) fn echo() -> Name {
         Name::from_static("echo")
     }
 
     /// Returns [`Echo`] as the declaration lists it: native on `hosts`, importing what it
     /// exports, connected to itself, so that it reaches its own instance on another host.
-    fn native(hosts: &[Name]) -> Component {
+    pub(crate) fn native(hosts: &[Name]) -> Component {
         Component {
             instance: Instance {
                 source: Source::Native,

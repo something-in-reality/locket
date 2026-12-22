@@ -310,6 +310,10 @@ fn item_of(item: Item) -> read::Item {
             },
         }),
         Caller::Operator => types::Caller::Operator,
+        Caller::User { user, host } => types::Caller::User(types::User {
+            user: user.to_string(),
+            host: host.to_string(),
+        }),
     };
     let time = types::Instant {
         seconds: i64::try_from(time / 1000).unwrap_or(i64::MAX),

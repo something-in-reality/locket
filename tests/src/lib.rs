@@ -12,7 +12,7 @@
 //! [`Machine`], the vendors' APIs ([`vendors`]) and the ACME directory ([`acme`]). A test changes
 //! a stand-in's state and inspects what was done; it does not install any program.
 //!
-//! A test sends requests as a caller ([`Sim::operator`], [`Sim::component`],
+//! A test sends requests as a caller ([`Sim::operator`], [`Sim::component`], [`Sim::user`],
 //! [`Sim::stranger`]), acts on a host as its machine ([`Sim::host`]), and reads the database
 //! ([`Sim::records`], [`Sim::table`], [`Sim::ended`]).
 //!
@@ -65,7 +65,7 @@ use schema::database::{Database as _, Offset, Put, Record, Start, Subscription, 
 use schema::declaration::{Built, Declaration, Envelope, Platform, Signed};
 use schema::kernel::{Declare, Diagnostic, State, Status};
 use schema::nix::{Attempt, Build, Switch};
-use schema::{Caller, Event, Hostname, Name, Placement, Site, TopicName};
+use schema::{Caller, Event, Hostname, Name, Placement, Site, TopicName, UserName};
 use schema::{Request, native};
 use simulation::acme::{Directory, First};
 use simulation::client::Trusted;
@@ -882,6 +882,36 @@ impl Client {
     }
 }
 
+/// A user of a host, as a program that runs as the user calls through the host's kernel
+/// ([`Sim::user`]).
+#[derive(Debug, Clone)]
+pub struct User {
+    kernel: Kernel,
+    name: UserName,
+}
+
+impl User {
+    /// Sends `request` to the component of `host` that the user is connected to for it, or the one
+    /// that the declaration places for the user's host, and returns the response.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`net::local::request`].
+    pub async fn request<R: Request>(
+        &self,
+        host: Option<&Name>,
+        request: Message<R>,
+    ) -> schema::Result<Message<R::Response>> {
+        let (program, socket) = tokio::io::duplex(SOCKET);
+        let (kernel, name) = (self.kernel.clone(), self.name.clone());
+        tokio::spawn(async move { kernel.answer(name, socket).await });
+        net::local::request(program, host, request).await
+    }
+}
+
+/// The bytes that the socket of a host's kernel keeps in each direction.
+const SOCKET: usize = 64 << 10;
+
 /// An event that records an attempt at finite work required by a declaration.
 pub trait Attempted: Event {
     /// Returns the event as an attempt at its serial.
@@ -1332,6 +1362,23 @@ impl Sim {
             kernel,
             sender: placement.component.clone(),
             database: database.client(Caller::Component(placement.clone())),
+        }
+    }
+
+    /// Returns the user `name` of `host`, who calls through the host's kernel as `locketd` lets a
+    /// program that runs as the user.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `name` is not a user's name, or the host's kernel is not running.
+    #[must_use]
+    pub fn user(&self, name: &str, host: &Name) -> User {
+        let Some(kernel) = self.hosts.kernel(host) else {
+            panic!("`{host}`'s kernel does not run");
+        };
+        User {
+            kernel,
+            name: name.parse().expect("a user's name"),
         }
     }
 

@@ -14,4 +14,5 @@ mod providers;
 mod secrets;
 mod switch;
 mod tree;
+mod users;
 mod world;

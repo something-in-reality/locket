@@ -59,6 +59,9 @@ pub enum Error {
     /// A host's platform has no builder, so its system is not built.
     #[error("no builder for the platform of `{0}`")]
     Unbuildable(Name),
+    /// A host lists `root` as a user, whom no one calls as.
+    #[error("`{0}` lists `root` as a user")]
+    Root(Name),
     /// The locket has apps but no builder.
     #[error("apps are configured but no host has the role `builder`")]
     NoBuilder,

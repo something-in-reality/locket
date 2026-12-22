@@ -286,11 +286,16 @@ It guarantees that a component reaches nothing outside its world, that no caller
 a component that fails is restarted, and that the host runs exactly what the newest signed
 declaration specifies.
 
-- A caller is a component on a host or at the operator's site, or the *operator*: the command
-  itself. The kernel identifies the caller of every request, and `database` records the
+- A caller is a component on a host or at the operator's site, a user on a host, or the *operator*:
+  the command itself. The kernel identifies the caller of every request, and `database` records the
   caller as the author of every event. A request from the locket's key is the operator's if
   its sender is `kernel`, and otherwise its sender's at the operator's site, written
   `component:<component>@operator`; no host is named `operator`.
+- A host's kernel vouches for its components and for its users. A program of the host calls through
+  the Unix socket of its `locketd`, `/var/run/locket.sock`, which every user may open: the operating
+  system says which user runs the program, so a user has no key. A user that the file lists for a host
+  acts for the locket's owner, with connections that the release fixes and that are the same for each
+  (`manifest`'s `USERS`).
 - The kernel is the WASI host. It has no HTTP client and no TLS: it carries a `wasi:http` request
   between components as a message, a component's `wasi:http/client` to `edge`, and the request
   `edge` sends through `locket:kernel/apps` to the `wasi:http/handler` of the app it names, as the

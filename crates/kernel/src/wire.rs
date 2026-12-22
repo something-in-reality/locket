@@ -18,8 +18,8 @@ use std::sync::Weak;
 
 use identity::EndpointId;
 use net::Incoming;
-pub(crate) use schema::wire::Head;
 use schema::wire::{Answer, Request};
+pub(crate) use schema::wire::{Head, Sender};
 use schema::{Error, Result};
 use tokio::task::JoinSet;
 
@@ -94,7 +94,7 @@ pub(crate) async fn accept(inner: Weak<Inner>, endpoint: net::Endpoint) {
 /// in place of [`Error::Reject`] if the request's head names a newer declaration than the one
 /// `inner` applies.
 async fn answered(inner: &Inner, peer: EndpointId, message: Message) -> Message {
-    let answered = match schema::decode::<Request>(&message.value) {
+    encoded(match schema::decode::<Request>(&message.value) {
         Ok(Request { head, values }) => {
             let behind = inner.serial() < head.serial;
             let message = Message {
@@ -109,7 +109,11 @@ async fn answered(inner: &Inner, peer: EndpointId, message: Message) -> Message 
             }
         }
         Err(error) => Err(Error::from(error)),
-    };
+    })
+}
+
+/// Returns the message that carries the response `answered`.
+pub(crate) fn encoded(answered: Result<Message>) -> Message {
     match answered {
         Ok(message) => Message {
             value: schema::encode(&Answer::Ok(message.value)),

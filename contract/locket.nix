@@ -3,15 +3,12 @@
   name = "home";
   relay = "relay.example.org";
 
-  # The machines. One a person installs has no `machine`. A user is connected as a component is:
-  # the host vouches for what runs as the user, so a user has no key.
+  # The machines. One a person installs has no `machine`. A host vouches for what runs as each of its
+  # users, so a user has no key: they log in to each host that lists them too, as themselves.
   hosts.laptop = {
     platform = "aarch64-darwin";
     modules = [ "base" ];
-    users.alice.connect = {
-      "terminal" = [ "alice@*" ];
-      "database/read" = [ "*" ];
-    };
+    users = [ "alice" ];
   };
   hosts.vm = {
     platform = "aarch64-linux";
@@ -21,10 +18,7 @@
       disk = "100GiB";
     };
     modules = [ "base" ];
-    users.alice.connect = {
-      "terminal" = [ "alice@*" ];
-      "database/read" = [ "*" ];
-    };
+    users = [ "alice" ];
   };
   hosts.cloud = {
     platform = "aarch64-linux";
@@ -35,11 +29,10 @@
       disk = "50GiB";
     };
     modules = [ "base" ];
-    users.alice = { };
   };
 
   # What runs where. The components that every host runs are not listed: the one that switches its
-  # system, and `terminal`.
+  # system, and `login`.
   components.database.hosts = [ "cloud" ];
   components.edge.hosts = [ "cloud" ];
   components.builder.hosts = [ "laptop" ];

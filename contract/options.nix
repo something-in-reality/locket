@@ -45,8 +45,8 @@ in
         option vendor null
           "What makes the host's machine, by vendor: the Mac's hypervisor or a cloud; null for a machine that a person installs.";
       modules = option (types.listOf types.str) [ ] "The parts of `modules/` the system is made of.";
-      users = option (each { inherit connect; }) { } ''
-        The host's users, each `users/<user>/`, with what a program that runs as the user may call.
+      users = option (types.listOf (types.strMatching "[a-z_][a-z0-9_-]{0,31}")) [ ] ''
+        The host's users, each `users/<user>/`.
       '';
     }) { } "The machines.";
 

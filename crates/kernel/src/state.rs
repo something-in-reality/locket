@@ -171,6 +171,7 @@ impl State {
         let admitted = self.connections.admits(interface, target, name);
         admitted.map_err(|refused| {
             let caller = self.caller.clone();
+            let refused = Box::new(refused);
             Refused::Denied { caller, refused }.into()
         })
     }

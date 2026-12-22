@@ -89,6 +89,13 @@ pub enum Caller {
     /// which sends the command's requests, and the command's client of the database; to any other
     /// kernel, a request from the locket's key whose sender is `kernel`.
     Operator,
+    /// A user on a host: whatever runs as that user there.
+    User {
+        /// The user.
+        user: UserName,
+        /// The host, whose kernel vouches for the user.
+        host: Name,
+    },
 }
 
 impl Caller {
@@ -96,20 +103,33 @@ impl Caller {
     pub fn placement(&self) -> Option<&Placement> {
         match self {
             Caller::Component(placement) => Some(placement),
+            Caller::Operator | Caller::User { .. } => None,
+        }
+    }
+
+    /// Returns the host the caller is on, or `None` at the operator's site.
+    pub fn host(&self) -> Option<&Name> {
+        match self {
+            Caller::Component(placement) => match &placement.site {
+                Site::Host(host) => Some(host),
+                Site::Operator => None,
+            },
             Caller::Operator => None,
+            Caller::User { host, .. } => Some(host),
         }
     }
 }
 
 impl fmt::Display for Caller {
-    /// Writes the caller, as `component:database@exeter`, `component:edge@operator` or
-    /// `operator`.
+    /// Writes the caller, as `component:database@exeter`, `component:edge@operator`,
+    /// `user:alice@laptop` or `operator`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Caller::Component(placement) => {
                 write!(f, "component:{}@{}", placement.component, placement.site)
             }
             Caller::Operator => f.write_str("operator"),
+            Caller::User { user, host } => write!(f, "user:{user}@{host}"),
         }
     }
 }
@@ -123,21 +143,27 @@ impl FromStr for Caller {
     ///
     /// Returns [`ParseError`] if the text is not a caller.
     fn from_str(s: &str) -> Result<Caller, ParseError> {
-        let invalid =
-            || ParseError::new("caller: `component:<component>@<site>` or `operator`", s);
-        Ok(match s.split_once(':') {
-            None if s == "operator" => Caller::Operator,
-            Some(("component", placement)) => {
-                let (component, site) = placement.split_once('@').ok_or_else(invalid)?;
-                Caller::Component(Placement {
-                    component: component
-                        .parse()
-                        .map_err(|error| invalid().with_source(error))?,
-                    site: site.parse().map_err(|error| invalid().with_source(error))?,
-                })
-            }
-            _ => return Err(invalid()),
-        })
+        let invalid = || {
+            let expected =
+                "caller: `component:<component>@<site>`, `user:<user>@<host>` or `operator`";
+            ParseError::new(expected, s)
+        };
+        if s == "operator" {
+            return Ok(Caller::Operator);
+        }
+        let (kind, placed) = s.split_once(':').ok_or_else(invalid)?;
+        let (name, at) = placed.split_once('@').ok_or_else(invalid)?;
+        match kind {
+            "component" => Ok(Caller::Component(Placement {
+                component: (name.parse()).map_err(|error| invalid().with_source(error))?,
+                site: at.parse().map_err(|error| invalid().with_source(error))?,
+            })),
+            "user" => Ok(Caller::User {
+                user: (name.parse::<UserName>()).map_err(|error| invalid().with_source(error))?,
+                host: (at.parse::<Name>()).map_err(|error| invalid().with_source(error))?,
+            }),
+            _ => Err(invalid()),
+        }
     }
 }
 
@@ -492,11 +518,16 @@ mod tests {
         };
         let (hosted, operators) = (placed(Site::Host(CLOUD)), placed(Site::Operator));
         assert_eq!(operators.to_string(), "component:site@operator");
-        for caller in [hosted, operators, Caller::Operator] {
+        let user = Caller::User {
+            user: "alice".parse().expect("a user"),
+            host: CLOUD,
+        };
+        assert_eq!(user.to_string(), "user:alice@cloud");
+        for caller in [hosted, operators, Caller::Operator, user] {
             let read = caller.to_string().parse::<Caller>();
             assert_eq!(read.expect("a caller's text"), caller);
         }
-        for refused in ["component:x", "component:x@", "Operator", "anonymous"] {
+        for refused in ["component:x", "user:x@", "user:X@x", "x:x@x", "Operator"] {
             assert_matches!(refused.parse::<Caller>(), Err(ParseError { .. }));
         }
     }
@@ -599,7 +630,7 @@ mod tests {
     #[test]
     fn schemas() {
         expect![[r#"
-            Caller a383eba85c7cb352
+            Caller 4e6c02aa09f47f77
             Placement 3fbf99a603d6c84c
             Site 1df5d9d587ca7064
             Error 85f31568386043f4

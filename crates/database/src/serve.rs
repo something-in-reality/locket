@@ -179,15 +179,15 @@ fn speaker(from: &Caller) -> schema::Result<Site> {
         Caller::Component(placement) if placement.component == native::DATABASE => {
             Ok(placement.site.clone())
         }
-        Caller::Component(_) | Caller::Operator => {
+        Caller::Component(_) | Caller::User { .. } | Caller::Operator => {
             Err(refused(&format!("{from} is not an instance of `database`")))
         }
     }
 }
 
 /// Returns whether the instance at `speaker` may speak for `author`: an instance for the
-/// callers of its own kernel, which are the components at its site and, at the operator's
-/// site, the operator, whose client of the database the command's kernel runs.
+/// callers of its own kernel, which are the components at its site, the users of its host and, at
+/// the operator's site, the operator, whose client of the database the command's kernel runs.
 ///
 /// # Errors
 ///
@@ -195,6 +195,7 @@ fn speaker(from: &Caller) -> schema::Result<Site> {
 fn spoken(speaker: &Site, author: &Caller) -> schema::Result<()> {
     let own = match author {
         Caller::Component(placement) => placement.site == *speaker,
+        Caller::User { host, .. } => Site::Host(host.clone()) == *speaker,
         Caller::Operator => *speaker == Site::Operator,
     };
     if own {

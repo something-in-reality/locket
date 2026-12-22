@@ -8,7 +8,7 @@ Read `locket.nix` first, then `wit/`.
 | [`locket.nix`](locket.nix) | A whole locket: every word a locket's file has |
 | [`options.nix`](options.nix) | The options that file is checked against |
 | [`wit/kernel.wit`](wit/kernel.wit) | The types every interface shares, and the host's programs |
-| [`wit/deps/terminal.wit`](wit/deps/terminal.wit) | Running a program as a user, on a terminal or not |
+| [`wit/deps/login.wit`](wit/deps/login.wit) | Getting into a machine: a shell, or a program run as a user |
 | [`wit/deps/database.wit`](wit/deps/database.wit) | Reading and writing events |
 | [`key.wit`](../crates/locket/wit/deps/key.wit) | Derived secrets, sealed secrets, and tokens |
 | [`connection.rs`](../crates/schema/src/connection.rs) | Who may call what: the one rule |
@@ -20,10 +20,13 @@ last of them.
 ## The rule
 
 A caller calls an interface of a component only if the declaration connects the two, and only with
-the names the connection lists. The caller is a component on a host or a
-user on a host; the host's own system is its user `root`.
+the names the connection lists. The caller is a component on a host or a user on a host.
 
-The kernel checks this before the call arrives, so the component that answers checks nothing. A call
+A user of a host acts for the locket's owner, so each has the same connections, which the release
+fixes: `login`, and reading the database. The file lists each host's users by name.
+
+The kernel checks this before the call arrives, so the component that answers checks nothing. (`login`
+knows one more rule, because it is what a login means: the host has the user who calls.) A call
 takes the name it is limited by as its first argument: a topic, a secret, an audience, a program. A
 call that takes no name needs the connection `*`, which is every call. A connection with no names
 admits nothing. `http/client` is connected for whole authorities or for `*`: a prefix such as
@@ -39,7 +42,7 @@ some grants, and the operator's exemption from all of them.
 | `edge` | the network; its own directory; `key/open` for certificates; writes `locket.certificate.*` |
 | `builder` | any program; writes `locket.build.*` |
 | `nixos`, `nix-darwin` | any program and file; writes `locket.switch.*` and `locket.failure.*` |
-| `terminal` | the host's login program |
+| `login` | the host's login program |
 | `cloudflare`, `github`, `google-cloud` | `http/client` for that vendor's addresses |
 | an app | what its owner lists, and nothing else |
 
@@ -48,22 +51,27 @@ one place; it does not pretend to confine it.
 
 ## How a machine is reached
 
-A shell is a call, `run` of `locket:terminal/terminal`, and so is one program run for git or rsync.
+A shell is a call, `run` of `locket:login/login`, and so is one program run there.
 There is no SSH, no key of a user's and no list of people.
 
 A program asks its own host's `locketd`, over a Unix socket. The kernel of the operating system says
 which user is asking, so `locketd` calls on as `alice@laptop`, exactly as it calls for a component. A
 host can vouch only for the users that the declaration gives it.
 
-`terminal` is a component of the release, on every host. It has no login code: it runs the host's own,
-through `locket:kernel/programs`, on a terminal that the kernel opens. Who may log in as whom is a
-connection: `"terminal" = [ "alice@vm" ]`. What a user leaves running outlives the terminal, as after any
-login.
+A user is the same person on every host: `alice@laptop` logs in as `alice`, to a host that lists
+them too, and as nobody else. The call names no user: the kernel of the host that answers tells
+`login` who is calling.
 
-`locket run <host> [program]` is what a person types. Without a program it is a shell. Git and rsync
-take it as their remote command.
+`login` is on every host. It has no login code: it runs the host's own, on a terminal that the kernel
+opens. What a user leaves running outlives the terminal, as after any login.
 
-The locket's own key is a secret like any other. It signs declarations.
+`locket run <host> [program]` is what a person types. Without a program it is a shell.
+
+No user logs in as `root`: that is `sudo`, once there. The locket's own key does, with
+`locket run --recover <host>`, as the way back in to a host whose declaration is old, broken or missing.
+So `login` is native, as the database is: `locketd` answers it before it has read a declaration.
+
+The locket's own key is a secret like any other. It signs declarations, and it recovers a host.
 
 ## Files and builds
 

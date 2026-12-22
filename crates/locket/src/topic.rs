@@ -281,6 +281,10 @@ fn item_of(topic: &TopicName, item: read::Item) -> schema::Result<Item> {
             },
         }),
         types::Caller::Operator => Caller::Operator,
+        types::Caller::User(types::User { user, host }) => Caller::User {
+            user: user.parse()?,
+            host: host.parse()?,
+        },
     };
     let body = match event.body {
         Some(body) => Some(Body {

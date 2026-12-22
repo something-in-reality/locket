@@ -25,7 +25,7 @@ use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
-use crate::{Interface, Name, ParseError};
+use crate::{Interface, Name, ParseError, UserName};
 
 /// The name of `wasi:filesystem/preopens` for the component's own directory, which its host
 /// persists.
@@ -156,6 +156,14 @@ pub struct Connections(pub BTreeMap<Interface, BTreeMap<Name, Vec<Names>>>);
 /// Why a call is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 pub enum Refused {
+    /// The declaration gives the host no such user.
+    #[error("`{host}` has no user `{user}`")]
+    User {
+        /// The host.
+        host: Name,
+        /// The user.
+        user: UserName,
+    },
     /// The caller has no connection of the interface to the component.
     #[error("`{interface}` is not connected to `{target}`")]
     Unconnected {
